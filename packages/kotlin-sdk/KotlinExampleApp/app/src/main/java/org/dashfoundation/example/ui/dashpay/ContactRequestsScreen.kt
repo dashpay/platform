@@ -54,6 +54,7 @@ import org.dashfoundation.example.ui.components.SectionHeader
 import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
 import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Key
 import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Kind
+import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Place
 import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Request
 import org.dashfoundation.example.ui.shielded.rememberProverReady
 import org.dashfoundation.example.util.hexToBytes
@@ -215,7 +216,7 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
     // The line stands on this screen only.
     ScreenLeftEffect(navController) {
         coordinator.toldDelivered(identityIdHex)
-        coordinator.forgetSyncFailures(identityIdHex)
+        coordinator.forgetSyncFailures(identityIdHex, Place.REQUESTS)
     }
 
     val outgoingPending = remember(rows, profilesByHex, metaVersion, network) {
@@ -374,7 +375,7 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
     // Runs every sync that can settle what the contacts [waiting] wait for.
     fun settle(waiting: List<Key>) {
         val row = identity ?: return
-        scope.launch { container.settleContactRequests(row, manager, waiting) }
+        scope.launch { container.settleContactRequests(row, manager, waiting, Place.REQUESTS) }
     }
 
     // Reads the requests. While a row waits for one to be settled, this is the sync that its
@@ -388,7 +389,7 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
                 if (waiting.isEmpty()) {
                     container.refreshContactRequests(row, manager)
                 } else {
-                    container.settleContactRequests(row, manager, waiting)
+                    container.settleContactRequests(row, manager, waiting, Place.REQUESTS)
                 }
             } finally {
                 isRefreshing = false

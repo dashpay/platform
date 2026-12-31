@@ -64,6 +64,7 @@ import org.dashfoundation.example.ui.components.SubmitButton
 import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
 import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Key
 import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Kind
+import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Place
 import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Request
 import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Way
 import org.dashfoundation.example.ui.shielded.rememberProverReady
@@ -127,6 +128,9 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
     // The looks before a send, for the form or for a scanned code. They end with this screen.
     val looks = rememberSavedLooks()
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    // Why the look before a send sent nothing, with the contact (lower hex) it was for: what
+    // came of one is not said of the next.
+    var sendError by remember { mutableStateOf<Pair<String, String>?>(null) }
     // How Rust says the resolved recipient is reached.
     var routeState by remember { mutableStateOf<ContactRequestRouteState>(ContactRequestRouteState.Loading) }
     var routeReadVersion by remember { mutableStateOf(0) }
@@ -204,7 +208,7 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
         it.request.kind != Kind.ROTATION && (recipientKey != ownKey || it.end.closingNotice == null)
     }
     val recipientAnswer = recipientKey?.let { key ->
-        requests.answer(key, standing, recipientEnd) {
+        requests.answer(key, Place.ADD_CONTACT, standing, recipientEnd) {
             when {
                 // The form's note says it already when it was the route that stopped it.
                 it.wasUnread && routeState is ContactRequestRouteState.Failed -> null
@@ -278,6 +282,7 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
         if (!hasStarted) return
         looks.seen()
         errorMessage = null
+        sendError = null
         qrError = null
         qrOwner = hex.takeIf { fromQr }
         form.submitted(hex, fromQr)
@@ -408,7 +413,7 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
             }
     }
 
-    ScreenLeftEffect(navController) { coordinator.forgetSyncFailures(identityIdHex) }
+    ScreenLeftEffect(navController) { coordinator.forgetSyncFailures(identityIdHex, Place.ADD_CONTACT) }
     // What was only being found out when the screen went ended with it, or, where that is
     // not known, may have gone on to a request.
     LaunchedEffect(Unit) { looks.cameBack(container.contactRequestLooks, coordinator, identityIdHex) }
@@ -527,9 +532,9 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
     fun settle(key: Key) {
         val row = identity ?: return
         scope.launch {
-            container.settleContactRequests(row, manager, listOf(key))
+            container.settleContactRequests(row, manager, listOf(key), Place.ADD_CONTACT)
             // What kept the route from being read, or the code from being followed, may be over.
-            if (coordinator.state.value.syncFailures[key] == null) {
+            if (coordinator.state.value.syncFailure(key, Place.ADD_CONTACT) == null) {
                 if (isQrErrorUnread) qrError = null
                 if (routeState is ContactRequestRouteState.Failed) routeReadVersion++
             }
@@ -567,6 +572,7 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
             noShieldedAddress = form.noShieldedAddress,
         )
         errorMessage = null
+        sendError = null
         val hex = recipient.toHex()
         coordinator.forget(listOf(Key(identityIdHex, hex)))
         looks.start(container.contactRequestLooks, scope, hex, requestOf(submission)) { look ->
@@ -582,7 +588,7 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
                     looks.sends(look, hex)
                     send(it)
                 },
-            )?.let { errorMessage = it }
+            )?.let { sendError = hex to it }
         }
     }
 
@@ -702,13 +708,15 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
                         isAlwaysGiven = isAddressAlwaysGiven,
                     ) { form.noShieldedAddress = it }
                 }
-                val stopped = STOPPED_WITH_SCREEN_MESSAGE.takeIf { looks.stopped.isNotEmpty() }
                 RecipientNotes(
                     notes = AddContactNotes.of(
                         standing,
                         isRunning = recipientKey in requests.running,
                         answer = recipientAnswer ?: AddContactNotes.hasOurRequest.takeIf { standing.hasOurRequest },
-                        error = errorMessage ?: stopped ?: otherEnd,
+                        error = sendError?.takeIf { (contact, _) -> contact == recipientHex }?.second
+                            ?: errorMessage
+                            ?: STOPPED_WITH_SCREEN_MESSAGE.takeIf { recipientHex in looks.stopped }
+                            ?: otherEnd,
                     ),
                     isSyncing = isSyncing,
                     onSync = { recipientKey?.let(::settle) },
@@ -745,9 +753,11 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
                         val ended = requests.ended[key]?.takeIf {
                             it.request.kind != Kind.ROTATION && it.end.closingNotice == null
                         }
-                        requests.answer(key, ownerStanding, ended) { it.message }
+                        requests.answer(key, Place.ADD_CONTACT, ownerStanding, ended) { it.message }
                     },
-                    error = qrError,
+                    // A look that ended with the screen, but for the one for the recipient, which is said above.
+                    error = qrError
+                        ?: STOPPED_WITH_SCREEN_MESSAGE.takeIf { looks.stopped.any { it != recipientHex } },
                 )
             }
             AddContactNoteTexts(ownerNotes, testTagPrefix = "dashpay.qr", isSyncing) { scannedOwner?.let(::settle) }
@@ -758,7 +768,7 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
                 }
             }
             // With no recipient the form has no notes of its own.
-            (errorMessage ?: STOPPED_WITH_SCREEN_MESSAGE.takeIf { looks.stopped.isNotEmpty() } ?: otherEnd)
+            (errorMessage ?: otherEnd)
                 ?.takeIf { recipient == null }
                 ?.let {
                     Text(

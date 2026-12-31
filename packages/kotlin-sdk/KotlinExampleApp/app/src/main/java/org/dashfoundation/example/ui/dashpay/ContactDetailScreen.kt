@@ -442,7 +442,16 @@ fun ContactDetailScreen(
                     hasShielded = container.shieldedService.isAvailable,
                     isSyncing = requestsRead == ContactRequestReadState.Reading,
                     onSync = {
-                        identity?.let { scope.launch { container.settleContactRequests(it, manager, listOf(pairKey)) } }
+                        identity?.let {
+                            scope.launch {
+                                container.settleContactRequests(
+                                    it,
+                                    manager,
+                                    listOf(pairKey),
+                                    ContactRequestCoordinator.Place.CONTACT_PAGE,
+                                )
+                            }
+                        }
                     },
                 )
             }

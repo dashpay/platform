@@ -39,6 +39,7 @@ import org.dashfoundation.dashsdk.wallet.sendKeyExchangeContactRequest
 import org.dashfoundation.dashsdk.wallet.sendKeyExchangeContactRequestFromCode
 import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Key
 import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Kind
+import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Place
 import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Way
 
 /** How a contact request the app sent ended ([ContactRequestCoordinator]). */
@@ -444,7 +445,7 @@ internal data class AttemptAnswer(
 
 /**
  * What is left to say of [last], the last attempt for [key], and of the last sync that the
- * user asked for beside it. A text that a request may be on its way never stands beside a
+ * user asked for beside it at [place]. A text that a request may be on its way never stands beside a
  * wallet that knows better ([standing]): where the wallet tells of an earlier request itself,
  * only why the sync failed is left, and where it knows of none and has not read everything,
  * that is said. [text] of how it ended, null where another place says it.
@@ -452,6 +453,7 @@ internal data class AttemptAnswer(
  */
 internal fun ContactRequestCoordinator.State.answer(
     key: Key,
+    place: Place,
     standing: ContactStanding,
     last: ContactRequestCoordinator.Ended? = this.ended[key],
     text: (ContactRequestCoordinator.Ended) -> String? = { it.answerText },
@@ -462,7 +464,7 @@ internal fun ContactRequestCoordinator.State.answer(
         ContactStanding.NothingPublicOnItsWay -> last?.settledBy(latest = null)
         else -> last
     }
-    val failure = syncFailures[key]
+    val failure = syncFailure(key, place)
     val alone = failure?.let { AttemptAnswer(it, isError = true, offersSync = true) }
     val said = ended?.let(text) ?: return alone
     fun withFailure(first: String) = listOfNotNull(first, failure).joinToString("\n")
@@ -552,7 +554,7 @@ internal data class IncomingRequestState(
                 )
             }
             val wait = standing.wait
-            val ended = requests.answer(key, standing)
+            val ended = requests.answer(key, Place.REQUESTS, standing)
             val offersAnswer = !isWorking && standing.offersSubmission
             val sync = (wait?.control ?: ContactRequestSync.SYNC_PRIVATE.takeIf { ended?.offersSync == true })
                 ?.takeUnless { isWorking }

@@ -33,6 +33,18 @@ internal class ContactRequestCoordinator(private val scope: CoroutineScope) {
 
     enum class Kind { FIRST, REPLY, ROTATION }
 
+    /** A screen that says why the sync it was asked for failed. */
+    enum class Place {
+        /** The form, and what it says of a scanned code. */
+        ADD_CONTACT,
+        REQUESTS,
+        CONTACT_PAGE,
+        ;
+
+        /** Whether it says how [request] ended: a rotation is told on the contact's page, and nothing else there. */
+        fun tellsOf(request: Request): Boolean = (this == CONTACT_PAGE) == (request.kind == Kind.ROTATION)
+    }
+
     /** How a request goes out. */
     enum class Way {
         /** Through a key exchange, paid from the shielded balance (protocol version 16). */
@@ -123,8 +135,8 @@ internal class ContactRequestCoordinator(private val scope: CoroutineScope) {
     data class State(
         val running: Map<Key, Request> = emptyMap(),
         val ended: Map<Key, Ended> = emptyMap(),
-        /** Why the last sync that the user asked for beside a contact failed. */
-        val syncFailures: Map<Key, String> = emptyMap(),
+        /** Why the last sync that the user asked for beside a contact failed, on the screen that was asked. */
+        private val syncFailures: Map<Pair<Key, Place>, String> = emptyMap(),
         /** How many ended since the app started. */
         val ends: Int = 0,
         /** Counts the attempts as they begin and end, for a question to say when it was asked. */
@@ -138,6 +150,15 @@ internal class ContactRequestCoordinator(private val scope: CoroutineScope) {
          */
         fun hasAttempt(key: Key, after: Int): Boolean = moments[key]?.let { it > after } == true
 
+        fun syncFailure(key: Key, place: Place): String? = syncFailures[key to place]
+
+        fun withSyncFailure(key: Key, place: Place, failure: String) =
+            copy(syncFailures = syncFailures + (key to place to failure))
+
+        /** Without why a sync failed, where [isOver] says so of the contact and the screen. */
+        fun withoutSyncFailures(isOver: (Key, Place) -> Boolean) =
+            copy(syncFailures = syncFailures.filterKeys { (key, place) -> !isOver(key, place) })
+
         /** With one more attempt for [key] begun or ended. */
         fun attempted(key: Key) = copy(moment = moment + 1, moments = moments + (key to moment + 1))
 
@@ -145,9 +166,14 @@ internal class ContactRequestCoordinator(private val scope: CoroutineScope) {
         fun unsettledKeys(identityIds: Set<String>): List<Key> =
             ended.filter { (key, ended) -> key.identityIdHex in identityIds && ended.isUnsettled }.keys.toList()
 
-        /** What [KeepPublicRequests] keeps over the end of the app. */
+        /**
+         * What [KeepPublicRequests] keeps over the end of the app. Not what the user was told
+         * already that it is not known.
+         */
         val publicInDoubt: Map<Key, Request>
-            get() = ended.filterValues { it.isPublicInDoubt }.mapValues { it.value.request } +
+            get() = ended.filterValues {
+                it.isPublicInDoubt && !(it.isTold && it.end == ContactRequestEnd.Interrupted)
+            }.mapValues { it.value.request } +
                 running.filterValues { it.way == Way.PUBLIC }
     }
 
@@ -167,8 +193,7 @@ internal class ContactRequestCoordinator(private val scope: CoroutineScope) {
             val started = current.copy(
                 running = current.running + (key to request),
                 ended = current.ended - key,
-                syncFailures = current.syncFailures - key,
-            ).attempted(key)
+            ).withoutSyncFailures { of, _ -> of == key }.attempted(key)
             if (_state.compareAndSet(current, started)) break
         }
         scope.launch {
@@ -241,31 +266,28 @@ internal class ContactRequestCoordinator(private val scope: CoroutineScope) {
         when {
             settled == ended -> current
             settled == null -> current.copy(ended = current.ended - key)
-            else -> current.copy(
-                ended = current.ended + (key to settled),
-                syncFailures = current.syncFailures - key,
-            )
+            else -> current.copy(ended = current.ended + (key to settled))
+                .withoutSyncFailures { of, _ -> of == key }
         }
     }
 
     /**
-     * What came of a sync that the user asked for beside [key], and that started at the
-     * moment [startedAt]: why it failed, null when it did not. What was said of the last
-     * attempt is over after one that did not, but for what became of a request that may be
-     * on its way, and a request that the contact has, which its own line tells. An attempt
-     * since then has the last word. ← Swift `ContactRequestActivity.keepSync`.
+     * What came of a sync that the user asked for beside [key] at [place], and that started
+     * at the moment [startedAt]: why it failed, null when it did not. What that screen said of
+     * the last attempt is over after one that did not, but for what became of a request that
+     * may be on its way, and a request that the contact has, which its own line tells. An
+     * attempt since then has the last word. ← Swift `ContactRequestActivity.keepSync`.
      */
-    fun syncEnded(key: Key, failure: String?, startedAt: Int) = _state.update { current ->
+    fun syncEnded(key: Key, place: Place, failure: String?, startedAt: Int) = _state.update { current ->
         if (current.hasAttempt(key, after = startedAt)) return@update current
-        if (failure != null) return@update current.copy(syncFailures = current.syncFailures + (key to failure))
+        if (failure != null) return@update current.withSyncFailure(key, place, failure)
         val isOver = current.ended[key]?.let {
-            !it.isUnsettled && it.end !is ContactRequestEnd.Settled && it.end != ContactRequestEnd.Interrupted &&
+            place.tellsOf(it.request) && !it.isUnsettled && it.end !is ContactRequestEnd.Settled && it.end != ContactRequestEnd.Interrupted &&
                 (it.request.kind == Kind.ROTATION || !it.end.isDelivered)
         } == true
-        current.copy(
-            syncFailures = current.syncFailures - key,
-            ended = if (isOver) current.ended - key else current.ended,
-        )
+        // It read all that the contact waits for, whichever screen a sync before it failed on.
+        current.copy(ended = if (isOver) current.ended - key else current.ended)
+            .withoutSyncFailures { of, _ -> of == key }
     }
 
     /** The user has seen how the last request of [key] ended. */
@@ -294,17 +316,13 @@ internal class ContactRequestCoordinator(private val scope: CoroutineScope) {
         readAt: Int = Int.MAX_VALUE,
     ) = _state.update { current ->
         fun isRead(key: Key) = key.identityIdHex == identityIdHex && !current.hasAttempt(key, after = readAt)
-        current.copy(
+        val read = current.copy(
             ended = current.ended.filterNot { (key, ended) ->
                 isRead(key) && (contactIdHex == null || key.contactIdHex == contactIdHex) &&
                     ended.isTold && ended.wasUnread
             },
-            syncFailures = if (contactIdHex == null) {
-                current.syncFailures.filterKeys { !isRead(it) }
-            } else {
-                current.syncFailures
-            },
         )
+        if (contactIdHex == null) read.withoutSyncFailures { key, _ -> isRead(key) } else read
     }
 
     /** All requests of [identityIdHex] were read since the app was opened again: the lists show whether one arrived. */
@@ -322,35 +340,37 @@ internal class ContactRequestCoordinator(private val scope: CoroutineScope) {
      * is read anew. What the contact has, or may have been sent, is still told, and so is a
      * request that still runs. The new manager's wallet holds nothing for a public one that
      * may be on its way, so its answer says nothing of that one ([Ended.isPublicInDoubt]).
+     * That is told anew.
      */
     fun walletReplaced() = _state.update { current ->
         current.copy(
             ended = current.ended.mapValues { (_, ended) ->
-                if (ended.isPublicInDoubt) {
+                if (ended.isPublicInDoubt && ended.end != ContactRequestEnd.Interrupted) {
                     // The one in doubt is public, also where a private one was refused for it.
-                    ended.copy(request = ended.request.copy(way = Way.PUBLIC), end = ContactRequestEnd.Interrupted)
+                    ended.copy(
+                        request = ended.request.copy(way = Way.PUBLIC),
+                        end = ContactRequestEnd.Interrupted,
+                        isTold = false,
+                    )
                 } else {
                     ended
                 }
             }.filterNot { (_, ended) ->
                 (ended.isTold || ended.request.kind == Kind.ROTATION) && !ended.end.isWithContact
             },
-            syncFailures = emptyMap(),
-        )
+        ).withoutSyncFailures { _, _ -> true }
     }
 
-    /** A screen that showed why a sync beside a contact of [identityIdHex] failed was left. */
-    fun forgetSyncFailures(identityIdHex: String) = _state.update { current ->
-        current.copy(syncFailures = current.syncFailures.filterKeys { it.identityIdHex != identityIdHex })
+    /** [place] was left, which showed why a sync beside a contact of [identityIdHex] failed. Another screen's stays. */
+    fun forgetSyncFailures(identityIdHex: String, place: Place) = _state.update { current ->
+        current.withoutSyncFailures { key, of -> of == place && key.identityIdHex == identityIdHex }
     }
 
     /** The contact's page was left: what it said of the last rotation is over. One that still runs says it to the next. */
     fun leftContactPage(key: Key) = _state.update { current ->
         val isRotation = current.ended[key]?.request?.kind == Kind.ROTATION
-        current.copy(
-            ended = if (isRotation) current.ended - key else current.ended,
-            syncFailures = current.syncFailures - key,
-        )
+        current.copy(ended = if (isRotation) current.ended - key else current.ended)
+            .withoutSyncFailures { of, place -> of == key && place == Place.CONTACT_PAGE }
     }
 
     /** Forget how the requests of [keys] ended: another attempt starts, or it was said where it had to be. */

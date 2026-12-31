@@ -20,6 +20,7 @@ import org.dashfoundation.dashsdk.wallet.LatestContactRequest
 import org.dashfoundation.dashsdk.wallet.LatestContactRequests
 import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Key
 import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Kind
+import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Place
 import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Request
 import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.State
 import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Way
@@ -71,7 +72,7 @@ class ContactStandingTest {
     private fun row(state: State, standing: ContactStanding) = IncomingRequestState.of(key, state, standing)
 
     private fun form(state: State, standing: ContactStanding, error: String? = null) =
-        AddContactNotes.of(standing, key in state.running, state.answer(key, standing), error)
+        AddContactNotes.of(standing, key in state.running, state.answer(key, Place.ADD_CONTACT, standing), error)
 
     /** All that the three screens say of the contact. */
     private fun said(state: State, standing: ContactStanding) = listOfNotNull(
@@ -107,7 +108,7 @@ class ContactStandingTest {
         var meanwhile: suspend () -> Unit = {}
 
         val calls = ContactRequestAnswers.Calls(
-            payments = { payments },
+            payments = { _, _ -> payments },
             ask = {
                 askWallet(
                     hasShielded = true,
@@ -286,7 +287,7 @@ class ContactStandingTest {
             val answers = ContactRequestAnswers()
             var read: suspend () -> Boolean = { false }
             var payments = PrivatePaymentsStanding(readiness(restored = true))
-            val calls = ContactRequestAnswers.Calls({ payments }, { askWithoutShielded { read() } })
+            val calls = ContactRequestAnswers.Calls({ _, _ -> payments }, { askWithoutShielded { read() } })
             suspend fun ask(): ContactStanding {
                 answers.ask(listOf(key), coordinator, calls)
                 assertFalse("the section stays away", answers.showsRotation(key, hasSentRequest = true))
@@ -334,7 +335,7 @@ class ContactStandingTest {
             val coordinator = coordinator()
             val answers = ContactRequestAnswers()
             var isUnconfirmed = true
-            val calls = ContactRequestAnswers.Calls({ it }, { askWithoutShielded { isUnconfirmed } })
+            val calls = ContactRequestAnswers.Calls({ _, last -> last }, { askWithoutShielded { isUnconfirmed } })
             coordinator.start(key, request) { end }
             val before = coordinator.state.value
             answers.ask(listOf(key), coordinator, calls)
@@ -477,6 +478,63 @@ class ContactStandingTest {
         assertNotNull(PrivatePaymentsStanding(storeFailure = "x").restoringText)
     }
 
+    /** The DashPay tab asks about contacts of several identities, which can be in several wallets. */
+    @Test
+    fun `should hold the contacts of the identity whose private payments are restored and of no other`() = runTest {
+        val coordinator = coordinator()
+        val answers = ContactRequestAnswers()
+        val another = Key("bb", "01")
+        val read = mutableListOf<String>()
+        for (restoring in listOf("aa", "bb")) {
+            val calls = ContactRequestAnswers.Calls(
+                payments = { identity, _ ->
+                    read += identity
+                    PrivatePaymentsStanding(readiness(restored = identity != restoring))
+                },
+                ask = { WalletAnswer(standing(latest(NOTHING_TO_FOLLOW))) },
+            )
+            answers.ask(listOf(key, other, another), coordinator, calls)
+            assertEquals("once for each identity", listOf("aa", "bb"), read)
+            read.clear()
+            assertEquals(setOf(restoring), answers.restoring.keys)
+            for (contact in listOf(key, other, another)) {
+                val standing = answers.standing(contact, coordinator.state.value)
+                assertEquals("$contact", contact.identityIdHex != restoring, standing.offersSubmission)
+                assertEquals("$contact", contact.identityIdHex == restoring, standing is ContactStanding.Restoring)
+            }
+        }
+    }
+
+    /** The first identity on the screen is restored, and another one is not: the timer goes on for that one. */
+    @Test
+    fun `should ask again on the timer while the payments of any identity are not restored`() = runTest {
+        val coordinator = coordinator()
+        val answers = ContactRequestAnswers()
+        var left = 3
+        val calls = ContactRequestAnswers.Calls(
+            payments = { identity, _ -> PrivatePaymentsStanding(readiness(restored = identity == "aa" || left == 0)) },
+            ask = { WalletAnswer(standing(latest(NOTHING_TO_FOLLOW))) },
+        )
+        val keys = listOf(key, Key("bb", "01"))
+        answers.ask(keys, coordinator, calls)
+        val pauses = mutableListOf<Long>()
+        answers.recheckWhileRestoring(sleep = { pauses += it }) {
+            left--
+            answers.ask(keys, coordinator, calls)
+        }
+        assertEquals(List(3) { PrivatePaymentsRecovery.FAST_RECHECK_INTERVAL_MS }, pauses)
+        assertTrue(answers.restoring.isEmpty())
+    }
+
+    /** What one wallet said of the identity is not true of another one it is in later. */
+    @Test
+    fun `should keep nothing of another wallet of the identity`() {
+        val held = PrivatePaymentsStanding(readiness(restored = false), "x", walletIdHex = "01")
+        val unread = PrivatePaymentsRecovery.Refreshed(read = null, storeFailure = null)
+        assertEquals("one that could not be read keeps it", held, held.inWallet("01").after(unread))
+        assertEquals(PrivatePaymentsStanding(walletIdHex = "02"), held.inWallet("02").after(unread))
+    }
+
     /** After a start: said on the contact's page, whose button follows it. */
     @Test
     fun `should say that not every request is read`() {
@@ -563,7 +621,7 @@ class ContactStandingTest {
 
             coordinator.settle(key, latest(POSSIBLE, sent), askedAt = 2)
             val state = coordinator.state.value
-            val answer = state.answer(key, standing(latest(POSSIBLE, sent)))
+            val answer = state.answer(key, Place.CONTACT_PAGE, standing(latest(POSSIBLE, sent)))
             assertEquals("$request, $end", if (end.mayHaveBeenSent) texts.first else texts.second, answer?.text)
             assertFalse(answer!!.isError || answer.offersSync)
             assertTrue(state.unsettledKeys(setOf("aa")).isEmpty())
@@ -587,7 +645,7 @@ class ContactStandingTest {
             row(coordinator.state.value, standing(latest(EARLIER_UNSETTLED))).message?.split("\n"),
         )
         coordinator.start(key, reply) { failed(ContactRequestSubmissionOutcome.PrivatePaymentsNotRestored) }
-        assertNull("the wallet's answer says that", coordinator.state.value.answer(key, ContactStanding.NotAsked))
+        assertNull("the wallet's answer says that", coordinator.state.value.answer(key, Place.CONTACT_PAGE, ContactStanding.NotAsked))
     }
 
     /**
@@ -603,8 +661,8 @@ class ContactStandingTest {
         for (end in unsettledEnds) {
             val coordinator = coordinator()
             coordinator.start(key, rotation) { end }
-            coordinator.syncEnded(key, "of before the tap", startedAt = 1)
-            coordinator.syncEnded(key, failure, startedAt = 2)
+            coordinator.syncEnded(key, Place.CONTACT_PAGE, "of before the tap", startedAt = 1)
+            for (place in Place.entries) coordinator.syncEnded(key, place, failure, startedAt = 2)
             var state = coordinator.state.value
             assertEquals("${end.text}\n$failure", page(state, ContactStanding.NotAsked).text)
             for (said in listOf(page(state, held).text, row(state, held).message)) {
@@ -616,21 +674,62 @@ class ContactStandingTest {
             assertFalse(settled.text!!.contains(failure))
             assertTrue(settled.offersRotation && !settled.isError)
 
-            coordinator.syncEnded(key, failure, startedAt = 2)
+            coordinator.syncEnded(key, Place.CONTACT_PAGE, failure, startedAt = 2)
             state = coordinator.state.value
             val later = page(state, standing(possible))
             assertEquals("${settled.text}\n$failure", later.text)
             assertTrue(later.isError && later.offersSync && later.offersRotation)
-            coordinator.syncEnded(key, null, startedAt = 2)
+            coordinator.syncEnded(key, Place.CONTACT_PAGE, null, startedAt = 2)
             assertEquals(settled, page(coordinator.state.value, standing(possible)))
-            coordinator.syncEnded(key, failure, startedAt = 2)
+            coordinator.syncEnded(key, Place.CONTACT_PAGE, failure, startedAt = 2)
             coordinator.forgetFailedReads("aa")
             assertEquals("a read of a list too", settled, page(coordinator.state.value, standing(possible)))
         }
         // Nothing may be paid for: the button stays, with the sync beside it.
-        val idle = page(coordinator().apply { syncEnded(key, failure, startedAt = 0) }.state.value, standing(possible))
+        val idle = page(coordinator().apply { syncEnded(key, Place.CONTACT_PAGE, failure, startedAt = 0) }.state.value, standing(possible))
         assertEquals(failure, idle.text)
         assertTrue(idle.isError && idle.offersSync && idle.offersRotation)
+    }
+
+    /** Two screens can each have a failed sync to tell. Leaving one takes nothing from the other. */
+    @Test
+    fun `should keep why a sync failed for the screen that was asked`() = runTest {
+        val settled = standing(latest(POSSIBLE))
+        for (left in Place.entries) {
+            val coordinator = coordinator()
+            for (place in Place.entries) coordinator.syncEnded(key, place, "failed on $place", startedAt = 0)
+            coordinator.syncEnded(other, left, "of another contact", startedAt = 0)
+            fun said() = Place.entries.associateWith { coordinator.state.value.answer(key, it, settled)?.text }
+            assertEquals(Place.entries.associateWith { "failed on $it" }, said())
+            assertEquals("failed on REQUESTS", row(coordinator.state.value, settled).message)
+            assertEquals("failed on CONTACT_PAGE", page(coordinator.state.value, settled).text)
+
+            coordinator.forgetSyncFailures("bb", left)
+            assertEquals("another identity's screen", Place.entries.associateWith { "failed on $it" }, said())
+            if (left == Place.CONTACT_PAGE) {
+                coordinator.leftContactPage(key)
+                assertNotNull("another contact's page", coordinator.state.value.syncFailure(other, left))
+            } else {
+                coordinator.forgetSyncFailures("aa", left)
+            }
+            assertEquals(Place.entries.associateWith { p -> "failed on $p".takeIf { p != left } }, said())
+
+            // That one read what every screen waits for.
+            coordinator.syncEnded(key, left, null, startedAt = 0)
+            assertEquals(Place.entries.associateWith { null }, said())
+        }
+    }
+
+    /** A sync on one screen that succeeded ends what that screen said, not the answer to a tap on another. */
+    @Test
+    fun `should leave the answer to a tap on another screen to that one`() = runTest {
+        for (request in listOf(first, reply, rotation)) for (place in Place.entries) {
+            val coordinator = coordinator()
+            coordinator.start(key, request) { ContactRequestEnd.NotSent("No funds.") }
+            coordinator.syncEnded(key, place, null, startedAt = 2)
+            val isOwn = (request == rotation) == (place == Place.CONTACT_PAGE)
+            assertEquals("$request, $place", !isOwn, key in coordinator.state.value.ended)
+        }
     }
 
     // endregion
@@ -669,7 +768,7 @@ class ContactStandingTest {
             assertTrue(page.offersSync && !page.isError)
             assertEquals(rotation == POSSIBLE, page.offersRotation)
         }
-        coordinator.syncEnded(key, null, startedAt = 2)
+        coordinator.syncEnded(key, Place.CONTACT_PAGE, null, startedAt = 2)
         assertNull(page(coordinator.state.value, standing(latest(POSSIBLE))).text)
     }
 
@@ -707,12 +806,12 @@ class ContactStandingTest {
             val state = coordinator.state.value
             assertTrue("an answer from before it is over", state.hasAttempt(key, after = 0))
             assertTrue("the form says it, no line elsewhere", state.notices(setOf("aa")).isEmpty())
-            assertEquals(text, state.answer(key, ContactStanding.NotAsked)?.text)
+            assertEquals(text, state.answer(key, Place.CONTACT_PAGE, ContactStanding.NotAsked)?.text)
 
             coordinator.settle(key, latest(NOTHING_TO_FOLLOW), askedAt = 1)
             assertEquals(
                 EARLIER_SETTLED_MESSAGE,
-                coordinator.state.value.answer(key, standing(latest(NOTHING_TO_FOLLOW)))?.text,
+                coordinator.state.value.answer(key, Place.CONTACT_PAGE, standing(latest(NOTHING_TO_FOLLOW)))?.text,
             )
         }
     }

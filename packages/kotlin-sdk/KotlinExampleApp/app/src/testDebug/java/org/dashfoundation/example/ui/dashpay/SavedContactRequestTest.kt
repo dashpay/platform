@@ -159,6 +159,22 @@ class SavedContactRequestTest(private val path: Path) {
         assertTellsOfAPublicOneAlone()
     }
 
+    /** The user has seen that it is not known, and Android closes the app once more. */
+    @Test
+    fun `should not say again what the user has dismissed`() {
+        takeThePath()
+        endsAs(failed(ContactRequestSubmissionOutcome.MayHaveGoneThrough))
+        assertEquals("seen, and not settled", isPublic, contact in state.publicInDoubt)
+        closeAndReturn()
+        assertEquals(isPublic, told.isNotEmpty())
+        process.coordinator.told(contact)
+        assertTrue(told.isEmpty() && state.publicInDoubt.isEmpty())
+        repeat(2) {
+            closeAndReturn()
+            assertTrue(told.isEmpty())
+        }
+    }
+
     /** With the dialog that says so still open, or closed, or the screen left before. */
     @Test
     fun `should do the same where it was not known how it had ended`() {

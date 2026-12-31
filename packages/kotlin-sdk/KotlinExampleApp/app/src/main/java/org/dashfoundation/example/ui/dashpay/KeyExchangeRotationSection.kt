@@ -118,7 +118,7 @@ internal data class KeyExchangeRotationState(
                 )
             }
             val ended = requests.ended[key]?.takeIf { it.request.kind == ContactRequestCoordinator.Kind.ROTATION }
-            val answer = requests.answer(key, standing, ended) {
+            val answer = requests.answer(key, ContactRequestCoordinator.Place.CONTACT_PAGE, standing, ended) {
                 when (it.end) {
                     ContactRequestEnd.Sent -> ROTATION_SENT_MESSAGE
                     ContactRequestEnd.AlreadySent -> ROTATION_ALREADY_SENT_MESSAGE

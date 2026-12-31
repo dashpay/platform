@@ -10,6 +10,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -192,13 +193,15 @@ internal val LatestContactRequests.isSettled: Boolean
         KeyExchangeRotation.EARLIER_UNSETTLED, KeyExchangeRotation.NOT_READ_YET -> false
     }
 
-/** How far the wallet's private payments are restored, as last read. */
+/** How far the private payments of one identity are restored, as its wallet said last. */
 internal data class PrivatePaymentsStanding(
     val readiness: Dashpay.PrivateContactReadiness? = null,
     /** Why the last restoration failed, null when none did. */
     val restoreFailure: String? = null,
     /** Why the shielded store could not be opened, null when it is open. */
     val storeFailure: String? = null,
+    /** The wallet (lowercase hex id) that said so, null where the identity has none loaded. */
+    val walletIdHex: String? = null,
 ) {
     /**
      * What to say while they are not restored. The wallet's readiness decides. Where it could
@@ -208,8 +211,12 @@ internal data class PrivatePaymentsStanding(
         get() = ContactRequestSubmissionOutcome.restoringMessage(restoreFailure, storeFailure)
             .takeUnless { readiness?.privatePaymentsRestored ?: (storeFailure == null) }
 
+    /** This, as long as the identity is in the same wallet: what another one said is not true of this one. */
+    fun inWallet(walletIdHex: String?): PrivatePaymentsStanding =
+        if (this.walletIdHex == walletIdHex) this else PrivatePaymentsStanding(walletIdHex = walletIdHex)
+
     /** After [refreshed]. A readiness that could not be read keeps what the last one said. */
-    fun after(refreshed: PrivatePaymentsRecovery.Refreshed) = PrivatePaymentsStanding(
+    fun after(refreshed: PrivatePaymentsRecovery.Refreshed) = copy(
         readiness = refreshed.read?.readiness ?: readiness,
         restoreFailure = if (refreshed.read == null) restoreFailure else refreshed.read.restoreFailure,
         storeFailure = refreshed.storeFailure,
@@ -226,8 +233,8 @@ internal data class PrivatePaymentsStanding(
 internal class ContactRequestAnswers {
     /** The wallet's calls, apart from the screen so that tests can answer them. */
     class Calls(
-        /** Reads how far the private payments are restored, after what was read last. */
-        val payments: suspend (PrivatePaymentsStanding) -> PrivatePaymentsStanding,
+        /** Reads how far the private payments of an identity are restored, after what was read of it last. */
+        val payments: suspend (identityIdHex: String, last: PrivatePaymentsStanding) -> PrivatePaymentsStanding,
         val ask: suspend (Key) -> WalletAnswer,
     )
 
@@ -241,8 +248,17 @@ internal class ContactRequestAnswers {
      * question that failed.
      */
     private var lastKnown by mutableStateOf(emptyMap<Key, LatestContactRequests>())
-    var payments by mutableStateOf(PrivatePaymentsStanding())
-        private set
+
+    /** By identity (lowercase hex id): one screen can ask about contacts of several, in several wallets. */
+    private var payments by mutableStateOf(emptyMap<String, PrivatePaymentsStanding>())
+
+    /** Those whose private payments are not restored, with what their wallets said. */
+    val restoring: Map<String, Dashpay.PrivateContactReadiness>
+        get() = buildMap {
+            for ((identity, standing) in payments) {
+                standing.readiness?.takeIf { !it.privatePaymentsRestored }?.let { put(identity, it) }
+            }
+        }
 
     private var isAsking = false
     private var next: Pair<Collection<Key>, Calls>? = null
@@ -254,7 +270,7 @@ internal class ContactRequestAnswers {
     fun standing(key: Key, requests: ContactRequestCoordinator.State): ContactStanding {
         val answer = answers[key]?.takeUnless { requests.hasAttempt(key, after = it.moment) }
             ?: return ContactStanding.NotAsked
-        return answer.answer.standing.orRestoring(payments.restoringText)
+        return answer.answer.standing.orRestoring(payments[key.identityIdHex]?.restoringText)
     }
 
     /**
@@ -282,7 +298,8 @@ internal class ContactRequestAnswers {
                 next = null
                 if (answers.keys.any { it !in asked }) answers = answers.filterKeys { it in asked }
                 if (asked.isEmpty()) continue
-                payments = wallet.payments(payments)
+                val identities = asked.mapTo(mutableSetOf()) { it.identityIdHex }
+                payments = identities.associateWith { wallet.payments(it, payments[it] ?: PrivatePaymentsStanding()) }
                 asked.forEach { ask(it, coordinator, wallet) }
             }
         } finally {
@@ -427,23 +444,19 @@ internal fun rememberContactRequestAnswers(
     val currentWalletOf by rememberUpdatedState(walletOf)
     val calls = remember(manager) {
         ContactRequestAnswers.Calls(
-            payments = { last ->
-                val key = currentKeys.firstOrNull()
-                if (key == null) {
-                    last
-                } else {
-                    val identityId = key.identityIdHex.hexToBytes()
-                    // Recovery first: the readiness shown is read after the wallet was asked
-                    // to retry a restoration its payments still wait for.
-                    last.after(
-                        PrivatePaymentsRecovery.refresh(
-                            lastReadiness = last.readiness,
-                            storeFailure = container.shieldedStoreFailure.value,
-                            readReadiness = { privateContactReadiness(currentWalletOf(key), identityId) },
-                            configureAgain = { container.configureShieldedStoreAgain() },
-                        ),
-                    )
-                }
+            payments = { identityIdHex, last ->
+                val wallet = currentKeys.firstOrNull { it.identityIdHex == identityIdHex }?.let(currentWalletOf)
+                val before = last.inWallet(wallet?.walletIdHex)
+                // Recovery first: the readiness shown is read after the wallet was asked
+                // to retry a restoration its payments still wait for.
+                before.after(
+                    PrivatePaymentsRecovery.refresh(
+                        lastReadiness = before.readiness,
+                        storeFailure = container.shieldedStoreFailure.value,
+                        readReadiness = { privateContactReadiness(wallet, identityIdHex.hexToBytes()) },
+                        configureAgain = { container.configureShieldedStoreAgain() },
+                    ),
+                )
             },
             ask = { askWallet(manager, currentWalletOf(it), it) },
         )
@@ -453,7 +466,8 @@ internal fun rememberContactRequestAnswers(
     fun ask() {
         scope.launch { answers.ask(currentKeys, container.contactRequestCoordinator, calls) }
     }
-    LaunchedEffect(answers, keys, keys.firstOrNull()?.let(walletOf)) { ask() }
+    // Each of them: the wallet of one identity can be loaded after that of another.
+    LaunchedEffect(answers, keys, keys.map(walletOf)) { ask() }
     LaunchedEffect(answers) {
         contactRequestQuestions(
             requests = container.contactRequestCoordinator.state,
@@ -465,15 +479,20 @@ internal fun rememberContactRequestAnswers(
     }
     // A restoration that the wallet deferred behind a busy store completes later and
     // changes nothing that a screen observes.
-    val isRestoring = answers.payments.readiness?.privatePaymentsRestored == false
-    LaunchedEffect(answers, isRestoring) {
-        var rechecks = 0
-        while (PrivatePaymentsRecovery.waitForRecheck(answers.payments.readiness, rechecks)) {
-            rechecks++
-            ask()
-        }
-    }
+    LaunchedEffect(answers, answers.restoring.keys) { answers.recheckWhileRestoring { ask() } }
     return answers
+}
+
+/** Asks again on the timer of [PrivatePaymentsRecovery] while the private payments of any identity are not restored. */
+internal suspend fun ContactRequestAnswers.recheckWhileRestoring(
+    sleep: suspend (Long) -> Unit = { delay(it) },
+    ask: suspend () -> Unit,
+) {
+    var rechecks = 0
+    while (PrivatePaymentsRecovery.waitForRecheck(restoring.values.firstOrNull(), rechecks, sleep)) {
+        rechecks++
+        ask()
+    }
 }
 
 /**

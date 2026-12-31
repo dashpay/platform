@@ -20,6 +20,7 @@ import org.dashfoundation.dashsdk.wallet.LatestContactRequest
 import org.dashfoundation.dashsdk.wallet.LatestContactRequests
 import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Key
 import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Kind
+import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Place
 import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Request
 import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Way
 import org.junit.Assert.assertEquals
@@ -188,10 +189,15 @@ class ContactRequestRunsTest {
 
         // The new wallet holds nothing for a public one, so its answer must not settle that one.
         coordinator.start(key, first.copy(way = Way.PUBLIC)) { sentUnsettled }
+        coordinator.told(key)
         coordinator.walletReplaced()
         val settled = LatestContactRequests(LatestContactRequest.NONE, LatestContactRequest.NONE, POSSIBLE)
         coordinator.settle(key, settled, askedAt = Int.MAX_VALUE)
         assertEquals(ContactRequestEnd.Interrupted, coordinator.state.value.ended[key]?.end)
+        assertEquals("the user was told otherwise before", 1, coordinator.state.value.notices(setOf("aa")).count { it.key == key })
+        coordinator.told(key)
+        coordinator.walletReplaced()
+        assertEquals("told once", 0, coordinator.state.value.notices(setOf("aa")).count { it.key == key })
     }
 
     /** From the call on a failure may mean that it was paid for, a wait that was only cut off included. */
@@ -302,7 +308,7 @@ class ContactRequestRunsTest {
             coordinator.start(key, scanned) { end }
             val state = coordinator.state.value
             assertTrue(state.unsettledKeys(setOf("aa")).isEmpty())
-            assertNull(state.answer(key, nothingWaits))
+            assertNull(state.answer(key, Place.ADD_CONTACT, nothingWaits))
             assertTrue(state.notices(setOf("aa")).single().isDelivered)
         }
     }

@@ -322,7 +322,7 @@ internal suspend fun AppContainer.refreshContactRequests(identity: IdentityEntit
 
 /**
  * Runs every sync that can settle what [keys], contacts of [identity], wait for, as the text
- * beside the control asks, and keeps why one of them failed. It is the same refresh as that of
+ * beside the control asks, and keeps at [place] why one of them failed. It is the same refresh as that of
  * the lists, so whichever of them ran, every screen goes by it. Goes on when the screen is left.
  * ← Swift `settleContactRequests`.
  */
@@ -330,6 +330,7 @@ internal suspend fun AppContainer.settleContactRequests(
     identity: IdentityEntity,
     manager: PlatformWalletManager?,
     keys: Collection<ContactRequestCoordinator.Key>,
+    place: ContactRequestCoordinator.Place,
 ) = applicationScope.launch {
     val startedAt = contactRequestCoordinator.state.value.moment
     val wallet = identity.walletId?.let { manager?.wallet(forWalletId = it) }
@@ -339,7 +340,7 @@ internal suspend fun AppContainer.settleContactRequests(
     val result = readContactRequests(identity, manager, settles = true)
     for ((key, waitsForPublic) in isPublic) {
         val failure = result.settleFailure(ContactRequestReads.Key.of(identity), waitsForPublic)
-        contactRequestCoordinator.syncEnded(key, failure, startedAt)
+        contactRequestCoordinator.syncEnded(key, place, failure, startedAt)
     }
 }.join()
 
