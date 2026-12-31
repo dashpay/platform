@@ -5,8 +5,8 @@
  * controls they name, which are this app's.
  *
  * Whether a payment went out is Rust's to say (`delivery`). This only reads it:
- * where nothing says that a call sent nothing, it counts as possibly sent, and
- * the app then never offers a new one.
+ * where nothing says that a call sent nothing, it counts as possibly sent. That
+ * is text alone: what is offered next is the wallet's to say (`contactStanding.ts`).
  */
 import {
   isDashSdkError,
@@ -78,9 +78,31 @@ export const KEY_EXCHANGE_REQUEST_PENDING_MESSAGE =
 export const PUBLIC_REQUEST_UNCONFIRMED_MESSAGE =
   'This request may have gone through; it is being checked. The next sync settles it.';
 
-export const HOLDS_UNAVAILABLE_MESSAGE =
+/** Where the wallet could not say how the requests to a contact stand. */
+export const STANDING_UNKNOWN_MESSAGE =
   'Could not read whether a private request to this contact is pending. Sync private requests to ' +
   'check again.';
+
+/** Where the wallet does not name the request it waits for. */
+export const EARLIER_UNSETTLED_MESSAGE =
+  'An earlier request to this contact is not settled yet. Sync private requests to check.';
+
+export const NOT_READ_YET_MESSAGE =
+  'The wallet has not read all requests to this contact yet. Sync private requests first.';
+
+/** Said where nobody tapped anything yet. */
+export const HAS_OUR_REQUEST_MESSAGE =
+  'This contact already has a request from you.';
+
+/** Of a rotation that may have been sent, once nothing is on its way. The page says when the last one was sent. */
+export const ROTATION_SETTLED_MESSAGE =
+  'Nothing is on its way to this contact any more. Check when the last private address was sent ' +
+  'before you send another: each one sent is paid for.';
+
+/** Of a request that was refused for an earlier one, once that is settled. */
+export const EARLIER_SETTLED_MESSAGE =
+  'Nothing new was sent, because an earlier request to this contact was not settled. It is now, ' +
+  'so you can try again.';
 
 export const SETTING_UP_PRIVATE_PAYMENTS_MESSAGE =
   "Setting up this wallet's private payments. Contact requests wait until it finishes.";
@@ -223,12 +245,18 @@ export type ContactRequestOutcome =
    */
   | { kind: 'failed'; message: string; isCodeOver?: true };
 
-/** Whether the contact may have the request, so that no new one may be offered. */
+/** Whether the contact may have the request. */
 export function mayHaveBeenSent(outcome: ContactRequestOutcome): boolean {
   return (
     outcome.kind === 'mayHaveGoneThrough' || outcome.kind === 'paidNotReadBack'
   );
 }
+
+/** Whether it says that a request, this one or an earlier one, may be on its way. */
+export const isUnsettledOutcome = (outcome: ContactRequestOutcome): boolean =>
+  mayHaveBeenSent(outcome) ||
+  outcome.kind === 'anotherRequestPending' ||
+  outcome.kind === 'publicRequestUnconfirmed';
 
 /** The outcome of an attempt that sent nothing. */
 function refusalOf(error: unknown): ContactRequestOutcome {

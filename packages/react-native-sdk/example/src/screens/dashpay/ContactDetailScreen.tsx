@@ -97,7 +97,7 @@ export function ContactDetailScreen({ params }: ScreenProps) {
     <>
       <Section
         title="Contact"
-        note="The contact this screen is about. The session's identityId is ours. Check asks the wallet how your latest request to them went: where it went through a key exchange, Private address follows below."
+        note="The contact this screen is about. The session's identityId is ours. The page asks the wallet how your latest request to them went, as it opens and whenever a sync ended: where it went through a key exchange, Private address follows below. Check asks once more."
       >
         <TextField
           testID="contact-contactId-input"
@@ -115,7 +115,7 @@ export function ContactDetailScreen({ params }: ScreenProps) {
         </Buttons>
       </Section>
 
-      <RotationSection pair={pair} isChecking={isChecking} />
+      <RotationSection pair={pair} />
 
       <Action
         call="setContactInfo"

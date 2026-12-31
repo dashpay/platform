@@ -16,14 +16,14 @@ import {
 import type { StoredContactRequest } from '@dashevo/react-native-sdk';
 import { errorText } from './contactRequestOutcomes';
 import { contactRequests, untilDeleted } from './contactRequests';
+import { thenAskShown } from './contactRequestWatch';
 import {
   BLOCKED_MESSAGE,
-  dashPayPassEnd,
-  hasFailed,
   NOT_COMPLETE_MESSAGE,
   outcomeOfRead,
   readOlderPrivateRequests,
   readRequestsThroughKeyExchanges,
+  runSettlingShieldedPass,
   shownRead,
   unreadPublic,
 } from './refresh';
@@ -360,7 +360,8 @@ export const contactRequestReads = {
    * sync first, as it settles a public request awaiting its outcome, then both
    * private stores, then the stored rows. The public requests are read by
    * themselves every time: the DashPay sync does not say which identities it did
-   * not reach. Goes on when the screen is left.
+   * not reach. Where a request of this app may still be on its way, which the list
+   * says, a shielded pass settles it (`settleRequests`). Goes on when the screen is left.
    * Returns what each call ended with. Never rejects.
    */
   async refresh(
@@ -375,9 +376,10 @@ export const contactRequestReads = {
     const unread: (UnreadContactRequests | null)[] = [];
     let readFor: string[] = [];
     let missingOf: Record<string, Incomplete> = {};
-    let isAsked = false;
     try {
-      const dashPay = await outcomeOfRead(() => dashPaySyncNow(managerId));
+      const dashPay = await outcomeOfRead(() =>
+        thenAskShown(() => dashPaySyncNow(managerId)),
+      );
       calls.dashPaySyncNow = shownRead(dashPay);
 
       // Taken before the reads, which read for no other.
@@ -390,7 +392,7 @@ export const contactRequestReads = {
           : [];
 
       const publicRequests = await outcomeOfRead(() =>
-        syncContactRequestsReporting(managerId, walletId),
+        thenAskShown(() => syncContactRequestsReporting(managerId, walletId)),
       );
       calls.syncContactRequestsReporting = shownRead(publicRequests);
       const left = unreadPublic(publicRequests);
@@ -404,6 +406,11 @@ export const contactRequestReads = {
 
       const older = await readOlderPrivateRequests(managerId, walletId);
       calls.syncPrivateContactRequests = shownRead(older.outcome);
+      if (contactRequests.waitsForOne(walletId)) {
+        calls.syncShieldedNow = {
+          failure: await runSettlingShieldedPass(managerId),
+        };
+      }
       const throughKeyExchanges = await readRequestsThroughKeyExchanges(
         managerId,
         walletId,
@@ -412,12 +419,6 @@ export const contactRequestReads = {
         throughKeyExchanges.outcome,
       );
       unread.push(older.unread, throughKeyExchanges.unread);
-      isAsked =
-        left.all === null &&
-        missingOf[identityId.toLowerCase()]?.hasFailed !== true &&
-        'report' in dashPay &&
-        dashPayPassEnd(dashPay.report) === 'ran' &&
-        ![older.outcome, throughKeyExchanges.outcome].some(hasFailed);
 
       for (const owner of new Set([...readFor, identityId.toLowerCase()])) {
         if (!isSameWallet()) {
@@ -446,12 +447,6 @@ export const contactRequestReads = {
       }
       setRunning(wallet, -1);
     }
-    await contactRequests.refreshed(
-      { managerId, walletId, identityId },
-      incompleteOf(unread) === null &&
-        missingOf[identityId.toLowerCase()] === undefined,
-      () => isAsked && isSameWallet(),
-    );
     return calls;
   },
 

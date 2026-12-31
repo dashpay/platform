@@ -8,8 +8,8 @@
  *
  * `AcceptRequest` accepts the way Rust says the sender is reached, as the
  * reference apps do. The older accept that replies the way the request came is
- * `acceptContactRequest` on DashPay > Contacts. While a request through a key
- * exchange of the pair runs, or may be paid for, the other buttons here make no
+ * `acceptContactRequest` on DashPay > Contacts. While a call for the pair runs, or
+ * the wallet says that a request is not settled, the other buttons here make no
  * call, and their output says so. Both accepts are paid from the shielded balance
  * and ask first.
  */
@@ -69,7 +69,7 @@ export function ContactRequestScreen({ params }: ScreenProps) {
 
       <Section
         title="Guards"
-        note="While either is true, the wallet refuses another request or acceptance to the pair: show it as pending and offer neither."
+        note="They name the request that a pair waits for. Whether one can be sent is the answer of latestContactRequests (DashPay > Contacts), which every control here follows."
       />
 
       <Action
@@ -131,7 +131,7 @@ function IncomingRequestActions({
         noteOf={olderAcceptNote}
         run={async () => {
           await accept.ask(pair, async () => true);
-          return contactRequests.unlessBusy(pair, () =>
+          return contactRequests.track({ kind: 'older', pair }, () =>
             acceptPrivateContactRequest(
               managerId,
               walletId,

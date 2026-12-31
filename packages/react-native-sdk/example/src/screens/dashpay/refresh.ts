@@ -21,7 +21,8 @@ import type {
   PrivateContactSyncReport,
 } from '@dashevo/react-native-sdk';
 import { errorToJson } from '../../format';
-import { contactRequests } from './contactRequests';
+import { contactRequests, untilDeleted } from './contactRequests';
+import { thenAskShown } from './contactRequestWatch';
 import {
   errorText,
   MISSING_RECOVERY_PHRASE_MESSAGE,
@@ -85,11 +86,6 @@ function unsavedNotice(kind: string, identities: number): string {
 
 /** What one of the reads ended with. */
 export type Outcome<T> = { report: T } | { error: unknown };
-
-/** Whether it failed. That a network has no such requests yet is no failure. */
-export const hasFailed = (outcome: Outcome<unknown>) =>
-  'error' in outcome &&
-  walletCode(outcome.error) !== WALLET_CODES.protocolVersionNotActive;
 
 export async function outcomeOfRead<T>(
   run: () => Promise<T>,
@@ -206,7 +202,7 @@ export async function readOlderPrivateRequests(
   walletId: string,
 ) {
   const outcome = await outcomeOfRead(() =>
-    syncPrivateContactRequests(managerId, walletId),
+    thenAskShown(() => syncPrivateContactRequests(managerId, walletId)),
   );
   return { outcome, unread: unreadOlderPrivate(outcome) };
 }
@@ -220,10 +216,15 @@ export async function readRequestsThroughKeyExchanges(
   managerId: string,
   walletId: string,
 ) {
+  const isSameWallet = untilDeleted(walletId);
   const outcome = await outcomeOfRead(() =>
-    syncKeyExchangeContactRequests(managerId, walletId),
+    thenAskShown(() => syncKeyExchangeContactRequests(managerId, walletId)),
   );
-  if ('report' in outcome && outcome.report?.disposition === 'complete') {
+  if (
+    'report' in outcome &&
+    outcome.report?.disposition === 'complete' &&
+    isSameWallet()
+  ) {
     contactRequests.wereRead(managerId, walletId);
   }
   return { outcome, unread: unreadThroughKeyExchanges(outcome) };
@@ -237,7 +238,7 @@ const PASS_WAIT_MS = 60_000;
 type PassEnd = 'ran' | 'failed' | 'notRun';
 
 /** How the DashPay sync went that answered with `summary`. */
-export function dashPayPassEnd(
+function dashPayPassEnd(
   summary: DashPaySyncSummary | undefined,
 ): PassEnd {
   if (
@@ -277,14 +278,13 @@ async function shieldedPass(managerId: string): Promise<PassEnd> {
 /**
  * Runs one pass of a sync that also recurs by itself: while a pass runs, `pass`
  * starts none and returns at once. So it waits for that one first, and tries once
- * more where another one began before its own could. Returns whether its own ran and
- * failed for no wallet, as far as the package tells: what the pass left is for the
- * wallet to say. Never rejects.
+ * more where another one began before its own could. `stillRuns`: one runs after all
+ * that waiting. Never rejects.
  */
 async function runPass(
   isSyncing: () => Promise<boolean>,
   pass: () => Promise<PassEnd>,
-): Promise<boolean> {
+): Promise<Outcome<PassEnd | 'stillRuns'>> {
   const until = Date.now() + PASS_WAIT_MS;
   /** Whether none runs any more. */
   const isFree = async (): Promise<boolean> => {
@@ -297,16 +297,41 @@ async function runPass(
     return true;
   };
   await isFree();
-  let end = await outcomeOfRead(pass);
+  let end: Outcome<PassEnd | 'stillRuns'> = await outcomeOfRead(pass);
   if ('report' in end && end.report === 'notRun' && (await isFree())) {
     end = await outcomeOfRead(pass);
   }
-  return (await isFree()) && 'report' in end && end.report === 'ran';
+  return (await isFree()) || 'error' in end ? end : { report: 'stillRuns' };
+}
+
+/**
+ * The shielded pass that settles a request which was read back: the wallet drops the
+ * record of its payment as a pass begins, so one that began before that read is of no
+ * use. Returns why it did not run to its end, or `null`. Never rejects.
+ */
+export async function runSettlingShieldedPass(
+  managerId: string,
+): Promise<string | null> {
+  const end = await runPass(
+    () => isShieldedSyncing(managerId),
+    () => shieldedPass(managerId),
+  );
+  if ('error' in end) {
+    return `The shielded sync failed: ${errorText(end.error)}`;
+  }
+  switch (end.report) {
+    case 'stillRuns':
+      return 'The shielded sync is still running. What this contact waits for can only clear once it has ended.';
+    case 'notRun':
+      return 'The shielded sync did not run to its end. What this contact waits for can only clear once it has.';
+    default:
+      return null;
+  }
 }
 
 /**
  * Runs every sync that can settle a request to a contact, of any kind. Ask the
- * wallet what it holds after this, not before it ended. The order matters:
+ * wallet how the requests stand after this, not before it ended. The order matters:
  *
  * 1. The DashPay sync settles a public request.
  * 2. The read of the older private store finds one of those that landed, which the
@@ -316,22 +341,19 @@ async function runPass(
  * 4. The read of the requests through key exchanges has to reach the block of the
  *    last payment that the shielded sync found.
  *
- * `notice` is what the two reads left that the user should know, or `null`.
- * `isAsked`: none of the four failed (`contactRequests.readHolds`).
+ * Returns what the two reads left that the user should know, else why the shielded
+ * sync did not end, or `null`.
  */
 export async function settleRequests(
   managerId: string,
   walletId: string,
-): Promise<{ notice: string | null; isAsked: boolean }> {
-  const dashPayRan = await runPass(
+): Promise<string | null> {
+  await runPass(
     () => isDashPaySyncing(managerId),
     async () => dashPayPassEnd(await dashPaySyncNow(managerId)),
   );
   const older = await readOlderPrivateRequests(managerId, walletId);
-  const shieldedRan = await runPass(
-    () => isShieldedSyncing(managerId),
-    () => shieldedPass(managerId),
-  );
+  const shieldedFailure = await runSettlingShieldedPass(managerId);
   const throughKeyExchanges = await readRequestsThroughKeyExchanges(
     managerId,
     walletId,
@@ -339,12 +361,7 @@ export async function settleRequests(
   const notices = [older.unread, throughKeyExchanges.unread]
     .filter(entry => entry !== null)
     .map(entry => entry.notice);
-  return {
-    notice: notices.length === 0 ? null : [...new Set(notices)].join('\n'),
-    isAsked:
-      dashPayRan &&
-      shieldedRan &&
-      !hasFailed(older.outcome) &&
-      !hasFailed(throughKeyExchanges.outcome),
-  };
+  return notices.length === 0
+    ? shieldedFailure
+    : [...new Set(notices)].join('\n');
 }

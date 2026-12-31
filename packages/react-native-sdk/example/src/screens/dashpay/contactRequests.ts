@@ -1,47 +1,48 @@
 /**
- * The app's requests through a key exchange while they run, how they ended, and
- * what the wallet holds for each pair: first requests, replies and rotations.
+ * The app's contact requests while they run, how they ended, and what the wallet said
+ * of each pair: first requests, replies and rotations.
  *
- * Each one pays. It reads the network for up to half a minute and then proves
- * for about another, so a screen that is left meanwhile must neither stop it,
- * nor start a second one, nor lose how it ended. So this store lives outside
- * the React tree, as long as the JavaScript bundle: one request runs at a time
- * for a pair, whatever its kind, and every screen that offers one reads what is
- * offered here (`offersOf`). Whether a request may be sent at all stays the
- * wallet's to say. ← KotlinExampleApp's `ContactRequestCoordinator`,
- * SwiftExampleApp's `ContactRequestActivity`.
+ * One through a key exchange pays. It reads the network for up to half a minute and
+ * then proves for about another, so a screen that is left meanwhile must neither stop
+ * it, nor start a second one, nor lose how it ended. So this store lives outside
+ * the React tree, as long as the JavaScript bundle, and every screen that offers one
+ * reads here what is offered (`offersOf`). That a call of this session still runs is
+ * the only thing the app holds a contact for. Everything else is the wallet's answer
+ * (`contactStanding.ts`), and how the last call ended is kept as text alone.
+ * ← SwiftExampleApp's `ContactRequestActivity`.
  *
- * Lost with the bundle (a reload, the end of the app): Rust's saved payment
- * decides then.
+ * Lost with the bundle (a reload, the end of the app): the wallet knows of a payment
+ * that may still land.
  */
 import { useSyncExternalStore } from 'react';
-import type { KeyExchangeRequestFromCode } from '@dashevo/react-native-sdk';
+import type {
+  KeyExchangeRequestFromCode,
+  LatestContactRequests,
+} from '@dashevo/react-native-sdk';
 import {
-  allowsSubmission,
-  canRotate,
-  hasOurRequest,
-  holdsMessage,
-  isAwaitingOutcome,
-  isKnownToHold,
-  isPending,
-  isSettled,
-  NO_HOLDS_READ,
-  allowsKeyExchangeRetry,
-  readPairHolds,
-  withOutcome,
-} from './contactRequestHolds';
-import type { PairHolds } from './contactRequestHolds';
-import {
+  ALREADY_SENT_MESSAGE,
+  EARLIER_SETTLED_MESSAGE,
+  isUnsettledOutcome,
   mayHaveBeenSent,
   outcomeOf,
   PRIVATE_MAY_HAVE_GONE_THROUGH_MESSAGE,
   reasonOf,
+  ROTATION_SETTLED_MESSAGE,
   SENT_WITH_CODE_PROOF_MESSAGE,
   SENT_WITHOUT_CODE_PROOF_MESSAGE,
   textOf,
 } from './contactRequestOutcomes';
 import type { ContactRequestOutcome } from './contactRequestOutcomes';
 import type { ContactPair, RouteRead } from './contactRequestRoutes';
+import {
+  askWallet,
+  isSettled,
+  offersRotation,
+  offersSubmission,
+  standingFrom,
+  waitOf,
+} from './contactStanding';
+import type { ContactStanding, WalletAnswer } from './contactStanding';
 
 export type RequestKind = 'first' | 'reply' | 'rotation';
 
@@ -51,18 +52,24 @@ export interface ContactRequest {
   kind: RequestKind;
   /** What a text calls the contact. */
   contactName: string;
-  /** The shielded account that pays. */
-  account: number;
-  /** The label that goes out with a first request or a rotation. */
-  accountLabel?: string;
-  /**
-   * The contact code that a first request is sent from, which takes no label. It has a
-   * key in it, so it is for the call alone: never shown or logged.
-   */
-  code?: string;
-  /** The user asked the wallet again about one that is held. Never for a rotation. */
-  isRetry: boolean;
 }
+
+/** A call of an older kind. What came of it is for its own button to say. */
+export interface OlderCall {
+  pair: ContactPair;
+  kind: 'older';
+}
+
+/** What became of a request whose end was not known, or that was refused for an earlier one. */
+export type Settled =
+  /** It may have been sent, and the wallet has it. */
+  | 'arrived'
+  /** It was refused, and the wallet has the earlier one. */
+  | 'arrivedBefore'
+  /** It may have been sent, and nothing is on its way any more. */
+  | 'notFound'
+  /** It was refused for an earlier one that is over. */
+  | 'free';
 
 export type RequestEnd =
   /**
@@ -79,10 +86,7 @@ export type RequestEnd =
    * read had failed, and a later one did not.
    */
   | { kind: 'notSent'; reason: string | null; route: RouteRead | null }
-  /**
-   * The send or the accept was called and threw. `isHeld`: the wallet's read
-   * made since holds the pair, so that hold says how the payment stands.
-   */
+  /** The send or the accept was called and threw. */
   | {
       kind: 'failed';
       outcome: ContactRequestOutcome;
@@ -90,8 +94,12 @@ export type RequestEnd =
       reason: string;
       /** The whole text of it. */
       text: string;
-      isHeld: boolean;
-    };
+    }
+  /**
+   * It ended as `failed` with a text that a request may be on its way, and the wallet
+   * said since that none is. What became of it takes the place of that text.
+   */
+  | { kind: 'settled'; as: Settled };
 
 /** The last request of a pair that ended. `isTold`: the user has seen it. */
 export interface EndedRequest {
@@ -101,51 +109,35 @@ export interface EndedRequest {
 }
 
 export interface ContactRequestsState {
-  running: Readonly<Record<string, ContactRequest>>;
+  running: Readonly<Record<string, ContactRequest | OlderCall>>;
   ended: Readonly<Record<string, EndedRequest>>;
-  holds: Readonly<Record<string, PairHolds>>;
+  answers: Readonly<Record<string, WalletAnswer>>;
   /**
    * How often what a read that failed left to say was over since the app was
    * started, by wallet: the requests were read, or one of them arrived.
    */
   reads: Readonly<Record<string, number>>;
-  /**
-   * The pairs whose first request or reply may be paid for, until one ended as
-   * arrived, or the wallet has the request or, asked again, says that nothing is
-   * on its way (`endedByWallet`). Only asking the wallet again is offered
-   * meanwhile, however often that fails: an attempt that sent nothing says nothing
-   * about the payment before it, and neither does a hold that is gone. Each with
-   * all that went out with it: that same request is what the wallet is asked about
-   * again.
-   */
-  unsettled: ReadonlyMap<string, ContactRequest>;
-  /**
-   * The pairs whose rotation may be paid for while the wallet holds nothing for
-   * it. A repeated one pays again, so none starts there until the wallet, asked
-   * again, says that nothing is on its way (`endedByWallet`).
-   */
-  unsettledRotations: ReadonlySet<string>;
 }
 
 const initial: ContactRequestsState = {
   running: {},
   ended: {},
-  holds: {},
+  answers: {},
   reads: {},
-  unsettled: new Map(),
-  unsettledRotations: new Set(),
 };
 
 let state = initial;
-/** Counts the starts and ends of each pair: a read of its holds made across one says nothing. */
-const changes = new Map<string, number>();
-/** Counts the reads of holds: one that began before another whose answer is shown says nothing new. */
-let readCount = 0;
-/** The last read whose answer counts, by pair. */
-const lastReads = new Map<string, number>();
+/** Counts the calls of each pair as they begin and end. */
+const calls = new Map<string, number>();
 /** Counts the deletions of each wallet (`untilDeleted`). */
 const deletions = new Map<string, number>();
+/** The questions the wallet has not answered yet, by pair. */
+const asking = new Map<
+  string,
+  { next: ContactPair | null; answered: Promise<void> }
+>();
 const listeners = new Set<() => void>();
+const endListeners = new Set<() => void>();
 
 function update(
   change: (current: ContactRequestsState) => ContactRequestsState,
@@ -172,10 +164,10 @@ export function useContactRequests(): ContactRequestsState {
 
 /**
  * A pair by its wallet and its two ids, which may be typed in either letter case.
- * An identity can be loaded in two wallets, and what one of them sends or holds
+ * An identity can be loaded in two wallets, and what one of them sends or answers
  * says nothing of the other. Not by its manager: that gets a new id each time it is
- * opened, and what may be paid for must not be forgotten then. Two that are open at
- * once are of two networks, which share no identity.
+ * opened, and a call goes on then. Two that are open at once are of two networks,
+ * which share no identity.
  */
 export function pairKey(
   pair: Pick<ContactPair, 'walletId' | 'identityId' | 'contactId'>,
@@ -184,6 +176,9 @@ export function pairKey(
     .map(id => id.trim().toLowerCase())
     .join('|');
 }
+
+/** What the keys of the pairs of a wallet start with. */
+const keysOfWallet = (walletId: string) => `${walletId.trim().toLowerCase()}|`;
 
 /**
  * To be called before something is asked of a wallet over several calls. What it
@@ -198,25 +193,17 @@ export function untilDeleted(walletId: string): () => boolean {
 }
 
 /** An id left empty names no pair. The module refuses such a call before it asks the wallet. */
-const namesPair = (pair: Pick<ContactPair, 'identityId' | 'contactId'>) =>
+const namesPair = (pair: ContactPair) =>
   pair.identityId.trim() !== '' && pair.contactId.trim() !== '';
 
 function without<T>(
   entries: Readonly<Record<string, T>>,
-  key: string,
+  isLeftOut: (key: string) => boolean,
 ): Readonly<Record<string, T>> {
-  const rest = { ...entries };
-  delete rest[key];
-  return rest;
+  return Object.fromEntries(
+    Object.entries(entries).filter(([key]) => !isLeftOut(key)),
+  );
 }
-
-const withKey = (keys: ReadonlySet<string>, key: string) =>
-  new Set([...keys, key]);
-
-const withoutUnsettled = (
-  unsettled: ReadonlyMap<string, ContactRequest>,
-  key: string,
-) => new Map([...unsettled].filter(([kept]) => kept !== key));
 
 const walletKey = (managerId: string, walletId: string) =>
   `${managerId}\n${walletId.toLowerCase()}`;
@@ -237,48 +224,21 @@ const oneMoreRead = (
   [walletKey(managerId, walletId)]: readsOf(current, managerId, walletId) + 1,
 });
 
-export function holdsOf(current: ContactRequestsState, key: string): PairHolds {
-  return current.holds[key] ?? NO_HOLDS_READ;
-}
-
-/** Whether a first request or a reply of the pair may be paid for. */
-export function isUnsettled(
+/** How the wallet says that the requests of the pair stand. */
+export const standingOf = (
   current: ContactRequestsState,
   key: string,
-): boolean {
-  return current.unsettled.has(key);
-}
+): ContactStanding => standingFrom(current.answers[key]);
 
-/**
- * The first request or the reply of the pair that this app sent and that may be
- * paid for, as it went out, or `null` where it knows of none, as after a restart
- * or for one that the wallet refused. Only this one is asked about again: one
- * built anew from a form or a list could be another one than the wallet holds.
- */
-export function heldRequest(
+/** How the latest requests of the pair went, as the wallet last said. For what a page shows of the past, never for a control. */
+export const lastKnownOf = (
   current: ContactRequestsState,
   key: string,
-): ContactRequest | null {
-  return current.unsettled.get(key) ?? null;
-}
-
-const isDelivered = (end: RequestEnd) =>
-  end.kind === 'sent' || end.kind === 'alreadySent';
-
-/**
- * Whether it was refused because another request to the contact may be in flight.
- * The screens say so, and offer nothing that sends beside it (`offersOf`).
- */
-const isRefusedAsPending = (ended: EndedRequest | undefined) =>
-  ended?.end.kind === 'failed' &&
-  ended.end.outcome.kind === 'anotherRequestPending';
+): LatestContactRequests | null => current.answers[key]?.known ?? null;
 
 /** Whether how it ended says of this request, or of the one it was refused for, that it may be on its way. */
-export const saysThatOneMayBeSent = ({ end }: EndedRequest) =>
-  end.kind === 'failed' &&
-  (mayHaveBeenSent(end.outcome) ||
-    end.outcome.kind === 'anotherRequestPending' ||
-    end.outcome.kind === 'publicRequestUnconfirmed');
+export const isUnsettled = ({ end }: EndedRequest): boolean =>
+  end.kind === 'failed' && isUnsettledOutcome(end.outcome);
 
 /** Whether it was refused as the contact code it was sent from names somebody else now. */
 export const saysThatCodeIsOver = (ended: EndedRequest | undefined) =>
@@ -286,138 +246,65 @@ export const saysThatCodeIsOver = (ended: EndedRequest | undefined) =>
   ended.end.outcome.kind === 'failed' &&
   ended.end.outcome.isCodeOver === true;
 
-/** Whether it was refused for another request, of any kind, that may be on its way. */
-export const isRefusedForAnother = (ended: EndedRequest | undefined) =>
-  isRefusedAsPending(ended) ||
-  (ended?.end.kind === 'failed' &&
-    ended.end.outcome.kind === 'publicRequestUnconfirmed');
-
 /**
- * After the wallet was asked again since the last request of the pair ended: once
- * it says that nothing to the contact is on its way, that one is not either,
- * whatever was told when it ended. The read made as it ended does not count: what
- * was told is the answer to a tap that can pay, and has to be seen first. One that
- * landed is told by `settledByRead`, which comes before this.
+ * The wallet, asked since the last call for the pair ended, answered `latest`. Where that
+ * says that nothing is on its way any more, no text may go on saying that something is.
+ * ← SwiftExampleApp's `UnsettledAttempt.ending`.
  */
-function endedByWallet(
+function settledBy(
   current: ContactRequestsState,
   key: string,
-  holds: PairHolds,
+  latest: LatestContactRequests,
 ): ContactRequestsState {
-  if (!isSettled(holds)) {
+  const last = current.ended[key];
+  if (
+    last?.end.kind !== 'failed' ||
+    !isUnsettled(last) ||
+    !isSettled(latest)
+  ) {
     return current;
   }
-  const last = current.ended[key];
-  const isOver = last !== undefined && saysThatOneMayBeSent(last);
+  const { request, end } = last;
+  // That the contact has one says nothing of another, nor an older one of one through a
+  // key exchange.
+  const arrived = request.kind !== 'rotation' && latest.sent === 'keyExchange';
+  const as: Settled = mayHaveBeenSent(end.outcome)
+    ? arrived
+      ? 'arrived'
+      : 'notFound'
+    : arrived
+    ? 'arrivedBefore'
+    : 'free';
+  const { managerId, walletId } = request.pair;
   return {
     ...current,
-    unsettled: withoutUnsettled(current.unsettled, key),
-    ended: isOver ? without(current.ended, key) : current.ended,
-    unsettledRotations: new Set(
-      [...current.unsettledRotations].filter(kept => kept !== key),
-    ),
+    ended: {
+      ...current.ended,
+      [key]: { request, end: { kind: 'settled', as }, isTold: false },
+    },
+    reads: arrived ? oneMoreRead(current, managerId, walletId) : current.reads,
   };
-}
-
-/**
- * What is left to say of a pair after a read of what the wallet holds for it, so
- * that no text says that a request may be in flight once the wallet knows better:
- *
- * - The wallet has our request. There is nothing left to wait for. One that may
- *   have been paid for, or that the wallet held, was sent. One it did not hold was
- *   there before, and the send that was refused for it paid nothing.
- * - It ended the hold that a refusal was about. Only where the wallet was asked
- *   (`isAsked`, see `readHolds`).
- */
-function settledByRead(
-  current: ContactRequestsState,
-  key: string,
-  holds: PairHolds,
-  isAsked: boolean,
-): ContactRequestsState {
-  const last = current.ended[key];
-  const isRefused = isRefusedAsPending(last);
-  if (hasOurRequest(holds)) {
-    const waited = current.unsettled.get(key);
-    const refused =
-      isRefused && last?.request.kind !== 'rotation' ? last : undefined;
-    const request = waited ?? refused?.request;
-    current = {
-      ...current,
-      unsettled: withoutUnsettled(current.unsettled, key),
-    };
-    if (request !== undefined) {
-      const wasHeld =
-        waited !== undefined ||
-        (refused?.end.kind === 'failed' && refused.end.isHeld);
-      const { managerId, walletId } = request.pair;
-      const end = { kind: wasHeld ? 'sent' : 'alreadySent' } as const;
-      return {
-        ...current,
-        ended: { ...current.ended, [key]: { request, end, isTold: false } },
-        reads: oneMoreRead(current, managerId, walletId),
-      };
-    }
-  }
-  if (last?.end.kind !== 'failed' || !isRefusedForAnother(last)) {
-    return current;
-  }
-  if (isKnownToHold(holds) && !last.end.isHeld) {
-    const held = { ...last, end: { ...last.end, isHeld: true } };
-    return { ...current, ended: { ...current.ended, [key]: held } };
-  }
-  return isAsked &&
-    last.end.isHeld &&
-    holds.read === 'read' &&
-    !isKnownToHold(holds)
-    ? { ...current, ended: without(current.ended, key) }
-    : current;
-}
-
-/** Whether a rotation may be paid for, or was refused for another request that may be on its way. */
-function isRotationUnsettled(
-  current: ContactRequestsState,
-  key: string,
-): boolean {
-  const last = current.ended[key];
-  return (
-    current.unsettledRotations.has(key) ||
-    (last?.request.kind === 'rotation' && saysThatOneMayBeSent(last))
-  );
 }
 
 export interface RequestOffers {
   /** A first request or an accept. */
   submit: boolean;
-  /** Asking the wallet again about the request that may be paid for (`heldRequest`). */
-  retry: boolean;
   rotation: boolean;
 }
 
 /**
- * What may be offered for a pair, by what the wallet holds and this app's own
- * requests. Nothing while one runs: the wallet holds that pair too, so its hold
- * alone cannot tell the two apart. Nor what was refused last for another request
- * that may be in flight, also where the wallet shows no hold: the screen says so,
- * until the requests were read (`forget`).
+ * What may be offered for a pair: what the wallet's answer allows. Nothing while a call of
+ * the app for it runs: the wallet waits for that one too, and cannot tell the two apart.
  */
 export function offersOf(
   current: ContactRequestsState,
   key: string,
 ): RequestOffers {
-  if (current.running[key] !== undefined) {
-    return { submit: false, retry: false, rotation: false };
-  }
-  const holds = holdsOf(current, key);
-  const isFree = allowsSubmission(holds);
-  const held = heldRequest(current, key);
-  const last = current.ended[key];
-  const refused = isRefusedForAnother(last) ? last?.request.kind : null;
+  const standing = standingOf(current, key);
+  const isIdle = current.running[key] === undefined;
   return {
-    submit:
-      isFree && held === null && (refused === null || refused === 'rotation'),
-    retry: held !== null && allowsKeyExchangeRetry(holds),
-    rotation: isFree && canRotate(holds) && !isRotationUnsettled(current, key),
+    submit: isIdle && offersSubmission(standing),
+    rotation: isIdle && offersRotation(standing),
   };
 }
 
@@ -425,12 +312,11 @@ const noun = (request: ContactRequest) =>
   request.kind === 'reply' ? 'private reply' : 'private request';
 
 /** What a request that runs says. */
-export function runningMessage(request: ContactRequest): string {
-  return (
-    `Sending your ${noun(request)} to ${
-      request.contactName
-    }. This takes a minute or two, and ` + 'goes on if you leave this page.'
-  );
+export function runningMessage(request: ContactRequest | OlderCall): string {
+  return request.kind === 'older'
+    ? 'A request to this contact is being sent.'
+    : `Sending your ${noun(request)} to ${request.contactName}. This takes a ` +
+        'minute or two, and goes on if you leave this page.';
 }
 
 /** How a request that was sent from a contact code went out, or `null` for every other. */
@@ -445,9 +331,30 @@ export function sentFromCodeMessage(
     : SENT_WITHOUT_CODE_PROOF_MESSAGE;
 }
 
+const subjectOf = (request: ContactRequest) =>
+  `Your ${noun(request)} to ${request.contactName}`;
+
+/** What became of `request`, on a screen about its contact. */
+export function settledMessage(request: ContactRequest, as: Settled): string {
+  switch (as) {
+    case 'arrived':
+      return `${subjectOf(request)} was sent.`;
+    case 'arrivedBefore':
+      return ALREADY_SENT_MESSAGE;
+    case 'notFound':
+      return request.kind === 'rotation'
+        ? ROTATION_SETTLED_MESSAGE
+        : `${subjectOf(
+            request,
+          )} did not arrive, and nothing is on its way any more. You can send it again.`;
+    case 'free':
+      return EARLIER_SETTLED_MESSAGE;
+  }
+}
+
 /** The whole of how a request ended, for a place that shows nothing else about the contact. */
 export function endMessage({ request, end }: EndedRequest): string {
-  const subject = `Your ${noun(request)} to ${request.contactName}`;
+  const subject = subjectOf(request);
   switch (end.kind) {
     case 'sent': {
       const how = sentFromCodeMessage(end);
@@ -466,105 +373,96 @@ export function endMessage({ request, end }: EndedRequest): string {
       return end.outcome.kind === 'publicRequestUnconfirmed'
         ? `${subject} was not sent, because an earlier one may have gone through and is being checked. The next sync settles it.`
         : `${subject} was not sent. ${end.reason}`;
+    case 'settled':
+      switch (end.as) {
+        case 'arrivedBefore':
+          return `${subject} had arrived before. Nothing new was sent, and nothing was paid.`;
+        case 'free':
+          return `${subject} was not sent, because an earlier one was not settled. It is now, so you can try again.`;
+        default:
+          return settledMessage(request, end.as);
+      }
   }
 }
 
 /**
- * Why nothing may be sent to the contact now, or `null` when something may. Not where
- * the private payments of the wallet are not restored: the wallet refuses each call
- * then before it pays, and tries again to restore them.
+ * Why nothing may be sent to the contact now, or `null` where the wallet is to say: a call of
+ * the app runs, or the wallet's answer is that an earlier request is not settled. Not where it
+ * was not asked, could not say, or has to restore its private payments: it decides again on
+ * each call, and refuses before it pays.
  */
 function whyBusy(key: string): string | null {
   const running = state.running[key];
   if (running !== undefined) {
     return `${runningMessage(running)} Nothing new was sent.`;
   }
-  if (isUnsettled(state, key)) {
-    return (
-      'A private request to this contact may already be paid for, so nothing new was sent. Check the ' +
-      'contact on DashPay > Add contact, and ask the wallet again there.'
-    );
-  }
-  const last = state.ended[key];
-  if (last?.end.kind === 'failed' && isRefusedForAnother(last)) {
-    return last.end.text;
-  }
-  if (isRotationUnsettled(state, key)) {
-    return (
-      'A new private address for this contact may already be paid for, so nothing new was sent. ' +
-      "Another one can be sent once the wallet says so: press Check on the contact's page."
-    );
-  }
-  // What the wallet was last seen to hold is asked about again only where the
-  // user confirms it. It stands after a read that failed, as on the screens.
-  const holds = holdsOf(state, key);
-  return isPending(holds) || isAwaitingOutcome(holds)
-    ? `${holdsMessage(holds)} Nothing new was sent.`
+  const standing = standingOf(state, key);
+  return standing.kind === 'unsettled'
+    ? `${waitOf(standing)?.text} Nothing new was sent.`
     : null;
 }
 
-function changed(key: string): void {
-  changes.set(key, (changes.get(key) ?? 0) + 1);
+const count = (counts: Map<string, number>, key: string) =>
+  counts.set(key, (counts.get(key) ?? 0) + 1);
+
+/** `answers` with what the wallet said of the pair no longer counted. */
+function outdated(
+  answers: ContactRequestsState['answers'],
+  key: string,
+): ContactRequestsState['answers'] {
+  const answer = answers[key];
+  return answer?.isCurrent
+    ? { ...answers, [key]: { ...answer, isCurrent: false } }
+    : answers;
 }
 
-function begin(key: string, request: ContactRequest): void {
-  changed(key);
+/**
+ * A call for the pair began. What it returns is to be called once it ended: with how, for
+ * one that this store tells of.
+ */
+function begin(
+  key: string,
+  call: ContactRequest | OlderCall,
+): (ended?: EndedRequest) => void {
+  const isSameWallet = untilDeleted(call.pair.walletId);
+  count(calls, key);
   update(current => ({
     ...current,
-    running: { ...current.running, [key]: request },
-    ended: without(current.ended, key),
-    // Asked again is only what may be paid for already.
-    unsettled: request.isRetry
-      ? new Map(current.unsettled).set(key, request)
-      : current.unsettled,
+    running: { ...current.running, [key]: call },
+    ended:
+      call.kind === 'older'
+        ? current.ended
+        : without(current.ended, other => other === key),
+    answers: outdated(current.answers, key),
   }));
+  return ended => {
+    count(calls, key);
+    const { managerId, walletId } = call.pair;
+    update(current => ({
+      running: without(current.running, other => other === key),
+      // What a deleted wallet sent is nothing to tell of one restored in its place.
+      ended:
+        ended !== undefined && isSameWallet()
+          ? { ...current.ended, [key]: ended }
+          : current.ended,
+      answers: outdated(current.answers, key),
+      reads:
+        ended?.end.kind === 'sent' || ended?.end.kind === 'alreadySent'
+          ? oneMoreRead(current, managerId, walletId)
+          : current.reads,
+    }));
+    endListeners.forEach(listener => listener());
+  };
 }
 
-function finish(
-  key: string,
-  request: ContactRequest,
-  answer: RequestEnd,
-  holds: PairHolds,
-): void {
-  changed(key);
-  // What is asked for again was held: this wallet may have paid for it.
-  const end: RequestEnd =
-    request.isRetry && answer.kind === 'alreadySent'
-      ? { ...answer, kind: 'sent' }
-      : answer;
-  const mayBePaid = end.kind === 'failed' && mayHaveBeenSent(end.outcome);
-  const isHeld = end.kind === 'failed' && end.isHeld;
-  const isRotation = request.kind === 'rotation';
-  const { managerId, walletId } = request.pair;
-  update(current => {
-    let { unsettled, reads } = current;
-    if (!isRotation && mayBePaid) {
-      unsettled = new Map(unsettled).set(key, request);
-    } else if (isDelivered(end)) {
-      unsettled = withoutUnsettled(unsettled, key);
-      reads = oneMoreRead(current, managerId, walletId);
-    }
-    const next: ContactRequestsState = {
-      running: without(current.running, key),
-      ended: { ...current.ended, [key]: { request, end, isTold: false } },
-      holds: { ...current.holds, [key]: holds },
-      reads,
-      unsettled,
-      unsettledRotations:
-        isRotation && mayBePaid && !isHeld
-          ? withKey(current.unsettledRotations, key)
-          : current.unsettledRotations,
-    };
-    return settledByRead(next, key, holds, true);
-  });
-}
+const untold = (request: ContactRequest, end: RequestEnd): EndedRequest => ({
+  request,
+  end,
+  isTold: false,
+});
 
 /** How `error` ended a request. `wasCalled`: whether the call that pays was made. */
-function endOfFailure(
-  error: unknown,
-  wasCalled: boolean,
-  isHeld: boolean,
-): RequestEnd {
+function endOfFailure(error: unknown, wasCalled: boolean): RequestEnd {
   const outcome = outcomeOf(error, wasCalled);
   return wasCalled
     ? {
@@ -572,7 +470,6 @@ function endOfFailure(
         outcome,
         reason: reasonOf(outcome, error),
         text: textOf(outcome, error),
-        isHeld,
       }
     : { kind: 'notSent', reason: reasonOf(outcome, error), route: null };
 }
@@ -587,7 +484,6 @@ export function endOfSend(outcome: unknown): RequestEnd {
     outcome: { kind: 'mayHaveGoneThrough' },
     reason: PRIVATE_MAY_HAVE_GONE_THROUGH_MESSAGE,
     text: PRIVATE_MAY_HAVE_GONE_THROUGH_MESSAGE,
-    isHeld: false,
   };
 }
 
@@ -602,8 +498,37 @@ export function endOfSendFromCode(
     : end;
 }
 
+/**
+ * One question about the pair. An answer counts only if no call for it began or ended since,
+ * and the wallet was not deleted.
+ */
+async function askOnce(key: string, pair: ContactPair): Promise<void> {
+  if (state.running[key] !== undefined) {
+    // It is asked once that ended.
+    return;
+  }
+  const at = calls.get(key);
+  const isSameWallet = untilDeleted(pair.walletId);
+  const answer = await askWallet(pair, state.answers[key]);
+  if (calls.get(key) !== at || !isSameWallet()) {
+    return;
+  }
+  update(current => {
+    const next = { ...current, answers: { ...current.answers, [key]: answer } };
+    return answer.latest === null ? next : settledBy(next, key, answer.latest);
+  });
+}
+
 export const contactRequests = {
   current: (): ContactRequestsState => state,
+
+  /** Calls `listener` whenever a call ended. It can have read what changes the answer about any contact. */
+  onEnd(listener: () => void): () => void {
+    endListeners.add(listener);
+    return () => {
+      endListeners.delete(listener);
+    };
+  },
 
   /**
    * Starts `send` for the request's pair, unless what is known now offers none
@@ -617,15 +542,10 @@ export const contactRequests = {
   ): Promise<RequestEnd> | null {
     const key = pairKey(request.pair);
     const offers = offersOf(state, key);
-    const isOffered = {
-      first: request.isRetry ? offers.retry : offers.submit,
-      reply: request.isRetry ? offers.retry : offers.submit,
-      rotation: offers.rotation && !request.isRetry,
-    }[request.kind];
-    if (!isOffered) {
+    if (request.kind === 'rotation' ? !offers.rotation : !offers.submit) {
       return null;
     }
-    begin(key, request);
+    const finish = begin(key, request);
     return (async () => {
       let wasCalled = false;
       let end: RequestEnd;
@@ -634,106 +554,122 @@ export const contactRequests = {
           wasCalled = true;
         });
       } catch (error) {
-        end = endOfFailure(error, wasCalled, false);
+        end = endOfFailure(error, wasCalled);
       }
-      // Read before it counts as ended: whether the wallet holds the pair
-      // decides what is offered next.
-      const before = holdsOf(state, key);
-      const isSameWallet = untilDeleted(request.pair.walletId);
-      const read = await readPairHolds(
-        request.pair,
-        end.kind === 'failed' ? withOutcome(before, end.outcome) : before,
-      );
-      const holds = isSameWallet() ? read : NO_HOLDS_READ;
-      if (end.kind === 'failed') {
-        end = { ...end, isHeld: isKnownToHold(holds) };
-      }
-      finish(key, request, end, holds);
+      finish(untold(request, end));
       return end;
     })();
   },
 
   /**
-   * Makes the one paying `call` of an Action and records it as the request of
-   * its pair, so that no other one starts meanwhile. Rejects without calling
-   * where one runs, or may be paid for already. What the wallet holds is not
-   * read after it, so no screen offers anything for the pair until it is
-   * checked there.
+   * Makes `call`, one of an Action, and records it as the call that runs for its pair, so
+   * that no other one starts meanwhile. How it ended is told by its own output, and with
+   * `endOf` on the screens about the contact too. Rejects without calling where `whyBusy`
+   * says so.
    */
   track<T>(
-    request: ContactRequest,
+    request: ContactRequest | OlderCall,
     call: () => Promise<T>,
-    endOf: (value: T) => RequestEnd,
+    endOf?: (value: T) => RequestEnd,
   ): Promise<T> {
-    if (!namesPair(request.pair)) {
+    const { pair } = request;
+    return contactRequests.unlessBusy(pair, () => {
+      if (!namesPair(pair)) {
+        return call();
+      }
+      const finish = begin(pairKey(pair), request);
+      const end = (how: () => RequestEnd | undefined) => {
+        const ended = how();
+        finish(
+          ended === undefined || request.kind === 'older'
+            ? undefined
+            : untold(request, ended),
+        );
+      };
+      const promise = (async () => call())();
+      promise.then(
+        value => end(() => endOf?.(value)),
+        error => end(() => endOfFailure(error, true)),
+      );
+      return promise;
+    });
+  },
+
+  /**
+   * Makes `call` unless `whyBusy` says why not. No screen may have asked the wallet since it
+   * said that a request is not settled, so it is asked again before the call is refused.
+   */
+  unlessBusy<T>(pair: ContactPair, call: () => Promise<T>): Promise<T> {
+    if (!namesPair(pair)) {
       return call();
     }
-    const key = pairKey(request.pair);
-    const refusal = whyBusy(key);
-    if (refusal !== null) {
-      return Promise.reject(new Error(refusal));
-    }
-    begin(key, request);
-    const settle = (end: RequestEnd) =>
-      finish(key, request, end, {
-        ...(end.kind === 'failed'
-          ? withOutcome(holdsOf(state, key), end.outcome)
-          : holdsOf(state, key)),
-        read: 'notRead',
-      });
-    const promise = (async () => call())();
-    promise.then(
-      value => settle(endOf(value)),
-      error => settle(endOfFailure(error, true, false)),
-    );
-    return promise;
-  },
-
-  /**
-   * Makes `call`, another one that sends to the contact or answers it, unless a
-   * request through a key exchange of the pair runs or may be paid for, or another
-   * one to the contact is known not to be settled.
-   */
-  unlessBusy<T>(
-    pair: Pick<ContactPair, 'walletId' | 'identityId' | 'contactId'>,
-    call: () => Promise<T>,
-  ): Promise<T> {
-    const refusal = namesPair(pair) ? whyBusy(pairKey(pair)) : null;
-    return refusal === null ? call() : Promise.reject(new Error(refusal));
-  },
-
-  /**
-   * Reads what the wallet holds for the pair. A read made across a start or an end,
-   * or across the deletion of the wallet, is dropped, and one that ends after a later
-   * one did. `isAsked`: nothing that was to bring the wallet up to date before
-   * this failed. Else it only shows what the wallet knew before, and what the last
-   * request was told stands, with nothing offered beside it that sends. That our
-   * request arrived is true either way.
-   */
-  async readHolds(pair: ContactPair, isAsked = true): Promise<PairHolds> {
     const key = pairKey(pair);
-    const at = changes.get(key);
-    readCount += 1;
-    const read = readCount;
-    const isSameWallet = untilDeleted(pair.walletId);
-    const holds = await readPairHolds(pair, holdsOf(state, key));
-    if (
-      read > (lastReads.get(key) ?? 0) &&
-      changes.get(key) === at &&
-      isSameWallet()
-    ) {
-      lastReads.set(key, read);
-      update(current => {
-        const next = settledByRead(
-          { ...current, holds: { ...current.holds, [key]: holds } },
-          key,
-          holds,
-          isAsked,
-        );
-        return isAsked ? endedByWallet(next, key, holds) : next;
-      });
+    const go = () => {
+      const refusal = whyBusy(key);
+      return refusal === null ? call() : Promise.reject(new Error(refusal));
+    };
+    return state.running[key] === undefined &&
+      standingOf(state, key).kind === 'unsettled'
+      ? contactRequests.ask(pair).then(go)
+      : go();
+  },
+
+  /**
+   * Asks the wallet how the requests of the pair stand, and resolves once it answered. A
+   * question that comes while one is under way is asked once that is answered: the wallet
+   * may wait for its shielded store, which a scan can hold, and syncs end every few
+   * seconds. Never rejects.
+   */
+  ask(pair: ContactPair): Promise<void> {
+    if (!namesPair(pair)) {
+      return Promise.resolve();
     }
-    return holdsOf(state, key);
+    const key = pairKey(pair);
+    const last = state.answers[key];
+    if (last?.isCurrent && last.managerId !== pair.managerId) {
+      update(current => ({
+        ...current,
+        answers: outdated(current.answers, key),
+      }));
+    }
+    const before = asking.get(key);
+    if (before !== undefined) {
+      before.next = pair;
+      return before.answered;
+    }
+    const question = {
+      next: pair as ContactPair | null,
+      answered: Promise.resolve(),
+    };
+    asking.set(key, question);
+    question.answered = (async () => {
+      while (question.next !== null) {
+        const now = question.next;
+        question.next = null;
+        await askOnce(key, now);
+      }
+      if (asking.get(key) === question) {
+        asking.delete(key);
+      }
+    })();
+    return question.answered;
+  },
+
+  /**
+   * Whether a request of this wallet may still be on its way, as far as the wallet said, or
+   * the last call was told. It only says whether a refresh runs one more sync.
+   */
+  waitsForOne(walletId: string): boolean {
+    const ofIt = (entries: object) =>
+      Object.keys(entries).filter(key =>
+        key.startsWith(keysOfWallet(walletId)),
+      );
+    return (
+      ofIt(state.ended).some(key => isUnsettled(state.ended[key])) ||
+      ofIt(state.answers).some(
+        key => standingOf(state, key).kind === 'unsettled',
+      )
+    );
   },
 
   /**
@@ -763,34 +699,6 @@ export const contactRequests = {
     }));
   },
 
-  /**
-   * After a refresh for the identity: reads again what the wallet holds for the
-   * pairs it was read for. What a refusal said of another request is over where
-   * the refresh read all requests (`readAll`). `isAsked` as for `readHolds`, asked
-   * at each step.
-   */
-  async refreshed(
-    ours: Omit<ContactPair, 'contactId'>,
-    readAll: boolean,
-    isAsked: () => boolean,
-  ): Promise<void> {
-    const prefix = pairKey({ ...ours, contactId: '' });
-    const known = Object.keys(state.holds).filter(key =>
-      key.startsWith(prefix),
-    );
-    for (const key of known) {
-      const before = state.ended[key];
-      // First what the wallet holds: it may have the request by now.
-      await contactRequests.readHolds(
-        { ...ours, contactId: key.slice(prefix.length) },
-        isAsked(),
-      );
-      if (readAll && isAsked() && isRefusedAsPending(before)) {
-        contactRequests.forget(key, before);
-      }
-    }
-  },
-
   /** The user has seen how the last request of the pair ended. */
   told(key: string): void {
     update(current => {
@@ -805,54 +713,40 @@ export const contactRequests = {
   },
 
   /**
-   * Forgets how the last request of the pair ended, as the requests were read
-   * since, or the user starts anew. One that may still be paid for stays: that
-   * read says nothing about it. With `only`, nothing is forgotten once another
-   * request ended.
+   * Forgets how the last request of the pair ended, as the user starts anew or had the
+   * requests synced: `only` that one where given. Not where one may be on its way: what
+   * became of it is still to be told.
    */
-  forget(key: string, only?: EndedRequest): void {
+  forget(key: string, only = state.ended[key]): void {
     update(current => {
       const ended = current.ended[key];
-      if (ended === undefined || (only !== undefined && ended !== only)) {
-        return current;
-      }
-      const { request, end } = ended;
-      const isUncertain =
-        end.kind === 'failed' &&
-        mayHaveBeenSent(end.outcome) &&
-        (request.kind === 'rotation' ? !end.isHeld : isUnsettled(current, key));
-      return isUncertain
+      return ended === undefined || ended !== only || isUnsettled(ended)
         ? current
-        : { ...current, ended: without(current.ended, key) };
+        : { ...current, ended: without(current.ended, other => other === key) };
     });
   },
 
   /**
-   * Forgets what was read of a wallet that was deleted: one restored from the same
-   * phrase has its id. What a request was told stays, as it may still be paid for.
+   * Forgets a wallet that was deleted. One restored from the same phrase has its id and
+   * knows nothing of what this one was told: what became of a request of it, only this
+   * one could say.
    */
   forgetWallet(walletId: string): void {
-    const prefix = pairKey({ walletId, identityId: '', contactId: '' }).slice(
-      0,
-      -1,
-    );
     const wallet = walletId.trim().toLowerCase();
     deletions.set(wallet, (deletions.get(wallet) ?? 0) + 1);
+    const isOfIt = (key: string) => key.startsWith(keysOfWallet(walletId));
     update(current => ({
       ...current,
-      holds: Object.fromEntries(
-        Object.entries(current.holds).filter(
-          ([key]) => !key.startsWith(prefix),
-        ),
-      ),
+      ended: without(current.ended, isOfIt),
+      answers: without(current.answers, isOfIt),
     }));
   },
 
   /** Back to the state of an app just started, for tests. */
   reset(): void {
-    changes.clear();
-    lastReads.clear();
+    calls.clear();
     deletions.clear();
+    asking.clear();
     update(() => initial);
   },
 };

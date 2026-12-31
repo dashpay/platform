@@ -3,15 +3,15 @@
  * contact request through a key exchange, on the contact's page.
  * ← `KeyExchangeRotationSection` of both reference apps.
  *
- * Offered only where the wallet says that one can follow our latest request
- * (`useContactCheck` asks it), with the reason above the button where it does
- * not, and no section where there is none to follow. Every one can be paid for, so
- * it is sent only from the confirmation here, never repeated by the app, and never
- * offered as a retry. It runs in `contactRequests`, past this screen. All that is
- * said stands above the button, as another tap pays again, and the page scrolls to
- * an answer.
+ * Offered only where the wallet says that one can follow our latest request, with the
+ * reason above the button where it does not, and no section where there is none to
+ * follow. The page asks it as it is shown and whenever a sync ended
+ * (`contactRequestWatch.ts`). Every one can be paid for, so it is sent only from the
+ * confirmation here, and never repeated by the app. It runs in `contactRequests`, past
+ * this screen. All that is said stands above the button, as another tap pays again, and
+ * the page scrolls to an answer.
  */
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ActivityIndicator, Keyboard, View } from 'react-native';
 import { AnswerInView, useAnswers } from '../../components/answers';
 import { Button, Section } from '../../components/fields';
@@ -24,18 +24,18 @@ import {
   useRequestSync,
 } from './ContactRequestParts';
 import { rotationNotice, showsRotation } from './contactRequestNotices';
-import { hasOurRequest } from './contactRequestHolds';
 import {
   contactRequestReads,
   useContactRequestReads,
 } from './contactRequestReads';
 import {
   contactRequests,
-  holdsOf,
+  lastKnownOf,
   offersOf,
   pairKey,
   useContactRequests,
 } from './contactRequests';
+import { useAsksWallet } from './contactRequestWatch';
 import type { ContactPair } from './contactRequestRoutes';
 import {
   contactNameInText,
@@ -51,11 +51,7 @@ function deviceTime(ms: string | undefined): string | null {
     : null;
 }
 
-/**
- * Asks the wallet how the latest requests between the two went, which is what
- * `RotationSection` shows. Its button stands outside that section, which is not
- * there where nothing can be followed.
- */
+/** **Check** of the contact's page: asks the wallet once more, as the page itself does whenever a sync ends. */
 export function useContactCheck(pair: ContactPair): {
   isChecking: boolean;
   check: () => void;
@@ -64,10 +60,7 @@ export function useContactCheck(pair: ContactPair): {
   const [isChecking, setIsChecking] = useState(false);
   const check = async () => {
     setIsChecking(true);
-    await contactRequests.readHolds(pair);
-    await contactRequestReads
-      .loadRows(pair.managerId, pair.walletId, pair.identityId)
-      .catch(() => undefined);
+    await contactRequests.ask(pair);
     if (isMounted.current) {
       setIsChecking(false);
     }
@@ -80,34 +73,37 @@ export function useContactCheck(pair: ContactPair): {
   };
 }
 
-export function RotationSection({
-  pair,
-  isChecking,
-}: {
-  pair: ContactPair;
-  /** The wallet is being asked (`useContactCheck`), so nothing is offered yet. */
-  isChecking: boolean;
-}) {
+export function RotationSection({ pair }: { pair: ContactPair }) {
+  const { managerId, walletId, identityId } = pair;
   const key = pairKey(pair);
   const requests = useContactRequests();
   const reads = useContactRequestReads();
   const requestSync = useRequestSync(pair);
   // The pair the question was asked for: it is over for any other one.
   const [askedFor, setAskedFor] = useState<string | null>(null);
+  useAsksWallet(pair);
 
-  const holds = holdsOf(requests, key);
-  const wentThroughKeyExchange = hasOurRequest(holds);
-  const canSend =
-    offersOf(requests, key).rotation && !isChecking && !requestSync.isSyncing;
-  const notice = rotationNotice(requests, key, requestSync.notice);
+  // What changed the wallet's answer can have stored a request too.
+  const answer = requests.answers[key];
+  useEffect(() => {
+    if (answer?.isCurrent) {
+      contactRequestReads
+        .loadRowsAlone(managerId, walletId, identityId)
+        .catch(() => undefined);
+    }
+  }, [answer, managerId, walletId, identityId]);
+
+  const wentThroughKeyExchange =
+    lastKnownOf(requests, key)?.sent === 'keyExchange';
+  const canSend = offersOf(requests, key).rotation;
+  const notice = rotationNotice(requests, key, requestSync.failure);
   const isRunning = notice.kind === 'running';
   const answers = useAnswers(key, isRunning || requestSync.isSyncing);
   const contactName = contactNameInText(reads, pair);
-  const lastSent = deviceTime(
-    rowsOfPair(reads, pair).find(row => row.isOutgoing)?.createdAtMillis,
-  );
+  const ourRequest = rowsOfPair(reads, pair).find(row => row.isOutgoing);
+  const lastSent = deviceTime(ourRequest?.createdAtMillis);
 
-  if (!showsRotation(requests, key)) {
+  if (!showsRotation(requests, key, ourRequest !== undefined)) {
     return null;
   }
   return (
@@ -175,7 +171,7 @@ export function RotationSection({
               onPress: () => {
                 setAskedFor(null);
                 answers.tapped();
-                requestSync.clearNotice();
+                requestSync.clearFailure();
                 sendRotation(pair, contactName);
               },
             },

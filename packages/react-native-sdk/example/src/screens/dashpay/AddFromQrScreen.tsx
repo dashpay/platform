@@ -9,8 +9,7 @@
  * sent from the code on a tap, and the wallet says whether it carries the code's
  * proof. One of the older kinds goes out with `sendContactRequestFromQr`.
  *
- * A code has a key in it, so it is never logged, and kept only while the app runs, for
- * **Ask the wallet again**.
+ * A code has a key in it, so it is never logged, and kept by this form alone.
  */
 import React, { useRef, useState } from 'react';
 import {
@@ -50,6 +49,7 @@ import {
   sentFromCodeMessage,
 } from './contactRequests';
 import { idInText } from './contactRequestRuns';
+import { thenAskShown } from './contactRequestWatch';
 import { useShieldedAddressChoice } from './useShieldedAddressChoice';
 
 /** What reading a code gave. */
@@ -73,6 +73,13 @@ export function AddFromQrScreen() {
     visit.current = { scope, number: visit.current.number + 1 };
   }
   const [read, setRead] = useScoped<CodeRead>(String(visit.current.number));
+
+  const pairWith = (ownerId: string) => ({
+    managerId,
+    walletId,
+    identityId,
+    contactId: idAsHex(ownerId),
+  });
 
   const readCode = async () => {
     const text = uri.trim();
@@ -147,12 +154,7 @@ export function AddFromQrScreen() {
           note={`Identity ${
             hexToBase58(read.ownerId) ?? read.ownerId
           }. A contact code belongs to the identity that showed it.`}
-          pair={{
-            managerId,
-            walletId,
-            identityId,
-            contactId: idAsHex(read.ownerId),
-          }}
+          pair={pairWith(read.ownerId)}
           code={read.code}
         />
       ) : (
@@ -172,16 +174,24 @@ export function AddFromQrScreen() {
         call="sendContactRequestFromQr"
         note={`Uses managerId, walletId and identityId (senderIdentityId). Sends an older request to the owner of the code. This request is public: anybody can see on chain which two identities it connects. ${OLDER_REQUEST_INTENT_NOTE} It is listed under Contacts and requests once the DashPay sync stores it.`}
         noteOf={olderSendNote}
-        run={() =>
-          sendContactRequestFromQr(
-            managerId,
-            walletId,
-            identityId,
-            uri,
-            olderIntent,
-            address.arg,
-          )
-        }
+        run={() => {
+          const send = () =>
+            sendContactRequestFromQr(
+              managerId,
+              walletId,
+              identityId,
+              uri,
+              olderIntent,
+              address.arg,
+            );
+          // Whose code it is, is known only once it was read above.
+          return read?.kind === 'read'
+            ? contactRequests.track(
+                { kind: 'older', pair: pairWith(read.ownerId) },
+                send,
+              )
+            : thenAskShown(send);
+        }}
       >
         <TextField
           testID="sendContactRequestFromQr-uri-input"
@@ -213,9 +223,6 @@ export function AddFromQrScreen() {
               },
               kind: 'first',
               contactName: idInText(recipientId),
-              account: requiredNumberArg(account),
-              code: uri,
-              isRetry: false,
             },
             () =>
               sendKeyExchangeContactRequestFromCode(

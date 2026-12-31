@@ -1,52 +1,45 @@
 /**
- * What is left to say of a contact's requests, from how they ended
- * (`contactRequests`) and what the wallet holds. ← the notices of
- * KotlinExampleApp's `ContactRequestRuns.kt`.
+ * What is left to say of a contact's requests: how the last call ended
+ * (`contactRequests`), beside how the wallet says that they stand
+ * (`contactStanding.ts`). ← SwiftExampleApp's `ContactRequestActivity.Ending`,
+ * `AddContactNotes` and `KeyExchangeRotationState`.
  */
 import type {
   AcceptedContactRequest,
   ContactRequestResult,
   MissingShieldedAddressReason,
 } from '@dashevo/react-native-sdk';
-import {
-  hasNothingToFollow,
-  holdsMessage,
-  isAwaitingOutcome,
-  isLatestUnknown,
-  isPending,
-  isRestoring,
-} from './contactRequestHolds';
-import type { PairHolds } from './contactRequestHolds';
 import type { ContactPair } from './contactRequestRoutes';
 import {
   ALREADY_SENT_MESSAGE,
-  HOLDS_UNAVAILABLE_MESSAGE,
   mayHaveBeenSent,
+  NOT_READ_YET_MESSAGE,
   nothingNewSent,
   nothingSent,
-  PRIVATE_MAY_HAVE_GONE_THROUGH_MESSAGE,
   REQUESTS_USED_UP_MESSAGE,
 } from './contactRequestOutcomes';
 import {
   endMessage,
-  holdsOf,
-  isRefusedForAnother,
   isUnsettled,
+  lastKnownOf,
   pairKey,
   runningMessage,
-  saysThatOneMayBeSent,
   sentFromCodeMessage,
+  settledMessage,
+  standingOf,
 } from './contactRequests';
 import type {
   ContactRequest,
   ContactRequestsState,
   EndedRequest,
 } from './contactRequests';
+import { speaksForEarlierRequest, waitOf } from './contactStanding';
+import type { ContactStanding } from './contactStanding';
 
 /**
- * The colour of what is said. `error`: nothing was sent, though it was asked for.
- * `waiting`: something may have been sent or paid for, or is not settled. `plain`:
- * it was sent, or was there before, so nothing was paid.
+ * The colour of what is said. `error`: nothing was sent, though it was asked for, or a
+ * sync failed. `waiting`: something may have been sent or paid for, or is not settled.
+ * `plain`: it was sent, or was there before, or nothing is on its way any more.
  */
 export type Tone = 'plain' | 'waiting' | 'error';
 
@@ -55,24 +48,17 @@ export interface Said {
   tone: Tone;
 }
 
-/** `text` in its tone, or `null` where there is none. */
-export const said = (text: string | null, tone: Tone): Said | null =>
-  text === null ? null : { text, tone };
+/** Something said, and whether it asks for a sync, which is then offered beside it. */
+export type Notice = Said & { offersSync: boolean };
 
 /** The tone of how a request ended. */
-export function toneOf({ end }: EndedRequest): Tone {
-  switch (end.kind) {
-    case 'sent':
-    case 'alreadySent':
-      return 'plain';
-    case 'notSent':
-      return 'error';
-    case 'failed':
-      return mayHaveBeenSent(end.outcome) ||
-        end.outcome.kind === 'publicRequestUnconfirmed'
-        ? 'waiting'
-        : 'error';
+export function toneOf(ended: EndedRequest): Tone {
+  if (isUnsettled(ended)) {
+    return 'waiting';
   }
+  return ended.end.kind === 'failed' || ended.end.kind === 'notSent'
+    ? 'error'
+    : 'plain';
 }
 
 export const ROTATION_SENT_MESSAGE =
@@ -129,132 +115,84 @@ export const olderSendNote = (
     ? ALREADY_SENT_MESSAGE
     : olderAcceptNote(result);
 
-const NOT_READ_YET_MESSAGE =
-  'The wallet has not read all requests to this contact yet. Sync private requests first.';
-
-const EARLIER_UNSETTLED_MESSAGE =
-  'An earlier request to this contact is not settled yet. Sync private requests to check.';
-
-/**
- * What a request that ended says of one that may be on its way, for where no hold
- * says it, or `null`. One that was refused as pending is told as that refusal
- * (`messageBesideHolds`).
- */
-const unheldText = ({ end }: EndedRequest): string | null =>
-  end.kind === 'failed' &&
-  (mayHaveBeenSent(end.outcome) ||
-    end.outcome.kind === 'publicRequestUnconfirmed')
-    ? end.text
-    : null;
-
-/**
- * What the pair waits for: what the wallet holds, else that a first request or a
- * reply may have gone through, or `null`. That stands until the wallet has the
- * request, also after a retry that sent nothing, whose own answer is said beside
- * it (`messageBesideHolds`).
- */
-export function pendingMessage(
-  state: ContactRequestsState,
-  key: string,
-): string | null {
-  if (state.running[key] !== undefined) {
-    return null;
+/** What a request that ended says by itself, or `null` where it went through or has nothing to say. */
+function noticeOf(ended: EndedRequest): Notice | null {
+  const { request, end } = ended;
+  const notice = (text: string): Notice => ({
+    text,
+    tone: toneOf(ended),
+    offersSync: isUnsettled(ended),
+  });
+  switch (end.kind) {
+    case 'sent':
+    case 'alreadySent':
+      return null;
+    case 'settled':
+      return notice(settledMessage(request, end.as));
+    case 'notSent':
+      return end.reason === null ? null : notice(nothingSent(end.reason));
+    case 'failed':
+      if (end.outcome.kind === 'privatePaymentsNotRestored') {
+        // The wallet's answer says that, and how it goes.
+        return null;
+      }
+      return notice(
+        end.outcome.kind === 'failed' && request.kind === 'reply'
+          ? `Accept failed: ${end.text}`
+          : end.text,
+      );
   }
-  const held = holdsMessage(holdsOf(state, key));
-  // That it could not be read says less than that one may be paid for.
-  if (held !== null && held !== HOLDS_UNAVAILABLE_MESSAGE) {
-    return held;
-  }
-  const last = state.ended[key];
-  if (isUnsettled(state, key)) {
-    return last?.end.kind === 'failed' && mayHaveBeenSent(last.end.outcome)
-      ? last.end.text
-      : PRIVATE_MAY_HAVE_GONE_THROUGH_MESSAGE;
-  }
-  return last === undefined || last.request.kind === 'rotation'
-    ? held
-    : unheldText(last) ?? held;
 }
 
-/** Whether another request to the contact is known that may be in flight. */
-export function mayBeInFlight(
-  state: ContactRequestsState,
-  key: string,
-): boolean {
-  const holds = holdsOf(state, key);
-  return (
-    isUnsettled(state, key) || isPending(holds) || isAwaitingOutcome(holds)
-  );
+/**
+ * What is left to say beside how the wallet says that the requests stand (`waitOf`).
+ * `syncFailure`: what the last sync that was asked for here left. A text that a request may
+ * be on its way never stands beside a wallet that knows better: where the wallet tells of an
+ * earlier request itself, only what the sync left is said, and where it knows of none and
+ * has not read everything, that is.
+ */
+export function leftToSay(
+  ended: EndedRequest | undefined,
+  standing: ContactStanding,
+  syncFailure: string | null,
+): Notice | null {
+  const failed: Notice | null =
+    syncFailure === null
+      ? null
+      : { text: syncFailure, tone: 'error', offersSync: true };
+  const notice = ended === undefined ? null : noticeOf(ended);
+  if (ended?.end.kind === 'settled') {
+    // The sync that settled it may have left something all the same.
+    return notice;
+  }
+  if (ended === undefined || notice === null || !isUnsettled(ended)) {
+    return failed ?? notice;
+  }
+  const above = (said: Notice): Notice =>
+    failed === null ? said : { ...said, text: `${said.text}\n${failed.text}` };
+  switch (standing.kind) {
+    case 'restoring':
+    case 'unsettled':
+      return failed;
+    case 'notReadYet':
+      return above({
+        text: NOT_READ_YET_MESSAGE,
+        tone: 'plain',
+        offersSync: true,
+      });
+    default:
+      return above(notice);
+  }
 }
 
-/** An answer to a tap that sent nothing. While another request may be in flight it says that nothing new was sent. */
-export const answerTo = (
-  state: ContactRequestsState,
-  key: string,
-  answer: Said | null,
-): Said | null =>
-  answer !== null && mayBeInFlight(state, key)
+/** An answer to a tap that sent nothing. Beside a request that is not settled it says that nothing new was sent. */
+export const answerBeside = <T extends Said>(
+  standing: ContactStanding,
+  answer: T | null,
+): T | null =>
+  answer !== null && standing.kind === 'unsettled'
     ? { ...answer, text: nothingNewSent(answer.text) }
     : answer;
-
-/**
- * What a first request or a reply that ended leaves to say beside what the pair
- * waits for (`pendingMessage`), or `null` where that says it. A retry always
- * says what the wallet answered: the hold alone would not show that it was
- * asked.
- */
-export function messageBesideHolds(
-  ended: EndedRequest,
-  holds: PairHolds,
-): string | null {
-  const { request, end } = ended;
-  if (end.kind === 'sent' || end.kind === 'alreadySent') {
-    return null;
-  }
-  if (end.kind === 'notSent') {
-    return end.reason === null ? null : nothingSent(end.reason);
-  }
-  if (request.isRetry) {
-    return end.text;
-  }
-  if (
-    mayHaveBeenSent(end.outcome) ||
-    end.outcome.kind === 'publicRequestUnconfirmed'
-  ) {
-    return null;
-  }
-  if (isPending(holds) || isAwaitingOutcome(holds) || isRestoring(holds)) {
-    return null;
-  }
-  if (end.outcome.kind === 'privatePaymentsNotRestored') {
-    return null;
-  }
-  return end.outcome.kind === 'failed' && request.kind === 'reply'
-    ? `Accept failed: ${end.text}`
-    : end.text;
-}
-
-/**
- * Whether what is said of the pair asks for a sync, which is then offered beside
- * it. `isUncertain`: a request of it may be paid for.
- */
-export function asksForSync(
-  ended: EndedRequest | undefined,
-  holds: PairHolds,
-  isUncertain: boolean,
-): boolean {
-  if (isRestoring(holds)) {
-    // No sync restores private payments.
-    return false;
-  }
-  return (
-    isPending(holds) ||
-    isAwaitingOutcome(holds) ||
-    holds.read === 'failed' ||
-    isUncertain ||
-    isRefusedForAnother(ended)
-  );
-}
 
 /** What a form that sent a first request, or a reply, says once there is nothing left to submit. */
 export interface FinalNotice {
@@ -266,6 +204,7 @@ export interface FinalNotice {
 
 export function finalNotice(
   ended: EndedRequest | undefined,
+  standing: ContactStanding,
 ): FinalNotice | null {
   if (
     ended === undefined ||
@@ -289,30 +228,14 @@ export function finalNotice(
         isUncertain: false,
       };
     case 'failed':
-      return mayHaveBeenSent(end.outcome)
+      // Beside a wallet that knows of none and has not read everything, that is said.
+      return mayHaveBeenSent(end.outcome) && standing.kind !== 'notReadYet'
         ? { title: 'Submitted', message: end.text, isUncertain: true }
         : null;
     case 'notSent':
+    case 'settled':
       return null;
   }
-}
-
-/**
- * What a request that ended left to say (`ending`) with what the last sync did. A
- * sync that left something never takes the place of the text that another request
- * may be on its way.
- */
-export function besideSync(
-  ended: EndedRequest | undefined,
-  ending: Said | null,
-  syncNotice: string | null,
-): Said | null {
-  if (syncNotice === null) {
-    return ending;
-  }
-  return ending !== null && isRefusedForAnother(ended)
-    ? { ...ending, text: `${ending.text}\n${syncNotice}` }
-    : said(syncNotice, 'waiting');
 }
 
 /** What a contact's page says of a rotation. `kind` ends the testID of the text. */
@@ -323,49 +246,31 @@ export interface RotationNotice {
   offersSync: boolean;
 }
 
-/** Something said of a rotation, and whether reading the requests can end it. */
-type RotationNote = Said & { offersSync: boolean };
-
-/** Why the wallet says that no rotation can follow our latest request, or that it could not say. */
-function reasonForNone(holds: PairHolds): RotationNote | null {
-  if (holds.read === 'failed' || isLatestUnknown(holds)) {
-    return {
-      text: HOLDS_UNAVAILABLE_MESSAGE,
-      tone: 'waiting',
-      offersSync: true,
-    };
+/** What the contact waits for, or why the wallet says that no rotation can follow. */
+function rotationWait(standing: ContactStanding): Notice | null {
+  if (standing.kind === 'notReadYet') {
+    return { text: NOT_READ_YET_MESSAGE, tone: 'plain', offersSync: true };
   }
-  switch (holds.latest?.rotation) {
-    case 'earlierUnsettled':
-      return {
-        text: EARLIER_UNSETTLED_MESSAGE,
-        tone: 'waiting',
-        offersSync: true,
-      };
-    case 'referencesUsedUp':
-      return {
-        text: REQUESTS_USED_UP_MESSAGE,
-        tone: 'plain',
-        offersSync: false,
-      };
-    case 'notReadYet':
-      return { text: NOT_READ_YET_MESSAGE, tone: 'plain', offersSync: true };
-    default:
-      return null;
+  if (
+    standing.kind === 'settled' &&
+    standing.latest.rotation === 'referencesUsedUp'
+  ) {
+    return { text: REQUESTS_USED_UP_MESSAGE, tone: 'plain', offersSync: false };
   }
+  const wait = waitOf(standing);
+  return wait === null ? null : { ...wait, tone: 'waiting' };
 }
 
 /**
- * What runs, else that one was already sent, else in one text: what the contact
- * waits for or why the wallet lets no rotation follow, and what the last sync
- * (`syncNotice`) or the last rotation left to say. What may be paid for, or is not
- * settled, comes first; after one that was sent, the reason why no other follows
- * stands on a new line. ← SwiftExampleApp's `KeyExchangeRotationState`.
+ * What runs, else that one was already sent, else in one text what the wallet says that the
+ * contact waits for, or why no rotation can follow, and what the last rotation or the last
+ * sync (`syncFailure`) left to say. What may be paid for comes first. A button that is off
+ * never stands without a word. ← SwiftExampleApp's `KeyExchangeRotationState`.
  */
 export function rotationNotice(
   state: ContactRequestsState,
   key: string,
-  syncNotice: string | null,
+  syncFailure: string | null,
 ): RotationNotice {
   const running = state.running[key];
   if (running !== undefined) {
@@ -376,10 +281,11 @@ export function rotationNotice(
       offersSync: false,
     };
   }
-  const holds = holdsOf(state, key);
+  const standing = standingOf(state, key);
   const last = state.ended[key];
   const ended = last?.request.kind === 'rotation' ? last : undefined;
-  if (ended?.end.kind === 'alreadySent' && syncNotice === null) {
+  if (ended?.end.kind === 'alreadySent' && syncFailure === null) {
+    // Before what the wallet waits for: that would only say that the earlier one is settling.
     return {
       kind: 'alreadySent',
       text: ROTATION_ALREADY_SENT_MESSAGE,
@@ -388,66 +294,53 @@ export function rotationNotice(
     };
   }
 
-  const mayBePaid = state.unsettledRotations.has(key);
-  const held = holdsMessage(holds);
-  // That it could not be read says less than that one may be paid for.
-  const unheld =
-    (ended === undefined ? null : unheldText(ended)) ??
-    (mayBePaid ? PRIVATE_MAY_HAVE_GONE_THROUGH_MESSAGE : null);
-  const waitsFor =
-    held !== null && held !== HOLDS_UNAVAILABLE_MESSAGE ? held : unheld;
-  const reason = waitsFor === null ? reasonForNone(holds) : null;
-  const note = said(waitsFor, 'waiting') ?? reason;
-
+  const isHeld = speaksForEarlierRequest(standing);
   const isSent =
-    ended?.end.kind === 'sent' && syncNotice === null && waitsFor === null;
-  const ending =
-    ended === undefined || waitsFor !== null
-      ? null
-      : said(messageBesideHolds(ended, holds), toneOf(ended));
-  const answer = isSent
-    ? said(ROTATION_SENT_MESSAGE, 'plain')
-    : besideSync(ended, ending, syncNotice);
+    ended?.end.kind === 'sent' && syncFailure === null && !isHeld;
+  const wait = rotationWait(standing);
+  const answer: Notice | null = isSent
+    ? { text: ROTATION_SENT_MESSAGE, tone: 'plain', offersSync: false }
+    : leftToSay(ended, standing, syncFailure);
 
+  // What waits comes first, but below what the last tap was told of its own request. A
+  // rotation that sent nothing adds nothing to a request that is not settled.
+  const waitsFirst =
+    wait?.tone === 'waiting' && !isSent && answer?.tone !== 'waiting';
   const lines = (
-    note?.tone === 'waiting' && !isSent
-      ? [note, answer]
+    waitsFirst
+      ? [wait, isHeld && answer?.offersSync !== true ? null : answer]
       : // The answer to a tap can say it already.
-        [answer, answer?.text.includes(note?.text ?? '') === true ? null : note]
+        [answer, answer?.text.includes(wait?.text ?? '') === true ? null : wait]
   ).filter(line => line !== null);
   return {
     kind: isSent ? 'sent' : 'message',
     text: lines.map(line => line.text).join('\n') || null,
     tone: lines[0]?.tone ?? 'plain',
-    offersSync:
-      syncNotice !== null ||
-      reason?.offersSync === true ||
-      asksForSync(ended, holds, unheld !== null),
+    offersSync: wait?.offersSync === true || answer?.offersSync === true,
   };
 }
 
 /**
- * Whether the contact's page has a section for a rotation: only where the wallet
- * says that there is a request of ours to follow, or could not say. What became
- * of a rotation of this app is always told there.
+ * Whether the contact's page has a section for a rotation: where the wallet says that our
+ * latest request went through a key exchange, or could never say yet how the one we sent
+ * went (`hasSentRequest`). What became of a rotation of this app is always told there.
  */
 export function showsRotation(
   state: ContactRequestsState,
   key: string,
+  hasSentRequest: boolean,
 ): boolean {
-  const holds = holdsOf(state, key);
-  return (
-    (holds.latest !== null && !hasNothingToFollow(holds)) ||
-    isLatestUnknown(holds) ||
+  if (
     state.running[key]?.kind === 'rotation' ||
-    state.ended[key]?.request.kind === 'rotation' ||
-    state.unsettledRotations.has(key)
-  );
+    state.ended[key]?.request.kind === 'rotation'
+  ) {
+    return true;
+  }
+  const known = lastKnownOf(state, key);
+  return known === null
+    ? hasSentRequest && state.answers[key] !== undefined
+    : known.sent === 'keyExchange';
 }
-
-/** Beside "was not sent", where the request before it may have been. */
-const EARLIER_MAY_HAVE_GONE_THROUGH_MESSAGE =
-  'An earlier one may have gone through. Do not send it again.';
 
 /** A line about a request that runs, or ended and was not dismissed yet. */
 export interface RequestLine {
@@ -459,44 +352,69 @@ export interface RequestLine {
   isRunning: boolean;
 }
 
+/** Whether the lines of the identity `ours`, or of every one, tell of the pair `key`. */
+const isListed = (
+  key: string,
+  ours: Pick<ContactPair, 'walletId' | 'identityId'> | undefined,
+  except: string | undefined,
+) =>
+  key !== except &&
+  (ours === undefined || key.startsWith(pairKey({ ...ours, contactId: '' })));
+
 /**
  * The lines about the first requests and replies of an identity, or of every
  * one without `ours`, but for the pair in `except`, which the screen tells
- * of itself. A rotation is told on the contact's page.
+ * of itself. A rotation is told on the contact's page, and a call of an older kind by its
+ * own button.
  */
 export function requestLines(
   state: ContactRequestsState,
   ours?: Pick<ContactPair, 'walletId' | 'identityId'>,
   except?: string,
 ): RequestLine[] {
-  const prefix = ours === undefined ? '' : pairKey({ ...ours, contactId: '' });
-  const isShown = (key: string, kind: string) =>
-    kind !== 'rotation' && key.startsWith(prefix) && key !== except;
   return [
-    ...Object.entries(state.running)
-      .filter(([key, request]) => isShown(key, request.kind))
-      .map(([key, request]) => ({
-        key,
-        identityId: request.pair.identityId,
-        text: runningMessage(request),
-        tone: 'plain' as const,
-        isRunning: true,
-      })),
+    ...Object.entries(state.running).flatMap(([key, request]) =>
+      isListed(key, ours, except) &&
+      (request.kind === 'first' || request.kind === 'reply')
+        ? [
+            {
+              key,
+              identityId: request.pair.identityId,
+              text: runningMessage(request),
+              tone: 'plain' as const,
+              isRunning: true,
+            },
+          ]
+        : [],
+    ),
     ...Object.entries(state.ended)
       .filter(
-        ([key, ended]) => !ended.isTold && isShown(key, ended.request.kind),
+        ([key, ended]) =>
+          isListed(key, ours, except) &&
+          !ended.isTold &&
+          ended.request.kind !== 'rotation',
       )
       .map(([key, ended]) => ({
         key,
         identityId: ended.request.pair.identityId,
-        text:
-          isUnsettled(state, key) && !saysThatOneMayBeSent(ended)
-            ? `${nothingNewSent(
-                endMessage(ended),
-              )}\n${EARLIER_MAY_HAVE_GONE_THROUGH_MESSAGE}`
-            : endMessage(ended),
+        text: endMessage(ended),
         tone: toneOf(ended),
         isRunning: false,
       })),
   ];
 }
+
+/** The pairs whose lines, dismissed ones too, wait for the wallet to say what became of the request. */
+export const unsettledPairs = (
+  state: ContactRequestsState,
+  ours?: Pick<ContactPair, 'walletId' | 'identityId'>,
+  except?: string,
+): ContactPair[] =>
+  Object.entries(state.ended)
+    .filter(
+      ([key, ended]) =>
+        isListed(key, ours, except) &&
+        ended.request.kind !== 'rotation' &&
+        isUnsettled(ended),
+    )
+    .map(([, ended]) => ended.request.pair);
