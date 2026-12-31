@@ -9,6 +9,7 @@ use dashcore::OutPoint;
 use dpp::balances::credits::CREDITS_PER_DUFF;
 use dpp::fee::Credits;
 use dpp::identity::accessors::IdentityGettersV0;
+use dpp::identity::hash::IdentityPublicKeyHashMethodsV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::Identity;
 use dpp::identity::IdentityPublicKey;
@@ -18,12 +19,15 @@ use dpp::identity::SecurityLevel;
 use dpp::prelude::{AssetLockProof, Identifier, UserFeeIncrease};
 use dpp::state_transition::identity_create_transition::IdentityCreateTransition;
 use dpp::version::PlatformVersion;
+use dpp::ProtocolError;
+use futures::future::join_all;
 use key_wallet::bip32::DerivationPath;
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 
 use dash_sdk::platform::transition::broadcast::TypedWaitResult;
 use dash_sdk::platform::transition::put_settings::PutSettings;
 use dash_sdk::platform::transition::top_up_identity::TopUpIdentityWithWaitResult;
+use dash_sdk::platform::types::identity::PublicKeyHash;
 use dash_sdk::platform::types::identity_with_keys::fetch_large_identity;
 
 use crate::changeset::AssetLockRecipient;
@@ -96,6 +100,55 @@ pub(crate) fn refuse_keys_without_a_master(
 }
 
 impl IdentityWallet {
+    /// A new lock for a registration is paid only when Platform proves that none of the keys the
+    /// registration would register is registered. Refuses the registration of `keys` otherwise.
+    ///
+    /// Platform refuses a registration, and charges its lock, when the hash of any of its keys is in
+    /// the index of the keys that belong to one identity alone
+    /// (`validate_unique_identity_public_key_hashes_in_state`). [`PublicKeyHash`] looks a hash up in
+    /// that index too, so every key is asked about, whatever its type, and the answer for each is
+    /// the one Platform's own check would get. A key several identities may have, such as a
+    /// hash-only or a key exchange one, is not in the index: an identity that shares only such keys
+    /// with this registration refuses nothing, neither here nor there.
+    ///
+    /// The wallet may not hold the identity found: it was removed from the device, another device
+    /// registered it, or no scan has found it since the wallet was restored. A key without an
+    /// answer is not proved to be free, so it refuses the registration as well.
+    async fn refuse_keys_registered_on_platform(
+        &self,
+        keys: &BTreeMap<KeyID, IdentityPublicKey>,
+    ) -> WalletResult<()> {
+        let hashes = keys
+            .iter()
+            .map(|(key_id, key)| Ok((*key_id, PublicKeyHash(key.public_key_hash()?))))
+            .collect::<Result<Vec<_>, ProtocolError>>()
+            .map_err(|error| PlatformWalletError::InvalidIdentityData(error.to_string()))?;
+        let answers = join_all(hashes.into_iter().map(|(key_id, hash)| async move {
+            let holder = fetch_large_identity(&self.core.sdk, hash, None).await;
+            (key_id, holder)
+        }))
+        .await;
+        let mut unanswered = None;
+        for (key_id, holder) in answers {
+            match holder {
+                Ok((Some(identity), _)) => {
+                    return Err(PlatformWalletError::InvalidParameter(format!(
+                        "key {key_id} of this registration is already registered on Platform, by \
+                         identity {}: nothing was paid. Load that identity if it is yours, or \
+                         register at another identity slot",
+                        identity.id()
+                    )))
+                }
+                Ok((None, _)) => {}
+                Err(error) => unanswered = Some(error),
+            }
+        }
+        match unanswered {
+            None => Ok(()),
+            Some(error) => Err(PlatformWalletError::Sdk(error)),
+        }
+    }
+
     /// Gets the asset lock that pays for a registration at `identity_index` proved: builds it, or
     /// resumes the one `funding` names. Nothing of the registration itself is signed or sent. The
     /// steps, in order, are those [`PlatformWallet::register_identity_with_funding`] documents.
@@ -183,6 +236,11 @@ impl IdentityWallet {
                         .await
                         .map_err(PlatformWalletError::before_dispatch)?,
                     );
+                // Only now: the look at the earlier locks takes an identity one of them registered
+                // with these keys into the wallet, and a refusal here would leave it out.
+                self.refuse_keys_registered_on_platform(keys)
+                    .await
+                    .map_err(PlatformWalletError::before_dispatch)?;
                 // The record of the registration names the keys that were checked, and it is
                 // written before the keys are signed for.
                 let seed_verified = self

@@ -59,12 +59,12 @@ pub use document_erase::{
     DocumentEraseNotSubmittedReason, DocumentEraseOutcome, DocumentLifecycleObservation,
 };
 mod credit_spend;
-pub(crate) use credit_spend::{
-    legacy_form, result_unless_refused, unconfirmed, CreditSpend, SentCreditSpend, SpendAnswer,
-    WaitedResult,
-};
 #[cfg(feature = "shielded")]
-pub(crate) use credit_spend::{SignedCreditSpend, SHIELD_FROM_IDENTITY};
+pub(crate) use credit_spend::SHIELD_FROM_IDENTITY;
+pub(crate) use credit_spend::{
+    legacy_form, result_unless_refused, unconfirmed, CreditSpend, SentCreditSpend,
+    SignedCreditSpend, SpendAnswer, WaitedResult,
+};
 mod dpns;
 mod dpns_marketplace;
 mod gated_signer;
@@ -73,7 +73,9 @@ mod identity_nonce;
 #[cfg(feature = "shielded")]
 pub(crate) use identity_nonce::signed_identity_shield;
 #[cfg(test)]
-pub(crate) use identity_nonce::{signed_credit_transfer, UNADMITTED_SETTLE_TIME};
+pub(crate) use identity_nonce::{
+    signed_credit_transfer, signed_credit_transfer_to_addresses, UNADMITTED_SETTLE_TIME,
+};
 pub(crate) use identity_nonce::{signed_identity_nonce, signed_withdrawal};
 mod identity_provisioning;
 pub use identity_provisioning::{ProvisionedIdentity, ProvisionedIdentityKeys};
@@ -119,8 +121,8 @@ mod temporary_key_bounds;
 mod top_up;
 mod top_up_from_addresses;
 pub(crate) use top_up_from_addresses::{
-    bind_to_submitted_nonces, proved_top_up, top_up_fee_for_selection, top_up_intent_key,
-    top_up_size_for_inputs, ConfirmedTopUp, TopUpScope,
+    bind_to_submitted_nonces, proved_identity_and_addresses, top_up_fee_for_selection,
+    top_up_intent_key, top_up_size_for_inputs, ConfirmedTopUp, TopUpScope,
 };
 mod transfer;
 mod transfer_to_addresses;
@@ -192,10 +194,7 @@ pub(crate) use private_contact_request_v2_send::{
     RequestPlace,
 };
 #[cfg(feature = "shielded")]
-pub use private_contact_request_v2_send::{
-    KeyExchangeRequestIntent, KeyExchangeRequestOutcome, LatestContactRequest,
-    LatestContactRequests, RotationReadiness,
-};
+pub use private_contact_request_v2_send::{KeyExchangeRequestIntent, KeyExchangeRequestOutcome};
 #[cfg(feature = "shielded")]
 pub(crate) use private_contact_requests_v2::PrivateContactRequestV2Source;
 // What a send of DashPay's older request types is asked for, and what it came to.
@@ -208,6 +207,12 @@ pub use contact_request_intent::{
 // Which kind of request an identity sends to a contact.
 mod contact_request_route;
 pub use contact_request_route::ContactRequestRoute;
+// How the requests between the two stand, for the sends and for a host.
+mod contact_request_standing;
+pub(crate) use contact_request_standing::KeyExchangePayments;
+pub use contact_request_standing::{
+    LatestContactRequest, LatestContactRequests, RotationReadiness,
+};
 // The contact requests and contacts those make.
 mod key_exchange_contacts;
 mod payment_handler;

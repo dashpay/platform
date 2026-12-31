@@ -120,7 +120,9 @@ impl PlatformWallet {
     /// registration refused. The lock is recorded as used all the same.
     ///
     /// A registration that failed and paid for it leaves the lock with the rest of its value, to be
-    /// resumed.
+    /// resumed. Platform uses a lock up with the last charge it takes, though, whatever is left of
+    /// it: that one is recorded as used when a proved read made now shows it, and refused when it is
+    /// next resumed otherwise.
     ///
     /// `_lifecycle` is the lifecycle gate of the wallet's generation, held by the caller.
     pub(crate) async fn apply_asset_lock_identity_create_outcome(
@@ -138,9 +140,22 @@ impl PlatformWallet {
                 Some((signed, identity, block_time))
             }
             OperationState::CannotLand { .. } | OperationState::Unattributed { .. } => None,
-            OperationState::FailedPaid { .. } | OperationState::Abandoned => {
-                return Ok(DurablyApplied::nothing_to_store())
+            OperationState::FailedPaid { .. } => {
+                match self.asset_locks().read_outpoint(&create.out_point).await {
+                    OutpointRead::Proved {
+                        state: StoredAssetLockInfo::FullyConsumed,
+                        ..
+                    } => None,
+                    OutpointRead::Proved {
+                        state:
+                            StoredAssetLockInfo::NotPresent | StoredAssetLockInfo::PartiallyConsumed(_),
+                        ..
+                    }
+                    | OutpointRead::Failed
+                    | OutpointRead::NotServed => return Ok(DurablyApplied::nothing_to_store()),
+                }
             }
+            OperationState::Abandoned => return Ok(DurablyApplied::nothing_to_store()),
             // Not outcomes: nothing to write, and nothing to close.
             OperationState::Recorded
             | OperationState::Dispatched

@@ -4,7 +4,6 @@ import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReadableMap
 import kotlinx.coroutines.flow.first
-import org.dashfoundation.dashsdk.batch.evidenceOrThrow
 import org.dashfoundation.dashsdk.security.MasternodeVotingKeyNotStoredException
 import org.dashfoundation.dashsdk.security.MasternodeVotingKeyStore
 import org.dashfoundation.dashsdk.voting.ContestedIndexValue
@@ -245,7 +244,7 @@ class DashSdkVotingModule(reactContext: ReactApplicationContext) : NativeDashSdk
         promise: Promise,
     ) = calls.run(promise) { castDecisionProposalVote(managerId, proposalId, choice, voter, wantWaitResult = false) }
 
-    /** [castDecisionProposalVote] with `Sdk.decisionProposals.castVoteWithWaitResult`: `WaitEvidence`. */
+    /** [castDecisionProposalVote] with `Sdk.decisionProposals.castVoteWithWaitResult`: `WaitEvidenceResult`. */
     override fun castDecisionProposalVoteWithWaitResult(
         managerId: String?,
         proposalId: String?,
@@ -267,14 +266,13 @@ class DashSdkVotingModule(reactContext: ReactApplicationContext) : NativeDashSdk
         val entry = entry(managerId)
         val evidence = entry.manager.withStoredMasternodeVotingKey(masternode.identityId) { signer ->
             if (wantWaitResult) {
-                // D-100: the SDK returns the evidence or why there is none; JavaScript still rejects for none.
-                entry.sdk.decisionProposals.castVoteWithWaitResult(id, answer, masternode.proTxHash, signer).evidenceOrThrow()
+                entry.sdk.decisionProposals.castVoteWithWaitResult(id, answer, masternode.proTxHash, signer)
             } else {
                 entry.sdk.decisionProposals.castVote(id, answer, masternode.proTxHash, signer)
                 null
             }
         }
-        return evidence?.let { map(BatchMarshal.waitEvidence(it)) }
+        return evidence?.let { map(BatchMarshal.waitEvidenceResult(it)) }
     }
 
     // ── Multiple choice proposals ──────────────────────────────────────
@@ -515,7 +513,7 @@ class DashSdkVotingModule(reactContext: ReactApplicationContext) : NativeDashSdk
         promise: Promise,
     ) = calls.run(promise) { castMultipleChoiceProposalVote(managerId, proposalId, choice, voter, wantWaitResult = false) }
 
-    /** [castMultipleChoiceProposalVote] with `Sdk.multipleChoiceProposals.castVoteWithWaitResult`: `WaitEvidence`. */
+    /** [castMultipleChoiceProposalVote] with `Sdk.multipleChoiceProposals.castVoteWithWaitResult`: `WaitEvidenceResult`. */
     override fun castMultipleChoiceProposalVoteWithWaitResult(
         managerId: String?,
         proposalId: String?,
@@ -537,14 +535,13 @@ class DashSdkVotingModule(reactContext: ReactApplicationContext) : NativeDashSdk
         val entry = entry(managerId)
         val evidence = entry.manager.withStoredMasternodeVotingKey(masternode.identityId) { signer ->
             if (wantWaitResult) {
-                // D-100: the SDK returns the evidence or why there is none; JavaScript still rejects for none.
-                entry.sdk.multipleChoiceProposals.castVoteWithWaitResult(id, answer, masternode.proTxHash, signer).evidenceOrThrow()
+                entry.sdk.multipleChoiceProposals.castVoteWithWaitResult(id, answer, masternode.proTxHash, signer)
             } else {
                 entry.sdk.multipleChoiceProposals.castVote(id, answer, masternode.proTxHash, signer)
                 null
             }
         }
-        return evidence?.let { map(BatchMarshal.waitEvidence(it)) }
+        return evidence?.let { map(BatchMarshal.waitEvidenceResult(it)) }
     }
 
     // ── Contested resources (DPNS contests) ────────────────────────────
@@ -578,7 +575,7 @@ class DashSdkVotingModule(reactContext: ReactApplicationContext) : NativeDashSdk
     override fun castContestedResourceVote(managerId: String?, args: ReadableMap?, promise: Promise) =
         calls.run(promise) { castContestedResourceVote(managerId, args, wantWaitResult = false) }
 
-    /** [castContestedResourceVote] with `PlatformWalletManager.voteCasting.castVoteWithWaitResult`: `WaitEvidence`. */
+    /** [castContestedResourceVote] with `PlatformWalletManager.voteCasting.castVoteWithWaitResult`: `WaitEvidenceResult`. */
     override fun castContestedResourceVoteWithWaitResult(managerId: String?, args: ReadableMap?, promise: Promise) =
         calls.run(promise) { castContestedResourceVote(managerId, args, wantWaitResult = true) }
 
@@ -591,7 +588,6 @@ class DashSdkVotingModule(reactContext: ReactApplicationContext) : NativeDashSdk
         val evidence = entry.manager.withStoredMasternodeVotingKey(masternode.identityId) { signer ->
             val voting = entry.manager.voteCasting
             if (wantWaitResult) {
-                // D-100: the SDK returns the evidence or why there is none; JavaScript still rejects for none.
                 voting.castVoteWithWaitResult(
                     entry.sdk,
                     poll.dataContractId,
@@ -601,7 +597,7 @@ class DashSdkVotingModule(reactContext: ReactApplicationContext) : NativeDashSdk
                     choice,
                     masternode.proTxHash,
                     signer,
-                ).evidenceOrThrow()
+                )
             } else {
                 voting.castVote(
                     entry.sdk,
@@ -616,7 +612,7 @@ class DashSdkVotingModule(reactContext: ReactApplicationContext) : NativeDashSdk
                 null
             }
         }
-        return evidence?.let { map(BatchMarshal.waitEvidence(it)) }
+        return evidence?.let { map(BatchMarshal.waitEvidenceResult(it)) }
     }
 
     /**
@@ -635,7 +631,8 @@ class DashSdkVotingModule(reactContext: ReactApplicationContext) : NativeDashSdk
      * `PlatformWalletManager.castMasternodeContestedResourceVoteWithWaitResult`: `WalletWriteResult`, as a wallet
      * write. Its evidence is converted behind [BatchMarshal.walletWriteEvidence], so a conversion failure after the
      * vote went through gives `unreadable` with the key's index kept and never rejects. The `...WithWaitResult`
-     * forms of the three other votes resolve with a `WaitEvidence` alone and have no such guard yet (issue 8191).
+     * forms of the three other votes resolve with a `WaitEvidenceResult` alone, converted behind
+     * [BatchMarshal.waitEvidenceResult] with the same guard.
      */
     override fun castMasternodeContestedResourceVoteWithWaitResult(
         managerId: String?,

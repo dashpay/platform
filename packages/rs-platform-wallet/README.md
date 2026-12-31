@@ -46,7 +46,12 @@ The contracts are on the types they bind. These rules span more than one type:
   before it sends them. Until proved reads show the outcome, after a restart
   too, the record stays open, and the wallet sends no other registration from an
   asset lock (`PendingOperationInProgress`). The identity is then taken in with
-  no call from the host; resuming the lock returns it. Before the record, one
+  no call from the host; resuming the lock returns it. A registration refused
+  for its proof is signed again in the same record, over the same lock and for
+  the same slot: by its own call, or by a resume of the lock once a node refused
+  it, once the wallet has stopped sending it, or while no node is known to have
+  taken its InstantSend proof. No other attempt is sent after one is proved to
+  have been charged to the lock. Before the record, one
   call at a time: from its look at the earlier registrations to its own record,
   a new registration, a resume or an invitation taken back holds the wallet's
   one turn (`Outbox::try_admit`). Another one is refused rather than queued, as
@@ -112,6 +117,17 @@ The contracts are on the types they bind. These rules span more than one type:
   `IdentityWallet::sync_private_contact_requests_v2` has run in this process: a
   restored wallet does not know what it sent. Ask
   `IdentityWallet::contact_request_route` which kind to send.
+- **One judgement of a contact, for the sends and for the host.** Every send of a contact request, of any
+  type, is refused by `refuse_unsettled_request` and `are_requests_read`
+  (`identity/network/contact_request_standing.rs`), and `PlatformWallet::latest_contact_requests` answers
+  a host by the same two. It works in every build, also without a shielded store, and
+  `latest_contact_requests_with` answers for a list at once. A host keeps no hold of its own beside it,
+  and a new reason to refuse such a send goes there, not into one send.
+- **A payment for a key exchange, or for a request under one, leaves its record or its block.**
+  `ShieldedStore::note_key_exchange_settled` keeps the block it settled in before the saved record is
+  dropped. The payment and the shielded scan call it with the exact block. Any other drop of such a
+  record keeps the block of the latest scan, in the write that drops it. So no restart in between lets a
+  second payment through.
 - **A contact code belongs to the identity that showed it.** Showing one for requests through a key
   exchange records it in the shielded store of this device. `DashPayView::requests_from_contact_code`
   tells the pending requests that came from a recorded code, for a host to show them first. They wait

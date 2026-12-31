@@ -40,8 +40,10 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// proved: a failed result wait, a node's refusal or a consensus verdict
     /// (a stale address nonce included). It may have executed. Spends keep
     /// their notes reserved and the saved transition for the wallet to
-    /// resolve; a shield's activity row stays pending until the scan sees its
-    /// note. Do NOT auto-retry: a retry signs a second transition.
+    /// resolve. A shield is a pending operation of the wallet, which settles
+    /// by itself. Do NOT auto-retry: a retried spend signs a second
+    /// transition over other notes, and a retried shield is refused
+    /// (`errorPendingOperationInProgress`) until the first one is resolved.
     case errorShieldedSpendUnconfirmed = 18
     /// A shielded spend could not be built against a Platform-recorded anchor:
     /// the wallet's commitment tree isn't synced to a checkpoint Platform has
@@ -1834,8 +1836,8 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// A shielded operation (shield from Platform addresses, unshield /
     /// transfer / withdrawal) may have reached a node and its result is not
     /// proved (a node's refusal or consensus verdict included). It may have
-    /// executed; spends keep their notes reserved, a shield stays pending
-    /// until the scan sees its note. Do NOT auto-retry.
+    /// executed; spends keep their notes reserved, and a shield is a pending
+    /// operation of the wallet, which settles by itself. Do NOT auto-retry.
     ///
     /// `consensus` is set when the only node the transition was sent to
     /// refused it: the reason to show. It is that node's word and not a

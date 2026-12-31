@@ -5814,7 +5814,21 @@ extension ManagedPlatformWallet {
     /// Transfer credits from `fromIdentityId` to one or more platform
     /// addresses using the supplied `KeychainSigner`.
     ///
-    /// Returns the sender's remaining balance after the transfer.
+    /// Returns the sender's remaining balance after the transfer. It can
+    /// still be the one from before when the transfer is proved to have
+    /// executed and the balance could not be read yet: the wallet stores it
+    /// later.
+    ///
+    /// The transfer is one of the wallet's pending operations
+    /// (`PlatformWalletManager.pendingOperations(walletId:)`), as a transfer
+    /// to an identity is (`transferCredits`). While its outcome is not known,
+    /// a second transfer of the same sender to Platform addresses, whichever
+    /// they are, throws `PlatformWalletError.pendingOperationInProgress` and
+    /// nothing is signed. `.earlierOperationExecuted` means an earlier one
+    /// turned out to have executed; calling again transfers again.
+    /// After an error whose `payment` class is `.maybeSent`, a node's own
+    /// refusal included, do not transfer again until the operation is
+    /// resolved or the user gives up on it.
     @discardableResult
     public func transferCreditsToAddresses(
         fromIdentityId: Identifier,
@@ -5830,7 +5844,13 @@ extension ManagedPlatformWallet {
     /// ``transferCreditsToAddresses(fromIdentityId:recipients:signer:)`` with
     /// the evidence of its waits (``WalletWriteEvidence``) beside the sender's
     /// remaining balance. Refuses, fails and succeeds exactly as the plain
-    /// call does.
+    /// call does, pending operation included.
+    ///
+    /// Its one step, ``WalletWriteStep/identityCreditTransferToAddresses``,
+    /// holds what the wait established, or
+    /// ``WalletWriteAbsentWait/provedByLaterRead`` when the wait returned no
+    /// verified result and proved reads then showed that the transfer
+    /// executed.
     public func transferCreditsToAddressesWithWaitResult(
         fromIdentityId: Identifier,
         recipients: [PlatformAddressCreditOutput],
@@ -5928,7 +5948,8 @@ extension ManagedPlatformWallet {
     /// How many recipients a transfer needs is Rust's rule too: an empty
     /// list goes over as it is and the payment API refuses it.
     ///
-    /// Returns the sender's remaining balance after the transfer.
+    /// Returns the sender's remaining balance after the transfer, and is a
+    /// pending operation, both as for that sibling.
     @discardableResult
     public func transferCreditsToAddresses(
         fromIdentityId: Identifier,
@@ -5944,7 +5965,8 @@ extension ManagedPlatformWallet {
     /// ``transferCreditsToAddresses(fromIdentityId:destinations:signer:)``
     /// with the evidence of its waits (``WalletWriteEvidence``) beside the
     /// sender's remaining balance. Refuses, fails and succeeds exactly as the
-    /// plain call does.
+    /// plain call does, and holds the same step as
+    /// ``transferCreditsToAddressesWithWaitResult(fromIdentityId:recipients:signer:)``.
     public func transferCreditsToAddressesWithWaitResult(
         fromIdentityId: Identifier,
         destinations: [PlatformAddressDestinationCredit],
@@ -8707,7 +8729,9 @@ extension ManagedPlatformWallet {
     /// registered identity. When an earlier registration paid by this lock was
     /// sent and executed, that is the identity it registered, and nothing is
     /// signed. While its outcome is not known, this throws
-    /// `PlatformWalletError.pendingOperationInProgress`. While another
+    /// `PlatformWalletError.pendingOperationInProgress`, unless nothing else
+    /// moves that registration: then it is signed again, at its own slot and
+    /// with its own keys, and its identity is returned. While another
     /// registration of the wallet is running and was not sent yet, it throws
     /// `.invalidParameter` with the lock kept.
     ///

@@ -649,11 +649,11 @@ pub unsafe extern "C" fn platform_wallet_manager_get_latest_contact_requests(
     if let Err(result) = ensure_not_on_runtime("latest contact requests") {
         return result;
     }
-    let (wallet, coordinator) =
+    let (wallet, _) =
         unwrap_result_or_return!(resolve_wallet_and_coordinator(handle, wallet_id.as_bytes()));
     let latest = unwrap_result_or_return!(block_on_worker(async move {
         wallet
-            .latest_contact_requests(&coordinator, &identity_id, &contact_id)
+            .latest_contact_requests(&identity_id, &contact_id)
             .await
     }));
     unsafe { *out_latest = latest.into() };

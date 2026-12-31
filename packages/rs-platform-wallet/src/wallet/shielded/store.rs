@@ -664,6 +664,23 @@ pub trait ShieldedStore: Send + Sync + 'static {
         Ok(0)
     }
 
+    /// Keep, durably, that a payment of `wallet_id` for a key exchange, or for a contact request
+    /// under one, settled in the block `height`. Only rises.
+    ///
+    /// Called before the payment's saved record is dropped, and the record stays where this fails. So
+    /// whenever the wallet looks, also after a restart, it finds the record or a block that is not
+    /// below the payment's, and pays for no second one before it has read that far. No other payment
+    /// moves this height.
+    fn note_key_exchange_settled(
+        &mut self,
+        wallet_id: WalletId,
+        height: u64,
+    ) -> Result<(), Self::Error>;
+
+    /// The highest height [`Self::note_key_exchange_settled`] was given for `wallet_id`: 0 when it was
+    /// given none.
+    fn key_exchange_settled_height(&self, wallet_id: WalletId) -> Result<u64, Self::Error>;
+
     /// Reserve `id`'s note with `nullifier` against an in-flight spend so concurrent callers can't
     /// pick the same note. Returns `true` if the nullifier was newly added to the pending set,
     /// `false` if it was already pending.
@@ -1487,6 +1504,7 @@ pub struct InMemoryShieldedStore {
     paid_contact_requests: BTreeMap<(SubwalletId, [u8; 32]), PaidContactRequest>,
     private_payment_journal: BTreeMap<(WalletId, [u8; 32]), PrivatePaymentRecord>,
     private_payment_journals: BTreeSet<WalletId>,
+    key_exchange_settled: BTreeMap<WalletId, u64>,
 }
 
 impl InMemoryShieldedStore {
@@ -1571,6 +1589,24 @@ impl ShieldedStore for InMemoryShieldedStore {
             .get_mut(&id)
             .map(|sw| sw.mark_spent(nullifier).newly_spent)
             .unwrap_or(false))
+    }
+
+    fn note_key_exchange_settled(
+        &mut self,
+        wallet_id: WalletId,
+        height: u64,
+    ) -> Result<(), Self::Error> {
+        let settled = self.key_exchange_settled.entry(wallet_id).or_default();
+        *settled = height.max(*settled);
+        Ok(())
+    }
+
+    fn key_exchange_settled_height(&self, wallet_id: WalletId) -> Result<u64, Self::Error> {
+        Ok(self
+            .key_exchange_settled
+            .get(&wallet_id)
+            .copied()
+            .unwrap_or_default())
     }
 
     fn mark_pending(&mut self, id: SubwalletId, nullifier: &[u8; 32]) -> Result<bool, Self::Error> {
@@ -2028,6 +2064,7 @@ impl ShieldedStore for InMemoryShieldedStore {
         self.subwallets.extend(kept);
         self.paid_contact_requests
             .retain(|(id, _), _| id.wallet_id != wallet_id);
+        self.key_exchange_settled.remove(&wallet_id);
         Ok(())
     }
 

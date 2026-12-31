@@ -956,8 +956,13 @@ again to fill it in.
 - The votes signed with a stored voting key
   (`castDecisionProposalVoteWithWaitResult`,
   `castMultipleChoiceProposalVoteWithWaitResult`,
-  `castContestedResourceVoteWithWaitResult`) resolve with their
-  `WaitEvidence`.
+  `castContestedResourceVoteWithWaitResult`), the native SDKs' own typed
+  writes, resolve with a `WaitEvidenceResult`: `available` with the vote's
+  `WaitEvidence`, or the reason there is none, `notWritten` or `unreadable`,
+  as a wallet write's evidence gives it. A vote returns no value, so that is
+  the whole result. A resolved promise means the vote went through: a
+  missing or unreadable evidence never rejects it, and is no reason to vote
+  again (decision D-100 = A).
 - The wallet's writes resolve with a `WalletWriteResult<T>`: `value`, what
   the plain form returns, and `evidence`, a `WalletWriteEvidenceResult`.
   These are the identity credit, token, document, contract, identity key,
@@ -1126,7 +1131,8 @@ Some writes can give evidence with no steps, `{ kind: 'available', steps:
 [] }`, never `notWritten` or `unreadable`:
 
 - When the erase submits nothing, its value (`DocumentEraseOutcome`,
-  `notSubmitted`) says why.
+  `notSubmitted`) says why, and there no steps do mean that nothing was
+  sent.
 - A seed pool run that found the pool at its target, and a contact info save
   that stored the edit and published nothing (`deferredUntilTwoContacts`,
   `skippedWatchOnly`): there no steps do mean that nothing was sent.
@@ -1356,9 +1362,9 @@ How to read a wallet write's result:
   way.
 - **An `available` evidence with no steps** is evidence, not missing
   evidence: the call holds no result of a wait. It never says that nothing
-  was sent, except from a seed pool run, which sends nothing when the pool
-  is at its target, and from a contact info save whose value says it
-  published nothing.
+  was sent, except from an erase whose value is `notSubmitted`, from a seed
+  pool run, which sends nothing when the pool is at its target, and from a
+  contact info save whose value says it published nothing.
 - Each step is named as Rust writes it (`step`, for example
   `identity_top_up`), in the order the transitions were sent. A step's
   `wait` is `waited`, with its `WaitEvidence`, or `absent`, with why this
