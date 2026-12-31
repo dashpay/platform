@@ -11,7 +11,7 @@ use dpp::state_transition::StateTransition;
 use key_wallet::bip32::ExtendedPubKey;
 use std::collections::{BTreeMap, BTreeSet};
 #[cfg(feature = "shielded")]
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(feature = "shielded")]
 use std::sync::Arc;
 
@@ -73,7 +73,6 @@ pub(crate) struct PendingKeyExchangeRequest {
 pub(crate) struct HeldPayment {
     /// Whether the call has ended. While it runs, its spend may be about to be saved.
     ended: AtomicBool,
-    settled_at: AtomicU64,
 }
 
 #[cfg(feature = "shielded")]
@@ -82,7 +81,6 @@ impl HeldPayment {
     pub(crate) fn restored() -> Self {
         Self {
             ended: AtomicBool::new(true),
-            settled_at: AtomicU64::new(0),
         }
     }
 
@@ -92,16 +90,6 @@ impl HeldPayment {
 
     pub(crate) fn has_ended(&self) -> bool {
         self.ended.load(Ordering::Acquire)
-    }
-
-    /// Notes the block the payment was proved settled at.
-    pub(crate) fn settle_at(&self, height: u64) {
-        self.settled_at.fetch_max(height, Ordering::AcqRel);
-    }
-
-    /// That block, 0 where it is not known.
-    pub(crate) fn settled_at(&self) -> u64 {
-        self.settled_at.load(Ordering::Acquire)
     }
 }
 
@@ -148,8 +136,9 @@ pub struct DashPayState {
 
     /// The recipients of a request through a key exchange that is being paid for, or was and is
     /// not read back. After a restart it is restored from the saved spends, whose records name the
-    /// two (`PaidContactRequest::ThroughKeyExchange`). One whose record a scan dropped, because the
-    /// spend was seen to execute, is not (dashpay/platform#7030).
+    /// two (`PaidContactRequest::ThroughKeyExchange`). One whose record was dropped, because the spend
+    /// executed, is not: the block it settled in is kept instead
+    /// (`ShieldedStore::note_key_exchange_settled`).
     pub(super) pending_key_exchange_requests: BTreeMap<Identifier, PendingKeyExchangeRequest>,
 
     pub(super) key_exchange_requests_read: KeyExchangeRequestsRead,

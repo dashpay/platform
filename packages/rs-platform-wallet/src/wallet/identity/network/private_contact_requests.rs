@@ -40,12 +40,12 @@ use zeroize::Zeroizing;
 
 use super::contact_claim::ContactClaim;
 use super::contact_request_intent::OlderRequestAskedFor;
+use super::contact_request_standing::{refuse_unsettled_private_request, refuse_unsettled_request};
 use super::contact_requests::{
     adopted_from_platform, ingest_received_requests, ingest_sent_requests,
     newest_received_per_sender, newest_sent_per_recipient, predates, records_or_supersedes,
-    refuse_beside_a_request_under_way, tear_down_stale_external_accounts, tracked_as_sent,
-    AutoAcceptProofSource, ContactCryptoProvider, PreparedContactRequest, ReplyOutcome,
-    SentRequestsRead,
+    tear_down_stale_external_accounts, tracked_as_sent, AutoAcceptProofSource,
+    ContactCryptoProvider, PreparedContactRequest, ReplyOutcome, SentRequestsRead,
 };
 use super::contacts::has_receiving_account;
 use super::loading::FoldStoreFailure;
@@ -814,10 +814,12 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         let reserved = self
             .with_managed(sender_identity_id, |managed| {
                 if !matches!(asked_for, OlderRequestAskedFor::Reply) {
-                    refuse_beside_a_request_under_way(
+                    // "Already sent" with an older one would say nothing of the one under way
+                    refuse_unsettled_request(
                         managed,
+                        &self.persister,
                         recipient_identity_id,
-                        held_by_wallet,
+                        false,
                     )?;
                 }
                 if let Some(sent) = managed
@@ -1253,16 +1255,12 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         recipient: &Identifier,
     ) -> WalletResult<bool> {
         self.release_discharged_private_requests().await?;
-        let journaled = self.persister.private_pair_journaled(sender, recipient);
         let info = self.core.ledger().read().await?;
-        let dashpay = info
+        let managed = info
             .identity_manager
             .managed_identity(sender)
-            .ok_or(PlatformWalletError::IdentityNotFound(*sender))?
-            .dashpay();
-        Ok(journaled
-            || dashpay.private_reply_pending(recipient)
-            || dashpay.key_exchange_request_pending(recipient))
+            .ok_or(PlatformWalletError::IdentityNotFound(*sender))?;
+        Ok(refuse_unsettled_private_request(managed, &self.persister, recipient).is_err())
     }
 
     pub(crate) async fn any_private_payments_unrestored(&self) -> bool {

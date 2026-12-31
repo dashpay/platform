@@ -11,7 +11,9 @@
 use std::os::raw::c_char;
 
 #[cfg(feature = "shielded")]
-use platform_wallet::wallet::shielded::{IdentityDebitRecoveryRecord, IdentityDebitRecoveryStatus};
+use platform_wallet::wallet::shielded::{
+    IdentityDebitRecoveryRecord, IdentityDebitRecoveryStatus, UnresolvedShieldedTransfer,
+};
 
 /// Availability of a local ledger, independent of its numeric balance.
 /// Interpret this status only after the snapshot function returns Success.
@@ -342,6 +344,103 @@ impl From<IdentityDebitRecoveryRecord> for ShieldedIdentityDebitRecoveryRecordFF
                 IdentityDebitRecoveryStatus::Unknown => 2,
             },
         }
+    }
+}
+
+/// One shielded transfer whose outcome is not known, as
+/// `platform_wallet_manager_shielded_transfer_hold` lists it: it is being
+/// sent, or it may have been sent and no proof of its outcome has arrived.
+/// An optional value is absent when the wallet cannot read it; the zero
+/// payload of an absent value must not be read as its value.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct ShieldedUnresolvedTransferFFI {
+    /// The shielded account whose notes it spends.
+    pub account_index: u32,
+    /// The id of its row in the shielded history.
+    pub activity_id: [u8; 32],
+    /// Whether `recipient` is set. When it is not, the transfer is counted as
+    /// paying anyone.
+    pub has_recipient: bool,
+    /// The raw Orchard address it pays.
+    pub recipient: [u8; 43],
+    pub has_amount: bool,
+    /// The amount it pays, in credits.
+    pub amount: u64,
+    pub has_fee: bool,
+    /// Its fee, in credits.
+    pub fee: u64,
+    pub has_started_at_ms: bool,
+    /// When the wallet recorded it, in milliseconds since the epoch.
+    pub started_at_ms: u64,
+    /// How far the re-broadcasts of it have come: 0 until a shielded sync
+    /// claimed the first one. Not a number of sendings: the first ones move
+    /// it one by one, and after those a sync can send once and move it past
+    /// several it missed.
+    pub rebroadcasts: u32,
+}
+
+#[cfg(feature = "shielded")]
+impl From<UnresolvedShieldedTransfer> for ShieldedUnresolvedTransferFFI {
+    fn from(transfer: UnresolvedShieldedTransfer) -> Self {
+        Self {
+            account_index: transfer.account_index,
+            activity_id: transfer.activity_id,
+            has_recipient: transfer.recipient.is_some(),
+            recipient: transfer.recipient.unwrap_or([0; 43]),
+            has_amount: transfer.amount.is_some(),
+            amount: transfer.amount.unwrap_or_default(),
+            has_fee: transfer.fee.is_some(),
+            fee: transfer.fee.unwrap_or_default(),
+            has_started_at_ms: transfer.started_at_ms.is_some(),
+            started_at_ms: transfer.started_at_ms.unwrap_or_default(),
+            rebroadcasts: transfer.rebroadcasts,
+        }
+    }
+}
+
+#[cfg(all(test, feature = "shielded"))]
+mod transfer_hold_tests {
+    use super::ShieldedUnresolvedTransferFFI;
+    use platform_wallet::wallet::shielded::UnresolvedShieldedTransfer;
+
+    #[test]
+    fn should_carry_every_field_of_an_unresolved_transfer() {
+        let ffi = ShieldedUnresolvedTransferFFI::from(UnresolvedShieldedTransfer {
+            account_index: u32::MAX,
+            activity_id: [7; 32],
+            recipient: Some([9; 43]),
+            amount: Some(u64::MAX),
+            fee: Some(5),
+            started_at_ms: Some(1_700_000_000_000),
+            rebroadcasts: 3,
+        });
+        assert_eq!(ffi.account_index, u32::MAX);
+        assert_eq!(ffi.activity_id, [7; 32]);
+        assert!(ffi.has_recipient && ffi.has_amount && ffi.has_fee && ffi.has_started_at_ms);
+        assert_eq!(ffi.recipient, [9; 43]);
+        assert_eq!(ffi.amount, u64::MAX);
+        assert_eq!(ffi.fee, 5);
+        assert_eq!(ffi.started_at_ms, 1_700_000_000_000);
+        assert_eq!(ffi.rebroadcasts, 3);
+    }
+
+    #[test]
+    fn should_mark_what_an_unresolved_transfer_does_not_say_as_absent() {
+        let ffi = ShieldedUnresolvedTransferFFI::from(UnresolvedShieldedTransfer {
+            account_index: 2,
+            activity_id: [7; 32],
+            recipient: None,
+            amount: None,
+            fee: None,
+            started_at_ms: None,
+            rebroadcasts: 0,
+        });
+        assert_eq!(ffi.account_index, 2);
+        assert!(!ffi.has_recipient);
+        assert!(!ffi.has_amount);
+        assert!(!ffi.has_fee);
+        assert!(!ffi.has_started_at_ms);
     }
 }
 

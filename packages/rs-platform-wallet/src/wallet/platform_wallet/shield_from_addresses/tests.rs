@@ -673,6 +673,38 @@ async fn should_succeed_when_a_proved_block_holds_the_shield() {
     );
 }
 
+/// The result wait established nothing and no block is found to hold the shield: its nonces are
+/// used and the pool records the nullifiers of its bundle, which is its effect in proved state.
+/// The shield succeeds, and its evidence names the reason for an effect that is proved, not
+/// the one for a transition a proved block holds.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_say_a_later_read_proved_the_effect_of_a_shield_its_nullifiers_show() {
+    let mut fixture = Fixture::new().await;
+    fixture.spend.expect_input_after().await;
+    let mut platform = fixture.spend.sdk.clone();
+
+    let shielded = fixture
+        .shield_awaited(
+            None,
+            &ScriptedReads::answering(consumed_by(0)),
+            timed_out(),
+            async || {
+                let sent = fixture.wallet().pending_operation();
+                let (actions, _) = signed_shield(&sent).expect("the stored bytes are the shield");
+                expect_nullifiers(&mut platform, &actions, [true, true]).await;
+            },
+        )
+        .await
+        .expect("the shield executed");
+
+    assert_eq!(
+        shielded.evidence,
+        WriteEvidence::absent(WriteStep::Shield, AbsentWait::EffectProvedByLaterRead)
+    );
+    assert_eq!(fixture.spend.credits().await, FUNDS_AFTER + FUNDS);
+    assert!(fixture.wallet().open_operations().is_empty());
+}
+
 /// The receipt of the result wait proves that the shield executed and what it was charged: the
 /// row gets the fee, and the caller the whole wait. Nothing is looked up for it.
 #[tokio::test(flavor = "multi_thread")]

@@ -120,12 +120,12 @@ class IdentityRegistrationWaitResultTest {
                     gate = gate,
                     registerWithFundingNative = RegisterWithFundingNativeCall { _, _, _, _, _, _, _, out ->
                         twin.block()
-                        out?.set(0, WalletWriteEvidenceFixtures.PROVED_LATER)
+                        out?.set(0, WalletWriteEvidenceFixtures.EFFECT_PROVED_LATER)
                         identityId.copyOf()
                     },
                 ).registerWithWalletFundingWithWaitResult(1, 50_000, 0, 7, listOf(key()), 2, 3)
             }
-            assertEquals(WalletWriteResult(identityId, WalletWriteEvidenceFixtures.provedLater), result)
+            assertEquals(WalletWriteResult(identityId, WalletWriteEvidenceFixtures.effectProvedLater), result)
 
             val plain = BlockingNative()
             assertArrayEquals(
@@ -168,7 +168,8 @@ class IdentityRegistrationWaitResultTest {
 
     /**
      * A claim the wallet adopted carries the reason on its one `identity_create` step, read as the
-     * wallet writes it: the two it writes today, and one this version does not know, which is kept.
+     * wallet writes it: the two it writes today (this call sent nothing, or only the claim's effect was
+     * read after a submission of this call), and one this version does not know, which is kept.
      */
     @Test
     fun `an adopted claim reads the reason its step carries`() = runTest {
@@ -176,7 +177,7 @@ class IdentityRegistrationWaitResultTest {
             """{"steps":[{"step":"identity_create","wait_result":null,"absent":{"type":"$type","tag":$tag}}]}"""
         for ((text, reason) in listOf(
             adopted("earlier_result_adopted", 0) to AbsentWait.EarlierResultAdopted,
-            adopted("proved_by_later_read", 1) to AbsentWait.ProvedByLaterRead,
+            adopted("effect_proved_by_later_read", 2) to AbsentWait.EffectProvedByLaterRead,
             adopted("a_later_reason", 9) to null,
         )) {
             val registration = IdentityRegistration(
@@ -214,7 +215,7 @@ class IdentityRegistrationWaitResultTest {
                         gate = gate,
                         claimInvitationNative = ClaimInvitationNativeCall { _, _, _, _, _, _, out ->
                             blocking.block()
-                            out?.set(0, WalletWriteEvidenceFixtures.PROVED_LATER)
+                            out?.set(0, WalletWriteEvidenceFixtures.EFFECT_PROVED_LATER)
                             IdentityRegistrationNativeResult(identityId.copyOf(), 55L)
                         },
                         destroyManagedIdentity = {},
@@ -226,7 +227,7 @@ class IdentityRegistrationWaitResultTest {
                     }
                 }
                 if (twin) {
-                    assertEquals(WalletWriteResult(identityId, WalletWriteEvidenceFixtures.provedLater), result)
+                    assertEquals(WalletWriteResult(identityId, WalletWriteEvidenceFixtures.effectProvedLater), result)
                 } else {
                     assertArrayEquals(identityId, result as ByteArray)
                 }

@@ -3018,8 +3018,14 @@ class PlatformWalletManager(
     /**
      * [shieldedShieldFromIdentity] with the evidence of its wait: the same call, refusing, failing and succeeding
      * exactly as it does. Its one step, [WriteStep.ShieldFromIdentity][org.dashfoundation.dashsdk.batch.WriteStep.ShieldFromIdentity],
-     * holds what the wait established. The value is the balance [shieldedShieldFromIdentity] returns, not a receipt for this debit. The evidence form of Swift's
-     * `PlatformWalletManager.shieldedShieldFromIdentity`.
+     * holds what the wait established, or, when the wait returned no verified result, names what the
+     * proved reads made afterwards showed:
+     * - [AbsentWait.ProvedByLaterRead][org.dashfoundation.dashsdk.batch.AbsentWait.ProvedByLaterRead]: a proved block holds this call's own shield, with result code 0;
+     * - [AbsentWait.EffectProvedByLaterRead][org.dashfoundation.dashsdk.batch.AbsentWait.EffectProvedByLaterRead]: only its effect was read, the nonce it signed used and the pool recording the
+     *   nullifiers of its bundle as spent.
+     *
+     * The value is the balance [shieldedShieldFromIdentity] returns, not a receipt for this debit.
+     * The evidence form of Swift's `PlatformWalletManager.shieldedShieldFromIdentity`.
      *
      * A returned result means the write succeeded. A thrown error is the plain form's, and does
      * not by itself mean that nothing was sent: read its payment class
@@ -3140,6 +3146,88 @@ class PlatformWalletManager(
         }
     }
 
+    /**
+     * What holds the shielded transfers of [walletId]: every shielded transfer
+     * from it whose outcome is not known, read from the records Rust saved
+     * before sending them. Rust refuses another shielded transfer while one is
+     * listed, and a payment into the pool for the recipient of one
+     * ([DashSdkError.PlatformWallet.ShieldedTransferUnresolved]). An entry
+     * leaves the list when a shielded sync sees its transfer executed or
+     * proves that it can never execute, or when the user releases it
+     * ([releaseShieldedTransferHold]). Read it again after a shielded sync
+     * and after every send, and keep no record of it. Removing the wallet
+     * does not end the hold: a wallet added again under the same id is held
+     * by the same transfer, so read this before a wallet is deleted.
+     * ← Swift `PlatformWalletManager.shieldedTransferHold`.
+     */
+    suspend fun shieldedTransferHold(walletId: ByteArray): ShieldedTransferHold = teardownGate.op {
+        require(walletId.size == 32) { "walletId must be exactly 32 bytes, got ${walletId.size}" }
+        mapNativeErrors {
+            ShieldedTransferHold.fromNative(
+                FundingNative.shieldedTransferHold(managerHandle, walletId),
+            )
+        }
+    }
+
+    /**
+     * Release the hold of the shielded transfer `(walletId, accountIndex,
+     * activityId)`, one of [ShieldedTransferHold.transfers], on the user's
+     * word. Rust's own proof ends the hold by itself; this is for the user
+     * who checked and does not wait for it.
+     *
+     * This DOES NOT cancel the transfer: it may have executed, or may still,
+     * so a payment made after the release can pay a second time.
+     * [acknowledgePossibleExecution] has no default and must be true after
+     * the user was told so, following a shielded sync (a sync may settle the
+     * transfer with no risk). After a release Rust keeps the record and the
+     * notes it reserves until a proof settles it, sends it no more, and shows
+     * its history row as unknown until then.
+     * ← Swift `PlatformWalletManager.releaseShieldedTransferHold`.
+     */
+    suspend fun releaseShieldedTransferHold(
+        walletId: ByteArray,
+        accountIndex: UInt,
+        activityId: ByteArray,
+        acknowledgePossibleExecution: Boolean,
+    ) = teardownGate.op {
+        require(walletId.size == 32) { "walletId must be exactly 32 bytes, got ${walletId.size}" }
+        require(activityId.size == 32) { "activityId must be exactly 32 bytes, got ${activityId.size}" }
+        mapNativeErrors {
+            FundingNative.releaseShieldedTransferHold(
+                managerHandle,
+                walletId,
+                accountIndex.toInt(),
+                activityId,
+                acknowledgePossibleExecution,
+            )
+        }
+    }
+
+    /**
+     * Release the hold that the saved shielded spends of [walletId] that do
+     * not read back put on it ([ShieldedTransferHold.unreadable]), on the
+     * user's word. No sync can settle a record it cannot read, so this is the
+     * one way out of that hold. What such a record pays is not known, so a
+     * payment made after the release can pay a second time:
+     * [acknowledgePossibleExecution] has no default and must be true after
+     * the user was told so. It releases the records that hold the wallet now:
+     * one that stops reading back later holds it again.
+     * ← Swift `PlatformWalletManager.releaseUnreadableShieldedTransferHold`.
+     */
+    suspend fun releaseUnreadableShieldedTransferHold(
+        walletId: ByteArray,
+        acknowledgePossibleExecution: Boolean,
+    ) = teardownGate.op {
+        require(walletId.size == 32) { "walletId must be exactly 32 bytes, got ${walletId.size}" }
+        mapNativeErrors {
+            FundingNative.releaseUnreadableShieldedTransferHold(
+                managerHandle,
+                walletId,
+                acknowledgePossibleExecution,
+            )
+        }
+    }
+
     /** List active and archived durable identity-funded shields for this manager's wallet. */
     suspend fun shieldedIdentityDebitRecoveryRecords(
         walletId: ByteArray,
@@ -3230,14 +3318,10 @@ class PlatformWalletManager(
      * It holds what the create's wait established, or, when that wait returned no result and
      * proved reads then found an identity at the id the create derives that holds every
      * submitted key, it is absent with
-     * [AbsentWait.ProvedByLaterRead][org.dashfoundation.dashsdk.batch.AbsentWait.ProvedByLaterRead].
+     * [AbsentWait.EffectProvedByLaterRead][org.dashfoundation.dashsdk.batch.AbsentWait.EffectProvedByLaterRead], the only absent reason this write gives.
      * Those reads show that such an identity exists. They do not show which transition created
      * it: the id commits to the spent notes, so another device with the same seed that spends the
-     * same notes for the same keys makes the same identity. Whether this case gets a reason of its
-     * own, weaker than [AbsentWait.ProvedByLaterRead][org.dashfoundation.dashsdk.batch.AbsentWait.ProvedByLaterRead],
-     * is open (https://github.com/dashpay/platform/issues/8218); until it is answered this form
-     * reads the reason as the wallet writes it, and a reason this version does not know reads as
-     * [AbsentWait.Other][org.dashfoundation.dashsdk.batch.AbsentWait.Other].
+     * same notes for the same keys makes the same identity.
      *
      * A returned result means the write succeeded. A thrown error is the plain form's, and does
      * not by itself mean that nothing was sent: read its payment class
@@ -3300,14 +3384,11 @@ class PlatformWalletManager(
      *  - [AbsentWait.EarlierResultAdopted][org.dashfoundation.dashsdk.batch.AbsentWait.EarlierResultAdopted]:
      *    before anything was priced, proved or sent, Platform proved the drain's lock consumed by
      *    an earlier attempt. This call sent nothing.
-     *  - [AbsentWait.ProvedByLaterRead][org.dashfoundation.dashsdk.batch.AbsentWait.ProvedByLaterRead]:
+     *  - [AbsentWait.EffectProvedByLaterRead][org.dashfoundation.dashsdk.batch.AbsentWait.EffectProvedByLaterRead]:
      *    this call submitted the transition, a node refused it as spending a lock that is already
      *    consumed, and a proved read made afterwards showed the lock consumed. That read proves
      *    the lock is consumed. It does not say which submission consumed it, this call's or an
-     *    earlier attempt's. Whether this case gets a reason of its own is open
-     *    (https://github.com/dashpay/platform/issues/8218); until it is answered this form reads
-     *    the reason as the wallet writes it, and a reason this version does not know reads as
-     *    [AbsentWait.Other][org.dashfoundation.dashsdk.batch.AbsentWait.Other].
+     *    earlier attempt's.
      *
      * A returned result means the write succeeded. A thrown error is the plain form's, and does
      * not by itself mean that nothing was sent: read its payment class

@@ -342,12 +342,15 @@ test('should vote on a contest at ["dash", <encoded label>], for a contender tap
 
 test('should cast each vote with its wait evidence from the same fields, and show the evidence as it came', async () => {
   const evidence = {
-    guarantee: { type: 'affectedState' },
-    executionProved: true,
-    ownerBalance: null,
-    metadata: { height: '120' },
-    receipt: { blockHeight: '120', code: 0, gasUsed: '1000' },
-    stateBeforeBlock: { type: 'notInResponse' },
+    kind: 'available',
+    evidence: {
+      guarantee: { type: 'affectedState' },
+      executionProved: true,
+      ownerBalance: null,
+      metadata: { height: '120' },
+      receipt: { blockHeight: '120', code: 0, gasUsed: '1000' },
+      stateBeforeBlock: { type: 'notInResponse' },
+    },
   };
   const calls = [
     'castContestedResourceVoteWithWaitResult',
@@ -400,6 +403,20 @@ test('should cast each vote with its wait evidence from the same fields, and sho
       ['m', PROPOSAL, { kind: 'choice', choiceId: PROPOSAL }, voter],
     ],
   });
+});
+
+test('should show a vote that went through with no evidence as done, with the reason', async () => {
+  const none = { kind: 'notWritten' };
+  const unreadable = { kind: 'unreadable', reason: 'wait_result.metadata: missing' };
+  nativeModule.castDecisionProposalVoteWithWaitResult.mockResolvedValueOnce(none).mockResolvedValueOnce(unreadable);
+
+  await open('decisionProposal', { proposalId: PROPOSAL });
+  await type('castDecisionProposalVote-voterIdentityId-input', IDENTITY);
+  await type('castDecisionProposalVote-voterProTxHash-input', PRO_TX);
+  await press('castDecisionProposalVoteWithWaitResult-button');
+  expect(output('castDecisionProposalVoteWithWaitResult')).toMatchObject({ call: 1, ok: true, value: none });
+  await press('castDecisionProposalVoteWithWaitResult-button');
+  expect(output('castDecisionProposalVoteWithWaitResult')).toMatchObject({ call: 2, ok: true, value: unreadable });
 });
 
 test('should word the emergency switches from the SDK values only', async () => {

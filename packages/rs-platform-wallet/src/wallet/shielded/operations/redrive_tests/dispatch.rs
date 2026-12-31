@@ -244,6 +244,7 @@ impl ShieldedDispatch for RedriveDuringHook {
             self.id,
             &recorded,
             SPEND_ANCHOR_HEIGHT,
+            &|| true,
             &CancellationToken::new(),
         )
         .await;
@@ -420,6 +421,7 @@ async fn should_send_nothing_once_a_pass_is_stopped_during_admit() {
                 id,
                 &recorded,
                 SPEND_ANCHOR_HEIGHT,
+                &|| true,
                 &cancel,
             ),
         )
@@ -607,6 +609,7 @@ async fn redrive_once_with<S: ShieldedStore>(
         id,
         &recorded,
         proven_height,
+        &|| true,
         &CancellationToken::new(),
     )
     .await;

@@ -267,7 +267,7 @@ impl PlatformWallet {
         // reservation, waits for no proof and reaches no transport. A row
         // tracked before recipients were recorded carries none and accepts
         // the caller's, as before.
-        let recipient = match &funding {
+        let (recipient, finishes_recorded_payment) = match &funding {
             AssetLockFunding::FromExistingAssetLock { out_point, .. } => {
                 let status = self
                     .asset_locks()
@@ -275,14 +275,25 @@ impl PlatformWallet {
                     .await
                     .map(|row| (row.status, row.shielded_recipient));
                 match status {
-                    Some((status, recorded)) => {
-                        resume_recipient(*out_point, &status, recorded, requested_recipient)?
-                    }
-                    None => requested_recipient,
+                    Some((status, recorded)) => (
+                        resume_recipient(*out_point, &status, recorded, requested_recipient)?,
+                        recorded.is_some(),
+                    ),
+                    None => (requested_recipient, false),
                 }
             }
-            _ => requested_recipient,
+            _ => (requested_recipient, false),
         };
+
+        // A payment to someone else's address is refused while a shielded transfer of unknown
+        // outcome pays that address: it could be the same payment made twice. A resume of a lock
+        // whose own row names this recipient is let through: it finishes a payment that was
+        // started before, and refusing it would leave the lock's funds waiting.
+        if !finishes_recorded_payment {
+            self.ensure_no_unresolved_transfer_to(coordinator, &recipient.to_raw_bytes())
+                .await
+                .map_err(|error| funding.refused_before_funding(error))?;
+        }
 
         // A drain whose lock Platform proves used up is complete, and another Type 18 for it could
         // only be refused, so nothing is priced, proved or sent. Asked after the recipient check:

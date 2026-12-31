@@ -466,7 +466,7 @@ final class ErrorHandlingTests: XCTestCase {
         // Built in separate statements: one chained `+` expression is too
         // slow for the type checker on CI.
         var known: Set<Int> = [29, 31, 83, 89, 90, 91, 92, 93, 94, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107]
-        known.formUnion(109...132)
+        known.formUnion(109...133)
         known.formUnion(1...27)
         known.formUnion(34...42)
         known.formUnion(46...61)
@@ -2037,6 +2037,23 @@ final class ErrorHandlingTests: XCTestCase {
         guard case .shieldedTipPending(let message, _) =
             PlatformWalletError(code: code, message: detail) else {
             return XCTFail("lost typed shielded tip pending error")
+        }
+        XCTAssertEqual(message, detail)
+    }
+
+    /// A payment refused while an earlier shielded transfer of the wallet is
+    /// not settled keeps its own code and typed case, not the unknown error
+    /// and not the unconfirmed spend.
+    func testShouldReportAnUnresolvedShieldedTransferByItsOwnCode() {
+        let code = PlatformWalletResultCode(
+            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_SHIELDED_TRANSFER_UNRESOLVED
+        )
+        XCTAssertEqual(code, .errorShieldedTransferUnresolved)
+        XCTAssertEqual(code.rawValue, 133)
+        let detail = "An earlier shielded transfer from this wallet is not settled"
+        guard case .shieldedTransferUnresolved(let message, _) =
+            PlatformWalletError(code: code, message: detail) else {
+            return XCTFail("lost typed unresolved shielded transfer error")
         }
         XCTAssertEqual(message, detail)
     }

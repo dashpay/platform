@@ -136,6 +136,114 @@ class SdkParityManifestTest(unittest.TestCase):
 
         checker.validate_manifest(manifest, self.repo_root)
 
+    def _host(self, manifest: dict, host: str) -> dict:
+        return manifest["capabilities"][0]["hosts"][host]
+
+    def test_caller_is_optional_and_leaves_the_summary_unchanged(self) -> None:
+        # Rows written before the field have no caller; they stay valid while
+        # their callers are filled in, and recording one changes no count.
+        manifest = copy.deepcopy(self.manifest)
+        self._host(manifest, "swift")["caller"] = "@dashevo/react-native-sdk"
+
+        checker.validate_manifest(self.manifest, self.repo_root)
+        checker.validate_manifest(manifest, self.repo_root)
+
+        self.assertEqual(
+            checker.render_summary(manifest), checker.render_summary(self.manifest)
+        )
+
+    def test_caller_is_accepted_beside_a_partial_example_app(self) -> None:
+        # A partial screen may leave some of a capability's calls to a host
+        # wallet, so the field is allowed whenever the app is not supported.
+        manifest = copy.deepcopy(self.manifest)
+        kotlin = self._host(manifest, "kotlin")
+        kotlin.update(
+            {
+                "sdk": "partial",
+                "example_app": "partial",
+                "reason": "The fixture's example app shows part of the capability.",
+                "caller": "An outside host wallet that reads the value before a send.",
+            }
+        )
+        manifest["capabilities"][0]["verification"].append(
+            {"host": "kotlin", "kind": "manual", "file": "tests/plan.md", "id": "CAP-01"}
+        )
+
+        checker.validate_manifest(manifest, self.repo_root)
+
+    def test_caller_rejects_null(self) -> None:
+        # Absent already means "none recorded"; null would be a second way to
+        # say it.
+        manifest = copy.deepcopy(self.manifest)
+        self._host(manifest, "swift")["caller"] = None
+
+        with self.assertRaisesRegex(checker.ManifestError, r"hosts\.swift\.caller: expected a non-empty string"):
+            checker.validate_manifest(manifest, self.repo_root)
+
+    def test_caller_rejects_an_empty_or_blank_string(self) -> None:
+        for caller in ("", "   ", "\n\t"):
+            with self.subTest(caller=caller):
+                manifest = copy.deepcopy(self.manifest)
+                self._host(manifest, "swift")["caller"] = caller
+
+                with self.assertRaisesRegex(checker.ManifestError, "expected a non-empty string"):
+                    checker.validate_manifest(manifest, self.repo_root)
+
+    def test_caller_rejects_a_value_that_is_not_a_string(self) -> None:
+        for caller in (["@dashevo/react-native-sdk"], {"name": "x"}, 1, True):
+            with self.subTest(caller=caller):
+                manifest = copy.deepcopy(self.manifest)
+                self._host(manifest, "swift")["caller"] = caller
+
+                with self.assertRaisesRegex(checker.ManifestError, "expected a non-empty string"):
+                    checker.validate_manifest(manifest, self.repo_root)
+
+    def test_caller_rejects_a_host_whose_sdk_bridges_nothing(self) -> None:
+        not_applicable = {
+            "sdk": "not-applicable",
+            "example_app": "not-applicable",
+            "restart": "not_applicable",
+            "reason": None,
+        }
+        for status, host_update in (("unsupported", {}), ("not-applicable", not_applicable)):
+            with self.subTest(sdk=status):
+                manifest = copy.deepcopy(self.manifest)
+                kotlin = self._host(manifest, "kotlin")
+                kotlin.update(host_update)
+                checker.validate_manifest(manifest, self.repo_root)
+                kotlin["caller"] = "@dashevo/react-native-sdk"
+
+                with self.assertRaisesRegex(
+                    checker.ManifestError,
+                    rf"hosts\.kotlin\.caller: sdk is '{status}', so there is no bridge",
+                ):
+                    checker.validate_manifest(manifest, self.repo_root)
+
+    def test_caller_rejects_a_host_whose_example_app_is_supported(self) -> None:
+        manifest = copy.deepcopy(self.manifest)
+        swift = self._host(manifest, "swift")
+        swift["example_app"] = "supported"
+        checker.validate_manifest(manifest, self.repo_root)
+        swift["caller"] = "@dashevo/react-native-sdk"
+
+        with self.assertRaisesRegex(
+            checker.ManifestError,
+            r"hosts\.swift\.caller: example_app is 'supported', so the example app is the caller",
+        ):
+            checker.validate_manifest(manifest, self.repo_root)
+
+    def test_host_fields_stay_closed_beside_the_optional_caller(self) -> None:
+        misspelled = copy.deepcopy(self.manifest)
+        self._host(misspelled, "swift")["callers"] = "@dashevo/react-native-sdk"
+        with self.assertRaisesRegex(checker.ManifestError, r"hosts\.swift: unknown fields: callers"):
+            checker.validate_manifest(misspelled, self.repo_root)
+
+        missing = copy.deepcopy(self.manifest)
+        self._host(missing, "swift")["caller"] = "@dashevo/react-native-sdk"
+        del self._host(missing, "swift")["reason"]
+        with self.assertRaisesRegex(checker.ManifestError, r"hosts\.swift: missing fields: reason"):
+            checker.validate_manifest(missing, self.repo_root)
+
     def _write_manifest(self, manifest: dict) -> None:
         (self.repo_root / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
 

@@ -133,6 +133,46 @@ class WalletWriteEvidenceTest {
         error("could not locate $path from ${System.getProperty("user.dir")}")
     }
 
+    /**
+     * The third reason, tag 2: an effect a later read proved without attributing it. It reads by
+     * name, not as [AbsentWait.Other], and is not the strong [AbsentWait.ProvedByLaterRead].
+     */
+    @Test
+    fun should_read_an_effect_proved_by_a_later_read_by_name() {
+        val step = """{"step":"identity_credit_withdrawal","wait_result":null,""" +
+            """"absent":{"type":"effect_proved_by_later_read","tag":2}}"""
+        assertEquals(
+            StepEvidence(WriteStep.IdentityCreditWithdrawal, StepWait.Absent(AbsentWait.EffectProvedByLaterRead)),
+            BatchJson.walletWriteEvidence(steps(step)).steps.single(),
+        )
+    }
+
+    /**
+     * Every absent reason the wallet names (`AbsentWait::name` and `tag` in
+     * `packages/rs-platform-wallet/src/write_evidence.rs`) reads here as a named reason, never as
+     * [AbsentWait.Other]: a reason the wallet adds fails this test until this SDK names it.
+     */
+    @Test
+    fun should_name_every_absent_reason_the_wallet_names() {
+        val impl = locate("packages/rs-platform-wallet/src/write_evidence.rs").readText()
+            .substringAfter("impl AbsentWait {").substringBefore("\n}\n")
+        val names = Regex("""Self::(\w+) => "([a-z_]+)",""")
+            .findAll(impl.substringAfter("fn name").substringBefore("fn tag"))
+            .associate { it.groupValues[1] to it.groupValues[2] }
+        val tags = Regex("""Self::(\w+) => (\d+),""")
+            .findAll(impl.substringAfter("fn tag"))
+            .associate { it.groupValues[1] to it.groupValues[2].toInt() }
+        assertEquals("every reason has a name and a tag", names.keys, tags.keys)
+        assertEquals(setOf("EarlierResultAdopted", "ProvedByLaterRead", "EffectProvedByLaterRead"), names.keys)
+        for ((variant, name) in names) {
+            val step = """{"step":"identity_create","wait_result":null,""" +
+                """"absent":{"type":"$name","tag":${tags.getValue(variant)}}}"""
+            val reason = (BatchJson.walletWriteEvidence(steps(step)).steps.single().wait as StepWait.Absent).reason
+            assertFalse("$name is named", reason is AbsentWait.Other)
+            assertEquals(variant, reason::class.simpleName)
+        }
+    }
+
     /** A later wallet adds steps: one this version does not know is kept as written, its wait read. */
     @Test
     fun should_keep_a_step_name_this_version_does_not_know() {
@@ -150,9 +190,11 @@ class WalletWriteEvidenceTest {
     @Test
     fun should_keep_an_absent_reason_this_version_does_not_know() {
         for ((reason, tag) in listOf(
+            """{"type":"replayed_from_store","tag":3,"since":40}""" to 3,
             """{"type":"replayed_from_store","tag":2,"since":40}""" to 2,
             """{"type":"earlier_result_adopted","tag":5}""" to 5,
             """{"type":"later_read","tag":1}""" to 1,
+            """{"type":"effect_proved_by_later_read","tag":1}""" to 1,
         )) {
             val step = """{"step":"identity_create","wait_result":null,"absent":$reason}"""
             assertEquals(

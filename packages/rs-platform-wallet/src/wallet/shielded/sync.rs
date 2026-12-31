@@ -21,7 +21,7 @@ use tracing::{debug, info, warn};
 use super::activity::{non_zero_memo, ShieldedActivityEntry, ShieldedActivityStatus};
 use super::activity_recorder::with_status;
 use super::keys::AccountViewingKeys;
-use super::operations::shielded_actions;
+use super::operations::{pays_for_key_exchange, shielded_actions};
 use super::store::{PendingRedrive, ShieldedStore, SubwalletId};
 use super::tips::is_shielded_identity_account;
 use crate::changeset::ShieldedChangeSet;
@@ -170,6 +170,8 @@ struct Generations {
     /// which fences delivery before the purge's outcome is known.
     removed: BTreeMap<SubwalletId, u64>,
     removed_wallets: BTreeMap<WalletId, u64>,
+    /// Bumped when the user releases a shielded transfer of the account (`transfer_hold`).
+    releases: BTreeMap<SubwalletId, u64>,
 }
 
 impl Generations {
@@ -179,6 +181,10 @@ impl Generations {
 
     fn purges(&self, id: &SubwalletId) -> u64 {
         self.purges.get(id).copied().unwrap_or(0)
+    }
+
+    fn releases(&self, id: &SubwalletId) -> u64 {
+        self.releases.get(id).copied().unwrap_or(0)
     }
 
     fn removed(&self, id: &SubwalletId) -> (u64, u64) {
@@ -223,6 +229,17 @@ impl StoreEpoch {
         for id in ids {
             *generations.purges.entry(id).or_default() += 1;
         }
+    }
+
+    /// Record that the user released a shielded transfer of `id`: a pass that watches since before
+    /// starts no further sending for the account ([`EpochWatch::may_send_again`]). Call it after
+    /// the release is saved, under the guard it was saved under.
+    pub(crate) fn bump_released<S: ShieldedStore>(
+        &self,
+        _store_write_guard: &mut RwLockWriteGuard<'_, S>,
+        id: SubwalletId,
+    ) {
+        *self.lock().releases.entry(id).or_default() += 1;
     }
 
     /// Record that a purge removed the store state of `ids`. Call it only
@@ -289,6 +306,13 @@ impl EpochWatch<'_> {
 
     pub(super) fn not_purged(&self, id: &SubwalletId) -> bool {
         self.epoch.lock().purges(id) == self.observed.purges(id)
+    }
+
+    /// Whether a pass may still send a saved spend of `id` again: since this watch was taken the
+    /// account was not removed or re-keyed, and the user released no transfer of it. Reads no
+    /// store, so it is asked right before each sending.
+    pub(super) fn may_send_again(&self, id: &SubwalletId) -> bool {
+        self.not_purged(id) && self.epoch.lock().releases(id) == self.observed.releases(id)
     }
 
     /// Whether a purge removed `id`'s store state since this watch was
@@ -679,6 +703,20 @@ where
     }
 
     let saved_inputs = saved_spend_inputs(&*store, subwallets);
+    // Before the notes' spend drops the records of these payments
+    let settled = key_exchange_payments_settled(
+        &*store,
+        subwallets,
+        &decrypted_by_subwallet,
+        &saved_inputs,
+        &scanned_actions,
+    )
+    .map_err(PlatformWalletError::shielded_store)?;
+    for (wallet_id, height) in settled {
+        store
+            .note_key_exchange_settled(wallet_id, height)
+            .map_err(PlatformWalletError::shielded_store)?;
+    }
     let spent_elsewhere = spends_spent_elsewhere(&saved_inputs, &scanned_actions);
     let executed = spends_executed(&saved_inputs, &scanned_actions);
 
@@ -923,6 +961,8 @@ struct SavedSpendInput {
     id: SubwalletId,
     cmx: [u8; 32],
     record: Arc<PendingRedrive>,
+    /// Whether it pays for a key exchange, or for a request under one.
+    for_key_exchange: bool,
 }
 
 /// A saved spend an action other than its own took an input of.
@@ -1004,6 +1044,54 @@ fn clear_executed_spends<S: ShieldedStore>(
     }
 }
 
+/// The highest block, for each wallet, in which a pass read a note of its spent, held already or
+/// `discovered` in the same pass, by a payment that may be for a key exchange or for a contact request
+/// under one ([`ShieldedStore::note_key_exchange_settled`]).
+///
+/// What a saved spend pays for is known where its own transition spent the note, as the action's output
+/// tells. Any other spend may have paid for either: another device of the wallet's phrase makes such
+/// payments too, also with a note a saved spend was to take.
+fn key_exchange_payments_settled<S: ShieldedStore>(
+    store: &S,
+    subwallets: &[(SubwalletId, AccountViewingKeys)],
+    discovered: &BTreeMap<SubwalletId, Vec<DiscoveredNote>>,
+    saved_inputs: &BTreeMap<[u8; 32], Vec<SavedSpendInput>>,
+    scanned_actions: &[ScannedAction],
+) -> Result<BTreeMap<WalletId, u64>, S::Error> {
+    let mut settled = BTreeMap::new();
+    for (id, views) in subwallets {
+        let new: BTreeSet<[u8; 32]> = discovered
+            .get(id)
+            .into_iter()
+            .flatten()
+            .map(|new| new.note.nullifier(&views.full_viewing_key).to_bytes())
+            .collect();
+        for action in scanned_actions {
+            let nullifier = &action.nullifier;
+            let mut saved = saved_inputs
+                .get(nullifier)
+                .into_iter()
+                .flatten()
+                .filter(|input| input.id == *id)
+                .peekable();
+            let counts = if saved.peek().is_some() {
+                saved
+                    .find(|input| input.cmx == action.cmx)
+                    .is_none_or(|own| own.for_key_exchange)
+            } else {
+                store
+                    .get_note(*id, nullifier)?
+                    .map_or(new.contains(nullifier), |note| !note.is_spent)
+            };
+            if counts {
+                let latest = settled.entry(id.wallet_id).or_insert(0);
+                *latest = action.proved_at.max(*latest);
+            }
+        }
+    }
+    Ok(settled)
+}
+
 fn saved_spend_inputs<S: ShieldedStore>(
     store: &S,
     subwallets: &[(SubwalletId, AccountViewingKeys)],
@@ -1032,6 +1120,7 @@ fn saved_spend_inputs<S: ShieldedStore>(
                 continue;
             };
             let actions = shielded_actions(&transition);
+            let for_key_exchange = pays_for_key_exchange(&transition);
             let record = Arc::new(record);
             for nullifier in &record.nullifiers {
                 let Some(action) = actions.iter().find(|action| action.nullifier == *nullifier)
@@ -1045,6 +1134,7 @@ fn saved_spend_inputs<S: ShieldedStore>(
                         id: *id,
                         cmx: action.cmx,
                         record: Arc::clone(&record),
+                        for_key_exchange,
                     });
             }
         }
@@ -1098,7 +1188,13 @@ fn fail_spends_spent_elsewhere<S: ShieldedStore>(
             }
         }
         match store.get_activity_by_entry_id(*id, activity_id) {
-            Ok(Some(entry)) if entry.status == ShieldedActivityStatus::Pending => {
+            // A row the user's release left unknown is settled by this proof as a pending one is.
+            // One with a height was seen on chain, and keeps what it says.
+            Ok(Some(entry))
+                if entry.status == ShieldedActivityStatus::Pending
+                    || (entry.status == ShieldedActivityStatus::Unknown
+                        && entry.block_height.is_none()) =>
+            {
                 let failed = with_status(&entry, ShieldedActivityStatus::Failed, None);
                 if let Err(e) = store.save_activity(*id, &failed) {
                     warn!(

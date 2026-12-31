@@ -189,6 +189,34 @@ class DashShieldedModule(
         call = { host -> DashShieldedLibrary.createTransfer(host, alias, proposalId, mnemonicSeed) },
     )
 
+    override fun transferHold(alias: String, promise: Promise) = run(promise) {
+        DashShieldedLibrary.transferHold(host, alias)
+    }
+
+    override fun releaseTransferHold(
+        alias: String,
+        account: Double,
+        txid: String,
+        acknowledgePossibleExecution: Boolean,
+        promise: Promise,
+    ) = run(promise) {
+        DashShieldedLibrary.releaseTransferHold(
+            host,
+            alias,
+            index(account, "account"),
+            txid,
+            acknowledgePossibleExecution,
+        )
+    }
+
+    override fun releaseUnreadableTransferHold(
+        alias: String,
+        acknowledgePossibleExecution: Boolean,
+        promise: Promise,
+    ) = run(promise) {
+        DashShieldedLibrary.releaseUnreadableTransferHold(host, alias, acknowledgePossibleExecution)
+    }
+
     override fun unshield(
         alias: String,
         toAddress: String,

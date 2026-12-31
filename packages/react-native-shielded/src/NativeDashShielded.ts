@@ -55,6 +55,22 @@ export type NativeSpend = {
   toAddress: string;
 };
 
+/** Plain shape of `UnresolvedTransfer`. */
+export type NativeUnresolvedTransfer = {
+  account: number;
+  txid: string;
+  toAddress: string | null;
+  amountCredits: string | null;
+  feeCredits: string | null;
+  startedAtSeconds: number | null;
+};
+
+/** Plain shape of `TransferHold`. */
+export type NativeTransferHold = {
+  transfers: NativeUnresolvedTransfer[];
+  unreadable: boolean;
+};
+
 export interface Spec extends TurboModule {
   initialize(
     mnemonicSeed: string,
@@ -77,6 +93,14 @@ export interface Spec extends TurboModule {
     memo: string | null,
   ): Promise<NativeProposal>;
   createTransfer(alias: string, proposalId: string, mnemonicSeed: string): Promise<NativeSpend>;
+  transferHold(alias: string): Promise<NativeTransferHold>;
+  releaseTransferHold(
+    alias: string,
+    account: number,
+    txid: string,
+    acknowledgePossibleExecution: boolean,
+  ): Promise<void>;
+  releaseUnreadableTransferHold(alias: string, acknowledgePossibleExecution: boolean): Promise<void>;
   unshield(
     alias: string,
     toAddress: string,

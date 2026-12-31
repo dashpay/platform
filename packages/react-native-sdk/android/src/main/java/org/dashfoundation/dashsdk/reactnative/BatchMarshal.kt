@@ -30,6 +30,7 @@ import org.dashfoundation.dashsdk.batch.TokenPriceTier
 import org.dashfoundation.dashsdk.batch.TokenPricing
 import org.dashfoundation.dashsdk.batch.VerifiedTransactionReceipt
 import org.dashfoundation.dashsdk.batch.WaitEvidence
+import org.dashfoundation.dashsdk.batch.WaitEvidenceResult
 import org.dashfoundation.dashsdk.batch.WalletWriteEvidenceResult
 
 /**
@@ -368,6 +369,22 @@ internal object BatchMarshal {
     }
 
     /**
+     * `WaitEvidenceResult` of `src/tokens.ts`: a typed write's one wait (the votes signed with a
+     * stored voting key), or why the call handed out none, with the wallet writes' two reasons.
+     *
+     * The vote went through, so a failure to convert its evidence (an identity id in the state
+     * before the block that is not base58 text) gives `unreadable`, as for a wallet write
+     * ([evidenceOrUnreadable]), and never rejects it.
+     */
+    fun waitEvidenceResult(result: WaitEvidenceResult): Map<String, Any?> = when (result) {
+        is WaitEvidenceResult.Available -> evidenceOrUnreadable {
+            mapOf("kind" to "available", "evidence" to waitEvidence(result.evidence))
+        }
+        WalletWriteEvidenceResult.NotWritten -> mapOf("kind" to "notWritten")
+        is WalletWriteEvidenceResult.Unreadable -> unreadable(result.reason)
+    }
+
+    /**
      * What [convert] gives, or `unreadable` with why it failed. The write the evidence belongs to
      * succeeded, so a failure to convert its evidence never fails it: without this, the
      * [BridgeException] of an id that is not base58 text (or any other failure) would reject the
@@ -403,6 +420,7 @@ internal object BatchMarshal {
     private fun absentWait(reason: AbsentWait): Map<String, Any?> = when (reason) {
         AbsentWait.EarlierResultAdopted -> mapOf("type" to "earlierResultAdopted")
         AbsentWait.ProvedByLaterRead -> mapOf("type" to "provedByLaterRead")
+        AbsentWait.EffectProvedByLaterRead -> mapOf("type" to "effectProvedByLaterRead")
         is AbsentWait.Other -> other(reason.tag, reason.payload)
     }
 

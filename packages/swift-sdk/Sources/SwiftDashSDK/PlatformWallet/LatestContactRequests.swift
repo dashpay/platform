@@ -93,9 +93,8 @@ extension PlatformWalletManager {
     ///
     /// - Throws: `.identityNotFound` for an identity the wallet does not hold,
     ///   `.invalidHandle` while the manager shuts down, `.invalidParameter` for
-    ///   an id that is not 32 bytes, `.deserialization` for an answer this SDK
-    ///   does not know, and Rust's error where the shielded store is not
-    ///   configured.
+    ///   an id that is not 32 bytes, and `.deserialization` for an answer this
+    ///   SDK does not know.
     public func latestContactRequests(
         walletId: Data,
         identityId: Identifier,

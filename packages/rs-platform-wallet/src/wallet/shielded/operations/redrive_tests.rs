@@ -1,5 +1,6 @@
 use super::*;
 use crate::test_support::prelude::*;
+use crate::write_evidence::test_waits::{metadata, waited_at};
 use crate::{
     broadcast_outcome::test_sdks::{
         sdk_accepting, sdk_refusing, sdk_without_addresses,
@@ -499,6 +500,7 @@ async fn assert_retained_after_fee_change(
         id,
         &recorded,
         SPEND_ANCHOR_HEIGHT,
+        &|| true,
         &CancellationToken::new(),
     )
     .await;
@@ -528,6 +530,7 @@ async fn assert_retained_after_fee_change(
         id,
         &recorded,
         SPEND_ANCHOR_HEIGHT,
+        &|| true,
         &CancellationToken::new(),
     )
     .await;
@@ -935,6 +938,7 @@ async fn should_keep_a_private_payment_s_journal_record_unless_it_never_left() {
             &selected,
             Some(&[commitment]),
             &started,
+            false,
             Err(failure(outcome)),
         )
         .await;
@@ -1033,6 +1037,79 @@ fn should_name_one_recipient_for_a_contact_request_s_row_and_its_journal_record(
         (ShieldedActivityKind::PrivateDocumentCreate, contract)
     );
     assert_eq!(PrivateDocumentPurpose::Entry.journaled_payment(), None);
+
+    // One for the exchange alone is shown as before, and its record names the two as well
+    let exchange = PrivateDocumentPurpose::KeyExchange { sender, recipient };
+    assert_eq!(
+        exchange.activity(contract),
+        PrivateDocumentPurpose::Entry.activity(contract)
+    );
+    assert_eq!(exchange.journaled_payment(), None);
+    assert_eq!(
+        exchange.paid_contact_request(),
+        through_key_exchange.paid_contact_request()
+    );
+}
+
+/// The payment keeps the block it settled in, then drops its saved record. Where the store does not
+/// keep the block, the record stays, and still holds the pair.
+#[tokio::test]
+async fn should_keep_the_block_a_payment_settled_in_or_its_record() {
+    let sdk = fixtures::mock_sdk();
+    let wallet_id = [0x68; 32];
+    let id = SubwalletId::new(wallet_id, 0);
+    for (for_key_exchange, refuses, kept, saved) in [
+        (true, false, 1_234, 0),
+        (true, true, 0, 1),
+        (false, false, 0, 0),
+    ] {
+        let case = format!("{for_key_exchange} {refuses}");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tree.sqlite");
+        let store = Arc::new(RwLock::new(fixtures::open_store(&path)));
+        let note = fixtures::note([1; 32], [0x5F; 32], 1_000_000_000_000, vec![]);
+        store.write().await.save_note(id, &note).unwrap();
+        let (selected, _, _, reservation) =
+            reserve_notes_covering(&store, id, 1, 2, ShieldedFeeKind::Base, sdk.version())
+                .await
+                .unwrap();
+        let nullifiers = selected.iter().map(|note| note.nullifier).collect();
+        let record = fixtures::redrive([0x77; 32], [7; 32], nullifiers, vec![0]);
+        store.write().await.arm_redrive(id, record).unwrap();
+        if refuses {
+            let file = rusqlite::Connection::open(&path).unwrap();
+            file.execute_batch(
+                "CREATE TRIGGER refuse BEFORE INSERT ON shielded_store_meta \
+                 WHEN NEW.key LIKE 'key_exchange_settled%' \
+                 BEGIN SELECT RAISE(FAIL, 'injected'); END",
+            )
+            .unwrap();
+        }
+        settle_private_document_payment(
+            &store,
+            None,
+            wallet_id,
+            id,
+            &Some(pending_entry([0x77; 32])),
+            reservation,
+            &selected,
+            None,
+            &PaymentStarted::default(),
+            for_key_exchange,
+            Ok(waited_at(metadata(1_234))),
+        )
+        .await
+        .expect(&case);
+        drop(store);
+        let reopened = fixtures::open_store(&path);
+        let settled = reopened.key_exchange_settled_height(wallet_id).unwrap();
+        assert_eq!(settled, kept, "{case}");
+        assert_eq!(
+            reopened.pending_redrives(id).unwrap().len(),
+            saved,
+            "{case}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -1494,6 +1571,7 @@ async fn should_not_count_locally_refused_top_up_redrives_against_their_budget()
             id,
             &recorded,
             SPEND_ANCHOR_HEIGHT,
+            &|| true,
             &CancellationToken::new(),
         )
         .await;
@@ -1510,6 +1588,7 @@ async fn should_not_count_locally_refused_top_up_redrives_against_their_budget()
         id,
         &recorded,
         SPEND_ANCHOR_HEIGHT,
+        &|| true,
         &CancellationToken::new(),
     )
     .await;
@@ -1549,6 +1628,7 @@ async fn ordinary_redrive_pass_leaves_identity_guard_untouched() {
         id,
         &recorded,
         SPEND_ANCHOR_HEIGHT,
+        &|| true,
         &CancellationToken::new(),
     )
     .await;
@@ -1590,6 +1670,7 @@ async fn should_skip_pruned_exhausted_and_undecodable_redrives_keeping_each() {
         id,
         &recorded,
         SPEND_ANCHOR_HEIGHT,
+        &|| true,
         &CancellationToken::new(),
     )
     .await;
@@ -1638,6 +1719,7 @@ async fn should_not_rebroadcast_a_record_retired_after_the_pass_read_it() {
         id,
         &recorded,
         SPEND_ANCHOR_HEIGHT,
+        &|| true,
         &cancel,
     ));
     assert!(pass.as_mut().poll(&mut cx).is_pending());
@@ -1910,6 +1992,7 @@ async fn redrive_pass_after_restart(
         id,
         recorded,
         proven_height,
+        &|| true,
         &CancellationToken::new(),
     )
     .await;
@@ -2081,6 +2164,7 @@ async fn should_send_nothing_once_the_anchor_is_pruned_or_the_notes_are_seen_spe
         id,
         &recorded,
         height,
+        &|| true,
         &CancellationToken::new(),
     )
     .await;
@@ -2180,6 +2264,7 @@ async fn should_restore_a_spend_that_exited_between_its_broadcast_and_its_result
         id,
         &recorded,
         SPEND_ANCHOR_HEIGHT,
+        &|| true,
         &CancellationToken::new(),
     )
     .await;
@@ -2387,6 +2472,7 @@ async fn should_keep_a_spend_that_may_have_reached_a_node_until_it_resolves() {
             id,
             &recorded,
             SPEND_ANCHOR_HEIGHT,
+            &|| true,
             &CancellationToken::new(),
         )
         .await;
@@ -3032,6 +3118,7 @@ async fn should_not_rebroadcast_a_saved_spend_whose_captured_context_no_longer_h
             id,
             &recorded,
             SPEND_ANCHOR_HEIGHT,
+            &|| true,
             &CancellationToken::new(),
         )
         .await;
@@ -3070,6 +3157,7 @@ async fn should_not_rebroadcast_a_saved_spend_whose_context_moved_while_the_clai
         id,
         &recorded,
         SPEND_ANCHOR_HEIGHT,
+        &|| true,
         &cancel,
     ));
     let mut cx = Context::from_waker(Waker::noop());
@@ -3109,6 +3197,7 @@ async fn should_rebroadcast_a_saved_spend_in_single_checked_dispatches() {
         id,
         &recorded,
         SPEND_ANCHOR_HEIGHT,
+        &|| true,
         &CancellationToken::new(),
     )
     .await;
@@ -3121,6 +3210,77 @@ async fn should_rebroadcast_a_saved_spend_in_single_checked_dispatches() {
     let left = store.read().await.pending_redrives(id).unwrap();
     assert_eq!(left.len(), 1);
     assert_eq!(left[0].attempts, 1);
+}
+
+/// A transfer whose hold the user released is kept for a proof to settle and is not sent
+/// again: the user may have paid a second time since.
+#[tokio::test]
+async fn should_not_rebroadcast_a_transfer_whose_hold_the_user_released() {
+    let (mut sdk, handle) = pinned_v13_sdk();
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(RwLock::new(fixtures::open_store(
+        dir.path().join("tree.sqlite"),
+    )));
+    let id = SubwalletId::new([0x62; 32], 0);
+    let (transition, record) = saved_transfer(0, Some(transfer_context(13, None, 0)));
+    let activity_id = record.activity_id;
+    {
+        let mut store = store.write().await;
+        store.arm_redrive(id, record).unwrap();
+        assert!(store.release_transfer(id, &activity_id).unwrap());
+    }
+    let recorded = [SPEND_ANCHOR].into_iter().collect();
+
+    redrive_pending_spends(
+        &handle,
+        &store,
+        None,
+        id,
+        &recorded,
+        SPEND_ANCHOR_HEIGHT,
+        &|| true,
+        &CancellationToken::new(),
+    )
+    .await;
+
+    let request = transition.broadcast_request_for_state_transition().unwrap();
+    assert_eq!(sdk.mock().request_count(&request).await, 0);
+    let left = store.read().await.pending_redrives(id).unwrap();
+    assert_eq!(left.len(), 1);
+    assert!(left[0].is_released());
+}
+
+/// Once the pass may send no more for the account, whether it is asked at the claim or right
+/// before a sending that was claimed, nothing leaves the wallet and the record stays.
+#[tokio::test]
+async fn should_send_nothing_once_the_pass_may_not_send_for_the_account() {
+    for allowed_answers in [0, 1] {
+        let (mut sdk, handle) = pinned_v13_sdk();
+        let store = Arc::new(RwLock::new(InMemoryShieldedStore::new()));
+        let id = SubwalletId::new([0x63; 32], 0);
+        let (transition, record) = saved_transfer(0, Some(transfer_context(13, None, 0)));
+        store.write().await.arm_redrive(id, record).unwrap();
+        let recorded = [SPEND_ANCHOR].into_iter().collect();
+        let asked = std::sync::atomic::AtomicUsize::new(0);
+
+        redrive_pending_spends(
+            &handle,
+            &store,
+            None,
+            id,
+            &recorded,
+            SPEND_ANCHOR_HEIGHT,
+            &|| asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < allowed_answers,
+            &CancellationToken::new(),
+        )
+        .await;
+
+        let request = transition.broadcast_request_for_state_transition().unwrap();
+        assert_eq!(sdk.mock().request_count(&request).await, 0);
+        let left = store.read().await.pending_redrives(id).unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].attempts as usize, allowed_answers);
+    }
 }
 
 #[tokio::test]
@@ -3151,6 +3311,7 @@ async fn should_not_send_another_recovery_attempt_when_the_version_is_learned_du
         id,
         &recorded,
         SPEND_ANCHOR_HEIGHT,
+        &|| true,
         &CancellationToken::new(),
     )
     .await;
@@ -3278,6 +3439,7 @@ async fn should_not_redrive_after_a_restart_a_spend_refused_right_after_its_reco
         id,
         &recorded,
         SPEND_ANCHOR_HEIGHT,
+        &|| true,
         &CancellationToken::new(),
     )
     .await;

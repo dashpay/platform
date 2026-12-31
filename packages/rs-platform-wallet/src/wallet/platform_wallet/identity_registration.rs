@@ -270,7 +270,9 @@ impl PlatformWallet {
     ///
     /// The identity comes with what the wait for the identity create established
     /// ([`WriteStep::IdentityCreate`]), or with the reason there is none. An earlier attempt had
-    /// registered it, so this call sent nothing ([`AbsentWait::EarlierResultAdopted`]). Or this
+    /// registered it with the lock this call resumes, so this call sent nothing
+    /// ([`AbsentWait::EarlierResultAdopted`]): only a call that resumes an existing lock can
+    /// adopt, one that pays with a new lock never does. Or this
     /// call's wait returned no verified result, and proved reads made afterwards showed the
     /// registration: a proved block that holds this call's own transition
     /// ([`AbsentWait::ProvedByLaterRead`]), or only its effect, an identity at the lock's id that

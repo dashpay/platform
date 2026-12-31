@@ -2066,7 +2066,9 @@ export type BatchStateBeforeBlock =
  * The evidence of a typed write's wait (`WaitEvidence`): what the native SDK
  * established beside the value the write returns. The proofs and the receipt
  * are verified; the metadata's `epoch` is reported by the node and is not
- * covered by the quorum signature. The `...WithWaitResult` calls return it.
+ * covered by the quorum signature. A vote's `...WithWaitResult` form resolves
+ * with it in a {@link WaitEvidenceResult}, and a wallet write's waited step
+ * holds it.
  */
 export interface WaitEvidence {
   /** What the proof of the write's value establishes. */
@@ -2118,47 +2120,64 @@ export interface WaitEvidence {
  *   used.
  * - `provedByLaterRead`: this call sent the transition and its wait returned
  *   no verified result (it failed, or the node that refused the transition
- *   was not waited on), and proved reads made afterwards found the effect.
- *   For a credit transfer between identities and a withdrawal, the two
- *   identity credit writes that give it today, the reads showed that the
- *   transition executed. For an identity create from the shielded pool
- *   (`shieldedIdentityCreateFromPoolWithWaitResult`) the reads found an
- *   identity at the id the create derives holding every submitted key. That
- *   read does not show which transition created the identity: another device
- *   with the same seed spending the same notes for the same keys makes the
- *   same identity. For a wallet drain or a resume of a drain's lock
- *   (`shieldedFundFromWalletDrainWithWaitResult`,
- *   `shieldedResumeFundFromAssetLockWithWaitResult`) a node refused this
- *   call's submission as spending a lock that is already consumed, and a
- *   proved read then showed the lock consumed. That read proves the lock is
- *   consumed; it does not say which submission consumed it, this call's or
- *   an earlier attempt's. For an invitation claim
- *   (`claimInvitationWithWaitResult`) Platform refused a submission that
- *   followed one of this call's whose result is not known, because the
- *   voucher is spent, and the read found an identity carrying exactly the
- *   submitted keys at the invitation's id; it does not show which transition
- *   created it. The wallet is moving the reads that do not attribute the
- *   effect to a new reason, `effect_proved_by_later_read`
- *   (https://github.com/dashpay/platform/issues/8218), which this package
- *   reads as `other`, with its tag and its JSON kept, until a small
- *   follow-up names it: read the reason as it comes.
+ *   was not waited on), and a proved read made afterwards pins this call's
+ *   own transition: a proved block holds exactly the transition this call
+ *   sent, with result code 0. It executed, and no other transition can be
+ *   meant. These writes give it today: a credit transfer between identities
+ *   (`transferCreditsWithWaitResult`, whose only later-read reason it is), a
+ *   credit withdrawal (`withdrawCreditsWithWaitResult`), a shield from an
+ *   identity (`shieldFromIdentityWithWaitResult`), and an identity
+ *   registration paid by an asset lock
+ *   (`registerIdentityWithFundingWithWaitResult`,
+ *   `resumeIdentityWithAssetLockWithWaitResult`,
+ *   `reclaimInvitationAsNewIdentityWithWaitResult`).
+ * - `effectProvedByLaterRead`: this call sent the transition and its wait
+ *   returned no verified result, and proved reads made afterwards show the
+ *   state the transition writes. They cannot tell this call's transition
+ *   from another that writes the same state, such as another device with
+ *   the same seed or an earlier attempt: the effect is proved, which
+ *   transition caused it is not. These writes give it today, each with what
+ *   its read shows:
+ *   - a credit withdrawal: the nonce it signed is used, and Platform stores a
+ *     withdrawal document with its amount and script;
+ *   - a shield from an identity: the nonce it signed is used, and the pool
+ *     records the nullifiers of its bundle as spent;
+ *   - an identity registration paid by an asset lock: an identity at the
+ *     lock's id holds a key this call signed, which another registration the
+ *     same lock paid for would leave as well;
+ *   - an identity create from the shielded pool
+ *     (`shieldedIdentityCreateFromPoolWithWaitResult`, whose only later-read
+ *     reason it is): an identity at the id the create derives holds every
+ *     submitted key; another device with the same seed spending the same
+ *     notes for the same keys makes the same identity;
+ *   - a wallet drain or a resume of a drain's lock
+ *     (`shieldedFundFromWalletDrainWithWaitResult`,
+ *     `shieldedResumeFundFromAssetLockWithWaitResult`): a node refused this
+ *     call's submission as spending a lock that is already consumed, and a
+ *     proved read showed the lock consumed, by this submission or by an
+ *     earlier attempt's;
+ *   - an invitation claim the wallet adopted after a submission of this call
+ *     whose result is not known (`claimInvitationWithWaitResult`): Platform
+ *     refused a later submission because the voucher is spent, and a proved
+ *     read found an identity carrying exactly the submitted keys at the
+ *     invitation's id, which an earlier call's claim leaves as well.
  * - `other`: a reason this version of the SDK does not know, passed on as it
  *   came (see {@link BatchOtherValue}).
  *
- * Every other identity credit write, and every document, token, data
- * contract, contract fee claim, identity key, DPNS, proposal, moderation,
- * masternode, fee share, shielded, token pool, asset-lock shielded,
- * Platform address funding and DashPay write, gives `waited` steps only
- * today, with the exceptions named above: the `dpns_preorder` step of a DPNS
- * registration that revealed an earlier preorder, the identity create from
- * the shielded pool, a wallet drain or a resume of a drain's lock, the
- * DashPay sends and accepts that took a request over, and the invitation
- * claim. A later version of the wallet may give any step a reason, so a
- * host handles `absent` for every step.
+ * Every other write with a `...WithWaitResult` form gives `waited` steps
+ * only today. The exceptions are those named above: the `dpns_preorder` step
+ * of a DPNS registration that revealed an earlier preorder, the identity
+ * registrations paid by an asset lock, the credit transfer and withdrawal,
+ * the shield from an identity, the identity create from the shielded pool, a
+ * wallet drain or a resume of a drain's lock, the DashPay sends and accepts
+ * that took a request over, and the invitation claim. A later version of the
+ * wallet may give any step a reason, so a host handles `absent` for every
+ * step.
  */
 export type WalletWriteAbsentWait =
   | { type: 'earlierResultAdopted' }
   | { type: 'provedByLaterRead' }
+  | { type: 'effectProvedByLaterRead' }
   | BatchOtherValue;
 
 /**
@@ -2261,9 +2280,9 @@ export interface WalletWriteStepEvidence {
  *   published nothing (`setContactInfoWithWaitResult`), and a DashPay send
  *   or accept whose request or reply the wallet tracked already (the public
  *   and private sends and accepts, the sends through a key exchange and
- *   their accept). The seed run and the contact info save are the writes
- *   where empty steps do mean that nothing was sent; a private document
- *   entry never has empty steps.
+ *   their accept). The erase, the seed run and the contact info save are
+ *   the writes where empty steps do mean that nothing was sent; a private
+ *   document entry never has empty steps.
  * - `notWritten`: the call succeeded and wrote no evidence. Rust writes it
  *   for every successful write, so this is a bug on the Rust side.
  * - `unreadable`: the call succeeded and wrote evidence this version of the
@@ -2306,6 +2325,32 @@ export interface WalletWriteResult<T> {
   value: T;
   evidence: WalletWriteEvidenceResult;
 }
+
+/**
+ * The evidence of a typed write's wait, or why the call hands out none (Swift
+ * `Result<WaitEvidence, WaitEvidenceError>`, Kotlin `WaitEvidenceResult`).
+ * The three votes signed with a stored voting key resolve with it
+ * (`castDecisionProposalVoteWithWaitResult`,
+ * `castMultipleChoiceProposalVoteWithWaitResult`,
+ * `castContestedResourceVoteWithWaitResult`): a vote returns no value, so
+ * this is the whole result.
+ *
+ * - `available`: the vote's one wait, as Rust verified it.
+ * - `notWritten` and `unreadable`: the two reasons of a wallet write's
+ *   {@link WalletWriteEvidenceResult}, which mean the same here. `notWritten`:
+ *   the call succeeded and wrote no evidence, a bug on the Rust side, which
+ *   logs it. `unreadable`: the call succeeded and wrote evidence this version
+ *   of the SDK cannot read, or the native module could not convert what the
+ *   SDK read; `reason` says what did not read, for people (its text differs
+ *   between the platforms).
+ *
+ * A resolved promise means the vote went through, whatever this holds: a
+ * missing or unreadable evidence never rejects it, and is no reason to vote
+ * again (decision D-100 = A). A rejection is the plain form's.
+ */
+export type WaitEvidenceResult =
+  | { kind: 'available'; evidence: WaitEvidence }
+  | Exclude<WalletWriteEvidenceResult, { kind: 'available' }>;
 
 /**
  * The verified outcome of an executed batch (`BatchResult`), in two parts

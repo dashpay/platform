@@ -608,7 +608,8 @@ impl PlatformWallet {
             .upgrade()
     }
 
-    fn ensure_no_other_shielded_coordinator(
+    /// Refuses a coordinator other than the one this wallet is bound on.
+    pub(super) fn ensure_not_bound_elsewhere(
         &self,
         coordinator: &Arc<NetworkShieldedCoordinator>,
     ) -> WalletResult<()> {
@@ -622,6 +623,14 @@ impl PlatformWallet {
                     .to_string(),
             ));
         }
+        Ok(())
+    }
+
+    fn ensure_no_other_shielded_coordinator(
+        &self,
+        coordinator: &Arc<NetworkShieldedCoordinator>,
+    ) -> WalletResult<()> {
+        self.ensure_not_bound_elsewhere(coordinator)?;
         // The wallet keeps its batches in the store its manager configured from before any bind.
         // Bound on a coordinator over another store, it would read that one from then on and
         // lose sight of the batches it left unresolved in the first.

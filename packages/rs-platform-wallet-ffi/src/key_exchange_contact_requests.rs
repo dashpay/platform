@@ -22,13 +22,14 @@
 //!   a contact is being paid for, or was and is not read back yet.
 //! - [`platform_wallet_manager_get_latest_contact_requests`]: which kind of
 //!   request went each way last between an identity and a contact, and whether
-//!   another one can follow.
+//!   another one can follow. [`platform_wallet_manager_get_latest_contact_requests_with`]
+//!   answers for many contacts of an identity in one call.
 //! - [`managed_identity_get_contact_request_address_roots`]: the 16 Core
 //!   addresses a request gives, to look at. No payment may use one yet.
 //!
 //! The send and the accept pay from shielded notes, in one payment that also
-//! writes the key exchange when the two identities have none. They, and the
-//! read of the latest requests, are built with the `shielded` feature only.
+//! writes the key exchange when the two identities have none. They are built
+//! with the `shielded` feature only.
 //!
 //! A host reads the requests first
 //! ([`platform_wallet_sync_private_contact_requests_v2`]), then asks for the
@@ -38,17 +39,22 @@
 use dash_sdk::platform::dashpay::{
     PRIVATE_CONTACT_REQUEST_V2_ADDRESS_ROOTS, PRIVATE_CONTACT_REQUEST_V2_ADDRESS_ROOT_LEN,
 };
+use dpp::prelude::Identifier;
 use platform_wallet::{
-    ContactRequestRoute, KeyExchangeReadDisposition, PrivateContactRequestV2SyncReport,
+    ContactRequestRoute, KeyExchangeReadDisposition, LatestContactRequest, LatestContactRequests,
+    PrivateContactRequestV2SyncReport, RotationReadiness,
 };
 use rs_sdk_ffi::MnemonicResolverHandle;
+use std::slice;
 
 use crate::dashpay::{resolver_key_exchange_crypto_provider, ContactRequestHandleArray};
 use crate::error::*;
 use crate::handle::*;
 use crate::key_exchange_secret_store::KeyExchangeSecretStoreHandle;
 use crate::key_exchanges::catch_key_exchange_read_panic;
-use crate::private_contact_request::{saturating_count, seed_mismatch_result};
+use crate::private_contact_request::{
+    resolve_manager_wallet, saturating_count, seed_mismatch_result,
+};
 use crate::runtime::{block_on_worker, ensure_not_on_runtime};
 use crate::types::read_identifier;
 use crate::{check_ptr, unwrap_option_or_return, unwrap_result_or_return};
@@ -67,8 +73,7 @@ use {
     crate::wait_result::{guarded_write, keep},
     platform_wallet::wallet::shielded::{CachedOrchardProver, NetworkShieldedCoordinator},
     platform_wallet::{
-        KeyExchangeRequestIntent, KeyExchangeRequestOutcome, LatestContactRequest,
-        LatestContactRequests, PlatformWallet, PlatformWalletError, RotationReadiness,
+        KeyExchangeRequestIntent, KeyExchangeRequestOutcome, PlatformWallet, PlatformWalletError,
         SigningMaterialFailure, Written,
     },
     rs_sdk_ffi::wait_result::WaitEvidence,
@@ -585,7 +590,6 @@ pub struct LatestContactRequestsFFI {
     pub rotation: u8,
 }
 
-#[cfg(feature = "shielded")]
 impl From<LatestContactRequests> for LatestContactRequestsFFI {
     fn from(latest: LatestContactRequests) -> Self {
         let kind = |request| match request {
@@ -620,10 +624,14 @@ impl From<LatestContactRequests> for LatestContactRequestsFFI {
 /// before it decides, and may still refuse. Whether the keys of the two
 /// identities and the funds are enough for one is not looked at.
 ///
-/// `handle` is the manager's, as for
-/// [`platform_wallet_manager_send_private_contact_request_v2`], and the shielded
-/// store has to be configured. The call waits while the store is written, so do
-/// not make it on a main thread.
+/// The answer comes from the rules the wallet judges its sends by, in every
+/// build. Without the `shielded` feature it is by the older types of request.
+/// With it, a wallet whose manager has no shielded store configured yet may
+/// refuse every contact request, and then says so with
+/// `KEY_EXCHANGE_ROTATION_EARLIER_UNSETTLED`.
+///
+/// `handle` is the manager's. The call waits while the shielded store is
+/// written, so do not make it on a main thread.
 ///
 /// `ErrorIdentityNotFound` when the wallet does not manage the identity.
 /// `out_latest` is reset to zeros first.
@@ -632,7 +640,6 @@ impl From<LatestContactRequests> for LatestContactRequestsFFI {
 /// - `wallet_id_bytes`, `identity_id` and `contact_id` must each point to 32
 ///   readable bytes.
 /// - `out_latest` must be a valid, writable pointer.
-#[cfg(feature = "shielded")]
 #[no_mangle]
 pub unsafe extern "C" fn platform_wallet_manager_get_latest_contact_requests(
     handle: Handle,
@@ -641,22 +648,63 @@ pub unsafe extern "C" fn platform_wallet_manager_get_latest_contact_requests(
     contact_id: *const u8,
     out_latest: *mut LatestContactRequestsFFI,
 ) -> PlatformWalletFFIResult {
-    check_ptr!(out_latest);
-    unsafe { *out_latest = LatestContactRequestsFFI::default() };
+    unsafe {
+        platform_wallet_manager_get_latest_contact_requests_with(
+            handle,
+            wallet_id_bytes,
+            identity_id,
+            contact_id.cast(),
+            1,
+            out_latest,
+        )
+    }
+}
+
+/// [`platform_wallet_manager_get_latest_contact_requests`] for each of the
+/// `contact_ids_count` contacts of `contact_ids`, 32 bytes each, in their order:
+/// what a list of contacts asks once (`PlatformWallet::latest_contact_requests_with`).
+/// `out_latest` has room for as many answers. All of them are reset to zeros
+/// first, and stay so when the call fails.
+///
+/// # Safety
+/// - `wallet_id_bytes` and `identity_id` must each point to 32 readable bytes.
+/// - `contact_ids` must point to `contact_ids_count` readable ids of 32 bytes,
+///   and `out_latest` to as many writable [`LatestContactRequestsFFI`]. Either
+///   may be null when the count is 0.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_manager_get_latest_contact_requests_with(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    identity_id: *const u8,
+    contact_ids: *const [u8; 32],
+    contact_ids_count: usize,
+    out_latest: *mut LatestContactRequestsFFI,
+) -> PlatformWalletFFIResult {
+    let (contact_ids, out_latest) = if contact_ids_count == 0 {
+        (Vec::new(), &mut [][..])
+    } else {
+        check_ptr!(out_latest);
+        let out_latest = unsafe { slice::from_raw_parts_mut(out_latest, contact_ids_count) };
+        out_latest.fill(LatestContactRequestsFFI::default());
+        check_ptr!(contact_ids);
+        let contact_ids = unsafe { slice::from_raw_parts(contact_ids, contact_ids_count) };
+        let contact_ids = contact_ids.iter().copied().map(Identifier::from).collect();
+        (contact_ids, out_latest)
+    };
     let wallet_id = unwrap_result_or_return!(unsafe { read_identifier(wallet_id_bytes) });
     let identity_id = unwrap_result_or_return!(unsafe { read_identifier(identity_id) });
-    let contact_id = unwrap_result_or_return!(unsafe { read_identifier(contact_id) });
     if let Err(result) = ensure_not_on_runtime("latest contact requests") {
         return result;
     }
-    let (wallet, coordinator) =
-        unwrap_result_or_return!(resolve_wallet_and_coordinator(handle, wallet_id.as_bytes()));
+    let wallet = unwrap_result_or_return!(resolve_manager_wallet(handle, wallet_id.as_bytes()));
     let latest = unwrap_result_or_return!(block_on_worker(async move {
         wallet
-            .latest_contact_requests(&coordinator, &identity_id, &contact_id)
+            .latest_contact_requests_with(&identity_id, &contact_ids)
             .await
     }));
-    unsafe { *out_latest = latest.into() };
+    for (out, latest) in out_latest.iter_mut().zip(latest) {
+        *out = latest.into();
+    }
     PlatformWalletFFIResult::ok()
 }
 
