@@ -1,10 +1,11 @@
 package org.dashfoundation.dashsdk.voting
 
+import org.dashfoundation.dashsdk.batch.WaitEvidenceResult
+import org.dashfoundation.dashsdk.batch.WalletWriteEvidenceResult
 import org.dashfoundation.dashsdk.batch.WalletWriteResult
-import org.dashfoundation.dashsdk.batch.waitEvidenceOf
+import org.dashfoundation.dashsdk.batch.waitEvidenceResult
 import org.dashfoundation.dashsdk.batch.waitResultSlot
 import org.dashfoundation.dashsdk.batch.walletWriteResult
-import org.dashfoundation.dashsdk.batch.WaitEvidence
 import org.dashfoundation.dashsdk.Sdk
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.errors.mapNativeErrors
@@ -168,16 +169,25 @@ class DecisionProposals internal constructor(private val sdk: Sdk) {
     }
 
     /**
-     * [castVote], also returning what Rust verified of the vote's wait: the receipt, the
-     * proof's guarantee and the state before the vote's block.
+     * [castVote], also returning the evidence of the vote's wait: the same vote, refused and failing
+     * exactly as [castVote] is. A returned result means the vote went through, whatever it holds:
+     * - [WaitEvidenceResult.Available]: what Rust verified of the wait, the receipt, the proof's
+     *   guarantee and the state before the vote's block;
+     * - [WalletWriteEvidenceResult.NotWritten]: the call returned no evidence, a bug on the Rust
+     *   side, which logs it, or a JVM that could not hold its text;
+     * - [WalletWriteEvidenceResult.Unreadable]: evidence this SDK version cannot read, with what
+     *   did not read.
+     *
+     * Neither of the last two means that the vote failed, so neither is a reason to send it
+     * again.
      */
     suspend fun castVoteWithWaitResult(
         proposalId: String,
         choice: YesNoAbstainVoteChoice,
         proTxHash: ByteArray,
         votingPrivateKey: ByteArray,
-    ): WaitEvidence =
-        waitEvidenceOf(sendCastVote(proposalId, choice, proTxHash, votingPrivateKey, wantWaitResult = true))
+    ): WaitEvidenceResult =
+        waitEvidenceResult(sendCastVote(proposalId, choice, proTxHash, votingPrivateKey, wantWaitResult = true))
 
     private suspend fun sendCastVote(
         proposalId: String,
@@ -226,16 +236,25 @@ class DecisionProposals internal constructor(private val sdk: Sdk) {
     }
 
     /**
-     * [castVote], also returning what Rust verified of the vote's wait: the receipt, the
-     * proof's guarantee and the state before the vote's block.
+     * [castVote], also returning the evidence of the vote's wait: the same vote, refused and failing
+     * exactly as [castVote] is. A returned result means the vote went through, whatever it holds:
+     * - [WaitEvidenceResult.Available]: what Rust verified of the wait, the receipt, the proof's
+     *   guarantee and the state before the vote's block;
+     * - [WalletWriteEvidenceResult.NotWritten]: the call returned no evidence, a bug on the Rust
+     *   side, which logs it, or a JVM that could not hold its text;
+     * - [WalletWriteEvidenceResult.Unreadable]: evidence this SDK version cannot read, with what
+     *   did not read.
+     *
+     * Neither of the last two means that the vote failed, so neither is a reason to send it
+     * again.
      */
     suspend fun castVoteWithWaitResult(
         proposalId: String,
         choice: YesNoAbstainVoteChoice,
         proTxHash: ByteArray,
         voter: MasternodeVotingSigner,
-    ): WaitEvidence =
-        waitEvidenceOf(sendCastVote(proposalId, choice, proTxHash, voter, wantWaitResult = true))
+    ): WaitEvidenceResult =
+        waitEvidenceResult(sendCastVote(proposalId, choice, proTxHash, voter, wantWaitResult = true))
 
     private suspend fun sendCastVote(
         proposalId: String,
