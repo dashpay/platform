@@ -1856,6 +1856,23 @@ public final class DashSdkContractsImpl: NSObject, Sendable {
         _ managerId: Any?, walletId: Any?, args: Any?,
         resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
+        createPrivateEntry(managerId, walletId, args, wantWaitResult: false, resolve, reject)
+    }
+
+    /// Resolves with `{ value, evidence }`: `value` is the result the plain form resolves with.
+    @objc(createPrivateDocumentEntryWithWaitResult:walletId:args:resolve:reject:)
+    public func createPrivateDocumentEntryWithWaitResult(
+        _ managerId: Any?, walletId: Any?, args: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        createPrivateEntry(managerId, walletId, args, wantWaitResult: true, resolve, reject)
+    }
+
+    /// `createPrivateDocumentEntry`, or its `...WithWaitResult` form.
+    private func createPrivateEntry(
+        _ managerId: Any?, _ walletId: Any?, _ args: Any?, wantWaitResult: Bool,
+        _ resolve: @escaping DashSdkResolve, _ reject: @escaping DashSdkReject
+    ) {
         guard let input = DashSdkCalls.read(reject, {
             let given = try DashSdkContractsObject(args, "args")
             return (
@@ -1871,22 +1888,45 @@ public final class DashSdkContractsImpl: NSObject, Sendable {
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let manager = try DashSdkCalls.entry(input.ids.manager).manager
-            let created: PrivateDocumentEntryCreated
+            if !wantWaitResult {
+                let created: PrivateDocumentEntryCreated
+                if let account = input.account {
+                    created = try await manager.createPrivateDocumentEntry(
+                        walletId: input.ids.wallet, resolver: MnemonicResolver(), account: account,
+                        contractId: input.contract, documentTypeName: input.type, senderIdentityId: input.sender,
+                        recipientIdentityId: input.recipient, recipientKeyId: input.recipientKey, auth: input.auth,
+                        propertiesJSON: input.properties)
+                } else {
+                    created = try await manager.createPrivateDocumentEntry(
+                        walletId: input.ids.wallet, resolver: MnemonicResolver(),
+                        contractId: input.contract, documentTypeName: input.type, senderIdentityId: input.sender,
+                        recipientIdentityId: input.recipient, recipientKeyId: input.recipientKey, auth: input.auth,
+                        propertiesJSON: input.properties)
+                }
+                return Self.entryCreated(created)
+            }
+            let written: WalletWriteResult<PrivateDocumentEntryCreated>
             if let account = input.account {
-                created = try await manager.createPrivateDocumentEntry(
+                written = try await manager.createPrivateDocumentEntryWithWaitResult(
                     walletId: input.ids.wallet, resolver: MnemonicResolver(), account: account,
                     contractId: input.contract, documentTypeName: input.type, senderIdentityId: input.sender,
                     recipientIdentityId: input.recipient, recipientKeyId: input.recipientKey, auth: input.auth,
                     propertiesJSON: input.properties)
             } else {
-                created = try await manager.createPrivateDocumentEntry(
+                written = try await manager.createPrivateDocumentEntryWithWaitResult(
                     walletId: input.ids.wallet, resolver: MnemonicResolver(),
                     contractId: input.contract, documentTypeName: input.type, senderIdentityId: input.sender,
                     recipientIdentityId: input.recipient, recipientKeyId: input.recipientKey, auth: input.auth,
                     propertiesJSON: input.properties)
             }
-            return ["commitment": DashSdkMarshal.hex(created.commitment), "senderKeyId": NSNumber(value: created.senderKeyId)]
+            return DashSdkBatchMarshal.walletWriteResult(
+                value: Self.entryCreated(written.value), evidence: written.evidence)
         }
+    }
+
+    /// `PrivateDocumentEntryCreated` of `src/contracts.ts`.
+    private static func entryCreated(_ created: PrivateDocumentEntryCreated) -> [String: Any] {
+        ["commitment": DashSdkMarshal.hex(created.commitment), "senderKeyId": NSNumber(value: created.senderKeyId)]
     }
 
     // MARK: - GroveDB

@@ -328,6 +328,49 @@ const typed: Record<string, WalletWriteEvidenceResult> = {
     kind: 'available',
     steps: [{ step: 'identity_create', wait: { kind: 'absent', reason: { type: 'provedByLaterRead' } } }],
   },
+  // A private contact request paid from the shielded pool: the spent note's nullifier was absent at the block before.
+  privateContactRequestPaid: {
+    kind: 'available',
+    steps: [
+      {
+        step: 'dashpay_private_contact_request',
+        wait: { kind: 'waited', evidence: withEntries(null, [{ key: { type: 'creditPoolNullifier', nullifier: '2d'.repeat(32) }, state: { type: 'absent' } }], 48) },
+      },
+    ],
+  },
+  // A request through a key exchange whose wait came back with the affected state only.
+  keyExchangeRequestPaidWithoutReceipt: {
+    kind: 'available',
+    steps: [
+      {
+        step: 'dashpay_key_exchange_contact_request',
+        wait: {
+          kind: 'waited',
+          evidence: {
+            ...withEntries(null, [{ key: { type: 'creditPoolNullifier', nullifier: '2e'.repeat(32) }, state: { type: 'absent' } }], 49),
+            executionProved: false,
+            receipt: null,
+          },
+        },
+      },
+    ],
+  },
+  // A private document entry paid from the shielded pool, with two spent notes.
+  privateDocumentEntryCreated: {
+    kind: 'available',
+    steps: [
+      {
+        step: 'private_document_create',
+        wait: {
+          kind: 'waited',
+          evidence: withEntries(null, [
+            { key: { type: 'creditPoolNullifier', nullifier: '2f'.repeat(32) }, state: { type: 'absent' } },
+            { key: { type: 'creditPoolNullifier', nullifier: '30'.repeat(32) }, state: { type: 'absent' } },
+          ], 50),
+        },
+      },
+    ],
+  },
   // An erase that submitted nothing: valid evidence with no step.
   noSteps: { kind: 'available', steps: [] },
   // Any reason (`*`): each platform words it; both give `unreadable` and keep the value.
@@ -1000,6 +1043,55 @@ const forms: Form[] = [
     value: I,
   },
   {
+    module: 'DashSdk',
+    method: 'sendPrivateContactRequestWithWaitResult',
+    call: () => api.sendPrivateContactRequestWithWaitResult(M, W, {
+      senderId: I, recipientId: C, intent: 'first', account: 0,
+    }),
+    value: { outcome: 'sent', missingShieldedAddress: { reason: 'notWanted', isExpected: true } },
+  },
+  {
+    module: 'DashSdkDashPay',
+    method: 'acceptPrivateContactRequestWithWaitResult',
+    call: () => api.acceptPrivateContactRequestWithWaitResult(M, W, I, C, 0, 'give'),
+    value: { missingShieldedAddress: null },
+  },
+  {
+    module: 'DashSdkDashPay',
+    method: 'sendKeyExchangeContactRequestWithWaitResult',
+    call: () => api.sendKeyExchangeContactRequestWithWaitResult(M, W, {
+      account: 0, senderId: I, recipientId: C, intent: 'first',
+    }),
+    value: 'sent',
+  },
+  {
+    module: 'DashSdkDashPay',
+    method: 'sendKeyExchangeContactRequestFromCodeWithWaitResult',
+    call: () => api.sendKeyExchangeContactRequestFromCodeWithWaitResult(M, W, {
+      account: 0, senderId: I, recipientId: C, code: 'dash:?du=alice',
+    }),
+    value: { outcome: 'alreadySent', hasContactCodeProof: null },
+  },
+  {
+    module: 'DashSdkDashPay',
+    method: 'acceptContactRequestThroughKeyExchangeWithWaitResult',
+    call: () => api.acceptContactRequestThroughKeyExchangeWithWaitResult(M, W, I, C, 0),
+  },
+  {
+    module: 'DashSdkContracts',
+    method: 'createPrivateDocumentEntryWithWaitResult',
+    call: () => api.createPrivateDocumentEntryWithWaitResult(M, W, {
+      contractId: C,
+      documentTypeName: 'note',
+      senderIdentityId: I,
+      recipientIdentityId: C,
+      recipientKeyId: 2,
+      auth: 'deniableMac',
+      propertiesJson: '{"text":"hi"}',
+    }),
+    value: { commitment: '31'.repeat(32), senderKeyId: 1 },
+  },
+  {
     module: 'DashSdkAddresses',
     method: 'fundPlatformAddressesFromAssetLockToDestinationsWithWaitResult',
     call: () => api.fundPlatformAddressesFromAssetLockToDestinationsWithWaitResult(M, W, {
@@ -1122,6 +1214,21 @@ type Declared = [
   ResolvesWith<typeof api.createProfileWithWaitResult, WalletWriteResult<api.DashPayProfile>>,
   ResolvesWith<typeof api.updateProfileWithWaitResult, WalletWriteResult<api.DashPayProfile>>,
   ResolvesWith<typeof api.claimInvitationWithWaitResult, WalletWriteResult<api.IdentityId>>,
+  ResolvesWith<typeof api.sendPrivateContactRequestWithWaitResult, WalletWriteResult<api.ContactRequestResult>>,
+  ResolvesWith<typeof api.acceptPrivateContactRequestWithWaitResult, WalletWriteResult<api.AcceptedContactRequest>>,
+  ResolvesWith<
+    typeof api.sendKeyExchangeContactRequestWithWaitResult,
+    WalletWriteResult<api.KeyExchangeRequestOutcome>
+  >,
+  ResolvesWith<
+    typeof api.sendKeyExchangeContactRequestFromCodeWithWaitResult,
+    WalletWriteResult<api.KeyExchangeRequestFromCode>
+  >,
+  ResolvesWith<typeof api.acceptContactRequestThroughKeyExchangeWithWaitResult, WalletWriteEvidenceResult>,
+  ResolvesWith<
+    typeof api.createPrivateDocumentEntryWithWaitResult,
+    WalletWriteResult<api.PrivateDocumentEntryCreated>
+  >,
   ResolvesWith<
     typeof api.fundPlatformAddressesFromAssetLockToDestinationsWithWaitResult,
     WalletWriteResult<api.PlatformAddressUpdatedBalance[]>
@@ -1150,6 +1257,7 @@ describe('evidence of a wallet write', () => {
       true, true, true, true, true, true, true, true, true,
       true, true, true, true, true, true, true, true, true, true, true, true,
       true, true, true, true, true, true, true,
+      true, true, true, true, true, true,
     ];
 
     expect(checks).toHaveLength(forms.length);
