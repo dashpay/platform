@@ -831,28 +831,42 @@ async fn should_close_as_failed_paid_and_leave_the_lock_resumable_when_the_lock_
     }
 }
 
+/// The lock can still pay for an attempt it was not charged for, so the failure is the
+/// registration's only when there is no such attempt that may have reached a node.
 #[tokio::test]
-async fn should_take_a_paid_failure_for_the_outcome_only_when_every_sent_attempt_failed() {
+async fn should_tell_a_failure_of_some_attempts_from_one_of_every_sent_attempt() {
     let mut record = Sent::registration().await.record();
     let failed = record.attempts[0].clone();
+    let not_sent = Attempt {
+        dispatch: DispatchState::NotYet,
+        ..failed.clone()
+    };
     let other = |dispatch| Attempt {
         dispatch,
         ..attempt(out_point(2))
     };
+    // Charged for too, and signed by the rules of a build this one does not know.
+    let unreadable = Attempt {
+        protocol_version: u32::MAX,
+        ..failed.clone()
+    };
     let lock = charged_for([&failed]);
+    let every = Attribution::FailedPaid { by_height: USED_AT };
+    let some = Attribution::AttemptFailedPaid { by_height: USED_AT };
 
-    assert!(every_sent_attempt_failed(&record, &lock));
-    record.attempts = vec![failed.clone(), other(DispatchState::NotYet)];
-    assert!(every_sent_attempt_failed(&record, &lock));
-    for dispatch in [DispatchState::MaybeSent, DispatchState::Admitted] {
-        record.attempts = vec![failed.clone(), other(dispatch)];
-        assert!(!every_sent_attempt_failed(&record, &lock));
+    for (attempts, shown) in [
+        (vec![failed.clone()], every),
+        (vec![failed.clone(), other(DispatchState::NotYet)], every),
+        (vec![failed.clone(), other(DispatchState::MaybeSent)], some),
+        (vec![other(DispatchState::Admitted), failed.clone()], some),
+        (vec![unreadable.clone(), failed], some),
+        (vec![unreadable], Attribution::Unknown),
+        (vec![other(DispatchState::MaybeSent)], Attribution::Unknown),
+        (vec![not_sent], Attribution::Unknown),
+    ] {
+        record.attempts = attempts;
+        assert_eq!(attribute_charges(&record, &lock, USED_AT), shown);
     }
-    record.attempts = vec![Attempt {
-        dispatch: DispatchState::NotYet,
-        ..failed
-    }];
-    assert!(!every_sent_attempt_failed(&record, &lock));
 }
 
 #[tokio::test]
