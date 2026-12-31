@@ -42,19 +42,20 @@ use dash_sdk::platform::dashpay::{
 use dpp::prelude::Identifier;
 use platform_wallet::{
     ContactRequestRoute, KeyExchangeReadDisposition, LatestContactRequest, LatestContactRequests,
-    PlatformWallet, PrivateContactRequestV2SyncReport, RotationReadiness,
+    PrivateContactRequestV2SyncReport, RotationReadiness,
 };
 use rs_sdk_ffi::MnemonicResolverHandle;
 use std::slice;
-use std::sync::Arc;
 
 use crate::dashpay::{resolver_key_exchange_crypto_provider, ContactRequestHandleArray};
 use crate::error::*;
 use crate::handle::*;
 use crate::key_exchange_secret_store::KeyExchangeSecretStoreHandle;
 use crate::key_exchanges::catch_key_exchange_read_panic;
-use crate::private_contact_request::{saturating_count, seed_mismatch_result};
-use crate::runtime::{block_on_worker, ensure_not_on_runtime, runtime};
+use crate::private_contact_request::{
+    resolve_manager_wallet, saturating_count, seed_mismatch_result,
+};
+use crate::runtime::{block_on_worker, ensure_not_on_runtime};
 use crate::types::read_identifier;
 use crate::{check_ptr, unwrap_option_or_return, unwrap_result_or_return};
 
@@ -72,7 +73,7 @@ use {
     crate::wait_result::{guarded_write, keep},
     platform_wallet::wallet::shielded::{CachedOrchardProver, NetworkShieldedCoordinator},
     platform_wallet::{
-        KeyExchangeRequestIntent, KeyExchangeRequestOutcome, PlatformWalletError,
+        KeyExchangeRequestIntent, KeyExchangeRequestOutcome, PlatformWallet, PlatformWalletError,
         SigningMaterialFailure, Written,
     },
     rs_sdk_ffi::wait_result::WaitEvidence,
@@ -81,6 +82,7 @@ use {
     std::future::Future,
     std::os::raw::c_char,
     std::ptr,
+    std::sync::Arc,
     zeroize::Zeroizing,
 };
 
@@ -694,7 +696,7 @@ pub unsafe extern "C" fn platform_wallet_manager_get_latest_contact_requests_wit
     if let Err(result) = ensure_not_on_runtime("latest contact requests") {
         return result;
     }
-    let wallet = unwrap_result_or_return!(resolve_wallet(handle, wallet_id.as_bytes()));
+    let wallet = unwrap_result_or_return!(resolve_manager_wallet(handle, wallet_id.as_bytes()));
     let latest = unwrap_result_or_return!(block_on_worker(async move {
         wallet
             .latest_contact_requests_with(&identity_id, &contact_ids)
@@ -704,29 +706,6 @@ pub unsafe extern "C" fn platform_wallet_manager_get_latest_contact_requests_wit
         *out = latest.into();
     }
     PlatformWalletFFIResult::ok()
-}
-
-/// The wallet of `wallet_id` in the manager behind `handle`.
-fn resolve_wallet(
-    handle: Handle,
-    wallet_id: &[u8; 32],
-) -> Result<Arc<PlatformWallet>, PlatformWalletFFIResult> {
-    PLATFORM_WALLET_MANAGER_STORAGE
-        .with_item(handle, |manager| {
-            runtime().block_on(manager.get_wallet(wallet_id))
-        })
-        .ok_or_else(|| {
-            PlatformWalletFFIResult::err(
-                PlatformWalletFFIResultCode::ErrorInvalidHandle,
-                format!("invalid manager handle: {handle}"),
-            )
-        })?
-        .ok_or_else(|| {
-            PlatformWalletFFIResult::err(
-                PlatformWalletFFIResultCode::ErrorWalletOperation,
-                format!("wallet not found: {}", hex::encode(wallet_id)),
-            )
-        })
 }
 
 /// `intent` of [`platform_wallet_manager_send_private_contact_request_v2`]: the
