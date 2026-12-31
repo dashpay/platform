@@ -849,7 +849,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
 }
 
 /// Shield from a Platform IDENTITY's balance, Type 21 (bridges
-/// `platform_wallet_manager_shielded_shield_from_identity`).
+/// `platform_wallet_manager_shielded_shield_from_identity_with_wait_result`).
 ///
 /// Sibling of [`Java_..._shieldedShield`] with the identity, rather than the
 /// transparent Platform-Payment addresses, as the funding side: `amount`
@@ -1118,7 +1118,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_abandon
 }
 
 /// Create an identity funded from the shielded pool, Type 20 (bridges
-/// `platform_wallet_manager_shielded_identity_create_from_pool`).
+/// `platform_wallet_manager_shielded_identity_create_from_pool_typed_with_wait_result`).
 ///
 /// Mirrors Swift's `PlatformWalletManager.shieldedIdentityCreateFromPool`:
 /// spends a note of the fixed exit `denomination` (credits — a member of the
@@ -1135,7 +1135,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_abandon
 /// one), that receives the value (minus a penalty) if creation fails a
 /// stateful check; it is bound into the transition sighash. The bytes go
 /// with their length to
-/// `platform_wallet_manager_shielded_identity_create_from_pool_typed`, which
+/// `platform_wallet_manager_shielded_identity_create_from_pool_typed_with_wait_result`, which
 /// decodes them and refuses a malformed address; from protocol version 16
 /// the protocol refuses a P2PKH or P2SH fallback. `signer_handle` is the
 /// Keystore identity signer (`mgr.signerHandle`). Blocks for the ~30s Halo 2
@@ -1560,7 +1560,7 @@ pub(crate) fn shielded_spend_plan_to_java(
 }
 
 /// Shielded → shielded transfer (Type 16) — bridges
-/// `platform_wallet_manager_shielded_transfer`.
+/// `platform_wallet_manager_shielded_transfer_with_wait_result`.
 ///
 /// Mirrors Swift's `PlatformWalletManager.shieldedTransfer` (
 /// `PlatformWalletManagerShieldedSync.swift`): spends notes from `account`
@@ -1604,7 +1604,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
 
 /// [`Java_org_dashfoundation_dashsdk_ffi_FundingNative_shieldedTransfer`]
 /// against a plan from `shieldedPlanSpend` — bridges
-/// `platform_wallet_manager_shielded_transfer_with_plan`. `planDigest` is the
+/// `platform_wallet_manager_shielded_transfer_with_plan_with_wait_result`. `planDigest` is the
 /// plan's 32-byte digest; Rust refuses with `ErrorShieldedPlanChanged` (77),
 /// before anything is reserved, when the notes no longer select it.
 /// Calls the `_with_wait_result` form and returns the write's evidence JSON
@@ -1717,7 +1717,7 @@ fn shielded_transfer_bridge(
 }
 
 /// Shielded → Platform unshield (Type 17) — bridges
-/// `platform_wallet_manager_shielded_unshield`.
+/// `platform_wallet_manager_shielded_unshield_with_wait_result`.
 ///
 /// Mirrors Swift's `PlatformWalletManager.shieldedUnshield`
 /// (`PlatformWalletManagerShieldedSync.swift`): spends notes from
@@ -1848,7 +1848,7 @@ fn shielded_unshield_bridge(
 }
 
 /// Shielded to existing-identity top-up (Type 22), bridging
-/// `platform_wallet_manager_shielded_identity_top_up_from_pool`.
+/// `platform_wallet_manager_shielded_identity_top_up_from_pool_with_wait_result`.
 ///
 /// Mirrors Swift's `PlatformWalletManager.shieldedIdentityTopUpFromPool`
 /// (`PlatformWalletManagerShieldedSync.swift`): spends notes from
@@ -1979,7 +1979,7 @@ fn shielded_identity_top_up_from_pool_bridge(
 }
 
 /// Shielded → Core L1 withdrawal (Type 19) — bridges
-/// `platform_wallet_manager_shielded_withdraw`.
+/// `platform_wallet_manager_shielded_withdraw_with_wait_result`.
 ///
 /// Mirrors Swift's `PlatformWalletManager.shieldedWithdraw`
 /// (`PlatformWalletManagerShieldedSync.swift`): spends notes from
@@ -2473,7 +2473,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_reviewS
 }
 
 /// Send a shielded tip of `amount` credits to `username`. Bridges
-/// `platform_wallet_manager_send_shielded_tip`.
+/// `platform_wallet_manager_send_shielded_tip_with_wait_result`.
 ///
 /// `expectedIdentityId` (32 bytes) and `expectedAddress` (43 bytes) are the
 /// recipient a review returned, passed back unchanged. A non-null
