@@ -205,16 +205,30 @@ class BatchTest {
     }
 
     /**
-     * [evidenceOrThrow] gives the evidence that read, and throws for none: the failure the votes
-     * threw before they returned a [WaitEvidenceResult]. On the JVM the native handback failure
-     * cannot load, so only that it throws is checked here.
+     * [evidenceOrThrow] gives the evidence that read, and throws for none through the native
+     * handback failure. Without the native library (the plain JVM) that failure cannot load, so
+     * what is thrown is the linkage error of that path; with it (`-PhostJniLibs`) it is the
+     * handback failure, whose class is checked. Never an ordinary error: the instrumented
+     * `FfiSmokeTest.evidenceOrThrowThrowsTheHandbackFailure` checks the class on a device.
      */
     @Test
     fun should_give_the_evidence_or_throw_as_the_votes_did_before() {
         val read = BatchJson.waitEvidence(evidence("""{"type":"not_in_response","tag":0}"""))
         assertSame(read, WaitEvidenceResult.Available(read).evidenceOrThrow())
-        assertThrows(Throwable::class.java) { WalletWriteEvidenceResult.NotWritten.evidenceOrThrow() }
-        assertThrows(Throwable::class.java) { WalletWriteEvidenceResult.Unreadable("broken").evidenceOrThrow() }
+        for (none in listOf<WaitEvidenceResult>(
+            WalletWriteEvidenceResult.NotWritten,
+            WalletWriteEvidenceResult.Unreadable("broken"),
+        )) {
+            when (val thrown = assertThrows(Throwable::class.java) { none.evidenceOrThrow() }) {
+                is LinkageError -> Unit
+                is DashSdkError -> {
+                    assertEquals("$none", PaymentDelivery.MAYBE_SENT, thrown.delivery)
+                    assertFalse("$none", thrown.isRetryable)
+                    assertFalse("$none", thrown.isPlatformRefusal)
+                }
+                else -> throw AssertionError("$none threw $thrown, not the handback failure", thrown)
+            }
+        }
     }
 
     @Test

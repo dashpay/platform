@@ -32,11 +32,16 @@ internal fun waitEvidenceResult(
 ): WaitEvidenceResult = readingPaidOutput("the write's evidence", failure) { waitEvidenceResultOf(json) }
 
 /**
- * The evidence, or the failure a typed write's `...WithWaitResult` call threw for a missing or
- * unreadable evidence before it returned a [WaitEvidenceResult]: a failure to hand back the
- * outcome of a write that went through, with Rust's handback class (possibly sent, not
- * retryable), whose message starts "wait evidence: ". For a caller that keeps that behaviour;
- * the React Native bridge does until its own forms change.
+ * The evidence, or, for a missing or unreadable one, a failure with the classification a typed
+ * write's `...WithWaitResult` call threw before it returned a [WaitEvidenceResult]: Rust's
+ * handback failure for an outcome that went through (possibly sent, not retryable, not
+ * Platform's refusal), whose message starts "wait evidence: ". For a caller that keeps that
+ * throwing behaviour; the React Native bridge does until its own forms change.
+ *
+ * For a missing evidence it is the failure the call threw before. For an unreadable one only
+ * the text differs: the message carries [WalletWriteEvidenceResult.Unreadable.reason] (the
+ * exception's class and message), and the suppressed cause is an `IllegalStateException` with
+ * that reason, not the original parse exception, which the result does not keep.
  */
 fun WaitEvidenceResult.evidenceOrThrow(): WaitEvidence = when (this) {
     is WaitEvidenceResult.Available -> evidence

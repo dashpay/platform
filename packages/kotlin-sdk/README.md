@@ -173,8 +173,11 @@ from protocol version 16, the state before the block.
   as the plain call returns nothing: `WaitEvidenceResult.Available` with the
   `WaitEvidence`, or why there is none, with the wallet writes' own two reasons
   (`WalletWriteEvidenceResult.NotWritten`, `WalletWriteEvidenceResult.Unreadable`).
-  `evidenceOrThrow()` turns a missing or unreadable evidence into the failure
-  these twins threw before, for a caller that wants it.
+  `evidenceOrThrow()` turns a missing or unreadable evidence into a failure of
+  the class these twins threw before (Rust's handback failure: possibly sent,
+  not retryable), for a caller that keeps that behaviour. For unreadable
+  evidence its message carries the reason, with the exception's class, and its
+  suppressed cause is not the original parse exception.
 - The wallet's identity credit writes on `manager.identityCredits` and
   `manager.identityRegistration`: `transfer`, `transferToDestinations`,
   `withdraw`, `topUpIdentityFromAddresses`, `topUpIdentityFromAccountAddresses`,
