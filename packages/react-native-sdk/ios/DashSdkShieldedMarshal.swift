@@ -337,6 +337,19 @@ enum DashSdkShieldedMarshal {
         ]
     }
 
+    /// `WalletDrainWithEvidence` of `src/shielded.ts`: the plain call's
+    /// outcome, unchanged, beside its evidence. The SDK hands out evidence
+    /// only for a drain whose outcome has no error, and `null` otherwise;
+    /// nothing here decides which.
+    static func drainWithEvidence(
+        _ outcome: WalletDrainOutcome, _ evidence: Result<WalletWriteEvidence, WalletWriteEvidenceError>?
+    ) -> [String: Any] {
+        [
+            "outcome": drainOutcome(outcome),
+            "evidence": DashSdkMarshal.orNull(evidence.map(DashSdkBatchMarshal.walletWriteEvidence)),
+        ]
+    }
+
     static func recoveryActionName(_ action: WalletDrainRecoveryAction) -> String {
         switch action {
         case .inProgress: return "inProgress"

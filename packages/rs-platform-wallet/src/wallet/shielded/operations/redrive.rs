@@ -1174,7 +1174,7 @@ pub(in crate::wallet::shielded) async fn redrive_pending_spends<S: ShieldedStore
     }
 }
 
-/// How [`broadcast_shielded_spend_classified`] waits for an already-broadcast
+/// How [`broadcast_shielded_spend_waited`] waits for an already-broadcast
 /// spend's result, mirroring the verifier's classification of the family.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::wallet::shielded) enum SpendResultWait {
@@ -1308,20 +1308,6 @@ pub(in crate::wallet::shielded) async fn broadcast_shielded_spend_waited(
             classify_spend_wait_failure(operation, &wait_err, broadcast_answer.as_ref())
         })
         .map_err(SpendFailure::from)
-}
-
-/// [`broadcast_shielded_spend_waited`], for a spend that keeps the proved result and its
-/// metadata and no more of what the wait established.
-pub(in crate::wallet::shielded) async fn broadcast_shielded_spend_classified(
-    sdk: &Arc<dash_sdk::Sdk>,
-    state_transition: &StateTransition,
-    operation: &'static str,
-    wait: SpendResultWait,
-    still_dispatchable: impl FnMut() -> WalletResult<()>,
-) -> Result<(StateTransitionProofResult, ResponseMetadata), SpendFailure> {
-    broadcast_shielded_spend_waited(sdk, state_transition, operation, wait, still_dispatchable)
-        .await
-        .map(|waited| (waited.value, waited.metadata))
 }
 
 /// The `reason` of an unconfirmed outcome a node's `refusal` explains, `detail` wording it.

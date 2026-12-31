@@ -86,6 +86,34 @@ impl Drop for RunningContactRequest {
     }
 }
 
+/// The accept `accepted` came to, with the evidence of a reply adopted from Platform where it
+/// sent none and `read`, the proved reads of public requests this call made before it, returned
+/// the very reply the contact now has. A reply the wallet only tracked keeps its evidence
+/// without a step, and a reply this call paid for keeps its payment's wait.
+pub(crate) fn adopted_if_read(
+    accepted: Written<EstablishedContact>,
+    read: &SentRequestsRead,
+) -> Written<EstablishedContact> {
+    let adopted =
+        accepted.evidence.steps().is_empty() && read.found(&accepted.value.outgoing_request);
+    match adopted {
+        true => Written {
+            value: accepted.value,
+            evidence: adopted_public_request_evidence(),
+        },
+        false => accepted,
+    }
+}
+
+/// A send that came to `sent`, a request the wallet had sent before. The evidence has no step: this
+/// call paid for nothing and holds no result of a wait. It does not say that nothing was ever sent.
+fn already_sent(sent: ContactRequest) -> Written<KeyExchangeRequestOutcome> {
+    Written {
+        value: KeyExchangeRequestOutcome::AlreadySent(sent),
+        evidence: WriteEvidence::none(),
+    }
+}
+
 impl PlatformWallet {
     /// Admits a request from `sender_id` to `recipient_id`, before anything is awaited, and counts
     /// it as running until what this gives is dropped. Then notes the request the wallet tracks as
@@ -189,6 +217,16 @@ impl PlatformWallet {
     ///
     /// The caller must not hold the wallet generation's lifecycle gate, as for
     /// [`Self::send_key_exchange`].
+    ///
+    /// # The evidence
+    ///
+    /// The request is one state transition, a private document create that appends the request
+    /// and, where the request starts one, its key exchange
+    /// ([`WriteStep::DashPayKeyExchangeContactRequest`]).
+    /// [`KeyExchangeRequestOutcome::Sent`] comes with what the wait for that payment
+    /// established. [`KeyExchangeRequestOutcome::AlreadySent`] has no step
+    /// ([`WriteEvidence::none`]): the wallet had sent the request, and nothing was paid. That
+    /// says that this call holds no result of a wait, not that nothing was ever sent.
     #[allow(clippy::too_many_arguments)]
     pub async fn send_private_contact_request_v2<C, P>(
         &self,
@@ -201,7 +239,7 @@ impl PlatformWallet {
         account_label: Option<String>,
         crypto: &C,
         prover: P,
-    ) -> WalletResult<KeyExchangeRequestOutcome>
+    ) -> WalletResult<Written<KeyExchangeRequestOutcome>>
     where
         C: KeyExchangeWriterCryptoProvider + ContactCryptoProvider + Sync,
         P: OrchardProver + Send + Sync,
@@ -242,7 +280,7 @@ impl PlatformWallet {
         code: &str,
         crypto: &C,
         prover: P,
-    ) -> WalletResult<KeyExchangeRequestOutcome>
+    ) -> WalletResult<Written<KeyExchangeRequestOutcome>>
     where
         C: KeyExchangeWriterCryptoProvider + ContactCryptoProvider + Sync,
         P: OrchardProver + Send + Sync,
@@ -269,6 +307,13 @@ impl PlatformWallet {
     /// sent to that identity, of any type, is adopted as the reply, and nothing is paid. The wallet
     /// looks for one again after it waited for its turn to send. Refused then with
     /// [`PlatformWalletError::ContactRequestNotFound`] when the request was dismissed meanwhile.
+    ///
+    /// The evidence is the reply's, as [`Self::send_private_contact_request_v2`] gives it: what the
+    /// wait for its payment established, or no step where a request the wallet had sent was
+    /// adopted as the reply. Where that request is a public one that this call's own proved
+    /// reads of the sender's requests returned, its step says so
+    /// ([`WriteStep::DashPayContactRequest`] with
+    /// [`AbsentWait::EarlierResultAdopted`](crate::AbsentWait::EarlierResultAdopted)).
     pub async fn accept_contact_request_v2<C, P>(
         &self,
         coordinator: &Arc<NetworkShieldedCoordinator>,
@@ -277,17 +322,18 @@ impl PlatformWallet {
         request: &ContactRequest,
         crypto: &C,
         prover: P,
-    ) -> WalletResult<EstablishedContact>
+    ) -> WalletResult<Written<EstablishedContact>>
     where
         C: KeyExchangeWriterCryptoProvider + ContactCryptoProvider + Sync,
         P: OrchardProver + Send + Sync,
     {
         let reply = self.start_contact_reply(request)?;
-        self.identity()
+        let read = self
+            .identity()
             .dashpay()
             .reconcile_older_requests(&request.recipient_id, &request.sender_id, crypto)
             .await?;
-        Box::pin(self.accept_sending(request, reply, crypto, |reply| {
+        let accepted = Box::pin(self.accept_sending(request, reply, crypto, |reply| {
             Box::pin(self.pay_for_contact_request(
                 coordinator,
                 seed,
@@ -297,7 +343,8 @@ impl PlatformWallet {
                 prover,
             ))
         }))
-        .await
+        .await?;
+        Ok(adopted_if_read(accepted, &read))
     }
 
     /// Accepts `request` with `reply`, which `send` sends. The call runs until this returns: what an
@@ -309,23 +356,23 @@ impl PlatformWallet {
         reply: ContactRequestToSend<'a>,
         crypto: &C,
         send: Send,
-    ) -> WalletResult<EstablishedContact>
+    ) -> WalletResult<Written<EstablishedContact>>
     where
         C: ContactCryptoProvider + Sync,
         Send: FnOnce(ContactRequestToSend<'a>) -> Sending,
-        Sending: Future<Output = WalletResult<KeyExchangeRequestOutcome>>,
+        Sending: Future<Output = WalletResult<Written<KeyExchangeRequestOutcome>>>,
     {
         let _running = Arc::clone(&reply.running);
         self.identity()
             .dashpay()
             .accept_contact_request_replying_with(request, crypto, || async {
-                Ok(reply_paid_from_the_pool(match send(reply).await? {
+                Ok(send(reply).await?.map(|replied| match replied {
                     KeyExchangeRequestOutcome::Sent(_) => ReplyOutcome::Sent(None),
                     KeyExchangeRequestOutcome::AlreadySent(_) => ReplyOutcome::AlreadyReplied,
                 }))
             })
             .await
-            .map(|accepted| accepted.value.contact)
+            .map(|accepted| accepted.map(|accepted| accepted.contact))
     }
 
     /// How the latest contact requests between `identity_id`, an identity of this wallet, and
@@ -395,7 +442,7 @@ impl PlatformWallet {
         request: ContactRequestToSend<'_>,
         crypto: &C,
         prover: P,
-    ) -> WalletResult<KeyExchangeRequestOutcome>
+    ) -> WalletResult<Written<KeyExchangeRequestOutcome>>
     where
         C: KeyExchangeWriterCryptoProvider + ContactCryptoProvider + Sync,
         P: OrchardProver + Send + Sync,
@@ -427,7 +474,7 @@ impl PlatformWallet {
                     .derive_spend_keyset(seed, account)
                     .await
                     .map_err(PlatformWalletError::before_dispatch)?;
-                private_document_create_from_pool_with_metadata(
+                private_document_create_from_pool_waited(
                     &self.core().sdk,
                     coordinator.store(),
                     Some(self.persister()),
@@ -441,7 +488,6 @@ impl PlatformWallet {
                     &prover,
                 )
                 .await
-                .map(|settled| settled.height)
             },
         )
         .await
@@ -479,11 +525,11 @@ impl PlatformWallet {
         crypto: &C,
         sources: ContactRequestSources<'_>,
         pay: Pay,
-    ) -> WalletResult<KeyExchangeRequestOutcome>
+    ) -> WalletResult<Written<KeyExchangeRequestOutcome>>
     where
         C: KeyExchangeWriterCryptoProvider + ContactCryptoProvider + Sync,
         Pay: FnOnce(Vec<PrivateDocumentEntriesTarget>, PaymentStarted) -> Paid,
-        Paid: Future<Output = Result<u64, PlatformWalletError>>,
+        Paid: Future<Output = Result<WaitResult, PlatformWalletError>>,
     {
         let _running = Arc::clone(&new.running);
         // An accept goes on after its reply, and gives its caller a contact, not a rotation
@@ -500,7 +546,7 @@ impl PlatformWallet {
         .await?;
         if !accepts {
             self.identity()
-                .note_contact_request_answered(coordinator.store(), outcome.request())
+                .note_contact_request_answered(coordinator.store(), outcome.value.request())
                 .await;
         }
         Ok(outcome)
@@ -508,7 +554,8 @@ impl PlatformWallet {
 
     /// The send, with where it reads from and how it pays given. `pay` appends the entries of the
     /// targets it is handed, all or none, marks the payment started before anything it does may
-    /// reach the network, and gives the height of the block its result was proved at. It is called
+    /// reach the network, and gives what the wait for that payment established ([`WaitResult`]),
+    /// whose metadata holds the height of the block its result was proved at. It is called
     /// once, after everything that refuses a send has passed, with nothing held but the wallet's
     /// key exchange turn and the claim on the recipient.
     #[allow(clippy::too_many_arguments)]
@@ -521,11 +568,11 @@ impl PlatformWallet {
         crypto: &C,
         sources: ContactRequestSources<'_>,
         pay: Pay,
-    ) -> WalletResult<KeyExchangeRequestOutcome>
+    ) -> WalletResult<Written<KeyExchangeRequestOutcome>>
     where
         C: KeyExchangeWriterCryptoProvider + ContactCryptoProvider + Sync,
         Pay: FnOnce(Vec<PrivateDocumentEntriesTarget>, PaymentStarted) -> Paid,
-        Paid: Future<Output = Result<u64, PlatformWalletError>>,
+        Paid: Future<Output = Result<WaitResult, PlatformWalletError>>,
     {
         let ContactRequestToSend {
             sender_id,
@@ -593,9 +640,7 @@ impl PlatformWallet {
                 .await
             {
                 Ok(KeyExchangeRequestVerdict::Pays { previous }) => break previous,
-                Ok(KeyExchangeRequestVerdict::AlreadySent(sent)) => {
-                    return Ok(KeyExchangeRequestOutcome::AlreadySent(sent))
-                }
+                Ok(KeyExchangeRequestVerdict::AlreadySent(sent)) => return Ok(already_sent(sent)),
                 // A node may serve a bucket from the block before the latest, and an entry may have
                 // been appended after the exchanges were counted
                 Err(PlatformWalletError::KeyExchangeScanBehind { .. }) if first_read.is_none() => {
@@ -692,17 +737,15 @@ impl PlatformWallet {
             .map_err(PlatformWalletError::before_dispatch)?
         {
             KeyExchangeRequestClaim::Claimed(claim) => claim,
-            KeyExchangeRequestClaim::AlreadySent(sent) => {
-                return Ok(KeyExchangeRequestOutcome::AlreadySent(sent))
-            }
+            KeyExchangeRequestClaim::AlreadySent(sent) => return Ok(already_sent(sent)),
         };
 
         let targets = exchange_target
             .into_iter()
             .chain([request.target])
             .collect();
-        let settled_at_height = match pay(targets, payment_started.clone()).await {
-            Ok(settled_at_height) => settled_at_height,
+        let paid = match pay(targets, payment_started.clone()).await {
+            Ok(paid) => paid,
             // Marked before anything that may reach the network: a payment that never was, such as
             // one whose record the shielded store did not save, sent nothing, whatever its error
             // says by itself
@@ -721,19 +764,24 @@ impl PlatformWallet {
         };
         // With nothing awaited since the payment returned: a send dropped while it reads the
         // request back still leaves the block the next one must have read to, and the hold
+        let settled_at_height = paid.metadata.height;
         self.note_key_exchange_settled(settled_at_height);
         claim.settled_at(settled_at_height);
         claim.keep();
-        self.read_contact_request_back(
-            sender_id,
-            recipient_id,
-            &entry_hash,
-            crypto,
-            exchanges,
-            requests,
-        )
-        .await
-        .map(KeyExchangeRequestOutcome::Sent)
+        let request = self
+            .read_contact_request_back(
+                sender_id,
+                recipient_id,
+                &entry_hash,
+                crypto,
+                exchanges,
+                requests,
+            )
+            .await?;
+        Ok(Written {
+            value: KeyExchangeRequestOutcome::Sent(request),
+            evidence: WriteEvidence::waited(WriteStep::DashPayKeyExchangeContactRequest, paid),
+        })
     }
 
     /// Reads the request just paid for back from the store, a few times while the nodes asked do

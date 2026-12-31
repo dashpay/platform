@@ -11,9 +11,10 @@ import org.junit.Test
  * key updates, DPNS registration, marketplace and give-up, proposals, contract
  * moderation, masternode votes and withdrawals, fee shares, the Platform address
  * writes, the shielded spends and shields, the writes of a token's shielded pool
- * and the shielded writes that hold an asset lock) and its
- * `...WithWaitResult` twin, every send and accept of a contact request of
- * DashPay's older types, and `Dashpay.sendPayment`, runs its blocking
+ * and the shielded writes that hold an asset lock, the DashPay writes that
+ * publish a document or claim an invitation) and its `...WithWaitResult` twin,
+ * every send and accept of a contact request of DashPay's older types, and
+ * `Dashpay.sendPayment`, runs its blocking
  * JNI call through
  * `opReturningCompletedResult`, so a transfer, funding or payment that
  * completed natively after its caller was cancelled still hands its result
@@ -128,9 +129,17 @@ class TypedPaymentCompletedResultLintTest {
             "tokens/Dashpay.kt" to listOf(
                 "sendPayment",
                 "sendContactRequest",
+                "sendContactRequestWithWaitResult",
                 "sendContactRequestFromQr",
+                "sendContactRequestFromQrWithWaitResult",
                 "acceptContactRequest",
+                "acceptContactRequestWithWaitResult",
                 "acceptIncomingRequest",
+                "acceptIncomingRequestWithWaitResult",
+                "setContactInfo",
+                "setContactInfoWithWaitResult",
+                "createOrUpdateProfile",
+                "createOrUpdateProfileWithWaitResult",
             ),
             "wallet/PlatformWalletManager.kt" to listOf(
                 "sendPrivateContactRequest",
@@ -212,6 +221,8 @@ class TypedPaymentCompletedResultLintTest {
                 "reclaimInvitationAsNewIdentityWithWaitResult",
                 "registerDpnsName",
                 "registerDpnsNameWithWaitResult",
+                "claimInvitation",
+                "claimInvitationWithWaitResult",
             ),
             "tokens/Tokens.kt" to listOf(
                 "mint",

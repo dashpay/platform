@@ -539,7 +539,7 @@ try {
 
 ## Building a document create transition by hand
 
-`sdk.documents.create` fetches the nonce, builds, signs, broadcasts and returns the confirmed document, whose `id` is the one Platform stored. The SDK keeps the nonce it used last: after a transition built by hand, call `sdk.wasm.refreshIdentityNonce(ownerId)` before the next `sdk.documents` write, which is otherwise refused once with 40204. An app that needs the signed transition itself (to broadcast later, or to cache the signed bytes) builds it from the re-exported `wasm-dpp2` classes:
+`sdk.documents.create` fetches the nonce, builds, signs, broadcasts and returns the confirmed document, whose `id` is the one Platform stored. The SDK keeps the nonce it used last: after a transition built by hand, call `sdk.wasm.refreshIdentityNonce(ownerId)` before the next `sdk.documents` write. Otherwise that write is refused with 40204; the SDK signs it again and sends it once more when it can tell that the nonce was used elsewhere, which asks the signer twice, and returns the refusal when it cannot. An app that needs the signed transition itself (to broadcast later, or to cache the signed bytes) builds it from the re-exported `wasm-dpp2` classes:
 
 ```ts
 import { Document, DocumentCreateTransition, BatchedTransition, BatchTransition } from '@dashevo/evo-sdk';

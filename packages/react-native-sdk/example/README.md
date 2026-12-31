@@ -367,8 +367,8 @@ The suggested values are `configureShielded`'s `dbPath`,
 `<files folder>/shielded-<network>.db`, and `startSpv`'s `dataDir`,
 `<files folder>/SPV/<network>`, each following the network of the open
 manager until it is edited. For a devnet `<network>` is `devnet-<name>`. The rescan buttons of `rescanSpvFilters` fill
-its `fromHeight` with a height counted back from the SPV progress shown, as
-SwiftExampleApp does. The files folder is the iOS Documents
+its `fromHeight` with a height counted back from the SPV progress shown; the
+two that count back are off while no height is known. The files folder is the iOS Documents
 directory or Android's `Context.getFilesDir()`, passed by the native side at
 launch as the root component's `filesDirectory` prop (the `SceneDelegate` in
 `ios/DashSdkExample/AppDelegate.swift`, `MainActivity.kt`).

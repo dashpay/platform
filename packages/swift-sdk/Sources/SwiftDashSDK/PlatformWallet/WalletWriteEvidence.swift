@@ -22,13 +22,18 @@ public struct WalletWriteEvidence: Sendable, Equatable {
     /// transition whose outcome is not confirmed (`submitAppTransition`), a
     /// refund of an unpayable funding called again only to store the record
     /// of the refund an earlier call sent
-    /// (`ManagedPlatformAddressWallet.refundUnpayableExternalFunding`), or a
-    /// seed pool run that found the pool at its target and sent nothing.
+    /// (`ManagedPlatformAddressWallet.refundUnpayableExternalFunding`), a
+    /// seed pool run that found the pool at its target and sent nothing, a
+    /// DashPay contact request the wallet tracked as sent already, an accept
+    /// whose reply the wallet tracked already, or a contact info edit stored
+    /// and not published (`ManagedPlatformWallet.setDashPayContactInfo`).
     /// An empty list is evidence, not missing evidence: this call holds no
-    /// result of a wait. It does not say that nothing was sent. An app
-    /// transition that is `pending` may have reached a node, and that refund
-    /// went through, so the write's value (``DocumentEraseOutcome``,
-    /// ``AppTransitionOutcome``) decides whether anything was sent and
+    /// result of a wait. It does not say that nothing was sent, nor that any
+    /// call waited. An app transition that is `pending` may have reached a
+    /// node, that refund went through, and that request or reply may have
+    /// been sent by another call or another device, so the write's value
+    /// (``DocumentEraseOutcome``, ``AppTransitionOutcome``,
+    /// ``ContactRequestOutcome``) decides whether anything was sent and
     /// whether to submit again, never the empty list.
     public let steps: [WalletWriteStepEvidence]
 
@@ -138,6 +143,14 @@ public enum WalletWriteAbsentWait: Sendable, Equatable {
     /// An earlier call sent the step's transition. This call found its result
     /// with a proved read and took it over: it sent nothing and waited for
     /// nothing.
+    ///
+    /// For a DashPay contact request or its reply
+    /// (``WalletWriteStep/dashpayContactRequest``) the read returned the very
+    /// request the call hands out, and for an invitation claim
+    /// (``WalletWriteStep/identityCreate``) an identity at the invitation's
+    /// id with exactly the submitted keys, after this call's one submission
+    /// was refused outright. The read shows what is on Platform, not which
+    /// transition put it there.
     case earlierResultAdopted
     /// This call sent the transition, and its wait returned no verified result
     /// (it failed, or the node that refused the transition was not waited on).
@@ -152,8 +165,12 @@ public enum WalletWriteAbsentWait: Sendable, Equatable {
     /// submission as spending a lock that is already consumed and the read
     /// showed the lock consumed. That read proves the lock is consumed. It
     /// does not say which submission consumed it, this call's or an earlier
-    /// attempt's. Whether these cases get a reason of their own is open
-    /// (#8218).
+    /// attempt's. For an invitation claim (``WalletWriteStep/identityCreate``)
+    /// Platform refused the claim after a submission of this call whose
+    /// result is not known, and the read found an identity at the
+    /// invitation's id with exactly the submitted keys: it does not show
+    /// whether this call's submission or an earlier one created it. Whether
+    /// these cases get a reason of their own is open (#8218).
     case provedByLaterRead
     /// A reason this SDK version does not know, with the name, the tag and the
     /// other fields it came with.
@@ -309,6 +326,19 @@ public enum WalletWriteStep: Sendable, Equatable, Hashable {
     case tokenUnshield
     /// The burn of tokens from their shielded pool.
     case tokenBurnFromPool
+    /// The create of a DashPay contact request document: a request to an
+    /// identity, or the reply that accepts its request.
+    case dashpayContactRequest
+    /// The create of the document an identity keeps its notes about a DashPay
+    /// contact in.
+    case dashpayContactInfoCreate
+    /// The replace of the document an identity keeps its notes about a DashPay
+    /// contact in.
+    case dashpayContactInfoReplace
+    /// The create of an identity's DashPay profile.
+    case dashpayProfileCreate
+    /// The replace of an identity's DashPay profile.
+    case dashpayProfileReplace
     /// A step this SDK version does not know, by the name Rust wrote.
     /// ``init(name:)`` never puts a known name here.
     case other(String)
@@ -378,6 +408,11 @@ public enum WalletWriteStep: Sendable, Equatable, Hashable {
         .tokenShieldedTransfer,
         .tokenUnshield,
         .tokenBurnFromPool,
+        .dashpayContactRequest,
+        .dashpayContactInfoCreate,
+        .dashpayContactInfoReplace,
+        .dashpayProfileCreate,
+        .dashpayProfileReplace,
     ]
 
     /// The step Rust names `name`: its case when this SDK version knows it,
@@ -452,6 +487,11 @@ public enum WalletWriteStep: Sendable, Equatable, Hashable {
         case .tokenShieldedTransfer: return "token_shielded_transfer"
         case .tokenUnshield: return "token_unshield"
         case .tokenBurnFromPool: return "token_burn_from_pool"
+        case .dashpayContactRequest: return "dashpay_contact_request"
+        case .dashpayContactInfoCreate: return "dashpay_contact_info_create"
+        case .dashpayContactInfoReplace: return "dashpay_contact_info_replace"
+        case .dashpayProfileCreate: return "dashpay_profile_create"
+        case .dashpayProfileReplace: return "dashpay_profile_replace"
         case .other(let name): return name
         }
     }

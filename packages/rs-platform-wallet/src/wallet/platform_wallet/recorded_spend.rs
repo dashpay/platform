@@ -179,7 +179,9 @@ impl PlatformWallet {
                         "the {noun} was included in block {height} with error code {code}; \
                          its fee was paid and {nothing_moved}"
                     ),
-                ));
+                )
+                // It was sent and it cost a fee, whatever the reason reads as.
+                .after_dispatch());
             }
             Ok(Resolution::Closed(OperationState::CannotLand { .. })) => {
                 return Err(proved_failure(

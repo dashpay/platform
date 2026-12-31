@@ -1343,9 +1343,14 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_groupAct
 /// released with [`Java_..._contactRequestDestroy`], one of the C interface's
 /// `CONTACT_REQUEST_OUTCOME_*` numbers, and why the request that was sent carries
 /// no shielded address. Null with an exception pending.
+///
+/// Calls `platform_wallet_send_contact_request_with_signer_with_wait_result`: `waitResultOut` is
+/// null, or a `String?[1]` that receives the write's evidence JSON on success (`wait_result.rs`).
+/// Renamed from `sendContactRequest` when the evidence slot was added, so a stale native library
+/// fails with `UnsatisfiedLinkError` instead of receiving mismatched arguments.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
-pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_sendContactRequest(
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_sendContactRequestV2(
     mut env: JNIEnv,
     _class: JClass,
     wallet_handle: jlong,
@@ -1357,8 +1362,12 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_sendCont
     auto_accept_proof: JByteArray,
     signer_handle: jlong,
     core_signer_handle: jlong,
+    wait_result_out: JObjectArray,
 ) -> jlongArray {
     guard(&mut env, ptr::null_mut(), |env| {
+        let Some(wanted) = wanted_into(env, &wait_result_out) else {
+            return ptr::null_mut();
+        };
         let Some(sender) = read_id32(env, &sender_identity_id, "senderIdentityId") else {
             return ptr::null_mut();
         };
@@ -1392,8 +1401,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_sendCont
         let mut out_handle: Handle = 0;
         let mut outcome = 0u8;
         let mut missing = MissingShieldedAddressFFI::default();
+        let mut evidence = WaitResultOut::wallet();
         let result = unsafe {
-            platform_wallet_ffi::platform_wallet_send_contact_request_with_signer(
+            platform_wallet_ffi::platform_wallet_send_contact_request_with_signer_with_wait_result(
                 wallet_handle as Handle,
                 sender.as_ptr(),
                 recipient.as_ptr(),
@@ -1407,12 +1417,16 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_sendCont
                 &mut out_handle,
                 &mut outcome,
                 &mut missing,
+                evidence.slot(wanted),
             )
         };
         if take_pwffi_error(env, result) {
             return ptr::null_mut();
         }
-        hand_back_sent_request(env, &older_contact_send_longs(out_handle, outcome, missing))
+        let sent =
+            hand_back_sent_request(env, &older_contact_send_longs(out_handle, outcome, missing));
+        evidence.deliver(env, &wait_result_out);
+        sent
     })
 }
 
@@ -1424,8 +1438,13 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_sendCont
 /// [`accepted_contact_longs`]: the resulting `EstablishedContact` handle, released
 /// with [`Java_..._establishedContactDestroy`], and why the reply that was sent
 /// carries no shielded address. Null with an exception pending.
+///
+/// Calls `platform_wallet_accept_contact_request_with_signer_with_wait_result`: `waitResultOut` is
+/// null, or a `String?[1]` that receives the write's evidence JSON on success (`wait_result.rs`).
+/// Renamed from `acceptContactRequest` when the evidence slot was added, so a stale native library
+/// fails with `UnsatisfiedLinkError` instead of receiving mismatched arguments.
 #[no_mangle]
-pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_acceptContactRequest(
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_acceptContactRequestV2(
     mut env: JNIEnv,
     _class: JClass,
     wallet_handle: jlong,
@@ -1433,12 +1452,17 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_acceptCo
     leave_out_shielded_address: jboolean,
     signer_handle: jlong,
     core_signer_handle: jlong,
+    wait_result_out: JObjectArray,
 ) -> jlongArray {
     guard(&mut env, ptr::null_mut(), |env| {
+        let Some(wanted) = wanted_into(env, &wait_result_out) else {
+            return ptr::null_mut();
+        };
         let mut out_handle: Handle = 0;
         let mut missing = MissingShieldedAddressFFI::default();
+        let mut evidence = WaitResultOut::wallet();
         let result = unsafe {
-            platform_wallet_ffi::platform_wallet_accept_contact_request_with_signer(
+            platform_wallet_ffi::platform_wallet_accept_contact_request_with_signer_with_wait_result(
                 wallet_handle as Handle,
                 request_handle as Handle,
                 leave_out_shielded_address == JNI_TRUE,
@@ -1446,12 +1470,16 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_acceptCo
                 core_signer_handle as *mut MnemonicResolverHandle,
                 &mut out_handle as *mut Handle,
                 &mut missing,
+                evidence.slot(wanted),
             )
         };
         if take_pwffi_error(env, result) {
             return ptr::null_mut();
         }
-        hand_back_accepted_contact(env, &accepted_contact_longs(out_handle, missing))
+        let accepted =
+            hand_back_accepted_contact(env, &accepted_contact_longs(out_handle, missing));
+        evidence.deliver(env, &wait_result_out);
+        accepted
     })
 }
 
@@ -1575,7 +1603,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_contactR
     })
 }
 
-/// Release a `ContactRequest` handle from [`sendContactRequest`]. Safe on 0.
+/// Release a `ContactRequest` handle from `TokensNative.sendContactRequestV2`. Safe on 0.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_contactRequestDestroy(
     mut env: JNIEnv,
@@ -1593,7 +1621,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_contactR
     })
 }
 
-/// Release an `EstablishedContact` handle from [`acceptContactRequest`].
+/// Release an `EstablishedContact` handle from `TokensNative.acceptContactRequestV2`.
 /// Safe on 0.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_establishedContactDestroy(
@@ -1861,7 +1889,7 @@ pub(crate) fn profile_to_json(profile: &DashPayProfileFFI) -> String {
 // network, (2) snapshot the managed identity, (3) read three flat
 // `IdentifierArray`s (incoming sender ids / sent recipient ids /
 // established contact ids), then (4) Accept via the already-bridged
-// `acceptContactRequest`, feeding it the incoming request handle looked up
+// `acceptContactRequestV2`, feeding it the incoming request handle looked up
 // by sender id. These exports bridge exactly that minimal surface; every
 // handle / array is freed with its paired destroy call, copying the ids
 // into a flat Kotlin `byte[]` before returning.
@@ -2289,7 +2317,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_managedI
 
 /// Look up the incoming `ContactRequest` handle for `senderId` on the managed
 /// identity (bridges `managed_identity_get_incoming_contact_request`) — the
-/// handle fed into [`acceptContactRequest`]. Returns the handle as a jlong,
+/// handle fed into `TokensNative.acceptContactRequestV2`. Returns the handle as a jlong,
 /// or 0 when the request isn't in local state (`NotFound` is not thrown).
 /// Release with [`contactRequestDestroy`].
 #[no_mangle]

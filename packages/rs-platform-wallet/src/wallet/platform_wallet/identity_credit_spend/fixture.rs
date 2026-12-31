@@ -19,6 +19,7 @@ use crate::outbox::kind::{IdentityCreditTransfer, IdentityWithdrawal};
 use crate::outbox::policy::{ResumePolicy, ResumeSchedule};
 use crate::outbox::record::PendingOperation;
 use crate::outbox::resolve::Resolution;
+use crate::outbox::store::{InMemoryOutboxStore, OutboxStore};
 use crate::test_support::fixtures::core_address;
 use crate::test_support::outbox::ScriptedReads;
 use crate::test_support::prelude::*;
@@ -97,7 +98,22 @@ impl Fixture {
         Self::on(fixtures::latest_sdk()).await
     }
 
-    pub(crate) async fn on(mut sdk: dash_sdk::Sdk) -> Self {
+    pub(crate) async fn on(sdk: dash_sdk::Sdk) -> Self {
+        Self::stored_by(
+            sdk,
+            Arc::new(NoPlatformPersistence),
+            Arc::new(InMemoryOutboxStore::new()),
+        )
+        .await
+    }
+
+    /// The same with the wallet's changes stored by `host` and its pending operations in
+    /// `operations`.
+    pub(crate) async fn stored_by<P: PlatformWalletPersistence + 'static>(
+        mut sdk: dash_sdk::Sdk,
+        host: Arc<P>,
+        operations: Arc<dyn OutboxStore>,
+    ) -> Self {
         let identity_id = Identifier::from([5; 32]);
         // A provider holding no contract: the withdrawals contract is fetched, as on a
         // wallet that has not read it yet.
@@ -124,6 +140,8 @@ impl Fixture {
             .into(),
         );
         let wallet = WalletScenario::on(sdk.clone())
+            .persisting_to(host)
+            .pending_operations(operations)
             .managing(identity)
             .wallet()
             .await;

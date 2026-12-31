@@ -4,13 +4,15 @@
 //! typically requiring group authorization for critical interventions.
 
 use crate::platform::tokens::builders::emergency_action::TokenEmergencyActionTransitionBuilder;
-use crate::platform::transition::broadcast::{BroadcastStateTransition, TypedWaitResult};
+use crate::platform::transition::broadcast::TypedWaitResult;
 use crate::{Error, Sdk};
 use dpp::data_contract::group::GroupSumPower;
 use dpp::document::Document;
 use dpp::identity::signer::Signer;
 use dpp::identity::IdentityPublicKey;
-use dpp::state_transition::proof_result::StateTransitionProofResult;
+use dpp::state_transition::proof_result::{
+    StateTransitionProofGuarantee, StateTransitionProofResult,
+};
 
 /// Result type returned from emergency action operations.
 ///
@@ -76,14 +78,15 @@ impl Sdk {
 
         let put_settings = emergency_action_transition_builder.settings;
 
-        let state_transition = emergency_action_transition_builder
-            .sign(self, signing_key, signer, platform_version)
-            .await?;
-
-        state_transition
-            .broadcast_and_wait_with_wait_result::<StateTransitionProofResult>(
-                self,
+        self
+            .sign_and_wait::<StateTransitionProofResult, _, _>(
+                StateTransitionProofGuarantee::ExecutionProved,
                 put_settings,
+                || {
+                    emergency_action_transition_builder
+                    .clone()
+                    .sign(self, signing_key, signer, platform_version)
+                },
             )
             .await?
             .try_map(|proof_result| match proof_result {

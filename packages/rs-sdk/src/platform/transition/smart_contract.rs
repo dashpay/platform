@@ -343,6 +343,9 @@ impl ActOnSmartContract for Identity {
                 },
             )
             .await?;
+        // Not signed and sent again when another client used its nonce (`Sdk::sign_and_send`): that
+        // client may have acted on this contract, no read tells whether the action still does what
+        // it was signed for, and one that fails is charged for.
         let wait = state_transition
             .broadcast_and_wait_for_outcome(sdk, ExecutionProved, settings)
             .await?;

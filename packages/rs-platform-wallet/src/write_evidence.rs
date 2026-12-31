@@ -160,7 +160,8 @@ impl AbsentWait {
 }
 
 /// The state transitions a wallet write is made of. A step is named for what the transition
-/// does in the write, so two transitions of one kind in the same write have different names.
+/// does in the write, so two transitions of one kind in the same write usually have different
+/// names. A seed pool run is the exception, with one `shield_from_asset_lock` step per batch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WriteStep {
     /// The identity create paid by an asset lock.
@@ -300,6 +301,17 @@ pub enum WriteStep {
     DashPayProfileCreate,
     /// The replace of an identity's DashPay profile.
     DashPayProfileReplace,
+    /// The private document create, paid from the shielded pool, that appends a private DashPay
+    /// contact request: a request to an identity, or the reply that accepts its request.
+    DashPayPrivateContactRequest,
+    /// The private document create, paid from the shielded pool, that appends a DashPay contact
+    /// request through a key exchange, with the key exchange where the request starts one.
+    DashPayKeyExchangeContactRequest,
+    /// The private document create, paid from the shielded pool, that appends a key exchange.
+    KeyExchange,
+    /// The private document create, paid from the shielded pool, that appends an entry to a
+    /// contract's private document type.
+    PrivateDocumentCreate,
 }
 
 impl WriteStep {
@@ -376,6 +388,10 @@ impl WriteStep {
             Self::DashPayContactInfoReplace => "dashpay_contact_info_replace",
             Self::DashPayProfileCreate => "dashpay_profile_create",
             Self::DashPayProfileReplace => "dashpay_profile_replace",
+            Self::DashPayPrivateContactRequest => "dashpay_private_contact_request",
+            Self::DashPayKeyExchangeContactRequest => "dashpay_key_exchange_contact_request",
+            Self::KeyExchange => "key_exchange",
+            Self::PrivateDocumentCreate => "private_document_create",
         }
     }
 }
@@ -464,13 +480,21 @@ pub(crate) mod test_waits {
     /// balance, the receipt of the transition in block [`EXECUTED_AT`] and the verified state
     /// of the block before it.
     pub(crate) fn full_wait<T>(value: T) -> TypedWaitResult<T> {
+        full_wait_in(value, metadata(EXECUTED_AT))
+    }
+
+    /// [`full_wait`] for a transition that executed in the block `executed` is of. A test whose
+    /// write must settle in a block of its own compares against this one, so that a write
+    /// which kept the metadata alone fails it.
+    pub(crate) fn full_wait_in<T>(value: T, executed: ResponseMetadata) -> TypedWaitResult<T> {
+        let height = executed.height;
         TypedWaitResult {
             value,
             guarantee: StateTransitionProofGuarantee::AffectedState,
             owner_balance: Some(1_000),
-            metadata: metadata(EXECUTED_AT),
+            metadata: executed,
             receipt: Some(VerifiedTransactionReceipt {
-                block_height: EXECUTED_AT,
+                block_height: height,
                 code: 0,
                 gas_used: 123,
             }),
@@ -478,7 +502,7 @@ pub(crate) mod test_waits {
                 StateBeforeBlock {
                     state: identity_with_balance(900),
                     owner_balance: Some(900),
-                    metadata: metadata(EXECUTED_AT - 1),
+                    metadata: metadata(height.saturating_sub(1)),
                     proof: Proof::default(),
                 },
             )),
@@ -563,6 +587,10 @@ pub(crate) mod test_steps {
             WriteStep::DashPayContactInfoReplace,
             WriteStep::DashPayProfileCreate,
             WriteStep::DashPayProfileReplace,
+            WriteStep::DashPayPrivateContactRequest,
+            WriteStep::DashPayKeyExchangeContactRequest,
+            WriteStep::KeyExchange,
+            WriteStep::PrivateDocumentCreate,
         ];
         for step in &all {
             match step {
@@ -633,7 +661,11 @@ pub(crate) mod test_steps {
                 | WriteStep::DashPayContactInfoCreate
                 | WriteStep::DashPayContactInfoReplace
                 | WriteStep::DashPayProfileCreate
-                | WriteStep::DashPayProfileReplace => {}
+                | WriteStep::DashPayProfileReplace
+                | WriteStep::DashPayPrivateContactRequest
+                | WriteStep::DashPayKeyExchangeContactRequest
+                | WriteStep::KeyExchange
+                | WriteStep::PrivateDocumentCreate => {}
             }
         }
         all

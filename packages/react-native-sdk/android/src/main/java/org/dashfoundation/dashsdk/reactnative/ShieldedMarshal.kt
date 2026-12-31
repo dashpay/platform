@@ -21,6 +21,7 @@ import org.dashfoundation.dashsdk.wallet.WalletDrainOutcome
 import org.dashfoundation.dashsdk.wallet.WalletDrainPreview
 import org.dashfoundation.dashsdk.wallet.WalletDrainRecoveryAction
 import org.dashfoundation.dashsdk.wallet.WalletDrainStatusRead
+import org.dashfoundation.dashsdk.wallet.WalletDrainWithEvidence
 import java.util.UUID
 
 /**
@@ -262,6 +263,17 @@ internal object ShieldedMarshal {
             mapOf("txid" to Marshal.displayHex(it.txidWire), "vout" to it.vout.toDouble())
         },
         "error" to outcome.error?.let { ErrorInfo.of(it).toMap() },
+    )
+
+    /**
+     * `WalletDrainWithEvidence` of `src/shielded.ts`: the plain call's outcome, as
+     * [drainOutcome] writes it, beside its evidence. The SDK hands out evidence only for a drain
+     * whose outcome has no error, and `null` otherwise; nothing here decides which, and the
+     * evidence's conversion cannot fail the drain ([BatchMarshal.walletWriteEvidence]).
+     */
+    fun drainWithEvidence(written: WalletDrainWithEvidence): Map<String, Any?> = mapOf(
+        "outcome" to drainOutcome(written.outcome),
+        "evidence" to written.evidence?.let(BatchMarshal::walletWriteEvidence),
     )
 
     fun recoveryActionName(action: WalletDrainRecoveryAction): String = when (action) {

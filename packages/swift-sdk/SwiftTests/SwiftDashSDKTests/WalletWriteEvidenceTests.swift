@@ -203,6 +203,11 @@ final class WalletWriteEvidenceTests: XCTestCase {
         ("token_shielded_transfer", .tokenShieldedTransfer),
         ("token_unshield", .tokenUnshield),
         ("token_burn_from_pool", .tokenBurnFromPool),
+        ("dashpay_contact_request", .dashpayContactRequest),
+        ("dashpay_contact_info_create", .dashpayContactInfoCreate),
+        ("dashpay_contact_info_replace", .dashpayContactInfoReplace),
+        ("dashpay_profile_create", .dashpayProfileCreate),
+        ("dashpay_profile_replace", .dashpayProfileReplace),
     ]
 
     func testShouldReadEveryStepNameRustWritesAsItsOwnCase() throws {

@@ -63,10 +63,7 @@ use dpp::{
         shielded_transfer_transition::v0::ShieldedTransferTransitionV0,
         state_transitions::shielded::identity_create_from_shielded_pool_transition::v0::IdentityCreateFromShieldedPoolTransitionV0,
     },
-    version::feature_initial_protocol_versions::{
-        IDENTITY_TOP_UP_FROM_SHIELDED_POOL_INITIAL_PROTOCOL_VERSION,
-        SHIELD_FROM_IDENTITY_INITIAL_PROTOCOL_VERSION,
-    },
+    version::feature_initial_protocol_versions::IDENTITY_TOP_UP_FROM_SHIELDED_POOL_INITIAL_PROTOCOL_VERSION,
 };
 use futures::{poll, FutureExt};
 use grovedb_commitment_tree::ProvingKey;
@@ -75,7 +72,7 @@ use std::{str::FromStr, task::Poll};
 
 mod dispatch;
 
-fn identity_shield_transition(identity_id: [u8; 32], nonce: u64) -> StateTransition {
+pub(super) fn identity_shield_transition(identity_id: [u8; 32], nonce: u64) -> StateTransition {
     ShieldFromIdentityTransitionV0 {
         identity_id: identity_id.into(),
         amount: 1_000,
@@ -91,95 +88,12 @@ fn identity_shield_transition(identity_id: [u8; 32], nonce: u64) -> StateTransit
     .into()
 }
 
-/// Signer and prover for the pre-broadcast refusals: neither is reached.
-#[derive(Debug)]
-struct UnreachableIdentitySigner;
-
-#[async_trait::async_trait]
-impl Signer<IdentityPublicKey> for UnreachableIdentitySigner {
-    async fn sign(&self, _: &IdentityPublicKey, _: &[u8]) -> Result<BinaryData, ProtocolError> {
-        unreachable!("nothing is signed")
-    }
-
-    async fn sign_create_witness(
-        &self,
-        _: &IdentityPublicKey,
-        _: &[u8],
-    ) -> Result<dpp::address_funds::AddressWitness, ProtocolError> {
-        unreachable!("nothing is signed")
-    }
-
-    fn can_sign_with(&self, _: &IdentityPublicKey) -> bool {
-        false
-    }
-}
-
+/// Prover for the pre-broadcast refusals: it is not reached.
 struct UnreachableIdentityProver;
 impl OrchardProver for UnreachableIdentityProver {
     fn proving_key(&self) -> &ProvingKey {
         panic!("nothing is proved")
     }
-}
-
-async fn identity_shield_on_mock(
-    platform_version: &'static PlatformVersion,
-    proved_balance: Option<u64>,
-    amount: u64,
-) -> (
-    WalletResult<(Written<Credits>, ResponseMetadata)>,
-    Arc<RwLock<InMemoryShieldedStore>>,
-    SubwalletId,
-) {
-    let sdk = dash_sdk::SdkBuilder::new_mock()
-        .with_version(platform_version)
-        .build()
-        .unwrap();
-    identity_shield_on_sdk(sdk, proved_balance, amount).await
-}
-
-async fn identity_shield_on_sdk(
-    mut sdk: dash_sdk::Sdk,
-    proved_balance: Option<u64>,
-    amount: u64,
-) -> (
-    WalletResult<(Written<Credits>, ResponseMetadata)>,
-    Arc<RwLock<InMemoryShieldedStore>>,
-    SubwalletId,
-) {
-    let identity_id = identifier(0x71);
-    if let Some(balance) = proved_balance {
-        sdk.mock()
-            .expect_fetch::<IdentityBalance, Identifier>(identity_id, Some(balance))
-            .await
-            .unwrap();
-    }
-    let sdk = Arc::new(sdk);
-    let wallet_id = [0x72; 32];
-    let id = SubwalletId::new(wallet_id, 0);
-    let store = Arc::new(RwLock::new(InMemoryShieldedStore::new()));
-    let keys = fixtures::orchard_keys(&[0x42; 32], 0).viewing_keys();
-    let identity = Identity::V0(IdentityV0 {
-        id: identity_id,
-        public_keys: Default::default(),
-        balance: u64::MAX / 2,
-        revision: 0,
-    });
-    let result = shield_from_identity_to(
-        &sdk,
-        &store,
-        None,
-        wallet_id,
-        &keys,
-        0,
-        None,
-        &identity,
-        amount,
-        [0u8; 36],
-        &UnreachableIdentitySigner,
-        &UnreachableIdentityProver,
-    )
-    .await;
-    (result, store, id)
 }
 
 async fn assert_nothing_armed_or_recorded(
@@ -189,74 +103,6 @@ async fn assert_nothing_armed_or_recorded(
     let store = store.read().await;
     assert!(store.pending_redrives(id).unwrap().is_empty());
     assert!(store.get_activity_ids(id).unwrap().is_empty());
-}
-
-fn identity_shield_fee() -> Credits {
-    compute_shielded_identity_balance_write_fee(2, PlatformVersion::latest()).unwrap()
-}
-
-#[tokio::test]
-async fn should_refuse_an_identity_shield_whose_proved_balance_is_one_credit_short() {
-    let amount = 1_000_000;
-    let fee = identity_shield_fee();
-
-    let (result, store, id) =
-        identity_shield_on_mock(PlatformVersion::latest(), Some(amount + fee - 1), amount).await;
-
-    let error = result.unwrap_err();
-    assert_eq!(
-        error.payment_delivery(),
-        crate::error::PaymentDelivery::NotSent
-    );
-    match error.dispatched_source() {
-        PlatformWalletError::InsufficientIdentityCredits {
-            required,
-            available,
-            ..
-        } => {
-            assert_eq!(*required, amount + fee);
-            assert_eq!(*available, amount + fee - 1);
-        }
-        other => panic!("expected InsufficientIdentityCredits, got {other:?}"),
-    }
-    assert_nothing_armed_or_recorded(&store, id).await;
-}
-
-#[tokio::test]
-async fn should_pass_the_identity_balance_check_when_it_covers_the_amount_and_fee_exactly() {
-    let amount = 1_000_000;
-    let fee = identity_shield_fee();
-
-    let (result, store, id) =
-        identity_shield_on_mock(PlatformVersion::latest(), Some(amount + fee), amount).await;
-
-    match result {
-        Err(PlatformWalletError::ShieldedBuildError(reason)) => {
-            assert!(reason.contains("fetch identity nonce"), "{reason}")
-        }
-        other => panic!("expected to reach the nonce fetch, got {other:?}"),
-    }
-    assert_nothing_armed_or_recorded(&store, id).await;
-}
-
-#[tokio::test]
-async fn should_refuse_an_identity_shield_below_its_activation_version() {
-    let below = PlatformVersion::get(SHIELD_FROM_IDENTITY_INITIAL_PROTOCOL_VERSION - 1).unwrap();
-
-    let (result, store, id) = identity_shield_on_mock(below, None, 1_000_000).await;
-
-    match result {
-        Err(PlatformWalletError::Sdk(dash_sdk::Error::ProtocolVersionNotActive {
-            required,
-            pinned,
-            ..
-        })) => {
-            assert_eq!(required, SHIELD_FROM_IDENTITY_INITIAL_PROTOCOL_VERSION);
-            assert!(pinned);
-        }
-        other => panic!("expected the activation refusal, got {other:?}"),
-    }
-    assert_nothing_armed_or_recorded(&store, id).await;
 }
 
 pub(in crate::wallet::shielded) async fn expect_epoch_refresh(sdk: &mut dash_sdk::Sdk) {
@@ -295,121 +141,6 @@ pub(in crate::wallet::shielded) async fn expect_epoch_refresh(sdk: &mut dash_sdk
         )
         .await
         .unwrap();
-}
-
-#[tokio::test]
-async fn should_let_an_unpinned_sdk_seeded_below_activation_learn_the_network_s_version() {
-    let below = PlatformVersion::get(SHIELD_FROM_IDENTITY_INITIAL_PROTOCOL_VERSION - 1).unwrap();
-    let mut sdk = dash_sdk::SdkBuilder::new_mock()
-        .with_initial_version(below)
-        .build()
-        .unwrap();
-    expect_epoch_refresh(&mut sdk).await;
-    let amount = 1_000_000;
-    let fee = identity_shield_fee();
-
-    let (result, store, id) = identity_shield_on_sdk(sdk, Some(amount + fee), amount).await;
-
-    match result {
-        Err(PlatformWalletError::ShieldedBuildError(reason)) => {
-            assert!(reason.contains("fetch identity nonce"), "{reason}")
-        }
-        other => panic!("expected to reach the nonce fetch, got {other:?}"),
-    }
-    assert_nothing_armed_or_recorded(&store, id).await;
-}
-
-#[tokio::test]
-async fn should_refuse_an_identity_shield_when_the_identity_has_no_balance_on_platform() {
-    let identity_id = identifier(0x71);
-    let mut sdk = fixtures::latest_sdk();
-    sdk.mock()
-        .expect_fetch::<IdentityBalance, Identifier>(identity_id, None)
-        .await
-        .unwrap();
-
-    let (result, store, id) = identity_shield_on_sdk(sdk, None, 1_000_000).await;
-
-    match result {
-        Err(PlatformWalletError::IdentityBalanceUnavailable(found)) => {
-            assert_eq!(found, identity_id)
-        }
-        other => panic!("expected IdentityBalanceUnavailable, got {other:?}"),
-    }
-    assert_nothing_armed_or_recorded(&store, id).await;
-}
-
-#[tokio::test]
-async fn should_keep_the_sdk_error_when_the_identity_balance_read_fails() {
-    let (result, store, id) =
-        identity_shield_on_mock(PlatformVersion::latest(), None, 1_000_000).await;
-
-    match result {
-        Err(PlatformWalletError::Sdk(error)) => assert!(
-            error.to_string().contains("mock expectation not found"),
-            "expected the read's own failure, got {error:?}"
-        ),
-        other => panic!("expected the SDK's own error, got {other:?}"),
-    }
-    assert_nothing_armed_or_recorded(&store, id).await;
-}
-
-#[tokio::test]
-async fn should_report_a_pending_identity_debit_before_the_activation_check() {
-    let below = PlatformVersion::get(SHIELD_FROM_IDENTITY_INITIAL_PROTOCOL_VERSION - 1).unwrap();
-    let sdk = Arc::new(
-        dash_sdk::SdkBuilder::new_mock()
-            .with_version(below)
-            .build()
-            .unwrap(),
-    );
-    let identity_id = [0x75; 32];
-    let wallet_id = [0x76; 32];
-    let mut store = InMemoryShieldedStore::new();
-    store
-        .arm_redrive(
-            SubwalletId::new(wallet_id, 0),
-            fixtures::redrive(
-                [0x77; 32],
-                [1; 32],
-                vec![],
-                identity_shield_transition(identity_id, 3)
-                    .serialize_to_bytes()
-                    .unwrap(),
-            ),
-        )
-        .unwrap();
-    let store = Arc::new(RwLock::new(store));
-    let keys = fixtures::orchard_keys(&[0x44; 32], 0).viewing_keys();
-    let identity = Identity::V0(IdentityV0 {
-        id: Identifier::from(identity_id),
-        public_keys: Default::default(),
-        balance: u64::MAX / 2,
-        revision: 0,
-    });
-
-    let result = shield_from_identity_to(
-        &sdk,
-        &store,
-        None,
-        wallet_id,
-        &keys,
-        0,
-        None,
-        &identity,
-        1_000_000,
-        [0u8; 36],
-        &UnreachableIdentitySigner,
-        &UnreachableIdentityProver,
-    )
-    .await;
-
-    match result {
-        Err(PlatformWalletError::ShieldedIdentityDebitPending { identity_id: found }) => {
-            assert_eq!(found, identity_id)
-        }
-        other => panic!("expected the pending debit, got {other:?}"),
-    }
 }
 
 #[tokio::test]
@@ -586,31 +317,6 @@ async fn should_keep_delayed_identity_debit_guard_when_nonce_is_unused_then_fina
     reconcile_identity_shield_nonce(&mut *store.write().await, id, activity_id, Some(7), 7)
         .unwrap();
     assert!(!has_unresolved_identity_shield(&*store.read().await, wallet_id, identity_id).unwrap());
-}
-
-#[tokio::test]
-async fn should_abort_before_broadcast_when_pending_activity_is_missing() {
-    let store = Arc::new(RwLock::new(InMemoryShieldedStore::new()));
-    let id = SubwalletId::new([4; 32], 0);
-    let error = arm_identity_shield_redrive(
-        &store,
-        None,
-        id,
-        &None,
-        &identity_shield_transition([5; 32], 1),
-    )
-    .await
-    .unwrap_err();
-    assert_matches!(
-        &error,
-        PlatformWalletError::RefusedBeforeDispatch { source }
-            if matches!(**source, PlatformWalletError::ShieldedBuildError(_))
-    );
-    assert_eq!(
-        error.payment_delivery(),
-        crate::error::PaymentDelivery::NotSent
-    );
-    assert!(store.read().await.pending_redrives(id).unwrap().is_empty());
 }
 
 #[test]
@@ -1350,7 +1056,7 @@ async fn should_release_the_notes_of_a_spend_dropped_during_its_failure_rollback
     let started = PaymentStarted::default();
 
     let held = store.write().await;
-    let mut spend = Box::pin(private_document_create_from_pool_with_metadata(
+    let mut spend = Box::pin(private_document_create_from_pool_waited(
         &sdk,
         &store,
         None,
@@ -1533,7 +1239,7 @@ async fn should_release_the_notes_of_a_spend_dropped_during_its_anchor_fetch() {
 
     let paid = tokio::time::timeout(
         Duration::from_millis(500),
-        private_document_create_from_pool_with_metadata(
+        private_document_create_from_pool_waited(
             &sdk,
             &store,
             None,
@@ -3855,7 +3561,7 @@ async fn should_report_a_spend_unconfirmed_when_the_context_moves_after_a_dispat
     let moved = || PlatformWalletError::ShieldedBuildError("the context moved".to_string());
 
     let calls = std::cell::Cell::new(0usize);
-    let failure = broadcast_shielded_spend_classified(
+    let failure = broadcast_shielded_spend_waited(
         &handle,
         &transition,
         "transfer",
@@ -3883,7 +3589,7 @@ async fn should_report_a_spend_unconfirmed_when_the_context_moves_after_a_dispat
         failure.error
     );
 
-    let failure = broadcast_shielded_spend_classified(
+    let failure = broadcast_shielded_spend_waited(
         &handle,
         &transition,
         "transfer",
@@ -4123,51 +3829,6 @@ async fn should_hand_a_spend_s_pending_row_to_the_host_only_once_its_record_is_s
 }
 
 #[tokio::test]
-async fn should_hand_shield_from_identity_s_pending_row_to_the_host_only_once_its_guard_is_saved() {
-    let id = SubwalletId::new([0x74; 32], 0);
-    let entry = Some(pending_entry([0x7D; 32]));
-    for refused in [false, true] {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("tree.sqlite");
-        let store = Arc::new(RwLock::new(fixtures::open_store(&path)));
-        store
-            .write()
-            .await
-            .save_activity(id, entry.as_ref().unwrap())
-            .unwrap();
-        if refused {
-            refuse_record_saves(&path);
-        }
-        let (host, persister) = host_for(id);
-        let armed = arm_identity_shield_redrive(
-            &store,
-            Some(&persister),
-            id,
-            &entry,
-            &identity_shield_transition([5; 32], 1),
-        )
-        .await;
-        let handed_over = pending_rows_handed_over(&host, &path, id);
-        let status = store
-            .read()
-            .await
-            .get_activity_by_entry_id(id, &[0x7D; 32])
-            .unwrap()
-            .unwrap()
-            .status;
-        if refused {
-            assert!(armed.is_err());
-            assert_eq!(handed_over, vec![]);
-            assert_eq!(status, ShieldedActivityStatus::Failed, "nothing was sent");
-        } else {
-            assert_eq!(status, ShieldedActivityStatus::Pending);
-            assert_eq!(armed.unwrap(), [0x7D; 32]);
-            assert_eq!(handed_over, vec![([0x7D; 32], true)]);
-        }
-    }
-}
-
-#[tokio::test]
 async fn should_hand_a_private_payment_s_pending_row_to_the_host_only_once_its_record_is_saved() {
     use std::task::{Context, Waker};
 
@@ -4246,7 +3907,7 @@ async fn should_hand_a_private_payment_s_pending_row_to_the_host_only_once_its_r
                     "the row reaches the host, after its record, before the broadcast"
                 );
                 std::future::pending::<
-                    Result<(StateTransitionProofResult, ResponseMetadata), SpendFailure>,
+                    Result<TypedWaitResult<StateTransitionProofResult>, SpendFailure>,
                 >()
             },
         ));

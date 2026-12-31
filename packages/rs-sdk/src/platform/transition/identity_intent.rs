@@ -55,6 +55,11 @@ impl IdentityTransitionIntent {
         })
     }
 
+    /// The transition as it was signed, without its signature.
+    pub(super) fn unsigned(&self) -> &StateTransition {
+        &self.unsigned
+    }
+
     /// The original pair, including after a switch to legacy.
     pub fn first_attempt(&self) -> &RawStateTransition {
         &self.first
