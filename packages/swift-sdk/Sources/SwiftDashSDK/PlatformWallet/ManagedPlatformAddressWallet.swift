@@ -463,11 +463,13 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// wait (``WalletWriteEvidence``) beside the updated balances. Refuses,
     /// fails and succeeds exactly as the plain call does.
     ///
-    /// Its one step, ``WalletWriteStep/addressFundsTransfer``, holds what the
-    /// wait established, or ``WalletWriteAbsentWait/provedByLaterRead`` when
-    /// the wait returned no verified result (it failed, or the node refused
-    /// the transition on arrival) and proved reads then showed that the
-    /// transfer executed.
+    /// Its one step, ``WalletWriteStep/addressFundsTransfer``, holds what
+    /// the wait established, or ``WalletWriteAbsentWait/provedByLaterRead``
+    /// when the wait returned no verified result (it failed, or the node
+    /// refused the transition on arrival) and a proved block then held this
+    /// call's own transition with result code 0. Only that block shows that
+    /// the transfer executed, so the step never carries
+    /// ``WalletWriteAbsentWait/effectProvedByLaterRead``.
     public func transferWithWaitResult(
         accountIndex: UInt32,
         outputs: [TransferOutput],
@@ -624,11 +626,13 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// its wait (``WalletWriteEvidence``) beside the updated balances.
     /// Refuses, fails and succeeds exactly as the plain call does.
     ///
-    /// Its one step, ``WalletWriteStep/addressFundsTransfer``, holds what the
-    /// wait established, or ``WalletWriteAbsentWait/provedByLaterRead`` when
-    /// the wait returned no verified result (it failed, or the node refused
-    /// the transition on arrival) and proved reads then showed that the
-    /// transfer executed.
+    /// Its one step, ``WalletWriteStep/addressFundsTransfer``, holds what
+    /// the wait established, or ``WalletWriteAbsentWait/provedByLaterRead``
+    /// when the wait returned no verified result (it failed, or the node
+    /// refused the transition on arrival) and a proved block then held this
+    /// call's own transition with result code 0. Only that block shows that
+    /// the transfer executed, so the step never carries
+    /// ``WalletWriteAbsentWait/effectProvedByLaterRead``.
     public func transferWithWaitResult(
         accountIndex: UInt32,
         destinations: [PlatformAddressDestinationCredit],
@@ -1050,8 +1054,10 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// Its one step, ``WalletWriteStep/addressCreditWithdrawal``, holds what
     /// the wait established, or ``WalletWriteAbsentWait/provedByLaterRead``
     /// when the wait returned no verified result (it failed, or the node
-    /// refused the transition on arrival) and proved reads then showed that
-    /// the withdrawal executed.
+    /// refused the transition on arrival) and a proved block then held this
+    /// call's own transition with result code 0. Only that block shows that
+    /// the withdrawal executed, so the step never carries
+    /// ``WalletWriteAbsentWait/effectProvedByLaterRead``.
     public func withdrawWithWaitResult(
         accountIndex: UInt32,
         coreAddress: String,
@@ -1157,8 +1163,10 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// Its one step, ``WalletWriteStep/addressCreditWithdrawal``, holds what
     /// the wait established, or ``WalletWriteAbsentWait/provedByLaterRead``
     /// when the wait returned no verified result (it failed, or the node
-    /// refused the transition on arrival) and proved reads then showed that
-    /// the withdrawal executed.
+    /// refused the transition on arrival) and a proved block then held this
+    /// call's own transition with result code 0. Only that block shows that
+    /// the withdrawal executed, so the step never carries
+    /// ``WalletWriteAbsentWait/effectProvedByLaterRead``.
     public func withdrawWithWaitResult(
         accountIndex: UInt32,
         coreAddress: String,
@@ -1272,8 +1280,10 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// Its one step, ``WalletWriteStep/addressCreditWithdrawal``, holds what
     /// the wait established, or ``WalletWriteAbsentWait/provedByLaterRead``
     /// when the wait returned no verified result (it failed, or the node
-    /// refused the transition on arrival) and proved reads then showed that
-    /// the withdrawal executed.
+    /// refused the transition on arrival) and a proved block then held this
+    /// call's own transition with result code 0. Only that block shows that
+    /// the withdrawal executed, so the step never carries
+    /// ``WalletWriteAbsentWait/effectProvedByLaterRead``.
     public func withdrawWithWaitResult(
         accountIndex: UInt32,
         coreAddress: String,

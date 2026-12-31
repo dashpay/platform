@@ -428,6 +428,7 @@ enum DashSdkBatchMarshal {
         switch reason {
         case .earlierResultAdopted: return ["type": "earlierResultAdopted"]
         case .provedByLaterRead: return ["type": "provedByLaterRead"]
+        case .effectProvedByLaterRead: return ["type": "effectProvedByLaterRead"]
         case .other(let value): return other(value)
         }
     }

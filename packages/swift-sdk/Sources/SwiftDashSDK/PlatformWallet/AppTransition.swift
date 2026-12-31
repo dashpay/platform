@@ -266,14 +266,17 @@ extension ManagedPlatformWallet {
     /// `payment?.delivery` is `.maybeSent` means the transition may have been
     /// sent, and is settled as that call says.
     ///
-    /// The evidence has one step, ``WalletWriteStep/appTransition``, only when
-    /// the outcome is confirmed: what the wait established, or
-    /// ``WalletWriteAbsentWait/provedByLaterRead`` when proved reads showed
-    /// that the transition executed. For any other outcome its steps are
-    /// empty: the transition is not known to have executed. Empty steps do
-    /// not mean nothing was sent (``AppTransitionOutcome/pending`` may have
-    /// reached a node): decide a retry from the outcome, as for the plain
-    /// call.
+    /// The evidence has one step, ``WalletWriteStep/appTransition``, only
+    /// when the outcome is confirmed: what the wait established, or
+    /// ``WalletWriteAbsentWait/provedByLaterRead`` when the wait returned no
+    /// verified result and a proved block then held exactly the submitted
+    /// bytes with result code 0. No read of state stands in for that block,
+    /// so the step never carries
+    /// ``WalletWriteAbsentWait/effectProvedByLaterRead``. For any other
+    /// outcome its steps are empty: the transition is not known to have
+    /// executed. Empty steps do not mean nothing was sent
+    /// (``AppTransitionOutcome/pending`` may have reached a node): decide a
+    /// retry from the outcome, as for the plain call.
     public func submitAppTransitionWithWaitResult(
         _ signedBytes: Data,
         mayHaveBeenSent: Bool

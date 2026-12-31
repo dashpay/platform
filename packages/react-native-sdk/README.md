@@ -1375,15 +1375,17 @@ How to read a wallet write's result:
   consumed by an earlier attempt, a DashPay send or accept found its
   request on Platform, or a claim's one submission was refused because an
   earlier claim had created the identity: either way this call sent nothing
-  for that step, or nothing that executed, and waited for nothing) or
-  `provedByLaterRead` (a claim whose identity a read found after a
-  submission of this call whose result is not known, a transfer or
-  withdrawal whose wait returned no verified result, which proved reads then
-  showed had executed, an identity create from the shielded pool whose
-  identity proved reads then found, which does not show which transition
-  created it, or a drain refused as spending a consumed lock, whose lock a
-  proved read then showed consumed, which does not show which submission
-  consumed it). A step name or a reason this version
+  for that step, or nothing that executed, and waited for nothing),
+  `provedByLaterRead` (this call's wait returned no verified result, and a
+  proved block then found holds exactly the transition it sent: a transfer,
+  a withdrawal, a shield from an identity or a registration paid by an
+  asset lock) or `effectProvedByLaterRead` (this call's wait returned no
+  verified result, and proved reads then showed the state its transition
+  writes, not which transition wrote it: a withdrawal, a shield from an
+  identity or a registration whose effect was read, an identity create from
+  the shielded pool, a drain refused as spending a consumed lock, or a claim
+  whose identity a read found after a submission of this call whose result
+  is not known). A step name or a reason this version
   does not know passes on as written: the name as it is, the reason as a
   `BatchOtherValue`.
 - A `WaitEvidence` with no receipt or no balance has the field set to
