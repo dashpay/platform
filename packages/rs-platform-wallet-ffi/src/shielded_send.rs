@@ -2814,7 +2814,10 @@ unsafe fn shield_preflight(
 /// (`platform_wallet_manager_pending_operations`): its signed bytes are kept
 /// before they are first sent, the same bytes are sent again after a restart,
 /// and the host hears through `on_pending_operation_resolved_fn` when its
-/// outcome is proved. So besides its own errors it answers:
+/// outcome is proved. A restart forgets it when the manager was created with
+/// no store for its pending operations
+/// (`platform_wallet_manager_pending_operation_store_status` tells). So
+/// besides its own errors it answers:
 ///
 /// - `ErrorPendingOperationInProgress` (101): an earlier shield from this
 ///   payment account, whoever it paid, or another operation that holds one of
