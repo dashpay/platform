@@ -16,7 +16,9 @@ use super::*;
 use crate::error::{PaymentDelivery, PlatformWalletError};
 use crate::outbox::kind::OperationKind;
 use crate::outbox::policy::ResumePolicy;
-use crate::outbox::record::{CannotLandReason, OperationState, OperationSummary, PendingOperation};
+use crate::outbox::record::{
+    CannotLandReason, OperationId, OperationState, OperationSummary, PendingOperation,
+};
 use crate::outbox::resolve::{Resolution, ATTRIBUTION_WINDOW};
 use crate::outbox::store::InMemoryOutboxStore;
 use crate::outbox::view::{PendingOperationInfo, PendingOperationKind};
@@ -135,11 +137,11 @@ impl Fixture {
     }
 
     /// The open operation of the wallet that is not `other`.
-    fn open_beside(&self, other: &PendingOperation) -> PendingOperation {
+    fn open_beside(&self, other: OperationId) -> PendingOperation {
         self.wallet
             .open_operations()
             .into_iter()
-            .find(|open| open.id != other.id)
+            .find(|open| open.id != other)
             .expect("another open operation")
     }
 }
@@ -619,12 +621,12 @@ async fn should_close_a_refused_transfer_whose_nonce_another_payment_of_the_wall
         let refused = fixture.wallet.pending_operation();
         let nonce = if by_withdrawal {
             fixture.withdraw().await.unwrap_err();
-            signed_withdrawal(&fixture.open_beside(&refused))
+            signed_withdrawal(&fixture.open_beside(refused.id))
                 .unwrap()
                 .nonce()
         } else {
             fixture.transfer().await.unwrap_err();
-            signed_credit_transfer(&fixture.open_beside(&refused))
+            signed_credit_transfer(&fixture.open_beside(refused.id))
                 .unwrap()
                 .nonce()
         };
@@ -633,7 +635,7 @@ async fn should_close_a_refused_transfer_whose_nonce_another_payment_of_the_wall
         assert_matches!(
             fixture
                 .resolve(
-                    &fixture.open_beside(&refused),
+                    &fixture.open_beside(refused.id),
                     &ScriptedReads::in_block(0, 0)
                 )
                 .await,
@@ -662,11 +664,12 @@ async fn should_pass_over_the_nonce_of_an_open_transfer_after_a_restart() {
     let sent = before.wallet.pending_operation();
     let after = fixture().await;
     assert_eq!(sent.wallet_id, after.wallet.wallet_id());
-    after.wallet.recorded_ago(sent.clone(), 0);
+    // The store mints the restored transfer an id of its own.
+    let restored = after.wallet.recorded_ago(sent, 0);
 
     after.withdraw().await.unwrap_err();
 
-    let withdrawal = after.open_beside(&sent);
+    let withdrawal = after.open_beside(restored);
     assert_eq!(
         signed_withdrawal(&withdrawal).unwrap().nonce(),
         FIRST_NONCE + 1

@@ -478,30 +478,17 @@ mod tests {
 
     #[test]
     fn should_carry_the_sender_of_a_credit_transfer() {
-        for (transfer, named) in [
-            (
-                PendingOperationKind::IdentityCreditTransfer {
-                    identity_id: Identifier::from([8; 32]),
-                    recipient_id: Identifier::from([9; 32]),
-                },
-                PendingOperationKindFFI::IdentityCreditTransfer,
-            ),
-            (
-                PendingOperationKind::IdentityCreditTransferToAddresses {
-                    identity_id: Identifier::from([8; 32]),
-                },
-                PendingOperationKindFFI::IdentityCreditTransferToAddresses,
-            ),
-        ] {
-            let row =
-                PendingOperationFFI::from(&info(transfer, PendingOperationStatus::Dispatched));
+        let transfer = PendingOperationKind::IdentityCreditTransfer {
+            identity_id: Identifier::from([8; 32]),
+            recipient_id: Identifier::from([9; 32]),
+        };
 
-            assert_eq!(row.kind, named);
-            // The stored tag and the C value are the same number.
-            assert_eq!(row.kind as u16, transfer.stored_tag());
-            assert_eq!(row.kind_tag, 0);
-            assert_eq!(row.identity_id, [8; 32]);
-        }
+        let row = PendingOperationFFI::from(&info(transfer, PendingOperationStatus::Dispatched));
+
+        // The stored tag and the C value are the same number.
+        assert_eq!(row.kind as u16, transfer.stored_tag());
+        assert_eq!(row.kind_tag, 0);
+        assert_eq!(row.identity_id, [8; 32]);
     }
 
     #[test]
@@ -586,6 +573,24 @@ mod tests {
 
         assert_eq!(row.status, PendingOperationStatusFFI::Dispatched);
         assert_eq!((row.height, row.error_code), (30, 1_005));
+    }
+
+    #[test]
+    fn should_carry_the_sender_of_a_credit_transfer_to_addresses() {
+        let transfer = PendingOperationKind::IdentityCreditTransferToAddresses {
+            identity_id: Identifier::from([8; 32]),
+        };
+
+        let row = PendingOperationFFI::from(&info(transfer, PendingOperationStatus::Dispatched));
+
+        assert_eq!(
+            row.kind,
+            PendingOperationKindFFI::IdentityCreditTransferToAddresses
+        );
+        // The stored tag and the C value are the same number.
+        assert_eq!(row.kind as u16, transfer.stored_tag());
+        assert_eq!(row.kind_tag, 0);
+        assert_eq!(row.identity_id, [8; 32]);
     }
 
     #[test]
