@@ -1126,8 +1126,8 @@ Not every wallet write has the form yet:
 - `claimInvitation`: neither SDK returns the evidence of a claim.
 - `deleteDocumentByValues`: the Swift SDK has the form and the Kotlin SDK
   does not yet, so this package offers it on neither platform.
-- The Platform address writes: the Swift SDK has the forms and the Kotlin
-  SDK does not yet, so this package offers them on neither platform.
+- The Platform address writes: both SDKs have the forms; this package does
+  not bridge them yet.
 
 The Swift SDK's app transition submit has the form too; this package has no
 call for app transitions.
