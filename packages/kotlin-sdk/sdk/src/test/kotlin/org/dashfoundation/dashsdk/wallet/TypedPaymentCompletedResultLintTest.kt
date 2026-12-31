@@ -6,8 +6,13 @@ import org.junit.Test
 
 /**
  * Source-scanning guard: every typed-destination method that moves funds,
- * every identity credit write that hands out the evidence of its waits and
- * its `...WithWaitResult` twin, and `Dashpay.sendPayment`, runs its blocking
+ * every wallet write that hands out the evidence of its waits (identity
+ * credits, tokens, documents, data contracts, the contract fee claim, identity
+ * key updates, DPNS registration, marketplace and give-up, proposals, contract
+ * moderation, masternode votes and withdrawals, fee shares, the Platform address
+ * writes and the shielded spends and shields) and its
+ * `...WithWaitResult` twin, every send and accept of a contact request of
+ * DashPay's older types, and `Dashpay.sendPayment`, runs its blocking
  * JNI call through
  * `opReturningCompletedResult`, so a transfer, funding or payment that
  * completed natively after its caller was cancelled still hands its result
@@ -16,7 +21,11 @@ import org.junit.Test
  * a second Core lock, or a second Core payment).
  *
  * The facades call native bridges unit tests cannot load, so the opener is
- * checked in the source, as [GateCoverageLintTest] checks the gate.
+ * checked in the source, as [GateCoverageLintTest] checks the gate. A method
+ * opens with it either as its expression body (`= gate.opReturningCompletedResult {`)
+ * or, in a block body that checks its arguments first, as its first gate call
+ * (`return gate.opReturningCompletedResult {`); the manager's methods use
+ * `teardownGate`.
  * `IdentityCredits.transferToDestinations`,
  * `IdentityRegistration.registerFromAddressesAuto` and `Dashpay.sendPayment`
  * also have behavioural tests (`IdentityTransferToDestinationsTest`,
@@ -31,25 +40,30 @@ class TypedPaymentCompletedResultLintTest {
         for ((path, names) in TYPED_PAYMENTS) {
             val src = File(root, path).readText()
             for (name in names) {
-                val header = Regex("""suspend fun $name\(""").find(src)
-                if (header == null) {
+                // A member, or an extension with its receiver (`Tokens.setPriceTiers`). Every
+                // overload of the name is held to it (`withdrawWithP2pqkh` has four).
+                val headers = Regex("""suspend fun (?:\w+\.)?$name\(""").findAll(src).toList()
+                if (headers.isEmpty()) {
                     violations += "$path: suspend fun $name not found"
                     continue
                 }
-                // Walk to the matching close paren of the parameter list.
-                var depth = 1
-                var i = header.range.last + 1
-                while (depth > 0 && i < src.length) {
-                    when (src[i]) {
-                        '(' -> depth++
-                        ')' -> depth--
+                for (header in headers) {
+                    // Walk to the matching close paren of the parameter list.
+                    var depth = 1
+                    var i = header.range.last + 1
+                    while (depth > 0 && i < src.length) {
+                        when (src[i]) {
+                            '(' -> depth++
+                            ')' -> depth--
+                        }
+                        i++
                     }
-                    i++
-                }
-                val opener = src.substring(i, minOf(i + 160, src.length))
-                if (!COMPLETED_RESULT_OPENER.containsMatchIn(opener)) {
-                    violations += "$path: suspend fun $name does not open with " +
-                        "gate.opReturningCompletedResult"
+                    val rest = src.substring(i)
+                    if (!COMPLETED_RESULT_OPENER.containsMatchIn(rest.take(160)) && !blockBodyOpensCompletedResult(rest)) {
+                        val line = src.substring(0, header.range.first).count { it == '\n' } + 1
+                        violations += "$path:$line: suspend fun $name does not open with " +
+                            "gate.opReturningCompletedResult"
+                    }
                 }
             }
         }
@@ -58,6 +72,21 @@ class TypedPaymentCompletedResultLintTest {
                 violations.joinToString("\n"),
             violations.isEmpty(),
         )
+    }
+
+    /**
+     * Whether a block body ([rest] starts right after the parameter list) makes its first gate
+     * call a `opReturningCompletedResult` whose result the method returns (or, for a write that
+     * returns nothing, runs as a statement).
+     */
+    private fun blockBodyOpensCompletedResult(rest: String): Boolean {
+        if (!BLOCK_BODY_OPENER.containsMatchIn(rest.take(160))) return false
+        val end = NEXT_DECLARATION.find(rest)?.range?.first ?: rest.length
+        val body = rest.substring(0, end)
+        val firstGate = GATE_CALL.find(body) ?: return false
+        val lineStart = body.lastIndexOf('\n', firstGate.range.first) + 1
+        val lineEnd = body.indexOf('\n', firstGate.range.first).let { if (it < 0) body.length else it }
+        return COMPLETED_RESULT_STATEMENT.matches(body.substring(lineStart, lineEnd))
     }
 
     private fun findSdkMainSources(): File {
@@ -77,11 +106,50 @@ class TypedPaymentCompletedResultLintTest {
 
     private companion object {
         val COMPLETED_RESULT_OPENER =
-            Regex("""^\s*:\s*[\w<>?, ]+\s*=\s*gate\.opReturningCompletedResult \{""")
+            Regex("""^\s*:\s*[\w<>?,. ]+\s*=\s*(?:gate|teardownGate)\.opReturningCompletedResult \{""")
+
+        /** A block body: an optional return type, then `{`. */
+        val BLOCK_BODY_OPENER = Regex("""^\s*(?::\s*[\w<>?,. ]+\s*)?\{""")
+
+        /** Any call into a teardown gate. */
+        val GATE_CALL = Regex("""\b(?:gate|teardownGate)\.op\w*\b""")
+
+        /** The line of a block body's first gate call, when it returns a completed result. */
+        val COMPLETED_RESULT_STATEMENT =
+            Regex("""^\s*(?:return\s+)?(?:gate|teardownGate)\.opReturningCompletedResult \{\s*$""")
+
+        /** Where the next declaration of a file or a class starts: the end of a method's body. */
+        val NEXT_DECLARATION =
+            Regex("""\n {0,4}(?:/\*\*|@\w|(?:(?:internal|private|public|override) )*(?:suspend )?fun |\})""")
 
         /** Source file (under the SDK root) to its fund-moving methods. */
         val TYPED_PAYMENTS = mapOf(
-            "tokens/Dashpay.kt" to listOf("sendPayment"),
+            "tokens/Dashpay.kt" to listOf(
+                "sendPayment",
+                "sendContactRequest",
+                "sendContactRequestFromQr",
+                "acceptContactRequest",
+                "acceptIncomingRequest",
+            ),
+            "wallet/PlatformWalletManager.kt" to listOf(
+                "sendPrivateContactRequest",
+                "acceptPrivateContactRequest",
+                "acceptContactRequestReplyingInKind",
+                "shieldedTransfer",
+                "shieldedTransferWithWaitResult",
+                "shieldedUnshield",
+                "shieldedUnshieldWithWaitResult",
+                "shieldedIdentityTopUpFromPool",
+                "shieldedIdentityTopUpFromPoolWithWaitResult",
+                "shieldedWithdraw",
+                "shieldedWithdrawWithWaitResult",
+                "sendShieldedTip",
+                "sendShieldedTipWithWaitResult",
+                "shieldedShieldFromIdentity",
+                "shieldedShieldFromIdentityWithWaitResult",
+                "shieldedIdentityCreateFromPool",
+                "shieldedIdentityCreateFromPoolWithWaitResult",
+            ),
             "credits/IdentityCredits.kt" to listOf(
                 "transfer",
                 "transferWithWaitResult",
@@ -112,14 +180,151 @@ class TypedPaymentCompletedResultLintTest {
                 "resumeWithExistingAssetLockWithWaitResult",
                 "reclaimInvitationAsNewIdentity",
                 "reclaimInvitationAsNewIdentityWithWaitResult",
+                "registerDpnsName",
+                "registerDpnsNameWithWaitResult",
+            ),
+            "tokens/Tokens.kt" to listOf(
+                "mint",
+                "mintWithWaitResult",
+                "burn",
+                "burnWithWaitResult",
+                "transfer",
+                "transferWithWaitResult",
+                "freeze",
+                "freezeWithWaitResult",
+                "unfreeze",
+                "unfreezeWithWaitResult",
+                "destroyFrozenFunds",
+                "destroyFrozenFundsWithWaitResult",
+                "pause",
+                "pauseWithWaitResult",
+                "resume",
+                "resumeWithWaitResult",
+                "setPrice",
+                "setPriceWithWaitResult",
+                "purchase",
+                "purchaseWithWaitResult",
+                "claim",
+                "claimWithWaitResult",
+                "updateConfigTagged",
+                "updateConfigTaggedWithWaitResult",
+            ),
+            "tokens/TokenPriceTiers.kt" to listOf("setPriceTiers", "setPriceTiersWithWaitResult"),
+            "documents/DocumentTransactions.kt" to listOf(
+                "purchase",
+                "purchaseWithWaitResult",
+                "setPrice",
+                "setPriceWithWaitResult",
+                "create",
+                "createWithWaitResult",
+                "replace",
+                "replaceWithWaitResult",
+                "delete",
+                "deleteWithWaitResult",
+                "eraseAndObserve",
+                "eraseAndObserveWithWaitResult",
+                "transfer",
+                "transferWithWaitResult",
+                "deleteByValues",
+            ),
+            "identity/DataContracts.kt" to listOf(
+                "create",
+                "createWithWaitResult",
+                "update",
+                "updateWithWaitResult",
+            ),
+            "wallet/ManagedPlatformWalletContractFeeClaims.kt" to listOf(
+                "claimContractFees",
+                "claimContractFeesWithWaitResult",
+            ),
+            "wallet/ManagedPlatformWalletContractFeeShares.kt" to listOf(
+                "transferFeeShares",
+                "transferFeeSharesWithWaitResult",
+                "offerFeeShares",
+                "offerFeeSharesWithWaitResult",
+                "withdrawFeeShareOffer",
+                "withdrawFeeShareOfferWithWaitResult",
+                "purchaseFeeShares",
+                "purchaseFeeSharesWithWaitResult",
+            ),
+            "wallet/ManagedPlatformWalletContractModeration.kt" to listOf(
+                "moderateContractUser",
+                "moderateContractUserWithWaitResult",
+                "deleteContractDocument",
+                "deleteContractDocumentWithWaitResult",
+                "restoreContractDocument",
+                "restoreContractDocumentWithWaitResult",
+                "changeContractDocumentFields",
+                "changeContractDocumentFieldsWithWaitResult",
+                "proposeSettledContractDocumentDeletion",
+                "proposeSettledContractDocumentDeletionWithWaitResult",
+                "approveContractTeamAction",
+                "approveContractTeamActionWithWaitResult",
+            ),
+            "voting/DecisionProposals.kt" to listOf(
+                "create",
+                "createWithWaitResult",
+                "edit",
+                "editWithWaitResult",
+            ),
+            "voting/MultipleChoiceProposals.kt" to listOf(
+                "create",
+                "createWithWaitResult",
+                "edit",
+                "editWithWaitResult",
+                "enterChoice",
+                "enterChoiceWithWaitResult",
+            ),
+            "dpns/DpnsMarketplace.kt" to listOf(
+                "setPrice",
+                "setPriceWithWaitResult",
+                "delist",
+                "delistWithWaitResult",
+                "transfer",
+                "transferWithWaitResult",
+                "purchase",
+                "purchaseWithWaitResult",
+                "giveUpName",
+                "giveUpNameWithWaitResult",
+            ),
+            "identity/IdentityUpdates.kt" to listOf(
+                "update",
+                "updateWithWaitResult",
+                "updateKeyLimitsAsReviewed",
+                "updateKeyLimitsAsReviewedWithWaitResult",
+            ),
+            "wallet/PlatformWalletManagerMasternodeVote.kt" to listOf(
+                "castMasternodeContestedResourceVote",
+                "castMasternodeContestedResourceVoteWithWaitResult",
+            ),
+            "wallet/PlatformWalletManagerMasternodes.kt" to listOf(
+                "masternodeWithdraw",
+                "masternodeWithdrawWithWaitResult",
+            ),
+            "wallet/PlatformWalletManagerShieldFromP2pqkh.kt" to listOf(
+                "shieldedShieldWithP2pqkh",
+                "shieldedShieldWithP2pqkhWithWaitResult",
+            ),
+            "wallet/ManagedPlatformWalletP2pqkh.kt" to listOf(
+                "transferWithP2pqkh",
+                "withdrawWithP2pqkh",
+                "withdrawWithP2pqkhWithWaitResult",
+            ),
+            "wallet/PlatformWalletManagerTrackedMasternodes.kt" to listOf(
+                "trackedMasternodeWithdraw",
+                "trackedMasternodeWithdrawWithWaitResult",
             ),
             "wallet/ManagedPlatformWallet.kt" to listOf(
                 "fundFromAssetLockToDestinations",
+                "fundFromAssetLockToDestinationsWithWaitResult",
                 "resumeFundFromAssetLockToDestinations",
+                "resumeFundFromAssetLockToDestinationsWithWaitResult",
                 "fundFromAssetLockExternalToDestinations",
                 "resumeFundFromAssetLockExternalToDestinations",
                 "resumeFundFromAssetLockToRecordedRecipients",
+                "resumeFundFromAssetLockToRecordedRecipientsWithWaitResult",
                 "refundUnpayableExternalFunding",
+                "refundUnpayableExternalFundingWithWaitResult",
                 "transferCreditsToDestinations",
             ),
         )

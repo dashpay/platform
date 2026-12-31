@@ -170,6 +170,16 @@ fn should_give_each_write_step_a_name_of_its_own() {
             "fee_share_offer",
             "fee_share_offer_withdrawal",
             "fee_share_purchase",
+            "address_funds_transfer",
+            "address_credit_withdrawal",
+            "address_funding_from_asset_lock",
+            "shield",
+            "shield_from_identity",
+            "shielded_transfer",
+            "unshield",
+            "shielded_withdrawal",
+            "identity_create_from_shielded_pool",
+            "identity_top_up_from_shielded_pool",
         ]
     );
 }

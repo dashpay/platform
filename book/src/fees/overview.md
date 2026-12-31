@@ -34,6 +34,8 @@ All fee constants in the codebase are denominated in credits.
 ## Cost Components
 
 A transition can pay for state storage, block storage and processing.
+[What Moving Credits Costs](moving-credits-cost.md) gives the measured total of each way to
+move credits, and what each part of the fee pays for.
 
 ### Storage Fees
 
@@ -112,6 +114,19 @@ Signature verification adds a fixed cost per algorithm:
 | ECDSA hash160 | 15,500 |
 | BIP13 script hash | 300,000 |
 | EdDSA ed25519 hash160 | 3,500 |
+| `ML_DSA_44` | 60,000 |
+| `ML_DSA_65` | 100,000 |
+| `ML_DSA_65_HASH256` | 105,000 |
+| `SLH_DSA_SHA2_128S` | 75,000 |
+| `ECDSA_P384` | 400,000 |
+| `ML_DSA_65_ECDSA_P384` | 500,000 |
+| `ML_DSA_65_ECDSA_P384_HASH256` | 505,000 |
+
+The last seven are the signing key types of protocol version 16. Verification
+is the small part of what a post-quantum signature costs there. Its bytes pay
+the [archive fee](#archive-fee): an ML-DSA-65 signature is 3,309 bytes, 3,312
+with the length that precedes it, which is 22,356,000 credits in the legacy
+form and 2,795,328 in the split form.
 
 Hashing costs scale with the number of blocks processed:
 
@@ -142,11 +157,100 @@ signature verifies: a refused signature costs the identity nothing. A masternode
 vote on a poll pays a fixed amount from the poll's fund, and a vote on an
 emergency switch is free; this changes neither.
 
+### Withdrawals pay for the quorum's signature
+
+A withdrawal asks one thing of the validators that no other transition does.
+Each withdrawal becomes one asset unlock transaction of its own (pooling
+several into one is refused), and the validator quorum makes a threshold
+signature on each one before Core accepts it. A block signs at most 4 new
+ones (`withdrawal_transactions_per_block_limit`).
+
+That signature is charged as processing:
+`fee_version.processing.perform_network_threshold_signing`, 100,000,000
+credits (0.001 Dash), once per withdrawal. Only a withdrawal that goes on pays
+it. A refused one does not.
+
+| Withdrawal | Pays the charge | How |
+|---|---|---|
+| `IdentityCreditWithdrawal` | Since withdrawals exist (protocol version 4) | A validation operation, metered with the rest of the processing |
+| `AddressCreditWithdrawal` | From protocol version 16 | The same validation operation (`transform_into_action` 2) |
+| `ShieldedWithdrawal` | From protocol version 16 | Inside its flat fee (`compute_shielded_withdrawal_fee` 1), see [Shielded Fees](shielded-fees.md#fee-extraction-by-transition-type) |
+
+All three read the one number, so they cannot drift apart. Through protocol
+version 15 an address withdrawal and a shielded withdrawal did not pay it,
+although they queue the same document and are signed the same way.
+
 ## Minimum Fees
 
-Every state transition type has a minimum fee that must be met regardless of the
-actual computation cost. This prevents zero-cost spam. The minimums are defined
-in `StateTransitionMinFees`:
+Every state transition type has a minimum: an amount its payer must be able to
+cover before the transition is executed. A transition whose payer cannot cover
+it is refused without a fee. This keeps a transition that cannot pay out of a
+block.
+
+The minimum is not the fee. The fee is what execution meters (state storage,
+the [archive fee](#archive-fee) and processing), and it can be above or below
+the minimum. Measured in Drive's tests at protocol version 16:
+
+| Transition | Minimum | Fee charged |
+|---|---|---|
+| Credit transfer between identities, signed with an `ECDSA_SECP256K1` key | 100,000 | 1,510,300 |
+| Transfer from one P2PKH address to an address that already holds credits | 6,500,000 | 1,459,590 |
+| Credit withdrawal from an identity, signed with an `ECDSA_SECP256K1` key and naming its output script | 340,000,000 | 212,419,450 |
+
+These figures are for the longest key ids. With short ones that withdrawal pays
+about 80,000 less, and one that takes its address from a transfer key of the
+identity instead pays 212,237,830 when one key is read and 218,307,050 when 256
+small ones are, the most a withdrawal may read
+(`max_transfer_keys_read_for_withdrawal`).
+
+Between the minimum and the charge there is one more check: the payer must also
+cover the fee Drive estimates before it executes the transition. The estimate
+assumes the worst case for every write, so it is above the fee charged. For a
+withdrawal from an identity it is about 39,000,000 above, and a post-quantum
+signature raises both through the archive fee:
+
+| Withdrawal from an identity, legacy form | Must be covered beside the amount | Fee charged |
+|---|---|---|
+| Signed with an `ECDSA_SECP256K1` key, naming its output script | 251,078,330 | 212,419,450 |
+| Signed with an `SLH_DSA_SHA2_128S` key, naming its output script | 303,741,080 | 265,082,200 |
+| The dearest: signed with an `SLH_DSA_SHA2_128S` key, and reading 256 transfer keys, nearly all of the largest type | 330,036,260 | 291,377,380 |
+
+The minimum of a withdrawal from an identity is set just above the dearest of
+these, because wallets leave the minimum behind when they withdraw everything
+and Drive must accept that withdrawal whichever key signs it. A
+`user_fee_increase` comes on top of these figures.
+
+`StateTransitionMinFees` holds the base amounts. At protocol version 16 the
+check adds to them:
+
+- Every check raises its minimum by the transition's
+  [`user_fee_increase`](#user-fee-increase), as the processing fee is raised
+  when it is charged: an increase of 100 doubles it. Where the minimum is above
+  the fee, the raised minimum is too. A withdrawal from an identity with an
+  increase of 100 needs 680,000,000 credits beside its amount, and pays about
+  315,000,000.
+- A transfer or a withdrawal must also cover its amount, which is not raised.
+- A data contract create or update must also cover the
+  [registration fees](#data-contract-registration-fees-protocol-version-9) of
+  its contract, which are not raised: they are charged once, whatever the
+  increase.
+- A batch must also cover the compute fee of the shielded bundles it carries,
+  which is raised with the base amount, and two amounts that are not raised: the
+  credits it spends (document purchases and the collateral of contested creates)
+  and the flat fee of each multiple-choice proposal.
+- A batch of more than one item must cover the archive fee of the whole signed
+  batch as well, and its signer must cover all of it even when its items ask
+  the contract owner to pay the gas. A batch of one item that asks for that is
+  checked as [Gas paid by the contract owner](#gas-paid-by-the-contract-owner)
+  describes.
+
+`calculate_min_required_fee_with_user_fee_increase` (`rs-dpp`) returns the
+raised minimum of a transition, and `min_fee_with_user_fee_increase` raises a
+minimum for a caller that has no transition yet. The checks and clients both use
+them. Through protocol version 15 only a batch raised its minimum (from protocol
+version 14), and both functions return the minimum unraised.
+
+The base amounts:
 
 ### Identity-Based Transitions (protocol versions 1--9)
 
@@ -154,7 +258,7 @@ in `StateTransitionMinFees`:
 |---|---|
 | Credit Transfer | 100,000 |
 | Credit Transfer to Addresses | 500,000 |
-| Credit Withdrawal | 400,000,000 |
+| Credit Withdrawal | 400,000,000 (340,000,000 from protocol version 16) |
 | Identity Update | 100,000 |
 | Document Batch (per sub-transition) | 100,000 |
 | Contract Create | 100,000 |
@@ -738,6 +842,7 @@ Fee versions are stored in the `FEE_VERSIONS` array and looked up by number. The
 | `rs-platform-version/src/version/fee/storage/v1.rs` | Storage fee rates |
 | `rs-platform-version/src/version/fee/signature/v1.rs` | Signature verification costs |
 | `rs-platform-version/src/version/fee/state_transition_min_fees/v1.rs` | Minimum fees per transition |
+| `rs-platform-version/src/version/fee/state_transition_min_fees/v2.rs` | Protocol version 16 change: lower minimum for a credit withdrawal from an identity |
 | `rs-platform-version/src/version/fee/data_contract_registration/v2.rs` | Contract registration fees |
 | `rs-platform-version/src/version/fee/data_contract_registration/v3.rs` | Protocol version 14 addition: once-per-identity distribution surcharge |
 | `rs-drive/src/fees/op.rs` | LowLevelDriveOperation and cost calculation |

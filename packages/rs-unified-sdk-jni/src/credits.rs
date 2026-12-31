@@ -396,7 +396,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_CreditsNative_transfe
 /// `u8 addressLen, u8[addressLen] address, u64 credits`, each address the
 /// storage bytes of a `PlatformAddress` (21 or 33 bytes). The rows are
 /// framed here and decoded by
-/// `platform_wallet_transfer_credits_to_addresses_with_signer_typed`, which
+/// `platform_wallet_transfer_credits_to_addresses_with_signer_typed_with_wait_result`, which
 /// refuses a malformed address or one named twice; which address types may
 /// be credited is the protocol's decision (from protocol version 16 not a
 /// P2PKH or P2SH one), and an empty list is the payment API's to refuse.

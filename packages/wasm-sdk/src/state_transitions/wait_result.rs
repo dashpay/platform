@@ -262,18 +262,16 @@ impl BatchErrorWasm {
 
     #[wasm_bindgen(getter)]
     pub fn required(&self) -> Option<u64> {
-        match self.0.as_ref() {
-            BatchError::InsufficientBalance { required, .. } => Some(*required),
-            _ => None,
-        }
+        self.0
+            .insufficient_balance_amounts()
+            .map(|amounts| amounts.required)
     }
 
     #[wasm_bindgen(getter)]
     pub fn found(&self) -> Option<u64> {
-        match self.0.as_ref() {
-            BatchError::InsufficientBalance { found, .. } => Some(*found),
-            _ => None,
-        }
+        self.0
+            .insufficient_balance_amounts()
+            .map(|amounts| amounts.found)
     }
 
     #[wasm_bindgen(getter)]
@@ -293,7 +291,8 @@ impl BatchErrorWasm {
 }
 
 /// Only receipt.code and receipt.gasUsed at receipt.blockHeight are proved.
-/// The node's consensusError, missingDetail and itemIndex are unverified.
+/// Local preflight reads itemIndex from the DPP consensusError. For a remote
+/// refusal, consensusError, missingDetail and itemIndex are unverified node hints.
 #[wasm_bindgen(js_name = BatchRefusal)]
 pub struct BatchRefusalWasm(Arc<BatchError>);
 
@@ -394,6 +393,7 @@ mod tests {
     use super::*;
     use crate::error::WasmSdkErrorKind;
     use dash_sdk::dpp::consensus::basic::document::BatchDocumentEraseError;
+    use dash_sdk::dpp::consensus::state::identity::IdentityInsufficientBalanceError;
     use dash_sdk::dpp::prelude::Identifier;
     use dash_sdk::dpp::state_transition::proof_result::{
         StateTransitionProofOutcome, StateTransitionProofResult,
@@ -747,6 +747,13 @@ mod tests {
         let detail = unproved.refusal().unwrap();
         assert_eq!(detail.item_index(), Some(4));
         assert!(!detail.proved_included_paid());
+        let indexed = refusal(
+            Some(IdentityInsufficientBalanceError::new(Identifier::from([2; 32]), 60, 100).into()),
+            None,
+        );
+        assert_eq!(indexed.kind(), "Refused");
+        assert_eq!(indexed.refusal().unwrap().item_index(), Some(4));
+        assert_eq!((indexed.required(), indexed.found()), (Some(100), Some(60)));
         let reserve = BatchErrorWasm::from(BatchError::InsufficientBalance {
             required: 42,
             found: 7,

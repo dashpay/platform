@@ -35,6 +35,7 @@ import {
   trackedMasternodes,
   trackedMasternodesAreDurable,
   trackedMasternodeWithdraw,
+  trackedMasternodeWithdrawWithWaitResult,
   trackMasternode,
   untrackMasternode,
   verifyMasternodeKey,
@@ -114,6 +115,57 @@ function TrackedMasternodeCalls({
 
   const holdKey = withdrawalHoldKey(managerId, managerStoreNames, proTxHash);
   const hold = useWithdrawalHold(holdKey);
+
+  /**
+   * One withdrawal of the masternode with the fields above, sent with `send`
+   * (the plain form or its `...WithWaitResult` twin) under the masternode's
+   * hold: refused while it has one, settled or held by the answer, and the key
+   * cleared after every attempt.
+   */
+  const withdraw = <T,>(send: (args: TrackedMasternodeWithdrawArgs) => Promise<T>): Promise<T> => {
+    // The masternode's key as of this press: the attempt settles its
+    // own hold there, whatever the fields or the session name later.
+    const heldFor = holdKey;
+    const attempt = newWithdrawalAttempt(null);
+    // The store decides: while the masternode has any hold, running
+    // or held, nothing is sent.
+    if (!withdrawalHolds.acquire(heldFor, attempt)) {
+      // The key is cleared after every attempt, this one included.
+      setKey('');
+      return Promise.reject(
+        new Error(
+          withdrawalRefusal(withdrawalHolds.get(heldFor)) ??
+            'a withdrawal of this masternode cannot start now',
+        ),
+      );
+    }
+    return send({
+      proTxHash,
+      amountCredits: amount,
+      role,
+      key,
+      ...(destination === '' ? {} : { destinationAddress: destination }),
+    } as TrackedMasternodeWithdrawArgs)
+      .then(
+        result => {
+          withdrawalHolds.settle(heldFor, attempt);
+          return result;
+        },
+        (error: unknown) => {
+          if (mayHaveBeenSent(error)) {
+            withdrawalHolds.markHeld(
+              heldFor,
+              attempt,
+              unconfirmedText(error),
+            );
+          } else {
+            withdrawalHolds.settle(heldFor, attempt);
+          }
+          throw error;
+        },
+      )
+      .finally(() => setKey(''));
+  };
 
   // Neither secret outlives the screen being shown.
   useEffect(() => {
@@ -270,50 +322,7 @@ function TrackedMasternodeCalls({
       <Action
         call="trackedMasternodeWithdraw"
         note="Uses managerId, proTxHash, the role and the key. Pays. owner pays the registered payout address; ownerPayout pays the destination, or the payout address without one. Only after a rejection with delivery notSent may another withdrawal be submitted without a check: wallet code 42, delivery maybeSent and a rejection without a delivery may have executed, and hold further withdrawals of this masternode until released below. The hold is in memory only: a reload or a restart drops it. The key is cleared after every press."
-        run={() => {
-          // The masternode's key as of this press: the attempt settles its
-          // own hold there, whatever the fields or the session name later.
-          const heldFor = holdKey;
-          const attempt = newWithdrawalAttempt(null);
-          // The store decides: while the masternode has any hold, running
-          // or held, nothing is sent.
-          if (!withdrawalHolds.acquire(heldFor, attempt)) {
-            // The key is cleared after every attempt, this one included.
-            setKey('');
-            return Promise.reject(
-              new Error(
-                withdrawalRefusal(withdrawalHolds.get(heldFor)) ??
-                  'a withdrawal of this masternode cannot start now',
-              ),
-            );
-          }
-          return trackedMasternodeWithdraw(managerId, {
-            proTxHash,
-            amountCredits: amount,
-            role,
-            key,
-            ...(destination === '' ? {} : { destinationAddress: destination }),
-          } as TrackedMasternodeWithdrawArgs)
-            .then(
-              remaining => {
-                withdrawalHolds.settle(heldFor, attempt);
-                return remaining;
-              },
-              (error: unknown) => {
-                if (mayHaveBeenSent(error)) {
-                  withdrawalHolds.markHeld(
-                    heldFor,
-                    attempt,
-                    unconfirmedText(error),
-                  );
-                } else {
-                  withdrawalHolds.settle(heldFor, attempt);
-                }
-                throw error;
-              },
-            )
-            .finally(() => setKey(''));
-        }}
+        run={() => withdraw(args => trackedMasternodeWithdraw(managerId, args))}
       >
         <TextField
           testID="trackedMasternodeWithdraw-amountCredits-input"
@@ -337,6 +346,12 @@ function TrackedMasternodeCalls({
           balanceNow={null}
         />
       </Action>
+
+      <Action
+        call="trackedMasternodeWithdrawWithWaitResult"
+        note="The same withdrawal with the role, key and fields above, under the same hold, returning the remaining balance with the evidence of its wait (one step, identity_credit_withdrawal). It pays again: press one of the two. The key is cleared after every press."
+        run={() => withdraw(args => trackedMasternodeWithdrawWithWaitResult(managerId, args))}
+      />
     </>
   );
 }

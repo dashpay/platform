@@ -66,39 +66,79 @@ extension ManagedPlatformWallet {
         shares: UInt32,
         signer: KeychainSigner
     ) async throws -> ContractFeeShareTransferState {
+        try await transferFeeShares(
+            senderIdentityId: senderIdentityId, contractId: contractId,
+            recipientIdentityId: recipientIdentityId, shares: shares, signer: signer,
+            waitEvidence: .discard
+        ).value
+    }
+
+    /// ``transferFeeShares(senderIdentityId:contractId:recipientIdentityId:shares:signer:)``
+    /// with the evidence of its wait (``WalletWriteEvidence``) beside the
+    /// state the proof shows. Refuses, fails and succeeds exactly as the
+    /// plain call does.
+    ///
+    /// Its one step, ``WalletWriteStep/feeShareTransfer``, always holds what
+    /// the wait established: this write gives no absent reason.
+    public func transferFeeSharesWithWaitResult(
+        senderIdentityId: Identifier,
+        contractId: Identifier,
+        recipientIdentityId: Identifier,
+        shares: UInt32,
+        signer: KeychainSigner
+    ) async throws -> WalletWriteResult<ContractFeeShareTransferState> {
+        let (value, evidence) = try await transferFeeShares(
+            senderIdentityId: senderIdentityId, contractId: contractId,
+            recipientIdentityId: recipientIdentityId, shares: shares, signer: signer,
+            waitEvidence: .keepWalletWrite)
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func transferFeeShares<Evidence>(
+        senderIdentityId: Identifier,
+        contractId: Identifier,
+        recipientIdentityId: Identifier,
+        shares: UInt32,
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: ContractFeeShareTransferState, evidence: Evidence) {
         let senderBytes = try Self.feeShareIdBytes(senderIdentityId, "senderIdentityId")
         let contractBytes = try Self.feeShareIdBytes(contractId, "contractId")
         let recipientBytes = try Self.feeShareIdBytes(recipientIdentityId, "recipientIdentityId")
         let handle = self.handle
         let signerHandle = signer.handle
-        return try await Task.detached(priority: .userInitiated) { [self] in
+        return try await Task.detached(priority: .userInitiated) {
+            [self] () -> (value: ContractFeeShareTransferState, evidence: Evidence) in
             var jsonPtr: UnsafeMutablePointer<CChar>? = nil
             defer { if let p = jsonPtr { platform_wallet_string_free(p) } }
 
             // Pin the wallet and `signer` for the whole FFI call: a wallet
             // deinit mid-call would destroy the handle the FFI is using.
-            let result = withExtendedLifetime((self, signer)) {
-                senderBytes.withUnsafeBufferPointer { senderBp in
-                    contractBytes.withUnsafeBufferPointer { contractBp in
-                        recipientBytes.withUnsafeBufferPointer { recipientBp in
-                            platform_wallet_contract_fee_share_transfer(
-                                handle,
-                                senderBp.baseAddress!,
-                                contractBp.baseAddress!,
-                                recipientBp.baseAddress!,
-                                shares,
-                                signerHandle,
-                                &jsonPtr
-                            )
+            return try waitEvidence.walletCall({ waitResultOut in
+                withExtendedLifetime((self, signer)) {
+                    senderBytes.withUnsafeBufferPointer { senderBp in
+                        contractBytes.withUnsafeBufferPointer { contractBp in
+                            recipientBytes.withUnsafeBufferPointer { recipientBp in
+                                platform_wallet_contract_fee_share_transfer_with_wait_result(
+                                    handle,
+                                    senderBp.baseAddress!,
+                                    contractBp.baseAddress!,
+                                    recipientBp.baseAddress!,
+                                    shares,
+                                    signerHandle,
+                                    &jsonPtr,
+                                    waitResultOut
+                                )
+                            }
                         }
                     }
                 }
-            }
-
-            let json = try Self.feeShareWriteJSON(result, jsonPtr, "contract_fee_share_transfer")
-            return try PlatformWalletError.readingPaidOutput {
-                try ContractFeeShareTransferState.decode(fromJSON: json)
-            }
+            }, value: {
+                let json = try Self.feeShareWriteJSON(jsonPtr, "contract_fee_share_transfer")
+                return try PlatformWalletError.readingPaidOutput {
+                    try ContractFeeShareTransferState.decode(fromJSON: json)
+                }
+            })
         }.value
     }
 
@@ -130,34 +170,72 @@ extension ManagedPlatformWallet {
         pricePerShare: UInt64,
         signer: KeychainSigner
     ) async throws -> ContractFeeShareOfferState {
+        try await offerFeeShares(
+            sellerIdentityId: sellerIdentityId, contractId: contractId, shares: shares,
+            pricePerShare: pricePerShare, signer: signer, waitEvidence: .discard
+        ).value
+    }
+
+    /// ``offerFeeShares(sellerIdentityId:contractId:shares:pricePerShare:signer:)``
+    /// with the evidence of its wait (``WalletWriteEvidence``) beside the
+    /// state the proof shows. Refuses, fails and succeeds exactly as the
+    /// plain call does.
+    ///
+    /// Its one step, ``WalletWriteStep/feeShareOffer``, always holds what
+    /// the wait established: this write gives no absent reason.
+    public func offerFeeSharesWithWaitResult(
+        sellerIdentityId: Identifier,
+        contractId: Identifier,
+        shares: UInt32,
+        pricePerShare: UInt64,
+        signer: KeychainSigner
+    ) async throws -> WalletWriteResult<ContractFeeShareOfferState> {
+        let (value, evidence) = try await offerFeeShares(
+            sellerIdentityId: sellerIdentityId, contractId: contractId, shares: shares,
+            pricePerShare: pricePerShare, signer: signer, waitEvidence: .keepWalletWrite)
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func offerFeeShares<Evidence>(
+        sellerIdentityId: Identifier,
+        contractId: Identifier,
+        shares: UInt32,
+        pricePerShare: UInt64,
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: ContractFeeShareOfferState, evidence: Evidence) {
         let sellerBytes = try Self.feeShareIdBytes(sellerIdentityId, "sellerIdentityId")
         let contractBytes = try Self.feeShareIdBytes(contractId, "contractId")
         let handle = self.handle
         let signerHandle = signer.handle
-        return try await Task.detached(priority: .userInitiated) { [self] in
+        return try await Task.detached(priority: .userInitiated) {
+            [self] () -> (value: ContractFeeShareOfferState, evidence: Evidence) in
             var jsonPtr: UnsafeMutablePointer<CChar>? = nil
             defer { if let p = jsonPtr { platform_wallet_string_free(p) } }
 
-            let result = withExtendedLifetime((self, signer)) {
-                sellerBytes.withUnsafeBufferPointer { sellerBp in
-                    contractBytes.withUnsafeBufferPointer { contractBp in
-                        platform_wallet_contract_fee_share_offer(
-                            handle,
-                            sellerBp.baseAddress!,
-                            contractBp.baseAddress!,
-                            shares,
-                            pricePerShare,
-                            signerHandle,
-                            &jsonPtr
-                        )
+            return try waitEvidence.walletCall({ waitResultOut in
+                withExtendedLifetime((self, signer)) {
+                    sellerBytes.withUnsafeBufferPointer { sellerBp in
+                        contractBytes.withUnsafeBufferPointer { contractBp in
+                            platform_wallet_contract_fee_share_offer_with_wait_result(
+                                handle,
+                                sellerBp.baseAddress!,
+                                contractBp.baseAddress!,
+                                shares,
+                                pricePerShare,
+                                signerHandle,
+                                &jsonPtr,
+                                waitResultOut
+                            )
+                        }
                     }
                 }
-            }
-
-            let json = try Self.feeShareWriteJSON(result, jsonPtr, "contract_fee_share_offer")
-            return try PlatformWalletError.readingPaidOutput {
-                try ContractFeeShareOfferState.decode(fromJSON: json)
-            }
+            }, value: {
+                let json = try Self.feeShareWriteJSON(jsonPtr, "contract_fee_share_offer")
+                return try PlatformWalletError.readingPaidOutput {
+                    try ContractFeeShareOfferState.decode(fromJSON: json)
+                }
+            })
         }.value
     }
 
@@ -179,33 +257,67 @@ extension ManagedPlatformWallet {
         contractId: Identifier,
         signer: KeychainSigner
     ) async throws -> ContractFeeShareOfferState {
+        try await withdrawFeeShareOffer(
+            sellerIdentityId: sellerIdentityId, contractId: contractId, signer: signer,
+            waitEvidence: .discard
+        ).value
+    }
+
+    /// ``withdrawFeeShareOffer(sellerIdentityId:contractId:signer:)`` with
+    /// the evidence of its wait (``WalletWriteEvidence``) beside the state
+    /// the proof shows. Refuses, fails and succeeds exactly as the plain
+    /// call does.
+    ///
+    /// Its one step, ``WalletWriteStep/feeShareOfferWithdrawal``, always
+    /// holds what the wait established: this write gives no absent reason.
+    public func withdrawFeeShareOfferWithWaitResult(
+        sellerIdentityId: Identifier,
+        contractId: Identifier,
+        signer: KeychainSigner
+    ) async throws -> WalletWriteResult<ContractFeeShareOfferState> {
+        let (value, evidence) = try await withdrawFeeShareOffer(
+            sellerIdentityId: sellerIdentityId, contractId: contractId, signer: signer,
+            waitEvidence: .keepWalletWrite)
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func withdrawFeeShareOffer<Evidence>(
+        sellerIdentityId: Identifier,
+        contractId: Identifier,
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: ContractFeeShareOfferState, evidence: Evidence) {
         let sellerBytes = try Self.feeShareIdBytes(sellerIdentityId, "sellerIdentityId")
         let contractBytes = try Self.feeShareIdBytes(contractId, "contractId")
         let handle = self.handle
         let signerHandle = signer.handle
-        return try await Task.detached(priority: .userInitiated) { [self] in
+        return try await Task.detached(priority: .userInitiated) {
+            [self] () -> (value: ContractFeeShareOfferState, evidence: Evidence) in
             var jsonPtr: UnsafeMutablePointer<CChar>? = nil
             defer { if let p = jsonPtr { platform_wallet_string_free(p) } }
 
-            let result = withExtendedLifetime((self, signer)) {
-                sellerBytes.withUnsafeBufferPointer { sellerBp in
-                    contractBytes.withUnsafeBufferPointer { contractBp in
-                        platform_wallet_contract_fee_share_withdraw_offer(
-                            handle,
-                            sellerBp.baseAddress!,
-                            contractBp.baseAddress!,
-                            signerHandle,
-                            &jsonPtr
-                        )
+            return try waitEvidence.walletCall({ waitResultOut in
+                withExtendedLifetime((self, signer)) {
+                    sellerBytes.withUnsafeBufferPointer { sellerBp in
+                        contractBytes.withUnsafeBufferPointer { contractBp in
+                            platform_wallet_contract_fee_share_withdraw_offer_with_wait_result(
+                                handle,
+                                sellerBp.baseAddress!,
+                                contractBp.baseAddress!,
+                                signerHandle,
+                                &jsonPtr,
+                                waitResultOut
+                            )
+                        }
                     }
                 }
-            }
-
-            let json = try Self.feeShareWriteJSON(
-                result, jsonPtr, "contract_fee_share_withdraw_offer")
-            return try PlatformWalletError.readingPaidOutput {
-                try ContractFeeShareOfferState.decode(fromJSON: json)
-            }
+            }, value: {
+                let json = try Self.feeShareWriteJSON(
+                    jsonPtr, "contract_fee_share_withdraw_offer")
+                return try PlatformWalletError.readingPaidOutput {
+                    try ContractFeeShareOfferState.decode(fromJSON: json)
+                }
+            })
         }.value
     }
 
@@ -252,38 +364,80 @@ extension ManagedPlatformWallet {
         totalAgreedPrice: UInt64,
         signer: KeychainSigner
     ) async throws -> ContractFeeSharePurchaseState {
+        try await purchaseFeeShares(
+            buyerIdentityId: buyerIdentityId, contractId: contractId,
+            sellerIdentityId: sellerIdentityId, shares: shares, totalAgreedPrice: totalAgreedPrice,
+            signer: signer, waitEvidence: .discard
+        ).value
+    }
+
+    /// ``purchaseFeeShares(buyerIdentityId:contractId:sellerIdentityId:shares:totalAgreedPrice:signer:)``
+    /// with the evidence of its wait (``WalletWriteEvidence``) beside the
+    /// state the proof shows. Refuses, fails and succeeds exactly as the
+    /// plain call does.
+    ///
+    /// Its one step, ``WalletWriteStep/feeSharePurchase``, always holds what
+    /// the wait established: this write gives no absent reason.
+    public func purchaseFeeSharesWithWaitResult(
+        buyerIdentityId: Identifier,
+        contractId: Identifier,
+        sellerIdentityId: Identifier,
+        shares: UInt32,
+        totalAgreedPrice: UInt64,
+        signer: KeychainSigner
+    ) async throws -> WalletWriteResult<ContractFeeSharePurchaseState> {
+        let (value, evidence) = try await purchaseFeeShares(
+            buyerIdentityId: buyerIdentityId, contractId: contractId,
+            sellerIdentityId: sellerIdentityId, shares: shares, totalAgreedPrice: totalAgreedPrice,
+            signer: signer, waitEvidence: .keepWalletWrite)
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func purchaseFeeShares<Evidence>(
+        buyerIdentityId: Identifier,
+        contractId: Identifier,
+        sellerIdentityId: Identifier,
+        shares: UInt32,
+        totalAgreedPrice: UInt64,
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: ContractFeeSharePurchaseState, evidence: Evidence) {
         let buyerBytes = try Self.feeShareIdBytes(buyerIdentityId, "buyerIdentityId")
         let contractBytes = try Self.feeShareIdBytes(contractId, "contractId")
         let sellerBytes = try Self.feeShareIdBytes(sellerIdentityId, "sellerIdentityId")
         let handle = self.handle
         let signerHandle = signer.handle
-        return try await Task.detached(priority: .userInitiated) { [self] in
+        return try await Task.detached(priority: .userInitiated) {
+            [self] () -> (value: ContractFeeSharePurchaseState, evidence: Evidence) in
             var jsonPtr: UnsafeMutablePointer<CChar>? = nil
             defer { if let p = jsonPtr { platform_wallet_string_free(p) } }
 
-            let result = withExtendedLifetime((self, signer)) {
-                buyerBytes.withUnsafeBufferPointer { buyerBp in
-                    contractBytes.withUnsafeBufferPointer { contractBp in
-                        sellerBytes.withUnsafeBufferPointer { sellerBp in
-                            platform_wallet_contract_fee_share_purchase(
-                                handle,
-                                buyerBp.baseAddress!,
-                                contractBp.baseAddress!,
-                                sellerBp.baseAddress!,
-                                shares,
-                                totalAgreedPrice,
-                                signerHandle,
-                                &jsonPtr
-                            )
+            return try waitEvidence.walletCall({ waitResultOut in
+                withExtendedLifetime((self, signer)) {
+                    buyerBytes.withUnsafeBufferPointer { buyerBp in
+                        contractBytes.withUnsafeBufferPointer { contractBp in
+                            sellerBytes.withUnsafeBufferPointer { sellerBp in
+                                platform_wallet_contract_fee_share_purchase_with_wait_result(
+                                    handle,
+                                    buyerBp.baseAddress!,
+                                    contractBp.baseAddress!,
+                                    sellerBp.baseAddress!,
+                                    shares,
+                                    totalAgreedPrice,
+                                    signerHandle,
+                                    &jsonPtr,
+                                    waitResultOut
+                                )
+                            }
                         }
                     }
                 }
-            }
-
-            let json = try Self.feeShareWriteJSON(result, jsonPtr, "contract_fee_share_purchase")
-            return try PlatformWalletError.readingPaidOutput {
-                try ContractFeeSharePurchaseState.decode(fromJSON: json)
-            }
+            }, value: {
+                let json = try Self.feeShareWriteJSON(jsonPtr, "contract_fee_share_purchase")
+                return try PlatformWalletError.readingPaidOutput {
+                    try ContractFeeSharePurchaseState.decode(fromJSON: json)
+                }
+            })
         }.value
     }
 
@@ -296,16 +450,14 @@ extension ManagedPlatformWallet {
         return [UInt8](id)
     }
 
-    /// The JSON a fee share write returned. A failed result throws as it is
-    /// classed by Rust. On success the Rust side always writes the JSON: a
-    /// null pointer is an FFI contract violation after the transition was
-    /// sent, so it is a handback failure.
+    /// The JSON a fee share write returned, read after its call succeeded (a
+    /// failed result has already thrown as it is classed by Rust). On success
+    /// the Rust side always writes the JSON: a null pointer is an FFI contract
+    /// violation after the transition was sent, so it is a handback failure.
     private static func feeShareWriteJSON(
-        _ result: PlatformWalletFFIResult,
         _ jsonPtr: UnsafeMutablePointer<CChar>?,
         _ call: String
     ) throws -> String {
-        try result.check()
         guard let jsonPtr else {
             throw PlatformWalletError.walletOperation(
                 "\(call) returned no JSON",

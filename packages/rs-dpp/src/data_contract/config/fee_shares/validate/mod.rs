@@ -24,8 +24,11 @@ impl ContractFeeShares {
     /// The pure-data rules of the declaration: a total from 1 to
     /// `SystemLimits::max_contract_fee_shares`; at least one and at most
     /// `SystemLimits::max_contract_fee_share_allocations` allocations, each to a different
-    /// identity and of at least one share; allocations adding up to the total exactly; and
-    /// every release rule well formed. The first rule broken is the one reported.
+    /// identity and of at least one share; allocations adding up to the total exactly;
+    /// every release rule well formed; and every time named (`lockedUntil`, and those of the
+    /// release rules) from `SystemLimits::min_contract_fee_share_time_ms` to
+    /// `SystemLimits::max_contract_fee_share_time_ms`, which a time in seconds or microseconds
+    /// is not. The first rule broken is the one reported.
     ///
     /// Whether the identities exist is state validation, done where the declaration is
     /// stored.

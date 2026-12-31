@@ -335,6 +335,7 @@ impl StateTransitionActionTransformer for StateTransition {
                     platform,
                     block_info,
                     remaining_address_input_balances.clone(),
+                    execution_context,
                 )
                 .and_then(|action_result| {
                     validate_large_withdrawal_total_credits_of(action_result, platform, tx)

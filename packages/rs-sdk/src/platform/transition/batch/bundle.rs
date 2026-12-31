@@ -177,7 +177,8 @@ pub(super) fn validate(
         )?
         .errors;
     if let Some(error) = errors.into_iter().next() {
-        return Err(BatchError::refusal(error, None, None, None));
+        let index = error.batch_item_index().map(u32::from);
+        return Err(BatchError::refusal(error, index, None, None));
     }
     Ok(())
 }

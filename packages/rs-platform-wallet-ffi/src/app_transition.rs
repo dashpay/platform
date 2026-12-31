@@ -31,9 +31,9 @@ use crate::parse_state_transition::{
 };
 use crate::runtime::{block_on_worker, ensure_not_on_runtime};
 use crate::utils::platform_wallet_bytes_free;
-use crate::wait_result::keep;
+use crate::wait_result::{guarded_write, keep, WritePanic};
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
-use rs_sdk_ffi::wait_result::{with_wait_result, WaitEvidence};
+use rs_sdk_ffi::wait_result::WaitEvidence;
 
 /// `AppTransitionRefusalFFI::status`: not refused.
 pub const APP_TRANSITION_STATUS_OK: u8 = 0;
@@ -65,7 +65,11 @@ pub const APP_TRANSITION_OUTCOME_PENDING: u8 = 1;
 /// `AppTransitionOutcomeFFI::outcome`: no node took it and no earlier copy was
 /// sent. Submitting the same bytes again is safe.
 pub const APP_TRANSITION_OUTCOME_NOT_SENT: u8 = 2;
-/// `AppTransitionOutcomeFFI::outcome`: its nonce or revision is out of date.
+/// `AppTransitionOutcomeFFI::outcome`: its nonce or revision is out of date,
+/// and the app has to rebuild it. Answered from a node's refusal alone only
+/// for a submission passed as the first of its bytes
+/// (`may_have_been_sent` false); never pass that after
+/// [`platform_wallet_submit_app_transition`] returned the error of a panic.
 pub const APP_TRANSITION_OUTCOME_STALE: u8 = 3;
 /// `AppTransitionOutcomeFFI::outcome`: the identity cannot pay for it.
 pub const APP_TRANSITION_OUTCOME_INSUFFICIENT_CREDITS: u8 = 4;
@@ -279,6 +283,14 @@ fn submit_error(error: PlatformWalletError) -> PlatformWalletFFIResult {
     }
 }
 
+/// What a host should know after a submission panicked. An error from the submit call
+/// otherwise means nothing was sent, and this one does not: it is to be read as `PENDING`.
+pub(crate) const SUBMIT_PANIC_GUIDANCE: &str = "The transition may or may not have been sent, so \
+     this is not NOT_SENT. Treat it as PENDING: submit the same signed bytes again with \
+     may_have_been_sent set, which looks up what became of the earlier copy with a proof. Do \
+     not pass may_have_been_sent as false for these bytes again, and do not sign a new \
+     transition for the same change before that.";
+
 /// Check the unsigned transition in `transition_bytes` (tagged
 /// `StateTransition` bytes) and describe it for approval, with the key that
 /// would sign it. Signs and sends nothing. Reads Platform.
@@ -373,10 +385,27 @@ pub unsafe extern "C" fn platform_wallet_sign_app_transition(
 /// Pass `may_have_been_sent` as `true` unless this is known to be the first
 /// submission of these bytes: a refusal then says nothing about the earlier
 /// copy, so its result is looked up, and `PENDING` is what remains unknown.
+/// With `false`, a node's refusal of the nonce or the revision is answered
+/// as `STALE`, which tells the app to rebuild the transition: right only
+/// when no earlier copy can have executed.
 ///
-/// An error result means nothing was sent: `NotFound` when the wallet was
-/// removed. On `Success`, release
-/// `*out_outcome` with [`platform_wallet_app_transition_outcome_free`].
+/// An error result means nothing was sent (`NotFound` when the wallet was
+/// removed), with one exception, which is a change of this call's behaviour
+/// where panics unwind (Android, host builds): a panic in the submission is
+/// now returned as `ErrorTransactionBroadcastUnconfirmed` (20), classed as
+/// maybe sent, where it used to end the process. The bytes may or may not
+/// have reached a node then, and the wallet keeps no record that would
+/// tell. A host that reads every error of this call as "not sent" has to
+/// read the payment class first. After this error the bytes are no longer
+/// known to be a first submission: submit the same bytes again with
+/// `may_have_been_sent` set, so that their result is looked up with a
+/// proof, and neither pass `false` again nor sign a new transition for the
+/// same change before that. An iOS build aborts on a panic and never
+/// returns this error.
+///
+/// On `Success`, release `*out_outcome` with
+/// [`platform_wallet_app_transition_outcome_free`]; after an error it holds
+/// nothing to release.
 ///
 /// # Safety
 /// `signed_bytes` must point to `signed_len` readable bytes and `out_outcome`
@@ -389,13 +418,20 @@ pub unsafe extern "C" fn platform_wallet_submit_app_transition(
     may_have_been_sent: bool,
     out_outcome: *mut AppTransitionOutcomeFFI,
 ) -> PlatformWalletFFIResult {
-    submit_app_transition(
-        wallet_handle,
-        signed_bytes,
-        signed_len,
-        may_have_been_sent,
-        out_outcome,
-        &mut WaitEvidence::discard(),
+    guarded_write(
+        "platform_wallet_submit_app_transition",
+        WritePanic::maybe_sent(SUBMIT_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            submit_app_transition(
+                wallet_handle,
+                signed_bytes,
+                signed_len,
+                may_have_been_sent,
+                out_outcome,
+                evidence,
+            )
+        },
     )
 }
 
@@ -417,16 +453,21 @@ pub unsafe extern "C" fn platform_wallet_submit_app_transition_with_wait_result(
     out_outcome: *mut AppTransitionOutcomeFFI,
     wait_result_json_out: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    with_wait_result(wait_result_json_out, |evidence| {
-        submit_app_transition(
-            wallet_handle,
-            signed_bytes,
-            signed_len,
-            may_have_been_sent,
-            out_outcome,
-            evidence,
-        )
-    })
+    guarded_write(
+        "platform_wallet_submit_app_transition",
+        WritePanic::maybe_sent(SUBMIT_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            submit_app_transition(
+                wallet_handle,
+                signed_bytes,
+                signed_len,
+                may_have_been_sent,
+                out_outcome,
+                evidence,
+            )
+        },
+    )
 }
 
 /// Body of

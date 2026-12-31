@@ -12,6 +12,7 @@ use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock, RwLockRea
 use zeroize::Zeroizing;
 
 use super::balance::WalletBalance;
+use super::send::SendsInFlight;
 
 /// The state one wallet *generation* shares across every handle that names it.
 ///
@@ -39,6 +40,7 @@ pub struct WalletGeneration {
     balance: WalletBalance,
     lifecycle: Arc<RwLock<()>>,
     in_broadcast: Arc<InBroadcastFences>,
+    sends_in_flight: Arc<SendsInFlight>,
     /// This session's key exchange wrapping key: per generation, so a wallet re-created under
     /// the same id asks the host's secure store again.
     key_exchange_wrapping_key: KeyExchangeWrappingKeySlot,
@@ -163,11 +165,16 @@ impl WalletGeneration {
             balance: WalletBalance::new(),
             lifecycle: Arc::new(RwLock::new(())),
             in_broadcast: fences,
+            sends_in_flight: Arc::default(),
             key_exchange_wrapping_key: KeyExchangeWrappingKeySlot::default(),
             key_exchange_reads: tokio::sync::Mutex::new(()),
             #[cfg(test)]
             settle_boundary_hook: SettleBoundaryHook::default(),
         }
+    }
+
+    pub(crate) fn sends_in_flight(&self) -> &Arc<SendsInFlight> {
+        &self.sends_in_flight
     }
 
     /// The key exchange wrapping key this session holds, if the host's secure store gave it.

@@ -115,6 +115,9 @@ impl SpecializedDocumentFactory {
         }
     }
 
+    /// Each counter holds the next nonce for an owner and contract. Missing pairs
+    /// start at one. Seed existing pairs with a valid nonzero nonce. Counters
+    /// advance only after every transition has been built successfully.
     #[cfg(feature = "state-transitions")]
     pub fn create_state_transition<'a>(
         &self,

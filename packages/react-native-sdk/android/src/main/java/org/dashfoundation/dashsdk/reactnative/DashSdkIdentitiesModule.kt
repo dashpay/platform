@@ -25,6 +25,15 @@ import org.dashfoundation.dashsdk.wallet.TrackedAssetLock
  * SDK), and a tracked asset lock is passed as the SDK's `TrackedAssetLock`,
  * found by its outpoint in `trackedIdentityRecoveryAssetLocks` (Swift takes
  * the outpoint).
+ *
+ * Each credit write has a `...WithWaitResult` twin that calls the Kotlin SDK's
+ * twin and converts its `WalletWriteResult` or `WalletWriteEvidenceResult`
+ * ([BatchMarshal.walletWriteResult], [BatchMarshal.walletWriteEvidence]); it
+ * shares its plain form's argument reading and decides nothing about the
+ * evidence. A write whose native call is running when [invalidate] cancels it
+ * still resolves with its result: the Kotlin SDK hands a completed write back
+ * to a cancelled caller (`opReturningCompletedResult`), and nothing here
+ * suspends between that return and the settling of the promise.
  */
 class DashSdkIdentitiesModule(reactContext: ReactApplicationContext) : NativeDashSdkIdentitiesSpec(reactContext) {
 
@@ -185,16 +194,33 @@ class DashSdkIdentitiesModule(reactContext: ReactApplicationContext) : NativeDas
 
     /** `identityRegistration.registerWithWalletFunding(walletHandle, amountDuffs, accountIndex, identityIndex, keys, signerHandle, mnemonicResolverHandle)`. */
     override fun registerIdentityWithFunding(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
-        calls.run(promise) {
-            val given = IdentityArgs.of(args, "args")
-            val amountDuffs = given.args.decimal("amountDuffs")
-            val accountIndex = given.args.count("accountIndex")
-            val identityIndex = given.args.count("identityIndex")
-            val keys = given.identityKeys("keys")
-            val entry = entry(managerId)
-            val wallet = entry.wallet(walletIdBytes(walletId))
-            Marshal.hex(
-                entry.manager.identityRegistration.registerWithWalletFunding(
+        calls.run(promise) { registerIdentityWithFunding(managerId, walletId, args, wantWaitResult = false) }
+
+    /** [registerIdentityWithFunding] with `identityRegistration.registerWithWalletFundingWithWaitResult`: `WalletWriteResult`. */
+    override fun registerIdentityWithFundingWithWaitResult(
+        managerId: String?,
+        walletId: String?,
+        args: ReadableMap?,
+        promise: Promise,
+    ) = calls.run(promise) { registerIdentityWithFunding(managerId, walletId, args, wantWaitResult = true) }
+
+    private suspend fun ModuleCalls.registerIdentityWithFunding(
+        managerId: String?,
+        walletId: String?,
+        args: ReadableMap?,
+        wantWaitResult: Boolean,
+    ): Any {
+        val given = IdentityArgs.of(args, "args")
+        val amountDuffs = given.args.decimal("amountDuffs")
+        val accountIndex = given.args.count("accountIndex")
+        val identityIndex = given.args.count("identityIndex")
+        val keys = given.identityKeys("keys")
+        val entry = entry(managerId)
+        val wallet = entry.wallet(walletIdBytes(walletId))
+        val registration = entry.manager.identityRegistration
+        if (!wantWaitResult) {
+            return Marshal.hex(
+                registration.registerWithWalletFunding(
                     walletHandle = wallet.handle,
                     amountDuffs = amountDuffs,
                     accountIndex = accountIndex,
@@ -205,22 +231,53 @@ class DashSdkIdentitiesModule(reactContext: ReactApplicationContext) : NativeDas
                 ),
             )
         }
+        val written = registration.registerWithWalletFundingWithWaitResult(
+            walletHandle = wallet.handle,
+            amountDuffs = amountDuffs,
+            accountIndex = accountIndex,
+            identityIndex = identityIndex,
+            keys = keys,
+            signerHandle = entry.manager.signerHandle,
+            coreSignerHandle = entry.manager.mnemonicResolverHandle,
+        )
+        return map(BatchMarshal.walletWriteResult(Marshal.hex(written.value), written.evidence))
+    }
 
     /**
      * `identityRegistration.registerFromAccountAddresses(walletHandle, identityIndex, keys, accountIndex, amountCredits)`,
      * which signs with the manager's own signer and mnemonic resolver.
      */
     override fun registerIdentityFromAddresses(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
-        calls.run(promise) {
-            val given = IdentityArgs.of(args, "args")
-            val accountIndex = given.args.count("accountIndex")
-            val amountCredits = given.args.decimal("amountCredits")
-            val identityIndex = given.args.count("identityIndex")
-            val keys = given.identityKeys("keys")
-            val entry = entry(managerId)
-            val wallet = entry.wallet(walletIdBytes(walletId))
-            Marshal.hex(
-                entry.manager.identityRegistration.registerFromAccountAddresses(
+        calls.run(promise) { registerIdentityFromAddresses(managerId, walletId, args, wantWaitResult = false) }
+
+    /**
+     * [registerIdentityFromAddresses] with `identityRegistration.registerFromAccountAddressesWithWaitResult`:
+     * `WalletWriteResult`.
+     */
+    override fun registerIdentityFromAddressesWithWaitResult(
+        managerId: String?,
+        walletId: String?,
+        args: ReadableMap?,
+        promise: Promise,
+    ) = calls.run(promise) { registerIdentityFromAddresses(managerId, walletId, args, wantWaitResult = true) }
+
+    private suspend fun ModuleCalls.registerIdentityFromAddresses(
+        managerId: String?,
+        walletId: String?,
+        args: ReadableMap?,
+        wantWaitResult: Boolean,
+    ): Any {
+        val given = IdentityArgs.of(args, "args")
+        val accountIndex = given.args.count("accountIndex")
+        val amountCredits = given.args.decimal("amountCredits")
+        val identityIndex = given.args.count("identityIndex")
+        val keys = given.identityKeys("keys")
+        val entry = entry(managerId)
+        val wallet = entry.wallet(walletIdBytes(walletId))
+        val registration = entry.manager.identityRegistration
+        if (!wantWaitResult) {
+            return Marshal.hex(
+                registration.registerFromAccountAddresses(
                     walletHandle = wallet.handle,
                     identityIndex = identityIndex,
                     keys = keys,
@@ -229,6 +286,15 @@ class DashSdkIdentitiesModule(reactContext: ReactApplicationContext) : NativeDas
                 ),
             )
         }
+        val written = registration.registerFromAccountAddressesWithWaitResult(
+            walletHandle = wallet.handle,
+            identityIndex = identityIndex,
+            keys = keys,
+            accountIndex = accountIndex,
+            amountCredits = amountCredits,
+        )
+        return map(BatchMarshal.walletWriteResult(Marshal.hex(written.value), written.evidence))
+    }
 
     /** `PlatformWalletManager.trackedIdentityRecoveryAssetLocks(walletId)`. */
     override fun trackedAssetLocks(managerId: String?, walletId: String?, promise: Promise) = calls.run(promise) {
@@ -245,17 +311,37 @@ class DashSdkIdentitiesModule(reactContext: ReactApplicationContext) : NativeDas
      * lock is used, for every host.
      */
     override fun resumeIdentityWithAssetLock(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
-        calls.run(promise) {
-            val given = IdentityArgs.of(args, "args")
-            val txid = given.args.txid("outPointTxid")
-            val vout = given.args.count("outPointVout")
-            val keySet = IdentitiesMarshal.registrationKeySet(given.obj("keySet"))
-            val entry = entry(managerId)
-            val walletBytes = walletIdBytes(walletId)
-            val wallet = entry.wallet(walletBytes)
-            val lock = trackedLock(managerId, walletBytes, txid, vout)
-            Marshal.hex(
-                entry.manager.identityRegistration.resumeWithExistingAssetLock(
+        calls.run(promise) { resumeIdentityWithAssetLock(managerId, walletId, args, wantWaitResult = false) }
+
+    /**
+     * [resumeIdentityWithAssetLock] with `identityRegistration.resumeWithExistingAssetLockWithWaitResult`:
+     * `WalletWriteResult`.
+     */
+    override fun resumeIdentityWithAssetLockWithWaitResult(
+        managerId: String?,
+        walletId: String?,
+        args: ReadableMap?,
+        promise: Promise,
+    ) = calls.run(promise) { resumeIdentityWithAssetLock(managerId, walletId, args, wantWaitResult = true) }
+
+    private suspend fun ModuleCalls.resumeIdentityWithAssetLock(
+        managerId: String?,
+        walletId: String?,
+        args: ReadableMap?,
+        wantWaitResult: Boolean,
+    ): Any {
+        val given = IdentityArgs.of(args, "args")
+        val txid = given.args.txid("outPointTxid")
+        val vout = given.args.count("outPointVout")
+        val keySet = IdentitiesMarshal.registrationKeySet(given.obj("keySet"))
+        val entry = entry(managerId)
+        val walletBytes = walletIdBytes(walletId)
+        val wallet = entry.wallet(walletBytes)
+        val lock = trackedLock(managerId, walletBytes, txid, vout)
+        val registration = entry.manager.identityRegistration
+        if (!wantWaitResult) {
+            return Marshal.hex(
+                registration.resumeWithExistingAssetLock(
                     walletHandle = wallet.handle,
                     lock = lock,
                     identityIndex = keySet.identityIndex,
@@ -265,6 +351,16 @@ class DashSdkIdentitiesModule(reactContext: ReactApplicationContext) : NativeDas
                 ),
             )
         }
+        val written = registration.resumeWithExistingAssetLockWithWaitResult(
+            walletHandle = wallet.handle,
+            lock = lock,
+            identityIndex = keySet.identityIndex,
+            keys = keySet,
+            signerHandle = entry.manager.signerHandle,
+            coreSignerHandle = entry.manager.mnemonicResolverHandle,
+        )
+        return map(BatchMarshal.walletWriteResult(Marshal.hex(written.value), written.evidence))
+    }
 
     // ── Identities on the device ───────────────────────────────────────
 
@@ -351,19 +447,46 @@ class DashSdkIdentitiesModule(reactContext: ReactApplicationContext) : NativeDas
         identityId: String?,
         inputs: ReadableArray?,
         promise: Promise,
-    ) = calls.run(promise) {
+    ) = calls.run(promise) { topUpIdentityFromAddresses(managerId, walletId, identityId, inputs, wantWaitResult = false) }
+
+    /** [topUpIdentityFromAddresses] with `identityCredits.topUpIdentityFromAddressesWithWaitResult`: `WalletWriteResult`. */
+    override fun topUpIdentityFromAddressesWithWaitResult(
+        managerId: String?,
+        walletId: String?,
+        identityId: String?,
+        inputs: ReadableArray?,
+        promise: Promise,
+    ) = calls.run(promise) { topUpIdentityFromAddresses(managerId, walletId, identityId, inputs, wantWaitResult = true) }
+
+    private suspend fun ModuleCalls.topUpIdentityFromAddresses(
+        managerId: String?,
+        walletId: String?,
+        identityId: String?,
+        inputs: ReadableArray?,
+        wantWaitResult: Boolean,
+    ): Any {
         val id = identityIdBytes(identityId, "identityId")
         val fundingInputs = IdentitiesMarshal.fundingInputs(inputs, "inputs")
         val entry = entry(managerId)
         val wallet = entry.wallet(walletIdBytes(walletId))
-        Marshal.decimal(
-            entry.manager.identityCredits.topUpIdentityFromAddresses(
-                wallet.handle,
-                id,
-                fundingInputs,
-                entry.manager.signerHandle,
-            ),
+        val credits = entry.manager.identityCredits
+        if (!wantWaitResult) {
+            return Marshal.decimal(
+                credits.topUpIdentityFromAddresses(
+                    wallet.handle,
+                    id,
+                    fundingInputs,
+                    entry.manager.signerHandle,
+                ),
+            )
+        }
+        val written = credits.topUpIdentityFromAddressesWithWaitResult(
+            wallet.handle,
+            id,
+            fundingInputs,
+            entry.manager.signerHandle,
         )
+        return map(BatchMarshal.walletWriteResult(Marshal.decimal(written.value), written.evidence))
     }
 
     /**
@@ -376,7 +499,27 @@ class DashSdkIdentitiesModule(reactContext: ReactApplicationContext) : NativeDas
         identityId: String?,
         args: ReadableMap?,
         promise: Promise,
-    ) = calls.run(promise) {
+    ) = calls.run(promise) { topUpIdentityFromAccountAddresses(managerId, walletId, identityId, args, wantWaitResult = false) }
+
+    /**
+     * [topUpIdentityFromAccountAddresses] with `identityCredits.topUpIdentityFromAccountAddressesWithWaitResult`:
+     * `WalletWriteResult`.
+     */
+    override fun topUpIdentityFromAccountAddressesWithWaitResult(
+        managerId: String?,
+        walletId: String?,
+        identityId: String?,
+        args: ReadableMap?,
+        promise: Promise,
+    ) = calls.run(promise) { topUpIdentityFromAccountAddresses(managerId, walletId, identityId, args, wantWaitResult = true) }
+
+    private suspend fun ModuleCalls.topUpIdentityFromAccountAddresses(
+        managerId: String?,
+        walletId: String?,
+        identityId: String?,
+        args: ReadableMap?,
+        wantWaitResult: Boolean,
+    ): Any {
         val id = identityIdBytes(identityId, "identityId")
         val given = IdentityArgs.of(args, "args")
         val accountIndex = given.args.count("accountIndex")
@@ -384,15 +527,26 @@ class DashSdkIdentitiesModule(reactContext: ReactApplicationContext) : NativeDas
         val feeReserveCredits = given.optDecimal("feeReserveCredits") ?: 0L
         val entry = entry(managerId)
         val wallet = entry.wallet(walletIdBytes(walletId))
-        Marshal.decimal(
-            entry.manager.identityCredits.topUpIdentityFromAccountAddresses(
-                walletHandle = wallet.handle,
-                identityId = id,
-                accountIndex = accountIndex,
-                amountCredits = amountCredits,
-                feeReserveCredits = feeReserveCredits,
-            ),
+        val credits = entry.manager.identityCredits
+        if (!wantWaitResult) {
+            return Marshal.decimal(
+                credits.topUpIdentityFromAccountAddresses(
+                    walletHandle = wallet.handle,
+                    identityId = id,
+                    accountIndex = accountIndex,
+                    amountCredits = amountCredits,
+                    feeReserveCredits = feeReserveCredits,
+                ),
+            )
+        }
+        val written = credits.topUpIdentityFromAccountAddressesWithWaitResult(
+            walletHandle = wallet.handle,
+            identityId = id,
+            accountIndex = accountIndex,
+            amountCredits = amountCredits,
+            feeReserveCredits = feeReserveCredits,
         )
+        return map(BatchMarshal.walletWriteResult(Marshal.decimal(written.value), written.evidence))
     }
 
     /** `identityCredits.topUpFromCore(walletHandle, identityId, amountDuffs, accountIndex, mnemonicResolverHandle)`. */
@@ -402,22 +556,50 @@ class DashSdkIdentitiesModule(reactContext: ReactApplicationContext) : NativeDas
         identityId: String?,
         args: ReadableMap?,
         promise: Promise,
-    ) = calls.run(promise) {
+    ) = calls.run(promise) { topUpIdentityFromCore(managerId, walletId, identityId, args, wantWaitResult = false) }
+
+    /** [topUpIdentityFromCore] with `identityCredits.topUpFromCoreWithWaitResult`: `WalletWriteResult`. */
+    override fun topUpIdentityFromCoreWithWaitResult(
+        managerId: String?,
+        walletId: String?,
+        identityId: String?,
+        args: ReadableMap?,
+        promise: Promise,
+    ) = calls.run(promise) { topUpIdentityFromCore(managerId, walletId, identityId, args, wantWaitResult = true) }
+
+    private suspend fun ModuleCalls.topUpIdentityFromCore(
+        managerId: String?,
+        walletId: String?,
+        identityId: String?,
+        args: ReadableMap?,
+        wantWaitResult: Boolean,
+    ): Any {
         val id = identityIdBytes(identityId, "identityId")
         val given = Args.of(args, "args")
         val amountDuffs = given.decimal("amountDuffs")
         val accountIndex = given.count("accountIndex")
         val entry = entry(managerId)
         val wallet = entry.wallet(walletIdBytes(walletId))
-        Marshal.decimal(
-            entry.manager.identityCredits.topUpFromCore(
-                wallet.handle,
-                id,
-                amountDuffs,
-                accountIndex,
-                entry.manager.mnemonicResolverHandle,
-            ),
+        val credits = entry.manager.identityCredits
+        if (!wantWaitResult) {
+            return Marshal.decimal(
+                credits.topUpFromCore(
+                    wallet.handle,
+                    id,
+                    amountDuffs,
+                    accountIndex,
+                    entry.manager.mnemonicResolverHandle,
+                ),
+            )
+        }
+        val written = credits.topUpFromCoreWithWaitResult(
+            wallet.handle,
+            id,
+            amountDuffs,
+            accountIndex,
+            entry.manager.mnemonicResolverHandle,
         )
+        return map(BatchMarshal.walletWriteResult(Marshal.decimal(written.value), written.evidence))
     }
 
     /** The tracked lock, then `identityCredits.resumeTopUpWithExistingAssetLock(walletHandle, identityId, lock, mnemonicResolverHandle)`. */
@@ -427,7 +609,24 @@ class DashSdkIdentitiesModule(reactContext: ReactApplicationContext) : NativeDas
         identityId: String?,
         outPoint: ReadableMap?,
         promise: Promise,
-    ) = calls.run(promise) {
+    ) = calls.run(promise) { resumeTopUpWithAssetLock(managerId, walletId, identityId, outPoint, wantWaitResult = false) }
+
+    /** [resumeTopUpWithAssetLock] with `identityCredits.resumeTopUpWithExistingAssetLockWithWaitResult`: `WalletWriteResult`. */
+    override fun resumeTopUpWithAssetLockWithWaitResult(
+        managerId: String?,
+        walletId: String?,
+        identityId: String?,
+        outPoint: ReadableMap?,
+        promise: Promise,
+    ) = calls.run(promise) { resumeTopUpWithAssetLock(managerId, walletId, identityId, outPoint, wantWaitResult = true) }
+
+    private suspend fun ModuleCalls.resumeTopUpWithAssetLock(
+        managerId: String?,
+        walletId: String?,
+        identityId: String?,
+        outPoint: ReadableMap?,
+        wantWaitResult: Boolean,
+    ): Any {
         val id = identityIdBytes(identityId, "identityId")
         val point = Args.of(outPoint, "outPoint")
         val txid = point.txid("txid")
@@ -436,14 +635,24 @@ class DashSdkIdentitiesModule(reactContext: ReactApplicationContext) : NativeDas
         val walletBytes = walletIdBytes(walletId)
         val wallet = entry.wallet(walletBytes)
         val lock = trackedLock(managerId, walletBytes, txid, vout)
-        Marshal.decimal(
-            entry.manager.identityCredits.resumeTopUpWithExistingAssetLock(
-                wallet.handle,
-                id,
-                lock,
-                entry.manager.mnemonicResolverHandle,
-            ),
+        val credits = entry.manager.identityCredits
+        if (!wantWaitResult) {
+            return Marshal.decimal(
+                credits.resumeTopUpWithExistingAssetLock(
+                    wallet.handle,
+                    id,
+                    lock,
+                    entry.manager.mnemonicResolverHandle,
+                ),
+            )
+        }
+        val written = credits.resumeTopUpWithExistingAssetLockWithWaitResult(
+            wallet.handle,
+            id,
+            lock,
+            entry.manager.mnemonicResolverHandle,
         )
+        return map(BatchMarshal.walletWriteResult(Marshal.decimal(written.value), written.evidence))
     }
 
     /** The tracked lock, then `identityCredits.resumeTopUpToRecordedRecipient(walletHandle, lock, mnemonicResolverHandle)`. */
@@ -452,7 +661,25 @@ class DashSdkIdentitiesModule(reactContext: ReactApplicationContext) : NativeDas
         walletId: String?,
         outPoint: ReadableMap?,
         promise: Promise,
-    ) = calls.run(promise) {
+    ) = calls.run(promise) { resumeTopUpToRecordedRecipient(managerId, walletId, outPoint, wantWaitResult = false) }
+
+    /**
+     * [resumeTopUpToRecordedRecipient] with `identityCredits.resumeTopUpToRecordedRecipientWithWaitResult`:
+     * `WalletWriteResult`.
+     */
+    override fun resumeTopUpToRecordedRecipientWithWaitResult(
+        managerId: String?,
+        walletId: String?,
+        outPoint: ReadableMap?,
+        promise: Promise,
+    ) = calls.run(promise) { resumeTopUpToRecordedRecipient(managerId, walletId, outPoint, wantWaitResult = true) }
+
+    private suspend fun ModuleCalls.resumeTopUpToRecordedRecipient(
+        managerId: String?,
+        walletId: String?,
+        outPoint: ReadableMap?,
+        wantWaitResult: Boolean,
+    ): Any {
         val point = Args.of(outPoint, "outPoint")
         val txid = point.txid("txid")
         val vout = point.count("vout")
@@ -460,12 +687,25 @@ class DashSdkIdentitiesModule(reactContext: ReactApplicationContext) : NativeDas
         val walletBytes = walletIdBytes(walletId)
         val wallet = entry.wallet(walletBytes)
         val lock = trackedLock(managerId, walletBytes, txid, vout)
-        val result = entry.manager.identityCredits.resumeTopUpToRecordedRecipient(
+        val credits = entry.manager.identityCredits
+        if (!wantWaitResult) {
+            val result = credits.resumeTopUpToRecordedRecipient(
+                wallet.handle,
+                lock,
+                entry.manager.mnemonicResolverHandle,
+            )
+            return map(mapOf("identityId" to Marshal.hex(result.identityId), "newBalance" to Marshal.decimal(result.newBalance)))
+        }
+        val written = credits.resumeTopUpToRecordedRecipientWithWaitResult(
             wallet.handle,
             lock,
             entry.manager.mnemonicResolverHandle,
         )
-        map(mapOf("identityId" to Marshal.hex(result.identityId), "newBalance" to Marshal.decimal(result.newBalance)))
+        val paid = mapOf(
+            "identityId" to Marshal.hex(written.value.identityId),
+            "newBalance" to Marshal.decimal(written.value.newBalance),
+        )
+        return map(BatchMarshal.walletWriteResult(paid, written.evidence))
     }
 
     /** The tracked lock, then `identityCredits.assignTopUpRecipient(walletHandle, lock, identityId, acknowledgeUnknownConsumption)`. */
@@ -486,16 +726,35 @@ class DashSdkIdentitiesModule(reactContext: ReactApplicationContext) : NativeDas
 
     /** `identityCredits.transfer(walletHandle, fromIdentityId, toIdentityId, amount, signerHandle)`. */
     override fun transferCredits(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
-        calls.run(promise) {
-            val given = Args.of(args, "args")
-            val from = given.hex("fromIdentityId", ByteLength.IDENTITY_ID)
-            val to = given.hex("toIdentityId", ByteLength.IDENTITY_ID)
-            val amount = given.decimal("amount")
-            val entry = entry(managerId)
-            val wallet = entry.wallet(walletIdBytes(walletId))
-            entry.manager.identityCredits.transfer(wallet.handle, from, to, amount, entry.manager.signerHandle)
-            null
+        calls.run(promise) { transferCredits(managerId, walletId, args, wantWaitResult = false) }
+
+    /**
+     * [transferCredits] with `identityCredits.transferWithWaitResult`: the `WalletWriteEvidenceResult` alone, as the
+     * plain form returns nothing.
+     */
+    override fun transferCreditsWithWaitResult(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
+        calls.run(promise) { transferCredits(managerId, walletId, args, wantWaitResult = true) }
+
+    private suspend fun ModuleCalls.transferCredits(
+        managerId: String?,
+        walletId: String?,
+        args: ReadableMap?,
+        wantWaitResult: Boolean,
+    ): Any? {
+        val given = Args.of(args, "args")
+        val from = given.hex("fromIdentityId", ByteLength.IDENTITY_ID)
+        val to = given.hex("toIdentityId", ByteLength.IDENTITY_ID)
+        val amount = given.decimal("amount")
+        val entry = entry(managerId)
+        val wallet = entry.wallet(walletIdBytes(walletId))
+        val credits = entry.manager.identityCredits
+        if (!wantWaitResult) {
+            credits.transfer(wallet.handle, from, to, amount, entry.manager.signerHandle)
+            return null
         }
+        val evidence = credits.transferWithWaitResult(wallet.handle, from, to, amount, entry.manager.signerHandle)
+        return map(BatchMarshal.walletWriteEvidence(evidence))
+    }
 
     /** `identityCredits.transferToDestinations(walletHandle, fromIdentityId, destinations, signerHandle)`. */
     override fun transferCreditsToAddresses(
@@ -504,28 +763,67 @@ class DashSdkIdentitiesModule(reactContext: ReactApplicationContext) : NativeDas
         fromIdentityId: String?,
         destinations: ReadableArray?,
         promise: Promise,
-    ) = calls.run(promise) {
+    ) = calls.run(promise) { transferCreditsToAddresses(managerId, walletId, fromIdentityId, destinations, wantWaitResult = false) }
+
+    /** [transferCreditsToAddresses] with `identityCredits.transferToDestinationsWithWaitResult`: `WalletWriteResult`. */
+    override fun transferCreditsToAddressesWithWaitResult(
+        managerId: String?,
+        walletId: String?,
+        fromIdentityId: String?,
+        destinations: ReadableArray?,
+        promise: Promise,
+    ) = calls.run(promise) { transferCreditsToAddresses(managerId, walletId, fromIdentityId, destinations, wantWaitResult = true) }
+
+    private suspend fun ModuleCalls.transferCreditsToAddresses(
+        managerId: String?,
+        walletId: String?,
+        fromIdentityId: String?,
+        destinations: ReadableArray?,
+        wantWaitResult: Boolean,
+    ): Any {
         val from = identityIdBytes(fromIdentityId, "fromIdentityId")
         val rows = IdentitiesMarshal.destinationCredits(destinations, "destinations")
         val entry = entry(managerId)
         val wallet = entry.wallet(walletIdBytes(walletId))
-        Marshal.decimal(
-            entry.manager.identityCredits.transferToDestinations(wallet.handle, from, rows, entry.manager.signerHandle),
-        )
+        val credits = entry.manager.identityCredits
+        if (!wantWaitResult) {
+            return Marshal.decimal(credits.transferToDestinations(wallet.handle, from, rows, entry.manager.signerHandle))
+        }
+        val written = credits.transferToDestinationsWithWaitResult(wallet.handle, from, rows, entry.manager.signerHandle)
+        return map(BatchMarshal.walletWriteResult(Marshal.decimal(written.value), written.evidence))
     }
 
     /** `identityCredits.withdraw(walletHandle, identityId, amount, toAddress, signerHandle)`. */
     override fun withdrawCredits(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
-        calls.run(promise) {
-            val given = Args.of(args, "args")
-            val id = given.hex("identityId", ByteLength.IDENTITY_ID)
-            val amount = given.decimal("amount")
-            val toAddress = given.string("toAddress")
-            val entry = entry(managerId)
-            val wallet = entry.wallet(walletIdBytes(walletId))
-            entry.manager.identityCredits.withdraw(wallet.handle, id, amount, toAddress, entry.manager.signerHandle)
-            null
+        calls.run(promise) { withdrawCredits(managerId, walletId, args, wantWaitResult = false) }
+
+    /**
+     * [withdrawCredits] with `identityCredits.withdrawWithWaitResult`: the `WalletWriteEvidenceResult` alone, as the
+     * plain form returns nothing.
+     */
+    override fun withdrawCreditsWithWaitResult(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
+        calls.run(promise) { withdrawCredits(managerId, walletId, args, wantWaitResult = true) }
+
+    private suspend fun ModuleCalls.withdrawCredits(
+        managerId: String?,
+        walletId: String?,
+        args: ReadableMap?,
+        wantWaitResult: Boolean,
+    ): Any? {
+        val given = Args.of(args, "args")
+        val id = given.hex("identityId", ByteLength.IDENTITY_ID)
+        val amount = given.decimal("amount")
+        val toAddress = given.string("toAddress")
+        val entry = entry(managerId)
+        val wallet = entry.wallet(walletIdBytes(walletId))
+        val credits = entry.manager.identityCredits
+        if (!wantWaitResult) {
+            credits.withdraw(wallet.handle, id, amount, toAddress, entry.manager.signerHandle)
+            return null
         }
+        val evidence = credits.withdrawWithWaitResult(wallet.handle, id, amount, toAddress, entry.manager.signerHandle)
+        return map(BatchMarshal.walletWriteEvidence(evidence))
+    }
 
     /** `ManagedPlatformWallet.identityWithdrawals(identityId)`. */
     override fun identityWithdrawals(managerId: String?, walletId: String?, identityId: String?, promise: Promise) =
@@ -631,7 +929,27 @@ class DashSdkIdentitiesModule(reactContext: ReactApplicationContext) : NativeDas
         identityId: String?,
         args: ReadableMap?,
         promise: Promise,
-    ) = calls.run(promise) {
+    ) = calls.run(promise) { updateIdentity(managerId, walletId, identityId, args, wantWaitResult = false) }
+
+    /**
+     * [updateIdentity] with `identityUpdates.updateWithWaitResult`: the `WalletWriteEvidenceResult` alone, as the
+     * plain form returns nothing.
+     */
+    override fun updateIdentityWithWaitResult(
+        managerId: String?,
+        walletId: String?,
+        identityId: String?,
+        args: ReadableMap?,
+        promise: Promise,
+    ) = calls.run(promise) { updateIdentity(managerId, walletId, identityId, args, wantWaitResult = true) }
+
+    private suspend fun ModuleCalls.updateIdentity(
+        managerId: String?,
+        walletId: String?,
+        identityId: String?,
+        args: ReadableMap?,
+        wantWaitResult: Boolean,
+    ): Any? {
         val id = identityIdBytes(identityId, "identityId")
         val given = IdentityArgs.of(args, "args")
         val add = given.identityKeys("addPublicKeys")
@@ -639,8 +957,13 @@ class DashSdkIdentitiesModule(reactContext: ReactApplicationContext) : NativeDas
         val disable = given.counts("disablePublicKeyIds")
         val entry = entry(managerId)
         val wallet = entry.wallet(walletIdBytes(walletId))
-        entry.manager.identityUpdates.update(wallet.handle, id, add, disable, entry.manager.signerHandle, external)
-        null
+        val updates = entry.manager.identityUpdates
+        if (!wantWaitResult) {
+            updates.update(wallet.handle, id, add, disable, entry.manager.signerHandle, external)
+            return null
+        }
+        val evidence = updates.updateWithWaitResult(wallet.handle, id, add, disable, entry.manager.signerHandle, external)
+        return map(BatchMarshal.walletWriteEvidence(evidence))
     }
 
     /** `identityUpdates.previewKeyLimitsUpdate(walletHandle, identityId, keyId, addBudget, expiresAt)`. */
@@ -666,11 +989,33 @@ class DashSdkIdentitiesModule(reactContext: ReactApplicationContext) : NativeDas
         walletId: String?,
         preview: ReadableMap?,
         promise: Promise,
-    ) = calls.run(promise) {
+    ) = calls.run(promise) { updateIdentityKeyLimitsAsReviewed(managerId, walletId, preview, wantWaitResult = false) }
+
+    /**
+     * [updateIdentityKeyLimitsAsReviewed] with `identityUpdates.updateKeyLimitsAsReviewedWithWaitResult`: the
+     * `WalletWriteEvidenceResult` alone, as the plain form returns nothing.
+     */
+    override fun updateIdentityKeyLimitsAsReviewedWithWaitResult(
+        managerId: String?,
+        walletId: String?,
+        preview: ReadableMap?,
+        promise: Promise,
+    ) = calls.run(promise) { updateIdentityKeyLimitsAsReviewed(managerId, walletId, preview, wantWaitResult = true) }
+
+    private suspend fun ModuleCalls.updateIdentityKeyLimitsAsReviewed(
+        managerId: String?,
+        walletId: String?,
+        preview: ReadableMap?,
+        wantWaitResult: Boolean,
+    ): Any? {
         val reviewed = IdentitiesMarshal.keyLimitsPreview(IdentityArgs.of(preview, "preview"))
         val wallet = wallet(managerId, walletId)
-        manager(managerId).identityUpdates.updateKeyLimitsAsReviewed(wallet.handle, reviewed)
-        null
+        val updates = manager(managerId).identityUpdates
+        if (!wantWaitResult) {
+            updates.updateKeyLimitsAsReviewed(wallet.handle, reviewed)
+            return null
+        }
+        return map(BatchMarshal.walletWriteEvidence(updates.updateKeyLimitsAsReviewedWithWaitResult(wallet.handle, reviewed)))
     }
 
     /** `Sdk.identities.fetchKeysRemainingBudgets(identityId, keyIds)`, its JSON as entries in key id order. */

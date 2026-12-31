@@ -9,6 +9,7 @@ use dpp::state_transition::identity_credit_transfer_transition::IdentityCreditTr
 use dash_sdk::platform::transition::broadcast_request::sign_identity_transition;
 use dash_sdk::platform::transition::put_settings::PutSettings;
 
+use crate::outbox::admission::Admission;
 use crate::outbox::kind::IdentityCreditTransfer;
 use crate::WalletResult;
 
@@ -27,6 +28,7 @@ impl IdentityWallet {
     /// then stays open, and the same bytes are sent again.
     pub(crate) async fn sign_credit_transfer<S>(
         &self,
+        admission: Admission,
         from_id: &Identifier,
         to_id: &Identifier,
         amount: u64,
@@ -51,6 +53,7 @@ impl IdentityWallet {
             signature: Default::default(),
         });
         self.sign_credit_spend(
+            admission,
             CreditSpend::Transfer(IdentityCreditTransfer {
                 identity_id: *from_id,
                 recipient_id: *to_id,

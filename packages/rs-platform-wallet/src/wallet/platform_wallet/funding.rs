@@ -1,5 +1,6 @@
 use super::*;
 use crate::wallet::shielded::operations::learn_network_version;
+use crate::write_evidence::Written;
 use crate::WalletResult;
 
 impl PlatformWallet {
@@ -128,7 +129,7 @@ impl PlatformWallet {
         amount: u64,
         signer: &S,
         prover: P,
-    ) -> WalletResult<()>
+    ) -> WalletResult<Written<()>>
     where
         S: dpp::identity::signer::Signer<dpp::address_funds::PlatformAddress> + Send + Sync,
         P: dpp::shielded::builder::OrchardProver,
@@ -165,7 +166,7 @@ impl PlatformWallet {
         max_fee_credits: Option<Credits>,
         signer: &S,
         prover: P,
-    ) -> WalletResult<()>
+    ) -> WalletResult<Written<()>>
     where
         S: dpp::identity::signer::Signer<dpp::address_funds::PlatformAddress> + Send + Sync,
         P: dpp::shielded::builder::OrchardProver,
@@ -214,7 +215,7 @@ impl PlatformWallet {
         memo: [u8; 36],
         signer: &S,
         prover: P,
-    ) -> WalletResult<()>
+    ) -> WalletResult<Written<()>>
     where
         S: dpp::identity::signer::Signer<dpp::address_funds::PlatformAddress> + Send + Sync,
         P: dpp::shielded::builder::OrchardProver,
@@ -247,7 +248,7 @@ impl PlatformWallet {
         max_fee_credits: Option<Credits>,
         signer: &S,
         prover: P,
-    ) -> WalletResult<()>
+    ) -> WalletResult<Written<()>>
     where
         S: dpp::identity::signer::Signer<dpp::address_funds::PlatformAddress> + Send + Sync,
         P: dpp::shielded::builder::OrchardProver,
@@ -289,7 +290,7 @@ impl PlatformWallet {
         max_fee_credits: Option<Credits>,
         signer: &S,
         prover: P,
-    ) -> WalletResult<()>
+    ) -> WalletResult<Written<()>>
     where
         S: dpp::identity::signer::Signer<dpp::address_funds::PlatformAddress> + Send + Sync,
         P: dpp::shielded::builder::OrchardProver,
@@ -404,7 +405,7 @@ impl PlatformWallet {
         amount: u64,
         signer: &S,
         prover: P,
-    ) -> WalletResult<Credits>
+    ) -> WalletResult<Written<Credits>>
     where
         S: dpp::identity::signer::Signer<IdentityPublicKey> + Send + Sync,
         P: dpp::shielded::builder::OrchardProver,
@@ -444,7 +445,7 @@ impl PlatformWallet {
         memo: [u8; 36],
         signer: &S,
         prover: P,
-    ) -> WalletResult<Credits>
+    ) -> WalletResult<Written<Credits>>
     where
         S: dpp::identity::signer::Signer<IdentityPublicKey> + Send + Sync,
         P: dpp::shielded::builder::OrchardProver,
@@ -482,7 +483,7 @@ impl PlatformWallet {
         memo: [u8; 36],
         signer: &S,
         prover: P,
-    ) -> WalletResult<Credits>
+    ) -> WalletResult<Written<Credits>>
     where
         S: dpp::identity::signer::Signer<IdentityPublicKey> + Send + Sync,
         P: dpp::shielded::builder::OrchardProver,
@@ -523,22 +524,25 @@ impl PlatformWallet {
                 })?
                 .clone()
         };
-        let (mut new_balance, metadata) =
-            super::super::shielded::operations::shield_from_identity_to(
-                &self.core().sdk,
-                coordinator.store(),
-                Some(self.persister()),
-                self.wallet_id(),
-                &keyset,
-                shielded_account,
-                recipient.as_ref(),
-                &identity,
-                amount,
-                memo,
-                signer,
-                &prover,
-            )
-            .await?;
+        let (shielded, metadata) = super::super::shielded::operations::shield_from_identity_to(
+            &self.core().sdk,
+            coordinator.store(),
+            Some(self.persister()),
+            self.wallet_id(),
+            &keyset,
+            shielded_account,
+            recipient.as_ref(),
+            &identity,
+            amount,
+            memo,
+            signer,
+            &prover,
+        )
+        .await?;
+        let Written {
+            value: mut new_balance,
+            evidence,
+        } = shielded;
 
         {
             let mut state = self.ledger().write().await;
@@ -555,6 +559,9 @@ impl PlatformWallet {
             }
         }
 
-        Ok(new_balance)
+        Ok(Written {
+            value: new_balance,
+            evidence,
+        })
     }
 }

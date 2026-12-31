@@ -32,6 +32,7 @@ use crate::wallet::platform_addresses::{
     address_lookup_batches, InputSelection, PlatformAddressWallet, TransferPreflight,
     WithdrawalPlan,
 };
+use crate::write_evidence::Written;
 
 /// The protocol version `P2pqkh` addresses exist from
 /// ([`PlatformAddress::initial_protocol_version`]).
@@ -757,9 +758,9 @@ impl PlatformAddressWallet {
     /// [`Self::transfer_needs_p2pqkh_seed`] says the transfer needs none.
     ///
     /// Nothing is sent once the wallet is removed, or registered again under its id, also when
-    /// that happens while the transfer is prepared or signed. A removal that comes after the last
-    /// signature waits until the transfer is sent and its new balances are recorded; it never
-    /// waits for `other` to sign.
+    /// that happens while the transfer is prepared or signed. A removal never waits for `other` to
+    /// sign, nor for the result of a transfer that was sent. It can wait while the balances that a
+    /// proved outcome changed are read and stored.
     ///
     /// # Errors
     /// Those of [`Self::transfer`] and [`Self::p2pqkh_signer`], and
@@ -773,7 +774,7 @@ impl PlatformAddressWallet {
         fee_strategy: AddressFundsFeeStrategy,
         seed: Option<Zeroizing<[u8; 64]>>,
         other: &S,
-    ) -> Result<PlatformAddressChangeSet, PlatformWalletError> {
+    ) -> Result<Written<PlatformAddressChangeSet>, PlatformWalletError> {
         self.transfer_with_p2pqkh_seed_within_fee_limit(
             account_index,
             inputs,
@@ -799,15 +800,16 @@ impl PlatformAddressWallet {
         max_fee_credits: Option<Credits>,
         seed: Option<Zeroizing<[u8; 64]>>,
         other: &S,
-    ) -> Result<PlatformAddressChangeSet, PlatformWalletError> {
+    ) -> Result<Written<PlatformAddressChangeSet>, PlatformWalletError> {
         let Some(seed) = seed else {
             return self
-                .transfer_while_registered(
+                .transfer_within_fee_limit(
                     account_index,
                     inputs,
                     outputs,
                     fee_strategy,
                     max_fee_credits,
+                    None,
                     other,
                 )
                 .await;
@@ -819,12 +821,13 @@ impl PlatformAddressWallet {
             p2pqkh: &p2pqkh,
             other,
         };
-        self.transfer_while_registered(
+        self.transfer_within_fee_limit(
             account_index,
             inputs,
             outputs,
             fee_strategy,
             max_fee_credits,
+            None,
             &signer,
         )
         .await
@@ -867,36 +870,11 @@ impl PlatformAddressWallet {
             .await
     }
 
-    async fn transfer_while_registered<S: Signer<PlatformAddress>>(
-        &self,
-        account_index: u32,
-        inputs: InputSelection,
-        outputs: BTreeMap<PlatformAddress, Credits>,
-        fee_strategy: AddressFundsFeeStrategy,
-        max_fee_credits: Option<Credits>,
-        signer: &S,
-    ) -> Result<PlatformAddressChangeSet, PlatformWalletError> {
-        // Outlives the transfer, so its guard covers the recording of the new balances.
-        let signer = RegisteredSigner::new(signer, self);
-        let sent = self
-            .transfer_within_fee_limit(
-                account_index,
-                inputs,
-                outputs,
-                fee_strategy,
-                max_fee_credits,
-                None,
-                &signer,
-            )
-            .await;
-        self.sent_unless_removed(&signer, sent)
-    }
-
     fn sent_unless_removed<S>(
         &self,
         signer: &RegisteredSigner<'_, S>,
-        sent: Result<PlatformAddressChangeSet, PlatformWalletError>,
-    ) -> Result<PlatformAddressChangeSet, PlatformWalletError> {
+        sent: Result<Written<PlatformAddressChangeSet>, PlatformWalletError>,
+    ) -> Result<Written<PlatformAddressChangeSet>, PlatformWalletError> {
         if signer.removed() {
             return Err(PlatformWalletError::WalletRemovedBeforeSend(hex::encode(
                 self.wallet_id,
@@ -927,7 +905,7 @@ impl PlatformAddressWallet {
         fee_strategy: AddressFundsFeeStrategy,
         seed: Option<Zeroizing<[u8; 64]>>,
         other: &S,
-    ) -> Result<PlatformAddressChangeSet, PlatformWalletError> {
+    ) -> Result<Written<PlatformAddressChangeSet>, PlatformWalletError> {
         self.withdraw_with_p2pqkh_seed_within_fee_limit(
             account_index,
             inputs,
@@ -954,7 +932,7 @@ impl PlatformAddressWallet {
         max_fee_credits: Option<Credits>,
         seed: Option<Zeroizing<[u8; 64]>>,
         other: &S,
-    ) -> Result<PlatformAddressChangeSet, PlatformWalletError> {
+    ) -> Result<Written<PlatformAddressChangeSet>, PlatformWalletError> {
         let Some(seed) = seed else {
             return self
                 .withdraw_while_registered(
@@ -997,7 +975,7 @@ impl PlatformAddressWallet {
         fee_strategy: AddressFundsFeeStrategy,
         max_fee_credits: Option<Credits>,
         signer: &S,
-    ) -> Result<PlatformAddressChangeSet, PlatformWalletError> {
+    ) -> Result<Written<PlatformAddressChangeSet>, PlatformWalletError> {
         // Outlives the withdrawal, so its guard covers the recording of the new balances.
         let signer = RegisteredSigner::new(signer, self);
         let sent = self

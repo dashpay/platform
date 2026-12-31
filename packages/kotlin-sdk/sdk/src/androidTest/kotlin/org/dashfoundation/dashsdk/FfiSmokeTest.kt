@@ -20,6 +20,7 @@ import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.dashfoundation.dashsdk.ffi.DashpayNative
 import org.dashfoundation.dashsdk.ffi.DpnsContestsNative
 import org.dashfoundation.dashsdk.ffi.DpnsGiveUpNative
+import org.dashfoundation.dashsdk.ffi.DpnsMarketplaceNative
 import org.dashfoundation.dashsdk.ffi.FundingNative
 import org.dashfoundation.dashsdk.ffi.HandbackNative
 import org.dashfoundation.dashsdk.ffi.IdentityKeyLimitsNative
@@ -36,6 +37,7 @@ import org.dashfoundation.dashsdk.ffi.MnemonicNative
 import org.dashfoundation.dashsdk.ffi.NativeKeyExchangeSecretStoreBridge
 import org.dashfoundation.dashsdk.ffi.NativeMnemonicBridge
 import org.dashfoundation.dashsdk.ffi.NativePersistenceBridge
+import org.dashfoundation.dashsdk.ffi.P2pqkhNative
 import org.dashfoundation.dashsdk.ffi.TrackedMasternodeData
 import org.dashfoundation.dashsdk.ffi.NativeLoader
 import org.dashfoundation.dashsdk.ffi.PlatformInfoNative
@@ -165,11 +167,11 @@ class FfiSmokeTest {
             DpnsGiveUpNative.choices(0L, ByteArray(32), "alice7")
         }
         val badMethod = assertThrows(DashSDKException::class.java) {
-            DpnsGiveUpNative.giveUp(0L, ByteArray(32), "alice7", ByteArray(32), 256, 1L)
+            DpnsGiveUpNative.giveUp(0L, ByteArray(32), "alice7", ByteArray(32), 256, 1L, null)
         }
         assertEquals(1, badMethod.code)
         val noSigner = assertThrows(DashSDKException::class.java) {
-            DpnsGiveUpNative.giveUp(0L, ByteArray(32), "alice7", ByteArray(32), 0, 0L)
+            DpnsGiveUpNative.giveUp(0L, ByteArray(32), "alice7", ByteArray(32), 0, 0L, null)
         }
         assertEquals(1, noSigner.code)
         assertTrue(DpnsGiveUpNative.clearsMainName("alice7.dash", "Alice7"))
@@ -298,6 +300,7 @@ class FfiSmokeTest {
             MasternodeVoteNative.castContestedResourceVote(
                 0L, ByteArray(32), ByteArray(32), "c", "domain", "parentNameAndLabel", "[]",
                 256, null, false, 0L, 1L,
+                null,
             )
         }
         assertEquals(1, badChoice.code)
@@ -305,6 +308,7 @@ class FfiSmokeTest {
             MasternodeVoteNative.castContestedResourceVote(
                 0L, ByteArray(32), ByteArray(32), "c", "domain", "parentNameAndLabel", "[]",
                 1, null, true, 1L shl 32, 1L,
+                null,
             )
         }
         assertEquals(1, badHint.code)
@@ -312,6 +316,7 @@ class FfiSmokeTest {
             MasternodeVoteNative.castContestedResourceVote(
                 0L, ByteArray(32), ByteArray(32), "c", "domain", "parentNameAndLabel", "[]",
                 1, null, false, 0L, 0L,
+                null,
             )
         }
         assertEquals(1, noResolver.code)
@@ -349,12 +354,35 @@ class FfiSmokeTest {
             prices: LongArray = longArrayOf(1),
             signer: Long = 1L,
         ) = TokenPriceTiersNative.setPriceTiers(
-            0L, id, ByteArray(32), position, amounts, prices, null, 0, 0, null, false, signer,
+            0L, id, ByteArray(32), position, amounts, prices, null, 0, 0, null, false, signer, false,
         )
         assertEquals(1, code { call(id = ByteArray(31)) })
         assertEquals(1, code { call(position = 65_536) })
         assertEquals(1, code { call(amounts = longArrayOf(1, 2)) })
         assertEquals(1, code { call(signer = 0L) })
+    }
+
+    /**
+     * The document, token, contract, DPNS marketplace and Platform address writes take the evidence
+     * slot: one that is not a single element is refused (code 1) before anything is signed or sent.
+     */
+    @Test
+    fun shouldRefuseAnEvidenceSlotThatIsNotOneElement() {
+        NativeLoader.ensureLoaded()
+        val error = assertThrows(DashSDKException::class.java) {
+            TransactionsNative.documentEraseAndObserve(
+                0L, ByteArray(32), ByteArray(32), "note", ByteArray(32), 0L, arrayOfNulls(2),
+            )
+        }
+        assertEquals(1, error.code)
+        val trade = assertThrows(DashSDKException::class.java) {
+            DpnsMarketplaceNative.setPrice(0L, ByteArray(32), "alice", 1L, 1L, arrayOfNulls(2))
+        }
+        assertEquals(1, trade.code)
+        val withdrawal = assertThrows(DashSDKException::class.java) {
+            P2pqkhNative.withdrawWithinFeeLimit(0L, 0, "yAddress", 144, 1L, 1L, 1L, arrayOfNulls(2))
+        }
+        assertEquals(1, withdrawal.code)
     }
 
     /** The token and group query exports bind; a null SDK handle is the FFI's error. */
@@ -436,7 +464,7 @@ class FfiSmokeTest {
         NativeLoader.ensureLoaded()
         val error = assertThrows(DashSDKException::class.java) {
             TransactionsNative.documentEraseAndObserve(
-                0L, ByteArray(32), ByteArray(32), "note", ByteArray(32), 0L,
+                0L, ByteArray(32), ByteArray(32), "note", ByteArray(32), 0L, null,
             )
         }
         assertEquals(1003, error.code)
@@ -572,30 +600,30 @@ class FfiSmokeTest {
         assertEquals(1, badLimit.code)
 
         assertThrows(DashSDKException::class.java) {
-            ContractFeeSharesNative.transfer(0L, id, id, id, 1, signer)
+            ContractFeeSharesNative.transfer(0L, id, id, id, 1, signer, null)
         }
         assertThrows(DashSDKException::class.java) {
-            ContractFeeSharesNative.offer(0L, id, id, 1, 1, signer)
+            ContractFeeSharesNative.offer(0L, id, id, 1, 1, signer, null)
         }
         assertThrows(DashSDKException::class.java) {
-            ContractFeeSharesNative.withdrawOffer(0L, id, id, signer)
+            ContractFeeSharesNative.withdrawOffer(0L, id, id, signer, null)
         }
         assertThrows(DashSDKException::class.java) {
             // The largest price 64 bits hold, as its two's-complement Long.
-            ContractFeeSharesNative.purchase(0L, id, id, id, 1, ULong.MAX_VALUE.toLong(), signer)
+            ContractFeeSharesNative.purchase(0L, id, id, id, 1, ULong.MAX_VALUE.toLong(), signer, null)
         }
         for (badShares in listOf(-1L, UInt.MAX_VALUE.toLong() + 1)) {
             val refused = assertThrows(DashSDKException::class.java) {
-                ContractFeeSharesNative.transfer(0L, id, id, id, badShares, signer)
+                ContractFeeSharesNative.transfer(0L, id, id, id, badShares, signer, null)
             }
             assertEquals(1, refused.code)
         }
         val noSigner = assertThrows(DashSDKException::class.java) {
-            ContractFeeSharesNative.withdrawOffer(0L, id, id, 0L)
+            ContractFeeSharesNative.withdrawOffer(0L, id, id, 0L, null)
         }
         assertEquals(1, noSigner.code)
         val shortId = assertThrows(DashSDKException::class.java) {
-            ContractFeeSharesNative.offer(0L, ByteArray(31), id, 1, 1, signer)
+            ContractFeeSharesNative.offer(0L, ByteArray(31), id, 1, 1, signer, null)
         }
         assertEquals(1, shortId.code)
     }
@@ -764,12 +792,12 @@ class FfiSmokeTest {
             assertThrows(DashSDKException::class.java) {
                 DashpayNative.sendPrivateContactRequest(
                     0L, ByteArray(32), 0L, 0, ByteArray(32), ByteArray(32),
-                    0, null, null, 0L,
+                    0, false, null, null, 0L,
                 )
             }
             assertThrows(DashSDKException::class.java) {
                 DashpayNative.acceptPrivateContactRequest(
-                    0L, ByteArray(32), 0L, 0, 0L, 0L,
+                    0L, ByteArray(32), 0L, 0, 0L, false, 0L,
                 )
             }
         }
@@ -779,7 +807,7 @@ class FfiSmokeTest {
         }
         assertThrows(DashSDKException::class.java) {
             DashpayNative.acceptContactRequestReplyingInKind(
-                0L, ByteArray(32), 0L, 0, 0L, 0L,
+                0L, ByteArray(32), 0L, 0, 0L, false, 0L,
             )
         }
         // The private contact read is benign on a miss (null, as Swift's
@@ -842,7 +870,7 @@ class FfiSmokeTest {
         }
         val badVersion = assertThrows(DashSDKException::class.java) {
             IdentityNative.updateDataContractAtReviewedVersion(
-                0L, ByteArray(32), ByteArray(32), "{}", null, null, null, null, null, -1L, 0L,
+                0L, ByteArray(32), ByteArray(32), "{}", null, null, null, null, null, -1L, 0L, null,
             )
         }
         assertEquals(1, badVersion.code)
@@ -894,16 +922,16 @@ class FfiSmokeTest {
         })
 
         assertEquals(1, code {
-            IdentityKeyLimitsNative.updateKeyLimitsAsReviewed(1L, id, 2, LongArray(5), 1L)
+            IdentityKeyLimitsNative.updateKeyLimitsAsReviewed(1L, id, 2, LongArray(5), 1L, false)
         })
         assertEquals(1, code {
-            IdentityKeyLimitsNative.updateKeyLimitsAsReviewed(1L, id, 2, longArrayOf(0, 1 shl 4, 0, 0, 0, 0), 1L)
+            IdentityKeyLimitsNative.updateKeyLimitsAsReviewed(1L, id, 2, longArrayOf(0, 1 shl 4, 0, 0, 0, 0), 1L, false)
         })
         assertEquals(1, code {
-            IdentityKeyLimitsNative.updateKeyLimitsAsReviewed(1L, id, 2, LongArray(6), 0L)
+            IdentityKeyLimitsNative.updateKeyLimitsAsReviewed(1L, id, 2, LongArray(6), 0L, false)
         })
         assertEquals(1000 + 98, code {
-            IdentityKeyLimitsNative.updateKeyLimitsAsReviewed(unknownWallet, id, 2, LongArray(6), 1L)
+            IdentityKeyLimitsNative.updateKeyLimitsAsReviewed(unknownWallet, id, 2, LongArray(6), 1L, false)
         })
 
         assertEquals(1, code { IdentityKeyLimitsNative.refreshIdentity(1L, ByteArray(33), 0L) })
@@ -1595,12 +1623,14 @@ class FfiSmokeTest {
         val shortId = ByteArray(31)
         fun code(block: () -> Unit): Int = assertThrows(DashSDKException::class.java) { block() }.code
 
-        assertEquals(1, code { FundingNative.shieldedShieldFromIdentity(1L, id, 0, shortId, 1L, 1L) })
-        assertEquals(1, code { FundingNative.shieldedShieldFromIdentity(1L, id, 0, id, 0L, 1L) })
+        assertEquals(1, code { FundingNative.shieldedShieldFromIdentity(1L, id, 0, shortId, 1L, 1L, null) })
+        assertEquals(1, code { FundingNative.shieldedShieldFromIdentity(1L, id, 0, id, 0L, 1L, null) })
+        // An evidence slot that is not one element is refused before anything is signed.
+        assertEquals(1, code { FundingNative.shieldedShieldFromIdentity(1L, id, 0, id, 1L, 1L, arrayOfNulls(2)) })
         assertEquals(1, code { FundingNative.shieldedIdentityDebitRecoveryRecords(1L, shortId) })
         assertEquals(1, code { FundingNative.abandonShieldedIdentityDebit(1L, id, 0, shortId, true) })
-        assertEquals(1, code { FundingNative.shieldedIdentityTopUpFromPool(1L, id, 0L, 0, shortId, 1L) })
-        assertEquals(1, code { FundingNative.shieldedIdentityTopUpFromPool(1L, id, 0L, 0, id, -1L) })
+        assertEquals(1, code { FundingNative.shieldedIdentityTopUpFromPool(1L, id, 0L, 0, shortId, 1L, false) })
+        assertEquals(1, code { FundingNative.shieldedIdentityTopUpFromPool(1L, id, 0L, 0, id, -1L, false) })
 
         // Valid arguments on an unknown manager reach Rust, which refuses them.
         code { FundingNative.shieldedIdentityDebitRecoveryRecords(Long.MAX_VALUE, id) }
@@ -1655,24 +1685,25 @@ class FfiSmokeTest {
         // A contact identity of the wrong size is refused at the boundary too.
         assertEquals(1, code { FundingNative.reviewShieldedTip(1L, id, null, 0, "alice", shortId) })
         assertEquals(1, code {
-            FundingNative.sendShieldedTip(1L, id, 1L, null, 0, "alice", id, address, shortId, 1L, null)
+            FundingNative.sendShieldedTip(1L, id, 1L, null, 0, "alice", id, address, shortId, 1L, null, false)
         })
         assertEquals(1, code {
-            FundingNative.sendShieldedTip(1L, id, 1L, null, 0, "alice", id, ByteArray(42), null, 1L, null)
+            FundingNative.sendShieldedTip(1L, id, 1L, null, 0, "alice", id, ByteArray(42), null, 1L, null, false)
         })
         assertEquals(1, code {
-            FundingNative.sendShieldedTip(1L, id, 1L, shortId, 0, "alice", id, address, null, 1L, null)
+            FundingNative.sendShieldedTip(1L, id, 1L, shortId, 0, "alice", id, address, null, 1L, null, false)
         })
         assertEquals(1, code {
-            FundingNative.sendShieldedTip(1L, id, 1L, null, 0, "alice", id, address, null, -1L, null)
+            FundingNative.sendShieldedTip(1L, id, 1L, null, 0, "alice", id, address, null, -1L, null, false)
         })
         assertEquals(1, code {
-            FundingNative.sendShieldedTip(1L, id, 1L, null, -1, "alice", id, address, null, 1L, null)
+            FundingNative.sendShieldedTip(1L, id, 1L, null, -1, "alice", id, address, null, 1L, null, false)
         })
         // A memo that cannot cross intact is refused, not sent rewritten or dropped.
         assertEquals(1, code {
             FundingNative.sendShieldedTip(
                 1L, id, 1L, null, 0, "alice", id, address, null, 1L, "\uD83D\uDE00\u0000",
+                false,
             )
         })
 
@@ -1685,6 +1716,7 @@ class FfiSmokeTest {
         assertTrue(code {
             FundingNative.sendShieldedTip(
                 unknownManager, id, 0L, id, 0, "alice", id, address, id, 1L, "thanks",
+                false,
             )
         } >= 1000)
     }

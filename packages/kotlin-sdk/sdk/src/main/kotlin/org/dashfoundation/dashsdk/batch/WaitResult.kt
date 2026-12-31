@@ -61,3 +61,15 @@ internal inline fun <T> walletWriteResult(
 
 /** A slot for a wallet write's evidence: the JNI puts the text into its one element. */
 internal fun waitResultSlot(): Array<String?> = arrayOfNulls(1)
+
+/**
+ * A wallet write's twin body: runs [send], the plain form's body, with a fresh evidence slot and
+ * returns its output with the evidence the call put into the slot, read as [walletWriteResult]
+ * reads it. A refusal [send] throws is the write's own. Inline, so a primitive output (a balance)
+ * is boxed only inside the handback guard.
+ */
+internal inline fun <T> sendWithWaitResult(send: (waitResultOut: Array<String?>) -> T): WalletWriteResult<T> {
+    val out = waitResultSlot()
+    val value = send(out)
+    return walletWriteResult(out) { value }
+}

@@ -12,6 +12,12 @@ import Foundation
 /// (`BatchOtherValue`) crosses as `{type: "other", tag, json}`, `json` being
 /// the value as it came. Nothing is checked here beyond what converting
 /// needs: Rust and Platform judge every item.
+///
+/// It also converts the evidence of a wait for every module that hands one
+/// out: a typed write's `WaitEvidence` (the votes) and a wallet write's
+/// `WalletWriteEvidence` with its value (the identity credit writes), in the
+/// shapes of `src/tokens.ts`, the same as `BatchMarshal.kt` gives them on
+/// Android.
 enum DashSdkBatchMarshal {
     // MARK: - Input
 
@@ -350,6 +356,57 @@ enum DashSdkBatchMarshal {
             "receipt": DashSdkMarshal.orNull(evidence.receipt.map(receipt)),
             "stateBeforeBlock": stateBeforeBlock(evidence.stateBeforeBlock),
         ]
+    }
+
+    /// `WalletWriteResult` of `src/tokens.ts`: a wallet write's `value`,
+    /// already in its plain shape, beside its `evidence`.
+    static func walletWriteResult(
+        value: Any, evidence: Result<WalletWriteEvidence, WalletWriteEvidenceError>
+    ) -> [String: Any] {
+        ["value": value, "evidence": walletWriteEvidence(evidence)]
+    }
+
+    /// `WalletWriteEvidenceResult` of `src/tokens.ts`: the steps of a
+    /// wallet write's evidence in the order they came, or why the call
+    /// handed out none. A step's name and an absent reason the SDK does not
+    /// know pass on as they came.
+    ///
+    /// It cannot fail, so it can never fail the write it belongs to: the
+    /// Swift SDK hands over typed values (ids as bytes, numbers as integers)
+    /// and gives `.unreadable` itself for evidence it cannot read, an id
+    /// that is not base58 included, and nothing here throws, unwraps or casts
+    /// (`other` and a document's JSON text use `try?`). `BatchMarshal.kt`
+    /// converts ids from text, so it guards the same conversion instead.
+    static func walletWriteEvidence(
+        _ result: Result<WalletWriteEvidence, WalletWriteEvidenceError>
+    ) -> [String: Any] {
+        switch result {
+        case .success(let evidence):
+            return ["kind": "available", "steps": evidence.steps.map(walletWriteStep)]
+        case .failure(.notWritten):
+            return ["kind": "notWritten"]
+        case .failure(.unreadable(let reason)):
+            return ["kind": "unreadable", "reason": reason]
+        }
+    }
+
+    private static func walletWriteStep(_ step: WalletWriteStepEvidence) -> [String: Any] {
+        let wait: [String: Any]
+        switch step.wait {
+        case .waited(let evidence):
+            wait = ["kind": "waited", "evidence": waitEvidence(evidence)]
+        case .absent(let reason):
+            wait = ["kind": "absent", "reason": absentWait(reason)]
+        }
+        return ["step": step.step.name, "wait": wait]
+    }
+
+    private static func absentWait(_ reason: WalletWriteAbsentWait) -> [String: Any] {
+        switch reason {
+        case .earlierResultAdopted: return ["type": "earlierResultAdopted"]
+        case .provedByLaterRead: return ["type": "provedByLaterRead"]
+        case .other(let value): return other(value)
+        }
     }
 
     private static func item(_ item: BatchItemResult) -> [String: Any] {

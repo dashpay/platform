@@ -153,8 +153,10 @@ impl BatchTransitionWasm {
     }
 
     #[wasm_bindgen(js_name=setIdentityContractNonce)]
-    pub fn set_identity_contract_nonce(&mut self, nonce: u64) {
-        self.0.set_identity_contract_nonce(nonce);
+    pub fn set_identity_contract_nonce(&mut self, nonce: u64) -> Result<(), JsError> {
+        self.0
+            .try_set_identity_contract_nonce(nonce)
+            .map_err(JsError::from)
     }
 
     // #[wasm_bindgen(js_name=toJSON)]

@@ -6,6 +6,7 @@ use crate::document::{Document, DocumentV0Getters};
 use crate::fee::Credits;
 #[cfg(feature = "state-transition-signing")]
 use crate::identity::signer::Signer;
+#[cfg(feature = "state-transition-signing")]
 use crate::prelude::IdentityNonce;
 #[cfg(feature = "state-transition-signing")]
 use crate::prelude::IdentityPublicKey;
@@ -43,7 +44,6 @@ use crate::state_transition::batch_transition::batched_transition::document_tran
 #[cfg(feature = "state-transition-signing")]
 use crate::state_transition::batch_transition::methods::StateTransitionCreationOptions;
 use crate::state_transition::batch_transition::resolvers::v0::BatchTransitionResolversV0;
-use crate::state_transition::state_transitions::document::batch_transition::batched_transition::document_transition::DocumentTransitionV0Methods;
 #[cfg(feature = "state-transition-signing")]
 use crate::tokens::token_payment_info::TokenPaymentInfo;
 
@@ -476,12 +476,6 @@ impl DocumentsBatchTransitionMethodsV0 for BatchTransitionV0 {
             })
             .collect::<Result<Vec<_>, _>>()?;
         Ok(())
-    }
-
-    fn set_identity_contract_nonce(&mut self, identity_contract_nonce: IdentityNonce) {
-        self.transitions
-            .iter_mut()
-            .for_each(|transition| transition.set_identity_contract_nonce(identity_contract_nonce));
     }
 
     fn all_document_purchases_amount(&self) -> Result<Option<Credits>, ProtocolError> {

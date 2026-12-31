@@ -30,11 +30,13 @@ use super::{address_lookup_batches, checked_sum_credits, saturating_sum_credits,
 use crate::error::promote_address_nonce_error_or_sdk;
 use crate::wallet::identity::network::NoStoredKeyAddressSigner;
 use crate::wallet::PlatformAddressWallet;
+use crate::write_evidence::{WriteStep, Written};
 use crate::{PlatformAddressChangeSet, PlatformWalletError};
-use dash_sdk::platform::transition::address_credit_withdrawal::WithdrawAddressFunds;
+use dash_sdk::platform::transition::address_credit_withdrawal::WithdrawAddressFundsWithWaitResult;
+use dash_sdk::platform::transition::broadcast::TypedWaitResult;
 use dash_sdk::platform::transition::DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE;
 use dash_sdk::platform::FetchMany;
-use dash_sdk::query_types::AddressInfo;
+use dash_sdk::query_types::{AddressInfo, AddressInfos};
 
 /// The fully-planned shape of an AUTO withdrawal, computed by
 /// [`PlatformAddressWallet::plan_withdrawal`] without any signing, broadcast,
@@ -98,6 +100,11 @@ impl PlatformAddressWallet {
     ///
     /// A `core_fee_per_byte` of 0 pays [`DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE`],
     /// as in rs-sdk-ffi and the preflights; any other rate is submitted as given.
+    ///
+    /// # The evidence
+    ///
+    /// A withdrawal is one state transition, and it succeeds only once its wait returned: what
+    /// changed comes with what that wait established ([`WriteStep::AddressCreditWithdrawal`]).
     #[allow(clippy::too_many_arguments)]
     pub async fn withdraw<S: Signer<PlatformAddress> + Send + Sync>(
         &self,
@@ -108,7 +115,7 @@ impl PlatformAddressWallet {
         fee_strategy: AddressFundsFeeStrategy,
         platform_version: Option<&PlatformVersion>,
         address_signer: &S,
-    ) -> WalletResult<PlatformAddressChangeSet> {
+    ) -> WalletResult<Written<PlatformAddressChangeSet>> {
         self.withdraw_within_fee_limit(
             account_index,
             input_selection,
@@ -145,7 +152,7 @@ impl PlatformAddressWallet {
         max_fee_credits: Option<Credits>,
         platform_version: Option<&PlatformVersion>,
         address_signer: &S,
-    ) -> WalletResult<PlatformAddressChangeSet> {
+    ) -> WalletResult<Written<PlatformAddressChangeSet>> {
         if max_fee_credits.is_some()
             && !matches!(
                 input_selection,
@@ -177,7 +184,7 @@ impl PlatformAddressWallet {
             .await?;
         }
 
-        let (address_infos, proof_height) = match input_selection {
+        let waited = match input_selection {
             InputSelection::Explicit(inputs) => {
                 if inputs.is_empty() {
                     return Err(PlatformWalletError::AddressOperation(
@@ -186,7 +193,7 @@ impl PlatformAddressWallet {
                 }
                 self.ensure_no_pending_spend(inputs.keys())?;
                 self.sdk
-                    .withdraw_address_funds(
+                    .withdraw_address_funds_with_wait_result(
                         inputs,
                         None,
                         fee_strategy,
@@ -207,7 +214,7 @@ impl PlatformAddressWallet {
                 }
                 self.ensure_no_pending_spend(inputs.keys())?;
                 self.sdk
-                    .withdraw_address_funds_with_nonce(
+                    .withdraw_address_funds_with_nonce_with_wait_result(
                         inputs,
                         None,
                         fee_strategy,
@@ -245,7 +252,7 @@ impl PlatformAddressWallet {
                 refuse_fee_above_limit(plan.estimated_fee, max_fee_credits)?;
                 let inputs = inputs_with_next_nonce(plan.inputs, &nonces)?;
                 self.sdk
-                    .withdraw_address_funds_with_nonce(
+                    .withdraw_address_funds_with_nonce_with_wait_result(
                         inputs,
                         None,
                         plan.fee_strategy,
@@ -266,9 +273,21 @@ impl PlatformAddressWallet {
             }
         };
 
-        Ok(self
-            .reconcile_address_infos(&address_infos, proof_height, "address withdrawal")
-            .await)
+        Ok(self.settle_withdrawal(waited).await)
+    }
+
+    /// Records what the wait of a withdrawal proved and hands back what changed with the
+    /// evidence of that wait.
+    pub(super) async fn settle_withdrawal(
+        &self,
+        waited: TypedWaitResult<AddressInfos>,
+    ) -> Written<PlatformAddressChangeSet> {
+        self.settle_address_spend(
+            WriteStep::AddressCreditWithdrawal,
+            waited,
+            "address withdrawal",
+        )
+        .await
     }
 
     /// Plan an AUTO withdrawal for `account_index` against the SDK's

@@ -1,5 +1,5 @@
 //! JNI bridge for setting a tiered direct-purchase price schedule
-//! (`platform_wallet_token_set_price_tiers`).
+//! (`platform_wallet_token_set_price_tiers_with_wait_result`).
 //!
 //! The tiers are sent as given: Platform validates the schedule, and the
 //! one refusal before the broadcast (two tiers with the same minimum
@@ -15,11 +15,14 @@
 use crate::dpns_marketplace::read_id32;
 use crate::narrow::{jint_u16, jint_u8};
 use crate::support::{guard, read_jcstring, take_pwffi_error, throw_sdk_exception, JCStringError};
+use crate::wait_result::WaitResultOut;
 use jni::objects::{JByteArray, JClass, JLongArray, JString};
-use jni::sys::{jboolean, jint, jlong, JNI_TRUE};
+use jni::sys::{jboolean, jint, jlong, jstring, JNI_TRUE};
 use jni::JNIEnv;
 use platform_wallet_ffi::handle::Handle;
-use platform_wallet_ffi::{platform_wallet_token_set_price_tiers, TokenPriceTierFFI};
+use platform_wallet_ffi::{
+    platform_wallet_token_set_price_tiers_with_wait_result, TokenPriceTierFFI,
+};
 use rs_sdk_ffi::SignerHandle;
 use std::ffi::CString;
 use std::ptr;
@@ -64,7 +67,7 @@ fn tier_rows(amounts: Vec<u64>, prices: Vec<u64>) -> Result<Vec<TokenPriceTierFF
 /// tokenContractId, tokenPosition, minimumAmounts, pricesPerToken,
 /// publicNote, groupInfoKind, groupInfoPosition, groupInfoActionId,
 /// groupInfoActionIsProposer, signerHandle)`, over
-/// `platform_wallet_token_set_price_tiers`. `minimumAmounts[i]` and
+/// `platform_wallet_token_set_price_tiers_with_wait_result`. `minimumAmounts[i]` and
 /// `pricesPerToken[i]` are tier `i`, each the raw bits of a `u64`.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
@@ -83,28 +86,29 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokenPriceTiersNative
     group_info_action_id: JByteArray,
     group_info_action_is_proposer: jboolean,
     signer_handle: jlong,
-) {
-    guard(&mut env, (), |env| {
+    want_wait_result: jboolean,
+) -> jstring {
+    guard(&mut env, ptr::null_mut(), |env| {
         let Some(identity) = read_id32(env, &identity_id, "identityId") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(contract) = read_id32(env, &token_contract_id, "tokenContractId") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(token_position) = jint_u16(env, token_position, "tokenPosition") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(amounts) = read_u64s(env, &minimum_amounts, "minimumAmounts") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(prices) = read_u64s(env, &prices_per_token, "pricesPerToken") else {
-            return;
+            return ptr::null_mut();
         };
         let rows = match tier_rows(amounts, prices) {
             Ok(rows) => rows,
             Err(message) => {
                 throw_sdk_exception(env, 1, &message);
-                return;
+                return ptr::null_mut();
             }
         };
         let note: Option<CString> = if public_note.is_null() {
@@ -114,36 +118,37 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokenPriceTiersNative
                 Ok(note) => Some(note),
                 Err(JCStringError::InteriorNul) => {
                     throw_sdk_exception(env, 1, "publicNote contained an interior NUL");
-                    return;
+                    return ptr::null_mut();
                 }
                 Err(e) => {
                     let _ = env.exception_clear();
                     throw_sdk_exception(env, 1, &format!("publicNote {e}"));
-                    return;
+                    return ptr::null_mut();
                 }
             }
         };
         let Some(group_info_kind) = jint_u8(env, group_info_kind, "groupInfoKind") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(group_info_position) = jint_u16(env, group_info_position, "groupInfoPosition")
         else {
-            return;
+            return ptr::null_mut();
         };
         let action = if group_info_action_id.is_null() {
             None
         } else {
             let Some(action) = read_id32(env, &group_info_action_id, "groupInfoActionId") else {
-                return;
+                return ptr::null_mut();
             };
             Some(action)
         };
         if signer_handle == 0 {
             throw_sdk_exception(env, 1, "signerHandle must not be 0");
-            return;
+            return ptr::null_mut();
         }
+        let mut evidence = WaitResultOut::wallet();
         let result = unsafe {
-            platform_wallet_token_set_price_tiers(
+            platform_wallet_token_set_price_tiers_with_wait_result(
                 wallet as Handle,
                 identity.as_ptr(),
                 contract.as_ptr(),
@@ -160,9 +165,13 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokenPriceTiersNative
                 action.as_ref().map_or(ptr::null(), |a| a.as_ptr()),
                 group_info_action_is_proposer == JNI_TRUE,
                 signer_handle as *mut SignerHandle,
+                evidence.slot(want_wait_result),
             )
         };
-        let _ = take_pwffi_error(env, result);
+        if take_pwffi_error(env, result) {
+            return ptr::null_mut();
+        }
+        evidence.to_wallet_jstring(env)
     })
 }
 

@@ -118,7 +118,8 @@ pub use wallet::identity::network::{
     PRIVATE_DOCUMENT_CREATE_FEE_PREVIEW_ACTIONS,
 };
 pub use wallet::identity::network::{
-    ContactRequestIntent, ContactRequestOutcome, ContactRequestRoute,
+    AcceptedContactRequest, ContactRequestIntent, ContactRequestOutcome, ContactRequestRoute,
+    MissingShieldedAddress, ShieldedAddressChoice,
 };
 pub use wallet::identity::network::{
     IdentityFundingInputs, IdentityWithdrawalAmounts, PendingBatchRecoveryError,

@@ -40,9 +40,9 @@ final class TokenBalanceTokenLinkTests: XCTestCase {
     private func persist(
         _ balances: [(identityId: Data, tokenId: Data, balance: UInt64)],
         with handler: PlatformWalletPersistenceHandler
-    ) {
+    ) throws {
         handler.beginChangeset(walletId: sentinelWalletId)
-        handler.persistTokenBalances(
+        try handler.persistTokenBalances(
             walletId: sentinelWalletId,
             upserts: balances.map {
                 .init(identityId: $0.identityId, tokenId: $0.tokenId, balance: $0.balance)
@@ -62,7 +62,7 @@ final class TokenBalanceTokenLinkTests: XCTestCase {
         try saveContract(otherContractId, positions: [0], in: container)
         let handler = PlatformWalletPersistenceHandler(modelContainer: container, network: .testnet)
 
-        persist(
+        try persist(
             [
                 (identityId, try canonicalId(contractId, 0), 10),
                 (identityId, try canonicalId(contractId, 1), 20),
@@ -96,7 +96,7 @@ final class TokenBalanceTokenLinkTests: XCTestCase {
         XCTAssertNil(try XCTUnwrap(rows(container).first).token)
         let handler = PlatformWalletPersistenceHandler(modelContainer: container, network: .testnet)
 
-        persist([(identityId, tokenId, 7)], with: handler)
+        try persist([(identityId, tokenId, 7)], with: handler)
 
         let stored = try rows(container)
         XCTAssertEqual(stored.count, 1)
@@ -109,11 +109,11 @@ final class TokenBalanceTokenLinkTests: XCTestCase {
         let tokenId = try canonicalId(contractId, 0)
         let handler = PlatformWalletPersistenceHandler(modelContainer: container, network: .testnet)
 
-        persist([(identityId, tokenId, 7)], with: handler)
+        try persist([(identityId, tokenId, 7)], with: handler)
         XCTAssertNil(try XCTUnwrap(rows(container).first).token)
 
         try saveContract(contractId, positions: [0], in: container)
-        persist([(identityId, tokenId, 7)], with: handler)
+        try persist([(identityId, tokenId, 7)], with: handler)
 
         XCTAssertEqual(try rows(container).first?.token?.contractId, contractId)
     }
@@ -123,7 +123,7 @@ final class TokenBalanceTokenLinkTests: XCTestCase {
         try saveContract(contractId, positions: [0], network: .devnet, in: container)
         let handler = PlatformWalletPersistenceHandler(modelContainer: container, network: .testnet)
 
-        persist([(identityId, try canonicalId(contractId, 0), 7)], with: handler)
+        try persist([(identityId, try canonicalId(contractId, 0), 7)], with: handler)
 
         XCTAssertNil(try XCTUnwrap(rows(container).first).token)
     }
@@ -135,11 +135,11 @@ final class TokenBalanceTokenLinkTests: XCTestCase {
         try saveContract(contractId, positions: [0], network: .devnet, in: container)
         let tokenId = try canonicalId(contractId, 0)
         let devnet = PlatformWalletPersistenceHandler(modelContainer: container, network: .devnet)
-        persist([(identityId, tokenId, 7)], with: devnet)
+        try persist([(identityId, tokenId, 7)], with: devnet)
         XCTAssertNotNil(try XCTUnwrap(rows(container).first).token)
 
         let testnet = PlatformWalletPersistenceHandler(modelContainer: container, network: .testnet)
-        persist([(identityId, tokenId, 9)], with: testnet)
+        try persist([(identityId, tokenId, 9)], with: testnet)
 
         let row = try XCTUnwrap(rows(container).first)
         XCTAssertEqual(row.network, .testnet)
@@ -161,7 +161,7 @@ final class TokenBalanceTokenLinkTests: XCTestCase {
         context.insert(PersistentIdentity(identityId: identityId, network: .testnet))
         try context.save()
         let handler = PlatformWalletPersistenceHandler(modelContainer: container, network: .testnet)
-        persist(
+        try persist(
             [
                 (identityId, try canonicalId(contractId, 0), 10),
                 (identityId, try canonicalId(contractId, 1), 20),
@@ -191,7 +191,7 @@ final class TokenBalanceTokenLinkTests: XCTestCase {
         let handler = PlatformWalletPersistenceHandler(modelContainer: container, network: .testnet)
         let tokenId = try canonicalId(contractId, 0)
 
-        persist(
+        try persist(
             [(identityId, tokenId, 10), (Data(repeating: 0xD2, count: 32), tokenId, 0)],
             with: handler)
 
@@ -207,7 +207,7 @@ final class TokenBalanceTokenLinkTests: XCTestCase {
         let container = try DashModelContainer.createInMemory()
         try saveContract(contractId, positions: [0], in: container)
         let handler = PlatformWalletPersistenceHandler(modelContainer: container, network: .testnet)
-        persist([(identityId, try canonicalId(contractId, 0), 10)], with: handler)
+        try persist([(identityId, try canonicalId(contractId, 0), 10)], with: handler)
 
         let context = ModelContext(container)
         try DataManager(modelContext: context, currentNetwork: .testnet).clearAllData()

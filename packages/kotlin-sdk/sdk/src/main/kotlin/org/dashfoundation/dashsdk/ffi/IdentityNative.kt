@@ -592,12 +592,13 @@ internal object IdentityNative {
         label: String,
         maxContestFund: Long,
         signerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): String
 
     /**
      * Create + broadcast a new data contract owned by [ownerIdentityId],
      * signed via [signerHandle]. Thin marshaler over
-     * `platform_wallet_create_data_contract_with_signer` — the whole
+     * `platform_wallet_create_data_contract_with_signer_with_wait_result` — the whole
      * build/validate/broadcast pipeline is in platform-wallet.
      *
      * [documentsSchemaJson] is required; the rest are optional (`null` or
@@ -613,12 +614,13 @@ internal object IdentityNative {
         description: String?,
         configJson: String?,
         signerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): ByteArray
 
     /**
      * Update + broadcast the existing data contract [contractId] (32 bytes)
      * owned by [ownerIdentityId], signed via [signerHandle]. Thin marshaler
-     * over `platform_wallet_update_data_contract_with_signer` — the wallet
+     * over `platform_wallet_update_data_contract_with_signer_with_wait_result` — the wallet
      * fetches the live contract, bumps its version, and *merges* the
      * supplied sections additively (omitted keys keep their on-chain
      * definition). Unlike the document ops there is **no** `signingKeyId` —
@@ -642,5 +644,6 @@ internal object IdentityNative {
         configJson: String?,
         expectedCurrentVersion: Long,
         signerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): ByteArray
 }

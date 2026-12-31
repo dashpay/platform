@@ -126,12 +126,12 @@ final class WalletWriteEvidenceTests: XCTestCase {
 
     func testShouldKeepAStepNameThisVersionDoesNotKnow() throws {
         let evidence = try WalletWriteEvidence.decode(json: Self.evidenceJSON(
-            Self.waitedStep("identity_update"),
+            Self.waitedStep("identity_rename"),
             Self.absentStep("identity_top_up_from_addresses", Self.readLater)))
 
-        XCTAssertEqual(evidence.steps.map(\.step), [.other("identity_update"), .identityTopUpFromAddresses])
-        XCTAssertEqual(evidence.steps.map(\.step.name), ["identity_update", "identity_top_up_from_addresses"])
-        XCTAssertEqual(evidence.waitEvidence(for: .other("identity_update")), Self.wait)
+        XCTAssertEqual(evidence.steps.map(\.step), [.other("identity_rename"), .identityTopUpFromAddresses])
+        XCTAssertEqual(evidence.steps.map(\.step.name), ["identity_rename", "identity_top_up_from_addresses"])
+        XCTAssertEqual(evidence.waitEvidence(for: .other("identity_rename")), Self.wait)
 
     }
 
@@ -170,6 +170,29 @@ final class WalletWriteEvidenceTests: XCTestCase {
         ("data_contract_update", .dataContractUpdate),
         ("contract_fee_claim", .contractFeeClaim),
         ("app_transition", .appTransition),
+        ("identity_update", .identityUpdate),
+        ("identity_key_limits_update", .identityKeyLimitsUpdate),
+        ("dpns_expiring_preorder_delete", .dpnsExpiringPreorderDelete),
+        ("dpns_preorder", .dpnsPreorder),
+        ("dpns_domain", .dpnsDomain),
+        ("dpns_name_delete", .dpnsNameDelete),
+        ("dpns_name_tombstone", .dpnsNameTombstone),
+        ("contract_user_moderation", .contractUserModeration),
+        ("masternode_vote", .masternodeVote),
+        ("fee_share_transfer", .feeShareTransfer),
+        ("fee_share_offer", .feeShareOffer),
+        ("fee_share_offer_withdrawal", .feeShareOfferWithdrawal),
+        ("fee_share_purchase", .feeSharePurchase),
+        ("address_funds_transfer", .addressFundsTransfer),
+        ("address_credit_withdrawal", .addressCreditWithdrawal),
+        ("address_funding_from_asset_lock", .addressFundingFromAssetLock),
+        ("shield", .shield),
+        ("shield_from_identity", .shieldFromIdentity),
+        ("shielded_transfer", .shieldedTransfer),
+        ("unshield", .unshield),
+        ("shielded_withdrawal", .shieldedWithdrawal),
+        ("identity_create_from_shielded_pool", .identityCreateFromShieldedPool),
+        ("identity_top_up_from_shielded_pool", .identityTopUpFromShieldedPool),
     ]
 
     func testShouldReadEveryStepNameRustWritesAsItsOwnCase() throws {
@@ -192,7 +215,8 @@ final class WalletWriteEvidenceTests: XCTestCase {
     }
 
     /// A write that succeeded and sent nothing to wait for: an erase that
-    /// submitted nothing, an app transition that is not confirmed.
+    /// submitted nothing, an app transition that is not confirmed, a refund of
+    /// an address funding called again only to store its record.
     func testShouldReadAnEvidenceWithNoStepsAsAnEmptyList() throws {
         let none = #"{"steps": []}"#
         XCTAssertEqual(try WalletWriteEvidence.decode(json: none), WalletWriteEvidence(steps: []))
@@ -208,6 +232,40 @@ final class WalletWriteEvidenceTests: XCTestCase {
         XCTAssertEqual(written.value, 7)
         XCTAssertEqual(written.evidence, .success(WalletWriteEvidence(steps: [])))
         XCTAssertEqual(fake.frees.count, 1, "the string is freed once")
+    }
+
+    /// A DPNS registration is the first write of several steps: up to three,
+    /// in the order sent, as `dpns_registration_evidence` in
+    /// `rs-platform-wallet/src/wallet/identity/network/dpns.rs` writes them.
+    func testShouldReadTheStepsOfADpnsRegistrationInTheOrderSent() throws {
+        // A pending preorder about to expire deleted first, then the preorder
+        // and the domain.
+        let three = try WalletWriteEvidence.decode(json: Self.evidenceJSON(
+            Self.waitedStep("dpns_expiring_preorder_delete"),
+            Self.waitedStep("dpns_preorder"),
+            Self.waitedStep("dpns_domain")))
+        XCTAssertEqual(three.steps.map(\.step), [.dpnsExpiringPreorderDelete, .dpnsPreorder, .dpnsDomain])
+        XCTAssertEqual(three.steps.map(\.wait), Array(repeating: .waited(Self.wait), count: 3))
+
+        // No delete was sent: the preorder and the domain.
+        let two = try WalletWriteEvidence.decode(json: Self.evidenceJSON(
+            Self.waitedStep("dpns_preorder"),
+            Self.waitedStep("dpns_domain")))
+        XCTAssertEqual(two.steps.map(\.step), [.dpnsPreorder, .dpnsDomain])
+        XCTAssertNil(two.waitEvidence(for: .dpnsExpiringPreorderDelete), "no such step")
+        XCTAssertEqual(two.waitEvidence(for: .dpnsDomain), Self.wait)
+
+        // A pending preorder an earlier registration left, revealed again:
+        // this call sent no preorder and waited for none.
+        let adopted = try WalletWriteEvidence.decode(json: Self.evidenceJSON(
+            Self.absentStep("dpns_preorder", Self.adopted),
+            Self.waitedStep("dpns_domain")))
+        XCTAssertEqual(adopted.steps, [
+            WalletWriteStepEvidence(step: .dpnsPreorder, wait: .absent(.earlierResultAdopted)),
+            WalletWriteStepEvidence(step: .dpnsDomain, wait: .waited(Self.wait)),
+        ])
+        XCTAssertNil(adopted.waitEvidence(for: .dpnsPreorder))
+        XCTAssertEqual(adopted.waitEvidence(for: .dpnsDomain), Self.wait)
     }
 
     /// An app transition whose wait returned no verified result, proved by

@@ -241,6 +241,26 @@ pub enum WriteStep {
     FeeShareOfferWithdrawal,
     /// The purchase of fee shares another identity offers.
     FeeSharePurchase,
+    /// The transfer of credits from Platform addresses to Platform addresses.
+    AddressFundsTransfer,
+    /// The withdrawal of credits from Platform addresses to a Core address.
+    AddressCreditWithdrawal,
+    /// The funding of Platform addresses from an asset lock.
+    AddressFundingFromAssetLock,
+    /// The shield of credits from Platform addresses into the shielded pool.
+    Shield,
+    /// The shield of credits from an identity's balance into the shielded pool.
+    ShieldFromIdentity,
+    /// The transfer of credits inside the shielded pool, a tip included.
+    ShieldedTransfer,
+    /// The unshield of credits from the shielded pool to a Platform address.
+    Unshield,
+    /// The withdrawal of credits from the shielded pool to a Core address.
+    ShieldedWithdrawal,
+    /// The identity create paid from the shielded pool.
+    IdentityCreateFromShieldedPool,
+    /// The identity top-up paid from the shielded pool.
+    IdentityTopUpFromShieldedPool,
 }
 
 impl WriteStep {
@@ -290,6 +310,16 @@ impl WriteStep {
             Self::FeeShareOffer => "fee_share_offer",
             Self::FeeShareOfferWithdrawal => "fee_share_offer_withdrawal",
             Self::FeeSharePurchase => "fee_share_purchase",
+            Self::AddressFundsTransfer => "address_funds_transfer",
+            Self::AddressCreditWithdrawal => "address_credit_withdrawal",
+            Self::AddressFundingFromAssetLock => "address_funding_from_asset_lock",
+            Self::Shield => "shield",
+            Self::ShieldFromIdentity => "shield_from_identity",
+            Self::ShieldedTransfer => "shielded_transfer",
+            Self::Unshield => "unshield",
+            Self::ShieldedWithdrawal => "shielded_withdrawal",
+            Self::IdentityCreateFromShieldedPool => "identity_create_from_shielded_pool",
+            Self::IdentityTopUpFromShieldedPool => "identity_top_up_from_shielded_pool",
         }
     }
 }
@@ -452,6 +482,16 @@ pub(crate) mod test_steps {
             WriteStep::FeeShareOffer,
             WriteStep::FeeShareOfferWithdrawal,
             WriteStep::FeeSharePurchase,
+            WriteStep::AddressFundsTransfer,
+            WriteStep::AddressCreditWithdrawal,
+            WriteStep::AddressFundingFromAssetLock,
+            WriteStep::Shield,
+            WriteStep::ShieldFromIdentity,
+            WriteStep::ShieldedTransfer,
+            WriteStep::Unshield,
+            WriteStep::ShieldedWithdrawal,
+            WriteStep::IdentityCreateFromShieldedPool,
+            WriteStep::IdentityTopUpFromShieldedPool,
         ];
         for step in &all {
             match step {
@@ -497,7 +537,17 @@ pub(crate) mod test_steps {
                 | WriteStep::FeeShareTransfer
                 | WriteStep::FeeShareOffer
                 | WriteStep::FeeShareOfferWithdrawal
-                | WriteStep::FeeSharePurchase => {}
+                | WriteStep::FeeSharePurchase
+                | WriteStep::AddressFundsTransfer
+                | WriteStep::AddressCreditWithdrawal
+                | WriteStep::AddressFundingFromAssetLock
+                | WriteStep::Shield
+                | WriteStep::ShieldFromIdentity
+                | WriteStep::ShieldedTransfer
+                | WriteStep::Unshield
+                | WriteStep::ShieldedWithdrawal
+                | WriteStep::IdentityCreateFromShieldedPool
+                | WriteStep::IdentityTopUpFromShieldedPool => {}
             }
         }
         all

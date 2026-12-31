@@ -21,6 +21,12 @@ pub struct DPPStateTransitionVersions {
     /// `P2pkh` and `P2sh`. An address of a refused type stays spendable as an input.
     pub deprecated_output_address_types: OptionalFeatureVersion,
     pub max_address_fee_strategies: u16,
+    /// What a balance pre-check asks a payer to hold for the fee of a state transition, read by
+    /// `min_fee_with_user_fee_increase` and by the pre-checks built on it: 0 the minimum fee of
+    /// the transition alone, 1 (protocol version 16) that minimum raised by the
+    /// `user_fee_increase` its sender chose. The batch reads its own version
+    /// (`identity_minimum_balance_pre_check`), whose generations 1 and 2 raise their minimum.
+    pub min_fee_with_user_fee_increase: FeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]

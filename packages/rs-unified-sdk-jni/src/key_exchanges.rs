@@ -35,7 +35,7 @@ use zeroize::Zeroizing;
 use {
     crate::dashpay::opt_jstring_to_cstring,
     crate::narrow::{jint_u32, jint_u8},
-    crate::support::hand_back_sent_request,
+    crate::support::{contact_send_longs, hand_back_sent_request},
     jni::objects::JString,
     platform_wallet_ffi::{
         platform_wallet_manager_accept_contact_request_v2,
@@ -467,7 +467,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_se
         if take_pwffi_error(env, result) {
             return ptr::null_mut();
         }
-        hand_back_sent_request(env, request, outcome)
+        hand_back_sent_request(env, &contact_send_longs(request, outcome))
     })
 }
 
@@ -533,7 +533,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_se
         if take_pwffi_error(env, result) {
             return ptr::null_mut();
         }
-        hand_back_sent_request(env, request, outcome)
+        hand_back_sent_request(env, &contact_send_longs(request, outcome))
     })
 }
 

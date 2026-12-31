@@ -115,7 +115,7 @@ async fn create(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &Store,
     key: IdentityPublicKey,
-) -> WalletResult<(Identifier, Identity)> {
+) -> WalletResult<Written<(Identifier, Identity)>> {
     let in_creation = IdentityPublicKeyInCreation::from(&key);
     create_with_pairs(sdk, store, vec![(key, in_creation)]).await
 }
@@ -124,7 +124,7 @@ async fn create_with_pairs(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &Store,
     public_keys: Vec<(IdentityPublicKey, IdentityPublicKeyInCreation)>,
-) -> WalletResult<(Identifier, Identity)> {
+) -> WalletResult<Written<(Identifier, Identity)>> {
     create_with_fallback(sdk, store, public_keys, PlatformAddress::P2pqkh([0x11; 32])).await
 }
 
@@ -133,7 +133,7 @@ async fn create_with_fallback(
     store: &Store,
     public_keys: Vec<(IdentityPublicKey, IdentityPublicKeyInCreation)>,
     fallback: PlatformAddress,
-) -> WalletResult<(Identifier, Identity)> {
+) -> WalletResult<Written<(Identifier, Identity)>> {
     let keys = fixtures::orchard_keys(&[0x42; 32], 0);
     identity_create_from_shielded_pool(
         sdk,

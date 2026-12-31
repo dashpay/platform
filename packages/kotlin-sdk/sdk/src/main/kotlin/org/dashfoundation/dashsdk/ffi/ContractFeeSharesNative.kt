@@ -22,6 +22,11 @@ package org.dashfoundation.dashsdk.ffi
  * Nothing is checked here or in the bridge beyond what the C types can hold: 0 shares, a
  * price of 0 and a transfer to the sender are Rust's to refuse. Errors throw
  * [DashSDKException].
+ *
+ * The wallet writes take the evidence of their waits as `CreditsNative` does
+ * (`rs-unified-sdk-jni/src/wait_result.rs`): each takes `waitResultOut`, null
+ * for none or a one-element array that receives the text on success. No text
+ * means none was asked for or none was written.
  */
 internal object ContractFeeSharesNative {
 
@@ -47,7 +52,7 @@ internal object ContractFeeSharesNative {
     /** One seller's open offer; null when it has none (`dash_sdk_contract_get_fee_share_offer`). */
     external fun getOffer(sdk: Long, contractId: String, sellerId: String): String?
 
-    /** `platform_wallet_contract_fee_share_transfer`. */
+    /** `platform_wallet_contract_fee_share_transfer_with_wait_result`. */
     external fun transfer(
         walletHandle: Long,
         senderIdentityId: ByteArray,
@@ -55,9 +60,10 @@ internal object ContractFeeSharesNative {
         recipientIdentityId: ByteArray,
         shares: Long,
         signerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): String
 
-    /** `platform_wallet_contract_fee_share_offer`. */
+    /** `platform_wallet_contract_fee_share_offer_with_wait_result`. */
     external fun offer(
         walletHandle: Long,
         sellerIdentityId: ByteArray,
@@ -65,17 +71,22 @@ internal object ContractFeeSharesNative {
         shares: Long,
         pricePerShare: Long,
         signerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): String
 
-    /** `platform_wallet_contract_fee_share_withdraw_offer`. */
+    /** `platform_wallet_contract_fee_share_withdraw_offer_with_wait_result`. */
     external fun withdrawOffer(
         walletHandle: Long,
         sellerIdentityId: ByteArray,
         contractId: ByteArray,
         signerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): String
 
-    /** `platform_wallet_contract_fee_share_purchase`; [totalAgreedPrice] is the caller's own limit. */
+    /**
+     * `platform_wallet_contract_fee_share_purchase_with_wait_result`; [totalAgreedPrice] is the
+     * caller's own limit.
+     */
     external fun purchase(
         walletHandle: Long,
         buyerIdentityId: ByteArray,
@@ -84,5 +95,6 @@ internal object ContractFeeSharesNative {
         shares: Long,
         totalAgreedPrice: Long,
         signerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): String
 }

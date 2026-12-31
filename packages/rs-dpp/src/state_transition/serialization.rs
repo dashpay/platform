@@ -755,7 +755,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn document_batch_transition_10_created_documents_ser_de() {
+    fn document_batch_transition_created_documents_ser_de() {
         let platform_version = PlatformVersion::latest();
 
         let mut nonces = BTreeMap::new();
@@ -768,6 +768,11 @@ pub(super) mod tests {
         .unwrap();
         let documents = documents
             .iter()
+            .take(usize::from(
+                platform_version
+                    .system_limits
+                    .max_transitions_in_documents_batch,
+            ))
             .map(|extended_document| {
                 let document = extended_document.document().clone();
                 let data_contract = extended_document.data_contract();

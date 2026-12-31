@@ -9,7 +9,9 @@
  * (their fields are those of the public type named in the function's doc
  * comment in `dashpay.ts`), required numbers are nullable (native refuses
  * `null`), results are plain shapes, and every promise rejects with code
- * `NATIVE_ERROR_CODE` and the `DashSdkErrorInfo` fields.
+ * `NATIVE_ERROR_CODE` and the `DashSdkErrorInfo` fields. A `...WithWaitResult`
+ * method resolves with a `WalletWriteResult` of `tokens.ts`, a union codegen
+ * cannot declare, so its result is an `UnsafeObject`.
  */
 import type { CodegenTypes, TurboModule } from 'react-native';
 import { TurboModuleRegistry } from 'react-native';
@@ -95,6 +97,23 @@ export type NativeShownContactCode = {
   kind: string;
   validUntil: number;
   recorded: boolean;
+};
+
+/** Plain shape of `MissingShieldedAddress`. */
+export type NativeMissingShieldedAddress = {
+  reason: string;
+  isExpected: boolean;
+};
+
+/** Plain shape of `ContactRequestResult`. */
+export type NativeContactRequestResult = {
+  outcome: string;
+  missingShieldedAddress: NativeMissingShieldedAddress | null;
+};
+
+/** Plain shape of `AcceptedContactRequest`. */
+export type NativeAcceptedContactRequest = {
+  missingShieldedAddress: NativeMissingShieldedAddress | null;
 };
 
 /** Plain shape of `KeyExchangeRequestFromCode`. */
@@ -196,7 +215,8 @@ export interface Spec extends TurboModule {
     senderIdentityId: string,
     uri: string,
     intent: string,
-  ): Promise<string>;
+    shieldedAddress: string | null,
+  ): Promise<NativeContactRequestResult>;
   showContactCode(
     managerId: string,
     walletId: string,
@@ -266,13 +286,15 @@ export interface Spec extends TurboModule {
     ourIdentityId: string,
     senderIdentityId: string,
     account: number | null,
-  ): Promise<void>;
+    shieldedAddress: string | null,
+  ): Promise<NativeAcceptedContactRequest>;
   acceptPublicContactRequest(
     managerId: string,
     walletId: string,
     ourIdentityId: string,
     senderIdentityId: string,
-  ): Promise<void>;
+    shieldedAddress: string | null,
+  ): Promise<NativeAcceptedContactRequest>;
   privateContactReadiness(
     managerId: string,
     walletId: string,
@@ -314,11 +336,21 @@ export interface Spec extends TurboModule {
   invitations(managerId: string, walletId: string): Promise<Array<NativeStoredInvitation>>;
   claimInvitation(managerId: string, walletId: string, args: CodegenTypes.UnsafeObject): Promise<string>;
   reclaimInvitationAsTopUp(managerId: string, walletId: string, args: CodegenTypes.UnsafeObject): Promise<string>;
+  reclaimInvitationAsTopUpWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   reclaimInvitationAsNewIdentity(
     managerId: string,
     walletId: string,
     args: CodegenTypes.UnsafeObject,
   ): Promise<string>;
+  reclaimInvitationAsNewIdentityWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
 }
 
 export default TurboModuleRegistry.getEnforcing<Spec>('DashSdkDashPay');

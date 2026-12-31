@@ -50,8 +50,26 @@ use crate::wallet::PlatformWallet;
 /// One that could not keeps the record open at any age: a lookup by hash
 /// that failed for a reason that may pass ([`HashLookups::MayYetAnswer`]), or
 /// a handler that read state from before the consuming block
-/// ([`Attribution::ReadBehind`]).
+/// ([`Attribution::ReadBehind`]). Nor does the look that is the first to find
+/// the inputs consumed end it ([`ATTRIBUTION_RECHECK_GAP`]).
 pub(crate) const ATTRIBUTION_WINDOW: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// How long after a look first found the inputs of an operation consumed,
+/// with nothing to show by what, another look may close it as
+/// [`OperationState::Unattributed`].
+///
+/// The bytes of an operation older than [`ATTRIBUTION_WINDOW`] can execute
+/// only now: they are sent again whenever they are due. The node asked for
+/// their hash may be behind the block, or not have indexed it yet, while
+/// another proves the inputs consumed. Its answer is no failure, so nothing
+/// tells it from the answer of a node that knows the whole chain. "On a later
+/// look" is not enough: a request for the same operation looks at once,
+/// whatever the resume loop's schedule says, and may ask the same node a
+/// second later.
+///
+/// The engine notes the first such look in memory. A restart starts the gap
+/// again, which only keeps the record open for longer.
+pub(crate) const ATTRIBUTION_RECHECK_GAP: Duration = Duration::from_secs(10 * 60);
 
 /// The proved reads the resolver decides from. The production source is the
 /// SDK; the engine's tests script one.
@@ -120,7 +138,8 @@ pub(crate) enum Resolution {
     /// Its inputs are consumed, so it can no longer execute, and nothing
     /// shows yet whether it did. The record stays open and keeps its
     /// intent key and gates, so a later resolution can still prove it; past
-    /// [`ATTRIBUTION_WINDOW`] a look that could have attributed it, and did
+    /// [`ATTRIBUTION_WINDOW`], and [`ATTRIBUTION_RECHECK_GAP`] after the first
+    /// look that found this, a look that could have attributed it, and did
     /// not, closes it as [`OperationState::Unattributed`].
     NotYetAttributed {
         /// The height by which its inputs were consumed.
@@ -483,7 +502,7 @@ impl Outbox {
             } => (failed, without_result, lookups),
         };
         let Some(failure @ PaidFailure { height, code }) = failed else {
-            return Self::judge(source, context, record, lookups).await;
+            return self.judge(source, context, record, lookups).await;
         };
         let failed_paid = OperationState::FailedPaid { height, code };
         // An attempt that was handed to no node (the process stopped before
@@ -496,7 +515,7 @@ impl Outbox {
         if !another_may_execute {
             return Ok(Finding::Outcome(failed_paid));
         }
-        Ok(match Self::judge(source, context, record, lookups).await? {
+        Ok(match self.judge(source, context, record, lookups).await? {
             // No attempt executed and none can: what is known of the
             // operation is the failure it paid for, with the code its block
             // gives.
@@ -632,6 +651,7 @@ impl Outbox {
     /// attempt is known to have executed. `lookups` says whether the lookups
     /// by hash that found none could have.
     async fn judge(
+        &self,
         source: &impl OutcomeSource,
         context: HandlerContext<'_>,
         record: &PendingOperation,
@@ -664,7 +684,7 @@ impl Outbox {
                     Attribution::FailedPaid { by_height } => failed_paid_by(by_height),
                     // The engine's own read already gave the height.
                     Attribution::Unknown | Attribution::InputConsumed { .. } => {
-                        return Ok(consumed_unattributed(record, consumed_by_height, lookups))
+                        return Ok(self.consumed_unattributed(record, consumed_by_height, lookups))
                     }
                     // The handler looked at state from before the block that
                     // consumed the inputs: not a look the wait may end on.
@@ -694,13 +714,46 @@ impl Outbox {
                     // consumed: as when the engine's own read finds it so
                     // and the handler cannot tell by what.
                     Attribution::InputConsumed { by_height } => {
-                        return Ok(consumed_unattributed(record, by_height, lookups))
+                        return Ok(self.consumed_unattributed(record, by_height, lookups))
                     }
                 }
             }
             Err(error) => return Err(ResolveError::Source(error)),
         };
         Ok(Finding::Outcome(outcome))
+    }
+
+    /// What is found of an operation whose inputs are consumed with nothing
+    /// to show by what: asked about again while [`ATTRIBUTION_WINDOW`] lasts,
+    /// then closed as [`OperationState::Unattributed`].
+    ///
+    /// It is closed only by a look whose lookups by hash gave all the answer
+    /// they can, and not before [`ATTRIBUTION_RECHECK_GAP`] has passed since
+    /// the first look that found this. The record may be older than the
+    /// window the first time it is looked at (a process that stopped after
+    /// sending and starts a day later), and a lookup that timed out, or was
+    /// answered by a node behind the block, then says nothing of whether an
+    /// attempt is in a block: closing on it would free the intent key of an
+    /// operation that may have executed, and the same request could pay
+    /// again.
+    fn consumed_unattributed(
+        &self,
+        record: &PendingOperation,
+        consumed_by_height: u64,
+        lookups: HashLookups,
+    ) -> Finding {
+        let at = now();
+        let first_found = self.note_found_consumed(record.id, at);
+        let wait_is_over = at.saturating_sub(record.created_at) >= ATTRIBUTION_WINDOW.as_secs()
+            && at.saturating_sub(first_found) >= ATTRIBUTION_RECHECK_GAP.as_secs();
+        match lookups {
+            HashLookups::Final if wait_is_over => {
+                Finding::Outcome(OperationState::Unattributed { consumed_by_height })
+            }
+            HashLookups::Final | HashLookups::MayYetAnswer => {
+                Finding::NotYetAttributed { consumed_by_height }
+            }
+        }
     }
 }
 
@@ -710,32 +763,6 @@ fn failed_paid_by(height: u64) -> OperationState {
     OperationState::FailedPaid {
         height,
         code: PAID_FAILURE_CODE_NOT_KNOWN,
-    }
-}
-
-/// What is found of an operation whose inputs are consumed with nothing to
-/// show by what: asked about again while [`ATTRIBUTION_WINDOW`] lasts, then
-/// closed as [`OperationState::Unattributed`].
-///
-/// It is closed only by a look whose lookups by hash gave all the answer
-/// they can. The record may be older than the window the first time it is
-/// looked at (a process that stopped after sending and starts a day later),
-/// and a lookup that timed out then says nothing of whether an attempt is in
-/// a block: closing on it would free the intent key of an operation that may
-/// have executed, and the same request could pay again.
-fn consumed_unattributed(
-    record: &PendingOperation,
-    consumed_by_height: u64,
-    lookups: HashLookups,
-) -> Finding {
-    let wait_is_over = now().saturating_sub(record.created_at) >= ATTRIBUTION_WINDOW.as_secs();
-    match lookups {
-        HashLookups::Final if wait_is_over => {
-            Finding::Outcome(OperationState::Unattributed { consumed_by_height })
-        }
-        HashLookups::Final | HashLookups::MayYetAnswer => {
-            Finding::NotYetAttributed { consumed_by_height }
-        }
     }
 }
 

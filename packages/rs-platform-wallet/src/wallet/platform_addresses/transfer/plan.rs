@@ -93,8 +93,10 @@ impl PlatformAddressWallet {
         let (candidates, p2pqkh_key_types, platform_version) = self
             .auto_select_candidates(account_index, outputs, address_signer, None)
             .await?;
-        // The transfer is refused before it is signed while a pending operation holds one of
-        // its inputs, so the preflight offers no such plan, as the plan or as the most.
+        // The transfer is refused before it is signed while a pending operation holds an address
+        // of the account. The preflight offers no plan that takes from one that is held, as the
+        // plan or as the most. One held beside the plan's is left to the transfer: it looks at
+        // the earlier operation first, and goes through when that one is settled by then.
         let not_held = |plan: TransferPlan| {
             self.ensure_no_pending_spend(plan.inputs.keys())?;
             Ok(plan)

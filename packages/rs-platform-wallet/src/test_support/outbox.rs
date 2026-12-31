@@ -16,7 +16,7 @@ use dpp::version::v15::PROTOCOL_VERSION_15;
 use crate::broadcast_outcome::test_sdks::refusal_status;
 use crate::outbox::now;
 use crate::outbox::record::{Attempt, DispatchState, NewOperation, OperationId, PendingOperation};
-use crate::outbox::resolve::OutcomeSource;
+use crate::outbox::resolve::{OutcomeSource, ATTRIBUTION_RECHECK_GAP};
 use crate::outbox::store::InsertOutcome;
 use crate::wallet::platform_wallet::PlatformWallet;
 
@@ -232,8 +232,16 @@ impl PlatformWallet {
     /// The dispatched operation `sent` recorded again as if `age` seconds ago, in place of the
     /// original: the same kind, intent key, gates and bytes under a new id.
     pub(crate) fn recorded_ago(&self, sent: PendingOperation, age: u64) -> OperationId {
+        self.outbox()
+            .store()
+            .purge_wallet(sent.wallet_id)
+            .expect("purged");
+        self.recorded_beside(sent, age)
+    }
+
+    /// [`Self::recorded_ago`], keeping the wallet's other operations.
+    pub(crate) fn recorded_beside(&self, sent: PendingOperation, age: u64) -> OperationId {
         let store = self.outbox().store();
-        store.purge_wallet(sent.wallet_id).expect("purged");
         let inserted = store
             .insert(NewOperation {
                 wallet_id: sent.wallet_id,
@@ -259,6 +267,13 @@ impl PlatformWallet {
         }
         store.claim_dispatch(id, now()).expect("claimed");
         id
+    }
+
+    /// Leave the operation `id` as if [`ATTRIBUTION_RECHECK_GAP`] had passed since a look first
+    /// found its inputs consumed with nothing to show by what.
+    pub(crate) fn pass_the_recheck_gap(&self, id: OperationId) {
+        self.outbox()
+            .found_consumed_ago(id, ATTRIBUTION_RECHECK_GAP.as_secs());
     }
 
     /// The operation `id` as the store holds it now, open or closed.

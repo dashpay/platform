@@ -3,6 +3,7 @@ use crate::changeset::{PersistenceError, PlatformWalletPersistence};
 use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
 use crate::wallet::core::WalletGeneration;
 use crate::wallet::identity::{ContactRequest, ManagedIdentity};
+use crate::wallet::ledger::WalletLedger;
 use crate::wallet::persister::WalletPersister;
 use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
 use crate::BlockTime;
@@ -21,7 +22,9 @@ use key_wallet::account::{AccountType, StandardAccountType};
 use key_wallet::bip32::ChildIndex;
 use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 use key_wallet::managed_account::transaction_record::{TransactionDirection, TransactionRecord};
-use key_wallet::transaction_checking::{TransactionContext, TransactionType};
+use key_wallet::transaction_checking::{
+    TransactionContext, TransactionType, WalletTransactionChecker,
+};
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 use key_wallet::wallet::ManagedWalletInfo;
 use key_wallet_manager::WalletManager;
@@ -94,10 +97,32 @@ pub(crate) fn asset_lock_of(
 
 /// The wallet has seen the InstantSend lock of `transaction`, which its first BIP44 account paid.
 pub(crate) fn see_instant_lock(wallet: &mut ManagedWalletInfo, transaction: Transaction) {
+    let locked = TransactionContext::InstantSend(InstantLock::default());
+    see_transaction(wallet, transaction, locked);
+}
+
+/// SPV hands `transaction` to the wallet, which records it and sweeps what it beats.
+pub(crate) async fn observe(
+    ledger: &WalletLedger,
+    transaction: &Transaction,
+    context: TransactionContext,
+) {
+    let mut state = ledger.write().await.unwrap();
+    let (wallet, info) = state.wallet_mut_and_info_mut();
+    info.check_core_transaction(transaction, context, wallet, true, true)
+        .await;
+}
+
+/// The wallet holds `transaction`, which its first BIP44 account paid, as seen in `context`.
+pub(crate) fn see_transaction(
+    wallet: &mut ManagedWalletInfo,
+    transaction: Transaction,
+    context: TransactionContext,
+) {
     let record = TransactionRecord::new(
         transaction,
         BIP44,
-        TransactionContext::InstantSend(InstantLock::default()),
+        context,
         TransactionType::AssetLock,
         TransactionDirection::Outgoing,
         Vec::new(),

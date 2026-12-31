@@ -186,55 +186,55 @@ final class ShieldedSpendAdmissionTests: XCTestCase {
                 out?.pointee.kind = ShieldedSpendKind.withdrawal.rawValue
                 return result
             },
-            transfer: { h, w, _, _, _, _, _ in r.enter("transfer", handle: h, walletId: w) },
-            transferWithPlan: { h, w, _, _, _, _, _, _ in
+            transfer: { h, w, _, _, _, _, _, _ in r.enter("transfer", handle: h, walletId: w) },
+            transferWithPlan: { h, w, _, _, _, _, _, _, _ in
                 r.enter("transferWithPlan", handle: h, walletId: w)
             },
-            shield: { h, w, _, _, _, _ in r.enter("shield", handle: h, walletId: w) },
-            shieldFromIdentity: { h, w, _, _, _, _, newBalance in
+            shield: { h, w, _, _, _, _, _ in r.enter("shield", handle: h, walletId: w) },
+            shieldFromIdentity: { h, w, _, _, _, _, newBalance, _ in
                 let result = r.enter("shieldFromIdentity", handle: h, walletId: w)
                 newBalance?.pointee = 7
                 return result
             },
-            shieldToRecipient: { h, w, _, _, _, _, _, _ in
+            shieldToRecipient: { h, w, _, _, _, _, _, _, _ in
                 r.enter("shieldToRecipient", handle: h, walletId: w)
             },
-            shieldWithP2pqkh: { h, w, _, _, _, _, _ in
+            shieldWithP2pqkh: { h, w, _, _, _, _, _, _ in
                 r.enter("shieldWithP2pqkh", handle: h, walletId: w)
             },
-            shieldToRecipientWithP2pqkh: { h, w, _, _, _, _, _, _, _ in
+            shieldToRecipientWithP2pqkh: { h, w, _, _, _, _, _, _, _, _ in
                 r.enter("shieldToRecipientWithP2pqkh", handle: h, walletId: w)
             },
-            shieldWithinFeeLimit: { h, w, _, _, _, _, _ in
+            shieldWithinFeeLimit: { h, w, _, _, _, _, _, _ in
                 r.enter("shieldWithinFeeLimit", handle: h, walletId: w)
             },
-            shieldToRecipientWithinFeeLimit: { h, w, _, _, _, _, _, _, _ in
+            shieldToRecipientWithinFeeLimit: { h, w, _, _, _, _, _, _, _, _ in
                 r.enter("shieldToRecipientWithinFeeLimit", handle: h, walletId: w)
             },
-            shieldWithP2pqkhWithinFeeLimit: { h, w, _, _, _, _, _, _ in
+            shieldWithP2pqkhWithinFeeLimit: { h, w, _, _, _, _, _, _, _ in
                 r.enter("shieldWithP2pqkhWithinFeeLimit", handle: h, walletId: w)
             },
-            shieldToRecipientWithP2pqkhWithinFeeLimit: { h, w, _, _, _, _, _, _, _, _ in
+            shieldToRecipientWithP2pqkhWithinFeeLimit: { h, w, _, _, _, _, _, _, _, _, _ in
                 r.enter("shieldToRecipientWithP2pqkhWithinFeeLimit", handle: h, walletId: w)
             },
-            unshield: { h, w, _, _, _, _ in r.enter("unshield", handle: h, walletId: w) },
-            unshieldWithPlan: { h, w, _, _, _, _, _ in
+            unshield: { h, w, _, _, _, _, _ in r.enter("unshield", handle: h, walletId: w) },
+            unshieldWithPlan: { h, w, _, _, _, _, _, _ in
                 r.enter("unshieldWithPlan", handle: h, walletId: w)
             },
-            identityTopUpFromPool: { h, w, _, _, _, _ in
+            identityTopUpFromPool: { h, w, _, _, _, _, _ in
                 r.enter("identityTopUpFromPool", handle: h, walletId: w)
             },
-            identityTopUpFromPoolWithPlan: { h, w, _, _, _, _, _ in
+            identityTopUpFromPoolWithPlan: { h, w, _, _, _, _, _, _ in
                 r.enter("identityTopUpFromPoolWithPlan", handle: h, walletId: w)
             },
             tokenPurchaseFromPool: { h, w, _, _, _, _, _, _ in
                 r.enter("tokenPurchaseFromPool", handle: h, walletId: w)
             },
-            withdraw: { h, w, _, _, _, _, _ in r.enter("withdraw", handle: h, walletId: w) },
-            withdrawWithPlan: { h, w, _, _, _, _, _, _ in
+            withdraw: { h, w, _, _, _, _, _, _ in r.enter("withdraw", handle: h, walletId: w) },
+            withdrawWithPlan: { h, w, _, _, _, _, _, _, _ in
                 r.enter("withdrawWithPlan", handle: h, walletId: w)
             },
-            identityCreateFromPool: { h, w, _, _, _, _, _, _, _, _, _, outIdentityId in
+            identityCreateFromPool: { h, w, _, _, _, _, _, _, _, _, _, outIdentityId, _ in
                 let result = r.enter("identityCreateFromPool", handle: h, walletId: w)
                 if let outIdentityId {
                     UnsafeMutableRawBufferPointer(start: outIdentityId, count: 32)
@@ -393,6 +393,112 @@ final class ShieldedSpendAdmissionTests: XCTestCase {
                     denomination: 1, sendToAddressOnCreationFailure: Data(repeating: 4, count: 21),
                     identitySigner: signer)
                 XCTAssertEqual(identityId, Data(repeating: 9, count: 32), "the new identity id must be returned")
+            },
+            // Each `...WithWaitResult` form runs the body of its plain form,
+            // so it is admitted, and refused during shutdown, the same way.
+            Spend(wrapper: "shieldedTransferWithWaitResult(plan:)", native: "transferWithPlan") { m in
+                _ = try await m.shieldedTransferWithWaitResult(
+                    walletId: wid, resolver: resolver, recipientRaw43: raw43, amount: 1,
+                    plan: plan(.transfer))
+            },
+            Spend(wrapper: "shieldedUnshieldWithWaitResult(plan:)", native: "unshieldWithPlan") { m in
+                _ = try await m.shieldedUnshieldWithWaitResult(
+                    walletId: wid, resolver: resolver, toPlatformAddress: "tdash1test", amount: 1,
+                    plan: plan(.unshield))
+            },
+            Spend(
+                wrapper: "shieldedIdentityTopUpFromPoolWithWaitResult(plan:)",
+                native: "identityTopUpFromPoolWithPlan"
+            ) { m in
+                _ = try await m.shieldedIdentityTopUpFromPoolWithWaitResult(
+                    walletId: wid, resolver: resolver, identityId: id32, amount: 1,
+                    plan: plan(.identityTopUp))
+            },
+            Spend(wrapper: "shieldedWithdrawWithWaitResult(plan:)", native: "withdrawWithPlan") { m in
+                let planned = plan(.withdrawal)
+                _ = try await m.shieldedWithdrawWithWaitResult(
+                    walletId: wid, resolver: resolver, toCoreAddress: "yTestAddress", amount: 1,
+                    coreFeePerByte: planned.coreFeePerByte, plan: planned)
+            },
+            Spend(wrapper: "shieldedTransferWithWaitResult", native: "transfer") { m in
+                _ = try await m.shieldedTransferWithWaitResult(
+                    walletId: wid, resolver: resolver, recipientRaw43: raw43, amount: 1, memo: "hi")
+            },
+            Spend(wrapper: "shieldedShieldWithWaitResult", native: "shield") { m in
+                _ = try await m.shieldedShieldWithWaitResult(walletId: wid, amount: 1, addressSigner: signer)
+            },
+            Spend(wrapper: "shieldedShieldFromIdentityWithWaitResult", native: "shieldFromIdentity") { m in
+                let written = try await m.shieldedShieldFromIdentityWithWaitResult(
+                    walletId: wid, identityId: id32, amount: 1, identitySigner: signer)
+                XCTAssertEqual(written.value, 7, "the proven balance must be returned")
+            },
+            Spend(wrapper: "shieldedShieldToRecipientWithWaitResult", native: "shieldToRecipient") { m in
+                _ = try await m.shieldedShieldToRecipientWithWaitResult(
+                    walletId: wid, recipientRaw43: raw43, amount: 1, addressSigner: signer)
+            },
+            Spend(wrapper: "shieldedShieldWithP2pqkhWithWaitResult", native: "shieldWithP2pqkh") { m in
+                _ = try await m.shieldedShieldWithP2pqkhWithWaitResult(
+                    walletId: wid, amount: 1, addressSigner: signer)
+            },
+            Spend(
+                wrapper: "shieldedShieldToRecipientWithP2pqkhWithWaitResult",
+                native: "shieldToRecipientWithP2pqkh"
+            ) { m in
+                _ = try await m.shieldedShieldToRecipientWithP2pqkhWithWaitResult(
+                    walletId: wid, recipientRaw43: raw43, amount: 1, addressSigner: signer)
+            },
+            Spend(
+                wrapper: "shieldedShieldWithWaitResult(maxFeeCredits:)", native: "shieldWithinFeeLimit"
+            ) { m in
+                _ = try await m.shieldedShieldWithWaitResult(
+                    walletId: wid, amount: 1, maxFeeCredits: 2, addressSigner: signer)
+            },
+            Spend(
+                wrapper: "shieldedShieldToRecipientWithWaitResult(maxFeeCredits:)",
+                native: "shieldToRecipientWithinFeeLimit"
+            ) { m in
+                _ = try await m.shieldedShieldToRecipientWithWaitResult(
+                    walletId: wid, recipientRaw43: raw43, amount: 1, maxFeeCredits: 2,
+                    addressSigner: signer)
+            },
+            Spend(
+                wrapper: "shieldedShieldWithP2pqkhWithWaitResult(maxFeeCredits:)",
+                native: "shieldWithP2pqkhWithinFeeLimit"
+            ) { m in
+                _ = try await m.shieldedShieldWithP2pqkhWithWaitResult(
+                    walletId: wid, amount: 1, maxFeeCredits: 2, addressSigner: signer)
+            },
+            Spend(
+                wrapper: "shieldedShieldToRecipientWithP2pqkhWithWaitResult(maxFeeCredits:)",
+                native: "shieldToRecipientWithP2pqkhWithinFeeLimit"
+            ) { m in
+                _ = try await m.shieldedShieldToRecipientWithP2pqkhWithWaitResult(
+                    walletId: wid, recipientRaw43: raw43, amount: 1, maxFeeCredits: 2,
+                    addressSigner: signer)
+            },
+            Spend(wrapper: "shieldedUnshieldWithWaitResult", native: "unshield") { m in
+                _ = try await m.shieldedUnshieldWithWaitResult(
+                    walletId: wid, resolver: resolver, toPlatformAddress: "tdash1test", amount: 1)
+            },
+            Spend(
+                wrapper: "shieldedIdentityTopUpFromPoolWithWaitResult", native: "identityTopUpFromPool"
+            ) { m in
+                _ = try await m.shieldedIdentityTopUpFromPoolWithWaitResult(
+                    walletId: wid, resolver: resolver, identityId: id32, amount: 1)
+            },
+            Spend(wrapper: "shieldedWithdrawWithWaitResult", native: "withdraw") { m in
+                _ = try await m.shieldedWithdrawWithWaitResult(
+                    walletId: wid, resolver: resolver, toCoreAddress: "yTestAddress", amount: 1)
+            },
+            Spend(
+                wrapper: "shieldedIdentityCreateFromPoolWithWaitResult", native: "identityCreateFromPool"
+            ) { m in
+                let written = try await m.shieldedIdentityCreateFromPoolWithWaitResult(
+                    walletId: wid, resolver: resolver, identityIndex: 0, identityPubkeys: [pubkey],
+                    denomination: 1, sendToAddressOnCreationFailure: Data(repeating: 4, count: 21),
+                    identitySigner: signer)
+                XCTAssertEqual(
+                    written.value, Data(repeating: 9, count: 32), "the new identity id must be returned")
             },
             Spend(wrapper: "abandonShieldedIdentityDebit", native: "abandonIdentityDebit") { m in
                 try await m.abandonShieldedIdentityDebit(

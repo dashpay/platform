@@ -78,9 +78,19 @@ RCT_EXPORT_MODULE(DashSdkIdentities)
   [_impl registerIdentityWithFunding:managerId walletId:walletId args:args resolve:resolve reject:reject];
 }
 
+- (void)registerIdentityWithFundingWithWaitResult:(NSString *)managerId walletId:(NSString *)walletId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl registerIdentityWithFundingWithWaitResult:managerId walletId:walletId args:args resolve:resolve reject:reject];
+}
+
 - (void)registerIdentityFromAddresses:(NSString *)managerId walletId:(NSString *)walletId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
 {
   [_impl registerIdentityFromAddresses:managerId walletId:walletId args:args resolve:resolve reject:reject];
+}
+
+- (void)registerIdentityFromAddressesWithWaitResult:(NSString *)managerId walletId:(NSString *)walletId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl registerIdentityFromAddressesWithWaitResult:managerId walletId:walletId args:args resolve:resolve reject:reject];
 }
 
 - (void)trackedAssetLocks:(NSString *)managerId walletId:(NSString *)walletId resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
@@ -91,6 +101,11 @@ RCT_EXPORT_MODULE(DashSdkIdentities)
 - (void)resumeIdentityWithAssetLock:(NSString *)managerId walletId:(NSString *)walletId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
 {
   [_impl resumeIdentityWithAssetLock:managerId walletId:walletId args:args resolve:resolve reject:reject];
+}
+
+- (void)resumeIdentityWithAssetLockWithWaitResult:(NSString *)managerId walletId:(NSString *)walletId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl resumeIdentityWithAssetLockWithWaitResult:managerId walletId:walletId args:args resolve:resolve reject:reject];
 }
 
 // MARK: - Identities on the device
@@ -132,9 +147,19 @@ RCT_EXPORT_MODULE(DashSdkIdentities)
   [_impl topUpIdentityFromAddresses:managerId walletId:walletId identityId:identityId inputs:inputs resolve:resolve reject:reject];
 }
 
+- (void)topUpIdentityFromAddressesWithWaitResult:(NSString *)managerId walletId:(NSString *)walletId identityId:(NSString *)identityId inputs:(NSArray *)inputs resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl topUpIdentityFromAddressesWithWaitResult:managerId walletId:walletId identityId:identityId inputs:inputs resolve:resolve reject:reject];
+}
+
 - (void)topUpIdentityFromAccountAddresses:(NSString *)managerId walletId:(NSString *)walletId identityId:(NSString *)identityId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
 {
   [_impl topUpIdentityFromAccountAddresses:managerId walletId:walletId identityId:identityId args:args resolve:resolve reject:reject];
+}
+
+- (void)topUpIdentityFromAccountAddressesWithWaitResult:(NSString *)managerId walletId:(NSString *)walletId identityId:(NSString *)identityId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl topUpIdentityFromAccountAddressesWithWaitResult:managerId walletId:walletId identityId:identityId args:args resolve:resolve reject:reject];
 }
 
 - (void)topUpIdentityFromCore:(NSString *)managerId walletId:(NSString *)walletId identityId:(NSString *)identityId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
@@ -142,14 +167,29 @@ RCT_EXPORT_MODULE(DashSdkIdentities)
   [_impl topUpIdentityFromCore:managerId walletId:walletId identityId:identityId args:args resolve:resolve reject:reject];
 }
 
+- (void)topUpIdentityFromCoreWithWaitResult:(NSString *)managerId walletId:(NSString *)walletId identityId:(NSString *)identityId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl topUpIdentityFromCoreWithWaitResult:managerId walletId:walletId identityId:identityId args:args resolve:resolve reject:reject];
+}
+
 - (void)resumeTopUpWithAssetLock:(NSString *)managerId walletId:(NSString *)walletId identityId:(NSString *)identityId outPoint:(NSDictionary *)outPoint resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
 {
   [_impl resumeTopUpWithAssetLock:managerId walletId:walletId identityId:identityId outPoint:outPoint resolve:resolve reject:reject];
 }
 
+- (void)resumeTopUpWithAssetLockWithWaitResult:(NSString *)managerId walletId:(NSString *)walletId identityId:(NSString *)identityId outPoint:(NSDictionary *)outPoint resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl resumeTopUpWithAssetLockWithWaitResult:managerId walletId:walletId identityId:identityId outPoint:outPoint resolve:resolve reject:reject];
+}
+
 - (void)resumeTopUpToRecordedRecipient:(NSString *)managerId walletId:(NSString *)walletId outPoint:(NSDictionary *)outPoint resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
 {
   [_impl resumeTopUpToRecordedRecipient:managerId walletId:walletId outPoint:outPoint resolve:resolve reject:reject];
+}
+
+- (void)resumeTopUpToRecordedRecipientWithWaitResult:(NSString *)managerId walletId:(NSString *)walletId outPoint:(NSDictionary *)outPoint resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl resumeTopUpToRecordedRecipientWithWaitResult:managerId walletId:walletId outPoint:outPoint resolve:resolve reject:reject];
 }
 
 - (void)assignTopUpRecipient:(NSString *)managerId walletId:(NSString *)walletId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
@@ -162,14 +202,29 @@ RCT_EXPORT_MODULE(DashSdkIdentities)
   [_impl transferCredits:managerId walletId:walletId args:args resolve:resolve reject:reject];
 }
 
+- (void)transferCreditsWithWaitResult:(NSString *)managerId walletId:(NSString *)walletId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl transferCreditsWithWaitResult:managerId walletId:walletId args:args resolve:resolve reject:reject];
+}
+
 - (void)transferCreditsToAddresses:(NSString *)managerId walletId:(NSString *)walletId fromIdentityId:(NSString *)fromIdentityId destinations:(NSArray *)destinations resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
 {
   [_impl transferCreditsToAddresses:managerId walletId:walletId fromIdentityId:fromIdentityId destinations:destinations resolve:resolve reject:reject];
 }
 
+- (void)transferCreditsToAddressesWithWaitResult:(NSString *)managerId walletId:(NSString *)walletId fromIdentityId:(NSString *)fromIdentityId destinations:(NSArray *)destinations resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl transferCreditsToAddressesWithWaitResult:managerId walletId:walletId fromIdentityId:fromIdentityId destinations:destinations resolve:resolve reject:reject];
+}
+
 - (void)withdrawCredits:(NSString *)managerId walletId:(NSString *)walletId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
 {
   [_impl withdrawCredits:managerId walletId:walletId args:args resolve:resolve reject:reject];
+}
+
+- (void)withdrawCreditsWithWaitResult:(NSString *)managerId walletId:(NSString *)walletId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl withdrawCreditsWithWaitResult:managerId walletId:walletId args:args resolve:resolve reject:reject];
 }
 
 - (void)identityWithdrawals:(NSString *)managerId walletId:(NSString *)walletId identityId:(NSString *)identityId resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
@@ -204,6 +259,11 @@ RCT_EXPORT_MODULE(DashSdkIdentities)
   [_impl updateIdentity:managerId walletId:walletId identityId:identityId args:args resolve:resolve reject:reject];
 }
 
+- (void)updateIdentityWithWaitResult:(NSString *)managerId walletId:(NSString *)walletId identityId:(NSString *)identityId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl updateIdentityWithWaitResult:managerId walletId:walletId identityId:identityId args:args resolve:resolve reject:reject];
+}
+
 - (void)previewIdentityKeyLimitsUpdate:(NSString *)managerId walletId:(NSString *)walletId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
 {
   [_impl previewIdentityKeyLimitsUpdate:managerId walletId:walletId args:args resolve:resolve reject:reject];
@@ -212,6 +272,11 @@ RCT_EXPORT_MODULE(DashSdkIdentities)
 - (void)updateIdentityKeyLimitsAsReviewed:(NSString *)managerId walletId:(NSString *)walletId preview:(NSDictionary *)preview resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
 {
   [_impl updateIdentityKeyLimitsAsReviewed:managerId walletId:walletId preview:preview resolve:resolve reject:reject];
+}
+
+- (void)updateIdentityKeyLimitsAsReviewedWithWaitResult:(NSString *)managerId walletId:(NSString *)walletId preview:(NSDictionary *)preview resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl updateIdentityKeyLimitsAsReviewedWithWaitResult:managerId walletId:walletId preview:preview resolve:resolve reject:reject];
 }
 
 - (void)fetchKeysRemainingBudgets:(NSString *)managerId identityId:(NSString *)identityId keyIds:(NSArray *)keyIds resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject

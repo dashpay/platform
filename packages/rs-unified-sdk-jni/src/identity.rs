@@ -1822,6 +1822,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_discov
 /// `maxContestFund` is the most, in credits, the registration pays into
 /// the contest a contested name joins; `0` states the fund to join read
 /// just before the domain is submitted.
+/// Calls the `_with_wait_result` form: `waitResultOut` is null, or a
+/// `String?[1]` that receives the write's evidence JSON on success.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_registerDpnsName(
     mut env: JNIEnv,
@@ -1831,6 +1833,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_regist
     label: JString,
     max_contest_fund: jlong,
     signer_handle: jlong,
+    wait_result_out: JObjectArray,
 ) -> jni::sys::jstring {
     guard(&mut env, ptr::null_mut(), |env| {
         if max_contest_fund < 0 {
@@ -1854,14 +1857,19 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_regist
         };
 
         let mut out_full: *mut c_char = ptr::null_mut();
+        let Some(wanted) = wanted_into(env, &wait_result_out) else {
+            return ptr::null_mut();
+        };
+        let mut evidence = WaitResultOut::wallet();
         let result = unsafe {
-            platform_wallet_ffi::platform_wallet_register_dpns_name_with_signer(
+            platform_wallet_ffi::platform_wallet_register_dpns_name_with_signer_with_wait_result(
                 wallet_handle as Handle,
                 id.as_ptr(),
                 c_label.as_ptr(),
                 max_contest_fund as u64,
                 signer_handle as *mut SignerHandle,
                 &mut out_full as *mut *mut c_char,
+                evidence.slot(wanted),
             )
         };
         if take_pwffi_error(env, result) {
@@ -1882,7 +1890,11 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_regist
             .into_owned();
         unsafe { platform_wallet_ffi::platform_wallet_string_free(out_full) };
 
-        paid_jstring(env, &full)
+        {
+            let value = paid_jstring(env, &full);
+            evidence.deliver(env, &wait_result_out);
+            value
+        }
     })
 }
 
@@ -1917,7 +1929,7 @@ fn read_optional_cstring(
 
 /// Create + broadcast a new data contract owned by `ownerIdentityId`,
 /// signed via the external signer. Thin marshaler over
-/// `platform_wallet_create_data_contract_with_signer` — the whole
+/// `platform_wallet_create_data_contract_with_signer_with_wait_result` — the whole
 /// build/validate/broadcast pipeline lives in platform-wallet.
 ///
 /// `documentsSchemaJson` is required; `tokens`/`groups`/`keywords`/
@@ -1937,6 +1949,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_create
     description: JString,
     config_json: JString,
     signer_handle: jlong,
+    wait_result_out: JObjectArray,
 ) -> jbyteArray {
     guard(&mut env, ptr::null_mut(), |env| {
         let Some(owner) = read_id32(env, &owner_identity_id, "ownerIdentityId") else {
@@ -1985,8 +1998,12 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_create
         };
 
         let mut out_contract_id = [0u8; 32];
+        let Some(wanted) = wanted_into(env, &wait_result_out) else {
+            return ptr::null_mut();
+        };
+        let mut evidence = WaitResultOut::wallet();
         let result = unsafe {
-            platform_wallet_ffi::platform_wallet_create_data_contract_with_signer(
+            platform_wallet_ffi::platform_wallet_create_data_contract_with_signer_with_wait_result(
                 wallet_handle as Handle,
                 owner.as_ptr(),
                 documents_c.as_ptr(),
@@ -1997,19 +2014,22 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_create
                 opt_ptr(&config),
                 signer_handle as *mut SignerHandle,
                 out_contract_id.as_mut_ptr(),
+                evidence.slot(wanted),
             )
         };
         if take_pwffi_error(env, result) {
             return ptr::null_mut();
         }
 
-        paid_byte_array(env, &out_contract_id)
+        let contract_id = paid_byte_array(env, &out_contract_id);
+        evidence.deliver(env, &wait_result_out);
+        contract_id
     })
 }
 
 /// Update + broadcast an existing data contract owned by
 /// `ownerIdentityId`, signed via the external signer. Thin marshaler over
-/// `platform_wallet_update_data_contract_with_signer` — the wallet fetches
+/// `platform_wallet_update_data_contract_with_signer_with_wait_result` — the wallet fetches
 /// the live contract, bumps its version, and *merges* the supplied
 /// sections additively (omitted keys keep their on-chain definition), so a
 /// single-section update never wipes the rest. Mirrors the DC-04 update
@@ -2040,6 +2060,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_update
     config_json: JString,
     expected_current_version: jlong,
     signer_handle: jlong,
+    wait_result_out: JObjectArray,
 ) -> jbyteArray {
     guard(&mut env, ptr::null_mut(), |env| {
         let Some(owner) = read_id32(env, &owner_identity_id, "ownerIdentityId") else {
@@ -2096,8 +2117,12 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_update
         };
 
         let mut out_contract_id = [0u8; 32];
+        let Some(wanted) = wanted_into(env, &wait_result_out) else {
+            return ptr::null_mut();
+        };
+        let mut evidence = WaitResultOut::wallet();
         let result = unsafe {
-            platform_wallet_ffi::platform_wallet_update_data_contract_with_signer(
+            platform_wallet_ffi::platform_wallet_update_data_contract_with_signer_with_wait_result(
                 wallet_handle as Handle,
                 owner.as_ptr(),
                 contract.as_ptr(),
@@ -2110,13 +2135,16 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_update
                 expected_current_version,
                 signer_handle as *mut SignerHandle,
                 out_contract_id.as_mut_ptr(),
+                evidence.slot(wanted),
             )
         };
         if take_pwffi_error(env, result) {
             return ptr::null_mut();
         }
 
-        paid_byte_array(env, &out_contract_id)
+        let contract_id = paid_byte_array(env, &out_contract_id);
+        evidence.deliver(env, &wait_result_out);
+        contract_id
     })
 }
 

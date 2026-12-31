@@ -171,10 +171,16 @@ class AppTransitions internal constructor(
      * broadcast. Pass [mayHaveBeenSent] as true unless this is known to be the first submission
      * of these bytes.
      *
-     * A [DashSdkError] means nothing was sent, for example because the wallet was removed. A
-     * result that could not be handed to Kotlin is [AppTransitionOutcome.Pending]; treat any
-     * other throwable the same way. After an identity update is confirmed, call
-     * [IdentityUpdates.refreshIdentity] so the wallet's own copy follows.
+     * A [DashSdkError] means nothing was sent, for example because the wallet was removed. The
+     * one that does not mean it never reaches the caller: an error whose
+     * [DashSdkError.delivery] is [PaymentDelivery.MAYBE_SENT] is returned as
+     * [AppTransitionOutcome.Pending]. That is a result that could not be handed to Kotlin, or a
+     * panic in the wallet, which is reported so where panics unwind (Android, host builds; an
+     * iOS build still ends the process). For [AppTransitionOutcome.Pending], submit the same
+     * signed bytes again with [mayHaveBeenSent] set, so that their result is looked up with a
+     * proof; do not pass false for these bytes again, and sign no new transition for the same
+     * change before that. Treat any other throwable the same way. After an identity update is
+     * confirmed, call [IdentityUpdates.refreshIdentity] so the wallet's own copy follows.
      */
     suspend fun submit(
         walletHandle: Long,
@@ -253,8 +259,9 @@ internal object AppTransitionCodec {
 
     /**
      * [outcome] of the BLOB [submit] returns, or [AppTransitionOutcome.Pending] when it throws
-     * Rust's handback failure ([PaymentDelivery.MAYBE_SENT]): the submission ran, and only its
-     * result was lost.
+     * an error Rust classed as [PaymentDelivery.MAYBE_SENT]: its handback failure (the
+     * submission ran, and only its result was lost) or a panic in the wallet (the bytes may or
+     * may not have been sent).
      */
     inline fun submitted(submit: () -> ByteArray): AppTransitionOutcome =
         try {
