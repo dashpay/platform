@@ -4,6 +4,7 @@ use crate::write_evidence::{WriteEvidence, WriteStep, Written};
 use crate::WalletResult;
 mod account_address_registration;
 mod account_address_top_up;
+pub use account_address_top_up::BegunAddressTopUp;
 mod address_spend;
 pub(in crate::wallet) use address_spend::BegunAddressSpend;
 #[cfg(feature = "shielded")]

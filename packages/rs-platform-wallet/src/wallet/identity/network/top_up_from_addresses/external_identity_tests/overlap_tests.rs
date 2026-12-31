@@ -49,15 +49,8 @@ impl Fixture {
     /// A top-up the wallet chooses the inputs of, signed with its seed.
     async fn top_up_with_the_seed(&self) -> WalletResult<u64> {
         self.wallet
-            .top_up_identity_from_account_addresses_with_p2pqkh_seed(
-                &self.target,
-                0,
-                AMOUNT,
-                Some(1),
-                Some(Zeroizing::new(SEED)),
-                &self.signer,
-                settings(),
-            )
+            .begin_top_up_from_account_addresses(&self.target, 0, AMOUNT, Some(1))?
+            .send_with_p2pqkh_seed(Some(Zeroizing::new(SEED)), &self.signer, settings())
             .await
             .map(|topped_up| topped_up.value)
     }
@@ -255,6 +248,30 @@ async fn should_note_a_top_up_before_it_awaits_anything() {
         drop(call);
     }
     assert!(!noted());
+}
+
+/// A top-up that was begun and is dropped, as when the host has no recovery phrase to give: it
+/// held up no other one meanwhile, and nothing of it is left.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_leave_nothing_behind_of_a_top_up_that_was_only_begun() {
+    let fixture = Fixture::new(true).await;
+    let wallet = &fixture.wallet;
+    let intent = top_up_intent_key(&fixture.target);
+    let noted = || wallet.outbox().has_noted(wallet.wallet_id(), &intent);
+
+    let begun = wallet
+        .begin_top_up_from_account_addresses(&fixture.target, 0, AMOUNT, Some(1))
+        .expect("begun");
+    assert!(noted());
+    assert!(wallet.open_operations().is_empty());
+    drop(begun);
+    assert!(!noted());
+
+    let _held = wallet
+        .begin_top_up_from_account_addresses(&fixture.target, 0, AMOUNT, Some(1))
+        .expect("begun");
+    fixture.unconfirmed_top_up().await;
+    assert_eq!(fixture.signatures(), 1);
 }
 
 /// A first call that fails before its record, or that the host cancels there, paid nothing and

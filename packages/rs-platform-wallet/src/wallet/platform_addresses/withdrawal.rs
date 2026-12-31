@@ -87,6 +87,85 @@ pub struct WithdrawalPlan {
     pub max_withdrawable: Credits,
 }
 
+/// A withdrawal the wallet was asked for and has not sent yet, from
+/// [`PlatformAddressWallet::begin_withdrawal`], the only place that makes one.
+///
+/// It is to the withdrawals of the account what a [`BegunTransfer`](super::BegunTransfer) is to
+/// its transfers: one recorded from then on counts as earlier, it holds up no other call, and
+/// dropped it has sent nothing and leaves nothing behind.
+#[must_use = "a withdrawal that was begun is not sent yet"]
+pub struct BegunWithdrawal {
+    pub(super) wallet: PlatformAddressWallet,
+    pub(super) spend: BegunAddressSpend,
+    pub(super) inputs: InputSelection,
+    output_script: CoreScript,
+    core_fee_per_byte: u32,
+    fee_strategy: AddressFundsFeeStrategy,
+    max_fee_credits: Option<Credits>,
+}
+
+impl BegunWithdrawal {
+    /// Send it, signed with `address_signer` ([`PlatformAddressWallet::withdraw_within_fee_limit`]).
+    pub(super) async fn send<S: Signer<PlatformAddress> + Send + Sync>(
+        self,
+        platform_version: Option<&PlatformVersion>,
+        address_signer: &S,
+    ) -> WalletResult<Written<PlatformAddressChangeSet>> {
+        let Self {
+            wallet,
+            spend,
+            inputs,
+            output_script,
+            core_fee_per_byte,
+            fee_strategy,
+            max_fee_credits,
+        } = self;
+        if matches!(
+            inputs,
+            InputSelection::Explicit(_) | InputSelection::ExplicitWithNonces(_)
+        ) {
+            return wallet
+                .send_withdrawal(
+                    spend,
+                    inputs,
+                    output_script,
+                    core_fee_per_byte,
+                    fee_strategy,
+                    None,
+                    platform_version,
+                    address_signer,
+                )
+                .await;
+        }
+        let address_signer = NoStoredKeyAddressSigner::new(address_signer);
+        wallet
+            .send_withdrawal(
+                spend,
+                inputs,
+                output_script,
+                core_fee_per_byte,
+                fee_strategy,
+                max_fee_credits,
+                platform_version,
+                &address_signer,
+            )
+            .await
+            .map_err(|error| {
+                if address_signer.refused_a_stored_key() {
+                    stored_input_key_withdrawal_refusal()
+                } else {
+                    error
+                }
+            })
+    }
+
+    /// As [`BegunTransfer::execute_for_test`](super::BegunTransfer::execute_for_test).
+    #[cfg(any(test, feature = "test-utils"))]
+    pub async fn execute_for_test(self) {
+        self.wallet.execute_begun_for_test(self.spend).await;
+    }
+}
+
 impl PlatformAddressWallet {
     /// Withdraw platform credits to a Core L1 address.
     ///
@@ -159,36 +238,38 @@ impl PlatformAddressWallet {
         platform_version: Option<&PlatformVersion>,
         address_signer: &S,
     ) -> WalletResult<Written<PlatformAddressChangeSet>> {
-        self.withdraw_begun(
-            self.begin_withdrawal(
-                account_index,
-                &input_selection,
-                &output_script,
-                max_fee_credits,
-            )?,
+        self.begin_withdrawal(
+            account_index,
             input_selection,
             output_script,
             core_fee_per_byte,
             fee_strategy,
             max_fee_credits,
-            platform_version,
-            address_signer,
-        )
+        )?
+        .send(platform_version, address_signer)
         .await
     }
 
-    /// The first step of a withdrawal from the account, before anything is awaited for it. A
-    /// malformed one is refused here.
-    pub(super) fn begin_withdrawal(
+    /// Begin the withdrawal [`Self::withdraw_within_fee_limit`] sends, without waiting for
+    /// anything: the first step of a host that has to read the recovery phrase before it can send
+    /// one ([`BegunWithdrawal`]).
+    ///
+    /// # Errors
+    /// All of them are refusals before anything was sent: a malformed withdrawal, a wallet that
+    /// was removed, and [`PlatformWalletError::PendingOperationStore`] when the wallet's earlier
+    /// operations could not be read.
+    pub fn begin_withdrawal(
         &self,
         account_index: u32,
-        input_selection: &InputSelection,
-        output_script: &CoreScript,
+        inputs: InputSelection,
+        output_script: CoreScript,
+        core_fee_per_byte: u32,
+        fee_strategy: AddressFundsFeeStrategy,
         max_fee_credits: Option<Credits>,
-    ) -> WalletResult<BegunAddressSpend> {
+    ) -> WalletResult<BegunWithdrawal> {
         if max_fee_credits.is_some()
             && !matches!(
-                input_selection,
+                inputs,
                 InputSelection::Auto | InputSelection::AutoForAmount(_)
             )
         {
@@ -198,61 +279,19 @@ impl PlatformAddressWallet {
                     .to_string(),
             ));
         }
-        require_withdrawal_well_formed(input_selection, output_script)
+        require_withdrawal_well_formed(&inputs, &output_script)
             .map_err(PlatformWalletError::before_dispatch)?;
-        self.begin_spend(AddressSpend::Withdrawal(AddressCreditWithdrawal {
+        let spend = self.begin_spend(AddressSpend::Withdrawal(AddressCreditWithdrawal {
             account_index,
-        }))
-    }
-
-    /// [`Self::withdraw_within_fee_limit`] for the withdrawal `begun`.
-    #[allow(clippy::too_many_arguments)] // `withdraw_within_fee_limit`
-    pub(super) async fn withdraw_begun<S: Signer<PlatformAddress> + Send + Sync>(
-        &self,
-        begun: BegunAddressSpend,
-        input_selection: InputSelection,
-        output_script: CoreScript,
-        core_fee_per_byte: u32,
-        fee_strategy: AddressFundsFeeStrategy,
-        max_fee_credits: Option<Credits>,
-        platform_version: Option<&PlatformVersion>,
-        address_signer: &S,
-    ) -> WalletResult<Written<PlatformAddressChangeSet>> {
-        if matches!(
-            input_selection,
-            InputSelection::Explicit(_) | InputSelection::ExplicitWithNonces(_)
-        ) {
-            return self
-                .send_withdrawal(
-                    begun,
-                    input_selection,
-                    output_script,
-                    core_fee_per_byte,
-                    fee_strategy,
-                    None,
-                    platform_version,
-                    address_signer,
-                )
-                .await;
-        }
-        let address_signer = NoStoredKeyAddressSigner::new(address_signer);
-        self.send_withdrawal(
-            begun,
-            input_selection,
+        }))?;
+        Ok(BegunWithdrawal {
+            wallet: self.clone(),
+            spend,
+            inputs,
             output_script,
             core_fee_per_byte,
             fee_strategy,
             max_fee_credits,
-            platform_version,
-            &address_signer,
-        )
-        .await
-        .map_err(|error| {
-            if address_signer.refused_a_stored_key() {
-                stored_input_key_withdrawal_refusal()
-            } else {
-                error
-            }
         })
     }
 

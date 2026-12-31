@@ -80,6 +80,14 @@ impl PlatformWallet {
         Ok(admission)
     }
 
+    /// Record an operation of the call that arrived as executed and closed: what a call leaves
+    /// behind that ran to its end.
+    #[cfg(any(test, feature = "test-utils"))]
+    pub(super) async fn execute_arrived_for_test(&self, arrival: Arrival) {
+        let admission = self.let_in(arrival).await.expect("the wallet is there");
+        self.outbox().execute_for_test(admission);
+    }
+
     /// The part of [`Self::sign_after_earlier_operations`] that follows its turn.
     pub(super) async fn sign_admitted<T, Signed>(
         &self,

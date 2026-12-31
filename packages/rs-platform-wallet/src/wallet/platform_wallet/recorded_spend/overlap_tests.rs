@@ -17,7 +17,9 @@ use crate::test_support::overlap::{assert_waits, begin, Pause};
 use crate::test_support::prelude::*;
 use crate::wallet::identity::network::{signed_credit_transfer, signed_withdrawal};
 use crate::wallet::platform_addresses::{AddressSpend, InputSelection};
-use crate::wallet::platform_wallet::address_spend::fixture::{Fixture, ACCOUNT};
+use crate::wallet::platform_wallet::address_spend::fixture::{
+    Fixture, ACCOUNT, CORE_FEE_PER_BYTE, FEE_STRATEGY,
+};
 use crate::wallet::platform_wallet::identity_credit_spend::fixture::{
     transfer_of, withdrawal_of, Fixture as IdentityFixture, NONCE_ON_PLATFORM,
 };
@@ -223,6 +225,56 @@ async fn should_note_an_address_spend_before_it_awaits_anything() {
     for (case, spend, call) in calls {
         assert_noted_first(&fixture.wallet, spend.intent_key(), call, case).await;
     }
+}
+
+/// A spend that was begun and is dropped, as when the host has no recovery phrase to give: it held
+/// up no other one meanwhile, and nothing of it is left.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_leave_nothing_behind_of_an_address_spend_that_was_only_begun() {
+    let fixture = Fixture::new().await;
+    let wallet = &fixture.wallet;
+    let platform = wallet.platform();
+    let account_index = ACCOUNT;
+    let transfer = AddressSpend::Transfer(AddressFundsTransfer { account_index });
+    let withdrawal = AddressSpend::Withdrawal(AddressCreditWithdrawal { account_index });
+    let noted = |spend: AddressSpend| {
+        wallet
+            .outbox()
+            .has_noted(wallet.wallet_id(), &spend.intent_key())
+    };
+    let begin_transfer = || {
+        platform
+            .begin_transfer(
+                ACCOUNT,
+                fixture.first_input(),
+                fixture.outputs(),
+                FEE_STRATEGY.to_vec(),
+                None,
+            )
+            .expect("begun")
+    };
+    let begin_withdrawal = || {
+        platform
+            .begin_withdrawal(
+                ACCOUNT,
+                fixture.first_input(),
+                Fixture::core_script(),
+                CORE_FEE_PER_BYTE,
+                FEE_STRATEGY.to_vec(),
+                None,
+            )
+            .expect("begun")
+    };
+
+    let begun = (begin_transfer(), begin_withdrawal());
+    assert!(noted(transfer) && noted(withdrawal));
+    assert!(wallet.open_operations().is_empty());
+    drop(begun);
+    assert!(!noted(transfer) && !noted(withdrawal));
+
+    let _held = (begin_transfer(), begin_withdrawal());
+    fixture.transfer().await.expect_err("left unconfirmed");
+    assert_eq!(fixture.signer.asked(), 1);
 }
 
 /// A first call that fails before its record, or that the host cancels there, paid nothing and

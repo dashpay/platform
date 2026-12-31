@@ -51,6 +51,12 @@ impl PlatformWallet {
         Ok(BegunAddressSpend { spend, arrival })
     }
 
+    /// Record the spend `begun` as executed and closed.
+    #[cfg(any(test, feature = "test-utils"))]
+    pub(in crate::wallet) async fn execute_address_spend_for_test(&self, begun: BegunAddressSpend) {
+        self.execute_arrived_for_test(begun.arrival).await;
+    }
+
     /// Send the spend `begun` from `inputs`, which `sign` builds, records and signs, and wait for
     /// its result.
     ///

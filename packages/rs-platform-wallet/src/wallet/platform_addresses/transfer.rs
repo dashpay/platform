@@ -145,11 +145,87 @@ impl FeeStrategyStepByAddress {
     }
 }
 
+/// A transfer the wallet was asked for and has not sent yet, from
+/// [`PlatformAddressWallet::begin_transfer`], the only place that makes one.
+///
+/// Every other transfer from the account that is recorded from then on counts as an earlier one,
+/// also when it has executed and is closed by the time this one is sent. This one is then refused
+/// with [`PlatformWalletError::EarlierOperationExecuted`], so what the host reads in between (the
+/// recovery phrase) opens no gap in which the same payment goes out twice.
+///
+/// It holds up no other call. Dropped, it has sent nothing and leaves nothing behind.
+#[must_use = "a transfer that was begun is not sent yet"]
+pub struct BegunTransfer {
+    pub(super) wallet: PlatformAddressWallet,
+    pub(super) spend: BegunAddressSpend,
+    pub(super) inputs: InputSelection,
+    pub(super) outputs: BTreeMap<PlatformAddress, Credits>,
+    fee_strategy: AddressFundsFeeStrategy,
+    max_fee_credits: Option<Credits>,
+}
+
+impl BegunTransfer {
+    /// Send it, signed with `address_signer` ([`PlatformAddressWallet::transfer_within_fee_limit`]).
+    pub(super) async fn send<S: Signer<PlatformAddress> + Send + Sync>(
+        self,
+        platform_version: Option<&PlatformVersion>,
+        address_signer: &S,
+    ) -> WalletResult<Written<PlatformAddressChangeSet>> {
+        let Self {
+            wallet,
+            spend,
+            inputs,
+            outputs,
+            fee_strategy,
+            max_fee_credits,
+        } = self;
+        if max_fee_credits.is_none() {
+            return wallet
+                .send_transfer(
+                    spend,
+                    inputs,
+                    outputs,
+                    fee_strategy,
+                    None,
+                    platform_version,
+                    address_signer,
+                )
+                .await;
+        }
+        let address_signer = NoStoredKeyAddressSigner::new(address_signer);
+        wallet
+            .send_transfer(
+                spend,
+                inputs,
+                outputs,
+                fee_strategy,
+                max_fee_credits,
+                None,
+                &address_signer,
+            )
+            .await
+            .map_err(|error| {
+                if address_signer.refused_a_stored_key() {
+                    stored_input_key_transfer_refusal()
+                } else {
+                    error
+                }
+            })
+    }
+
+    /// Leave behind what this transfer does when it runs to its end: a record that executed and
+    /// is closed. Nothing is signed or sent.
+    #[cfg(any(test, feature = "test-utils"))]
+    pub async fn execute_for_test(self) {
+        self.wallet.execute_begun_for_test(self.spend).await;
+    }
+}
+
 impl PlatformAddressWallet {
     /// As [`Self::transfer_needs_p2pqkh_seed`], but before asking for the seed refuse
     /// outputs the SDK or the verified network version already rules out. This adds no
     /// network query. [`Self::transfer`] still checks the current version before spending.
-    pub async fn transfer_with_outputs_needs_p2pqkh_seed(
+    pub(super) async fn transfer_with_outputs_needs_p2pqkh_seed(
         &self,
         account_index: u32,
         inputs: &InputSelection,
@@ -287,76 +363,45 @@ impl PlatformAddressWallet {
         platform_version: Option<&PlatformVersion>,
         address_signer: &S,
     ) -> WalletResult<Written<PlatformAddressChangeSet>> {
-        self.transfer_begun(
-            self.begin_transfer(account_index, &input_selection, &outputs, &fee_strategy)?,
+        self.begin_transfer(
+            account_index,
             input_selection,
             outputs,
             fee_strategy,
             max_fee_credits,
-            platform_version,
-            address_signer,
-        )
+        )?
+        .send(platform_version, address_signer)
         .await
     }
 
-    /// The first step of a transfer from the account, before anything is awaited for it. A
-    /// malformed one is refused here.
-    pub(super) fn begin_transfer(
+    /// Begin the transfer [`Self::transfer_within_fee_limit`] sends, without waiting for anything:
+    /// the first step of a host that has to read the recovery phrase before it can send one
+    /// ([`BegunTransfer`]).
+    ///
+    /// # Errors
+    /// All of them are refusals before anything was sent: a malformed transfer, a wallet that was
+    /// removed, and [`PlatformWalletError::PendingOperationStore`] when the wallet's earlier
+    /// operations could not be read.
+    pub fn begin_transfer(
         &self,
         account_index: u32,
-        input_selection: &InputSelection,
-        outputs: &BTreeMap<PlatformAddress, Credits>,
-        fee_strategy: &AddressFundsFeeStrategy,
-    ) -> WalletResult<BegunAddressSpend> {
-        require_transfer_well_formed(input_selection, outputs, fee_strategy)
-            .map_err(PlatformWalletError::before_dispatch)?;
-        self.begin_spend(AddressSpend::Transfer(AddressFundsTransfer {
-            account_index,
-        }))
-    }
-
-    /// [`Self::transfer_within_fee_limit`] for the transfer `begun`.
-    #[allow(clippy::too_many_arguments)] // `transfer_within_fee_limit`
-    pub(super) async fn transfer_begun<S: Signer<PlatformAddress> + Send + Sync>(
-        &self,
-        begun: BegunAddressSpend,
-        input_selection: InputSelection,
+        inputs: InputSelection,
         outputs: BTreeMap<PlatformAddress, Credits>,
         fee_strategy: AddressFundsFeeStrategy,
         max_fee_credits: Option<Credits>,
-        platform_version: Option<&PlatformVersion>,
-        address_signer: &S,
-    ) -> WalletResult<Written<PlatformAddressChangeSet>> {
-        if max_fee_credits.is_none() {
-            return self
-                .send_transfer(
-                    begun,
-                    input_selection,
-                    outputs,
-                    fee_strategy,
-                    None,
-                    platform_version,
-                    address_signer,
-                )
-                .await;
-        }
-        let address_signer = NoStoredKeyAddressSigner::new(address_signer);
-        self.send_transfer(
-            begun,
-            input_selection,
+    ) -> WalletResult<BegunTransfer> {
+        require_transfer_well_formed(&inputs, &outputs, &fee_strategy)
+            .map_err(PlatformWalletError::before_dispatch)?;
+        let spend = self.begin_spend(AddressSpend::Transfer(AddressFundsTransfer {
+            account_index,
+        }))?;
+        Ok(BegunTransfer {
+            wallet: self.clone(),
+            spend,
+            inputs,
             outputs,
             fee_strategy,
             max_fee_credits,
-            None,
-            &address_signer,
-        )
-        .await
-        .map_err(|error| {
-            if address_signer.refused_a_stored_key() {
-                stored_input_key_transfer_refusal()
-            } else {
-                error
-            }
         })
     }
 

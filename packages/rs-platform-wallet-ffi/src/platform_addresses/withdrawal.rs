@@ -988,19 +988,24 @@ unsafe fn withdraw_to_checked_address(
     };
     let core_script = CoreScript::new(checked_address.script_pubkey());
 
-    let signs_for_p2pqkh = mnemonic_resolver_handle.is_some();
-    let (input_selection, seed) = match mnemonic_resolver_handle {
-        None => (input_selection, None),
+    // The first step, before the seed question and the host's keychain are waited for: another
+    // withdrawal that is sent and settled meanwhile counts as an earlier one.
+    let begun = unwrap_result_or_return!(wallet.begin_withdrawal(
+        account_index,
+        input_selection,
+        core_script,
+        core_fee_per_byte,
+        fee,
+        max_fee_credits,
+    ));
+
+    let (begun, seed) = match mnemonic_resolver_handle {
+        None => (begun, None),
         Some(resolver) => {
             // Before the seed is read: a withdrawal that needs none, or is
             // refused, leaves the host's keychain alone.
-            let asked = wallet.clone();
-            let (needed, input_selection) = block_on_worker(async move {
-                let needed = asked
-                    .withdrawal_needs_p2pqkh_seed(account_index, &input_selection)
-                    .await;
-                (needed, input_selection)
-            });
+            let (needed, begun) =
+                block_on_worker(async move { (begun.needs_p2pqkh_seed().await, begun) });
             let seed = if unwrap_result_or_return!(needed) {
                 Some(unwrap_result_or_return!(resolve_seed_from_resolver(
                     resolver,
@@ -1009,7 +1014,7 @@ unsafe fn withdraw_to_checked_address(
             } else {
                 None
             };
-            (input_selection, seed)
+            (begun, seed)
         }
     };
 
@@ -1024,32 +1029,7 @@ unsafe fn withdraw_to_checked_address(
     let signer_addr = signer_address_handle as usize;
     let result = block_on_worker(async move {
         let address_signer: &VTableSigner = unsafe { &*(signer_addr as *const VTableSigner) };
-        if signs_for_p2pqkh {
-            return wallet
-                .withdraw_with_p2pqkh_seed_within_fee_limit(
-                    account_index,
-                    input_selection,
-                    core_script,
-                    core_fee_per_byte,
-                    fee,
-                    max_fee_credits,
-                    seed,
-                    address_signer,
-                )
-                .await;
-        }
-        wallet
-            .withdraw_within_fee_limit(
-                account_index,
-                input_selection,
-                core_script,
-                core_fee_per_byte,
-                fee,
-                max_fee_credits,
-                None,
-                address_signer,
-            )
-            .await
+        begun.send_with_p2pqkh_seed(seed, address_signer).await
     });
     let changeset = keep(evidence, unwrap_result_or_return!(result));
     *out_changeset = PlatformAddressChangeSetFFI::from(&changeset);

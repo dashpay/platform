@@ -132,6 +132,13 @@ impl PlatformAddressWallet {
         self.owner()?.begin_address_spend(spend)
     }
 
+    /// Record the spend `begun` as executed and closed.
+    #[cfg(any(test, feature = "test-utils"))]
+    pub(super) async fn execute_begun_for_test(&self, begun: BegunAddressSpend) {
+        let owner = self.owner().expect("the wallet is there");
+        owner.execute_address_spend_for_test(begun).await;
+    }
+
     fn new(
         sdk: Arc<dash_sdk::Sdk>,
         ledger: Arc<WalletLedger>,

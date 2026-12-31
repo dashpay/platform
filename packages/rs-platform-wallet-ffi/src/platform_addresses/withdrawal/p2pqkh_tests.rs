@@ -1,10 +1,10 @@
 //! Withdrawals that spend the wallet's own `P2pqkh` addresses, and their preflights.
 
 use super::*;
-use crate::runtime::PANIC_ON_NEXT_USE;
+use crate::runtime::{runtime, PANIC_ON_NEXT_USE};
 use crate::test_fixtures::{
-    expect_balances, message, noop_persister, p2pqkh_storing_persister, wallet_over,
-    CountingResolver, HostSigner,
+    assert_overtaken, expect_balances, message, noop_persister, p2pqkh_storing_persister,
+    wallet_over, CountingResolver, HostSigner,
 };
 use dpp::address_funds::PlatformAddress;
 use dpp::fee::Credits;
@@ -445,6 +445,37 @@ fn should_refuse_a_second_withdrawal_while_the_outcome_of_the_first_is_not_known
         message(&refused)
     );
     assert_not_sent(&refused, &signer, &resolver);
+}
+
+/// Another withdrawal of the account is recorded, executes and is closed while the host looks up
+/// the recovery phrase: this one was asked for before, so it is told and not paid as well.
+#[test]
+fn should_refuse_a_withdrawal_overtaken_while_the_mnemonic_was_read() {
+    let sdk = sdk_at(SINCE);
+    let wallet = wallet_over(sdk.clone(), p2pqkh_storing_persister());
+    let own = own_addresses(&wallet)[5];
+    expect_balances(&sdk, &[(own, FUNDED)]);
+    let other = wallet.clone();
+    let resolver =
+        CountingResolver::new(Some(TEST_PLATFORM_WALLET_MNEMONIC)).meanwhile(move || {
+            let begun = other
+                .begin_withdrawal(
+                    0,
+                    InputSelection::Auto,
+                    CoreScript::new_p2pkh([0x33; 20]),
+                    CORE_FEE_PER_BYTE,
+                    unsafe { parse_fee_strategy(std::ptr::null(), 0) },
+                    None,
+                )
+                .expect("begun");
+            runtime().block_on(begun.execute_for_test());
+        });
+
+    let signer = HostSigner::default();
+    let take = Take::From(&[own], FUNDED / 2);
+    let refused = withdraw(&wallet, take, &signer, &resolver);
+
+    assert_overtaken(&refused, &signer, &resolver);
 }
 
 fn assert_not_sent(

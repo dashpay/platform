@@ -290,14 +290,14 @@ impl Fixture {
     ) -> WalletResult<Written<PlatformAddressChangeSet>> {
         self.wallet
             .platform()
-            .transfer_with_p2pqkh_seed(
+            .begin_transfer(
                 ACCOUNT,
                 self.p2pqkh_input(),
                 BTreeMap::from([(PlatformAddress::P2pqkh([0x44; 32]), AMOUNT)]),
                 FEE_STRATEGY.to_vec(),
-                Some(Zeroizing::new(SEED)),
-                &self.signer,
-            )
+                None,
+            )?
+            .send_with_p2pqkh_seed(Some(Zeroizing::new(SEED)), &self.signer)
             .await
     }
 
@@ -404,15 +404,15 @@ impl Fixture {
     ) -> WalletResult<Written<PlatformAddressChangeSet>> {
         self.wallet
             .platform()
-            .withdraw_with_p2pqkh_seed(
+            .begin_withdrawal(
                 ACCOUNT,
                 self.p2pqkh_input(),
                 Self::core_script(),
                 CORE_FEE_PER_BYTE,
                 FEE_STRATEGY.to_vec(),
-                Some(Zeroizing::new(SEED)),
-                &self.signer,
-            )
+                None,
+            )?
+            .send_with_p2pqkh_seed(Some(Zeroizing::new(SEED)), &self.signer)
             .await
     }
 
