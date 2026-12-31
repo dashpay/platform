@@ -36,6 +36,10 @@ interface DashpayDao {
     @Upsert
     suspend fun upsertProfile(profile: DashpayProfileEntity)
 
+    /** The identity removed its profile from Platform. */
+    @Query("DELETE FROM dashpay_profiles WHERE networkRaw = :networkRaw AND identityId = :identityId")
+    suspend fun deleteProfile(networkRaw: Int, identityId: ByteArray)
+
     @Query("DELETE FROM dashpay_profiles WHERE identityId = :identityId")
     suspend fun deleteProfilesByIdentity(identityId: ByteArray)
 

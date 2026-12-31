@@ -1,5 +1,6 @@
 use super::*;
 use crate::{
+    changeset::Merge,
     test_support::{prelude::*, RecordingPersister},
     wallet::identity::PaymentEntry,
 };
@@ -561,6 +562,59 @@ fn add_keys_surfaces_persist_failure() {
         &p,
     );
     assert!(result.is_err());
+}
+
+/// A snapshot without a profile reads the same for a profile that was removed and for one never
+/// read, so every change of a wallet identity's profile is named in `dashpay_profiles` too.
+#[test]
+fn should_name_a_set_and_a_removed_profile_of_a_wallet_identity() {
+    let owner = identifier(1u8);
+    let mut managed = ManagedIdentity::new(fixtures::identity(owner, BTreeMap::new()), 0);
+    managed.wallet_id = Some([0xAB; 32]);
+    let capturing = Arc::new(RecordingPersister::default());
+    let persister = WalletPersister::new([0xAB; 32], capturing.clone() as _);
+    let profile = crate::wallet::identity::DashPayProfile {
+        display_name: Some("Alice".into()),
+        ..Default::default()
+    };
+
+    managed.set_dashpay_profile(Some(profile.clone()), &persister);
+    managed.set_dashpay_profile(None, &persister);
+
+    let mut stores = capturing.stored_changesets().to_vec();
+    assert_eq!(stores.len(), 2);
+    let named = |store: &PlatformWalletChangeSet| store.dashpay_profiles.clone();
+    assert_eq!(
+        named(&stores[0]),
+        Some([(owner, Some(profile.clone()))].into())
+    );
+    assert_eq!(named(&stores[1]), Some([(owner, None)].into()));
+
+    // Merged into one round, the later change stands, in either order.
+    let (set, removed) = (stores.remove(0), stores.remove(0));
+    let mut round = set.clone();
+    round.merge(removed.clone());
+    assert_eq!(named(&round), Some([(owner, None)].into()));
+    let mut round = removed;
+    round.merge(set);
+    assert_eq!(named(&round), Some([(owner, Some(profile))].into()));
+}
+
+/// An observed identity is not handed back at a load, and a store that scopes its rows to the
+/// wallet refuses a profile row for it.
+#[test]
+fn should_not_name_the_profile_of_an_observed_identity() {
+    let identity = fixtures::identity(identifier(1u8), BTreeMap::new());
+    let mut managed = ManagedIdentity::new_out_of_wallet(identity);
+    let capturing = Arc::new(RecordingPersister::default());
+    let persister = WalletPersister::new([0xAB; 32], capturing.clone() as _);
+
+    managed.set_dashpay_profile(Some(Default::default()), &persister);
+
+    let stores = capturing.stored_changesets();
+    assert_eq!(stores.len(), 1);
+    assert!(stores[0].identities.is_some());
+    assert_eq!(stores[0].dashpay_profiles, None);
 }
 
 #[test]

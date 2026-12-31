@@ -1244,6 +1244,94 @@ class PlatformWalletPersistenceHandlerTest {
         assertNull(profile.platformPaymentAddress)
     }
 
+    /** An identity round without a profile, [removed] when the profile is gone from Platform. */
+    private fun persistWithoutOwnProfile(identityId: ByteArray, removed: Boolean, success: Boolean = true) {
+        handler.onChangesetBegin(walletId)
+        handler.onPersistIdentityUpsert(
+            walletId, identityId, 1, 0, true, 0, 2, true, walletId,
+            emptyArray(), longArrayOf(), false, null, null, null,
+            ByteArray(32), false, ByteArray(8), false, null,
+        )
+        if (removed) assertEquals(0, handler.onPersistDashpayProfileRemoval(walletId, identityId))
+        handler.onChangesetEnd(walletId, success = success)
+    }
+
+    private suspend fun registerRestorableWallet() {
+        handler.onPersistWalletMetadata(walletId, testnet, groupId, 0)
+        handler.onPersistAccountRegistration(
+            walletId, 0, 0, 0, 0, 0, ByteArray(0), ByteArray(0), ByteArray(78) { 30 },
+        )
+    }
+
+    private fun restoredOwnProfile() = handler.onLoadWalletList().single().identities.single().dashpayProfile
+
+    @Test
+    fun shouldHandTheOwnProfileBackAtTheLoadWithEveryStoredField() = runTest {
+        // dashpay/platform#8274: without the row the wallet reads the own
+        // profile as absent until the first DashPay sync.
+        registerRestorableWallet()
+        val identityId = ByteArray(32) { 17 }
+        val core = byteArrayOf(0x00) + ByteArray(20) { 1 }
+        val postQuantum = byteArrayOf(0x02) + ByteArray(32) { 4 }
+        val shielded = ByteArray(43) { 3 }
+        handler.onChangesetBegin(walletId)
+        handler.onPersistIdentityUpsert(
+            walletId, identityId, 1, 0, true, 0, 2, true, walletId,
+            emptyArray(), longArrayOf(), true, "Alice", "bio", "https://x/a.png",
+            ByteArray(32) { 5 }, true, ByteArray(8) { 6 }, true, "gm",
+            core, postQuantum, shielded,
+        )
+        handler.onChangesetEnd(walletId, success = true)
+
+        val own = restoredOwnProfile()!!
+        assertTrue(identityId.contentEquals(own.contactId))
+        assertEquals("Alice", own.displayName)
+        assertEquals("bio", own.bio)
+        assertEquals("https://x/a.png", own.avatarUrl)
+        assertEquals("gm", own.publicMessage)
+        assertTrue(ByteArray(32) { 5 }.contentEquals(own.avatarHash))
+        assertTrue(ByteArray(8) { 6 }.contentEquals(own.avatarFingerprint))
+        assertTrue(core.contentEquals(own.corePaymentAddress))
+        assertTrue(postQuantum.contentEquals(own.platformPaymentAddress))
+        assertTrue(shielded.contentEquals(own.shieldedAddress))
+    }
+
+    @Test
+    fun shouldHandBackOnlyTheFieldsTheOwnProfileHas() = runTest {
+        registerRestorableWallet()
+        persistOwnProfile(ByteArray(32) { 18 }, null, null, null)
+
+        val own = restoredOwnProfile()!!
+        assertEquals("Alice", own.displayName)
+        assertNull(own.bio)
+        assertNull(own.avatarUrl)
+        assertNull(own.publicMessage)
+        assertNull(own.avatarHash)
+        assertNull(own.avatarFingerprint)
+        assertNull(own.corePaymentAddress)
+        assertNull(own.platformPaymentAddress)
+        assertNull(own.shieldedAddress)
+    }
+
+    @Test
+    fun shouldHandBackNoOwnProfileThatWasNeverReadOrWasRemoved() = runTest {
+        registerRestorableWallet()
+        val identityId = ByteArray(32) { 19 }
+        persistWithoutOwnProfile(identityId, removed = false)
+        assertNull("never read", restoredOwnProfile())
+
+        persistOwnProfile(identityId, null, null, null)
+        persistWithoutOwnProfile(identityId, removed = false)
+        assertNotNull("a round without the profile is no removal", restoredOwnProfile())
+
+        persistWithoutOwnProfile(identityId, removed = true, success = false)
+        assertNotNull("a round that rolls back removes nothing", restoredOwnProfile())
+
+        persistWithoutOwnProfile(identityId, removed = true)
+        assertNull("removed", restoredOwnProfile())
+        assertNull(db.dashpayDao().getProfile(testnet, identityId))
+    }
+
     @Test
     fun identityDpnsSnapshotRemovesStaleOwnedLabels() = runTest {
         handler.onPersistWalletMetadata(walletId, testnet, groupId, 0)
@@ -7803,8 +7891,24 @@ class PlatformWalletPersistenceHandlerTest {
             keyCtors.contains(keyBase + listOf("int", "kotlin.jvm.internal.DefaultConstructorMarker")),
         )
 
+        assertEquals(
+            "identity restore constructor unchanged",
+            setOf(
+                listOf(
+                    "[B", "long", "long", "int", "byte", "[Ljava.lang.String;",
+                    "[Lorg.dashfoundation.dashsdk.ffi.IdentityKeyRestoreData;",
+                    "[Lorg.dashfoundation.dashsdk.ffi.ContactRequestRestoreData;",
+                    "[[B",
+                    "[Lorg.dashfoundation.dashsdk.ffi.PaymentRestoreData;",
+                    "[Lorg.dashfoundation.dashsdk.ffi.ContactProfileRestoreData;",
+                ),
+            ),
+            ctorTypes(org.dashfoundation.dashsdk.ffi.IdentityRestoreData::class.java),
+        )
+
         // The new fields are still plain fields native can read by name.
         for ((cls, names) in listOf(
+            org.dashfoundation.dashsdk.ffi.IdentityRestoreData::class.java to listOf("dashpayProfile"),
             org.dashfoundation.dashsdk.ffi.WalletRestoreData::class.java to listOf(
                 "hasDashPayBackfill", "dashPayBackfillFloor", "dashPayBackfillRewoundFrom", "dashPayBackfillCovered",
             ),

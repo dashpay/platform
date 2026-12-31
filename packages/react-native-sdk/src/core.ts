@@ -317,9 +317,11 @@ export function searchNames(
 // ---------------------------------------------------------------------------
 
 /**
- * The cached profile of one of the wallet's own identities, or `null` when it
- * has none. A local read. The DashPay sync fills and refreshes the cache, and
- * it does not run by itself: see {@link startDashPaySync}.
+ * The cached profile of one of the wallet's own identities, or `null` when none
+ * is cached. A local read. {@link loadWallets} brings back the last known
+ * profile, and the DashPay sync fills and refreshes the cache; it does not run
+ * by itself: see {@link startDashPaySync}. Until a sync has read it, `null` does
+ * not say that the identity has no profile: {@link fetchProfile} asks Platform.
  * iOS: `ManagedPlatformWallet.getDashPayProfile(identityId:)`, which rejects for
  * an identity the wallet does not hold. Android: `dashpay.getProfile(identityId)`,
  * which resolves `null` for it.
@@ -334,8 +336,8 @@ export function getOwnProfile(
 
 /**
  * The cached profile of a contact of `ownerIdentityId`, or `null` when none
- * is cached. A local read; the DashPay sync ({@link startDashPaySync}) fills
- * the cache.
+ * is cached. A local read; {@link loadWallets} brings back the last known
+ * profile, and the DashPay sync ({@link startDashPaySync}) refreshes it.
  * iOS: `ManagedPlatformWallet.getContactProfile(ownerIdentityId:contactIdentityId:)`.
  * Android: `dashpay.getContactProfile(ownerIdentityId, contactIdentityId)`.
  */

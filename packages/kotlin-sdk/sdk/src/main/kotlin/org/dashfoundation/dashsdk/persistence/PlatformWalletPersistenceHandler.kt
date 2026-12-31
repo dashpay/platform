@@ -3797,7 +3797,8 @@ class PlatformWalletPersistenceHandler internal constructor(
             }
 
             // DashPay profile: present == "update the whole document";
-            // absent == "no update" (never a delete). The payment addresses
+            // absent == "no update" (a removal is its own call,
+            // [onPersistDashpayProfileRemoval]). The payment addresses
             // are part of the document: a null one is not published, so it
             // overwrites a previously stored one (Swift
             // `PersistentDashpayPaymentAddresses.replace`). They ride the
@@ -3821,6 +3822,15 @@ class PlatformWalletPersistenceHandler internal constructor(
                     ),
                 )
             }
+        }
+        0
+    }
+
+    override fun onPersistDashpayProfileRemoval(walletId: ByteArray, identityId: ByteArray): Int = guarded {
+        stage(walletId) { db ->
+            // The network the upsert of this round stored the profile under.
+            val networkRaw = db.walletDao().getByWalletId(walletId)?.networkRaw ?: NETWORK_TESTNET
+            db.dashpayDao().deleteProfile(networkRaw, identityId)
         }
         0
     }
@@ -5763,7 +5773,25 @@ class PlatformWalletPersistenceHandler internal constructor(
                 ignoredSenders = ignoredRows,
                 payments = paymentRows,
                 contactProfiles = contactProfileRows,
-            )
+            ).apply {
+                // The profile the identity publishes itself, as this wallet's
+                // network stored it.
+                dashpayProfile = database.dashpayDao().getProfile(networkRaw, idRow.identityId)?.let { own ->
+                    ContactProfileRestoreData(
+                        contactId = own.identityId,
+                        displayName = own.displayName,
+                        bio = own.bio,
+                        avatarUrl = own.avatarUrl,
+                        avatarHash = own.avatarHash,
+                        avatarFingerprint = own.avatarFingerprint,
+                        publicMessage = own.publicMessage,
+                        checkedAtMs = 0,
+                        corePaymentAddress = own.corePaymentAddress,
+                        platformPaymentAddress = own.platformPaymentAddress,
+                        shieldedAddress = own.shieldedAddress,
+                    )
+                }
+            }
         }.toTypedArray()
     }
 

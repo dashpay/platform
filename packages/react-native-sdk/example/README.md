@@ -16,7 +16,7 @@ of screens. The screens so far, by tab:
 - **DashPay > Profiles and DashPay sync** (`profiles`): `getOwnProfile`,
   `getContactProfile`, `fetchProfile`, `paymentAddressString`, and the DashPay
   sync (`startDashPaySync`, `stopDashPaySync`, `setDashPaySyncInterval`,
-  `dashPaySyncNow`) that fills the cache the first two read.
+  `dashPaySyncNow`) that refreshes the cache the first two read.
 - **Wallets > Shielded pool** (`shielded`): `bindShielded`, `startShieldedSync`, `stopShieldedSync`,
   `setShieldedSyncInterval`, `syncShieldedNow`, `shieldedBalance`,
   `shieldedActivity`, `shieldedDefaultAddress`,

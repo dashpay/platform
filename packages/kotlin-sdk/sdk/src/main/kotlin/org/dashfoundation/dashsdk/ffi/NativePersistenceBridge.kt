@@ -1057,6 +1057,16 @@ abstract class NativePersistenceBridge {
     ): Int = 0
 
     /**
+     * The identity's own DashPay profile is gone from Platform
+     * (`IdentityEntryFFI.dashpay_profile_removed`). Descriptor `([B[B)I`.
+     * Follows the identity's upsert in the same round. The stored profile row
+     * must be DELETED, payment addresses included, or the next load hands the
+     * removed profile back to the wallet. An upsert that carries no profile
+     * is not a removal.
+     */
+    open fun onPersistDashpayProfileRemoval(walletId: ByteArray, identityId: ByteArray): Int = 0
+
+    /**
      * One `ContactProfileRowFFI` delta riding an identity upsert
      * (`IdentityEntryFFI.contact_profiles`). Descriptor
      * `([B[B[BZLjava/lang/String;Ljava/lang/String;Ljava/lang/String;[BZ[BZLjava/lang/String;J[B[B[B)I`.
@@ -1921,7 +1931,20 @@ class IdentityRestoreData(
      * avatars before the first profile sweep.
      */
     @JvmField val contactProfiles: Array<ContactProfileRestoreData>,
-)
+) {
+    // A body property, not a constructor parameter, for the same reason as
+    // [WalletRestoreData]'s backfill fields: the class keeps the JVM
+    // constructor it had before the profile was handed back.
+
+    /**
+     * The DashPay profile this identity publishes itself, so that the wallet
+     * knows it before the first DashPay sync, and offline. Null when none is
+     * stored, which does not say that none exists: it may never have been
+     * read. The row is one of [contactProfiles] with the identity's own id;
+     * its check time is not read.
+     */
+    @JvmField var dashpayProfile: ContactProfileRestoreData? = null
+}
 
 /**
  * One flat DashPay payment-history restore row — mirror of

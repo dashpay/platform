@@ -103,7 +103,10 @@ impl ManagedIdentity {
     /// Set the DashPay profile for this identity.
     ///
     /// Persists the resulting changeset via `persister` and returns `()`.
-    /// Pass `None` to clear the profile.
+    /// Pass `None` to clear the profile. For an identity of the wallet the changeset names the
+    /// new profile, or its removal, in `dashpay_profiles` too: a store that hands its profile back
+    /// at the next load must drop a removed one, and the snapshot alone does not say so. An
+    /// observed identity is not handed back, so it has no such entry.
     ///
     /// TODO: This is `pub` transitionally — evo-tool's backend tasks still fetch/create DashPay
     /// profiles themselves and push results back here. `IdentityWallet::sync_profiles` now covers
@@ -115,8 +118,11 @@ impl ManagedIdentity {
         persister: &WalletPersister,
     ) {
         self.dashpay.profile = profile;
-        let cs = self.snapshot_changeset();
-        if let Err(e) = persister.store_or_owe(cs.into()) {
+        let mut cs: PlatformWalletChangeSet = self.snapshot_changeset().into();
+        if self.wallet_id.is_some() {
+            cs.dashpay_profiles = Some(BTreeMap::from([(self.id(), self.dashpay.profile.clone())]));
+        }
+        if let Err(e) = persister.store_or_owe(cs) {
             tracing::error!("Failed to persist changeset: {}", e);
         }
     }

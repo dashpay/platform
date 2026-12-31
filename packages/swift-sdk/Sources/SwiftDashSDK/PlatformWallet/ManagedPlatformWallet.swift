@@ -5170,8 +5170,10 @@ extension ManagedPlatformWallet {
     /// this wallet's live state.
     ///
     /// Convenient for UI layers that track identities by ID and don't
-    /// hold a live `ManagedIdentity` handle. Returns `nil` when the
-    /// identity has no cached profile; throws `.notFound`, with a
+    /// hold a live `ManagedIdentity` handle. A loaded wallet holds the
+    /// profile it stored last, before any sync. Returns `nil` when the
+    /// identity has no cached profile, which until a sync has read it does
+    /// not say that it has none; throws `.notFound`, with a
     /// message naming the identity, when the wallet doesn't hold it.
     ///
     /// Sync, lock-free — call `syncDashPayProfiles()` first when you

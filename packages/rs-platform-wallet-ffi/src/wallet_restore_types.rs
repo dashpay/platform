@@ -361,7 +361,23 @@ pub struct IdentityRestoreEntryFFI {
     /// identity has no cached contact profiles.
     pub contact_profiles: *const ContactProfileRestoreEntryFFI,
     pub contact_profiles_count: usize,
+    /// The DashPay profile this identity publishes itself, from the row the
+    /// host stored for `IdentityEntryFFI::dashpay_profile_*`: every stored
+    /// field, so that the wallet knows the identity's own name and payment
+    /// addresses before the first DashPay sync, and offline. The row is one of
+    /// [`Self::contact_profiles`] with the identity's own id as `contact_id`;
+    /// Rust reads neither that nor `checked_at_ms` here (hosts pass 0).
+    /// Swift-owned for the callback window, like the rows above.
+    ///
+    /// `null` when the host stored no profile. That does not say that none
+    /// exists: the profile may never have been read, and a host keeps no row
+    /// for one known to be absent. The wallet then holds no profile until a
+    /// sync reads it.
+    pub dashpay_profile: *const ContactProfileRestoreEntryFFI,
 }
+
+// Hosts allocate arrays of this struct, so its size is part of the contract.
+const _: [u8; 176] = [0u8; std::mem::size_of::<IdentityRestoreEntryFFI>()];
 
 /// One DashPay payment-history row to rehydrate into
 /// the managed identity's payments map (keyed by `txid`) at load.

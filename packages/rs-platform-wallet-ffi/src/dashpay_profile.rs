@@ -296,7 +296,10 @@ pub unsafe extern "C" fn managed_identity_get_dashpay_sync_state(
     PlatformWalletFFIResult::ok()
 }
 
-/// Read the cached DashPay profile for a specific identity owned by a wallet.
+/// Read the cached DashPay profile for a specific identity owned by a wallet:
+/// the one the load restored or a sync or a write recorded since.
+/// `out_has_profile` is false when none is known, which until a sync has read
+/// the profile does not say that the identity has none.
 #[no_mangle]
 pub unsafe extern "C" fn platform_wallet_get_dashpay_profile(
     wallet_handle: Handle,

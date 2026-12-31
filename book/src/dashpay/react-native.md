@@ -280,7 +280,10 @@ async function coreAddressOf(name: string) {
   or 33 for a post-quantum one; a profile that publishes both carries the post-quantum one
   here, so the SDK makes the
   [choice between the two fields](usernames-and-profiles.md#when-a-profile-publishes-several-addresses).
-- `getOwnProfile` and `getContactProfile` read an empty cache until the DashPay sync has run.
+- `getOwnProfile` and `getContactProfile` read a cache. `loadWallets` brings back the last
+  known profiles, and the DashPay sync refreshes them. Until a sync has read a profile,
+  `null` does not say that there is none: ask with `fetchProfile` before offering to create
+  one.
 - A payment goes to the identity, and the name is its label: resolve the name again before
   each payment and compare (see [A name can move](usernames-and-profiles.md#a-name-can-move)).
   The shielded tip calls compare for the wallet. For a Core payment the wallet compares, and
@@ -374,8 +377,9 @@ an asset lock, a payment to a contact) is paid from it.
 ## DashPay sync
 
 Neither SDK starts a sync by itself. The DashPay sync fetches public contact requests and
-profiles for every loaded wallet, and fills the cache that `getOwnProfile`,
-`getContactProfile` and `contactLists` read. It does not read private contact requests:
+profiles for every loaded wallet, and refreshes the cache that `getOwnProfile`,
+`getContactProfile` and `contactLists` read; `loadWallets` fills it with what an earlier
+sync stored. It does not read private contact requests:
 `syncPrivateContactRequests` does.
 
 ```typescript
