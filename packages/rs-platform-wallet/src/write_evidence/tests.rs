@@ -322,34 +322,98 @@ fn wallet_sources(directory: &Path, found: &mut Vec<PathBuf>) {
     }
 }
 
-/// How often the code of `source` names `reason`, outside its comments.
-fn named_in_code(source: &str, reason: &str) -> usize {
+/// How often the code of `source` writes `name` as a whole word: not as a part of a longer
+/// name, and not on a line that is a comment or a doc comment. A code line's trailing comment
+/// counts, as the code before it does.
+fn written_in_code(source: &str, name: &str) -> usize {
+    let is_word = |c: char| c.is_ascii_alphanumeric() || c == '_';
     source
         .lines()
         .filter(|line| !line.trim_start().starts_with("//"))
-        .map(|line| line.matches(reason).count())
+        .map(|line| {
+            line.match_indices(name)
+                .filter(|(at, _)| {
+                    let before = line[..*at].chars().next_back();
+                    let after = line[*at + name.len()..].chars().next();
+                    !before.is_some_and(is_word) && !after.is_some_and(is_word)
+                })
+                .count()
+        })
         .sum()
 }
 
-/// Every place the wallet's code names one of the two reasons of a step this call sent, with
-/// what the proved read behind it shows. The strong reason is named nowhere but in the reason's
-/// own file, where it is built from a landing a proved block showed
-/// ([`AbsentWait::of_sent_and_landed`]): no write can claim it by naming it. The weaker one is
-/// named by the writes whose read shows the effect and no more.
+/// The names the table below follows through the wallet's code: the two reasons of a step this
+/// call sent, and the one function that builds the strong one.
+const GUARDED_NAMES: [&str; 3] = [
+    "ProvedByLaterRead",
+    "EffectProvedByLaterRead",
+    "of_sent_and_landed",
+];
+
+/// Every place the wallet's code writes one of [`GUARDED_NAMES`], by file, with how often and
+/// what stands there. For a reason a write names itself, that is what the proved read behind it
+/// shows.
 ///
-/// A use that is added, moved or removed fails here until this table says what its read
-/// proves. Classify by how success was proved, not by which write it is, and in doubt take the
+/// The strong reason is written in the reason's own file alone, where it is built from a
+/// landing a proved block showed (`AbsentWait::of_sent_and_landed`): no write can claim it by
+/// naming it. The function is called by the code that holds such a landing. The weaker reason
+/// is named by the writes whose read shows the effect and no more.
+///
+/// A use that is added, moved or removed fails the test below until this table has a row for
+/// it. Classify by how success was proved, not by which write it is, and in doubt take the
 /// weaker reason.
-const USES_OF_THE_SENT_AND_PROVED_REASONS: &[(&str, &str, usize, &str)] = &[
+///
+/// The names are matched bare, as whole words, so the way a file imports them does not matter:
+/// a path, an alias of the type, a glob import, a `use` of the variant (which is a use, and
+/// needs a row) and a call split over lines all write the name. Only a macro that puts a name
+/// together from pieces would write it nowhere, and the wallet has none.
+const WHERE_THE_GUARDED_NAMES_ARE_WRITTEN: &[(&str, &str, usize, &str)] = &[
     (
         "write_evidence.rs",
-        "AbsentWait::ProvedByLaterRead",
-        0,
-        "the reason's own file names it as `Self::`, in its name, its tag and the one mapping",
+        "ProvedByLaterRead",
+        4,
+        "the reason's owner: the variant, its name, its tag, and the mapping from a landing a \
+         proved block showed",
+    ),
+    (
+        "write_evidence.rs",
+        "EffectProvedByLaterRead",
+        4,
+        "the reason's owner: the variant, its name, its tag, and the mapping from a landing \
+         recognised in proved state",
+    ),
+    (
+        "write_evidence.rs",
+        "of_sent_and_landed",
+        1,
+        "the function itself",
+    ),
+    (
+        "wallet/identity/network/credit_spend.rs",
+        "of_sent_and_landed",
+        1,
+        "the spends sent as a pending operation (an identity's credit transfer, withdrawal and \
+         shield, a transfer and a withdrawal from Platform addresses): given what the record \
+         keeps of the landing",
+    ),
+    (
+        "wallet/platform_wallet/identity_registration.rs",
+        "of_sent_and_landed",
+        1,
+        "a registration paid by an asset lock, a pending operation: given what the record keeps \
+         of the landing",
+    ),
+    (
+        "wallet/identity/network/app_transition.rs",
+        "of_sent_and_landed",
+        1,
+        "an app transition, confirmed without a wait result only by a lookup of its own bytes: \
+         a proved block holds exactly them with result code 0, so it gives the landing a block \
+         showed",
     ),
     (
         "wallet/identity/network/invitation.rs",
-        "AbsentWait::EffectProvedByLaterRead",
+        "EffectProvedByLaterRead",
         1,
         "a claim refused after a submission of this call whose result is not known: a proved \
          read finds an identity with the submitted keys at the invitation's id, and an earlier \
@@ -357,7 +421,7 @@ const USES_OF_THE_SENT_AND_PROVED_REASONS: &[(&str, &str, usize, &str)] = &[
     ),
     (
         "wallet/shielded/operations.rs",
-        "AbsentWait::EffectProvedByLaterRead",
+        "EffectProvedByLaterRead",
         1,
         "an identity create paid from the shielded pool whose wait returned nothing: proved \
          reads find an identity with the submitted keys at the id the spent notes derive, and \
@@ -365,17 +429,17 @@ const USES_OF_THE_SENT_AND_PROVED_REASONS: &[(&str, &str, usize, &str)] = &[
     ),
     (
         "wallet/shielded/fund_from_asset_lock.rs",
-        "AbsentWait::EffectProvedByLaterRead",
+        "EffectProvedByLaterRead",
         1,
         "a wallet drain refused as spending a consumed lock: a proved read shows the lock \
          consumed, by this submission or by an earlier attempt's",
     ),
 ];
 
-/// The uses of the two reasons in the wallet's code are the ones the table names, no more and
-/// no fewer, and the strong one is built in one place only.
+/// The wallet's code writes the two reasons and the function that builds the strong one where
+/// the table says, as often as it says, and nowhere else.
 #[test]
-fn should_name_the_sent_and_proved_reasons_only_where_the_table_says() {
+fn should_write_the_sent_and_proved_reasons_only_where_the_table_says() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut sources = Vec::new();
     wallet_sources(&root, &mut sources);
@@ -389,53 +453,55 @@ fn should_name_the_sent_and_proved_reasons_only_where_the_table_says() {
             .expect("a file under the sources")
             .to_string_lossy()
             .replace('\\', "/");
-        for reason in [
-            "AbsentWait::ProvedByLaterRead",
-            "AbsentWait::EffectProvedByLaterRead",
-        ] {
-            let uses = named_in_code(&source, reason);
+        for name in GUARDED_NAMES {
+            let uses = written_in_code(&source, name);
             if uses > 0 {
-                found.push((file.clone(), reason, uses));
+                found.push((file.clone(), name, uses));
             }
         }
     }
     found.sort();
-    let mut expected: Vec<(String, &str, usize)> = USES_OF_THE_SENT_AND_PROVED_REASONS
+    let mut expected: Vec<(String, &str, usize)> = WHERE_THE_GUARDED_NAMES_ARE_WRITTEN
         .iter()
-        .filter(|(_, _, uses, _)| *uses > 0)
-        .map(|(file, reason, uses, _)| (file.to_string(), *reason, *uses))
+        .map(|(file, name, uses, _)| (file.to_string(), *name, *uses))
         .collect();
     expected.sort();
     assert_eq!(found, expected);
+}
 
-    // The strong reason is built from a landing and nowhere else: the reason's own file
-    // names it three times, for its name, its tag and the one mapping.
-    let own = fs::read_to_string(root.join("write_evidence.rs")).expect("the reason's file");
-    assert_eq!(named_in_code(&own, "Self::ProvedByLaterRead"), 3);
-    assert_eq!(named_in_code(&own, "Self::EffectProvedByLaterRead"), 3);
-    // And the mapping is given a landing by the code that holds one: a pending operation's
-    // record, twice, and the app transition, whose proved block is the same proof.
-    let mut mapped = Vec::new();
-    let mut sources = Vec::new();
-    wallet_sources(&root, &mut sources);
-    for path in sources {
-        let source = fs::read_to_string(&path).expect("a source file is readable");
-        let uses = named_in_code(&source, "AbsentWait::of_sent_and_landed(");
-        if uses > 0 {
-            let file = path.strip_prefix(&root).expect("a file under the sources");
-            mapped.push((file.to_string_lossy().replace('\\', "/"), uses));
-        }
-    }
-    mapped.sort();
+/// A name is counted bare and whole, whatever stands around it: behind a path, behind an alias,
+/// imported, or alone on a line of a call split over several. A longer name that ends with it
+/// and a comment are not it.
+#[test]
+fn should_count_a_guarded_name_however_it_is_imported() {
+    let counted = |source: &str| written_in_code(source, "ProvedByLaterRead");
+
+    assert_eq!(counted("AbsentWait::ProvedByLaterRead"), 1);
+    assert_eq!(counted("use crate::AbsentWait::ProvedByLaterRead;"), 1);
     assert_eq!(
-        mapped,
-        [
-            ("wallet/identity/network/app_transition.rs".to_string(), 1),
-            ("wallet/identity/network/credit_spend.rs".to_string(), 1),
-            (
-                "wallet/platform_wallet/identity_registration.rs".to_string(),
-                1
-            ),
-        ]
+        counted("use crate::AbsentWait::{ProvedByLaterRead as Strong};"),
+        1
+    );
+    assert_eq!(counted("    reason = ProvedByLaterRead;"), 1);
+    assert_eq!(
+        counted("Reason::ProvedByLaterRead => ProvedByLaterRead,"),
+        2
+    );
+    assert_eq!(
+        counted("let reason = Reason::\n    ProvedByLaterRead\n;"),
+        1
+    );
+    assert_eq!(counted("code(); // ProvedByLaterRead"), 1);
+
+    assert_eq!(counted("AbsentWait::EffectProvedByLaterRead"), 0);
+    assert_eq!(counted("ProvedByLaterReads"), 0);
+    assert_eq!(counted("    /// [`AbsentWait::ProvedByLaterRead`]"), 0);
+    assert_eq!(counted("// ProvedByLaterRead"), 0);
+    assert_eq!(
+        written_in_code(
+            "AbsentWait::of_sent_and_landed(\n    by,\n)",
+            "of_sent_and_landed"
+        ),
+        1
     );
 }

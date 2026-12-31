@@ -160,8 +160,9 @@ impl AbsentWait {
     ///
     /// This is the one place the strong reason is built, so that it cannot be claimed
     /// without the thing that proves it. A write whose read shows only the effect names the
-    /// weaker reason itself.
-    pub const fn of_sent_and_landed(by: LandedBy) -> Self {
+    /// weaker reason itself. It is the wallet's own: what showed a landing is how the wallet
+    /// keeps a pending operation, and no caller outside it holds one.
+    pub(crate) const fn of_sent_and_landed(by: LandedBy) -> Self {
         match by {
             LandedBy::Hash => Self::ProvedByLaterRead,
             LandedBy::Handler => Self::EffectProvedByLaterRead,
