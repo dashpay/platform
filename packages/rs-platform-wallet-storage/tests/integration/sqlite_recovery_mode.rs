@@ -447,10 +447,15 @@ fn consumed_blob_status_withdraws_asset_lock_from_recovery_live_set() {
         .expect("recovery lets the blob withdraw the lock");
     let locks = &state.wallets[&wallet].unused_asset_locks;
     assert_eq!(locks.len(), 1);
-    assert_eq!(locks[&0].len(), 1);
-    assert!(locks[&0].contains_key(&live_outpoint));
+    // The drifted lock's transaction is not in a block, so its row comes back, as a used one.
     let drifted_outpoint = dashcore::OutPoint::new(Txid::from_byte_array([0xA5; 32]), 0);
-    assert!(!locks[&0].contains_key(&drifted_outpoint));
+    assert!(locks[&0][&drifted_outpoint].status.is_consumed());
+    let live: Vec<_> = locks[&0]
+        .iter()
+        .filter(|(_, lock)| !lock.status.is_consumed())
+        .map(|(out_point, _)| *out_point)
+        .collect();
+    assert_eq!(live, [live_outpoint]);
     assert_only_site(&recovery, LoadSite::AssetLockStatusDrift, 1);
 }
 
