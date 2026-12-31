@@ -169,7 +169,12 @@ wait: the proof's guarantee, the owner's balance, the block, the receipt and,
 from protocol version 16, the state before the block.
 
 - The vote writes of `Sdk` (`decisionProposals`, `multipleChoiceProposals`,
-  `emergencySwitches`, `VoteCasting`): the twin returns `WaitEvidence`.
+  `emergencySwitches`, `VoteCasting`): the twin returns a `WaitEvidenceResult`,
+  as the plain call returns nothing: `WaitEvidenceResult.Available` with the
+  `WaitEvidence`, or why there is none, with the wallet writes' own two reasons
+  (`WalletWriteEvidenceResult.NotWritten`, `WalletWriteEvidenceResult.Unreadable`).
+  `evidenceOrThrow()` turns a missing or unreadable evidence into the failure
+  these twins threw before, for a caller that wants it.
 - The wallet's identity credit writes on `manager.identityCredits` and
   `manager.identityRegistration`: `transfer`, `transferToDestinations`,
   `withdraw`, `topUpIdentityFromAddresses`, `topUpIdentityFromAccountAddresses`,
@@ -406,7 +411,9 @@ when (val evidence = topUp.evidence) {
 ```
 
 A returned result means the write succeeded, whether or not its evidence could
-be read: evidence that is missing or unreadable is never thrown. A thrown error
+be read: evidence that is missing or unreadable is never thrown, by a vote or by
+a wallet write. The write's value is returned either way, and the evidence
+says whether it is there. A thrown error
 does not by itself mean that nothing was sent, for a twin as for the plain
 call: read the error's payment class (`DashSdkError.delivery`). Run the write
 again only when it is `NOT_SENT` and `isRetryable` is true. Under `MAYBE_SENT`

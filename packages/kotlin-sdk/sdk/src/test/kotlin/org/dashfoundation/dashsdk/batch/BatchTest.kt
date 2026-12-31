@@ -20,6 +20,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BatchTest {
@@ -164,10 +165,56 @@ class BatchTest {
             read,
         )
         assertNull(BatchJson.waitEvidence(evidence("""{"type":"not_readable","tag":1}""", "null")).receipt)
-        assertEquals(42, TypedWaitResult(42, read).value)
+        assertEquals(42, TypedWaitResult(42, WaitEvidenceResult.Available(read)).value)
         assertThrows(NoSuchElementException::class.java) {
             BatchJson.waitEvidence(evidence("""{"type":"not_in_response","tag":0}""").replace(""""execution_proved":true,""", ""))
         }
+    }
+
+    /**
+     * A typed write (a vote) that succeeded returns its evidence, or why there is none, and the
+     * reader never throws for it: no text is [WalletWriteEvidenceResult.NotWritten], text that is
+     * not the object is [WalletWriteEvidenceResult.Unreadable] with what did not read. These are
+     * the wallet writes' own reasons, read the same way for both families.
+     */
+    @Test
+    fun should_read_a_typed_writes_evidence_or_why_there_is_none_without_throwing() {
+        val text = evidence("""{"type":"not_in_response","tag":0}""")
+        val read = BatchJson.waitEvidence(text)
+        assertEquals(WaitEvidenceResult.Available(read), waitEvidenceResultOf(text))
+        assertEquals(WaitEvidenceResult.Available(read), waitEvidenceResult(text))
+
+        // Missing: the same reason a wallet write gives for none.
+        assertSame(WalletWriteEvidenceResult.NotWritten, waitEvidenceResultOf(null))
+        assertSame(walletWriteEvidenceOf(null), waitEvidenceResult(null))
+
+        // Unreadable: a field missing, a value of the wrong shape, text that is not JSON.
+        for (broken in listOf(
+            text.replace(""""execution_proved":true,""", ""),
+            text.replace(""""height":30""", """"height":"thirty""""),
+            "not json",
+        )) {
+            val unreadable = waitEvidenceResult(broken)
+            assertTrue("$broken -> $unreadable", unreadable is WalletWriteEvidenceResult.Unreadable)
+            assertTrue((unreadable as WalletWriteEvidenceResult.Unreadable).reason.isNotBlank())
+        }
+        assertTrue(
+            (waitEvidenceResult(text.replace(""""execution_proved":true,""", "")) as WalletWriteEvidenceResult.Unreadable)
+                .reason.startsWith("java.util.NoSuchElementException"),
+        )
+    }
+
+    /**
+     * [evidenceOrThrow] gives the evidence that read, and throws for none: the failure the votes
+     * threw before they returned a [WaitEvidenceResult]. On the JVM the native handback failure
+     * cannot load, so only that it throws is checked here.
+     */
+    @Test
+    fun should_give_the_evidence_or_throw_as_the_votes_did_before() {
+        val read = BatchJson.waitEvidence(evidence("""{"type":"not_in_response","tag":0}"""))
+        assertSame(read, WaitEvidenceResult.Available(read).evidenceOrThrow())
+        assertThrows(Throwable::class.java) { WalletWriteEvidenceResult.NotWritten.evidenceOrThrow() }
+        assertThrows(Throwable::class.java) { WalletWriteEvidenceResult.Unreadable("broken").evidenceOrThrow() }
     }
 
     @Test

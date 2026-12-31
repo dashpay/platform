@@ -7,8 +7,8 @@
 //! return nothing, and a `waitResultOut` slot (a Java `String?[1]`, null for none) when they
 //! return a value, which keeps the return.
 //!
-//! The wallet's text is the evidence of a write that already succeeded, and the write's result
-//! code alone says that it did: handing the text back never fails the write. Text the JVM
+//! The text of either family is the evidence of a write that already succeeded, and the write's
+//! result code alone says that it did: handing the text back never fails the write. Text the JVM
 //! cannot take arrives as no text, and Kotlin reads that as no evidence.
 
 use jni::objects::{JObjectArray, JString};
@@ -70,16 +70,12 @@ impl WaitResultOut {
         )
     }
 
-    /// The evidence as a Java string, or null when none was asked for. A string the JVM
-    /// cannot make leaves its exception pending.
+    /// The evidence of an SDK write that succeeded (the votes), as a Java string, as
+    /// [`Self::to_wallet_jstring`] makes it: null when none was asked for or written, or when the
+    /// JVM cannot make the string, whose exception is cleared. The write succeeded, so nothing
+    /// here fails it; Kotlin reads the null as evidence not written.
     pub(crate) fn to_jstring(&self, env: &mut JNIEnv) -> jstring {
-        match self.text() {
-            Some(text) => env
-                .new_string(text)
-                .map(|string| string.into_raw())
-                .unwrap_or(ptr::null_mut()),
-            None => ptr::null_mut(),
-        }
+        self.to_wallet_jstring(env)
     }
 
     /// The evidence of a wallet write that succeeded, as a Java string: null when none was

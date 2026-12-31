@@ -88,15 +88,17 @@ sealed interface WalletWriteEvidenceResult {
 
     /**
      * No evidence reached the SDK. Rust writes it for every successful write, so this is a bug
-     * on the Rust side, which logs it, or a JVM that could not hold its text.
+     * on the Rust side, which logs it, or a JVM that could not hold its text. A typed write's
+     * [WaitEvidenceResult] gives the same reason.
      */
-    data object NotWritten : WalletWriteEvidenceResult
+    data object NotWritten : WalletWriteEvidenceResult, WaitEvidenceResult
 
     /**
      * The call wrote evidence this SDK version cannot read: not the object the contract
-     * describes. [reason] says what did not read.
+     * describes. [reason] says what did not read. A typed write's [WaitEvidenceResult] gives the
+     * same reason.
      */
-    data class Unreadable(val reason: String) : WalletWriteEvidenceResult
+    data class Unreadable(val reason: String) : WalletWriteEvidenceResult, WaitEvidenceResult
 }
 
 /** One state transition of a wallet write and what the call knows of the wait for it. */
