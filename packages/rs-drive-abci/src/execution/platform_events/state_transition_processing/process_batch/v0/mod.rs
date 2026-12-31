@@ -9,7 +9,9 @@ pub(crate) mod tests;
 use crate::error::{execution::ExecutionError, Error};
 use crate::execution::types::batch_phase::BatchPhase;
 use crate::execution::types::execution_event::ExecutionEvent;
-use crate::execution::types::state_transition_execution_context::StateTransitionExecutionContext;
+use crate::execution::types::state_transition_execution_context::{
+    StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
+};
 use crate::execution::validation::state_transition::authorization::{
     ExecutionInput, SplitStateTransitionAuthorization, StateTransitionAuthorization,
 };
@@ -181,10 +183,14 @@ impl<C: CoreRPCLike> Platform<C> {
             platform_version,
         )?;
         let epoch = platform.state.last_committed_block_epoch_ref();
+        // The items share the limit on what one transition is charged for matching texts
+        // against patterns, so each starts at what the ones before it were charged
+        let mut pattern_match_fee = 0;
 
         for view in views {
             let mut item =
                 StateTransitionExecutionContext::default_for_platform_version(platform_version)?;
+            item.set_pattern_match_fee(pattern_match_fee);
             let index = view.member_index;
             let mut result = if let Some(error) =
                 settlement.before_item(index, view.batch()?, view.form, platform_version)?
@@ -202,6 +208,7 @@ impl<C: CoreRPCLike> Platform<C> {
                     platform_version,
                 )?
             };
+            pattern_match_fee = item.pattern_match_fee();
             if index == 0 {
                 // Actionless failures are unpaid. Hold a bump-bearing failure until the
                 // whole split witness has been authorized, without rerunning preparation.

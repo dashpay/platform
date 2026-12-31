@@ -853,11 +853,13 @@ pub struct SystemLimits {
     /// of each contested index that names its property. The charge is the most the
     /// matching can take, counted from the texts' lengths and the patterns' syntax before
     /// anything is matched or compiled, so this bounds the time the patterns take a node
-    /// for one transition, whoever pays. A transition over it is refused, with nothing
-    /// matched: a batch for its documents together, and a moderator's change of a
-    /// document's fields for the document it changes. Read by the batch
-    /// `advanced_structure` 3 and by the moderation state validation, from protocol
-    /// version 16; `None` in the earlier tables, where nothing is counted.
+    /// for one transition, whoever pays. It holds the documents of a batch together, also
+    /// where the batch is judged one item at a time, and the document a moderator's change
+    /// of fields changes. The document that would take the transition past it is refused
+    /// before it is matched, and the transition with it. Read by the batch
+    /// `advanced_structure` 3, by the mempool's recheck of a batch, and by the moderation
+    /// state validation, from protocol version 16; `None` in the earlier tables, where
+    /// nothing is counted.
     pub max_state_transition_pattern_match_fee: Option<u64>,
     /// Most different contracts the references of one document write read. A referenced
     /// contract is read from state and built, once for a write however many of its references

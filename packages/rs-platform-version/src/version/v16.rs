@@ -1600,9 +1600,11 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       so a document the check then refuses has paid, and refuses a batch whose documents
 ///       come to more than `max_state_transition_pattern_match_fee` together (50,000,000,
 ///       `SYSTEM_LIMITS_V6`, `None` before) with
-///       `DocumentPatternMatchFeeLimitExceededError` (10436) and nothing matched. The
-///       refusal pays the nonce bump. Check tx runs the same step, so it counts the charge
-///       in its estimate and gives the refusal.
+///       `DocumentPatternMatchFeeLimitExceededError` (10436). The items of a batch are
+///       judged one at a time and share the limit: the one that passes it is refused before
+///       it is matched, and the refusal pays for the items matched before it and for the
+///       nonce bump. Check tx runs the same step, and a recheck counts the charge too, so
+///       both hold the payer to it and give the refusal.
 ///     - A moderator's change of a document's fields has the changed document checked the
 ///       same way, and is charged and held to the same limit (the field change of contract
 ///       user moderation `transform_into_action` 0 and 1, in place: the dpp method counts

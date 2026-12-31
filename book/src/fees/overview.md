@@ -215,11 +215,15 @@ rows admit the same texts when the property declares `"maxLength": 2000`.
 The charge is made before anything is matched, so a document the pattern
 refuses pays it too. A create, a replace, an indexOnly delete and a moderator's
 change of a document's fields are charged. One transition is charged at most
-50,000,000 credits (`max_state_transition_pattern_match_fee`): a transition
-whose documents would come to more is refused with nothing matched
-(`DocumentPatternMatchFeeLimitExceededError`, 10436), and pays for the refusal
-alone. The largest document of any type registered on mainnet or testnet is
-charged about 3,900,000.
+50,000,000 credits (`max_state_transition_pattern_match_fee`), a batch for all
+its items together: the document that would take it past the limit is refused
+without being matched (`DocumentPatternMatchFeeLimitExceededError`, 10436), and
+the batch with it. The refusal pays no charge for that document, and pays the
+charge of the batch's items before it, which were matched.
+
+The longest name the mainnet DPNS contract admits, 63 characters, is charged
+179,944 credits. No document of a type registered on mainnet or testnet can
+come to a tenth of the limit.
 
 ## Minimum Fees
 

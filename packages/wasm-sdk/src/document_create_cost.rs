@@ -103,7 +103,9 @@ export interface DocumentCreateCost {
   /**
    * The processing fee, part by part; `exact: false` parts are estimated from the assumptions.
    * From protocol version 16 `signedBytesHash` is the exact charge for hashing the batch's
-   * signable bytes, which the node adds where it checks the identity signature.
+   * signable bytes, which the node adds where it checks the identity signature, and
+   * `patternMatching` the exact charge for matching the document's texts, transient ones
+   * included, against the patterns of its type. The latter is there only for a type with one.
    */
   processing: Array<{ code: string; text: string; credits: DocumentCostScenarios; exact: boolean }>;
   processingCredits: DocumentCostScenarios;

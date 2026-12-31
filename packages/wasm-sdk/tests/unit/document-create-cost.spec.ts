@@ -30,6 +30,15 @@ const schemas = {
     additionalProperties: false,
     actionFees: { pricing: 'fixed', create: { owner: 1000, moderators: 500 } },
   },
+  /** Its one text is matched against a pattern. */
+  label: {
+    type: 'object',
+    properties: {
+      name: { type: 'string', pattern: '^[a-z]*$', maxLength: 60, position: 0 },
+    },
+    required: ['name'],
+    additionalProperties: false,
+  },
   /** Kept for a day. */
   memo: {
     type: 'object',
@@ -142,6 +151,21 @@ describe('documentCreateCost()', () => {
     expect(hash?.exact).to.equal(true);
     expect((hash?.credits.newValues ?? 0) % 5000).to.equal(100);
     expect(hash?.credits.knownValues).to.equal(hash?.credits.newValues);
+  });
+
+  it('should price matching a text against a pattern from protocol version 16', () => {
+    const matching = (length: number, platformVersion: number) => (
+      cost({ fields: { name: { length } } }, 'label', platformVersion)
+        .processing.find((p) => p.code === 'patternMatching')
+    );
+    expect(matching(10, 15)).to.equal(undefined);
+    // 132 credits a byte against this pattern, the end of the text counted as one
+    expect(matching(10, 16)).to.deep.include({
+      exact: true,
+      credits: { newValues: 11 * 132, knownValues: 11 * 132 },
+    });
+    expect(matching(20, 16)?.credits.newValues).to.equal(21 * 132);
+    expect(cost(undefined, 'note', 16).processing.map((p) => p.code)).to.not.include('patternMatching');
   });
 
   it('should include transient field bytes in the archive fee', () => {

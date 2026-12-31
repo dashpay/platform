@@ -1,6 +1,6 @@
 use super::document::sized_document_skipping;
 use super::{
-    document_create_cost, document_type_create_cost, ContractCharge, CostAssumptions,
+    document_create_cost_validated_as, document_type_create_cost, ContractCharge, CostAssumptions,
     DocumentCreateCost, FieldChoice, ProcessingCost, Scenarios,
 };
 use crate::error::drive::DriveError;
@@ -95,10 +95,11 @@ pub fn document_type_create_cost_with_archive(
             .retain(|name, _| !transient_fields.contains(name));
         Cow::Owned(stored)
     };
-    let mut cost = document_create_cost(
+    let mut cost = document_create_cost_validated_as(
         contract,
         document_type,
         &stored,
+        &document,
         assumptions,
         platform_version,
     )?;

@@ -85,9 +85,9 @@ use crate::version::system_limits::SystemLimits;
 ///   transition is charged at most 50,000,000 credits for matching the texts of its
 ///   documents against the patterns of their document types, which holds that matching to
 ///   about 50 milliseconds on the hardware the prices were measured on, where a credit
-///   buys at most a nanosecond of it (`FEE_DOCUMENT_VALIDATION_VERSION1`). A transition over it is refused before anything
-///   is matched. The largest document of any type registered on mainnet or testnet is
-///   charged under a tenth of it.
+///   buys at most a nanosecond of it (`FEE_DOCUMENT_VALIDATION_VERSION1`). The document
+///   that would take a transition past it is refused before it is matched. No document of a
+///   type registered on mainnet or testnet can come to a tenth of it.
 /// * Referenced contracts (`max_referenced_contracts_per_document`, `None` before): the
 ///   references of one document write read at most 16 different contracts, and a document
 ///   type names at most 16 other contracts in its references and roles.

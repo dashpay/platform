@@ -1,7 +1,6 @@
 use crate::data_contract::accessors::v0::DataContractV0Getters;
 use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use crate::data_contract::document_type::schema::validation_schema::native_validator_of;
-use crate::data_contract::document_type::schema::validation_schema::pattern_size::PatternSize;
 use crate::data_contract::document_type::{ContestedIndexFieldMatch, DocumentTypeRef};
 use crate::data_contract::DataContract;
 use crate::ProtocolError;
@@ -48,30 +47,41 @@ impl DataContract {
         if !joins_contests || for_schema > most {
             return Ok(for_schema);
         }
-        Ok(for_schema.saturating_add(contest_match_fee(document_type, properties, fees)))
+        let left = most.saturating_sub(for_schema);
+        Ok(for_schema.saturating_add(contest_match_fee(document_type, properties, fees, left)))
     }
 }
 
-/// The credits finding the contest a document with these properties joins is charged: each
-/// text a contested index of the type matches against a `regexPattern`, whichever index the
-/// search ends at. A pattern that does not parse is never compiled and matches nothing.
+/// The credits finding the contest a document with these properties joins is charged, or
+/// some number above `most` once the count passes it, where counting stops: each text a
+/// contested index of the type matches against a `regexPattern`, whichever index the search
+/// ends at. A pattern that does not parse is never compiled and matches nothing.
 fn contest_match_fee(
     document_type: DocumentTypeRef,
     properties: &BTreeMap<String, Value>,
     fees: &FeeDocumentValidationVersion,
+    most: u64,
 ) -> u64 {
-    document_type
+    let field_matches = document_type
         .indexes()
         .values()
         .filter_map(|index| index.contested_index.as_ref())
-        .flat_map(|contested| &contested.field_matches)
-        .filter_map(|(field, field_match)| {
-            let ContestedIndexFieldMatch::Regex(regex) = field_match else {
-                return None;
-            };
-            let value = properties.get_optional_at_path(field).ok().flatten()?;
-            let size = PatternSize::of_index_pattern(regex.as_str())?;
-            Some(size.credits_to_match(value.as_str()?.len(), fees))
-        })
-        .fold(0, u64::saturating_add)
+        .flat_map(|contested| &contested.field_matches);
+    let mut credits: u64 = 0;
+    for (field, field_match) in field_matches {
+        let ContestedIndexFieldMatch::Regex(regex) = field_match else {
+            continue;
+        };
+        let value = properties.get_optional_at_path(field).ok().flatten();
+        let Some(text) = value.and_then(|value| value.as_str()) else {
+            continue;
+        };
+        if let Some(size) = regex.size() {
+            credits = credits.saturating_add(size.credits_to_match(text.len(), fees));
+        }
+        if credits > most {
+            break;
+        }
+    }
+    credits
 }

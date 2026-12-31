@@ -214,6 +214,50 @@ fn should_charge_a_create_for_the_pattern_of_a_contested_index() {
     assert_eq!(fee(&contract, document, false), 0);
 }
 
+/// A contested index matches texts alone, so another value costs nothing.
+#[test]
+fn should_charge_nothing_for_a_contested_value_that_is_no_text() {
+    let contract = contested_contract(LOWERCASE);
+    assert_eq!(fee(&contract, platform_value!({ "label": 7u64 }), true), 0);
+}
+
+#[test]
+fn should_stop_counting_contested_patterns_above_the_most_it_is_given() {
+    let schema = platform_value!({
+        "type": "object",
+        "properties": {
+            "label": { "type": "string", "minLength": 1, "maxLength": 63, "position": 0 },
+            "parent": { "type": "string", "minLength": 1, "maxLength": 63, "position": 1 },
+        },
+        "required": ["label", "parent"],
+        "documentsMutable": false,
+        "canBeDeleted": false,
+        "indices": [{
+            "name": "byParentLabel",
+            "properties": [{ "parent": "asc" }, { "label": "asc" }],
+            "unique": true,
+            "contested": {
+                "fieldMatches": [
+                    { "field": "label", "regexPattern": LOWERCASE },
+                    { "field": "parent", "regexPattern": LOWERCASE },
+                ],
+                "resolution": 0,
+            },
+        }],
+        "additionalProperties": false,
+    });
+    let contract = contract(schema);
+    let document = properties(platform_value!({ "label": "abc", "parent": "abc" }));
+    let count = |most| {
+        contract
+            .document_pattern_match_fee("item", &document, true, most, PlatformVersion::latest())
+            .expect("expected the charge to be counted")
+    };
+    assert_eq!(count(u64::MAX), 2 * 4 * LOWERCASE_BYTE);
+    // One text past the most, and not the other
+    assert_eq!(count(LOWERCASE_BYTE), 4 * LOWERCASE_BYTE);
+}
+
 #[test]
 fn should_stop_counting_above_the_most_it_is_given() {
     let contract = contract(platform_value!({

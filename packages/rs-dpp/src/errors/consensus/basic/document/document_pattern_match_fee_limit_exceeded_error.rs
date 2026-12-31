@@ -11,8 +11,9 @@ use thiserror::Error;
 /// against the patterns of their document types than one transition may be
 /// (`max_state_transition_pattern_match_fee`, protocol version 16). The charge is the bytes
 /// of each text times the size of the `pattern`, or of a contested index's `regexPattern`,
-/// it is matched against, and it is known before anything is matched, so nothing is.
-/// Shorter texts get the transition through. So does a document type whose patterns repeat
+/// it is matched against, and it is known before a document is matched, so the one that
+/// passes the limit is not. Shorter texts, or fewer documents in a batch, get the transition
+/// through. So does a document type whose patterns repeat
 /// fewer parts: one that bounds a length with `maxLength` in place of a counted repetition
 /// is charged for a fraction of the size.
 ///

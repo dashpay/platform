@@ -1,11 +1,9 @@
 use dpp::block::block_info::BlockInfo;
-use dpp::consensus::basic::document::DocumentPatternMatchFeeLimitExceededError;
 use dpp::consensus::signature::{
     ContractBoundedKeyOutOfBoundsError, InvalidSignaturePublicKeySecurityLevelError, SignatureError,
 };
 use dpp::consensus::ConsensusError;
 use dpp::dashcore::Network;
-use dpp::fee::fee_result::FeeResult;
 use dpp::identity::contract_bounds::BatchedTransitionBoundsCheck;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::{PartialIdentity, Purpose, SecurityLevel};
@@ -19,16 +17,11 @@ use dpp::state_transition::{
 };
 use dpp::validation::ConsensusValidationResult;
 use dpp::version::PlatformVersion;
-use drive::state_transition_action::batch::batched_transition::document_transition::document_base_transition_action::DocumentBaseTransitionActionAccessorsV0;
-use drive::state_transition_action::batch::batched_transition::document_transition::document_create_transition_action::DocumentCreateTransitionActionAccessorsV0;
-use drive::state_transition_action::batch::batched_transition::document_transition::document_index_only_delete_transition_action::v0::DocumentIndexOnlyDeleteTransitionActionAccessorsV0;
-use drive::state_transition_action::batch::batched_transition::document_transition::document_replace_transition_action::DocumentReplaceTransitionActionAccessorsV0;
-use drive::state_transition_action::batch::batched_transition::document_transition::DocumentTransitionAction;
-use drive::state_transition_action::batch::batched_transition::BatchedTransitionAction;
 use drive::state_transition_action::batch::BatchTransitionAction;
 use drive::state_transition_action::system::bump_identity_data_contract_nonce_action::BumpIdentityDataContractNonceAction;
 use drive::state_transition_action::StateTransitionAction;
 use itertools::Itertools;
+use std::collections::BTreeSet;
 
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
@@ -37,6 +30,7 @@ use crate::execution::types::state_transition_execution_context::{
     StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
 };
 use crate::execution::validation::state_transition::state_transitions::batch::advanced_structure::v2::DocumentsBatchStateTransitionStructureValidationV2;
+use crate::execution::validation::state_transition::state_transitions::batch::pattern_matching::charge_pattern_matching;
 
 pub(in crate::execution::validation::state_transition::state_transitions::batch) trait DocumentsBatchStateTransitionStructureValidationV3
 {
@@ -67,12 +61,13 @@ impl DocumentsBatchStateTransitionStructureValidationV3 for BatchTransition {
     /// action, so check_tx gives the same answer.
     ///
     /// Before v2 checks any document, the batch is charged for matching the texts of its
-    /// documents against the patterns of their document types
-    /// (`DataContract::document_pattern_match_fee`), and refused, with nothing matched, when
-    /// the charge passes `max_state_transition_pattern_match_fee`
+    /// documents against the patterns of their document types ([`charge_pattern_matching`]),
+    /// and refused, with none of them matched, when that takes the transition past
+    /// `max_state_transition_pattern_match_fee`
     /// (`DocumentPatternMatchFeeLimitExceededError`, 10436). The charge is known from the
     /// documents and their types, so a batch that is then refused for anything else has
-    /// paid it, as one whose documents hold.
+    /// paid it, as one whose documents hold. The refusal pays for the group memberships the
+    /// transformer read, as any refusal here does.
     fn validate_advanced_structure_from_state_v3(
         &self,
         block_info: &BlockInfo,
@@ -88,6 +83,7 @@ impl DocumentsBatchStateTransitionStructureValidationV3 for BatchTransition {
         // refuse the batch. v1 bills those of the contracts the members act on, as it judges
         // each member. For any other key nothing was read.
         // The payments are ordered by contract, so an issuer's are next to each other.
+        let mut billed = BTreeSet::new();
         for issuer in payments.iter().map(|(issuer, _)| *issuer).dedup() {
             let Some(resolved) = action.contract_group_memberships(&issuer) else {
                 continue;
@@ -99,16 +95,25 @@ impl DocumentsBatchStateTransitionStructureValidationV3 for BatchTransition {
                 BatchedTransitionRef::Share(_) => false,
             });
             if !billed_by_v1 {
+                billed.insert(issuer);
                 execution_context.add_operation(ValidationOperation::PrecalculatedOperation(
                     resolved.fee.clone(),
                 ));
             }
         }
 
-        if let Some(refusal) =
-            charge_pattern_matching(self, action, execution_context, platform_version)?
-        {
-            return Ok(refusal);
+        if let Some(error) = charge_pattern_matching(action, execution_context, platform_version)? {
+            // v1, which would bill the memberships of the contracts the members act on as it
+            // judges each member, does not run: the reads are done, so they are billed here
+            let BatchTransitionAction::V0(resolved_action) = action;
+            for (contract_id, resolved) in &resolved_action.contract_group_memberships {
+                if !billed.contains(contract_id) {
+                    execution_context.add_operation(ValidationOperation::PrecalculatedOperation(
+                        resolved.fee.clone(),
+                    ));
+                }
+            }
+            return refuse_with_nonce_bump(self, error);
         }
 
         let result = self.validate_advanced_structure_from_state_v2(
@@ -176,66 +181,6 @@ impl DocumentsBatchStateTransitionStructureValidationV3 for BatchTransition {
 
         Ok(result)
     }
-}
-
-/// Charges `batch` for matching the texts of its documents against the patterns of their
-/// document types, before any is matched: a create, a replace and an indexOnly delete each
-/// have their properties checked against their type's schema, and a create is also matched
-/// against the contested indexes of its type to find the contest it joins.
-///
-/// Returns the refusal of a batch whose documents would be charged more together than
-/// `max_state_transition_pattern_match_fee`: paid like any other, with nothing charged for
-/// the matching, since none of it runs. Counting stops where the total passes the limit.
-fn charge_pattern_matching(
-    batch: &BatchTransition,
-    action: &BatchTransitionAction,
-    execution_context: &mut StateTransitionExecutionContext,
-    platform_version: &PlatformVersion,
-) -> Result<Option<ConsensusValidationResult<StateTransitionAction>>, Error> {
-    let most = platform_version
-        .system_limits
-        .max_state_transition_pattern_match_fee
-        .unwrap_or(u64::MAX);
-    let mut total: u64 = 0;
-    for transition in action.transitions() {
-        let BatchedTransitionAction::DocumentAction(document_action) = transition else {
-            continue;
-        };
-        let (properties, joins_contests) = match document_action {
-            DocumentTransitionAction::CreateAction(create) => (create.data(), true),
-            DocumentTransitionAction::ReplaceAction(replace) => (replace.data(), false),
-            DocumentTransitionAction::IndexOnlyDeleteAction(delete) => (delete.data(), false),
-            // No other action has properties checked against a schema
-            _ => continue,
-        };
-        let base = document_action.base();
-        let contract_fetch_info = base.data_contract_fetch_info();
-        let fee = contract_fetch_info.contract.document_pattern_match_fee(
-            base.document_type_name(),
-            properties,
-            joins_contests,
-            most.saturating_sub(total),
-            platform_version,
-        )?;
-        total = total.saturating_add(fee);
-        if total > most {
-            return refuse_with_nonce_bump(
-                batch,
-                DocumentPatternMatchFeeLimitExceededError::new(
-                    base.document_type_name().clone(),
-                    most,
-                )
-                .into(),
-            )
-            .map(Some);
-        }
-    }
-    if total > 0 {
-        execution_context.add_operation(ValidationOperation::PrecalculatedOperation(
-            FeeResult::new_from_processing_fee(total),
-        ));
-    }
-    Ok(None)
 }
 
 /// `error` as a paid refusal of `batch`: bumping the nonce of its first transition is enough to

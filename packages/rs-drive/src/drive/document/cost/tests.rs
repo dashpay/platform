@@ -374,6 +374,7 @@ fn should_include_the_retained_history_root_when_estimating_processing_paths() {
         &vec![false; writes.len()],
         Scenarios::default(),
         0,
+        0,
         &assumptions,
         version,
     )
@@ -528,6 +529,80 @@ fn should_price_transient_fields_in_archive_without_storing_them() {
     assert_eq!(
         long.archive_credits.expect("long archive quote"),
         short.archive_credits.expect("short archive quote") + 10 * 6_750
+    );
+}
+
+/// A create pays for matching its texts against patterns from protocol version 16, whether
+/// the text is stored or transient: two quotes that store the same bytes differ by the bytes
+/// matched, and a fee increase raises that part with the rest.
+#[test]
+fn should_price_matching_texts_against_patterns_from_protocol_version_16() {
+    let contract = contract_with(platform_value!({
+        "note": {
+            "type": "object",
+            "properties": {
+                "text": { "type": "string", "maxLength": 60, "position": 0 },
+                "hint": {
+                    "type": "string", "pattern": "^[a-z]*$", "maxLength": 60, "position": 1
+                }
+            },
+            "transient": ["hint"],
+            "required": ["text", "hint"],
+            "additionalProperties": false
+        }
+    }));
+    let note = contract.document_type_for_name("note").expect("note");
+    let quote = |length, user_fee_increase, platform_version| {
+        let mut assumptions = CostAssumptions::new(platform_version);
+        assumptions.user_fee_increase = user_fee_increase;
+        document_type_create_cost_with_archive(
+            &contract,
+            note,
+            &BTreeMap::from([(
+                "hint".to_string(),
+                FieldChoice {
+                    length: Some(length),
+                    ..Default::default()
+                },
+            )]),
+            &assumptions,
+            platform_version,
+        )
+        .expect("document create quote")
+        .cost
+    };
+    let matching = |cost: &DocumentCreateCost| {
+        cost.processing
+            .iter()
+            .find(|part| part.code == "patternMatching")
+            .cloned()
+    };
+    let latest = PlatformVersion::latest();
+    let version_15 = PlatformVersion::get(15).expect("protocol version 15");
+    assert_eq!(matching(&quote(10, 0, version_15)), None);
+
+    // 3 steps and a class: 100 + 4 * 8 credits a byte, the end of the text counted as one
+    let short = quote(10, 0, latest);
+    let long = quote(20, 0, latest);
+    assert_eq!(short.storage_bytes, long.storage_bytes);
+    let part = matching(&short).expect("the matching");
+    assert!(part.exact);
+    assert_eq!(part.credits.new_values, 11 * 132);
+    assert_eq!(part.credits.known_values, 11 * 132);
+    assert_eq!(
+        matching(&long).expect("the matching").credits.new_values,
+        21 * 132
+    );
+
+    let doubled = quote(10, 100, latest);
+    let increase = doubled
+        .processing
+        .iter()
+        .find(|part| part.code == "feeIncrease")
+        .expect("the fee increase");
+    assert_eq!(
+        increase.credits.new_values,
+        short.processing_credits().new_values
     );
 }
 

@@ -82,14 +82,17 @@ impl PatternSize {
 struct Count {
     size: PatternSize,
     ignores_case: bool,
+    /// Whether case was ignored where each group being read began, the innermost last: a
+    /// flag set in a group holds to the end of it.
+    outside: Vec<bool>,
     /// The size of what precedes each repetition being read, the innermost last.
     before: Vec<PatternSize>,
 }
 
 impl Count {
     fn read_flags(&mut self, flags: &Flags) {
-        if flags.flag_state(Flag::CaseInsensitive) == Some(true) {
-            self.ignores_case = true;
+        if let Some(ignores_case) = flags.flag_state(Flag::CaseInsensitive) {
+            self.ignores_case = ignores_case;
         }
     }
 
@@ -118,6 +121,7 @@ impl ast::Visitor for Count {
         match ast {
             Ast::Flags(set_flags) => self.read_flags(&set_flags.flags),
             Ast::Group(group) => {
+                self.outside.push(self.ignores_case);
                 if let GroupKind::NonCapturing(flags) = &group.kind {
                     self.read_flags(flags);
                 }
@@ -138,9 +142,11 @@ impl ast::Visitor for Count {
             Ast::Literal(_) if self.ignores_case => self.class(),
             // A word boundary looks at the characters on both of its sides.
             Ast::Assertion(assertion) if !is_line_or_text_boundary(&assertion.kind) => self.class(),
-            Ast::Literal(_) | Ast::Empty(_) | Ast::Flags(_) | Ast::Assertion(_) | Ast::Group(_) => {
-                self.step()
+            Ast::Group(_) => {
+                self.ignores_case = self.outside.pop().unwrap_or_default();
+                self.step();
             }
+            Ast::Literal(_) | Ast::Empty(_) | Ast::Flags(_) | Ast::Assertion(_) => self.step(),
             Ast::Repetition(repetition) => {
                 self.step();
                 let before = self.before.pop().unwrap_or_default();
@@ -216,6 +222,12 @@ mod tests {
             (r"\bé\B", (1, 2, 0, 0)),
             ("(?i)ab", (1, 2, 0, 0)),
             ("(?i:[a-z]{3})", (4, 3, 0, 78)),
+            // A flag holds to the end of its group, or until it is cleared
+            ("(?i:a)b", (2, 1, 0, 0)),
+            ("(?i)ab(?-i)cd", (4, 2, 0, 0)),
+            ("(?i:a(?-i:b)c)d", (4, 2, 0, 0)),
+            ("((?i)a)b", (3, 1, 0, 0)),
+            ("(?i:a|b)[a-z]", (1, 3, 0, 0)),
             ("[a-z]", (0, 1, 0, 0)),
         ];
         for (pattern, (steps, classes, properties, folded)) in cases {

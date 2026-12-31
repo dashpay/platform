@@ -96,7 +96,7 @@ use super::{
 ///   inside its contract bounds. Before it checks any document, it charges the batch for
 ///   matching the texts of its creates, replaces and indexOnly deletes against the patterns of
 ///   their document types (`DataContract::document_pattern_match_fee`), and refuses, with a
-///   fee and nothing matched, a batch that would be charged more than
+///   fee and before it is matched, a document that would take the batch past
 ///   `max_state_transition_pattern_match_fee`.
 /// - the batch `contract_moderation_gate`, `Some(1)` rather than `Some(0)`: a barred signer's
 ///   deletion on a document type with permissions carries the bar on.

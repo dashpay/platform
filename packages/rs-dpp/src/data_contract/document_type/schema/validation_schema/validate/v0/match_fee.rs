@@ -3,6 +3,7 @@
 
 use super::super::super::SchemaNode;
 use super::super::DocumentSchemaValidator;
+use super::value::NamedEntries;
 use platform_value::Value;
 use platform_version::version::fee::document_validation::FeeDocumentValidationVersion;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -189,22 +190,13 @@ impl<'v> MatchFee<'v> {
                 }
             }
             Value::Map(entries) if self.reads(value_depth) => {
-                let leading: Vec<&'v (String, SchemaNode)> = declared_properties(node)
-                    .iter()
-                    .filter(|(_, schema)| self.leads_to_a_pattern(schema))
-                    .collect();
-                if leading.is_empty() {
-                    return;
-                }
-                // The first entry of a name, as the check reads it
-                let mut named: HashMap<&str, &Value> = HashMap::with_capacity(entries.len());
-                for (name, value) in entries {
-                    if let Some(name) = name.as_text() {
-                        named.entry(name).or_insert(value);
+                // Finds an entry as the check does: the first of its name
+                let mut named = NamedEntries::of(entries, None);
+                for (name, schema) in declared_properties(node) {
+                    if !self.leads_to_a_pattern(schema) {
+                        continue;
                     }
-                }
-                for (name, schema) in leading {
-                    if let Some(value) = named.get(name.as_str()) {
+                    if let Some(value) = named.get(name) {
                         self.value(schema, value, value_depth + 1);
                     }
                 }

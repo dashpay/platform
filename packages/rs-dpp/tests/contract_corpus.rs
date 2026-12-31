@@ -6,6 +6,7 @@ use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::accessors::v1::DataContractV1Getters;
 use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use dpp::data_contract::document_type::definition::{DocumentTypeDefinition, SchemaDefinitions};
+use dpp::data_contract::document_type::property_constraints::DocumentSystemValues;
 use dpp::data_contract::document_type::schema::validation_schema::SchemaKeyword;
 use dpp::data_contract::document_type::serialized_version::DocumentTypeInSerializationFormat;
 use dpp::data_contract::document_type::{
@@ -15,6 +16,7 @@ use dpp::data_contract::schema::DataContractSchemaMethodsV0;
 use dpp::data_contract::serialized_version::{
     DataContractInSerializationFormat, StoredContractAsDefinitions,
 };
+use dpp::data_contract::validate_document::DataContractDocumentValidationMethodsV0;
 use dpp::data_contract::DataContract;
 use dpp::platform_serialization::PLATFORM_BINCODE_CONFIG;
 use dpp::platform_value::Value;
@@ -875,8 +877,10 @@ fn should_name_fewer_other_contracts_than_the_limit_in_every_corpus_document_typ
     assert_eq!(most, 2);
 }
 
-/// A value of `property` with every text it holds at its full length: the most bytes its
-/// characters may take, held to the most bytes a value of a document may take.
+/// A value of `property` no smaller, in the bytes of its texts, than any the type admits:
+/// each text takes the most bytes its characters could, held to the most bytes a value of a
+/// document may take. A bound for sizing, not a document the type need admit: the type may
+/// allow fewer characters than that, or only ASCII ones.
 fn longest_value(
     property: &dpp::data_contract::document_type::DocumentPropertyType,
     most_bytes: usize,
@@ -914,13 +918,12 @@ fn longest_value(
     }
 }
 
-/// The largest document of every document type registered on either network, every text at
-/// its full length, is charged for matching its texts against patterns well under what one
-/// batch may be: the limit refuses no document these types admit. The most any of them is
-/// charged is 3,905,600 credits, and the longest name the mainnet DPNS contract admits
-/// 1,235,652.
+/// No document of a type registered on either network can be charged more than a tenth of
+/// what one transition may be for matching its texts against patterns, so the limit refuses
+/// none of them. Counted on an upper bound of each type's documents ([`longest_value`]),
+/// the dearest of which comes to 3,905,600 credits.
 #[test]
-fn should_charge_the_largest_document_of_every_corpus_type_under_the_pattern_match_limit() {
+fn should_charge_no_document_of_a_corpus_type_near_the_pattern_match_limit() {
     let platform_version = PlatformVersion::latest();
     let limits = &platform_version.system_limits;
     let most_bytes = limits.max_field_value_size as usize;
@@ -959,4 +962,60 @@ fn should_charge_the_largest_document_of_every_corpus_type_under_the_pattern_mat
     assert_eq!(most_charged, 3_905_600);
     // Types with patterns were measured, DPNS among them
     assert!(charged > 100, "{charged} document types were charged");
+}
+
+/// What the longest name the mainnet DPNS contract admits is charged for matching: a
+/// document that contract's own validation passes.
+#[test]
+fn should_charge_the_longest_dpns_name_for_matching_its_texts() {
+    let platform_version = PlatformVersion::latest();
+    let contract = contracts()
+        .into_iter()
+        .find(|contract| {
+            contract.network == Network::Mainnet
+                && contract.id == "GWRSAVFMjXx8HpQFaNJMqBV7MBgMK4br5UESsB4S31Ec"
+        })
+        .expect("expected the DPNS contract on mainnet");
+    let dpns = load(&contract, platform_version);
+    let name = "a".repeat(63);
+    let properties = BTreeMap::from([
+        ("label".to_string(), Value::Text(name.clone())),
+        ("normalizedLabel".to_string(), Value::Text(name)),
+        (
+            "parentDomainName".to_string(),
+            Value::Text("dash".to_string()),
+        ),
+        (
+            "normalizedParentDomainName".to_string(),
+            Value::Text("dash".to_string()),
+        ),
+        ("preorderSalt".to_string(), Value::Bytes32([1; 32])),
+        (
+            "records".to_string(),
+            Value::Map(vec![(
+                Value::Text("identity".to_string()),
+                Value::Identifier([2; 32]),
+            )]),
+        ),
+        (
+            "subdomainRules".to_string(),
+            Value::Map(vec![(
+                Value::Text("allowSubdomains".to_string()),
+                Value::Bool(false),
+            )]),
+        ),
+    ]);
+    let result = dpns
+        .validate_document_properties(
+            "domain",
+            Value::from(properties.clone()),
+            &DocumentSystemValues::default(),
+            platform_version,
+        )
+        .expect("expected document validation to run");
+    assert!(result.is_valid(), "{:?}", result.errors);
+    let fee = dpns
+        .document_pattern_match_fee("domain", &properties, true, u64::MAX, platform_version)
+        .expect("expected the charge to be counted");
+    assert_eq!(fee, 179_944);
 }

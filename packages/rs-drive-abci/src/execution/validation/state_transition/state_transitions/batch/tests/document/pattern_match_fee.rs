@@ -9,6 +9,13 @@ use super::*;
 mod pattern_match_fee_tests {
     use super::*;
     use crate::execution::check_tx::CheckTxLevel;
+    use crate::execution::types::execution_operation::ValidationOperation;
+    use crate::execution::types::state_transition_execution_context::{
+        StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
+    };
+    use crate::execution::validation::state_transition::processor::advanced_structure_with_state::StateTransitionStructureKnownInStateValidationV0;
+    use crate::execution::validation::state_transition::transformer::StateTransitionSignerAwareActionTransformer;
+    use crate::execution::validation::state_transition::ValidationMode;
     use crate::platform_types::platform::PlatformRef;
     use crate::rpc::core::MockCoreRPCLike;
     use crate::test::helpers::setup::TempPlatform;
@@ -18,6 +25,9 @@ mod pattern_match_fee_tests {
     use dpp::document::Document;
     use dpp::fee::fee_result::FeeResult;
     use dpp::fee::Credits;
+    use dpp::identifier::Identifier;
+    use dpp::identity::contract_bounds::ContractBounds;
+    use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
     use dpp::identity::{Identity, IdentityPublicKey, SecurityLevel};
     use dpp::platform_value::platform_value;
     use dpp::prelude::{DataContract, IdentityNonce};
@@ -26,7 +36,8 @@ mod pattern_match_fee_tests {
     use dpp::state_transition::batch_transition::batched_transition::BatchedTransitionMutRef;
     use dpp::state_transition::StateTransition;
     use dpp::tests::fixtures::get_data_contract_fixture;
-    use dpp::version::LATEST_VERSION;
+    use dpp::version::{DefaultForPlatformVersion, LATEST_VERSION};
+    use drive::state_transition_action::StateTransitionAction;
     use drive::util::storage_flags::StorageFlags;
     use simple_signer::signer::SimpleSigner;
     use std::collections::BTreeMap;
@@ -288,6 +299,31 @@ mod pattern_match_fee_tests {
             transition
         }
 
+        /// One batch of the items of `first` and `second`, signed again.
+        async fn batch_of(
+            &self,
+            mut first: StateTransition,
+            second: StateTransition,
+        ) -> StateTransition {
+            let (
+                StateTransition::Batch(BatchTransition::V1(items)),
+                StateTransition::Batch(BatchTransition::V1(others)),
+            ) = (&mut first, second)
+            else {
+                panic!("expected two batches of version 1");
+            };
+            items.transitions.extend(others.transitions);
+            first
+                .sign_external(
+                    &self.key,
+                    &self.signer,
+                    Some(|_, _| Ok(SecurityLevel::HIGH)),
+                )
+                .await
+                .expect("expected to sign the batch");
+            first
+        }
+
         fn process(&self, transition: &StateTransition) -> StateTransitionExecutionResult {
             let platform_version = self.platform_version;
             let platform_state = self.platform.state.load();
@@ -320,6 +356,15 @@ mod pattern_match_fee_tests {
         /// The error codes of check tx's first check of `transition`, and the fee it
         /// estimates.
         fn check_tx(&self, transition: &StateTransition) -> (Vec<u32>, Option<FeeResult>) {
+            self.check_tx_at(transition, CheckTxLevel::FirstTimeCheck)
+        }
+
+        /// The same of the check at `level`.
+        fn check_tx_at(
+            &self,
+            transition: &StateTransition,
+            level: CheckTxLevel,
+        ) -> (Vec<u32>, Option<FeeResult>) {
             let raw = transition
                 .serialize_to_bytes()
                 .expect("expected the transition to serialize");
@@ -332,12 +377,7 @@ mod pattern_match_fee_tests {
             };
             let result = self
                 .platform
-                .check_tx(
-                    &raw,
-                    CheckTxLevel::FirstTimeCheck,
-                    &platform_ref,
-                    self.platform_version,
-                )
+                .check_tx(&raw, level, &platform_ref, self.platform_version)
                 .expect("expected to check the transaction");
             let codes = result.errors.iter().map(|error| error.code()).collect();
             (codes, result.data.and_then(|checked| checked.fee_result))
@@ -551,6 +591,176 @@ mod pattern_match_fee_tests {
         assert_eq!(fixture.check_tx(&create).0, vec![10436]);
         expect_limit_refusal(fixture.process(&create), "page");
         assert!(fixture.stored_of("page").is_empty());
+    }
+
+    /// The limit is the transition's, though a batch of several items is judged one item at
+    /// a time: two pages each within it are refused together, at the second, in check tx, in
+    /// its recheck and in a block, which keeps neither.
+    #[tokio::test]
+    async fn should_hold_the_items_of_a_batch_to_the_limit_together() {
+        let mut fixture = Fixture::new();
+        assert!(1501 * MANY_COPIES_BYTE < 50_000_000);
+        assert!(2 * 1501 * MANY_COPIES_BYTE > 50_000_000);
+        let page = platform_value!({ "body": lowercase_text(1500) });
+        let (_, first) = fixture.create_transition("page", page.clone(), 21).await;
+        let (_, second) = fixture.create_transition("page", page, 22).await;
+        let batch = fixture.batch_of(first, second).await;
+        for level in [CheckTxLevel::FirstTimeCheck, CheckTxLevel::Recheck] {
+            assert_eq!(fixture.check_tx_at(&batch, level).0, vec![10436]);
+        }
+        let result = fixture.process(&batch);
+        assert_matches!(
+            &result,
+            StateTransitionExecutionResult::PaidConsensusError {
+                error: ConsensusError::BasicError(
+                    BasicError::DocumentPatternMatchFeeLimitExceededError(_)
+                ),
+                item_index: Some(1),
+                ..
+            }
+        );
+        assert!(fixture.stored_of("page").is_empty());
+    }
+
+    /// Two smaller pages in one batch stay within the limit, and each pays for its matching.
+    #[tokio::test]
+    async fn should_accept_a_batch_whose_items_stay_within_the_limit_together() {
+        let mut fixture = Fixture::new();
+        assert!(2 * 901 * MANY_COPIES_BYTE < 50_000_000);
+        let page = platform_value!({ "body": lowercase_text(900) });
+        let (_, first) = fixture.create_transition("page", page.clone(), 23).await;
+        let (_, second) = fixture.create_transition("page", page, 24).await;
+        let batch = fixture.batch_of(first, second).await;
+        let (_, estimate) = fixture.check_tx_at(&batch, CheckTxLevel::Recheck);
+        let estimate = estimate.expect("expected a fee estimate");
+        assert!(estimate.processing_fee > 2 * 901 * MANY_COPIES_BYTE);
+        let fees = paid_fees(fixture.process(&batch));
+        assert!(fees.processing_fee > 2 * 901 * MANY_COPIES_BYTE);
+        assert_eq!(fixture.stored_of("page").len(), 2);
+    }
+
+    /// A recheck runs no advanced structure validation and still counts the charge: a write
+    /// waiting in the mempool leaves it once its signer can pay for all but the matching.
+    /// Alone, and as an item of a batch.
+    #[tokio::test]
+    async fn should_count_the_matching_on_a_recheck() {
+        let long = "a".repeat(1500);
+        let long_checked = platform_value!({ "checked": long.clone(), "free": "b" });
+        let short_checked = platform_value!({ "checked": "b", "free": long });
+        let difference = 1499 * LOWERCASE_BYTE;
+        for batched in [false, true] {
+            // The fee and the errors of a recheck of the note, for a signer holding `balance`
+            let recheck = async |note: &Value, balance: Credits| {
+                let mut fixture = Fixture::with_balance(PlatformVersion::latest(), balance);
+                let (_, create) = fixture.create_transition("note", note.clone(), 1).await;
+                let create = if batched {
+                    let other = platform_value!({ "checked": "c", "free": "c" });
+                    let (_, other) = fixture.create_transition("note", other, 2).await;
+                    fixture.batch_of(create, other).await
+                } else {
+                    create
+                };
+                fixture.check_tx_at(&create, CheckTxLevel::Recheck)
+            };
+            let rich = dash_to_credits!(2);
+            let (codes, short_fee) = recheck(&short_checked, rich).await;
+            assert_eq!(codes, Vec::<u32>::new());
+            let (codes, long_fee) = recheck(&long_checked, rich).await;
+            assert_eq!(codes, Vec::<u32>::new());
+            let short_fee = short_fee.expect("expected a fee").total_base_fee();
+            let long_fee = long_fee.expect("expected a fee").total_base_fee();
+            assert_eq!(long_fee - short_fee, difference, "batched: {batched}");
+
+            // What the note with the short matched text needs, and half the difference more.
+            // A batch also has to be able to pay for its refusal, which is less
+            let balance = short_fee + difference / 2;
+            assert_eq!(
+                recheck(&short_checked, balance).await.0,
+                Vec::<u32>::new(),
+                "batched: {batched}"
+            );
+            assert_eq!(
+                recheck(&long_checked, balance).await.0,
+                vec![INSUFFICIENT_BALANCE],
+                "batched: {batched}"
+            );
+        }
+    }
+
+    /// For a key bound to a contract group the transformer reads the memberships of the
+    /// document's contract. The refusal at the limit bills that read, once, as every other
+    /// refusal of the step does.
+    #[tokio::test]
+    async fn should_bill_the_group_memberships_read_for_a_create_refused_at_the_limit() {
+        let platform_version = PlatformVersion::latest();
+        let mut fixture = Fixture::new();
+        let page = platform_value!({ "body": lowercase_text(5120) });
+        let (_, create) = fixture.create_transition("page", page, 25).await;
+        let StateTransition::Batch(batch) = &create else {
+            panic!("expected a batch transition");
+        };
+        let mut key = fixture.key.clone();
+        let IdentityPublicKey::V0(bound) = &mut key else {
+            panic!("expected a version 0 key");
+        };
+        bound.contract_bounds = Some(ContractBounds::ContractGroup {
+            id: Identifier::from([0x61; 32]),
+        });
+        let mut signer = fixture.identity.clone().into_partial_identity_info();
+        signer.loaded_public_keys.insert(key.id(), key);
+
+        let state = fixture.platform.state.load();
+        let platform_ref = PlatformRef {
+            drive: &fixture.platform.drive,
+            state: &state,
+            config: &fixture.platform.config,
+            core_rpc: &fixture.platform.core_rpc,
+        };
+        let mut context =
+            StateTransitionExecutionContext::default_for_platform_version(platform_version)
+                .expect("expected a context");
+        let action = batch
+            .transform_into_action_for_signer(
+                &platform_ref,
+                &BlockInfo::default(),
+                &None,
+                Some(&signer),
+                ValidationMode::Validator,
+                &mut context,
+                None,
+            )
+            .expect("expected the transformer to run")
+            .into_data()
+            .expect("expected an action");
+        let StateTransitionAction::BatchAction(batch_action) = &action else {
+            panic!("expected a batch action");
+        };
+        let memberships = batch_action
+            .contract_group_memberships(&fixture.contract.id())
+            .expect("expected the memberships of the contract")
+            .fee
+            .clone();
+
+        let mut context =
+            StateTransitionExecutionContext::default_for_platform_version(platform_version)
+                .expect("expected a context");
+        let result = batch
+            .validate_advanced_structure_from_state(
+                &BlockInfo::default(),
+                fixture.platform.config.network,
+                &action,
+                Some(&signer),
+                &mut context,
+                platform_version,
+            )
+            .expect("expected the validation to run");
+        let codes: Vec<u32> = result.errors.iter().map(|error| error.code()).collect();
+        assert_eq!(codes, vec![10436]);
+        let [ValidationOperation::PrecalculatedOperation(billed)] = context.operations_slice()
+        else {
+            panic!("expected one charge, got {:?}", context.operations_slice());
+        };
+        assert_eq!(billed, &memberships);
     }
 
     /// A replace is charged, and held to the limit, like a create.
