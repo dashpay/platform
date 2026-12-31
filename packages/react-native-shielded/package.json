@@ -1,6 +1,6 @@
 {
   "name": "@dashevo/react-native-shielded",
-  "version": "5.2.0-dev.3",
+  "version": "5.2.0-dev.4",
   "description": "The Dash Platform shielded wallet for React Native, and nothing else of Platform: a small native library for a host wallet with little room",
   "license": "MIT",
   "homepage": "https://github.com/dashpay/platform/tree/v5.2-dev/packages/react-native-shielded",
