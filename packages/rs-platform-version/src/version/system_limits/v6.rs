@@ -81,6 +81,13 @@ use crate::version::system_limits::SystemLimits;
 ///   values the platform writes into one document that leaves them out take at most 65,535
 ///   bytes together, the size of the largest transition, so what the platform adds to a
 ///   document is never more than a transition could have carried.
+/// * Pattern matching (`max_state_transition_pattern_match_fee`, `None` before): one
+///   transition is charged at most 50,000,000 credits for matching the texts of its
+///   documents against the patterns of their document types, which holds that matching to
+///   about 50 milliseconds on the hardware the prices were measured on, where a credit
+///   buys at most a nanosecond of it (`FEE_DOCUMENT_VALIDATION_VERSION1`). A transition over it is refused before anything
+///   is matched. The largest document of any type registered on mainnet or testnet is
+///   charged under a tenth of it.
 /// * Referenced contracts (`max_referenced_contracts_per_document`, `None` before): the
 ///   references of one document write read at most 16 different contracts, and a document
 ///   type names at most 16 other contracts in its references and roles.
@@ -109,6 +116,7 @@ pub const SYSTEM_LIMITS_V6: SystemLimits = SystemLimits {
     max_private_document_targets_per_transition: Some(4), // changed: one private document create appends to up to 4 stores, of one contract or of several
     max_transitions_in_documents_batch: 10,
     max_document_generated_bytes: Some(65_535), // changed: the platform writes at most 65,535 bytes of generated text into one document
+    max_state_transition_pattern_match_fee: Some(50_000_000), // changed: one transition is charged at most 50,000,000 credits for matching the texts of its documents against patterns
     max_referenced_contracts_per_document: Some(16), // changed: the references of one document write read at most 16 different contracts
     min_time_range_ttl_drop_operations_per_write: None, // changed: a write removes no expired window
     max_time_range_ttl_drops_per_block: Some(1_024), // changed: the block end removes expired windows, this many trees and queue entries per block

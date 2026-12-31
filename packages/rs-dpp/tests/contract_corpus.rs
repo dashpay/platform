@@ -874,3 +874,89 @@ fn should_name_fewer_other_contracts_than_the_limit_in_every_corpus_document_typ
     }
     assert_eq!(most, 2);
 }
+
+/// A value of `property` with every text it holds at its full length: the most bytes its
+/// characters may take, held to the most bytes a value of a document may take.
+fn longest_value(
+    property: &dpp::data_contract::document_type::DocumentPropertyType,
+    most_bytes: usize,
+) -> Option<Value> {
+    use dpp::data_contract::document_type::DocumentPropertyType;
+    let text = |characters: Option<usize>, bytes: Option<usize>| {
+        let by_characters = characters.map_or(most_bytes, |count| count.saturating_mul(4));
+        Value::Text(
+            "a".repeat(
+                by_characters
+                    .min(bytes.unwrap_or(most_bytes))
+                    .min(most_bytes),
+            ),
+        )
+    };
+    match property {
+        DocumentPropertyType::String(sizes) => Some(text(
+            sizes.max_length.map(usize::from),
+            sizes.max_bytes.map(usize::from),
+        )),
+        DocumentPropertyType::Object(members) => Some(Value::Map(
+            members
+                .iter()
+                .filter_map(|(name, member)| {
+                    let value = longest_value(&member.property_type, most_bytes)?;
+                    Some((Value::Text(name.clone()), value))
+                })
+                .collect(),
+        )),
+        DocumentPropertyType::TypedArray(array) => {
+            let element = longest_value(&array.item_type, most_bytes)?;
+            Some(Value::Array(vec![element; usize::from(array.max_items)]))
+        }
+        _ => None,
+    }
+}
+
+/// The largest document of every document type registered on either network, every text at
+/// its full length, is charged for matching its texts against patterns well under what one
+/// batch may be: the limit refuses no document these types admit. The most any of them is
+/// charged is 3,905,600 credits, and the longest name the mainnet DPNS contract admits
+/// 1,235,652.
+#[test]
+fn should_charge_the_largest_document_of_every_corpus_type_under_the_pattern_match_limit() {
+    let platform_version = PlatformVersion::latest();
+    let limits = &platform_version.system_limits;
+    let most_bytes = limits.max_field_value_size as usize;
+    let limit = limits
+        .max_state_transition_pattern_match_fee
+        .expect("expected the latest protocol version to limit the charge");
+    let mut charged = 0;
+    let mut most_charged = 0;
+    for contract in contracts() {
+        let loaded = load(&contract, platform_version);
+        for (name, document_type) in loaded.document_types() {
+            let properties: BTreeMap<String, Value> = document_type
+                .properties()
+                .iter()
+                .filter_map(|(name, property)| {
+                    Some((
+                        name.clone(),
+                        longest_value(&property.property_type, most_bytes)?,
+                    ))
+                })
+                .collect();
+            let fee = loaded
+                .document_pattern_match_fee(name, &properties, true, u64::MAX, platform_version)
+                .expect("expected the charge to be counted");
+            assert!(
+                fee <= limit / 10,
+                "{:?} contract {} charges a {name} {fee} credits, more than a tenth of the \
+                 {limit} one batch may be charged",
+                contract.network,
+                contract.id
+            );
+            charged += usize::from(fee > 0);
+            most_charged = most_charged.max(fee);
+        }
+    }
+    assert_eq!(most_charged, 3_905_600);
+    // Types with patterns were measured, DPNS among them
+    assert!(charged > 100, "{charged} document types were charged");
+}

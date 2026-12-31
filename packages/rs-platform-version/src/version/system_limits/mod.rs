@@ -847,6 +847,18 @@ pub struct SystemLimits {
     /// protocol version 16; `None` in the earlier tables, where generation 0 writes every
     /// left-out value.
     pub max_document_generated_bytes: Option<u32>,
+    /// Most credits one state transition may be charged for matching the texts of its
+    /// documents against the patterns of their document types (the `document_validation`
+    /// group of the fee schedule): the `pattern` each text reaches and the `regexPattern`
+    /// of each contested index that names its property. The charge is the most the
+    /// matching can take, counted from the texts' lengths and the patterns' syntax before
+    /// anything is matched or compiled, so this bounds the time the patterns take a node
+    /// for one transition, whoever pays. A transition over it is refused, with nothing
+    /// matched: a batch for its documents together, and a moderator's change of a
+    /// document's fields for the document it changes. Read by the batch
+    /// `advanced_structure` 3 and by the moderation state validation, from protocol
+    /// version 16; `None` in the earlier tables, where nothing is counted.
+    pub max_state_transition_pattern_match_fee: Option<u64>,
     /// Most different contracts the references of one document write read. A referenced
     /// contract is read from state and built, once for a write however many of its references
     /// name it. A write whose references reach one contract more is refused. Registration
