@@ -36,8 +36,7 @@ use crate::outbox::kind::{
 use crate::outbox::now;
 use crate::outbox::policy::{ResumePolicy, ResumeSchedule};
 use crate::outbox::record::{
-    Attempt, Gate, IntentKey, LandedBy, OperationId, OperationState, OperationSummary,
-    PendingOperation,
+    Attempt, Gate, LandedBy, OperationId, OperationState, OperationSummary, PendingOperation,
 };
 use crate::outbox::resolve::{OutcomeSource, Resolution, ResolveError};
 use crate::outbox::store::OutboxStoreError;
@@ -78,7 +77,10 @@ pub(crate) struct SignedOverLock {
 impl PlatformWallet {
     /// Settle, before a new request is signed, every operation of this
     /// wallet that was sent with an unknown outcome and that is the same
-    /// request (`intent`) or holds one of `gates`.
+    /// request (the one `admission` was given for) or holds one of `gates`.
+    /// The operations of the request that this call overlapped
+    /// ([`Admission::earlier`]) are settled with them, so that one closed
+    /// since this call began refuses it as well.
     ///
     /// Each is resolved from proved reads ([`Self::settle`]). One that is
     /// closed without having executed frees the request. One that executed
@@ -106,57 +108,17 @@ impl PlatformWallet {
     ///   another operation, and the gate is free once the record is closed;
     /// - the same request when the record was closed as unattributed before
     ///   this call (by the resume loop, or by another request that shared a
-    ///   gate with it): a closed record is not among the open ones read
-    ///   here.
+    ///   gate with it): a closed record is neither open nor overlapped.
     ///
     /// Nothing is signed or sent for the new request here. Called outside
     /// the lifecycle gate, which resolving takes itself.
-    pub(crate) async fn settle_earlier_operations(
-        &self,
-        intent: Option<&IntentKey>,
-        gates: &[Gate],
-    ) -> Result<(), PlatformWalletError> {
-        self.settle_earlier_operations_from(self.sdk(), intent, gates)
-            .await
-    }
-
-    /// [`Self::settle_earlier_operations`], reading outcomes from `source`:
-    /// a seam so a test can script the proved reads.
-    pub(crate) async fn settle_earlier_operations_from(
-        &self,
-        source: &impl OutcomeSource,
-        intent: Option<&IntentKey>,
-        gates: &[Gate],
-    ) -> Result<(), PlatformWalletError> {
-        self.settle_earlier(source, intent, &[], gates).await
-    }
-
-    /// [`Self::settle_earlier_operations_from`] for the request `admission` was given for. The
-    /// operations of it that this call overlapped ([`Admission::earlier`]) are settled with the
-    /// open ones, so that one closed since this call began refuses it as well.
     pub(crate) async fn settle_operations_before(
         &self,
         source: &impl OutcomeSource,
         admission: &Admission,
         gates: &[Gate],
     ) -> Result<(), PlatformWalletError> {
-        self.settle_earlier(
-            source,
-            Some(admission.intent_key()),
-            admission.earlier(),
-            gates,
-        )
-        .await
-    }
-
-    /// `overlapped` are operations of the same request, open or closed.
-    async fn settle_earlier(
-        &self,
-        source: &impl OutcomeSource,
-        intent: Option<&IntentKey>,
-        overlapped: &[OperationId],
-        gates: &[Gate],
-    ) -> Result<(), PlatformWalletError> {
+        let overlapped = admission.earlier();
         let open = self
             .outbox()
             .open_operations(self.wallet_id())
@@ -165,7 +127,7 @@ impl PlatformWallet {
         let mut earlier: Vec<(OperationId, bool)> =
             overlapped.iter().map(|id| (*id, true)).collect();
         for record in open {
-            let same_request = intent.is_some_and(|intent| *intent == record.intent_key);
+            let same_request = *admission.intent_key() == record.intent_key;
             if !overlapped.contains(&record.id)
                 && (same_request || record.gates.iter().any(|gate| gates.contains(gate)))
             {
@@ -214,7 +176,7 @@ impl PlatformWallet {
     /// call closes with nothing to show whether it executed
     /// ([`PlatformWalletError::EarlierOperationUnattributed`]). One closed without having executed
     /// does not. An open record this build cannot read is left to
-    /// [`Self::settle_earlier_operations`], which refuses by the lock's gate.
+    /// [`Self::settle_operations_before`], which refuses by the lock's gate.
     pub(crate) async fn settle_operations_of_lock(
         &self,
         source: &impl OutcomeSource,
@@ -622,7 +584,7 @@ impl PlatformWallet {
     /// Close the pending operation of a top-up whose proof its sender
     /// holds, or leave it open, with its outcome recorded, when the outcome
     /// is not durably in the wallet's state: the next request that meets it
-    /// applies it again ([`Self::settle_earlier_operations`]).
+    /// applies it again ([`Self::settle_operations_before`]).
     ///
     /// A store that fails here leaves the record dispatched, which the same
     /// later request resolves from the network. Logged, never returned: the

@@ -94,8 +94,10 @@ use crate::changeset::{
     ClientStartState, PersistenceError, PlatformWalletChangeSet, WalletCommits,
 };
 use crate::error::{PaymentDelivery, PlatformWalletError};
+use crate::outbox::admission::Admission;
 use crate::outbox::crash_point::Stage;
 use crate::outbox::record::Gate;
+use crate::outbox::resolve::OutcomeSource;
 use crate::outbox::Outbox;
 #[cfg(feature = "shielded")]
 use crate::validated_shielded_address;
@@ -1087,26 +1089,17 @@ impl PlatformWallet {
         // The selection keeps the paying input's fee without the storage of an input's public
         // key, so a witness asking for one is refused before it is sent.
         let address_signer = NoStoredKeyAddressSigner::new(address_signer);
-        // Before any read of the network: a handle no longer current settles nothing, least of
-        // all the operations of a wallet re-created under its id.
-        if !self.core().is_current_generation().await {
-            return Err(PlatformWalletError::WalletRemovedBeforeSend(hex::encode(
-                self.wallet_id(),
-            )));
-        }
-        // An earlier top-up of this identity whose outcome is not known yet is settled first,
-        // and refuses this one if it executed or still may. Then every other pending operation
-        // of the wallet is, as far as it can be: the selection may pick any address of the
-        // account, and one a pending operation still holds is refused once the top-up is
-        // recorded, before it is signed.
-        self.settle_earlier_operations(Some(&top_up_intent_key(identity_id)), &[])
-            .await
-            .map_err(PlatformWalletError::before_dispatch)?;
-        self.settle_open_operations().await;
         let topped_up = self
             .top_up_identity_with(
+                self.sdk(),
                 identity_id,
-                async {
+                &[],
+                async |admission| {
+                    // The earlier top-ups of this identity are settled. Every other pending
+                    // operation of the wallet is now, as far as it can be: the selection may pick
+                    // any address of the account, and one a pending operation still holds is
+                    // refused once the top-up is recorded, before it is signed.
+                    self.settle_open_operations().await;
                     let inputs = self
                         .platform()
                         .auto_select_identity_funding_inputs(
@@ -1131,6 +1124,7 @@ impl PlatformWallet {
                         .await?;
                     self.identity()
                         .sign_top_up_from_addresses(
+                            admission,
                             identity_id,
                             inputs,
                             &address_signer,
@@ -1222,33 +1216,25 @@ impl PlatformWallet {
         S: Signer<PlatformAddress> + Send + Sync,
         I: IntoIterator<Item = (PlatformAddress, Credits)> + Send,
     {
-        // Before any read of the network: a handle no longer current settles nothing, least of
-        // all the operations of a wallet re-created under its id.
-        if !self.core().is_current_generation().await {
-            return Err(PlatformWalletError::WalletRemovedBeforeSend(hex::encode(
-                self.wallet_id(),
-            )));
-        }
-        // An earlier top-up of this identity, or an earlier spend from one of these addresses,
-        // whose outcome is not known yet is settled first: its nonces decide which nonces this
-        // one may sign.
         let inputs: Vec<(PlatformAddress, Credits)> = inputs.into_iter().collect();
         let gates: Vec<Gate> = inputs
             .iter()
             .map(|(address, _)| Gate::PlatformAddress(*address))
             .collect();
-        self.settle_earlier_operations(Some(&top_up_intent_key(identity_id)), &gates)
-            .await
-            .map_err(PlatformWalletError::before_dispatch)?;
         self.top_up_identity_with(
+            self.sdk(),
             identity_id,
-            self.identity().sign_top_up_from_addresses(
-                identity_id,
-                inputs,
-                address_signer,
-                settings,
-                scope,
-            ),
+            &gates,
+            |admission| {
+                self.identity().sign_top_up_from_addresses(
+                    admission,
+                    identity_id,
+                    inputs,
+                    address_signer,
+                    settings,
+                    scope,
+                )
+            },
             async |signed| {
                 self.identity()
                     .send_signed_top_up(self, signed, address_signer)
@@ -1258,39 +1244,49 @@ impl PlatformWallet {
         .await
     }
 
-    /// An address top-up of `identity_id` around its two steps, neither started: `sign` (build and
-    /// sign, where the host's signer may prompt) and `send` (broadcast and result wait).
+    /// An address top-up of `identity_id` around its two steps: `sign` (record, build and sign,
+    /// where the host's signer may prompt) and `send` (broadcast and result wait).
+    ///
+    /// `sign` runs once an earlier top-up of this identity, and an earlier spend that holds one
+    /// of `gates`, is settled from the proved reads of `source`: its nonces decide which nonces
+    /// this one may sign. Of the top-ups of this identity that overlap, one at a time is between
+    /// that and its record ([`Self::sign_after_earlier_operations`]).
     ///
     /// Neither step runs under the lifecycle gate: `sign` may await the host, and the real `send`
-    /// takes the gate itself for its dispatches. The gate is taken here only for the bookkeeping
-    /// of a confirmed result. A seam so a test can hand in a confirmed result the mock SDK cannot
-    /// prove.
-    pub(crate) async fn top_up_identity_with<T>(
+    /// takes the gate itself for its dispatches. The gate is taken only for the bookkeeping of a
+    /// confirmed result. A seam so a test can script the proved reads, and hand in a confirmed
+    /// result the mock SDK cannot prove.
+    pub(crate) async fn top_up_identity_with<T, Signed>(
+        &self,
+        source: &impl OutcomeSource,
+        identity_id: &Identifier,
+        gates: &[Gate],
+        sign: impl FnOnce(Admission) -> Signed,
+        send: impl AsyncFnOnce(T) -> WalletResult<ConfirmedTopUp>,
+    ) -> WalletResult<Written<Credits>>
+    where
+        Signed: Future<Output = WalletResult<T>>,
+    {
+        let signed = self
+            .sign_after_earlier_operations(source, top_up_intent_key(identity_id), gates, sign)
+            .await?;
+        let confirmed = send(signed).await?;
+        self.record_confirmed_top_up(identity_id, confirmed).await
+    }
+
+    /// Write a confirmed address top-up of `identity_id` to the wallet's state and close its
+    /// pending operation.
+    pub(crate) async fn record_confirmed_top_up(
         &self,
         identity_id: &Identifier,
-        sign: impl Future<Output = WalletResult<T>>,
-        send: impl AsyncFnOnce(T) -> WalletResult<ConfirmedTopUp>,
+        confirmed: ConfirmedTopUp,
     ) -> WalletResult<Written<Credits>> {
-        let removed =
-            || PlatformWalletError::WalletRemovedBeforeSend(hex::encode(self.wallet_id()));
-        if !self.core().is_current_generation().await {
-            return Err(removed());
-        }
-        // Nothing reached the network before `send`: an error building or signing the top-up (a
-        // short input, an oversized transition) is a refusal before dispatch, keeping its
-        // diagnostic.
-        let signed = sign.await.map_err(PlatformWalletError::before_dispatch)?;
-        // Without the gate, which the send takes itself and checks the generation under again:
-        // this one only stops early for a wallet removed while the host signed.
-        if !self.core().is_current_generation().await {
-            return Err(removed());
-        }
         let ConfirmedTopUp {
             address_infos,
             new_balance,
             wait,
             operation,
-        } = send(signed).await?;
+        } = confirmed;
         let metadata = wait.metadata.clone();
         let evidence = WriteEvidence::waited(WriteStep::IdentityTopUpFromAddresses, wait);
         self.outbox().reached(Stage::OutcomeKnown);

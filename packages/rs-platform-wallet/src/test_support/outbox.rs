@@ -15,10 +15,13 @@ use dpp::version::v15::PROTOCOL_VERSION_15;
 
 use crate::broadcast_outcome::test_sdks::refusal_status;
 use crate::outbox::now;
-use crate::outbox::record::{Attempt, DispatchState, NewOperation, OperationId, PendingOperation};
+use crate::outbox::record::{
+    Attempt, DispatchState, Gate, IntentKey, NewOperation, OperationId, PendingOperation,
+};
 use crate::outbox::resolve::{OutcomeSource, ATTRIBUTION_RECHECK_GAP};
 use crate::outbox::store::InsertOutcome;
 use crate::wallet::platform_wallet::PlatformWallet;
+use crate::WalletResult;
 
 /// Proved reads that answer what the test tells them to, for whatever transition they are
 /// asked about.
@@ -227,6 +230,23 @@ impl PlatformWallet {
         let mut open = self.open_operations();
         assert_eq!(open.len(), 1, "one open operation: {open:?}");
         open.remove(0)
+    }
+
+    /// What a new request `intent` that spends from `gates` is told of the wallet's earlier
+    /// operations, the proved reads answering as `reads`. Nothing is recorded for it.
+    pub(crate) async fn settle_before_a_request(
+        &self,
+        reads: &ScriptedReads,
+        intent: IntentKey,
+        gates: &[Gate],
+    ) -> WalletResult<()> {
+        let admission = self
+            .outbox()
+            .admit(self.wallet_id(), intent)
+            .await
+            .expect("admitted");
+        self.settle_operations_before(reads, &admission, gates)
+            .await
     }
 
     /// The dispatched operation `sent` recorded again as if `age` seconds ago, in place of the

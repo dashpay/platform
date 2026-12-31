@@ -66,12 +66,15 @@ use dpp::{
 use key_wallet::account::account_collection::PlatformPaymentAccountKey;
 use tokio::sync::{Notify, Semaphore};
 
+mod overlap_tests;
+
 use crate::{
     changeset::PersistenceErrorKind,
     error::PaymentDelivery,
     outbox::{
+        admission::Admission,
         crash_point::Stage,
-        kind::{AddressTopUp, Attribution, Evidence, OperationKind},
+        kind::{AddressFundsTransfer, AddressTopUp, Attribution, Evidence, OperationKind},
         now,
         policy::{ResumePolicy, ResumeSchedule},
         record::{
@@ -85,7 +88,7 @@ use crate::{
     wallet::{
         identity::network::{top_up_intent_key, ConfirmedTopUp, TopUpScope},
         pending_operations::signed_top_up_credits,
-        platform_addresses::{InputSelection, WithdrawalPlan},
+        platform_addresses::{AddressSpend, InputSelection, WithdrawalPlan},
     },
 };
 
@@ -351,6 +354,15 @@ impl Fixture {
             ("external", self.top_up_external_with(rows()).await),
             ("managed", self.top_up_own_with(rows()).await),
         ]
+    }
+
+    /// The right to record a top-up of `identity_id`, as its look at the earlier ones gives it.
+    async fn admission(&self, identity_id: &Identifier) -> Admission {
+        self.wallet
+            .outbox()
+            .admit(self.wallet.wallet_id(), top_up_intent_key(identity_id))
+            .await
+            .expect("admitted")
     }
 
     async fn expect_own_identity_on_platform(&mut self) {
@@ -622,11 +634,14 @@ async fn should_refuse_the_managed_sign_step_of_a_re_created_wallet_as_not_sent(
         .await
         .unwrap();
 
+    let own = Identifier::from(OWN_IDENTITY);
+
     let signed = fixture
         .wallet
         .identity()
         .sign_top_up_from_addresses(
-            &Identifier::from(OWN_IDENTITY),
+            fixture.admission(&own).await,
+            &own,
             vec![(ADDRESS, AMOUNT)],
             &fixture.signer,
             settings(),
@@ -649,6 +664,7 @@ async fn should_not_ask_the_host_to_sign_for_a_wallet_removed_during_the_reads()
         .wallet
         .identity()
         .sign_top_up_from_addresses(
+            fixture.admission(&fixture.target).await,
             &fixture.target,
             vec![(ADDRESS, AMOUNT)],
             &fixture.signer,
@@ -763,7 +779,7 @@ async fn should_report_a_top_up_confirmed_after_its_wallet_was_removed() {
     let wallet_id = fixture.wallet.wallet_id();
     let entered = Arc::new(Notify::new());
     let release = Arc::new(Semaphore::new(0));
-    let operation = dispatched_top_up(&fixture.wallet, Identifier::from([9; 32]), ADDRESS);
+    let target = fixture.target;
     let top_up = {
         let wallet = Arc::clone(&fixture.wallet);
         let entered = Arc::clone(&entered);
@@ -771,9 +787,11 @@ async fn should_report_a_top_up_confirmed_after_its_wallet_was_removed() {
         tokio::spawn(async move {
             wallet
                 .top_up_identity_with(
-                    &Identifier::from([9; 32]),
-                    async { Ok(()) },
-                    async move |()| {
+                    &ScriptedReads::answering(still_possible()),
+                    &target,
+                    &[],
+                    async |_| Ok(dispatched_top_up(&wallet, target, ADDRESS)),
+                    async move |operation| {
                         entered.notify_one();
                         release.acquire().await.expect("open").forget();
                         Ok(ConfirmedTopUp {
@@ -790,6 +808,7 @@ async fn should_report_a_top_up_confirmed_after_its_wallet_was_removed() {
     tokio::time::timeout(Duration::from_secs(5), entered.notified())
         .await
         .unwrap();
+    let operation = fixture.wallet.pending_operation().id;
 
     tokio::time::timeout(
         Duration::from_secs(5),
@@ -918,14 +937,15 @@ async fn confirm_top_up_of(
         ..Default::default()
     };
     wallet
-        .top_up_identity_with(&identity_id, async { Ok(()) }, async |()| {
-            Ok(ConfirmedTopUp {
+        .record_confirmed_top_up(
+            &identity_id,
+            ConfirmedTopUp {
                 address_infos: confirmed,
                 new_balance: NEW_BALANCE,
                 wait: waited_at(metadata),
                 operation,
-            })
-        })
+            },
+        )
         .await
         .unwrap()
         .value
@@ -996,8 +1016,9 @@ async fn should_return_the_evidence_of_a_confirmed_top_ups_wait() {
     let operation = dispatched_top_up(&wallet, identity_id, spent);
 
     let topped_up = wallet
-        .top_up_identity_with(&identity_id, async { Ok(()) }, async |()| {
-            Ok(ConfirmedTopUp {
+        .record_confirmed_top_up(
+            &identity_id,
+            ConfirmedTopUp {
                 address_infos: AddressInfos::from_iter([(
                     spent,
                     Some(AddressInfo {
@@ -1009,8 +1030,8 @@ async fn should_return_the_evidence_of_a_confirmed_top_ups_wait() {
                 new_balance: NEW_BALANCE,
                 wait: full_wait(()),
                 operation,
-            })
-        })
+            },
+        )
         .await
         .expect("the top-up is confirmed");
 
@@ -1223,9 +1244,9 @@ impl Fixture {
         reads: &ScriptedReads,
     ) -> Result<(), PlatformWalletError> {
         self.wallet
-            .settle_earlier_operations_from(
+            .settle_before_a_request(
                 reads,
-                Some(&top_up_intent_key(&self.target)),
+                top_up_intent_key(&self.target),
                 &[Gate::PlatformAddress(ADDRESS)],
             )
             .await
@@ -2504,7 +2525,7 @@ async fn should_store_the_balance_and_the_address_when_a_top_up_closes_unattribu
     });
     let ask_again = async || {
         wallet
-            .settle_earlier_operations_from(&reads, Some(&top_up_intent_key(&own)), &[])
+            .settle_before_a_request(&reads, top_up_intent_key(&own), &[])
             .await
             .expect_err("refused")
     };
@@ -2571,7 +2592,8 @@ async fn should_store_the_balance_and_the_address_when_a_top_up_closes_unattribu
 #[tokio::test(flavor = "multi_thread")]
 async fn should_let_another_request_through_when_a_record_sharing_its_gate_closes_unattributed() {
     let another_top_up = top_up_intent_key(&Identifier::from(OWN_IDENTITY));
-    for intent in [Some(&another_top_up), None] {
+    let transfer = AddressSpend::Transfer(AddressFundsTransfer { account_index: 0 }).intent_key();
+    for intent in [another_top_up, transfer] {
         let mut fixture = Fixture::new(true).await;
         let sent = fixture.unconfirmed_top_up().await;
         let record = fixture.recorded_ago(sent, ATTRIBUTION_WINDOW.as_secs());
@@ -2580,7 +2602,7 @@ async fn should_let_another_request_through_when_a_record_sharing_its_gate_close
 
         fixture
             .wallet
-            .settle_earlier_operations_from(
+            .settle_before_a_request(
                 &ScriptedReads::answering(TransitionOutcome::ExecutedOrSuperseded {
                     consumed_by_height: 0,
                 }),
