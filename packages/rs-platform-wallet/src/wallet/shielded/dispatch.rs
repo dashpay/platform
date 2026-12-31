@@ -125,6 +125,11 @@ pub trait ShieldedDispatch: Send + Sync {
     /// See `payload`'s spend before its first broadcast. Its recovery record
     /// is already durable when this runs. `Ok` lets the broadcast go ahead;
     /// `Err` refuses it, and this call sends nothing.
+    ///
+    /// [`payload.st_bytes`](ShieldedDispatchPayload::st_bytes) is the signed
+    /// state transition itself: whoever holds those bytes can broadcast the
+    /// payment directly, even after the hook refuses it, until its anchor is
+    /// pruned or its nullifiers land. Do not log or expose them.
     async fn dispatch(&self, payload: ShieldedDispatchPayload) -> Result<(), DispatchRefused>;
 
     /// Allow a sync pass to re-broadcast the saved note spend of transition
@@ -347,7 +352,9 @@ pub struct ShieldedDispatchPayload {
     pub activity_id: [u8; 32],
     /// The SHA-256 of [`Self::st_bytes`]: the transition's id on Platform.
     pub st_hash: [u8; 32],
-    /// The signed transition exactly as it will be broadcast.
+    /// The signed transition exactly as it will be broadcast. Whoever holds
+    /// these bytes can broadcast the payment directly, even if the hook refuses
+    /// it, until its anchor is pruned or its nullifiers land.
     pub st_bytes: Vec<u8>,
     /// The commitment-tree anchor the spend was built against, which its
     /// recovery record is kept under: the credit pool's, or, for a token spend
