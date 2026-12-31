@@ -7,15 +7,15 @@ use crate::WalletResult;
 
 use dpp::data_contract::document_type::DocumentType;
 use dpp::document::Document;
-use dpp::fee::Credits;
 use dpp::identity::signer::Signer;
 use dpp::identity::{Identity, IdentityPublicKey};
 
-use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
 use dash_sdk::platform::dashpay::{
     ContactRequestInput, EcdhProvider, PreparedContactRequest, RecipientIdentity,
     SendContactRequestInput, SignedContactRequest,
 };
+use dash_sdk::platform::transition::broadcast::TypedWaitResult;
+use dash_sdk::platform::transition::put_document::PutDocumentWithWaitResult;
 
 use crate::error::PlatformWalletError;
 
@@ -147,9 +147,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     pub(super) async fn put_document(
         &self,
         params: PutDocumentParams<'_>,
-    ) -> WalletResult<(Document, Option<Credits>, ResponseMetadata)> {
-        use dash_sdk::platform::transition::put_document::PutDocument;
-
+    ) -> WalletResult<TypedWaitResult<Document>> {
         let PutDocumentParams {
             document,
             document_type,
@@ -158,7 +156,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         } = params;
 
         document
-            .put_to_platform_and_wait_for_response_with_owner_balance_and_metadata(
+            .put_to_platform_and_wait_for_response_with_wait_result(
                 &self.core.sdk,
                 document_type,
                 None,

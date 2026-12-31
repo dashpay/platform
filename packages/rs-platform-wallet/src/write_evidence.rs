@@ -289,6 +289,17 @@ pub enum WriteStep {
     TokenUnshield,
     /// The burn of tokens from their shielded pool.
     TokenBurnFromPool,
+    /// The create of a DashPay contact request document: a request to an identity, or the reply
+    /// that accepts its request.
+    DashPayContactRequest,
+    /// The create of the document an identity keeps its notes about a DashPay contact in.
+    DashPayContactInfoCreate,
+    /// The replace of the document an identity keeps its notes about a DashPay contact in.
+    DashPayContactInfoReplace,
+    /// The create of an identity's DashPay profile.
+    DashPayProfileCreate,
+    /// The replace of an identity's DashPay profile.
+    DashPayProfileReplace,
 }
 
 impl WriteStep {
@@ -360,6 +371,11 @@ impl WriteStep {
             Self::TokenShieldedTransfer => "token_shielded_transfer",
             Self::TokenUnshield => "token_unshield",
             Self::TokenBurnFromPool => "token_burn_from_pool",
+            Self::DashPayContactRequest => "dashpay_contact_request",
+            Self::DashPayContactInfoCreate => "dashpay_contact_info_create",
+            Self::DashPayContactInfoReplace => "dashpay_contact_info_replace",
+            Self::DashPayProfileCreate => "dashpay_profile_create",
+            Self::DashPayProfileReplace => "dashpay_profile_replace",
         }
     }
 }
@@ -542,6 +558,11 @@ pub(crate) mod test_steps {
             WriteStep::TokenShieldedTransfer,
             WriteStep::TokenUnshield,
             WriteStep::TokenBurnFromPool,
+            WriteStep::DashPayContactRequest,
+            WriteStep::DashPayContactInfoCreate,
+            WriteStep::DashPayContactInfoReplace,
+            WriteStep::DashPayProfileCreate,
+            WriteStep::DashPayProfileReplace,
         ];
         for step in &all {
             match step {
@@ -607,7 +628,12 @@ pub(crate) mod test_steps {
                 | WriteStep::TokenMintToPool
                 | WriteStep::TokenShieldedTransfer
                 | WriteStep::TokenUnshield
-                | WriteStep::TokenBurnFromPool => {}
+                | WriteStep::TokenBurnFromPool
+                | WriteStep::DashPayContactRequest
+                | WriteStep::DashPayContactInfoCreate
+                | WriteStep::DashPayContactInfoReplace
+                | WriteStep::DashPayProfileCreate
+                | WriteStep::DashPayProfileReplace => {}
             }
         }
         all

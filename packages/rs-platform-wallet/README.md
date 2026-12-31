@@ -157,9 +157,19 @@ The contracts are on the types they bind. These rules span more than one type:
   (transfer, withdrawal, funding from an asset lock), the shielded writes
   that spend the credit pool's notes or shield into it (shield, transfer and
   tip, unshield, withdrawal, identity top-up and identity create), the token
-  pool writes and the shields from an asset lock (with the wallet drain and
-  the seed pool, which has a step for each of its batches) return it; the
-  DashPay writes and the private documents follow. A batch hands out the
+  pool writes, the shields from an asset lock (with the wallet drain and the
+  seed pool, which has a step for each of its batches) and the DashPay writes
+  that publish a document or claim an invitation (a public contact request
+  and its accept, contact info, the profile, the claim) return it; the DashPay
+  writes paid from the shielded pool and the private documents follow.
+  `accept_contact_request_replying_in_kind` is one of those that follow,
+  although it can reply publicly: it replies privately too, so until the
+  writes paid from the shielded pool return theirs it returns its value alone
+  and drops a public reply's evidence. A public contact request that was sent
+  before has a step that says it was taken over where this call found it on
+  Platform, and no step where the wallet tracked it already. No step says that
+  this call holds no result of a wait, and no more: never that nothing was
+  sent, and not that any call waited for the request. A batch hands out the
   evidence of its one wait in its own form (`StateTransitionWaitResult`).
 - **Shut down before releasing callbacks.** Await
   `PlatformWalletManager::shutdown` and check `all_clean()`. Dropping the
