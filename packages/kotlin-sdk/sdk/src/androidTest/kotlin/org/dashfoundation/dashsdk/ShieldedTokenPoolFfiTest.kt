@@ -73,13 +73,13 @@ class ShieldedTokenPoolFfiTest {
         assertJniRefusal("tokenId") { ShieldedTokenPoolNative.unwatch(0L, walletId, ByteArray(33)) }
         assertJniRefusal("walletId") { ShieldedTokenPoolNative.balances(0L, ByteArray(0)) }
         assertJniRefusal("recipientRaw43") {
-            ShieldedTokenPoolNative.transfer(0L, walletId, 0L, 0, contractId, 0, ByteArray(42), 1, false)
+            ShieldedTokenPoolNative.transferV2(0L, walletId, 0L, 0, contractId, 0, ByteArray(42), 1, false)
         }
         assertJniRefusal("account") {
-            ShieldedTokenPoolNative.transfer(0L, walletId, 0L, -1, contractId, 0, recipient, 1, false)
+            ShieldedTokenPoolNative.transferV2(0L, walletId, 0L, -1, contractId, 0, recipient, 1, false)
         }
         assertJniRefusal("recipientIdentityId") {
-            ShieldedTokenPoolNative.unshield(0L, walletId, 0L, 0, contractId, 0, ByteArray(31), 1, false)
+            ShieldedTokenPoolNative.unshieldV2(0L, walletId, 0L, 0, contractId, 0, ByteArray(31), 1, false)
         }
         assertJniRefusal("tokenPosition") {
             ShieldedTokenPoolNative.spendPreview(0L, walletId, 0, contractId, -1, 0, 1)
@@ -114,8 +114,8 @@ class ShieldedTokenPoolFfiTest {
                     { ShieldedTokenPoolNative.watch(0L, id, contractId, 0) },
                     { ShieldedTokenPoolNative.unwatch(0L, id, contractId) },
                     { ShieldedTokenPoolNative.balances(0L, id) },
-                    { ShieldedTokenPoolNative.transfer(0L, id, resolver, 0, contractId, 0, recipient, 1, false) },
-                    { ShieldedTokenPoolNative.unshield(0L, id, resolver, 0, contractId, 0, id, 1, false) },
+                    { ShieldedTokenPoolNative.transferV2(0L, id, resolver, 0, contractId, 0, recipient, 1, false) },
+                    { ShieldedTokenPoolNative.unshieldV2(0L, id, resolver, 0, contractId, 0, id, 1, false) },
                     { ShieldedTokenPoolNative.spendPreview(0L, id, 0, contractId, 0, 0, 1) },
                 )
                 for ((index, call) in invalidHandle.withIndex()) {

@@ -3328,7 +3328,9 @@ class PlatformWalletManager(
      * real + zero-value filler note set behind one ~30s Halo 2 proof, run
      * serially. [onProgress] (optional) fires once per batch; it is invoked
      * on a background thread and marshalled onto the caller via the
-     * [FundingNative.SeedPoolProgressBridge].
+     * [FundingNative.SeedPoolProgressBridge]. A [targetTotalNotes] the pool
+     * already meets, zero included, is a run that sends nothing: only its
+     * sign is checked here, and the wallet answers the rest.
      *
      * Cancellation: a run that completed after its caller was cancelled
      * still returns normally ([opReturningCompletedResult]). Handle the return
@@ -4244,11 +4246,14 @@ class PlatformWalletManager(
      * says which. The wallet keeps the write pending until a shielded sync confirms it either way,
      * as the plain form's return says.
      *
-     * A returned result means the purchase succeeded. A thrown error is the plain form's, and does
-     * not by itself mean that nothing was sent: read its payment class
-     * ([DashSdkError.delivery], [isRetryable][DashSdkError.isRetryable]) before sending again.
+     * A returned result means the purchase was submitted and its wait came back, not that it
+     * executed: read the wait as the paragraph above says, and the purchase stays pending until a
+     * shielded sync settles it. A thrown error is the plain form's, and does not by itself mean
+     * that nothing was sent: read its payment class ([DashSdkError.delivery],
+     * [isRetryable][DashSdkError.isRetryable]) before sending again.
      * [DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed] means the purchase may have executed
-     * and must not be sent again: its credit pool notes stay reserved until a shielded sync resolves it. A panic in the native call comes back as that error.
+     * and must not be sent again: its credit pool notes stay reserved until a shielded sync
+     * resolves it. A panic in the native call comes back as that error.
      */
     suspend fun shieldedTokenPurchaseFromPoolWithWaitResult(
         walletId: ByteArray,
@@ -4417,12 +4422,15 @@ class PlatformWalletManager(
      * says which. The wallet keeps the write pending until a shielded sync confirms it either way,
      * as the plain form's return says.
      *
-     * A returned result means the transfer succeeded. A thrown error is the plain form's, and does
-     * not by itself mean that nothing was sent: read its payment class
-     * ([DashSdkError.delivery], [isRetryable][DashSdkError.isRetryable]) before sending again.
+     * A returned result means the transfer was submitted and its wait came back, not that it
+     * executed: read the wait as the paragraph above says, and the transfer stays pending until a
+     * shielded sync settles it. A thrown error is the plain form's, and does not by itself mean
+     * that nothing was sent: read its payment class ([DashSdkError.delivery],
+     * [isRetryable][DashSdkError.isRetryable]) before sending again.
      * [DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed] means the transfer may have executed
-     * and must not be sent again: its token notes and the credit pool notes of its fee stay reserved until a shielded sync
-     * resolves it. A panic in the native call comes back as that error.
+     * and must not be sent again: its token notes and the credit pool notes of its fee stay
+     * reserved until a shielded sync resolves it. A panic in the native call comes back as that
+     * error.
      */
     @Suppress("LongParameterList")
     suspend fun shieldedTokenTransferWithWaitResult(
@@ -4482,12 +4490,15 @@ class PlatformWalletManager(
      * says which. The wallet keeps the write pending until a shielded sync confirms it either way,
      * as the plain form's return says.
      *
-     * A returned result means the unshield succeeded. A thrown error is the plain form's, and does
-     * not by itself mean that nothing was sent: read its payment class
-     * ([DashSdkError.delivery], [isRetryable][DashSdkError.isRetryable]) before sending again.
+     * A returned result means the unshield was submitted and its wait came back, not that it
+     * executed: read the wait as the paragraph above says, and the unshield stays pending until a
+     * shielded sync settles it. A thrown error is the plain form's, and does not by itself mean
+     * that nothing was sent: read its payment class ([DashSdkError.delivery],
+     * [isRetryable][DashSdkError.isRetryable]) before sending again.
      * [DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed] means the unshield may have executed
-     * and must not be sent again: its token notes and the credit pool notes of its fee stay reserved until a shielded sync
-     * resolves it. A panic in the native call comes back as that error.
+     * and must not be sent again: its token notes and the credit pool notes of its fee stay
+     * reserved until a shielded sync resolves it. A panic in the native call comes back as that
+     * error.
      */
     @Suppress("LongParameterList")
     suspend fun shieldedTokenUnshieldWithWaitResult(

@@ -56,7 +56,7 @@ internal interface ShieldedAssetLockWritesNative {
             managerHandle: Long, walletId: ByteArray, fundingAccountIndex: Int, amountDuffs: Long,
             recipientRaw43: ByteArray, surplusOutput: ByteArray?, coreSignerHandle: Long,
             onAssetLockBuilt: AssetLockBuiltBridge?, wantWaitResult: Boolean,
-        ): String? = FundingNative.shieldedFundFromAssetLock(
+        ): String? = FundingNative.shieldedFundFromAssetLockV2(
             managerHandle, walletId, fundingAccountIndex, amountDuffs, recipientRaw43, surplusOutput,
             coreSignerHandle, onAssetLockBuilt, wantWaitResult,
         )
@@ -64,7 +64,7 @@ internal interface ShieldedAssetLockWritesNative {
         override fun resumeFundFromAssetLock(
             managerHandle: Long, walletId: ByteArray, outPointTxid: ByteArray, outPointVout: Int,
             recipientRaw43: ByteArray, surplusOutput: ByteArray?, coreSignerHandle: Long, wantWaitResult: Boolean,
-        ): String? = FundingNative.shieldedResumeFundFromAssetLock(
+        ): String? = FundingNative.shieldedResumeFundFromAssetLockV2(
             managerHandle, walletId, outPointTxid, outPointVout, recipientRaw43, surplusOutput, coreSignerHandle,
             wantWaitResult,
         )
@@ -72,7 +72,7 @@ internal interface ShieldedAssetLockWritesNative {
         override fun seedPoolNotes(
             managerHandle: Long, walletId: ByteArray, account: Int, targetTotalNotes: Long, fundingAccountIndex: Int,
             coreSignerHandle: Long, progressBridge: SeedPoolProgressBridge?, wantWaitResult: Boolean,
-        ): String? = FundingNative.shieldedSeedPoolNotes(
+        ): String? = FundingNative.shieldedSeedPoolNotesV2(
             managerHandle, walletId, account, targetTotalNotes, fundingAccountIndex, coreSignerHandle,
             progressBridge, wantWaitResult,
         )
@@ -142,7 +142,11 @@ internal fun sendShieldedResumeFundFromAssetLock(
     }
 }
 
-/** The body of `PlatformWalletManager.seedShieldedPoolNotes` and its twin. */
+/**
+ * The body of `PlatformWalletManager.seedShieldedPoolNotes` and its twin. Only the sign of
+ * [targetTotalNotes] is checked here, before the unsigned cast: a target the pool already meets,
+ * zero included, is the wallet's to answer, with a run that sends nothing.
+ */
 @Suppress("LongParameterList")
 internal fun sendSeedShieldedPoolNotes(
     managerHandle: Long,
@@ -155,8 +159,8 @@ internal fun sendSeedShieldedPoolNotes(
     wantWaitResult: Boolean,
     native: ShieldedAssetLockWritesNative,
 ): String? {
-    require(targetTotalNotes > 0) {
-        "targetTotalNotes must be positive, got $targetTotalNotes"
+    require(targetTotalNotes >= 0) {
+        "targetTotalNotes must be non-negative, got $targetTotalNotes"
     }
     require(account >= 0) { "account must be non-negative, got $account" }
     require(fundingAccountIndex >= 0) {

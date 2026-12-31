@@ -56,7 +56,7 @@ internal object FundingNative {
      * The 43-byte raw default Orchard payment address for [account] on the
      * wallet's bound shielded sub-wallet, or null when unbound (bridges
      * `platform_wallet_manager_shielded_default_address`). The "shield to
-     * self" default recipient for [shieldedFundFromAssetLock].
+     * self" default recipient for [shieldedFundFromAssetLockV2].
      */
     external fun shieldedDefaultAddress(
         managerHandle: Long,
@@ -77,9 +77,13 @@ internal object FundingNative {
      * the note arrives on the next shielded sync. Returns the write's evidence
      * text when [wantWaitResult] is set and the wallet wrote it, null otherwise
      * (`rs-unified-sdk-jni/src/wait_result.rs`).
+     *
+     * Renamed from `shieldedFundFromAssetLock` when the evidence flag was added, so a stale
+     * native library fails with `UnsatisfiedLinkError` instead of receiving mismatched arguments
+     * on a paid write.
      */
     @Suppress("LongParameterList")
-    external fun shieldedFundFromAssetLock(
+    external fun shieldedFundFromAssetLockV2(
         managerHandle: Long,
         walletId: ByteArray,
         fundingAccountIndex: Int,
@@ -95,7 +99,7 @@ internal object FundingNative {
      * Fund the shielded pool by DRAINING the wallet's CoinJoin account into a
      * single asset lock (bridges
      * `platform_wallet_manager_shielded_fund_from_asset_lock_coinjoin_drain`).
-     * Sibling of [shieldedFundFromAssetLock] with drain funding: there is no
+     * Sibling of [shieldedFundFromAssetLockV2] with drain funding: there is no
      * amount (the lock value is `Σ inputs − L1 fee`, computed Rust-side) and no
      * surplus output (the single-recipient remainder flow pins it to zero).
      * [coinJoinAccountIndex] selects the CoinJoin account to drain;
@@ -115,9 +119,13 @@ internal object FundingNative {
      * Resume a stuck shielded fund-from-asset-lock by outpoint (bridges
      * `platform_wallet_manager_shielded_resume_fund_from_asset_lock_with_wait_result`).
      * [outPointTxid] is the 32-byte raw txid (little-endian wire order).
-     * Returns the write's evidence text as [shieldedFundFromAssetLock] does.
+     * Returns the write's evidence text as [shieldedFundFromAssetLockV2] does.
+     *
+     * Renamed from `shieldedResumeFundFromAssetLock` when the evidence flag was added, so a
+     * stale native library fails with `UnsatisfiedLinkError` instead of receiving mismatched
+     * arguments on a paid write.
      */
-    external fun shieldedResumeFundFromAssetLock(
+    external fun shieldedResumeFundFromAssetLockV2(
         managerHandle: Long,
         walletId: ByteArray,
         outPointTxid: ByteArray,
@@ -137,10 +145,14 @@ internal object FundingNative {
      * manager's `MnemonicResolverHandle`. [progressBridge] is an optional
      * [SeedPoolProgressBridge] fired per batch on a worker thread (null = no
      * progress). Blocks for one ~30s Halo 2 proof per batch. Returns the
-     * run's evidence text as [shieldedFundFromAssetLock] does: one step per
+     * run's evidence text as [shieldedFundFromAssetLockV2] does: one step per
      * batch, in the order the batches were sent.
+     *
+     * Renamed from `shieldedSeedPoolNotes` when the evidence flag was added, so a stale native
+     * library fails with `UnsatisfiedLinkError` instead of receiving mismatched arguments on a
+     * paid write.
      */
-    external fun shieldedSeedPoolNotes(
+    external fun shieldedSeedPoolNotesV2(
         managerHandle: Long,
         walletId: ByteArray,
         account: Int,

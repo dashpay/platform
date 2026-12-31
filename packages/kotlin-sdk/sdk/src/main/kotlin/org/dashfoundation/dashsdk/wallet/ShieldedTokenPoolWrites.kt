@@ -78,7 +78,7 @@ internal interface ShieldedTokenPoolWritesNative {
         override fun purchaseFromPool(
             managerHandle: Long, walletId: ByteArray, resolverHandle: Long, account: Int, contractId: ByteArray,
             tokenPosition: Int, tokenCount: Long, totalAgreedPrice: Long, wantWaitResult: Boolean,
-        ): String? = ShieldedTokenPurchaseNative.purchaseFromPool(
+        ): String? = ShieldedTokenPurchaseNative.purchaseFromPoolV2(
             managerHandle, walletId, resolverHandle, account, contractId, tokenPosition, tokenCount,
             totalAgreedPrice, wantWaitResult,
         )
@@ -86,7 +86,7 @@ internal interface ShieldedTokenPoolWritesNative {
         override fun transfer(
             managerHandle: Long, walletId: ByteArray, resolverHandle: Long, account: Int, contractId: ByteArray,
             tokenPosition: Int, recipientRaw43: ByteArray, amount: Long, wantWaitResult: Boolean,
-        ): String? = ShieldedTokenPoolNative.transfer(
+        ): String? = ShieldedTokenPoolNative.transferV2(
             managerHandle, walletId, resolverHandle, account, contractId, tokenPosition, recipientRaw43, amount,
             wantWaitResult,
         )
@@ -94,7 +94,7 @@ internal interface ShieldedTokenPoolWritesNative {
         override fun unshield(
             managerHandle: Long, walletId: ByteArray, resolverHandle: Long, account: Int, contractId: ByteArray,
             tokenPosition: Int, recipientIdentityId: ByteArray, amount: Long, wantWaitResult: Boolean,
-        ): String? = ShieldedTokenPoolNative.unshield(
+        ): String? = ShieldedTokenPoolNative.unshieldV2(
             managerHandle, walletId, resolverHandle, account, contractId, tokenPosition, recipientIdentityId,
             amount, wantWaitResult,
         )
@@ -103,7 +103,7 @@ internal interface ShieldedTokenPoolWritesNative {
             managerHandle: Long, walletId: ByteArray, resolverHandle: Long, account: Int, identityId: ByteArray,
             contractId: ByteArray, tokenPosition: Int, recipientRaw43: ByteArray, amount: Long,
             identitySignerHandle: Long, wantWaitResult: Boolean,
-        ): String? = ShieldedTokenIdentityNative.transferFromIdentity(
+        ): String? = ShieldedTokenIdentityNative.transferFromIdentityV2(
             managerHandle, walletId, resolverHandle, account, identityId, contractId, tokenPosition,
             recipientRaw43, amount, identitySignerHandle, wantWaitResult,
         )
@@ -112,7 +112,7 @@ internal interface ShieldedTokenPoolWritesNative {
             managerHandle: Long, walletId: ByteArray, resolverHandle: Long, account: Int, identityId: ByteArray,
             contractId: ByteArray, tokenPosition: Int, recipientIdentityId: ByteArray, amount: Long,
             identitySignerHandle: Long, wantWaitResult: Boolean,
-        ): String? = ShieldedTokenIdentityNative.unshieldFromIdentity(
+        ): String? = ShieldedTokenIdentityNative.unshieldFromIdentityV2(
             managerHandle, walletId, resolverHandle, account, identityId, contractId, tokenPosition,
             recipientIdentityId, amount, identitySignerHandle, wantWaitResult,
         )
@@ -121,7 +121,7 @@ internal interface ShieldedTokenPoolWritesNative {
             managerHandle: Long, walletId: ByteArray, resolverHandle: Long, account: Int, identityId: ByteArray,
             contractId: ByteArray, tokenPosition: Int, amount: Long, identitySignerHandle: Long,
             wantWaitResult: Boolean,
-        ): String? = ShieldedTokenIdentityNative.burnFromPoolFromIdentity(
+        ): String? = ShieldedTokenIdentityNative.burnFromPoolFromIdentityV2(
             managerHandle, walletId, resolverHandle, account, identityId, contractId, tokenPosition, amount,
             identitySignerHandle, wantWaitResult,
         )
@@ -130,7 +130,7 @@ internal interface ShieldedTokenPoolWritesNative {
             managerHandle: Long, walletId: ByteArray, shieldedAccount: Int, identityId: ByteArray,
             contractId: ByteArray, tokenPosition: Int, amount: Long, identitySignerHandle: Long,
             waitResultOut: Array<String?>?,
-        ): Long = ShieldedTokenIdentityNative.shieldFromIdentity(
+        ): Long = ShieldedTokenIdentityNative.shieldFromIdentityV2(
             managerHandle, walletId, shieldedAccount, identityId, contractId, tokenPosition, amount,
             identitySignerHandle, waitResultOut,
         )
@@ -139,7 +139,7 @@ internal interface ShieldedTokenPoolWritesNative {
             managerHandle: Long, walletId: ByteArray, shieldedAccount: Int, identityId: ByteArray,
             contractId: ByteArray, tokenPosition: Int, tokenCount: Long, totalAgreedPrice: Long,
             identitySignerHandle: Long, wantWaitResult: Boolean,
-        ): String? = ShieldedTokenIdentityNative.purchaseToPoolFromIdentity(
+        ): String? = ShieldedTokenIdentityNative.purchaseToPoolFromIdentityV2(
             managerHandle, walletId, shieldedAccount, identityId, contractId, tokenPosition, tokenCount,
             totalAgreedPrice, identitySignerHandle, wantWaitResult,
         )
@@ -148,7 +148,7 @@ internal interface ShieldedTokenPoolWritesNative {
             managerHandle: Long, walletId: ByteArray, shieldedAccount: Int, identityId: ByteArray,
             contractId: ByteArray, tokenPosition: Int, amount: Long, publicNote: String?,
             identitySignerHandle: Long, wantWaitResult: Boolean,
-        ): String? = ShieldedTokenIdentityNative.mintToPoolFromIdentity(
+        ): String? = ShieldedTokenIdentityNative.mintToPoolFromIdentityV2(
             managerHandle, walletId, shieldedAccount, identityId, contractId, tokenPosition, amount, publicNote,
             identitySignerHandle, wantWaitResult,
         )

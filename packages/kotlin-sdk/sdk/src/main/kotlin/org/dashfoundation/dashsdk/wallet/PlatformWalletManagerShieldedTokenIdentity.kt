@@ -39,14 +39,14 @@ import org.dashfoundation.dashsdk.batch.walletWriteEvidenceResult
 // repeating the operation.
 //
 // Each has a `...WithWaitResult` twin, the same call with the evidence of its
-// wait: a returned result means the write succeeded, and a thrown error is the
-// plain form's. The write is one state transition, and its step carries the
-// wait as it came. The proof in that wait shows the state the transition
-// affects, which alone does not prove that this transition executed; a
-// verified receipt of its success, when the node sent one, does
-// ([org.dashfoundation.dashsdk.batch.WaitEvidence.executionProved] says which).
-// The wallet keeps the write pending until a shielded sync confirms it either
-// way, as the plain form's return says.
+// wait: a returned result means the write was submitted and its wait came back,
+// and a thrown error is the plain form's. The write is one state transition,
+// and its step carries the wait as it came. The proof in that wait shows the
+// state the transition affects, which alone does not prove that this
+// transition executed; a verified receipt of its success, when the node sent
+// one, does ([org.dashfoundation.dashsdk.batch.WaitEvidence.executionProved]
+// says which). The wallet keeps the write pending until a shielded sync
+// confirms it either way, as the plain form's return says.
 
 /**
  * Send [amount] of the token at [tokenPosition] of [contractId] from the
@@ -94,9 +94,12 @@ suspend fun PlatformWalletManager.shieldedTokenTransferFromIdentity(
  * carries the wait as it came (see this file's notes). The evidence form of Swift's
  * `PlatformWalletManager.shieldedTokenTransferFromIdentity`.
  *
- * A returned result means the transfer succeeded. A thrown error is the plain form's, and does
- * not by itself mean that nothing was sent: read its payment class
- * ([DashSdkError.delivery][org.dashfoundation.dashsdk.errors.DashSdkError.delivery],
+ * A returned result means the transfer was submitted and its wait came back. It does not by itself
+ * mean that the transfer executed: the step's
+ * [executionProved][org.dashfoundation.dashsdk.batch.WaitEvidence.executionProved] says whether a
+ * verified receipt showed it, and the transfer stays pending until a shielded sync settles it. A
+ * thrown error is the plain form's, and does not by itself mean that nothing was sent: read its
+ * payment class ([DashSdkError.delivery][org.dashfoundation.dashsdk.errors.DashSdkError.delivery],
  * [isRetryable][org.dashfoundation.dashsdk.errors.DashSdkError.isRetryable]) before sending again.
  * [ShieldedSpendUnconfirmed][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed]
  * means the transfer may have executed and must not be sent again: its token notes stay reserved
@@ -158,9 +161,12 @@ suspend fun PlatformWalletManager.shieldedTokenUnshieldFromIdentity(
  * wait as it came (see this file's notes). The evidence form of Swift's
  * `PlatformWalletManager.shieldedTokenUnshieldFromIdentity`.
  *
- * A returned result means the unshield succeeded. A thrown error is the plain form's, and does
- * not by itself mean that nothing was sent: read its payment class
- * ([DashSdkError.delivery][org.dashfoundation.dashsdk.errors.DashSdkError.delivery],
+ * A returned result means the unshield was submitted and its wait came back. It does not by itself
+ * mean that the unshield executed: the step's
+ * [executionProved][org.dashfoundation.dashsdk.batch.WaitEvidence.executionProved] says whether a
+ * verified receipt showed it, and the unshield stays pending until a shielded sync settles it. A
+ * thrown error is the plain form's, and does not by itself mean that nothing was sent: read its
+ * payment class ([DashSdkError.delivery][org.dashfoundation.dashsdk.errors.DashSdkError.delivery],
  * [isRetryable][org.dashfoundation.dashsdk.errors.DashSdkError.isRetryable]) before sending again.
  * [ShieldedSpendUnconfirmed][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed]
  * means the unshield may have executed and must not be sent again: its token notes stay reserved
@@ -220,9 +226,12 @@ suspend fun PlatformWalletManager.shieldedTokenBurnFromPoolFromIdentity(
  * carries the wait as it came (see this file's notes). The evidence form of Swift's
  * `PlatformWalletManager.shieldedTokenBurnFromPoolFromIdentity`.
  *
- * A returned result means the burn succeeded. A thrown error is the plain form's, and does not by
- * itself mean that nothing was sent: read its payment class
- * ([DashSdkError.delivery][org.dashfoundation.dashsdk.errors.DashSdkError.delivery],
+ * A returned result means the burn was submitted and its wait came back. It does not by itself mean
+ * that the burn executed: the step's
+ * [executionProved][org.dashfoundation.dashsdk.batch.WaitEvidence.executionProved] says whether a
+ * verified receipt showed it, and the burn stays pending until a shielded sync settles it. A thrown
+ * error is the plain form's, and does not by itself mean that nothing was sent: read its payment
+ * class ([DashSdkError.delivery][org.dashfoundation.dashsdk.errors.DashSdkError.delivery],
  * [isRetryable][org.dashfoundation.dashsdk.errors.DashSdkError.isRetryable]) before sending again.
  * [ShieldedSpendUnconfirmed][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed]
  * means the burn may have executed and must not be sent again: its token notes stay reserved until
@@ -284,9 +293,12 @@ suspend fun PlatformWalletManager.shieldedTokenShieldFromIdentity(
  * [shieldedTokenShieldFromIdentity] returns. The evidence form of Swift's
  * `PlatformWalletManager.shieldedTokenShieldFromIdentity`.
  *
- * A returned result means the shield succeeded. A thrown error is the plain form's, and does not
- * by itself mean that nothing was sent: read its payment class
- * ([DashSdkError.delivery][org.dashfoundation.dashsdk.errors.DashSdkError.delivery],
+ * A returned result means the shield was submitted and its wait came back. It does not by itself
+ * mean that the shield executed: the step's
+ * [executionProved][org.dashfoundation.dashsdk.batch.WaitEvidence.executionProved] says whether a
+ * verified receipt showed it, and the shield stays pending until a shielded sync settles it. A
+ * thrown error is the plain form's, and does not by itself mean that nothing was sent: read its
+ * payment class ([DashSdkError.delivery][org.dashfoundation.dashsdk.errors.DashSdkError.delivery],
  * [isRetryable][org.dashfoundation.dashsdk.errors.DashSdkError.isRetryable]) before sending again.
  * The shield spends no notes.
  * [ShieldedSpendUnconfirmed][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed]
@@ -355,9 +367,12 @@ suspend fun PlatformWalletManager.shieldedTokenPurchaseToPoolFromIdentity(
  * carries the wait as it came (see this file's notes). The evidence form of Swift's
  * `PlatformWalletManager.shieldedTokenPurchaseToPoolFromIdentity`.
  *
- * A returned result means the purchase succeeded. A thrown error is the plain form's, and does not
- * by itself mean that nothing was sent: read its payment class
- * ([DashSdkError.delivery][org.dashfoundation.dashsdk.errors.DashSdkError.delivery],
+ * A returned result means the purchase was submitted and its wait came back. It does not by itself
+ * mean that the purchase executed: the step's
+ * [executionProved][org.dashfoundation.dashsdk.batch.WaitEvidence.executionProved] says whether a
+ * verified receipt showed it, and the purchase stays pending until a shielded sync settles it. A
+ * thrown error is the plain form's, and does not by itself mean that nothing was sent: read its
+ * payment class ([DashSdkError.delivery][org.dashfoundation.dashsdk.errors.DashSdkError.delivery],
  * [isRetryable][org.dashfoundation.dashsdk.errors.DashSdkError.isRetryable]) before sending again.
  * The purchase spends no notes.
  * [ShieldedSpendUnconfirmed][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed]
@@ -426,9 +441,12 @@ suspend fun PlatformWalletManager.shieldedTokenMintToPoolFromIdentity(
  * the wait as it came (see this file's notes). The evidence form of Swift's
  * `PlatformWalletManager.shieldedTokenMintToPoolFromIdentity`.
  *
- * A returned result means the mint succeeded. A thrown error is the plain form's, and does not by
- * itself mean that nothing was sent: read its payment class
- * ([DashSdkError.delivery][org.dashfoundation.dashsdk.errors.DashSdkError.delivery],
+ * A returned result means the mint was submitted and its wait came back. It does not by itself mean
+ * that the mint executed: the step's
+ * [executionProved][org.dashfoundation.dashsdk.batch.WaitEvidence.executionProved] says whether a
+ * verified receipt showed it, and the mint stays pending until a shielded sync settles it. A thrown
+ * error is the plain form's, and does not by itself mean that nothing was sent: read its payment
+ * class ([DashSdkError.delivery][org.dashfoundation.dashsdk.errors.DashSdkError.delivery],
  * [isRetryable][org.dashfoundation.dashsdk.errors.DashSdkError.isRetryable]) before sending again.
  * The mint spends no notes.
  * [ShieldedSpendUnconfirmed][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed]

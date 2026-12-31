@@ -30,9 +30,13 @@ internal object ShieldedTokenPurchaseNative {
      * means the purchase may have reached a node and must not be retried.
      * Returns the write's evidence text when [wantWaitResult] is set and the
      * wallet wrote it, null otherwise (`rs-unified-sdk-jni/src/wait_result.rs`).
+     *
+     * Renamed from `purchaseFromPool` when the evidence flag was added, so a stale native
+     * library fails with `UnsatisfiedLinkError` instead of receiving mismatched arguments on a
+     * paid write.
      */
     @Suppress("LongParameterList")
-    external fun purchaseFromPool(
+    external fun purchaseFromPoolV2(
         managerHandle: Long,
         walletId: ByteArray,
         resolverHandle: Long,

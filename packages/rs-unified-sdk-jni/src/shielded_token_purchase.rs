@@ -96,7 +96,7 @@ pub(crate) fn read_token_position(env: &mut JNIEnv, position: jint) -> Option<u1
 /// `wantWaitResult` is set and the wallet wrote it, null otherwise.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
-pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ShieldedTokenPurchaseNative_purchaseFromPool(
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ShieldedTokenPurchaseNative_purchaseFromPoolV2(
     mut env: JNIEnv,
     _class: JClass,
     manager_handle: jlong,

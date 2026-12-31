@@ -1,0 +1,632 @@
+# The Kotlin SDK's JNI entry points (`external fun` in kotlin-sdk/sdk/src/main/kotlin/
+# org/dashfoundation/dashsdk/ffi), one line each: `Class.name(Type, ...): Return`, nullability
+# left out. `kotlin_abi.rs` holds the sources to these lines.
+#
+# JNI binds an export by its short name, without the descriptor, so a stale native library
+# would still bind an entry point whose arguments changed and pass it the wrong ones. A changed
+# descriptor is therefore a new name (a `V2` suffix, or the next number): add the new name's
+# line and remove the old one. Never edit a line in place.
+AddressHistoryNative.balanceHistory(Long, Boolean, Long): ByteArray
+AddressHistoryNative.branchQueryDepth(Long, Long): Int
+AddressHistoryNative.branchState(Long, ByteArray, Int, ByteArray, Long): ByteArray
+AddressHistoryNative.compactedBalanceChanges(Long, Long): ByteArray
+AddressHistoryNative.recentBalanceChanges(Long, Long): ByteArray
+AddressHistoryNative.trunkState(Long): ByteArray
+AddressPrivateKeyNative.bip44AccountXpub(Long): String
+AddressPrivateKeyNative.findBip44AddressPath(Long, String): String
+AddressPrivateKeyNative.revealBip44AddressPrivateKey(Long, Long, String): ByteArray
+AddressPrivateKeyNative.revealCoreAddressPrivateKey(Long, Long, String): ByteArray
+AddressPublicKeysNative.fetchPublicKeys(Long, ByteArray): ByteArray
+AppTransitionNative.review(Long, ByteArray, Long): ByteArray
+AppTransitionNative.sign(Long, ByteArray, Int, ByteArray, Long): ByteArray
+AppTransitionNative.submit(Long, ByteArray, Boolean): ByteArray
+BatchNative.executeSdk(Long, ByteArray, String, Long, Long, Int, Boolean, Array<String>): String
+BatchNative.executeWallet(Long, ByteArray, String, Int, Long, Array<String>): String
+BatchNative.listPendingBatches(Long, ByteArray): String
+BatchNative.resolvePendingBatch(Long, ByteArray, ByteArray, Array<String>): String
+BatchNative.retryPendingBatch(Long, ByteArray, ByteArray, Array<String>): String
+ContractFeeSharesNative.getHolders(Long, String, String, Long): String
+ContractFeeSharesNative.getHolding(Long, String, String): String
+ContractFeeSharesNative.getOffer(Long, String, String): String
+ContractFeeSharesNative.getOffers(Long, String, String, Long): String
+ContractFeeSharesNative.offer(Long, ByteArray, ByteArray, Long, Long, Long, Array<String>): String
+ContractFeeSharesNative.purchase(Long, ByteArray, ByteArray, ByteArray, Long, Long, Long, Array<String>): String
+ContractFeeSharesNative.transfer(Long, ByteArray, ByteArray, ByteArray, Long, Long, Array<String>): String
+ContractFeeSharesNative.withdrawOffer(Long, ByteArray, ByteArray, Long, Array<String>): String
+ContractModerationNative.documentChangeFields(Long, ByteArray, ByteArray, String, ByteArray, String, String, ByteArray, Long, Array<String>): String
+ContractModerationNative.documentDelete(Long, ByteArray, ByteArray, String, ByteArray, String, ByteArray, Long, Array<String>): String
+ContractModerationNative.documentProposeSettledDeletion(Long, ByteArray, ByteArray, String, ByteArray, String, ByteArray, Long, Array<String>): String
+ContractModerationNative.documentRestore(Long, ByteArray, ByteArray, String, ByteArray, Long, Array<String>): String
+ContractModerationNative.feeClaim(Long, ByteArray, ByteArray, Int, Long, Array<String>): String
+ContractModerationNative.feeClaimEligibility(Long, ByteArray): String
+ContractModerationNative.getActionCounts(Long, String): String
+ContractModerationNative.getDocumentRemovals(Long, String, String, String, Long): String
+ContractModerationNative.getDocumentRemovalsByIds(Long, String, String, Array<String>): String
+ContractModerationNative.getEntries(Long, String, Int, String, Long): String
+ContractModerationNative.getFeePots(Long, String): String
+ContractModerationNative.getStatus(Long, String, String, ByteArray): String
+ContractModerationNative.getTeamActionSigners(Long, String, Int, String): String
+ContractModerationNative.getTeamActions(Long, String, Int, String, Boolean, Long): String
+ContractModerationNative.moderationOffer(Long, ByteArray): String
+ContractModerationNative.teamActionApprove(Long, ByteArray, ByteArray, ByteArray, Long, Array<String>): String
+ContractModerationNative.userModerate(Long, ByteArray, ByteArray, ByteArray, Int, Boolean, Long, String, ByteArray, Long, Array<String>): String
+ContractQueriesNative.dataContractFetchHistory(Long, String, Long, Long, Long): String
+ContractQueriesNative.dataContractsFetchMany(Long, Array<String>): String
+ContractSaveNative.planContractSave(String, ByteArray, Boolean, Long, Boolean, Long): String
+ContractUpdateNative.previewDataContractUpdate(Long, ByteArray, ByteArray, String, String, String, String, String, String): String
+ContractUpdateNative.splitContractUpdateSource(String): String
+CreditsNative.assignTopUpRecipient(Long, ByteArray, Int, ByteArray, Boolean): Unit
+CreditsNative.resumeTopUpToRecordedRecipient(Long, ByteArray, Int, Long, Array<String>): IdentityTopUpNativeResult
+CreditsNative.topUpExternalIdentityFromCore(Long, ByteArray, Long, Long, Int, Long, ByteArray, AssetLockBuiltBridge): Long
+CreditsNative.topUpFromAddresses(Long, ByteArray, ByteArray, Long): Long
+CreditsNative.topUpIdentityFromAddresses(Long, ByteArray, ByteArray, Long, Array<String>): Long
+CreditsNative.topUpIdentityFromCore(Long, ByteArray, Long, Int, Long, Array<String>): Long
+CreditsNative.topUpIdentityWithExistingAssetLock(Long, ByteArray, Int, ByteArray, Long, Boolean, Array<String>): Long
+CreditsNative.transferCredits(Long, ByteArray, ByteArray, Long, Long, Boolean): String
+CreditsNative.transferCreditsToAddresses(Long, ByteArray, ByteArray, Long): Long
+CreditsNative.transferCreditsToAddressesTyped(Long, ByteArray, ByteArray, Long, Array<String>): Long
+CreditsNative.withdrawCredits(Long, ByteArray, Long, String, Long, Boolean): String
+DashpayNative.acceptContactRequestReplyingInKind(Long, ByteArray, Long, Int, Long, Boolean, Long): LongArray
+DashpayNative.acceptPrivateContactRequest(Long, ByteArray, Long, Int, Long, Boolean, Long): LongArray
+DashpayNative.buildAutoAcceptQr(Long, ByteArray, String, Long): String
+DashpayNative.claimInvitation(Long, String, Int, ByteArray, Long, Long): IdentityRegistrationNativeResult
+DashpayNative.contactCodeKind(String): Int
+DashpayNative.contactCodeUsername(String): String
+DashpayNative.createInvitation(Long, Long, Int, ByteArray, String, Long, Long): String
+DashpayNative.createOrUpdateProfileWithAddresses(Long, ByteArray, String, String, String, ByteArray, Int, ByteArray, Int, ByteArray, Int, ByteArray, Boolean, Long): String
+DashpayNative.dashPaySyncIsRunning(Long): Boolean
+DashpayNative.dashPaySyncIsSyncing(Long): Boolean
+DashpayNative.dashPaySyncLastSyncUnixSeconds(Long): Long
+DashpayNative.dashPaySyncNow(Long): String
+DashpayNative.dashPaySyncSetInterval(Long, Long): Unit
+DashpayNative.dashPaySyncStart(Long): Unit
+DashpayNative.dashPaySyncStop(Long): Unit
+DashpayNative.drainPendingContactCrypto(Long, Long, Long): Int
+DashpayNative.getContactProfile(Long, ByteArray, ByteArray): String
+DashpayNative.invitationAmountCheck(Long, Long): String
+DashpayNative.invitationClaimStatusForThisWallet(Long, String): String
+DashpayNative.invitationMaxDuffs(): Long
+DashpayNative.invitationMinDuffs(): Long
+DashpayNative.invitationMinimumDuffs(Long): Long
+DashpayNative.managedIdentityDashPayPayments(Long): String
+DashpayNative.managedIdentityDashPaySyncState(Long): String
+DashpayNative.managedIdentityPrivateContact(Long, ByteArray): String
+DashpayNative.parseInvitation(String): String
+DashpayNative.paymentAddressFromString(Int, String, Int): ByteArray
+DashpayNative.paymentAddressSupport(Long): BooleanArray
+DashpayNative.paymentAddressToString(Int, ByteArray, Int): String
+DashpayNative.pendingContactCryptoCount(Long): Int
+DashpayNative.privateContactReadiness(Long, ByteArray): BooleanArray
+DashpayNative.privatePairHeld(Long, ByteArray, ByteArray): Boolean
+DashpayNative.privatePaymentsRestoreFailure(Long, ByteArray): String
+DashpayNative.publicContactRequestUnconfirmed(Long, ByteArray, ByteArray): Boolean
+DashpayNative.reservePaymentAddress(Long, ByteArray, ByteArray, Long): String
+DashpayNative.resolveDpnsName(Long, String): ByteArray
+DashpayNative.searchDpnsNames(Long, String, Int): String
+DashpayNative.sendContactRequestFromQr(Long, ByteArray, String, Int, Boolean, Long, Long): LongArray
+DashpayNative.sendPrivateContactRequest(Long, ByteArray, Long, Int, ByteArray, ByteArray, Int, Boolean, String, ByteArray, Long): LongArray
+DashpayNative.setContactInfo(Long, ByteArray, ByteArray, String, String, Boolean, Long, Long): Int
+DashpayNative.showContactCode(Long, ByteArray, String, Long): ByteArray
+DashpayNative.storeDashPayPaymentsAgain(Long, ByteArray): Unit
+DashpayNative.syncPrivateContactRequests(Long, Long, Int): LongArray
+DashpayNative.verifySeedBindsToWallet(Long, Long): Unit
+DashpayNative.walletManagerAccountBalances(Long, ByteArray): String
+DashpayNative.walletManagerFetchDashPayProfile(Long, ByteArray): String
+DecisionProposalsNative.castVote(Long, String, Int, ByteArray, ByteArray, Int, Boolean): String
+DecisionProposalsNative.castVoteWithSigner(Long, String, Int, ByteArray, ByteArray, Long, Boolean): String
+DecisionProposalsNative.contractId(): String
+DecisionProposalsNative.contractIdBytes(): ByteArray
+DecisionProposalsNative.create(Long, ByteArray, String, String, String, Int, Int, Long, Long, ByteArray, Array<String>): String
+DecisionProposalsNative.documentTypeName(): String
+DecisionProposalsNative.edit(Long, ByteArray, ByteArray, String, String, String, Boolean, Long, Array<String>): String
+DecisionProposalsNative.fetch(Long, String): String
+DecisionProposalsNative.getEndDate(Long, Long): String
+DecisionProposalsNative.getMasternodeVote(Long, ByteArray, String): String
+DecisionProposalsNative.getVotePollId(Long, String): String
+DecisionProposalsNative.getVotePollState(Long, String): String
+DecisionProposalsNative.listByCreatedAt(Long, Int, String): String
+DecisionProposalsNative.listByEndDate(Long, Long, Long, Int, String): String
+DecisionProposalsNative.listByOwner(Long, String, Int, String): String
+DpnsContestsNative.allContestedUsernames(Long, Int, String): String
+DpnsContestsNative.contestFundToJoin(Long, String): String
+DpnsContestsNative.contestedVoteState(Long, String, Int): String
+DpnsContestsNative.contestedVotersForIdentity(Long, String, String, Int): String
+DpnsGiveUpNative.choices(Long, ByteArray, String): String
+DpnsGiveUpNative.clearsMainName(String, String): Boolean
+DpnsGiveUpNative.giveUp(Long, ByteArray, String, ByteArray, Int, Long, Array<String>): String
+DpnsMarketplaceNative.delist(Long, ByteArray, String, Long, Array<String>): String
+DpnsMarketplaceNative.history(Long, String): String
+DpnsMarketplaceNative.myNames(Long, ByteArray): String
+DpnsMarketplaceNative.nameState(Long, String): String
+DpnsMarketplaceNative.purchase(Long, ByteArray, String, Long, Long, Array<String>): String
+DpnsMarketplaceNative.search(Long, String, Int, ByteArray): String
+DpnsMarketplaceNative.setPrice(Long, ByteArray, String, Long, Long, Array<String>): String
+DpnsMarketplaceNative.sync(Long): String
+DpnsMarketplaceNative.syncIsRunning(Long): Boolean
+DpnsMarketplaceNative.syncIsSyncing(Long): Boolean
+DpnsMarketplaceNative.syncLastUnixSeconds(Long): Long
+DpnsMarketplaceNative.syncNow(Long): LongArray
+DpnsMarketplaceNative.syncSetInterval(Long, Long): Boolean
+DpnsMarketplaceNative.syncStart(Long): Boolean
+DpnsMarketplaceNative.syncStop(Long): Boolean
+DpnsMarketplaceNative.transfer(Long, ByteArray, String, ByteArray, Long, Array<String>): String
+EmergencySwitchesNative.getFlips(Long, String, ByteArray, Int): String
+EmergencySwitchesNative.getSwitches(Long): String
+EmergencySwitchesNative.vote(Long, String, Boolean, ByteArray, ByteArray, Int, Boolean): String
+EmergencySwitchesNative.voteWithSigner(Long, String, Boolean, ByteArray, ByteArray, Long, Boolean): String
+FundingNative.abandonShieldedIdentityDebit(Long, ByteArray, Int, ByteArray, Boolean): Unit
+FundingNative.estimateShieldedFee(Long, Int, Int): Long
+FundingNative.parseShieldedTipAmount(String): Long
+FundingNative.prepareShieldedIdentityAddress(Long, ByteArray, Long, ByteArray): ByteArray
+FundingNative.proverIsReady(): Boolean
+FundingNative.receivedShieldedPayments(Long, ByteArray, ByteArray): ByteArray
+FundingNative.reviewShieldedTip(Long, ByteArray, ByteArray, Int, String, ByteArray): ByteArray
+FundingNative.sendShieldedTip(Long, ByteArray, Long, ByteArray, Int, String, ByteArray, ByteArray, ByteArray, Long, String, Boolean): String
+FundingNative.sendShieldedTipWithPlan(Long, ByteArray, Long, ByteArray, Int, String, ByteArray, ByteArray, ByteArray, Long, String, ByteArray): Unit
+FundingNative.shieldedDefaultAddress(Long, ByteArray, Int): ByteArray
+FundingNative.shieldedFundFromAssetLockV2(Long, ByteArray, Int, Long, ByteArray, ByteArray, Long, AssetLockBuiltBridge, Boolean): String
+FundingNative.shieldedFundFromCoinJoinDrain(Long, ByteArray, Int, ByteArray, Long): Unit
+FundingNative.shieldedIdentityBalance(Long, ByteArray, ByteArray): ByteArray
+FundingNative.shieldedIdentityCreateFromPool(Long, ByteArray, Long, Int, Int, ByteArray, Long, ByteArray, Long, Array<String>): ByteArray
+FundingNative.shieldedIdentityDebitRecoveryRecords(Long, ByteArray): Array<ShieldedIdentityDebitRecoveryData>
+FundingNative.shieldedIdentityTopUpFromPool(Long, ByteArray, Long, Int, ByteArray, Long, Boolean): String
+FundingNative.shieldedIdentityTopUpFromPoolWithPlan(Long, ByteArray, Long, Int, ByteArray, Long, ByteArray): Unit
+FundingNative.shieldedMemoText(ByteArray): String
+FundingNative.shieldedPlanSpend(Long, ByteArray, Int, Int, Long, Boolean, Int): ShieldedSpendPlanData
+FundingNative.shieldedPlanWithdrawal(Long, ByteArray, Int, String, Long, Boolean, Int): ShieldedSpendPlanData
+FundingNative.shieldedResumeFundFromAssetLockV2(Long, ByteArray, ByteArray, Int, ByteArray, ByteArray, Long, Boolean): String
+FundingNative.shieldedSeedPoolNotesV2(Long, ByteArray, Int, Long, Int, Long, SeedPoolProgressBridge, Boolean): String
+FundingNative.shieldedShield(Long, ByteArray, Int, Int, Long, Long): Unit
+FundingNative.shieldedShieldFromIdentity(Long, ByteArray, Int, ByteArray, Long, Long, Array<String>): Long
+FundingNative.shieldedShieldFromIdentityToRecipient(Long, ByteArray, Int, ByteArray, ByteArray, Long, String, Long): Long
+FundingNative.shieldedShieldToRecipient(Long, ByteArray, Int, Int, ByteArray, Long, String, Long): Unit
+FundingNative.shieldedTransfer(Long, ByteArray, Long, Int, ByteArray, Long, String, Boolean): String
+FundingNative.shieldedTransferWithPlan(Long, ByteArray, Long, Int, ByteArray, Long, String, ByteArray, Boolean): String
+FundingNative.shieldedUnshield(Long, ByteArray, Long, Int, String, Long, Boolean): String
+FundingNative.shieldedUnshieldWithPlan(Long, ByteArray, Long, Int, String, Long, ByteArray): Unit
+FundingNative.shieldedWithdraw(Long, ByteArray, Long, Int, String, Long, Int, Boolean): String
+FundingNative.shieldedWithdrawWithPlan(Long, ByteArray, Long, Int, String, Long, Int, ByteArray): Unit
+FundingNative.warmUpProver(): Unit
+HandbackNative.throwFailure(String): Unit
+IdentityKeyLimitsNative.latestKeyExpiry(Long, ByteArray, Int): LongArray
+IdentityKeyLimitsNative.previewKeyLimitsUpdate(Long, ByteArray, Int, Boolean, Long, Boolean, Long, Long): LongArray
+IdentityKeyLimitsNative.refreshIdentity(Long, ByteArray, Long): Unit
+IdentityKeyLimitsNative.updateKeyLimitsAsReviewed(Long, ByteArray, Int, LongArray, Long, Boolean): String
+IdentityNative.classicalDashPayKeys(Long, Long, ByteArray): ByteArray
+IdentityNative.createDataContract(Long, ByteArray, String, String, String, String, String, String, Long, Array<String>): ByteArray
+IdentityNative.deriveConnectKeyV2WithResolver(Int, ByteArray, Long, Int, ByteArray, ByteArray, Int, Int): Array<ByteArray>
+IdentityNative.deriveIdentityKeyOfTypeWithResolver(Int, ByteArray, Long, Int, Int, Int, ByteArray): Array<ByteArray>
+IdentityNative.deriveLegacyAppEncryptionKeyWithResolver(Int, ByteArray, Long, ByteArray, ByteArray, Int): Array<ByteArray>
+IdentityNative.discoverIdentities(Long, Long, Int, Int): ByteArray
+IdentityNative.identityNeedsClassicalDashPayKeys(Long, ByteArray): Boolean
+IdentityNative.identityNeedsKeyExchangeKeys(Long, ByteArray): Boolean
+IdentityNative.keyExchangeKeys(Long, Long, ByteArray): ByteArray
+IdentityNative.newIdentityFundingMinimum(Long, Boolean): Long
+IdentityNative.newIdentityKeys(Long, Long, Int): ByteArray
+IdentityNative.newIdentityTakesClassicalDashPayKeys(Long): Boolean
+IdentityNative.previewRegistrationKeySet(Long, Long, Int, Int): ByteArray
+IdentityNative.previewRegistrationKeys(Long, Long, Int, Int): ByteArray
+IdentityNative.provisionNewIdentity(Long, Long, Boolean): ByteArray
+IdentityNative.registerDpnsName(Long, ByteArray, String, Long, Long, Array<String>): String
+IdentityNative.registerIdentityFromAddresses(Long, Int, ByteArray, Long, ByteArray): ByteArray
+IdentityNative.registerIdentityFromAddressesAuto(Long, Int, ByteArray, Long, Int, Long): ByteArray
+IdentityNative.registerIdentityWithFunding(Long, Long, Int, Int, ByteArray, Long, Long, Array<String>): ByteArray
+IdentityNative.releaseProvisionedIdentitySlot(Long, Int): Boolean
+IdentityNative.resumeIdentityWithExistingAssetLock(Long, ByteArray, Int, Int, ByteArray, Long, Long, Boolean, Array<String>): IdentityRegistrationNativeResult
+IdentityNative.signWithIdentityKeyAtPathWithResolver(Long, ByteArray, Int, Int, String, ByteArray, ByteArray): ByteArray
+IdentityNative.syncContestedDpnsNames(Long, ByteArray): Int
+IdentityNative.updateDataContractAtReviewedVersion(Long, ByteArray, ByteArray, String, String, String, String, String, String, Long, Long, Array<String>): ByteArray
+IdentityRemovalNative.removeIdentityFromDevice(Long, ByteArray): Boolean
+IdentityTokenSyncNative.allRows(Long): ByteArray
+IdentityTokenSyncNative.isSyncing(Long): Boolean
+IdentityTokenSyncNative.lastSyncUnixSeconds(Long, ByteArray): Long
+IdentityTokenSyncNative.setInterval(Long, Long): Unit
+IdentityTokenSyncNative.stateForIdentity(Long, ByteArray): ByteArray
+IdentityTokenSyncNative.unregisterIdentity(Long, ByteArray): Unit
+IdentityTokenSyncNative.updateWatchedTokens(Long, ByteArray, ByteArray): Unit
+IdentityWithdrawalsNative.identityWithdrawals(Long, ByteArray): ByteArray
+KeyExchangesNative.acceptContactRequest(Long, ByteArray, Long, Long, Int, Long): Long
+KeyExchangesNative.contactRequestRoute(Long, ByteArray, ByteArray): Int
+KeyExchangesNative.createSecretStore(NativeKeyExchangeSecretStoreBridge): Long
+KeyExchangesNative.destroySecretStore(Long): Unit
+KeyExchangesNative.forgetWrappingKey(Long): Unit
+KeyExchangesNative.latestContactRequests(Long, ByteArray, ByteArray, ByteArray): LongArray
+KeyExchangesNative.managedIdentityContactRequestPending(Long, ByteArray): Boolean
+KeyExchangesNative.sendContactRequest(Long, ByteArray, Long, Long, Int, ByteArray, ByteArray, Int, String): LongArray
+KeyExchangesNative.sendContactRequestFromCode(Long, ByteArray, Long, Long, Int, ByteArray, ByteArray, String): LongArray
+KeyExchangesNative.syncContactRequests(Long, Long, Long): LongArray
+KeyWalletNative.firstReceiveAddressFromMnemonic(String, Int): String
+KeyWalletNative.identityAuthenticationPath(Int, Int, Int): String
+KeyWalletNative.identityKeyDerivationPath(Int, Int, Int, Int): String
+KeyWalletNative.mnemonicCleanupPhrase(String): String
+KeyWalletNative.mnemonicNormalizePhrase(String): String
+KeyWalletNative.mnemonicWordList(Int): String
+KeyWalletNative.walletIdFromMnemonic(String, String, Int): ByteArray
+ManagerSnapshotsNative.coreWalletState(Long, ByteArray): LongArray
+ManagerSnapshotsNative.identityManagerOutOfWalletIds(Long, ByteArray): ByteArray
+ManagerSnapshotsNative.identityManagerWalletIdentities(Long, ByteArray): ByteArray
+ManagerSnapshotsNative.identitySyncConfig(Long): LongArray
+ManagerSnapshotsNative.identityWalletState(Long, ByteArray): LongArray
+ManagerSnapshotsNative.instantSendLockTxids(Long, ByteArray): ByteArray
+ManagerSnapshotsNative.listWalletIds(Long): ByteArray
+ManagerSnapshotsNative.platformAddressProviderState(Long, ByteArray): LongArray
+ManagerSnapshotsNative.platformAddressSyncConfig(Long): LongArray
+MasternodeVoteNative.castContestedResourceVote(Long, ByteArray, ByteArray, String, String, String, String, Int, String, Boolean, Long, Long, Array<String>): Long
+MasternodeVotingKeyNative.checkVotingKey(Long, ByteArray, ByteArray): String
+MasternodeVotingKeyNative.loadForVoting(Long, ByteArray, ByteArray): String
+MasternodeVotingKeyNative.privateKeyBytesFromText(ByteArray): ByteArray
+MasternodeVotingKeyNative.recordedVotingKeyUse(Int, ByteArray, ByteArray): String
+MasternodeVotingKeyNative.siblingVotingKeyRecord(Int, ByteArray, Int, ByteArray): String
+MasternodeVotingKeyNative.votingAddressFromPrivateKey(ByteArray): ByteArray
+MasternodeVotingKeyNative.votingKeyCheckOutcome(Int, ByteArray, Int, Int, ByteArray): String
+MasternodesNative.list(Long, ByteArray): String
+MasternodesNative.withdraw(Long, ByteArray, ByteArray, Long, Boolean, String, Boolean, Long, Long, Array<String>): Long
+MasternodesNative.withdrawalAmounts(Long, Long): String
+MasternodesNative.withdrawalKeys(Long, ByteArray, ByteArray, Boolean, Long): String
+MnemonicNative.createResolver(NativeMnemonicBridge): Long
+MnemonicNative.destroyResolver(Long): Unit
+MnemonicNative.generateMnemonic(Int, Int): String
+MultipleChoiceProposalsNative.castVote(Long, String, Int, String, ByteArray, ByteArray, Int, Boolean): String
+MultipleChoiceProposalsNative.castVoteWithSigner(Long, String, Int, String, ByteArray, ByteArray, Long, Boolean): String
+MultipleChoiceProposalsNative.create(Long, ByteArray, String, ByteArray, ByteArray, String, String, Boolean, Long, ByteArray, Array<String>): String
+MultipleChoiceProposalsNative.edit(Long, ByteArray, ByteArray, String, ByteArray, ByteArray, String, Boolean, String, Boolean, Long, Array<String>): String
+MultipleChoiceProposalsNative.enterChoice(Long, ByteArray, ByteArray, String, String, Long, ByteArray, Array<String>): String
+MultipleChoiceProposalsNative.fetch(Long, String): String
+MultipleChoiceProposalsNative.getChoiceFundToJoin(Long, String): String
+MultipleChoiceProposalsNative.getKeptChoice(Long, String): String
+MultipleChoiceProposalsNative.getMasternodeVote(Long, ByteArray, String): String
+MultipleChoiceProposalsNative.getProcessingFee(Long): String
+MultipleChoiceProposalsNative.getVote(Long, String): String
+MultipleChoiceProposalsNative.listByCreatedAt(Long, Int, String): String
+MultipleChoiceProposalsNative.listByOwner(Long, String, Int, String): String
+P2pqkhFundingNative.registerIdentity(Long, Int, ByteArray, Long, Long, Int, Long, Array<String>): ByteArray
+P2pqkhFundingNative.topUpIdentity(Long, ByteArray, Int, Long, Long, Long, Long, Array<String>): Long
+P2pqkhNative.addresses(Long): String
+P2pqkhNative.addressesToDerive(Long, Int): Long
+P2pqkhNative.awaitingStorage(Long): String
+P2pqkhNative.balance(Long): LongArray
+P2pqkhNative.defaults(): LongArray
+P2pqkhNative.derive(Long, Int, Long): String
+P2pqkhNative.discover(Long, ByteArray, Int, Long, Long): String
+P2pqkhNative.discoveryStop(Long): Unit
+P2pqkhNative.discoveryStopCreate(): Long
+P2pqkhNative.discoveryStopDestroy(Long): Unit
+P2pqkhNative.preflightWithdrawal(Long, Int, Int, Long): String
+P2pqkhNative.preflightWithdrawalAmount(Long, Int, Long, Int, Long): String
+P2pqkhNative.receiveAddress(Long, Int, Int): String
+P2pqkhNative.refresh(Long, ByteArray): String
+P2pqkhNative.transfer(Long, Int, ByteArray, ByteArray, Long, Long): ByteArray
+P2pqkhNative.withdraw(Long, Int, ByteArray, String, Int, Long, Long): ByteArray
+P2pqkhNative.withdrawAmount(Long, Int, Long, String, Int, Long, Long): ByteArray
+P2pqkhNative.withdrawWithinFeeLimit(Long, Int, String, Int, Long, Long, Long, Array<String>): ByteArray
+PendingOperationsNative.abandonPendingOperation(Long, ByteArray, ByteArray, Boolean): Unit
+PendingOperationsNative.pendingOperationStoreStatus(Long): Int
+PendingOperationsNative.pendingOperations(Long, ByteArray): ByteArray
+PlatformAddressAmountsNative.preflightWithdrawalAmount(Long, Int, Long, Int): String
+PlatformAddressAmountsNative.totalCredits(Long): Long
+PlatformAddressAmountsNative.withdrawAmount(Long, Int, Long, String, Int, Long): ByteArray
+PlatformAddressTextNative.storageBytes(String): ByteArray
+PlatformBlocksNative.getBlocks(Long, Long, Int): String
+PlatformBlocksNative.getOwnerTransactionsInBlock(Long, Long, String): String
+PlatformBlocksNative.getRecentStateTransitionStatus(Long, String): String
+PlatformBlocksNative.getStateTransitionStatusByHash(Long, String): String
+PlatformInfoNative.finalizedEpochInfos(Long, String, Int, Boolean): String
+PlatformInfoNative.platformStatus(Long): String
+PlatformInfoNative.protocolVersionInfo(Long): String
+PrivateDocumentCreateNative.createEntry(Long, ByteArray, Long, Int, ByteArray, String, ByteArray, ByteArray, Long, Int, String): ByteArray
+PrivateDocumentCreateNative.createFee(Long, ByteArray, String, Int): Long
+PrivateDocumentCreateNative.recipientKeys(Long, ByteArray): LongArray
+PrivateDocumentsNative.readPrivateDocumentEntries(Long, Long, ByteArray, String, Long, Long, Boolean, ByteArray, ByteArray, Int): String
+QueriesNative.addKnownContracts(Long, String, Array<ByteArray>): Unit
+QueriesNative.addressFetchInfo(Long, ByteArray): String
+QueriesNative.addressesFetchInfosRows(Long, ByteArray): String
+QueriesNative.calculateTokenId(String, Int): String
+QueriesNative.contestedResourceIdentityVotes(Long, String, Int, String, Boolean): String
+QueriesNative.contestedResourceVoteState(Long, String, String, String, String, Int, Boolean, Int): String
+QueriesNative.contestedResourceVotersForIdentity(Long, String, String, String, String, String, Int, Boolean): String
+QueriesNative.contestedResourcesGet(Long, String, String, String, String, String, Int, Boolean): String
+QueriesNative.contractGroupGetInfo(Long, String): String
+QueriesNative.dataContractCheckPropertyConstraints(Long, ByteArray, String, String, ByteArray): String
+QueriesNative.dataContractDestroy(Long): Unit
+QueriesNative.dataContractFetch(Long, String): Long
+QueriesNative.dataContractFetchJson(Long, String): String
+QueriesNative.dataContractFetchWithSerialization(Long, String): Array<Any>
+QueriesNative.dataContractGetPropertyConstraints(Long, ByteArray, String): String
+QueriesNative.dataContractJsonExpandPropertyTypeShorthands(String): String
+QueriesNative.dataContractsFetchByRange(Long, Int, String, String, Boolean): String
+QueriesNative.documentAverage(Long, Long, String, String, String, String, String, Long): String
+QueriesNative.documentCount(Long, Long, String, String, String, String, Long): String
+QueriesNative.documentHistory(Long, String, String, String, Int, Long, Long, Int): String
+QueriesNative.documentSearch(Long, Long, String, String, String, Int, Int, String): String
+QueriesNative.documentSum(Long, Long, String, String, String, String, String, Long): String
+QueriesNative.dpnsCheckAvailability(Long, String): String
+QueriesNative.dpnsGetUsernames(Long, String, Int): String
+QueriesNative.dpnsNormalizeUsername(String): String
+QueriesNative.dpnsResolve(Long, String): String
+QueriesNative.dpnsSearch(Long, String, Int): String
+QueriesNative.evonodeProposedEpochBlocksByIds(Long, Int, String): String
+QueriesNative.evonodeProposedEpochBlocksByRange(Long, Int, Int, String, String): String
+QueriesNative.groupGetActionSigners(Long, String, Int, Int, String): String
+QueriesNative.groupGetActions(Long, String, Int, Int, String, Boolean, Int): String
+QueriesNative.groupGetInfo(Long, String, Int): String
+QueriesNative.identitiesFetchBalances(Long, ByteArray): String
+QueriesNative.identitiesFetchContractKeys(Long, String, String, String, String): String
+QueriesNative.identityFetch(Long, String): String
+QueriesNative.identityFetchBalance(Long, String): String
+QueriesNative.identityFetchBalanceAndRevision(Long, String): String
+QueriesNative.identityFetchByNonUniquePublicKeyHash(Long, String, String): String
+QueriesNative.identityFetchByPublicKeyHash(Long, String): String
+QueriesNative.identityFetchContractNonce(Long, String, String): String
+QueriesNative.identityFetchKeysRemainingBudgets(Long, String, IntArray): String
+QueriesNative.identityFetchNonce(Long, String): String
+QueriesNative.identityFetchPublicKeys(Long, String): String
+QueriesNative.identityFetchPublicKeysWithBlockTime(Long, ByteArray): ByteArray
+QueriesNative.identityFetchTokenBalances(Long, String, String): String
+QueriesNative.protocolVersionUpgradeState(Long): String
+QueriesNative.protocolVersionUpgradeVoteStatus(Long, String, Int): String
+QueriesNative.refreshProtocolVersion(Long): String
+QueriesNative.systemGetCurrentEpoch(Long): String
+QueriesNative.systemGetCurrentQuorumsInfo(Long): String
+QueriesNative.systemGetEpochsInfo(Long, String, Int, Boolean): String
+QueriesNative.systemGetPathElements(Long, String, String): String
+QueriesNative.systemGetPrefundedSpecializedBalance(Long, String): String
+QueriesNative.systemGetTotalCreditsInPlatform(Long): String
+QueriesNative.tokenGetContractInfo(Long, String): String
+QueriesNative.tokenGetDirectPurchasePrices(Long, String): String
+QueriesNative.tokenGetPerpetualDistributionLastClaim(Long, String, String): String
+QueriesNative.tokenGetPreProgrammedDistributions(Long, String, Long, String, Boolean, Int): String
+QueriesNative.tokenGetStatuses(Long, String): String
+QueriesNative.tokenGetTotalSupply(Long, String): String
+QueriesNative.votingVotePollsByEndDate(Long, Long, Boolean, Long, Boolean, Int, Boolean): String
+SdkNative.createAdaptive(Int, String, String, Boolean, Int, Long, Int): Long
+SdkNative.createTrusted(Int, String, String, Boolean, Int, Long, Int): Long
+SdkNative.destroy(Long): Unit
+SdkNative.devnetQuorumBaseUrl(String): String
+SdkNative.enableFileLogging(Int, String): Boolean
+SdkNative.enableLogging(Int): Unit
+SdkNative.getNetwork(Long): Int
+SdkNative.hasShielded(): Boolean
+SdkNative.nativeInit(): Unit
+SdkNative.quorumSource(Long): Int
+SdkNative.setQuorumMode(Long, Int): Unit
+SdkNative.version(): String
+ShieldP2pqkhNative.preflight(Long, ByteArray, Int): String
+ShieldP2pqkhNative.shield(Long, ByteArray, Int, Int, Long, Boolean, Long, Long, Long, Boolean): String
+ShieldedTokenIdentityNative.burnFromPoolFromIdentityV2(Long, ByteArray, Long, Int, ByteArray, ByteArray, Int, Long, Long, Boolean): String
+ShieldedTokenIdentityNative.mintToPoolFromIdentityV2(Long, ByteArray, Int, ByteArray, ByteArray, Int, Long, String, Long, Boolean): String
+ShieldedTokenIdentityNative.purchaseToPoolFromIdentityV2(Long, ByteArray, Int, ByteArray, ByteArray, Int, Long, Long, Long, Boolean): String
+ShieldedTokenIdentityNative.shieldFromIdentityV2(Long, ByteArray, Int, ByteArray, ByteArray, Int, Long, Long, Array<String>): Long
+ShieldedTokenIdentityNative.transferFromIdentityV2(Long, ByteArray, Long, Int, ByteArray, ByteArray, Int, ByteArray, Long, Long, Boolean): String
+ShieldedTokenIdentityNative.unshieldFromIdentityV2(Long, ByteArray, Long, Int, ByteArray, ByteArray, Int, ByteArray, Long, Long, Boolean): String
+ShieldedTokenPoolNative.balances(Long, ByteArray): Array<ShieldedTokenPoolBalanceData>
+ShieldedTokenPoolNative.spendPreview(Long, ByteArray, Int, ByteArray, Int, Byte, Long): LongArray
+ShieldedTokenPoolNative.transferV2(Long, ByteArray, Long, Int, ByteArray, Int, ByteArray, Long, Boolean): String
+ShieldedTokenPoolNative.unshieldV2(Long, ByteArray, Long, Int, ByteArray, Int, ByteArray, Long, Boolean): String
+ShieldedTokenPoolNative.unwatch(Long, ByteArray, ByteArray): Unit
+ShieldedTokenPoolNative.watch(Long, ByteArray, ByteArray, Int): ByteArray
+ShieldedTokenPurchaseNative.availability(Long, ByteArray, Int): Int
+ShieldedTokenPurchaseNative.purchaseFromPoolV2(Long, ByteArray, Long, Int, ByteArray, Int, Long, Long, Boolean): String
+SignerNative.completeSign(Long, ByteArray, Int, String): Unit
+SignerNative.createSigner(NativeSignerBridge): Long
+SignerNative.destroySigner(Long): Unit
+SignerNative.identityPrivateKeyMatch(Int, ByteArray, ByteArray, Int): Int
+SignerNative.identityPrivateKeySignsKeyType(Int): Boolean
+SignerNative.signWithIdentityPrivateKey(Int, ByteArray, ByteArray, Int, ByteArray): ByteArray
+SignerNative.signWithMnemonicAndPathInto(ByteArray, ByteArray, String, Int, ByteArray): ByteArray
+StoreRulesNative.claimCounts(Boolean, Int, Boolean, Boolean, Boolean): Boolean
+StoreRulesNative.dashpayPaymentStatusAfterFork(Int, Int): Int
+StoreRulesNative.sharedTransactionContext(Int, Boolean, Boolean, Boolean): Int
+StoreRulesNative.sharedTransactionKeepsBlock(Int, Int, Int, Int): Boolean
+SubscriptionNative.cancel(Long): Unit
+SubscriptionNative.destroy(Long): Unit
+SubscriptionNative.next(Long): SubscriptionEventData
+SubscriptionNative.open(Long, String, Boolean, Long, Boolean, Boolean, Int, Boolean, Long, Boolean, Long, Boolean, Int): Long
+SubscriptionNative.resumeHeight(Long): Long
+SyncStatusNative.lastShieldedSyncUnixSeconds(Long): Long
+TokenGroupQueriesNative.groupInfos(Long, String, Boolean, Int, Boolean, Int): String
+TokenGroupQueriesNative.identitiesTokenBalances(Long, String, String): String
+TokenGroupQueriesNative.identitiesTokenInfos(Long, String, String): String
+TokenGroupQueriesNative.identityTokenInfos(Long, String, String): String
+TokenHistoryNative.byDate(Long, ByteArray, Int, ByteArray, Int): String
+TokenHistoryNative.byIdentity(Long, ByteArray, Int, Int, ByteArray, ByteArray, Int): String
+TokenHistoryNative.configUpdates(Long, ByteArray, Int, ByteArray, Int): String
+TokenHistoryNative.emergencyActions(Long, ByteArray, Int, ByteArray, Int): String
+TokenHistoryNative.kindIsIndexedByDate(Int): Boolean
+TokenHistoryNative.kindIsIndexedByIdentity(Int, Int): Boolean
+TokenPriceTiersNative.setPriceTiers(Long, ByteArray, ByteArray, Int, LongArray, LongArray, String, Int, Int, ByteArray, Boolean, Long, Boolean): String
+TokensNative.acceptContactRequest(Long, Long, Boolean, Long, Long): LongArray
+TokensNative.contactRequestDestroy(Long): Unit
+TokensNative.contactRequestHasContactCodeProof(Long): Boolean
+TokensNative.contactRequestsFromCode(Long, ByteArray): ByteArray
+TokensNative.establishedContactDestroy(Long): Unit
+TokensNative.fetchSentContactRequests(Long, ByteArray): Unit
+TokensNative.getDashPayProfile(Long, ByteArray): String
+TokensNative.getIncomingContactRequest(Long, ByteArray): Long
+TokensNative.getManagedIdentity(Long, ByteArray): Long
+TokensNative.groupActionSigners(Long, ByteArray, Int, Int, ByteArray): String
+TokensNative.ignoreContactSender(Long, ByteArray, ByteArray): Unit
+TokensNative.managedIdentityContestedDpnsNames(Long): ContestedDpnsNamesNativeResult
+TokensNative.managedIdentityDestroy(Long): Unit
+TokensNative.managedIdentityEstablishedContactIds(Long): ByteArray
+TokensNative.managedIdentityIncomingContactRequestIds(Long): ByteArray
+TokensNative.managedIdentitySentContactRequestIds(Long): ByteArray
+TokensNative.pendingGroupActions(Long, ByteArray, Int, Int, ByteArray, Int): String
+TokensNative.sendContactRequest(Long, ByteArray, ByteArray, Int, Boolean, String, ByteArray, Long, Long): LongArray
+TokensNative.sendDashPayPayment(Long, ByteArray, ByteArray, Long, String, Long): ByteArray
+TokensNative.syncContactRequests(Long): Unit
+TokensNative.syncContactRequestsReporting(Long): ByteArray
+TokensNative.syncDashPayProfiles(Long): Int
+TokensNative.tokenBurn(Long, ByteArray, ByteArray, Int, Long, String, Int, Int, ByteArray, Boolean, Int, Long, Array<String>): String
+TokensNative.tokenClaim(Long, ByteArray, ByteArray, Int, Int, String, Int, Long, Boolean): String
+TokensNative.tokenDestroyFrozenFunds(Long, ByteArray, ByteArray, Int, ByteArray, String, Int, Int, ByteArray, Boolean, Int, Long, Boolean): String
+TokensNative.tokenFreeze(Long, ByteArray, ByteArray, Int, ByteArray, String, Int, Int, ByteArray, Boolean, Int, Long, Boolean): String
+TokensNative.tokenMint(Long, ByteArray, ByteArray, Int, ByteArray, Long, String, Int, Int, ByteArray, Boolean, Int, Long, Array<String>): String
+TokensNative.tokenPause(Long, ByteArray, ByteArray, Int, String, Int, Int, ByteArray, Boolean, Int, Long, Boolean): String
+TokensNative.tokenPurchase(Long, ByteArray, ByteArray, Int, Long, Long, Int, Long, Boolean): String
+TokensNative.tokenResume(Long, ByteArray, ByteArray, Int, String, Int, Int, ByteArray, Boolean, Int, Long, Boolean): String
+TokensNative.tokenSetPrice(Long, ByteArray, ByteArray, Int, Long, String, Int, Int, ByteArray, Boolean, Int, Long, Boolean): String
+TokensNative.tokenTransfer(Long, ByteArray, ByteArray, Int, ByteArray, Long, String, Int, Long, Array<String>): String
+TokensNative.tokenUnfreeze(Long, ByteArray, ByteArray, Int, ByteArray, String, Int, Int, ByteArray, Boolean, Int, Long, Boolean): String
+TokensNative.tokenUpdateConfigAndRefresh(Long, ByteArray, ByteArray, Int, Int, String, String, Int, Int, ByteArray, Boolean, Int, Long, Array<String>): String
+TokensNative.unignoreContactSender(Long, ByteArray, ByteArray): Unit
+TrackedMasternodesNative.capabilities(Int): Int
+TrackedMasternodesNative.list(Long): String
+TrackedMasternodesNative.locate(Long, ByteArray, Boolean): String
+TrackedMasternodesNative.refresh(Long, ByteArray): String
+TrackedMasternodesNative.setLabel(Long, ByteArray, String): Unit
+TrackedMasternodesNative.track(Long, ByteArray, String): String
+TrackedMasternodesNative.untrack(Long, ByteArray): Boolean
+TrackedMasternodesNative.verifyKey(Long, ByteArray, Int, ByteArray): Int
+TrackedMasternodesNative.withdraw(Long, ByteArray, Long, Int, ByteArray, String, Array<String>): Long
+TransactionsNative.castContestedResourceVote(Long, String, String, String, String, Int, String, ByteArray, ByteArray, Int, Boolean): String
+TransactionsNative.castContestedResourceVoteWithSigner(Long, String, String, String, String, Int, String, ByteArray, ByteArray, Long, Boolean): String
+TransactionsNative.documentCreate(Long, ByteArray, ByteArray, String, String, Long, Long, Array<String>): String
+TransactionsNative.documentDelete(Long, ByteArray, ByteArray, String, ByteArray, Long, Array<String>): ByteArray
+TransactionsNative.documentDeleteByValues(Long, ByteArray, ByteArray, String, ByteArray, String, Long): ByteArray
+TransactionsNative.documentEraseAndObserve(Long, ByteArray, ByteArray, String, ByteArray, Long, Array<String>): String
+TransactionsNative.documentPurchase(Long, ByteArray, ByteArray, String, ByteArray, Long, Long, Array<String>): String
+TransactionsNative.documentReplace(Long, ByteArray, ByteArray, String, ByteArray, String, Long, Array<String>): String
+TransactionsNative.documentSetPrice(Long, ByteArray, ByteArray, String, ByteArray, Long, Long, Array<String>): String
+TransactionsNative.documentTransfer(Long, ByteArray, ByteArray, String, ByteArray, ByteArray, Long, Array<String>): String
+TransactionsNative.identityKeyDisableRefusal(Long, ByteArray, Int): String
+TransactionsNative.parseStateTransition(ByteArray): ByteArray
+TransactionsNative.updateIdentity(Long, ByteArray, ByteArray, IntArray, Long, IntArray, Long, Boolean): String
+TransactionsNative.updateIdentityKeyLimits(Long, ByteArray, Int, Boolean, Long, Boolean, Long, Long): Unit
+TransitionNative.broadcast(Long, ByteArray, ByteArray): String
+TransitionNative.pair(ByteArray, ByteArray): String
+TransitionNative.verifiedReceipt(Long, ByteArray, ByteArray): String
+TxDecodeNative.decodeTransaction(ByteArray, Int): ByteArray
+WalletDpnsNative.fetchContestVoteState(Long, ByteArray, String): String
+WalletDpnsNative.syncDpnsNames(Long, ByteArray): Long
+WalletDrainNative.attemptFinished(Int): Boolean
+WalletDrainNative.fundFromWalletDrainV6(Long, ByteArray, ByteArray, Int, ByteArray, Long, Long, Long, Array<String>): ByteArray
+WalletDrainNative.keepsStoredId(Boolean, Int, Boolean): Boolean
+WalletDrainNative.lockListing(Int, Int, Boolean, Boolean): Int
+WalletDrainNative.preview(Long, ByteArray, Int): LongArray
+WalletDrainNative.previewAllowsStart(Int): Boolean
+WalletDrainNative.recoveryAction(Boolean, Boolean, Boolean, Int, Boolean): Int
+WalletDrainNative.startOffered(Int): Boolean
+WalletDrainNative.statusDuringHostCall(Int, Boolean): Int
+WalletDrainNative.statusV3(Long, ByteArray, ByteArray): ByteArray
+WalletManagerNative.coreDefaultFeeForSize(Long): Long
+WalletManagerNative.coreDefaultFeeRateSatPerKb(): Long
+WalletManagerNative.coreSignedTransactionBytes(Long): ByteArray
+WalletManagerNative.coreSignedTransactionFee(Long): Long
+WalletManagerNative.coreSignedTransactionFree(Long): Unit
+WalletManagerNative.coreTxBuilderAddOpReturn(Long, ByteArray): Unit
+WalletManagerNative.coreTxBuilderAddOutput(Long, String, Long): Unit
+WalletManagerNative.coreTxBuilderChangeToFirstInput(Long): Unit
+WalletManagerNative.coreTxBuilderDestroy(Long): Unit
+WalletManagerNative.coreTxBuilderFinalize(Long, Long, Int, Int, Long): Long
+WalletManagerNative.coreTxBuilderNew(Int): Long
+WalletManagerNative.coreTxBuilderPreserveOutputOrder(Long): Unit
+WalletManagerNative.coreTxBuilderSetChangeAddress(Long, String): Unit
+WalletManagerNative.coreTxBuilderSetCurrentHeight(Long, Int): Unit
+WalletManagerNative.coreTxBuilderSetFeeRate(Long, Long): Unit
+WalletManagerNative.coreTxBuilderSetSelectionStrategy(Long, Int): Unit
+WalletManagerNative.coreWalletAbandonSignedTransaction(Long, Long): Unit
+WalletManagerNative.coreWalletBroadcastSignedPayment(Long, Long): String
+WalletManagerNative.coreWalletBroadcastSignedTransaction(Long, Long): String
+WalletManagerNative.coreWalletDestroy(Long): Unit
+WalletManagerNative.coreWalletFinalizeSignedPayment(Long, Long, Int, Int, Long): ByteArray
+WalletManagerNative.coreWalletNextChangeAddress(Long, Int): String
+WalletManagerNative.coreWalletNextReceiveAddress(Long, Int): String
+WalletManagerNative.coreWalletPooledMaxSendable(Long, Int, Int, Long): Long
+WalletManagerNative.coreWalletPooledSpendableBalance(Long, Int, Int): Long
+WalletManagerNative.coreWalletReleaseSignedPayment(Long): Unit
+WalletManagerNative.coreWalletSetGapLimit(Long, Int, Int, Int): Unit
+WalletManagerNative.coreWalletSignMessage(Long, String, String, Long): String
+WalletManagerNative.createWalletFromMnemonic(Long, String, Int, Boolean, LongArray, ByteArray): Unit
+WalletManagerNative.createWalletFromMnemonicWithBirthHeight(Long, String, Int, Boolean, Boolean, Int, LongArray, ByteArray): Unit
+WalletManagerNative.createWalletFromMnemonicWithPassphrase(Long, String, String, Int, Boolean, Boolean, Int, LongArray, ByteArray): Unit
+WalletManagerNative.defaultWithdrawalCoreFeePerByte(): Int
+WalletManagerNative.getWallet(Long, ByteArray): Long
+WalletManagerNative.identitySyncIsRunning(Long): Boolean
+WalletManagerNative.identitySyncRegisterIdentity(Long, ByteArray, ByteArray): Unit
+WalletManagerNative.identitySyncStart(Long): Unit
+WalletManagerNative.identitySyncStop(Long): Unit
+WalletManagerNative.identitySyncSyncNow(Long): Unit
+WalletManagerNative.loadFromPersistor(Long): Unit
+WalletManagerNative.managedIdentityGetIdentityIndex(Long): Long
+WalletManagerNative.managedIdentityGetStatus(Long): Int
+WalletManagerNative.managerAddressBanInfo(Long): String
+WalletManagerNative.masternodesByVotingKey(Long, ByteArray): ByteArray
+WalletManagerNative.nativeCreate(Long, NativePersistenceBridge, NativeWalletEventBridge, NativePendingOperationStoreBridge): Long
+WalletManagerNative.nativeDestroy(Long): Unit
+WalletManagerNative.nativeEffectivePersistenceCapabilityBits(NativePersistenceBridge): Long
+WalletManagerNative.nativeManagerHandle(Long): Long
+WalletManagerNative.nativePersistenceCapabilitiesBits(Long): Long
+WalletManagerNative.nativePersistenceCapabilitiesVersion(Long): Int
+WalletManagerNative.nativeVerifyPersistenceBridgeDescriptors(NativePersistenceBridge): String
+WalletManagerNative.platformAddressSyncIsRunning(Long): Boolean
+WalletManagerNative.platformAddressSyncIsSyncing(Long): Boolean
+WalletManagerNative.platformAddressSyncLastSyncUnixSeconds(Long): Long
+WalletManagerNative.platformAddressSyncNow(Long): Long
+WalletManagerNative.platformAddressSyncReset(Long): Unit
+WalletManagerNative.platformAddressSyncStart(Long): Unit
+WalletManagerNative.platformAddressSyncStop(Long): Unit
+WalletManagerNative.platformWalletGetCore(Long): Long
+WalletManagerNative.removeWallet(Long, ByteArray): Unit
+WalletManagerNative.resyncWallet(Long, ByteArray): Unit
+WalletManagerNative.shieldedBind(Long, ByteArray, Long, IntArray): Unit
+WalletManagerNative.shieldedConfigure(Long, String): Unit
+WalletManagerNative.shieldedSyncIsRunning(Long): Boolean
+WalletManagerNative.shieldedSyncIsSyncing(Long): Boolean
+WalletManagerNative.shieldedSyncNow(Long): Unit
+WalletManagerNative.shieldedSyncSetInterval(Long, Long): Unit
+WalletManagerNative.shieldedSyncStart(Long): Unit
+WalletManagerNative.shieldedSyncStop(Long): Unit
+WalletManagerNative.spvClearStorage(Long): Unit
+WalletManagerNative.spvIsRunning(Long): Boolean
+WalletManagerNative.spvRescanFilters(Long, ByteArray, Int): Unit
+WalletManagerNative.spvStart(Long, String, Int, String, Array<String>, Boolean, Int, String, Int, Int): Unit
+WalletManagerNative.spvStop(Long): Unit
+WalletManagerNative.spvSyncProgress(Long, LongArray, DoubleArray): Unit
+WalletManagerNative.spvTipUnixSeconds(Long): Long
+WalletManagerNative.startWalletSubsystems(Long, ByteArray, Long, Long, Long, Int): ByteArray
+WalletManagerNative.stateTransitionWatchIsRunning(Long): Boolean
+WalletManagerNative.stateTransitionWatchIsStreaming(Long): Boolean
+WalletManagerNative.stateTransitionWatchSetStreamPlatformAddresses(Long, Boolean): Unit
+WalletManagerNative.stateTransitionWatchStreamsPlatformAddresses(Long): Boolean
+WalletManagerNative.syncFaultDetected(Long): Boolean
+WalletManagerNative.trackedAssetLocks(Long, ByteArray): TrackedAssetLocksNativeResult
+WalletManagerNative.txoReconcileHeldVerdictsFree(Long): Unit
+WalletManagerNative.txoReconcileRetryStalePage(Int): Boolean
+WalletManagerNative.walletAddressesWithBalances(Long): ByteArray
+WalletManagerNative.walletAssetLockPlatformAddressRecipients(Long, ByteArray, Int): ByteArray
+WalletManagerNative.walletDestroy(Long): Unit
+WalletManagerNative.walletExternalFundingIsUnpayable(Long, ByteArray, Int): Boolean
+WalletManagerNative.walletFundFromAssetLock(Long, Long, Boolean, Long, Int, Int, ByteArray, Long, Long): ByteArray
+WalletManagerNative.walletFundFromAssetLockExternal(Long, Long, Boolean, Long, Int, Int, ByteArray, Long, Long, AssetLockBuiltBridge): ByteArray
+WalletManagerNative.walletFundFromAssetLockExternalTyped(Long, Long, Boolean, Long, Int, Int, ByteArray, Long, Long, AssetLockBuiltBridge): ByteArray
+WalletManagerNative.walletFundFromAssetLockTyped(Long, Long, Boolean, Long, Int, Int, ByteArray, Long, Long, Array<String>): ByteArray
+WalletManagerNative.walletGetBalance(Long): LongArray
+WalletManagerNative.walletInMemoryIdentityIds(Long): ByteArray
+WalletManagerNative.walletInMemorySummary(Long): LongArray
+WalletManagerNative.walletInMemoryWatchedIdentityIds(Long): ByteArray
+WalletManagerNative.walletManagerTxoHealPageJson(Long, ByteArray, Int, LongArray): String
+WalletManagerNative.walletManagerTxoReconcileBegin(Long, ByteArray, IntArray, Array<ByteArray>): Int
+WalletManagerNative.walletManagerTxoReconcileClassifyOutpoints(Long, ByteArray, String, BooleanArray, LongArray): ByteArray
+WalletManagerNative.walletManagerTxoReconcileClassifyPageApplied(Long, ByteArray, ByteArray): Boolean
+WalletManagerNative.walletManagerTxoReconcileDueWallets(Long): ByteArray
+WalletManagerNative.walletManagerTxoReconcileFinish(Long, ByteArray, Boolean): Unit
+WalletManagerNative.walletManagerTxoReconcileHealPageApplied(Long, ByteArray): Boolean
+WalletManagerNative.walletPlatformAddressMinAmounts(Long): LongArray
+WalletManagerNative.walletPlatformAddressPreflightWithdrawal(Long, Int, Int): LongArray
+WalletManagerNative.walletPlatformAddressPreflightWithdrawalReason(Long, Int, Int): String
+WalletManagerNative.walletPlatformAddressTransfer(Long, Int, ByteArray, Long): ByteArray
+WalletManagerNative.walletPlatformAddressTransferTyped(Long, Int, ByteArray, Long): ByteArray
+WalletManagerNative.walletPlatformAddressWithdraw(Long, Int, String, Int, Long): ByteArray
+WalletManagerNative.walletPlatformAddressWithdrawExplicit(Long, Int, ByteArray, String, Int, Long): ByteArray
+WalletManagerNative.walletRefundUnpayableExternalFunding(Long, ByteArray, Int, ByteArray, Long, Long, Array<String>): ByteArray
+WalletManagerNative.walletResumeFundFromAssetLock(Long, ByteArray, Int, Int, ByteArray, Long, Long): ByteArray
+WalletManagerNative.walletResumeFundFromAssetLockExternal(Long, ByteArray, Int, Int, ByteArray, Long, Long): ByteArray
+WalletManagerNative.walletResumeFundFromAssetLockExternalTyped(Long, ByteArray, Int, Int, ByteArray, Long, Long): ByteArray
+WalletManagerNative.walletResumeFundFromAssetLockToRecordedRecipients(Long, ByteArray, Int, Long, Long, Array<String>): ByteArray
+WalletManagerNative.walletResumeFundFromAssetLockTyped(Long, ByteArray, Int, Int, ByteArray, Long, Long, Array<String>): ByteArray
+WalletUtilitiesNative.accountXpubToString(ByteArray): String
+WalletUtilitiesNative.addressValidate(String, Int): Boolean
+WalletUtilitiesNative.deriveIdentityKeyAtSlot(Int, ByteArray, Long, Int, Int, Int, ByteArray): DerivedIdentityKeyNativeData
+WalletUtilitiesNative.identityPublicKeyIdForPrivateKey(ByteArray, IntArray, IntArray, Array<ByteArray>, LongArray, Int): Long
+WalletUtilitiesNative.mnemonicValidate(String): Boolean
+WalletUtilitiesNative.providerKeyAtIndex(Long, Long, Int, Int, Boolean): ProviderDerivedKeyNativeData

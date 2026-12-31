@@ -1740,7 +1740,7 @@ fn should_declare_the_token_pool_and_asset_lock_writes_as_the_exports_take_them(
     for (kotlin, name, parameters, returns) in [
         (
             SHIELDED_TOKEN_PURCHASE_NATIVE_KT,
-            "purchaseFromPool",
+            "purchaseFromPoolV2",
             types(&[
                 "Long",
                 "ByteArray",
@@ -1756,7 +1756,7 @@ fn should_declare_the_token_pool_and_asset_lock_writes_as_the_exports_take_them(
         ),
         (
             SHIELDED_TOKEN_POOL_NATIVE_KT,
-            "transfer",
+            "transferV2",
             types(&[
                 "Long",
                 "ByteArray",
@@ -1772,7 +1772,7 @@ fn should_declare_the_token_pool_and_asset_lock_writes_as_the_exports_take_them(
         ),
         (
             SHIELDED_TOKEN_POOL_NATIVE_KT,
-            "unshield",
+            "unshieldV2",
             types(&[
                 "Long",
                 "ByteArray",
@@ -1788,7 +1788,7 @@ fn should_declare_the_token_pool_and_asset_lock_writes_as_the_exports_take_them(
         ),
         (
             FUNDING_NATIVE_KT,
-            "shieldedFundFromAssetLock",
+            "shieldedFundFromAssetLockV2",
             types(&[
                 "Long",
                 "ByteArray",
@@ -1804,7 +1804,7 @@ fn should_declare_the_token_pool_and_asset_lock_writes_as_the_exports_take_them(
         ),
         (
             FUNDING_NATIVE_KT,
-            "shieldedResumeFundFromAssetLock",
+            "shieldedResumeFundFromAssetLockV2",
             types(&[
                 "Long",
                 "ByteArray",
@@ -1819,7 +1819,7 @@ fn should_declare_the_token_pool_and_asset_lock_writes_as_the_exports_take_them(
         ),
         (
             FUNDING_NATIVE_KT,
-            "shieldedSeedPoolNotes",
+            "shieldedSeedPoolNotesV2",
             types(&[
                 "Long",
                 "ByteArray",

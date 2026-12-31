@@ -291,7 +291,9 @@ an identity). Its step carries the wait as it came. The proof in that wait shows
 the state the transition affects, which alone does not prove that this
 transition executed; a verified receipt of its success, when the node sent one,
 does (`WaitEvidence.executionProved` says which). The wallet keeps the write
-pending until a shielded sync confirms it either way.
+pending until a shielded sync confirms it either way. So a returned result of
+these writes means the write was submitted and its wait came back, not that it
+executed.
 
 A funding of the shielded pool from an asset lock, its resume and a wallet drain
 are one `shield_from_asset_lock` step. A seed of the pool sends one transition

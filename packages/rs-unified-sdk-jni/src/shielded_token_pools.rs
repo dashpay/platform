@@ -335,7 +335,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ShieldedTokenPoolNati
 /// otherwise.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
-pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ShieldedTokenPoolNative_transfer(
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ShieldedTokenPoolNative_transferV2(
     mut env: JNIEnv,
     _class: JClass,
     manager_handle: jlong,
@@ -393,7 +393,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ShieldedTokenPoolNati
 /// `transfer`.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
-pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ShieldedTokenPoolNative_unshield(
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ShieldedTokenPoolNative_unshieldV2(
     mut env: JNIEnv,
     _class: JClass,
     manager_handle: jlong,

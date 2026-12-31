@@ -78,7 +78,7 @@ fn read_signer(env: &mut JNIEnv, signer_handle: jlong) -> Option<*const SignerHa
 /// node and must not be repeated before the reserved amount settled.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
-pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ShieldedTokenIdentityNative_transferFromIdentity(
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ShieldedTokenIdentityNative_transferFromIdentityV2(
     mut env: JNIEnv,
     _class: JClass,
     manager_handle: jlong,
@@ -145,7 +145,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ShieldedTokenIdentity
 /// and errors as for `transferFromIdentity`.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
-pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ShieldedTokenIdentityNative_unshieldFromIdentity(
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ShieldedTokenIdentityNative_unshieldFromIdentityV2(
     mut env: JNIEnv,
     _class: JClass,
     manager_handle: jlong,
@@ -212,7 +212,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ShieldedTokenIdentity
 /// Results and errors as for `transferFromIdentity`.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
-pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ShieldedTokenIdentityNative_burnFromPoolFromIdentity(
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ShieldedTokenIdentityNative_burnFromPoolFromIdentityV2(
     mut env: JNIEnv,
     _class: JClass,
     manager_handle: jlong,
@@ -276,7 +276,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ShieldedTokenIdentity
 /// into `waitResultOut` on success.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
-pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ShieldedTokenIdentityNative_shieldFromIdentity(
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ShieldedTokenIdentityNative_shieldFromIdentityV2(
     mut env: JNIEnv,
     _class: JClass,
     manager_handle: jlong,
@@ -341,7 +341,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ShieldedTokenIdentity
 /// bridges `platform_wallet_manager_shielded_token_purchase_to_pool_from_identity_with_wait_result`.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
-pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ShieldedTokenIdentityNative_purchaseToPoolFromIdentity(
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ShieldedTokenIdentityNative_purchaseToPoolFromIdentityV2(
     mut env: JNIEnv,
     _class: JClass,
     manager_handle: jlong,
@@ -403,7 +403,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ShieldedTokenIdentity
 /// `publicNote` is null for none.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
-pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ShieldedTokenIdentityNative_mintToPoolFromIdentity(
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ShieldedTokenIdentityNative_mintToPoolFromIdentityV2(
     mut env: JNIEnv,
     _class: JClass,
     manager_handle: jlong,
@@ -496,20 +496,20 @@ mod tests {
         // recipient, amount, signer, the evidence flag
         transfer.extend(["ByteArray", "Long", "Long", "Boolean"]);
         assert_eq!(
-            kotlin_signature("transferFromIdentity"),
+            kotlin_signature("transferFromIdentityV2"),
             (types(&transfer), "String?".to_string())
         );
         let mut unshield = spend_head.to_vec();
         // recipient identity, amount, signer, the evidence flag
         unshield.extend(["ByteArray", "Long", "Long", "Boolean"]);
         assert_eq!(
-            kotlin_signature("unshieldFromIdentity"),
+            kotlin_signature("unshieldFromIdentityV2"),
             (types(&unshield), "String?".to_string())
         );
         let mut burn = spend_head.to_vec();
         burn.extend(["Long", "Long", "Boolean"]); // amount, signer, the evidence flag
         assert_eq!(
-            kotlin_signature("burnFromPoolFromIdentity"),
+            kotlin_signature("burnFromPoolFromIdentityV2"),
             (types(&burn), "String?".to_string())
         );
     }
@@ -527,21 +527,21 @@ mod tests {
         let mut shield = deposit_head.to_vec();
         shield.extend(["Long", "Long", "Array<String?>?"]); // amount, signer, the evidence slot
         assert_eq!(
-            kotlin_signature("shieldFromIdentity"),
+            kotlin_signature("shieldFromIdentityV2"),
             (types(&shield), "Long".to_string())
         );
         let mut purchase = deposit_head.to_vec();
         // count, price, signer, the evidence flag
         purchase.extend(["Long", "Long", "Long", "Boolean"]);
         assert_eq!(
-            kotlin_signature("purchaseToPoolFromIdentity"),
+            kotlin_signature("purchaseToPoolFromIdentityV2"),
             (types(&purchase), "String?".to_string())
         );
         let mut mint = deposit_head.to_vec();
         // amount, note, signer, the evidence flag
         mint.extend(["Long", "String?", "Long", "Boolean"]);
         assert_eq!(
-            kotlin_signature("mintToPoolFromIdentity"),
+            kotlin_signature("mintToPoolFromIdentityV2"),
             (types(&mint), "String?".to_string())
         );
     }

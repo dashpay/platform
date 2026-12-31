@@ -129,6 +129,7 @@ class ShieldedTokenAndAssetLockWritesWaitResultTest {
     ) : ShieldedAssetLockWritesNative {
         val handles = mutableListOf<Long>()
         val bridges = mutableListOf<Any?>()
+        val targets = mutableListOf<Long>()
 
         override fun fundFromAssetLock(
             managerHandle: Long, walletId: ByteArray, fundingAccountIndex: Int, amountDuffs: Long,
@@ -151,6 +152,7 @@ class ShieldedTokenAndAssetLockWritesWaitResultTest {
             coreSignerHandle: Long, progressBridge: SeedPoolProgressBridge?, wantWaitResult: Boolean,
         ): String? {
             bridges += progressBridge
+            targets += targetTotalNotes
             return flag.answer(wantWaitResult)
         }
 
@@ -251,6 +253,27 @@ class ShieldedTokenAndAssetLockWritesWaitResultTest {
         checkAssetLockFlag { native, want ->
             sendSeedShieldedPoolNotes(7, { 8 }, walletId, 250, 0, 0, null, want, native)
         }
+    }
+
+    /**
+     * A target the pool already meets, zero included, is the wallet's to answer with a run that
+     * sends nothing: zero reaches the native call in both forms, and only a negative target, which
+     * the unsigned cast cannot carry, is refused before it.
+     */
+    @Test
+    fun `should hand a zero seed target to the wallet in both forms`() {
+        val native = FakeAssetLockWrites(flag = Flag("""{"steps":[]}"""))
+        assertNull(sendSeedShieldedPoolNotes(7, { 8 }, walletId, 0, 0, 0, null, false, native))
+        assertEquals(
+            WalletWriteEvidenceResult.Available(WalletWriteEvidence(emptyList())),
+            walletWriteEvidenceResult(sendSeedShieldedPoolNotes(7, { 8 }, walletId, 0, 0, 0, null, true, native)),
+        )
+        assertEquals(listOf(0L, 0L), native.targets)
+        val refused = runCatching {
+            sendSeedShieldedPoolNotes(7, { 8 }, walletId, -1, 0, 0, null, true, native)
+        }.exceptionOrNull()
+        assertEquals(IllegalArgumentException::class, refused?.let { it::class })
+        assertEquals(listOf(0L, 0L), native.targets)
     }
 
     /** The callbacks still cross as their bridges, the twin's as the plain form's. */

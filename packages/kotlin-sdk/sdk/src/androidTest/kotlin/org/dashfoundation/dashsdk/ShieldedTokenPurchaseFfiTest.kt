@@ -58,7 +58,7 @@ class ShieldedTokenPurchaseFfiTest {
             ShieldedTokenPurchaseNative.availability(0L, contractId, 0)
         }
         assertThrows(DashSDKException::class.java) {
-            ShieldedTokenPurchaseNative.purchaseFromPool(0L, walletId, 1L, 0, contractId, 0, 1, 1, false)
+            ShieldedTokenPurchaseNative.purchaseFromPoolV2(0L, walletId, 1L, 0, contractId, 0, 1, 1, false)
         }
     }
 
@@ -76,13 +76,13 @@ class ShieldedTokenPurchaseFfiTest {
             ShieldedTokenPurchaseNative.availability(0L, contractId, -1)
         }
         assertThrows(DashSDKException::class.java) {
-            ShieldedTokenPurchaseNative.purchaseFromPool(0L, ByteArray(31), 1L, 0, contractId, 0, 1, 1, false)
+            ShieldedTokenPurchaseNative.purchaseFromPoolV2(0L, ByteArray(31), 1L, 0, contractId, 0, 1, 1, false)
         }
         assertThrows(DashSDKException::class.java) {
-            ShieldedTokenPurchaseNative.purchaseFromPool(0L, walletId, 1L, -1, contractId, 0, 1, 1, false)
+            ShieldedTokenPurchaseNative.purchaseFromPoolV2(0L, walletId, 1L, -1, contractId, 0, 1, 1, false)
         }
         assertThrows(DashSDKException::class.java) {
-            ShieldedTokenPurchaseNative.purchaseFromPool(0L, walletId, 1L, 0, contractId, 70_000, 1, 1, false)
+            ShieldedTokenPurchaseNative.purchaseFromPoolV2(0L, walletId, 1L, 0, contractId, 70_000, 1, 1, false)
         }
     }
 

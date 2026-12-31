@@ -294,7 +294,7 @@ fn read_cstring_opt(
 /// Returns the 43 raw bytes (11-byte diversifier + 32-byte pk_d) as a
 /// `byte[]`, or null when the wallet has no bound shielded sub-wallet /
 /// `account` isn't bound. The natural "shield to self" default recipient for
-/// [`Java_..._shieldedFundFromAssetLock`] (← Swift `shieldedDefaultAddress`).
+/// [`Java_..._shieldedFundFromAssetLockV2`] (← Swift `shieldedDefaultAddress`).
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shieldedDefaultAddress(
     mut env: JNIEnv,
@@ -358,7 +358,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
 /// any exception). It is held as a `GlobalRef` until the call returns.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
-pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shieldedFundFromAssetLock(
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shieldedFundFromAssetLockV2(
     mut env: JNIEnv,
     _class: JClass,
     manager_handle: jlong,
@@ -451,7 +451,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
 /// `platform_wallet_manager_shielded_fund_from_asset_lock_coinjoin_drain`.
 ///
 /// Mirrors Swift's `PlatformWalletManager.shieldedFundFromCoinJoinDrain`.
-/// Sibling of [`Java_..._shieldedFundFromAssetLock`] with drain funding, so
+/// Sibling of [`Java_..._shieldedFundFromAssetLockV2`] with drain funding, so
 /// it differs in exactly two ways:
 ///
 /// 1. **No amount** — every final mixed-coin UTXO is consumed and the lock
@@ -467,7 +467,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
 /// `coreSignerHandle` is the manager's `MnemonicResolverHandle`. The Rust
 /// preflight rejects a drain whose balance could not clear the Type 18 pool
 /// fee, so an unrecoverable dust lock is never broadcast, and a stuck lock
-/// resumes through the same `shieldedResumeFundFromAssetLock` entry point as a
+/// resumes through the same `shieldedResumeFundFromAssetLockV2` entry point as a
 /// BIP44-funded one. The ~30s Halo 2 proof runs inside the call; nothing is
 /// returned on success.
 #[no_mangle]
@@ -512,14 +512,14 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
 /// Resume a shielded fund-from-asset-lock from an already-tracked lock by
 /// outpoint — bridges
 /// `platform_wallet_manager_shielded_resume_fund_from_asset_lock_with_wait_result`.
-/// Sibling of [`Java_..._shieldedFundFromAssetLock`]: instead of a fresh
+/// Sibling of [`Java_..._shieldedFundFromAssetLockV2`]: instead of a fresh
 /// amount, it picks up the lock at `(outPointTxid, outPointVout)` and drives
 /// the remaining stages. `outPointTxid` is the 32-byte raw txid (little-endian
 /// wire order). Returns the write's evidence JSON when `wantWaitResult` is set
 /// and the wallet wrote it, null otherwise.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
-pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shieldedResumeFundFromAssetLock(
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shieldedResumeFundFromAssetLockV2(
     mut env: JNIEnv,
     _class: JClass,
     manager_handle: jlong,
@@ -642,7 +642,7 @@ unsafe extern "C" fn seed_pool_progress_trampoline(
 /// sent, and `{"steps": []}` for a run that found the pool at its target.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
-pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shieldedSeedPoolNotes(
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shieldedSeedPoolNotesV2(
     mut env: JNIEnv,
     _class: JClass,
     manager_handle: jlong,
