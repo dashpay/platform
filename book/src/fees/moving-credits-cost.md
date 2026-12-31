@@ -26,13 +26,13 @@ the transaction and pays the transaction rate.
 So three questions predict a fee:
 
 - **Does it add state?** A new platform address is 249 bytes of state,
-  6,723,000 credits. A withdrawal leaves a 4,024 byte record. A transfer
+  6,723,000 credits. A withdrawal leaves a record of 4,022 bytes. A transfer
   between two identities adds none.
 - **How large is it?** A transfer signed with an `ECDSA_SECP256K1` key is 140
   bytes. Signed with an `ML_DSA_65` key it is 3,386 bytes, and the difference
   is charged byte for byte.
-- **How much work is it?** A signature check costs between 15,000 and 505,000
-  credits. A shielded proof costs tens of millions.
+- **How much work is it?** A signature check costs between 3,500 and 505,000
+  credits depending on the key type. A shielded proof costs tens of millions.
 
 ## Measured totals
 
@@ -82,16 +82,24 @@ and `address_funds_transfer::tests::tests::fee_regression`.
 
 Protocol version 16 admits a second wire form. In the split form a
 transition travels as a transaction and a separate witness, and the witness
-pays 844 credits per byte instead of 6,750. The state and the work are the
-same in both forms.
+pays 844 credits per byte instead of 6,750.
 
-| Transition | Legacy form | Split form |
-|---|---|---|
-| Identity to identity, `ECDSA_SECP256K1` key | 1,510,300 | 1,370,254 |
-| Address to a new address, `P2pqkh` input carrying its key | 44,333,320 | 13,440,238 |
-| Shield from an identity, 2 actions | 174,608,460 | 130,088,142 |
+| Transition | Form | Transaction bytes | Witness bytes | State | Archive | Processing | Total |
+|---|---|---|---|---|---|---|---|
+| Identity to identity, `ECDSA_SECP256K1` key | Legacy | 140 | | 0 | 945,000 | 565,300 | **1,510,300** |
+| | Split | 111 | 66 | 0 | 804,954 | 565,300 | **1,370,254** |
+| Address to a new address, `P2pqkh` input carrying its key | Legacy | 5,450 | | 6,723,000 | 36,787,500 | 822,820 | **44,333,320** |
+| | Split | 131 | 5,412 | 6,723,000 | 5,451,978 | 1,265,260 | **13,440,238** |
+| Shield from an identity, 2 actions | Legacy | 8,288 | | 28,674,000 | 55,944,000 | 89,990,460 | **174,608,460** |
+| | Split | 835 | 7,528 | 28,674,000 | 11,989,882 | 89,424,260 | **130,088,142** |
 
-The split figures are from the split authorization tests (`split_authorization_tests`).
+The archive column is `6,750 × transaction bytes + 844 × witness bytes`. The
+state is the same in both forms. The processing is not always: the two forms
+of a pair were measured in different tests (the split rows are from
+`split_authorization_tests`), whose transitions are not built alike, and a
+split transition is hashed by the length of its whole transaction
+([Processing Fees](overview.md#processing-fees)). The form changes the archive
+part, which is where nearly all of the difference is.
 
 The split form matters most where the witness is large. An ML-DSA-65
 signature is 3,309 bytes and its public key 1,952, against 65 bytes for an
@@ -165,6 +173,12 @@ that falls 2% a year, which is a flat dollar price while the dollar loses 2%.
 | Transaction bytes, today | $2,310 | 359 evonodes, 2 copies each | $689 | 3.4 years |
 | Witness bytes, target | $289 | 359 nodes for the window, then 12 | $12 after the window | 20 years |
 | Witness bytes, today | $289 | 359 evonodes | $345 | 10 months |
+
+The witness target has two phases. Every node keeps a witness for
+`witness_retention`, 100,000 blocks, which is about 102 days at the 89
+seconds a block took on mainnet in December 2026. That costs 96 dollars per
+GB on 359 nodes and leaves 193 of the 289. On 12 nodes at 12 dollars a year
+that is 16.7 years at a flat cost and 20 with the fall.
 
 Two copies are the block store and Tenderdash's transaction index. The node
 counts of the target rows are an illustration, about one evonode in ten as
