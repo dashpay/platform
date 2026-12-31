@@ -130,11 +130,11 @@ The contracts are on the types they bind. These rules span more than one type:
   (transfer, withdrawal, funding from an asset lock), the shielded writes
   that spend the credit pool's notes or shield into it (shield, transfer and
   tip, unshield, withdrawal, identity top-up and identity create) and the
-  DashPay writes that publish a document or claim an invitation (a public
-  contact request and its accept, contact info, the profile, the claim) return
-  it; the DashPay writes paid from the shielded pool and the other shielded
-  writes (the token pool, the shield from an asset lock, private documents)
-  follow. A public contact request that was sent before has a step that says
+  DashPay writes (a public contact request and its accept, contact info, the
+  profile, the claim of an invitation, and those paid from the shielded pool:
+  a private contact request, a request through a key exchange, their accepts,
+  a key exchange and a private document entry) return it; the other shielded
+  writes (the token pool, the shield from an asset lock) follow. A public contact request that was sent before has a step that says
   it was taken over where this call found it on Platform, and no step where
   the wallet tracked it already: no step never means that nothing was sent. A
   batch hands out the evidence of its one wait in its own form

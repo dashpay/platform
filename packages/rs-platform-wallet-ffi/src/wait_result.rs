@@ -73,6 +73,10 @@
 //! wait for it was another call's. A contact request this call itself found on Platform with a
 //! proved read names its step, `dashpay_contact_request`, with `earlier_result_adopted`.
 //!
+//! A DashPay write paid from the shielded pool that paid for nothing, because the wallet tracked
+//! its request or its reply as sent (a private contact request, a request through a key
+//! exchange, and the accepts of either), hands out `{"steps": []}` as well.
+//!
 //! Nothing is read from the network to fill the evidence in: it is what the wait returned.
 //!
 //! # A panic
@@ -100,11 +104,15 @@
 //!   spend whose outcome is not known and the guidance its own guard gave
 //!   (`shielded_send::spend_panic`, `SPEND_PANIC_GUIDANCE`);
 //! - a DashPay profile write, which also keeps the code its own guard gave;
-//! - a claim of an invitation.
+//! - a claim of an invitation;
+//! - a DashPay write paid from the shielded pool (a private contact request, a request through
+//!   a key exchange, their accepts, a key exchange and a private document entry), which reports
+//!   as the shielded writes do. An accept that replies in kind does so too where the build has
+//!   shielded support, and as the public accept where it has none.
 //!
-//! The panic is named for the plain form, or, for a Platform address write, a shielded one and
-//! a DashPay profile write, for the operation it has always reported under. A constant holds
-//! the name for those and for every DashPay write.
+//! The panic is named for the plain form, or, for a Platform address write, a shielded one, a
+//! DashPay profile write and a DashPay write paid from the shielded pool, for the operation it
+//! has always reported under. A constant holds the name for those and for every DashPay write.
 //!
 //! Six pairs keep a guard of their own instead, in the files that export them: the writes
 //! paid by an asset lock (a registration, a top-up and their resumes, in
