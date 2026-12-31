@@ -142,7 +142,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ShieldedTokenIdentity
 /// the notes of `account` into the token balance of `recipientIdentityId`,
 /// the fee paid in credits by `identityId`: bridges
 /// `platform_wallet_manager_shielded_token_unshield_from_identity_with_wait_result`. Results
-/// and errors as for `transferFromIdentity`.
+/// and errors as for `transferFromIdentityV2`.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ShieldedTokenIdentityNative_unshieldFromIdentityV2(
@@ -209,7 +209,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ShieldedTokenIdentity
 /// the notes of `account` in that token's shielded pool, the fee paid in
 /// credits by `identityId`: bridges
 /// `platform_wallet_manager_shielded_token_burn_from_pool_from_identity_with_wait_result`.
-/// Results and errors as for `transferFromIdentity`.
+/// Results and errors as for `transferFromIdentityV2`.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ShieldedTokenIdentityNative_burnFromPoolFromIdentityV2(

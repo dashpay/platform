@@ -667,7 +667,7 @@ internal object FundingNative {
 
 /**
  * Native → Kotlin bridge for shielded seed-pool progress. The native
- * `shieldedSeedPoolNotes` call invokes [onProgress] once per batch on a
+ * `shieldedSeedPoolNotesV2` call invokes [onProgress] once per batch on a
  * Tokio worker thread (the JNI trampoline attaches it as a daemon), so
  * implementations must be thread-safe and non-blocking.
  */

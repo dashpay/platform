@@ -75,11 +75,11 @@ CreditsNative.withdrawCredits(Long, ByteArray, Long, String, Long, Boolean): Str
 DashpayNative.acceptContactRequestReplyingInKind(Long, ByteArray, Long, Int, Long, Boolean, Long): LongArray
 DashpayNative.acceptPrivateContactRequest(Long, ByteArray, Long, Int, Long, Boolean, Long): LongArray
 DashpayNative.buildAutoAcceptQr(Long, ByteArray, String, Long): String
-DashpayNative.claimInvitation(Long, String, Int, ByteArray, Long, Long): IdentityRegistrationNativeResult
+DashpayNative.claimInvitationV2(Long, String, Int, ByteArray, Long, Long, Array<String>): IdentityRegistrationNativeResult
 DashpayNative.contactCodeKind(String): Int
 DashpayNative.contactCodeUsername(String): String
 DashpayNative.createInvitation(Long, Long, Int, ByteArray, String, Long, Long): String
-DashpayNative.createOrUpdateProfileWithAddresses(Long, ByteArray, String, String, String, ByteArray, Int, ByteArray, Int, ByteArray, Int, ByteArray, Boolean, Long): String
+DashpayNative.createOrUpdateProfileWithAddressesV2(Long, ByteArray, String, String, String, ByteArray, Int, ByteArray, Int, ByteArray, Int, ByteArray, Boolean, Long, Array<String>): String
 DashpayNative.dashPaySyncIsRunning(Long): Boolean
 DashpayNative.dashPaySyncIsSyncing(Long): Boolean
 DashpayNative.dashPaySyncLastSyncUnixSeconds(Long): Long
@@ -109,9 +109,9 @@ DashpayNative.publicContactRequestUnconfirmed(Long, ByteArray, ByteArray): Boole
 DashpayNative.reservePaymentAddress(Long, ByteArray, ByteArray, Long): String
 DashpayNative.resolveDpnsName(Long, String): ByteArray
 DashpayNative.searchDpnsNames(Long, String, Int): String
-DashpayNative.sendContactRequestFromQr(Long, ByteArray, String, Int, Boolean, Long, Long): LongArray
+DashpayNative.sendContactRequestFromQrV2(Long, ByteArray, String, Int, Boolean, Long, Long, Array<String>): LongArray
 DashpayNative.sendPrivateContactRequest(Long, ByteArray, Long, Int, ByteArray, ByteArray, Int, Boolean, String, ByteArray, Long): LongArray
-DashpayNative.setContactInfo(Long, ByteArray, ByteArray, String, String, Boolean, Long, Long): Int
+DashpayNative.setContactInfoV2(Long, ByteArray, ByteArray, String, String, Boolean, Long, Long, Array<String>): Int
 DashpayNative.showContactCode(Long, ByteArray, String, Long): ByteArray
 DashpayNative.storeDashPayPaymentsAgain(Long, ByteArray): Unit
 DashpayNative.syncPrivateContactRequests(Long, Long, Int): LongArray
@@ -442,7 +442,7 @@ TokenHistoryNative.emergencyActions(Long, ByteArray, Int, ByteArray, Int): Strin
 TokenHistoryNative.kindIsIndexedByDate(Int): Boolean
 TokenHistoryNative.kindIsIndexedByIdentity(Int, Int): Boolean
 TokenPriceTiersNative.setPriceTiers(Long, ByteArray, ByteArray, Int, LongArray, LongArray, String, Int, Int, ByteArray, Boolean, Long, Boolean): String
-TokensNative.acceptContactRequest(Long, Long, Boolean, Long, Long): LongArray
+TokensNative.acceptContactRequestV2(Long, Long, Boolean, Long, Long, Array<String>): LongArray
 TokensNative.contactRequestDestroy(Long): Unit
 TokensNative.contactRequestHasContactCodeProof(Long): Boolean
 TokensNative.contactRequestsFromCode(Long, ByteArray): ByteArray
@@ -459,7 +459,7 @@ TokensNative.managedIdentityEstablishedContactIds(Long): ByteArray
 TokensNative.managedIdentityIncomingContactRequestIds(Long): ByteArray
 TokensNative.managedIdentitySentContactRequestIds(Long): ByteArray
 TokensNative.pendingGroupActions(Long, ByteArray, Int, Int, ByteArray, Int): String
-TokensNative.sendContactRequest(Long, ByteArray, ByteArray, Int, Boolean, String, ByteArray, Long, Long): LongArray
+TokensNative.sendContactRequestV2(Long, ByteArray, ByteArray, Int, Boolean, String, ByteArray, Long, Long, Array<String>): LongArray
 TokensNative.sendDashPayPayment(Long, ByteArray, ByteArray, Long, String, Long): ByteArray
 TokensNative.syncContactRequests(Long): Unit
 TokensNative.syncContactRequestsReporting(Long): ByteArray
