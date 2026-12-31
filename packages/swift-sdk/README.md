@@ -99,7 +99,11 @@ receipt and, from protocol version 16, the state before the block.
   writes (transfer, offer, withdraw an offer, purchase); a contract's user and
   document moderation; DPNS registration, and a name's sale, delist, transfer,
   purchase and give-up; decision and multiple choice proposals (create, edit,
-  enter a choice); and submitting an app's signed transition. Of
+  enter a choice); submitting an app's signed transition; and the DashPay
+  writes that publish a document or claim an invitation (a public contact
+  request, also from a contact code, the accept that replies to one, the
+  contact info, the profile create and update, and the claim of an
+  invitation). Of
   `PlatformWalletManager`: a masternode's vote and its withdrawals, the
   tracked masternodes' included. Of `ManagedPlatformAddressWallet`: the
   Platform address transfers and withdrawals, those that also spend from
@@ -122,7 +126,8 @@ receipt and, from protocol version 16, the state before the block.
   or `shieldedTransferWithWaitResult`. The wallet drain does not throw: its
   twin returns its outcome and an evidence that is `nil` whenever the outcome
   holds an error. The two deprecated address top-ups have no twin, and the
-  wallet's other writes, such as a DashPay contact request, have none yet.
+  wallet's other writes, such as the DashPay writes paid from the shielded
+  pool, have none yet.
 
 A wallet write's evidence has one step per state transition, in the order they
 were sent, each with its `WaitEvidence` or the reason this call has none. A
@@ -168,13 +173,34 @@ submission consumed it, this call's or an earlier attempt's. Whether this case
 and the identity create's get a reason of their own is open
 ([#8218](https://github.com/dashpay/platform/issues/8218)).
 
+A DashPay contact request, or an accept's reply, has one step,
+`dashpayContactRequest`, when this call waited for it or found it: a request
+sent before (`.alreadySent`) carries `.absent(.earlierResultAdopted)` where a
+proved read of this call returned the very request the call hands out (the
+same sender, recipient, account reference and kind). The contact info has
+`dashpayContactInfoCreate` or `dashpayContactInfoReplace`, a profile
+`dashpayProfileCreate` or `dashpayProfileReplace`, which is never missing from
+a profile write that succeeded. A claimed invitation has `identityCreate`:
+waited where this call's submission created the identity, and for a claim
+that had landed already `.absent(.earlierResultAdopted)` where this call's one
+submission was refused outright, `.absent(.provedByLaterRead)` where the
+refusal came after a submission of this call whose result is not known. Either
+read shows the identity with the submitted keys, not which transition created
+it; the second is under the same open question
+([#8218](https://github.com/dashpay/platform/issues/8218)).
+
 A call that returns a value and no result of a write has evidence with no
 steps: an erase that submitted nothing, an app transition whose outcome is not
 confirmed, a refund of an unpayable funding called again only to store the
-record of the refund an earlier call sent, or a seed pool run that found the
-pool at its target. No steps means this call holds no
-result of a wait. It does not mean that nothing was sent: an app transition
-that is `pending` may have reached a node, and that refund went through. That
+record of the refund an earlier call sent, a seed pool run that found the pool
+at its target, a DashPay contact request the wallet tracked as sent already (a
+send that read one request and is handed a newer one tracked meanwhile
+included), an accept whose reply the wallet tracked already, or a contact info
+edit stored and not published (deferred until two contacts, or a watch-only
+identity, where nothing was sent). No steps means this call holds no
+result of a wait. It does not mean that nothing was sent, nor that any call
+waited: an app transition that is `pending` may have reached a node, that
+refund went through, and that request or reply was sent by some call. That
 is evidence, not missing evidence, and it never decides a retry: read the
 write's value (`DocumentEraseOutcome`, `AppTransitionOutcome`) for whether
 anything was sent and whether to submit again.
@@ -214,8 +240,12 @@ unwind (not in the iOS builds, which abort on one), a panic inside a Platform
 address transfer, withdrawal or funding comes back as an error classed
 `.maybeSent` and not retryable, one inside a shielded spend, shield or token
 pool write as `.shieldedSpendUnconfirmed`, and one inside a write that holds
-an asset lock as `.maybeSent` with guidance to resume the lock, never as one
-that sent nothing.
+an asset lock as `.maybeSent` with guidance to resume the lock. One inside a
+DashPay contact request, accept or contact info comes back as `.maybeSent`
+and not retryable, one inside a profile write as a wallet error classed
+`.maybeSent` (sync the profiles before retrying), and one inside an invitation
+claim as `.maybeSent` with guidance to read the invitation's claim status
+before claiming again; never as one that sent nothing.
 
 ## Schema changes
 
