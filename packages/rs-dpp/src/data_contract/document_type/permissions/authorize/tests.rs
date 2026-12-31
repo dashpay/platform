@@ -461,6 +461,83 @@ fn should_read_nothing_it_does_not_need() {
     assert!(resolver.role_reads.is_empty());
 }
 
+/// The rules that may decide are the ones a decision may read for: covering what the write
+/// changes, and naming a role or a subject that may be the actor. An owner who is not known
+/// may be anyone, and none decides a write no rule covers or one that is moderation's own.
+#[test]
+fn should_select_the_rules_that_may_decide_without_reads() {
+    let wiki = wiki();
+    let permissions = page_permissions(&wiki);
+    let latest = PlatformVersion::latest();
+    let none = BTreeSet::new();
+    let empty = BTreeMap::new();
+    let system = DocumentSystemValues::default();
+    let deciding = |action, actor_id, owner_known, change_set: Option<&ChangeSet>| {
+        permissions
+            .rules_that_may_decide(
+                &AuthorizationRequest {
+                    action,
+                    actor_id,
+                    owner_id: AUTHOR,
+                    creator_id: None,
+                    contract_owner_id: wiki.owner_id(),
+                    change_set,
+                    moderator_fields: &none,
+                    acted_on: &empty,
+                    data: &Value::Null,
+                    system: &system,
+                    stored: None,
+                    barred: false,
+                },
+                owner_known,
+                latest,
+            )
+            .expect("the selection")
+            .into_iter()
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>()
+    };
+    let changing = |fields: &[&str]| ChangeSet {
+        fields: fields.iter().map(|field| field.to_string()).collect(),
+        moderator_fields_only: false,
+    };
+    let text = changing(&["text"]);
+    assert_eq!(
+        deciding(DocumentAction::Replace, AUTHOR, true, Some(&text)),
+        vec!["authorEdits", "editorsFixText"]
+    );
+    assert_eq!(
+        deciding(DocumentAction::Replace, STRANGER, true, Some(&text)),
+        vec!["editorsFixText"]
+    );
+    assert_eq!(
+        deciding(
+            DocumentAction::Replace,
+            STRANGER,
+            true,
+            Some(&changing(&["views"]))
+        ),
+        vec!["nobodyDividesByZero"]
+    );
+    assert!(deciding(
+        DocumentAction::Replace,
+        STRANGER,
+        true,
+        Some(&changing(&["text", "views"]))
+    )
+    .is_empty());
+    let moderation = ChangeSet {
+        fields: BTreeSet::new(),
+        moderator_fields_only: true,
+    };
+    assert!(deciding(DocumentAction::Replace, AUTHOR, true, Some(&moderation)).is_empty());
+    assert!(deciding(DocumentAction::Delete, STRANGER, true, None).is_empty());
+    assert_eq!(
+        deciding(DocumentAction::Delete, STRANGER, false, None),
+        vec!["authorDeletes"]
+    );
+}
+
 /// A decision tells its resolver, before it judges a `when`, the list elements the `contains`
 /// conditions of that `when` may look through in the document acted on, which the caller
 /// charges: every `contains` counts, the second here although the first decides. A rule

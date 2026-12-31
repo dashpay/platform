@@ -36,7 +36,7 @@ pub use request::{
 };
 
 use crate::consensus::state::document::document_action_not_permitted_error::DocumentActionRefusal;
-use crate::data_contract::document_type::permissions::DocumentPermissions;
+use crate::data_contract::document_type::permissions::{DocumentPermissions, PermissionRule};
 use crate::ProtocolError;
 use platform_version::version::PlatformVersion;
 
@@ -126,6 +126,45 @@ impl DocumentPermissions {
             )),
             Some(version) => Err(ProtocolError::UnknownVersionMismatch {
                 method: "DocumentPermissions::refusal_before_reads".to_string(),
+                known_versions: vec![0],
+                received: version,
+            }),
+        }
+    }
+
+    /// The rules, in name order, whose roles and `when` the decision on the action `request`
+    /// describes may read: those granting it, covering what it writes and naming a role or a
+    /// subject that, read without state, may name the actor. None when no rule could permit
+    /// it, and none for an owner's moderator-only change, which no rule judges. What check tx
+    /// reserves the reads of a decision for. Of a replace, the second decision on the listing
+    /// of the document it replaces is another request, for an `update_price`.
+    ///
+    /// # Parameters
+    /// As for [`Self::refusal_before_reads`], whose selection this is.
+    ///
+    /// # Returns
+    /// The rules, or an internal error as [`Self::refusal_before_reads`] gives one.
+    pub fn rules_that_may_decide(
+        &self,
+        request: &AuthorizationRequest<'_>,
+        owner_known: bool,
+        platform_version: &PlatformVersion,
+    ) -> Result<Vec<(&String, &PermissionRule)>, ProtocolError> {
+        match platform_version
+            .dpp
+            .contract_versions
+            .document_type_versions
+            .methods
+            .authorize_document_action
+        {
+            Some(0) => self.rules_that_may_decide_v0(request, owner_known),
+            None => Err(ProtocolError::UnknownVersionError(
+                "DocumentPermissions::rules_that_may_decide is not active at a protocol version without \
+                 document permissions"
+                    .to_string(),
+            )),
+            Some(version) => Err(ProtocolError::UnknownVersionMismatch {
+                method: "DocumentPermissions::rules_that_may_decide".to_string(),
                 known_versions: vec![0],
                 received: version,
             }),

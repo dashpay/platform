@@ -85,7 +85,8 @@ before each insert.
   create. It is exact unless a rule also looks through a list of a document one
   of its references points at, which is not counted (its length is that
   document's), or a permission rule has such a `when`, since who signs the
-  create decides which of those are judged.
+  create decides which of those are judged. The part is there, not exact, also
+  when a referenced document's list is the only one looked through.
 - **Estimated:** the work of the writes (seeks, hashing and rewriting the path
   to each new element in its tree and above), for an assumed number of stored
   documents, each with its own values (1,000 by default); and the small reads

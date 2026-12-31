@@ -25,6 +25,14 @@ struct Judged<'a> {
     moment: TotalsMoment,
 }
 
+/// What may permit an action, as far as is known without reads.
+enum MayPermit<'a> {
+    /// No rule judges the action: it is moderation's own write.
+    Unjudged,
+    /// The rules, in name order, that may permit it; none when none can.
+    Rules(Vec<(&'a String, &'a PermissionRule)>),
+}
+
 impl DocumentPermissions {
     pub(super) fn authorize_v0<R>(
         &self,
@@ -109,6 +117,35 @@ impl DocumentPermissions {
         owner_known: bool,
     ) -> Result<Option<DocumentActionRefusal>, ProtocolError> {
         check_request(request, owner_known)?;
+        Ok(match self.rules_that_may_permit(request, owner_known) {
+            Ok(MayPermit::Unjudged) => None,
+            Ok(MayPermit::Rules(rules)) if !rules.is_empty() => None,
+            Ok(MayPermit::Rules(_)) => Some(DocumentActionRefusal::NotPermitted),
+            Err(refusal) => Some(refusal),
+        })
+    }
+
+    pub(super) fn rules_that_may_decide_v0(
+        &self,
+        request: &AuthorizationRequest<'_>,
+        owner_known: bool,
+    ) -> Result<Vec<(&String, &PermissionRule)>, ProtocolError> {
+        check_request(request, owner_known)?;
+        Ok(match self.rules_that_may_permit(request, owner_known) {
+            Ok(MayPermit::Rules(rules)) => rules,
+            Ok(MayPermit::Unjudged) | Err(_) => Vec::new(),
+        })
+    }
+
+    /// The candidates that may permit the action `request` describes as far as is known
+    /// without reads, every role held and every `when` holding: those with a subject that is
+    /// a role or, read without state, may name the actor. The decision judges the `when` and
+    /// resolves the roles of no other rule. Or why there is no candidate at all.
+    fn rules_that_may_permit(
+        &self,
+        request: &AuthorizationRequest<'_>,
+        owner_known: bool,
+    ) -> Result<MayPermit<'_>, DocumentActionRefusal> {
         // An owner's change of nothing but what its moderation admitted is moderation's own
         // write, which no rule judges
         if request.action == DocumentAction::Replace
@@ -116,18 +153,13 @@ impl DocumentPermissions {
                 .change_set
                 .is_some_and(|change_set| change_set.moderator_fields_only)
         {
-            return Ok(None);
+            return Ok(MayPermit::Unjudged);
         }
         let fields = request
             .change_set
             .map(|change_set| &change_set.fields)
             .filter(|_| request.action.takes_fields());
-        let candidates = match self.candidates(request.action, fields, request.moderator_fields) {
-            Ok(candidates) => candidates,
-            Err(refusal) => return Ok(Some(refusal)),
-        };
-        // Every role may be held and every `when` may hold; a subject read without state
-        // names the actor or not
+        let mut rules = self.candidates(request.action, fields, request.moderator_fields)?;
         let may_name_actor = |subject: &PermissionSubject| match subject {
             PermissionSubject::Role(_) | PermissionSubject::Authenticated => true,
             PermissionSubject::ContractOwner => request.actor_id == request.contract_owner_id,
@@ -136,10 +168,8 @@ impl DocumentPermissions {
                 !owner_known || request.actor_id == request.creator_id.unwrap_or(request.owner_id)
             }
         };
-        let may_permit = candidates
-            .iter()
-            .any(|(_, rule)| rule.subjects.iter().any(may_name_actor));
-        Ok((!may_permit).then_some(DocumentActionRefusal::NotPermitted))
+        rules.retain(|(_, rule)| rule.subjects.iter().any(may_name_actor));
+        Ok(MayPermit::Rules(rules))
     }
 
     /// The rules, in name order, granting `action` and covering every property of `fields`

@@ -1663,7 +1663,7 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       change of fields or restore is judged against (contract user moderation state 0).
 ///       Check tx, which does not validate that state, reserves for each `contains` of the
 ///       rules that may judge the write there the charge for the longest array a typed array
-///       may be, those of a permission rule only for the actions it grants
+///       may be: of the permission rules, those the decision selects without reads
 ///       (`permission_reservation` 0). A `retractedWhen` is judged before the schema check,
 ///       so every element of its arrays counts.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {

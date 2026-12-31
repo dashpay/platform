@@ -375,7 +375,10 @@ fn should_include_the_retained_history_root_when_estimating_processing_paths() {
         Scenarios::default(),
         0,
         0,
-        RuleListFee::default(),
+        RuleListFee {
+            credits: 0,
+            exact: true,
+        },
         &assumptions,
         version,
     )
@@ -609,7 +612,8 @@ fn should_price_the_lists_the_rules_look_through_from_protocol_version_16() {
 /// The estimate counts the document's own lists for every rule that may judge a create: one
 /// that also reads a referenced document, whose own list is not counted, and the `when` of a
 /// permission rule granting a create, not of one granting another action. A part that leaves
-/// a list out, or counts a condition a create may not be judged by, is not exact.
+/// a list out, or counts a condition a create may not be judged by, is not exact, and one is
+/// there also when the only list looked through is left out. None at protocol version 15.
 #[test]
 fn should_price_the_lists_of_referencing_rules_and_permission_conditions() {
     let labels = |position: u32| {
@@ -659,7 +663,7 @@ fn should_price_the_lists_of_referencing_rules_and_permission_conditions() {
         // Looks through its own list and the topic's
         "report": {
             "type": "object",
-            "properties": { "ruled": labels(0), "topicId": reference },
+            "properties": { "ruled": labels(0), "topicId": reference.clone() },
             "propertyConstraints": {
                 "plain": {
                     "not": {
@@ -670,6 +674,20 @@ fn should_price_the_lists_of_referencing_rules_and_permission_conditions() {
                                 { "const": "used" }
                             ] }
                         ]
+                    }
+                }
+            },
+            "required": ["ruled", "topicId"],
+            "additionalProperties": false
+        },
+        // Looks through the topic's list alone
+        "remark": {
+            "type": "object",
+            "properties": { "ruled": labels(0), "topicId": reference.clone() },
+            "propertyConstraints": {
+                "allowed": {
+                    "not": {
+                        "contains": [{ "referenced": ["topicId", "banned"] }, { "const": "used" }]
                     }
                 }
             },
@@ -698,28 +716,36 @@ fn should_price_the_lists_of_referencing_rules_and_permission_conditions() {
         }
     }));
     let latest = PlatformVersion::latest();
-    for (name, exact) in [("reply", true), ("report", false), ("pass", false)] {
-        let cost = document_type_create_cost(
+    let lists = |name: &str, length: u32, platform_version: &PlatformVersion| {
+        document_type_create_cost(
             &contract,
             contract.document_type_for_name(name).expect("the type"),
             &BTreeMap::from([(
                 "ruled".to_string(),
                 FieldChoice {
-                    length: Some(60),
+                    length: Some(length),
                     ..Default::default()
                 },
             )]),
-            &CostAssumptions::new(latest),
-            latest,
+            &CostAssumptions::new(platform_version),
+            platform_version,
         )
-        .expect("document create quote");
-        let lists = cost
-            .processing
-            .iter()
-            .find(|part| part.code == "ruleLists")
-            .unwrap_or_else(|| panic!("{name}: the lists"));
-        assert_eq!(lists.credits.new_values, 60 * 100, "{name}");
-        assert_eq!(lists.exact, exact, "{name}");
+        .expect("document create quote")
+        .processing
+        .into_iter()
+        .find(|part| part.code == "ruleLists")
+        .map(|part| (part.credits.new_values, part.exact))
+    };
+    assert_eq!(lists("reply", 60, latest), Some((60 * 100, true)));
+    assert_eq!(lists("report", 60, latest), Some((60 * 100, false)));
+    assert_eq!(lists("remark", 60, latest), Some((0, false)));
+    assert_eq!(lists("pass", 60, latest), Some((60 * 100, false)));
+    // Nothing to look through, whoever signs
+    assert_eq!(lists("pass", 0, latest), None);
+
+    let version_15 = PlatformVersion::get(15).expect("protocol version 15");
+    for name in ["reply", "report", "remark"] {
+        assert_eq!(lists(name, 60, version_15), None, "{name}");
     }
 }
 

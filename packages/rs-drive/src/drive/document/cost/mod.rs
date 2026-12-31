@@ -48,7 +48,8 @@ use dpp::data_contract::document_type::permissions::{
     DocumentAction, DocumentTypePermissionsGetters,
 };
 use dpp::data_contract::document_type::property_constraints::{
-    condition_list_reads, DocumentSystemValues, PropertyConstraint, StoredVersion,
+    condition_list_reads, most_condition_list_reads, DocumentSystemValues, PropertyConstraint,
+    StoredVersion,
 };
 use dpp::data_contract::document_type::DocumentTypeRef;
 use dpp::data_contract::DataContract;
@@ -523,7 +524,7 @@ fn pattern_match_fee(
 
 /// What a create is charged for the list elements the rules of its document type look through
 /// (protocol version 16).
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 struct RuleListFee {
     credits: Credits,
     /// Whether a create pays exactly this.
@@ -537,7 +538,7 @@ struct RuleListFee {
 ///
 /// - the rules of `propertyConstraints`, those reading a document a reference points at
 ///   included. A list of that document is not counted, since its length is not known here: the
-///   fee is then not exact;
+///   fee is then not exact, also when nothing else is counted;
 /// - the `when` of every permission rule granting a create. Which of them a create is judged
 ///   by depends on who signs it, so this is the most they are charged, and not exact.
 fn rule_list_fee(
@@ -561,10 +562,15 @@ fn rule_list_fee(
         &system,
         platform_version,
     )?);
-    let mut exact = !document_type
-        .property_constraints()
-        .values()
-        .any(PropertyConstraint::looks_through_a_referenced_list);
+    let mut exact = true;
+    for rule in document_type.property_constraints().values() {
+        // 0 at a protocol version that charges nothing for a list
+        if rule.looks_through_a_referenced_list()
+            && most_condition_list_reads(rule, platform_version)? > 0
+        {
+            exact = false;
+        }
+    }
 
     let conditions: Vec<&PropertyConstraint> = document_type
         .permissions()
@@ -574,11 +580,11 @@ fn rule_list_fee(
         .filter(|when| when.looks_through_a_list())
         .collect();
     if !conditions.is_empty() {
-        exact = false;
         let data = Value::from(properties);
         for when in conditions {
-            elements =
-                elements.saturating_add(condition_list_reads(when, &data, platform_version)?);
+            let read = condition_list_reads(when, &data, platform_version)?;
+            exact &= read == 0;
+            elements = elements.saturating_add(read);
         }
     }
     Ok(RuleListFee {
@@ -1117,7 +1123,7 @@ fn processing_costs(
             exact: true,
         });
     }
-    if rule_list_fee.credits > 0 {
+    if rule_list_fee.credits > 0 || !rule_list_fee.exact {
         parts.push(ProcessingCost {
             code: "ruleLists",
             text: "looking through the document's lists for the rules of its type".to_string(),

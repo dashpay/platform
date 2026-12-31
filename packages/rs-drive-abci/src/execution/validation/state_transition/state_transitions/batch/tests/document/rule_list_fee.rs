@@ -205,6 +205,55 @@ mod rule_list_fee_tests {
         })
     }
 
+    /// A `sheet` whose permission conditions look through `ruled`: `anyoneCreates` and
+    /// `anyoneSetsTier` once, `anyoneNotes`, which grants a create and a replace but covers
+    /// `note` alone, twice, and `ownerReprices`, which decides on the listing of a listed
+    /// sheet its owner replaces, three times.
+    fn sheet_schema() -> Value {
+        let looks = |times: usize| {
+            let conditions: Vec<Value> = (0..times)
+                .map(|label| {
+                    platform_value!({ "contains": ["ruled", { "const": format!("no{label}") }] })
+                })
+                .collect();
+            match conditions.as_slice() {
+                [one] => platform_value!({ "not": one.clone() }),
+                _ => platform_value!({ "not": { "anyOf": conditions } }),
+            }
+        };
+        platform_value!({
+            "type": "object",
+            "documentsMutable": true,
+            "transferable": 1,
+            "tradeMode": 1,
+            "properties": {
+                "ruled": labels(0),
+                "free": labels(1),
+                "tier": { "type": "integer", "minimum": 0, "maximum": 9, "position": 2 },
+                "note": { "type": "integer", "minimum": 0, "maximum": 9, "position": 3 }
+            },
+            "required": ["ruled", "free", "tier"],
+            "permissions": {
+                "anyoneCreates": {
+                    "roles": "$authenticated", "actions": ["create"], "fields": ["*"],
+                    "when": looks(1)
+                },
+                "anyoneNotes": {
+                    "roles": "$authenticated", "actions": ["create", "replace"],
+                    "fields": ["note"], "when": looks(2)
+                },
+                "anyoneSetsTier": {
+                    "roles": "$authenticated", "actions": ["replace"], "fields": ["tier"],
+                    "when": looks(1)
+                },
+                "ownerReprices": {
+                    "roles": "$owner", "actions": ["update_price"], "when": looks(3)
+                }
+            },
+            "additionalProperties": false
+        })
+    }
+
     /// `count` labels of four bytes, none of which a rule looks for.
     fn plain_labels(count: usize) -> Value {
         Value::Array(
@@ -268,6 +317,7 @@ mod rule_list_fee_tests {
             // Permissions exist from protocol version 16
             if platform_version.protocol_version >= 16 {
                 schemas.push(("pass", pass_schema()));
+                schemas.push(("sheet", sheet_schema()));
             }
             for (name, schema) in schemas {
                 contract
@@ -448,6 +498,36 @@ mod rule_list_fee_tests {
             )
             .await
             .expect("expected the transfer transition");
+            self.next_nonce += 1;
+            transition
+        }
+
+        /// A price update of `document`, a stored sheet, to `price`.
+        async fn price_transition(
+            &mut self,
+            document: &Document,
+            price: Credits,
+        ) -> StateTransition {
+            let mut listed = document.clone();
+            listed
+                .increment_revision()
+                .expect("expected the revision to increment");
+            let transition = BatchTransition::new_document_update_price_transition_from_document(
+                listed,
+                self.contract
+                    .document_type_for_name("sheet")
+                    .expect("expected the sheet type"),
+                price,
+                &self.key,
+                self.next_nonce,
+                0,
+                None,
+                &self.signer,
+                self.platform_version,
+                None,
+            )
+            .await
+            .expect("expected the price update transition");
             self.next_nonce += 1;
             transition
         }
@@ -1049,5 +1129,50 @@ mod rule_list_fee_tests {
             reserved(&fixture.reserved_bounds(&keeps_tier)),
             Vec::<u64>::new()
         );
+    }
+
+    /// The rules reserved for are those the decision selects without reads: a rule granting
+    /// the action that does not cover what the write changes is left out. A replace of a listed
+    /// document also reserves for the rules granting a price update, which decide on its
+    /// listing.
+    #[tokio::test]
+    async fn should_reserve_only_for_the_permission_rules_that_cover_the_write() {
+        let latest = PlatformVersion::latest();
+        let longest = u64::from(latest.system_limits.max_typed_array_items);
+        let reserved = |bounds: &[ValidationOperation]| {
+            (1..=8)
+                .filter(|count| {
+                    bounds.contains(&ValidationOperation::PrecalculatedOperation(
+                        FeeResult::new_from_processing_fee(count * longest * ELEMENT),
+                    ))
+                })
+                .collect::<Vec<u64>>()
+        };
+        let mut fixture = Fixture::new();
+        let sheet = platform_value!({
+            "ruled": plain_labels(3), "free": plain_labels(3), "tier": 1u8,
+        });
+        let (stored, create) = fixture.create_transition("sheet", sheet, 1).await;
+        assert_eq!(reserved(&fixture.reserved_bounds(&create)), vec![1]);
+        paid_fees(fixture.process(&create));
+
+        let sets_tier = fixture.replace_transition_of("sheet", &stored, 2).await;
+        assert_eq!(reserved(&fixture.reserved_bounds(&sets_tier)), vec![1]);
+        let mut noted = stored.clone();
+        noted.set("note", Value::U8(3));
+        let notes = fixture.replace_transition_of("sheet", &noted, 1).await;
+        assert_eq!(reserved(&fixture.reserved_bounds(&notes)), vec![2]);
+
+        // Neither replace is sent
+        fixture.next_nonce -= 2;
+        let lists = fixture.price_transition(&stored, 1_000_000).await;
+        assert_eq!(reserved(&fixture.reserved_bounds(&lists)), vec![3]);
+        paid_fees(fixture.process(&lists));
+        let mut listed = stored.clone();
+        listed
+            .increment_revision()
+            .expect("expected the revision to increment");
+        let sets_tier = fixture.replace_transition_of("sheet", &listed, 2).await;
+        assert_eq!(reserved(&fixture.reserved_bounds(&sets_tier)), vec![1 + 3]);
     }
 }
