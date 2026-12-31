@@ -1,4 +1,5 @@
 use super::*;
+use crate::write_evidence::test_waits::full_wait;
 use crate::{
     broadcast_outcome::test_sdks::cold_sdk_without_answers,
     test_support::prelude::*,
@@ -153,7 +154,7 @@ async fn transfer(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &Arc<RwLock<FileBackedShieldedStore>>,
     amount: TokenAmount,
-) -> WalletResult<ShieldedTokenSpendOutcome> {
+) -> WalletResult<Written<ShieldedTokenSpendOutcome>> {
     let keys = fixtures::orchard_keys(&[0x43; 64], 0);
     let recipient = default_orchard_address(&keys.viewing_keys()).unwrap();
     token_shielded_transfer(
@@ -176,7 +177,7 @@ async fn unshield(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &Arc<RwLock<FileBackedShieldedStore>>,
     amount: TokenAmount,
-) -> WalletResult<ShieldedTokenSpendOutcome> {
+) -> WalletResult<Written<ShieldedTokenSpendOutcome>> {
     let keys = fixtures::orchard_keys(&[0x43; 64], 0);
     token_unshield(
         sdk,
@@ -328,7 +329,7 @@ async fn transfer_with_outcome(
     store: &Arc<RwLock<FileBackedShieldedStore>>,
     fee_note: &ShieldedNote,
     outcome: Result<StateTransitionProofResult, SpendFailure>,
-) -> WalletResult<ShieldedTokenSpendOutcome> {
+) -> WalletResult<Written<ShieldedTokenSpendOutcome>> {
     transfer_through(store, None, fee_note, || outcome).await
 }
 
@@ -339,7 +340,7 @@ async fn transfer_through(
     hook: Option<&dyn ShieldedDispatch>,
     fee_note: &ShieldedNote,
     broadcast: impl FnOnce() -> Result<StateTransitionProofResult, SpendFailure>,
-) -> WalletResult<ShieldedTokenSpendOutcome> {
+) -> WalletResult<Written<ShieldedTokenSpendOutcome>> {
     let entry = pending_transfer_entry(fee_note);
     let (token_notes, mut token_reservation) =
         reserve_token_notes(&*store.read().await, subwallet(), token_id(), 5, 3).unwrap();
@@ -376,7 +377,7 @@ async fn transfer_through(
         None,
         None,
         || Ok(()),
-        || std::future::ready(broadcast()),
+        || std::future::ready(broadcast().map(full_wait)),
     )
     .await;
     settle_token_pool_spend(
@@ -389,6 +390,7 @@ async fn transfer_through(
         reservation,
         token_reservation,
         TOKEN_SHIELDED_TRANSFER_OPERATION,
+        WriteStep::TokenShieldedTransferWithShieldedFee,
         result,
     )
     .await
@@ -461,7 +463,30 @@ async fn should_broadcast_a_token_transfer_its_dispatch_hook_accepts() {
     })
     .await
     .unwrap();
-    assert_eq!(outcome, ShieldedTokenSpendOutcome::Submitted);
+    assert_eq!(outcome.value, ShieldedTokenSpendOutcome::Submitted);
+}
+
+/// A token pool spend paid from the credit pool is reported under the step of the transition
+/// its target makes: a transfer inside the pool and an unshield to an identity each their own.
+#[test]
+fn should_read_the_step_of_a_token_pool_spend_off_its_target() {
+    let keys = fixtures::orchard_keys(&[0x43; 64], 0);
+    let recipient = default_orchard_address(&keys.viewing_keys()).unwrap();
+
+    assert_eq!(
+        TokenPoolSpendTarget::ShieldedTransfer {
+            recipient: &recipient
+        }
+        .step(),
+        WriteStep::TokenShieldedTransferWithShieldedFee
+    );
+    assert_eq!(
+        TokenPoolSpendTarget::Unshield {
+            recipient_id: Identifier::from([0x5E; 32])
+        }
+        .step(),
+        WriteStep::TokenUnshieldWithShieldedFee
+    );
 }
 
 #[tokio::test]
@@ -478,7 +503,15 @@ async fn should_keep_an_accepted_transfer_pending_with_its_notes_held() {
     )
     .await
     .unwrap();
-    assert_eq!(outcome, ShieldedTokenSpendOutcome::Submitted);
+    // An accepted transfer hands back what its wait established, whole, under its own step.
+    // The wait shows the state the transfer affects, not that it executed: it stays pending.
+    assert_eq!(
+        outcome,
+        Written::waited(
+            WriteStep::TokenShieldedTransferWithShieldedFee,
+            full_wait(ShieldedTokenSpendOutcome::Submitted)
+        )
+    );
     assert_eq!(
         settled_state(&store).await,
         (ShieldedActivityStatus::Pending, true, Some([0xE2; 32]), 1)

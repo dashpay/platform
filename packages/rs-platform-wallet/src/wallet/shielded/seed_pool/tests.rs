@@ -66,7 +66,7 @@ async fn should_class_a_refused_retry_of_the_first_batch_as_dispatched() {
     };
 
     let mut calls = Vec::new();
-    let error = fund_seed_batch(0, first_funding(), |funding| {
+    let error = fund_seed_batch::<(), _, _>(0, first_funding(), |funding| {
         calls.push(funding);
         let result = if calls.len() == 1 {
             Err(PlatformWalletError::FinalityTimeout(out_point))
@@ -86,7 +86,7 @@ async fn should_class_a_refused_retry_of_the_first_batch_as_dispatched() {
             AssetLockFunding::FromExistingAssetLock { out_point: resumed, .. }
         ] if *resumed == out_point);
 
-    let first = fund_seed_batch(0, first_funding(), |_| async { Err(refusal()) })
+    let first = fund_seed_batch::<(), _, _>(0, first_funding(), |_| async { Err(refusal()) })
         .await
         .unwrap_err();
     assert_eq!(first.payment_delivery(), PaymentDelivery::NotSent);
@@ -135,6 +135,31 @@ async fn should_resume_a_batch_whose_timeout_holds_its_lock() {
             AssetLockFunding::FromWalletBalance { .. },
             AssetLockFunding::FromExistingAssetLock { out_point: resumed, .. }
         ] if *resumed == seed_out_point());
+}
+
+/// A batch hands back the success of the attempt that succeeded, unchanged: a batch that
+/// resumed its lock after a finality timeout returns what the resume returned, so the seed
+/// pool lists that attempt's step for it.
+#[tokio::test(start_paused = true)]
+async fn should_hand_back_what_the_attempt_that_succeeded_returned() {
+    let mut answers = vec![Ok("the resume"), Err(timed_out(Some(seed_out_point())))];
+    let funded = fund_seed_batch(
+        0,
+        AssetLockFunding::FromWalletBalance {
+            amount_duffs: 1,
+            account_index: 0,
+            max_fee_duffs: None,
+        },
+        |_| {
+            let answer = answers.pop().expect("two attempts");
+            async move { answer }
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(funded, "the resume");
+    assert!(answers.is_empty());
 }
 
 #[tokio::test(start_paused = true)]

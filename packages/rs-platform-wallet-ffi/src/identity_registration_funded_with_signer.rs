@@ -15,18 +15,60 @@
 //!   crosses the FFI boundary as raw bytes — see
 //!   [`rs_sdk_ffi::MnemonicResolverCoreSigner`]. The registrations also
 //!   hand it to the wallet as the seed to check the identity's keys
-//!   against: once Platform accepted, a key of a type not stamped with a
-//!   derivation breadcrumb by type alone (`ML_DSA_65` among them) takes one
-//!   when the wallet derives it from that seed at its slot. A registration
-//!   from wallet balance reads the seed then, only when such a key was
-//!   registered, and before the lock is built for each earlier registration
-//!   lock Platform proves used, to take its identity into the wallet; a
-//!   resume from a tracked lock reads it once before submitting, to refuse
-//!   keys not derived at the lock's slot. It is wiped after.
+//!   against: a key of a type not stamped with a derivation breadcrumb by
+//!   type alone (`ML_DSA_65` among them) takes one when the wallet derives
+//!   it from that seed at its slot. The seed is read before anything is
+//!   signed, never after: by a registration from wallet balance before the
+//!   lock is built, when such a key is registered and for each earlier
+//!   registration lock Platform proves used, to take its identity into the
+//!   wallet; by a resume from a tracked lock once, to refuse keys not
+//!   derived at the lock's slot. It is wiped after.
+//!
+//! # A registration is a pending operation
+//!
+//! Once its lock is proved, a registration is recorded with its signed
+//! bytes before it is sent. An answer that never comes leaves the record
+//! open: the wallet looks for the outcome on its own, after a restart too,
+//! and the host hears through `on_pending_operation_resolved_fn` when it is
+//! proved. The identity is then in the wallet with nothing asked of the
+//! user. Besides its own errors a registration, resumed or new, answers:
+//!
+//! - `ErrorPendingOperationInProgress` (101): an earlier registration from
+//!   an asset lock was sent and its outcome is not known yet. Nothing was
+//!   signed for this one. An open operation this version cannot read, which
+//!   may be such a registration, is answered the same way. That one never
+//!   settles by itself: the user has to give up on it
+//!   (`platform_wallet_manager_abandon_pending_operation`).
+//! - `ErrorEarlierOperationExecuted` (102): an earlier registration, paid
+//!   by another lock, turns out to have executed. Nothing was signed;
+//!   calling again registers this one.
+//! - `ErrorPendingOperationStore` (103): the operation could not be
+//!   recorded, or the earlier ones could not be read, so nothing was sent
+//!   to Platform.
+//! - `ErrorInvalidParameter`: another registration of the wallet, a resume
+//!   and an invitation taken back included, is being prepared and has no
+//!   record yet, so nothing was built or signed for this one. It ends with
+//!   that call, which may wait for a ChainLock without a bound; call again
+//!   then. Also returned at an `identity_index` where a registration sent
+//!   from another lock may still register, and, for an invitation taken
+//!   back, at one with an identity or an unfinished registration: never at a
+//!   slot the wallet provisioned.
+//! - `ErrorUnknown` (99), classed as not sent and not retryable, with a
+//!   message that says to check: an earlier registration was closed by this
+//!   call with nothing to show whether it executed. The refusal is made
+//!   once.
+//!
+//! Any of them can come with the lock named as held (`LockHeld`): the lock
+//! is paid for and stays in the unfinished list, so resume it rather than
+//! pay for a new one. An error whose delivery class is "maybe sent" usually
+//! leaves the operation open, and a second call is refused with 101 until it
+//! is resolved; the pending-operations list says which.
 
+use std::collections::BTreeMap;
 use std::os::raw::c_char;
 
 use dpp::identity::accessors::IdentityGettersV0;
+use dpp::identity::{IdentityPublicKey, KeyID};
 use dpp::prelude::Identifier;
 use platform_wallet::{AssetLockFunding, RegisteredAtSlot};
 use rs_sdk_ffi::{SignerHandle, VTableSigner};
@@ -72,6 +114,8 @@ fn existing_asset_lock_funding(
 /// agreed to a warning that names those locks, pass each to
 /// [`crate::platform_wallet_acknowledge_unfinished_asset_lock`], provision a slot and its
 /// keys again, and call with those: a new payment.
+///
+/// The module documentation says how it is recorded and what else it answers.
 ///
 /// # Safety
 /// - `signer_handle` must be a valid, non-destroyed `*mut SignerHandle`
@@ -202,6 +246,41 @@ unsafe fn platform_wallet_register_identity_with_funding_signer_inner(
         Err(e) => return e,
     };
 
+    register_identity_from(
+        wallet_handle,
+        AssetLockFunding::FromWalletBalance {
+            amount_duffs,
+            account_index,
+            max_fee_duffs: None,
+        },
+        identity_index,
+        keys_map,
+        signer_handle,
+        core_signer_handle,
+        out_identity_id,
+        out_identity_handle,
+        evidence,
+    )
+}
+
+/// Register an identity paid as `funding` says, for both exports: hand it to the wallet and write
+/// the registered identity out.
+///
+/// # Safety
+/// `signer_handle`, `core_signer_handle`, `out_identity_id` and `out_identity_handle` are as the
+/// exports require them, and not null.
+#[allow(clippy::too_many_arguments)]
+unsafe fn register_identity_from(
+    wallet_handle: Handle,
+    funding: AssetLockFunding,
+    identity_index: u32,
+    keys_map: BTreeMap<KeyID, IdentityPublicKey>,
+    signer_handle: *mut SignerHandle,
+    core_signer_handle: *mut MnemonicResolverHandle,
+    out_identity_id: *mut [u8; 32],
+    out_identity_handle: *mut Handle,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
     // Round-trip both handles through `usize` so the spawned future's
     // capture is `Send + 'static` — same pattern used by the existing
     // address-signer FFI (raw pointers are `!Send`, `usize` isn't).
@@ -232,12 +311,8 @@ unsafe fn platform_wallet_register_identity_with_funding_signer_inner(
         // SAFETY: the same resolver, pinned alive for this call.
         let key_seed = move || unsafe { resolve_identity_key_seed(core_signer_addr, &wallet_id) };
         wallet
-            .register_identity_with_funding(
-                AssetLockFunding::FromWalletBalance {
-                    amount_duffs,
-                    account_index,
-                    max_fee_duffs: None,
-                },
+            .register_identity_with_funding_and_slot(
+                funding,
                 identity_index,
                 keys_map,
                 identity_signer,
@@ -247,7 +322,10 @@ unsafe fn platform_wallet_register_identity_with_funding_signer_inner(
             )
             .await
     });
-    let identity = keep(evidence, unwrap_result_or_return!(result));
+    let RegisteredAtSlot {
+        identity,
+        identity_index,
+    } = keep(evidence, unwrap_result_or_return!(result));
     let id_bytes: [u8; 32] = identity.id().to_buffer();
     *out_identity_id = id_bytes;
     let managed = platform_wallet::ManagedIdentity::new(identity, identity_index);
@@ -272,7 +350,12 @@ unsafe fn platform_wallet_register_identity_with_funding_signer_inner(
 /// The Rust side dispatches via [`AssetLockFunding::FromExistingAssetLock`]
 /// inside the same `register_identity_with_funding` used by the
 /// wallet-balance path — the resume logic and IS→CL fallback live
-/// there, not here. This FFI is a thin marshaler.
+/// there, not here. This FFI is a thin marshaler. The module documentation
+/// says how the registration is recorded and what else it answers.
+///
+/// An earlier registration that this lock paid for is looked for first. When
+/// it executed, this call returns its identity, whatever the lock's row says,
+/// and relays and signs nothing.
 ///
 /// `consume_invitation_voucher` is the explicit authorization to consume an
 /// `IdentityInvitation`-typed lock (a DashPay bearer voucher whose key is
@@ -288,7 +371,7 @@ unsafe fn platform_wallet_register_identity_with_funding_signer_inner(
 ///   registration index, with `ErrorAssetLockRegistrationSlotMismatch` (114):
 ///   not sent, not retryable, the lock stays tracked; resume it with its
 ///   recorded slot. An invitation lock reclaimed with
-///   `consume_invitation_voucher` registers at any slot. Such a resume
+///   `consume_invitation_voucher` registers at any free slot. Such a resume
 ///   returned `ErrorAssetLockFundingMismatch` (25) before.
 /// - keys that are not all the keys the wallet derives from its seed at
 ///   `identity_index` for their key ids and types, with
@@ -300,9 +383,7 @@ unsafe fn platform_wallet_register_identity_with_funding_signer_inner(
 /// For that check the seed is read through `core_signer_handle`'s resolver
 /// before submitting, once; a resolver that cannot give it, or gives another
 /// wallet's seed, refuses the resume the same way, before anything is
-/// relayed or signed. (It was read only after Platform accepted before, and
-/// only for a key that needed it; a registration from wallet balance still
-/// reads it then.)
+/// relayed or signed.
 ///
 /// When Platform proves that an earlier attempt already registered the lock's
 /// identity, this call returns that identity and relays and signs nothing. The
@@ -468,48 +549,17 @@ unsafe fn platform_wallet_resume_identity_with_existing_asset_lock_signer_inner(
         Err(e) => return e,
     };
 
-    let signer_addr = signer_handle as usize;
-    let core_signer_addr = core_signer_handle as usize;
-
-    let wallet =
-        unwrap_option_or_return!(PLATFORM_WALLET_STORAGE.with_item(wallet_handle, |w| w.clone()));
-    let wallet_id = wallet.wallet_id();
-    let network = wallet.sdk().network;
-    let result = block_on_worker(async move {
-        // SAFETY: see the fn-level safety doc — both handles are
-        // pinned alive for the duration of this FFI call.
-        let identity_signer: &VTableSigner = unsafe { &*(signer_addr as *const VTableSigner) };
-        let asset_lock_signer = unsafe {
-            MnemonicResolverCoreSigner::new(
-                core_signer_addr as *mut MnemonicResolverHandle,
-                wallet_id,
-                network,
-            )
-        };
-        // SAFETY: the same resolver, pinned alive for this call.
-        let key_seed = move || unsafe { resolve_identity_key_seed(core_signer_addr, &wallet_id) };
-        wallet
-            .register_identity_with_funding_and_slot(
-                existing_asset_lock_funding(resume_outpoint, consume_invitation_voucher),
-                identity_index,
-                keys_map,
-                identity_signer,
-                &asset_lock_signer,
-                Some(&key_seed),
-                None,
-            )
-            .await
-    });
-    let RegisteredAtSlot {
-        identity,
+    register_identity_from(
+        wallet_handle,
+        existing_asset_lock_funding(resume_outpoint, consume_invitation_voucher),
         identity_index,
-    } = keep(evidence, unwrap_result_or_return!(result));
-    let id_bytes: [u8; 32] = identity.id().to_buffer();
-    *out_identity_id = id_bytes;
-    let managed = platform_wallet::ManagedIdentity::new(identity, identity_index);
-    let handle = MANAGED_IDENTITY_STORAGE.insert(managed);
-    *out_identity_handle = handle;
-    PlatformWalletFFIResult::ok()
+        keys_map,
+        signer_handle,
+        core_signer_handle,
+        out_identity_id,
+        out_identity_handle,
+        evidence,
+    )
 }
 
 /// Top up an EXISTING identity from an already-tracked Core asset lock.
@@ -535,7 +585,10 @@ unsafe fn platform_wallet_resume_identity_with_existing_asset_lock_signer_inner(
 /// `IdentityInvitation`-typed lock (a DashPay bearer voucher whose key is
 /// shared in the invitation link) — the invitation reclaim flow passes
 /// `true`; every generic top-up/crash-recovery surface must pass `false`
-/// and is refused invitation locks by the funding resolver.
+/// and is refused invitation locks by the funding resolver. While a
+/// registration that the same invitation lock paid for may still execute, the
+/// top-up is `ErrorPendingOperationInProgress` (101): nothing is sent, and the
+/// lock is named as held.
 ///
 /// `identity_id` must be one of this wallet's own identities; any other is
 /// refused (`ErrorIdentityNotFound` (7) for one the wallet does not hold),

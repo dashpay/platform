@@ -31,6 +31,7 @@ use dash_sdk::platform::types::identity_with_keys::fetch_large_identity;
 
 use crate::broadcaster::TransactionBroadcaster;
 use crate::error::{is_asset_lock_already_consumed, sdk_payment_delivery, PlatformWalletError};
+use crate::outbox::kind::IdentityCreateOrigin;
 use crate::wallet::asset_lock::lock_signatures::LockSignatures;
 use crate::wallet::asset_lock::manager::AssetLockManager;
 use crate::wallet::asset_lock::registration_slot::{refuse_a_used_slot, registration_slot};
@@ -152,6 +153,16 @@ impl AssetLockFunding {
             | Self::DrainWalletBalance { .. }
             | Self::DrainAccountBalance { .. } => error.before_dispatch(),
             Self::FromExistingAssetLock { .. } => error.after_dispatch(),
+        }
+    }
+
+    /// The tracked lock this funding resumes.
+    pub(crate) fn resumed_lock(&self) -> Option<OutPoint> {
+        match self {
+            Self::FromExistingAssetLock { out_point, .. } => Some(*out_point),
+            Self::FromWalletBalance { .. }
+            | Self::DrainWalletBalance { .. }
+            | Self::DrainAccountBalance { .. } => None,
         }
     }
 
@@ -605,15 +616,17 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// registration of another slot
     /// ([`PlatformWalletError::AssetLockRegistrationSlotMismatch`]) are refused before the
     /// registration reads the wallet's seed or asks the network anything. An invitation lock
-    /// reclaimed with `consume_invitation_voucher` registers at any slot, and a registration lock
-    /// whose slot is not known ([`registration_slot`]) at any slot that no other identity and no
-    /// other registration lock of this wallet has. The resolver checks the row it claims again.
+    /// reclaimed with `consume_invitation_voucher`, and a registration lock whose slot is not known
+    /// ([`registration_slot`]), register at any slot that no other identity and no other
+    /// registration lock of this wallet has. The resolver checks the row it claims again.
+    ///
+    /// Returns what the lock was made for, which says who else can spend it.
     pub(crate) async fn refuse_a_lock_another_registration_holds(
         &self,
         out_point: &OutPoint,
         identity_index: u32,
         consume_invitation_voucher: bool,
-    ) -> WalletResult<()> {
+    ) -> WalletResult<IdentityCreateOrigin> {
         let info = self.core.read_info().await?;
         let tracked = info
             .tracked_asset_locks
@@ -626,14 +639,16 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         if lock.funding_type == AssetLockFundingType::IdentityRegistration
             && registration_slot(tracked, &info.identity_manager, &self.core.wallet_id).is_none()
         {
-            return refuse_a_used_slot(&info, &self.core.wallet_id, tracked, identity_index);
+            refuse_a_used_slot(&info, &self.core.wallet_id, tracked, identity_index)?;
+            return Ok(IdentityCreateOrigin::Registration);
         }
         if authorized_invitation_reclaim(
             lock.funding_type,
             AssetLockFundingType::IdentityRegistration,
             consume_invitation_voucher,
         ) {
-            return Ok(());
+            refuse_a_used_slot(&info, &self.core.wallet_id, tracked, identity_index)?;
+            return Ok(IdentityCreateOrigin::InvitationReclaim);
         }
         validate_existing_asset_lock_role(
             *out_point,
@@ -647,6 +662,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             lock.funding_type,
             lock.identity_index,
         )
+        .map(|()| IdentityCreateOrigin::Registration)
         .map_err(|error| {
             if lock.status.is_resumable() {
                 error

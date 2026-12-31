@@ -39,9 +39,31 @@ fn step_of_each_token_builder() -> Vec<WriteStep> {
     ]
 }
 
-/// A token write takes its step from the builder of its transition, so this is the one
-/// place a token operation is paired with a step: each builder gives the step of what it
-/// makes, a pause and a resume their own, and every token step there is has its builder.
+/// Every write of a token's shielded pool, read off the list the shielded token pool code
+/// takes its steps from. The match stops compiling when a write is added, so the list
+/// cannot fall behind the writes.
+fn step_of_each_token_pool_write() -> Vec<WriteStep> {
+    for write in TokenPoolWrite::ALL {
+        match write {
+            TokenPoolWrite::PurchaseFromCreditPool
+            | TokenPoolWrite::TransferWithShieldedFee
+            | TokenPoolWrite::UnshieldWithShieldedFee
+            | TokenPoolWrite::Shield
+            | TokenPoolWrite::PurchaseToPool
+            | TokenPoolWrite::MintToPool
+            | TokenPoolWrite::Transfer
+            | TokenPoolWrite::Unshield
+            | TokenPoolWrite::Burn => {}
+        }
+    }
+    TokenPoolWrite::ALL.map(TokenPoolWrite::step).to_vec()
+}
+
+/// A token write takes its step from the builder of its transition, and a write of a token's
+/// shielded pool from the list of those writes, so this is the one place a token operation
+/// is paired with a step: each builder gives the step of what it makes, a pause and a resume
+/// their own, each pool write its own, and every token step there is has exactly one of
+/// them as its owner.
 #[test]
 fn should_give_each_token_builder_the_step_of_the_transition_it_makes() {
     assert_eq!(
@@ -62,9 +84,32 @@ fn should_give_each_token_builder_the_step_of_the_transition_it_makes() {
         ]
     );
 
+    assert_eq!(
+        step_of_each_token_pool_write(),
+        [
+            WriteStep::TokenPurchaseFromShieldedPool,
+            WriteStep::TokenShieldedTransferWithShieldedFee,
+            WriteStep::TokenUnshieldWithShieldedFee,
+            WriteStep::TokenShield,
+            WriteStep::TokenDirectPurchaseToPool,
+            WriteStep::TokenMintToPool,
+            WriteStep::TokenShieldedTransfer,
+            WriteStep::TokenUnshield,
+            WriteStep::TokenBurnFromPool,
+        ]
+    );
+
+    // Every token step there is, in the order the steps are declared, is a builder's or a
+    // pool write's, and none is both: the two lists after one another are all of them.
     let token_steps: Vec<WriteStep> = every_write_step()
         .into_iter()
         .filter(|step| step.name().starts_with("token_"))
         .collect();
-    assert_eq!(step_of_each_token_builder(), token_steps);
+    let owned: Vec<WriteStep> = step_of_each_token_builder()
+        .into_iter()
+        .chain(step_of_each_token_pool_write())
+        .collect();
+    assert_eq!(owned, token_steps);
+    let distinct: std::collections::BTreeSet<&str> = owned.iter().map(|step| step.name()).collect();
+    assert_eq!(distinct.len(), owned.len(), "a token step with two owners");
 }

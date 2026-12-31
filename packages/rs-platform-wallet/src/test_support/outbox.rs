@@ -29,9 +29,18 @@ pub(crate) struct ScriptedReads {
     receipt: Option<VerifiedTransactionReceipt>,
     /// The transition the receipt must be asked for, when the test named it.
     attempt: Option<[u8; 32]>,
-    outcome: Result<TransitionOutcome, &'static str>,
+    outcome: Result<TransitionOutcome, NoOutcome>,
     /// Whether the network serves the lookup by hash.
     lookup_served: bool,
+}
+
+/// Why a scripted read of what a transition consumes tells no outcome.
+#[derive(Clone, Copy)]
+enum NoOutcome {
+    /// The read failed.
+    Failed(&'static str),
+    /// The SDK has no such read for the transition.
+    NotJudged,
 }
 
 impl ScriptedReads {
@@ -46,12 +55,23 @@ impl ScriptedReads {
         }
     }
 
+    /// A node that holds no receipt of the transition, whose outcome only the handler of its kind
+    /// can read: an asset lock funds it, say.
+    pub(crate) fn left_to_the_handler() -> Self {
+        Self {
+            receipt: None,
+            attempt: None,
+            outcome: Err(NoOutcome::NotJudged),
+            lookup_served: true,
+        }
+    }
+
     /// No node answers any read.
     pub(crate) fn unreachable() -> Self {
         Self {
             receipt: None,
             attempt: None,
-            outcome: Err("no available addresses to use"),
+            outcome: Err(NoOutcome::Failed("no available addresses to use")),
             lookup_served: true,
         }
     }
@@ -65,7 +85,9 @@ impl ScriptedReads {
                 gas_used: 0,
             }),
             attempt: None,
-            outcome: Err("what the transition consumes is not asked once a block decided"),
+            outcome: Err(NoOutcome::Failed(
+                "what the transition consumes is not asked once a block decided",
+            )),
             lookup_served: true,
         }
     }
@@ -102,8 +124,12 @@ impl OutcomeSource for ScriptedReads {
     }
 
     async fn outcome(&self, _: &StateTransition) -> Result<TransitionOutcome, dash_sdk::Error> {
-        self.outcome
-            .map_err(|error| dash_sdk::Error::Generic(error.to_string()))
+        self.outcome.map_err(|none| match none {
+            NoOutcome::Failed(error) => dash_sdk::Error::Generic(error.to_string()),
+            NoOutcome::NotJudged => dash_sdk::Error::InvalidRequest(
+                "no generic read judges this transition".to_string(),
+            ),
+        })
     }
 }
 

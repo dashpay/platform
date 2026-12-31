@@ -605,8 +605,9 @@ impl WeakPlatformWallet {
 
 #[cfg(test)]
 impl PlatformWallet {
-    /// This wallet with `identity` as its identity wallet: the same state, reached through other
-    /// parts.
+    /// This wallet with `identity` as its identity wallet, for a test of identity operations: the
+    /// same state, reached through other parts. Its Platform address part still has the asset-lock
+    /// manager of this wallet, not the one of `identity`.
     pub(crate) fn with_identity_wallet(&self, identity: IdentityWallet<SpvBroadcaster>) -> Self {
         Self {
             session: Arc::new_cyclic(|session| WalletSession {
