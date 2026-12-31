@@ -80,35 +80,46 @@ impl<C> Platform<C> {
             return Ok(QueryValidationResult::new_with_error(error));
         }
 
-        let response = if prove {
-            let proof = check_validation_result_with_data!(self.drive.prove_contract_team_actions(
-                contract_id,
-                &query,
-                None,
-                platform_version
-            ));
+        let response =
+            if prove {
+                let proof = check_validation_result_with_data!(self
+                    .drive
+                    .prove_contract_team_actions(contract_id, &query, None, platform_version));
 
-            GetContractTeamActionsResponseV0 {
-                result: Some(get_contract_team_actions_response_v0::Result::Proof(
-                    self.response_proof_v0(platform_state, proof, GroveDBToUse::Current)
+                GetContractTeamActionsResponseV0 {
+                    result: Some(get_contract_team_actions_response_v0::Result::Proof(
+                        self.response_proof(
+                            platform_state,
+                            proof,
+                            GroveDBToUse::Current,
+                            platform_version,
+                        )
                         .map(|(_, proof)| proof)?,
-                )),
-                metadata: Some(self.response_metadata_v0(platform_state, CheckpointUsed::Current)),
-            }
-        } else {
-            let entries = check_validation_result_with_data!(self
-                .drive
-                .fetch_contract_team_actions(contract_id, &query, None, platform_version));
+                    )),
+                    metadata: Some(self.response_metadata(
+                        platform_state,
+                        CheckpointUsed::Current,
+                        platform_version,
+                    )?),
+                }
+            } else {
+                let entries = check_validation_result_with_data!(self
+                    .drive
+                    .fetch_contract_team_actions(contract_id, &query, None, platform_version));
 
-            GetContractTeamActionsResponseV0 {
-                result: Some(get_contract_team_actions_response_v0::Result::Actions(
-                    ContractTeamActions {
-                        actions: entries.into_iter().map(team_action_to_response).collect(),
-                    },
-                )),
-                metadata: Some(self.response_metadata_v0(platform_state, CheckpointUsed::Current)),
-            }
-        };
+                GetContractTeamActionsResponseV0 {
+                    result: Some(get_contract_team_actions_response_v0::Result::Actions(
+                        ContractTeamActions {
+                            actions: entries.into_iter().map(team_action_to_response).collect(),
+                        },
+                    )),
+                    metadata: Some(self.response_metadata(
+                        platform_state,
+                        CheckpointUsed::Current,
+                        platform_version,
+                    )?),
+                }
+            };
 
         Ok(QueryValidationResult::new_with_data(response))
     }

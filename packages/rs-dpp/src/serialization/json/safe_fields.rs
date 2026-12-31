@@ -12,6 +12,8 @@ use crate::state_transition::batch_transition::batched_transition::{
 #[cfg(feature = "state-transitions")]
 use crate::state_transition::batch_transition::document_base_transition::DocumentBaseTransition;
 #[cfg(feature = "state-transitions")]
+use crate::state_transition::batch_transition::share_base_transition::ShareBaseTransition;
+#[cfg(feature = "state-transitions")]
 use crate::state_transition::batch_transition::token_base_transition::TokenBaseTransition;
 use crate::tokens::emergency_action::TokenEmergencyAction;
 use crate::tokens::gas_fees_paid_by::GasFeesPaidBy;
@@ -139,6 +141,9 @@ impl JsonSafeFields for ContractGroupMembership {}
 // `#[json_safe_fields]`-annotated, so the wrapper is safe by induction.
 #[cfg(feature = "state-transitions")]
 impl JsonSafeFields for TokenBaseTransition {}
+// `ShareBaseTransition` wraps `ShareBaseTransitionV0`, annotated the same way.
+#[cfg(feature = "state-transitions")]
+impl JsonSafeFields for ShareBaseTransition {}
 // BatchTransition family wrappers — each variant's outer enum is itself
 // safe by induction (every V0 inner is `#[json_safe_fields]`-annotated;
 // the outer-enum manual `impl JsonConvertible` doesn't auto-impl
@@ -157,6 +162,8 @@ impl JsonSafeFields
 impl JsonSafeFields for crate::voting::vote_polls::yes_no_vote_poll::YesNoMinimumVotingPower {}
 // `YesNoVotePollPurpose` variants hold only identifiers, which serialize as base58 strings.
 impl JsonSafeFields for crate::voting::vote_polls::yes_no_vote_poll::YesNoVotePollPurpose {}
+// `EmergencySwitch` is a unit enum: it serializes as its name.
+impl JsonSafeFields for crate::voting::emergency_switch::EmergencySwitch {}
 impl JsonSafeFields for crate::group::action_event::GroupActionEvent {}
 // TokenEvent contains u64 aliases (TokenAmount, Credits) in tuple variants that
 // `#[json_safe_fields]` can't auto-annotate. Developer takes responsibility for

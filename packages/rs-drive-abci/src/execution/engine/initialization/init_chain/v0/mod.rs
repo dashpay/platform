@@ -8,7 +8,7 @@ use dpp::block::block_info::BlockInfo;
 use drive::error;
 use drive::grovedb::Transaction;
 
-use crate::execution::engine::consensus_params_update::consensus_params_update;
+use crate::execution::engine::consensus_params_update::legacy_consensus_params_update;
 use crate::platform_types::cleaned_abci_messages::request_init_chain_cleaned_params;
 use crate::platform_types::epoch_info::v0::EpochInfoV0;
 use crate::platform_types::epoch_info::EpochInfo;
@@ -145,7 +145,8 @@ where
         )?);
 
         Ok(ResponseInitChain {
-            consensus_params: consensus_params_update(
+            // This generation only selects legacy updates, computed from the same epoch and versions.
+            consensus_params: legacy_consensus_params_update(
                 self.config.network,
                 first_platform_version,
                 platform_version,

@@ -3,7 +3,7 @@ pub use dash_async::{block_on, AsyncError};
 use crate::error::Error;
 use dash_context_provider::ContextProviderError;
 use rs_dapi_client::{
-    transport::sleep, update_address_ban_status, AddressList, CanRetry, DapiClientError,
+    transport::sleep, update_address_ban_status, Address, AddressList, CanRetry, DapiClientError,
     ExecutionResult, RequestSettings,
 };
 use std::future::Future;
@@ -29,10 +29,15 @@ impl From<AsyncError> for crate::Error {
 /// Retry mechanism can change [`RequestSettings`] between invocations of the `future_factory_fn` closure
 /// to limit the number of retries for lower layers.
 ///
-/// A retryable failure bans the node that caused it when banning is enabled, except a
-/// [`StaleNodeError::ProtocolVersion`](crate::error::StaleNodeError::ProtocolVersion): that
-/// node leaves the rotation without a ban, and a request whose every attempt ends with it
-/// fails with [`Error::Config`].
+/// A retryable failure bans the node that caused it when banning is enabled, except:
+/// * a [`StaleNodeError::ProtocolVersion`](crate::error::StaleNodeError::ProtocolVersion):
+///   that node leaves the rotation without a ban, and a request whose every attempt ends
+///   with it fails with [`Error::Config`];
+/// * an answer signed by a quorum this client has no key for, once a second node names the
+///   same quorum ([`ban_unless_quorum_is_shared`]): the client's quorum source is behind the
+///   network, the nodes leave the rotation without a ban, and a request whose every attempt
+///   ends this way fails with
+///   [`ContextProviderError::QuorumSourceUnavailable`].
 ///
 /// ## Parameters
 ///
@@ -110,6 +115,43 @@ fn attempt_has_quorum_source_failure(error: &Error) -> bool {
     )
 }
 
+/// Ban the node at `address` for `error`, an answer signed by a quorum this client has no key
+/// for ([`Error::quorum_without_key`]), unless another node has named the same quorum.
+///
+/// The first node that names such a quorum is banned as for any other proof that does not
+/// verify: a node that makes a quorum up must not go free. When a second node names the same
+/// quorum, the nodes agree with each other and the client's quorum source is the one that is
+/// behind, as it is for some minutes when Platform moves to a new quorum. Then neither node
+/// is banned, the first one's ban is taken back, and the node only leaves the rotation so
+/// that the request asks another one. The answer is refused either way.
+///
+/// `reason` is recorded with the ban. Returns whether the node was spared the ban, or `None`
+/// when `error` is no such answer: the caller then bans as usual.
+pub(crate) fn ban_unless_quorum_is_shared(
+    address_list: &AddressList,
+    address: &Address,
+    error: &Error,
+    reason: String,
+) -> Option<bool> {
+    let quorum = error.quorum_without_key()?;
+    let spared = address_list.ban_unless_corroborated(address, quorum, Some(reason));
+    if spared {
+        address_list.evict_from_rotation(address);
+        tracing::debug!(
+            ?address,
+            %error,
+            "not banning {address}: more than one node names a quorum this client has no key for"
+        );
+    } else {
+        tracing::warn!(
+            ?address,
+            %error,
+            "ban address {address}: it names a quorum this client has no key for, and no other node has named it"
+        );
+    }
+    Some(spared)
+}
+
 /// Retry a failure that is not retryable on its own, such as an
 /// operation-specific rejection or a response the client could not check,
 /// only when its responding node can be excluded. This does not change the
@@ -142,6 +184,13 @@ where
     // by that error rather than as a lack of nodes.
     let mut every_attempt_spared = true;
 
+    // Whether every attempt so far was answered with a proof signed by a quorum this client
+    // has no key for. When the last of them names a quorum another node named too, the
+    // request reports that the client's quorum source is behind, not a failed proof.
+    let mut every_attempt_lacked_a_quorum_key = true;
+    // Whether the last attempt that reached a node named a quorum another node named too.
+    let mut last_quorum_shared = false;
+
     loop {
         let mut result = future_factory_fn(current_settings).await;
         if let Err(error) = &mut result {
@@ -161,7 +210,21 @@ where
         {
             applied_settings.ban_failed_address = false;
         }
-        update_address_ban_status(address_list, &result, &applied_settings);
+        // An answer signed by a quorum this client has no key for bans its node only while
+        // no other node names the same quorum. `Some` for such an answer, with whether
+        // another node has named the quorum.
+        let quorum_shared = match &result {
+            Err(error) if applied_settings.ban_failed_address => {
+                error.address.as_ref().and_then(|address| {
+                    let reason = error.to_string();
+                    ban_unless_quorum_is_shared(address_list, address, &error.inner, reason)
+                })
+            }
+            _ => None,
+        };
+        if quorum_shared.is_none() {
+            update_address_ban_status(address_list, &result, &applied_settings);
+        }
 
         match result {
             Ok(response) => return Ok(response),
@@ -177,12 +240,17 @@ where
                         );
                         // Wrap the last meaningful error in NoAvailableAddresses, unless
                         // every attempt was spared, this one included: it reached no node,
-                        // rather than failing on the nodes it reached
-                        let inner = if every_attempt_spared
-                            && matches!(
-                                error.inner,
-                                Error::DapiClientError(DapiClientError::NoAvailableAddresses)
-                            ) {
+                        // rather than failing on the nodes it reached. The same when every
+                        // answer lacked a quorum key and the last one named a quorum another
+                        // node named too: the quorum source is behind, whatever banned the
+                        // other nodes.
+                        let reached_no_node = matches!(
+                            error.inner,
+                            Error::DapiClientError(DapiClientError::NoAvailableAddresses)
+                        );
+                        let inner = if (every_attempt_spared && reached_no_node)
+                            || (every_attempt_lacked_a_quorum_key && last_quorum_shared)
+                        {
                             prev_error.inner.into_exhausted_error()
                         } else {
                             Error::NoAvailableAddressesToRetry(Box::new(prev_error.inner))
@@ -198,7 +266,13 @@ where
                     return Err(error);
                 }
 
-                every_attempt_spared &= error.inner.spares_responder();
+                // An attempt whose lower layer failed on other nodes first, and may have
+                // banned them, did not fail only on answers that spare their node.
+                every_attempt_spared &= error.inner.spares_responder() && error.retries == 0;
+                // Transport failures before the attempt's answer do not change what the answer
+                // was, so they do not clear this.
+                every_attempt_lacked_a_quorum_key &= quorum_shared.is_some();
+                last_quorum_shared = quorum_shared == Some(true);
 
                 // Count requests sent in this attempt
                 let requests_sent = error.retries + 1;
@@ -222,7 +296,11 @@ where
                     );
                     let mut final_error = error;
                     final_error.retries = total_retries;
-                    if every_attempt_spared {
+                    // A quorum only this attempt's node has named says nothing about the
+                    // client's quorum source.
+                    if every_attempt_spared
+                        || (every_attempt_lacked_a_quorum_key && quorum_shared == Some(true))
+                    {
                         final_error.inner = final_error.inner.into_exhausted_error();
                     }
                     return Err(final_error);
@@ -459,6 +537,90 @@ mod test {
         assert!(!address_list.is_banned(&node), "the node is not banned");
     }
 
+    /// On a network proven to run a protocol version newer than this build knows, answers the
+    /// build cannot verify leave their nodes unbanned, and a request whose every attempt ends
+    /// so reads as a configuration error that names the update, not as a failed proof.
+    #[tokio::test]
+    async fn should_report_unverifiable_answers_of_a_newer_network_as_a_configuration_error() {
+        let mut address_list = AddressList::default();
+        let nodes: Vec<rs_dapi_client::Address> = (1..=3)
+            .map(|port| format!("http://localhost:{port}").parse().unwrap())
+            .collect();
+        for node in &nodes {
+            address_list.add(node.clone());
+        }
+        let settings = RequestSettings {
+            retries: Some(2),
+            ban_failed_address: Some(true),
+            ..Default::default()
+        };
+        let call_count = AtomicUsize::new(0);
+        let closure = |_settings: RequestSettings| {
+            let node = nodes[call_count.fetch_add(1, Ordering::Relaxed)].clone();
+            async move {
+                Err::<rs_dapi_client::ExecutionResponse<()>, _>(ExecutionError {
+                    possibly_accepted: false,
+                    inner: newer_network_answer(),
+                    retries: 0,
+                    address: Some(node),
+                })
+            }
+        };
+
+        let error = retry(&address_list, settings, closure)
+            .await
+            .expect_err("no answer can be verified");
+
+        assert!(
+            matches!(&error.inner, Error::Config(reason) if reason.contains("update the SDK")),
+            "{:?}",
+            error.inner
+        );
+        assert_eq!(call_count.load(Ordering::Relaxed), 3);
+        for node in &nodes {
+            assert!(!address_list.is_banned(node), "{node} is not banned");
+        }
+    }
+
+    /// A node spared the ban still leaves the request's rotation: with one node in use and
+    /// one standing by, the retry asks the other node, and neither is banned.
+    #[tokio::test]
+    async fn should_ask_another_node_after_an_answer_that_spares_its_node() {
+        let mut address_list = AddressList::default().with_active_set_size(1);
+        for port in 1..=2 {
+            address_list.add(format!("http://localhost:{port}").parse().unwrap());
+        }
+        let settings = RequestSettings {
+            retries: Some(1),
+            ban_failed_address: Some(true),
+            ..Default::default()
+        };
+        let asked = std::sync::Mutex::new(Vec::new());
+        let closure = |_settings: RequestSettings| {
+            let node = address_list.get_live_address().expect("a live node");
+            asked.lock().expect("asked lock").push(node.clone());
+            async move {
+                Err::<rs_dapi_client::ExecutionResponse<()>, _>(ExecutionError {
+                    possibly_accepted: false,
+                    inner: newer_network_answer(),
+                    retries: 0,
+                    address: Some(node),
+                })
+            }
+        };
+
+        retry(&address_list, settings, closure)
+            .await
+            .expect_err("no answer can be read");
+
+        let asked = asked.into_inner().expect("asked lock");
+        assert_eq!(asked.len(), 2);
+        assert_ne!(asked[0], asked[1], "the retry asks the other node");
+        for node in &asked {
+            assert!(!address_list.is_banned(node), "{node} is not banned");
+        }
+    }
+
     /// A request that also failed in other ways does not end as a configuration error: only
     /// a request whose every attempt was answered at an older protocol version does.
     #[tokio::test]
@@ -505,6 +667,49 @@ mod test {
             error.inner
         );
         assert_eq!(call_count.load(Ordering::Relaxed), 2);
+    }
+
+    fn newer_network_answer() -> Error {
+        Error::StaleNode(StaleNodeError::NewerProtocolVersion {
+            supported_protocol_version: 15,
+            network_protocol_version: 16,
+            error: Box::new(drive_proof_verifier::Error::ProtocolError {
+                error: "unexpected variant".to_string(),
+            }),
+        })
+    }
+
+    /// An attempt whose lower layer first failed on other nodes, and may have banned them,
+    /// did not fail only on answers that spare their node: the request then ends with its
+    /// last error as it is, not as a configuration error.
+    #[tokio::test]
+    async fn should_report_a_spared_answer_as_is_when_its_attempt_failed_on_other_nodes_first() {
+        for spared in [newer_network_answer, protocol_version_answer] {
+            let address_list = AddressList::default();
+            let settings = RequestSettings {
+                retries: Some(1),
+                ..Default::default()
+            };
+            let closure = |_settings: RequestSettings| async move {
+                Err::<rs_dapi_client::ExecutionResponse<()>, _>(ExecutionError {
+                    possibly_accepted: false,
+                    inner: spared(),
+                    // One transport failure on another node before this answer.
+                    retries: 1,
+                    address: Some("http://localhost:2".parse().unwrap()),
+                })
+            };
+
+            let error = retry(&address_list, settings, closure)
+                .await
+                .expect_err("no attempt succeeds");
+
+            assert!(
+                matches!(error.inner, Error::StaleNode(_)),
+                "{:?}",
+                error.inner
+            );
+        }
     }
 
     fn protocol_version_answer() -> Error {
@@ -726,6 +931,56 @@ mod test {
         );
     }
 
+    /// A wait that timed out is held against its node only when a node has answered since the
+    /// last attempt without an answer. A client that has lost its network times out on every
+    /// node, and they are only set aside for a few seconds.
+    #[tokio::test]
+    async fn should_only_set_nodes_aside_when_every_wait_times_out() {
+        let mut list = AddressList::new();
+        for port in 1..=4 {
+            list.add(format!("http://127.0.0.1:{port}").parse().expect("address"));
+        }
+        let closure = |_settings: RequestSettings| {
+            let node = list.get_live_address();
+            async move {
+                Err::<rs_dapi_client::ExecutionResponse<()>, _>(match node {
+                    Some(node) => ExecutionError {
+                        possibly_accepted: false,
+                        inner: Error::TimeoutReached(Duration::from_secs(1), "wait".to_string()),
+                        retries: 0,
+                        address: Some(node),
+                    },
+                    None => ExecutionError {
+                        possibly_accepted: false,
+                        inner: Error::DapiClientError(DapiClientError::NoAvailableAddresses),
+                        retries: 0,
+                        address: None,
+                    },
+                })
+            }
+        };
+        let settings = RequestSettings {
+            retries: Some(10),
+            ..RequestSettings::default()
+        };
+
+        retry(&list, settings, closure)
+            .await
+            .expect_err("no node answers in time");
+
+        let bans = list.ban_info();
+        let latest = bans
+            .iter()
+            .filter_map(|info| info.banned_until)
+            .max()
+            .expect("every node was asked");
+        assert_eq!(bans.iter().filter(|info| info.banned).count(), 4);
+        assert!(
+            latest <= chrono::Utc::now() + chrono::Duration::seconds(5),
+            "set aside for seconds, not banned on the ladder: {bans:#?}"
+        );
+    }
+
     /// Test that if we get "no available addresses" on the first call (no previous error),
     /// we still return it as-is (not wrapped).
     #[tokio::test]
@@ -807,5 +1062,414 @@ mod submission_history_tests {
                 "already in chain"
             }));
         }
+    }
+}
+
+/// A proof signed by a quorum the client has no key for: which nodes are banned for it, and
+/// how the request ends.
+#[cfg(test)]
+mod quorum_without_key_tests {
+    use super::*;
+    use rs_dapi_client::ExecutionError;
+
+    /// What an answer ends with when it names a quorum this client's quorum source does not
+    /// list, as the trusted provider of the mobile and browser SDKs reports it.
+    fn names_unlisted_quorum(quorum_hash: [u8; 32]) -> Error {
+        Error::Proof(drive_proof_verifier::Error::QuorumKeyUnavailable {
+            quorum_type: 107,
+            quorum_hash,
+            core_chain_locked_height: 5232,
+            error: ContextProviderError::InvalidQuorum(format!(
+                "Quorum not found in cache for hash: {}",
+                hex::encode(quorum_hash)
+            )),
+        })
+    }
+
+    fn nodes(count: u16) -> AddressList {
+        let mut list = AddressList::new();
+        for port in 1..=count {
+            list.add(format!("http://127.0.0.1:{port}").parse().expect("address"));
+        }
+        list
+    }
+
+    /// One request whose every attempt is answered by the next live node with `answer`.
+    async fn request_answered_with(
+        list: &AddressList,
+        answer: impl Fn(&rs_dapi_client::Address) -> Result<(), Error>,
+        settings: RequestSettings,
+    ) -> ExecutionResult<(), Error> {
+        let closure = |_settings: RequestSettings| {
+            let attempt = match list.get_live_address() {
+                Some(node) => match answer(&node) {
+                    Ok(()) => Ok(rs_dapi_client::ExecutionResponse {
+                        inner: (),
+                        retries: 0,
+                        address: node,
+                    }),
+                    Err(inner) => Err(ExecutionError {
+                        possibly_accepted: false,
+                        inner,
+                        retries: 0,
+                        address: Some(node),
+                    }),
+                },
+                None => Err(ExecutionError {
+                    possibly_accepted: false,
+                    inner: Error::DapiClientError(DapiClientError::NoAvailableAddresses),
+                    retries: 0,
+                    address: None,
+                }),
+            };
+            async move { attempt }
+        };
+        retry(list, settings, closure).await
+    }
+
+    const FIVE_RETRIES: RequestSettings = RequestSettings {
+        retries: Some(5),
+        ..RequestSettings::default()
+    };
+
+    fn banned(list: &AddressList) -> Vec<rs_dapi_client::AddressBanInfo> {
+        list.ban_info()
+            .into_iter()
+            .filter(|ban| ban.banned)
+            .collect()
+    }
+
+    /// Platform moves to a new quorum, and the client's quorum source does not list it for
+    /// some minutes. Every node's proof names that quorum, so every answer fails the same
+    /// way. The nodes are honest and are not banned, and the request ends as a failure of
+    /// the quorum source, which it is.
+    #[tokio::test]
+    async fn should_not_ban_nodes_that_name_the_same_unlisted_quorum() {
+        let list = nodes(13);
+        let quorum = [0x5c; 32];
+
+        for request in 0..3 {
+            let error = request_answered_with(
+                &list,
+                |_node| Err(names_unlisted_quorum(quorum)),
+                FIVE_RETRIES,
+            )
+            .await
+            .expect_err("no answer can be verified yet");
+
+            assert!(
+                matches!(
+                    &error.inner,
+                    Error::ContextProviderError(ContextProviderError::QuorumSourceUnavailable(
+                        reason
+                    )) if reason.contains(&hex::encode(quorum)) && reason.contains("107")
+                ),
+                "request {request} ends as a failure of the quorum source: {:?}",
+                error.inner
+            );
+            assert!(!error.can_retry());
+            assert_eq!(error.retries, 6, "every attempt is made");
+            let bans = list.ban_info();
+            assert!(
+                bans.iter().all(|ban| !ban.banned && ban.ban_count == 0),
+                "request {request} left nodes banned: {bans:#?}"
+            );
+        }
+    }
+
+    /// A request with a single attempt cannot hear a second node, so the first node to name
+    /// the quorum is banned as a node that made it up would be. The next request reaches
+    /// another node, which names the same quorum, and the ban is taken back.
+    #[tokio::test]
+    async fn should_take_back_the_ban_of_the_first_node_once_a_second_names_the_same_quorum() {
+        let list = nodes(13);
+        let quorum = [0x5c; 32];
+        let single_attempt = RequestSettings {
+            retries: Some(0),
+            ..RequestSettings::default()
+        };
+        let ask = || {
+            request_answered_with(
+                &list,
+                |_node| Err(names_unlisted_quorum(quorum)),
+                single_attempt,
+            )
+        };
+
+        let first = ask().await.expect_err("no answer can be verified yet");
+        assert!(
+            matches!(first.inner, Error::Proof(_)),
+            "one node alone may have made the quorum up: {:?}",
+            first.inner
+        );
+        assert_eq!(banned(&list).len(), 1);
+
+        for _ in 0..12 {
+            let later = ask().await.expect_err("no answer can be verified yet");
+            assert!(
+                later.inner.is_quorum_source_unavailable(),
+                "{:?}",
+                later.inner
+            );
+            assert!(banned(&list).is_empty(), "{:#?}", list.ban_info());
+        }
+    }
+
+    /// A node that names a quorum no other node names is banned as before, the request is
+    /// answered by another node, and the liar climbs the ladder when it does it again.
+    #[tokio::test]
+    async fn should_keep_banning_a_node_that_alone_names_an_unlisted_quorum() {
+        let mut list = AddressList::with_settings(Duration::from_millis(50));
+        for port in 1..=4 {
+            list.add(format!("http://127.0.0.1:{port}").parse().expect("address"));
+        }
+        let liar = std::sync::Mutex::new(None::<rs_dapi_client::Address>);
+        let answer = |node: &rs_dapi_client::Address| {
+            let mut liar = liar.lock().expect("liar lock");
+            if *liar.get_or_insert_with(|| node.clone()) == *node {
+                Err(names_unlisted_quorum([0x99; 32]))
+            } else {
+                Ok(())
+            }
+        };
+
+        request_answered_with(&list, answer, FIVE_RETRIES)
+            .await
+            .expect("an honest node answers");
+        let liar_address = liar.lock().expect("liar lock").clone().expect("a liar");
+        let bans = banned(&list);
+        assert_eq!(bans.len(), 1, "{bans:#?}");
+        assert_eq!(bans[0].uri, liar_address.to_string());
+        assert_eq!(bans[0].ban_count, 1);
+        assert!(bans[0]
+            .reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("quorum key unavailable")));
+
+        // Honest answers in between do not clear it, and the ban grows when it lies again.
+        let mut asked = 0;
+        while list.ban_info().iter().all(|ban| ban.ban_count < 2) {
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            request_answered_with(&list, answer, FIVE_RETRIES)
+                .await
+                .expect("an honest node answers");
+            asked += 1;
+            assert!(asked < 200, "the liar was never asked again");
+        }
+        let bans = banned(&list);
+        assert_eq!(bans.len(), 1, "{bans:#?}");
+        assert_eq!(bans[0].uri, liar_address.to_string());
+        assert_eq!(bans[0].ban_count, 2);
+    }
+
+    /// Two nodes that name different quorums do not agree with each other: both are banned.
+    #[tokio::test]
+    async fn should_ban_nodes_that_name_different_unlisted_quorums() {
+        let list = nodes(3);
+        let named = std::sync::Mutex::new(0u8);
+        let answer = |_node: &rs_dapi_client::Address| {
+            let mut named = named.lock().expect("named lock");
+            *named += 1;
+            Err(names_unlisted_quorum([*named; 32]))
+        };
+
+        let error = request_answered_with(&list, answer, FIVE_RETRIES)
+            .await
+            .expect_err("no answer verifies");
+
+        assert!(
+            matches!(
+                &error.inner,
+                Error::NoAvailableAddressesToRetry(inner) if matches!(**inner, Error::Proof(_))
+            ),
+            "{:?}",
+            error.inner
+        );
+        assert_eq!(banned(&list).len(), 3);
+    }
+
+    /// The rule looks at the quorum, not at why this client has no key for it: a provider
+    /// that follows Core's quorums and has not reached the newest one yet reports the miss in
+    /// its own words, and nodes that agree are spared the same way.
+    #[tokio::test]
+    async fn should_not_ban_nodes_that_name_a_quorum_the_provider_has_not_synced_yet() {
+        let list = nodes(5);
+        let not_synced = || {
+            Error::Proof(drive_proof_verifier::Error::QuorumKeyUnavailable {
+                quorum_type: 106,
+                quorum_hash: [0x42; 32],
+                core_chain_locked_height: 900,
+                error: ContextProviderError::Generic(
+                    "quorum not found in the masternode list".to_string(),
+                ),
+            })
+        };
+
+        let error = request_answered_with(&list, |_node| Err(not_synced()), FIVE_RETRIES)
+            .await
+            .expect_err("no answer can be verified yet");
+
+        assert!(
+            error.inner.is_quorum_source_unavailable(),
+            "{:?}",
+            error.inner
+        );
+        assert!(banned(&list).is_empty(), "{:#?}", list.ban_info());
+    }
+
+    /// An attempt whose lower layer first failed over a node that gave no answer still ends
+    /// with an answer signed by the quorum. The request reports the quorum source as well.
+    #[tokio::test]
+    async fn should_report_the_quorum_source_after_attempts_that_failed_over_first() {
+        let list = nodes(4);
+        let closure = |_settings: RequestSettings| {
+            let node = list.get_live_address().expect("a live node");
+            async move {
+                Err::<rs_dapi_client::ExecutionResponse<()>, _>(ExecutionError {
+                    possibly_accepted: false,
+                    inner: names_unlisted_quorum([0x5c; 32]),
+                    // A transport failure on another node before this answer.
+                    retries: 1,
+                    address: Some(node),
+                })
+            }
+        };
+
+        let error = retry(&list, FIVE_RETRIES, closure)
+            .await
+            .expect_err("no answer can be verified yet");
+
+        assert!(
+            error.inner.is_quorum_source_unavailable(),
+            "{:?}",
+            error.inner
+        );
+    }
+
+    /// The request runs out of nodes after answers that named a quorum more than one node
+    /// names: other requests banned every node for something else meanwhile. It still
+    /// reports the quorum source, not a lack of nodes.
+    #[tokio::test]
+    async fn should_report_the_quorum_source_when_the_nodes_run_out() {
+        let list = nodes(3);
+        let answers = std::sync::atomic::AtomicUsize::new(0);
+        let answer = |_node: &rs_dapi_client::Address| {
+            // While the second node answers, with an answer that corroborates the first,
+            // other requests ban every node, the first one included.
+            if answers.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1 {
+                for ban in list.ban_info() {
+                    let node: rs_dapi_client::Address = ban.uri.parse().expect("address");
+                    list.ban_with_reason(&node, Some("does not answer".to_string()));
+                }
+            }
+            Err(names_unlisted_quorum([0x5c; 32]))
+        };
+
+        let error = request_answered_with(&list, answer, FIVE_RETRIES)
+            .await
+            .expect_err("no answer can be verified yet");
+
+        assert_eq!(answers.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert!(
+            error.inner.is_quorum_source_unavailable(),
+            "{:?}",
+            error.inner
+        );
+        assert!(!error.can_retry());
+    }
+
+    /// A lone node that names a quorum, then no node left: that node may have made the
+    /// quorum up, so the request ends with its failed proof, wrapped as before.
+    #[tokio::test]
+    async fn should_report_the_failed_proof_when_a_lone_node_runs_the_nodes_out() {
+        let list = nodes(1);
+
+        let error = request_answered_with(
+            &list,
+            |_node| Err(names_unlisted_quorum([0x5c; 32])),
+            FIVE_RETRIES,
+        )
+        .await
+        .expect_err("no answer verifies");
+
+        assert!(
+            matches!(&error.inner, Error::NoAvailableAddressesToRetry(inner) if matches!(**inner, Error::Proof(_))),
+            "{:?}",
+            error.inner
+        );
+    }
+
+    /// Nodes that agree on a quorum of a type that signs Platform blocks on no network are
+    /// all banned: honest nodes never send one.
+    #[tokio::test]
+    async fn should_ban_nodes_that_agree_on_a_quorum_of_another_type() {
+        let list = nodes(3);
+        let lower_threshold = || {
+            Error::Proof(drive_proof_verifier::Error::QuorumKeyUnavailable {
+                quorum_type: 1,
+                quorum_hash: [0x5c; 32],
+                core_chain_locked_height: 5232,
+                error: ContextProviderError::InvalidQuorum(
+                    "quorum type 1 is not the Platform quorum".to_string(),
+                ),
+            })
+        };
+
+        let error = request_answered_with(&list, |_node| Err(lower_threshold()), FIVE_RETRIES)
+            .await
+            .expect_err("no answer verifies");
+
+        assert!(
+            matches!(&error.inner, Error::NoAvailableAddressesToRetry(inner) if matches!(**inner, Error::Proof(_))),
+            "{:?}",
+            error.inner
+        );
+        assert_eq!(banned(&list).len(), 3);
+    }
+
+    /// With banning turned off no node is banned for anything, and the request ends with the
+    /// error of its last answer as before.
+    #[tokio::test]
+    async fn should_leave_a_request_that_bans_no_node_as_it_was() {
+        let list = nodes(13);
+        let settings = RequestSettings {
+            ban_failed_address: Some(false),
+            ..FIVE_RETRIES
+        };
+
+        let error = request_answered_with(
+            &list,
+            |_node| Err(names_unlisted_quorum([0x5c; 32])),
+            settings,
+        )
+        .await
+        .expect_err("no answer can be verified yet");
+
+        assert!(matches!(error.inner, Error::Proof(_)), "{:?}", error.inner);
+        assert!(error.can_retry());
+        assert!(list.ban_info().iter().all(|ban| ban.ban_count == 0));
+    }
+
+    /// A proof that does not verify for any other reason says nothing about a quorum: its
+    /// node is banned however many nodes fail the same way.
+    #[tokio::test]
+    async fn should_keep_banning_every_node_whose_proof_does_not_verify() {
+        let list = nodes(3);
+        let forged = || {
+            Error::Proof(drive_proof_verifier::Error::InvalidSignature {
+                error: "signature does not match".to_string(),
+            })
+        };
+
+        let error = request_answered_with(&list, |_node| Err(forged()), FIVE_RETRIES)
+            .await
+            .expect_err("no answer verifies");
+
+        assert!(
+            matches!(error.inner, Error::NoAvailableAddressesToRetry(_)),
+            "{:?}",
+            error.inner
+        );
+        assert_eq!(banned(&list).len(), 3);
     }
 }

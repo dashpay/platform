@@ -1,4 +1,4 @@
-import { EventEmitter } from 'events';
+import { EventEmitter, once } from 'events';
 import fs from 'fs';
 import http from 'http';
 import path from 'path';
@@ -6,6 +6,29 @@ import { PACKAGE_ROOT_DIR } from '../../../src/constants.js';
 import createRpcClient from '../../../src/core/createRpcClient.js';
 
 describe('createRpcClient', () => {
+  it('should keep stdout clean when a bounded DKG RPC gets a non-JSON response before a valid one', async function it() {
+    let attempts = 0;
+    const expected = { active_dkgs: 0, next_dkg: 12 };
+    const server = http.createServer((req, res) => {
+      req.resume();
+      res.end(attempts++ === 0 ? '<html>temporary error</html>' : JSON.stringify({ result: expected, error: null }));
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const stdout = this.sinon.stub(process.stdout, 'write');
+    try {
+      const client = createRpcClient({ port: server.address().port }).withSignal(AbortSignal.timeout(1000));
+      await expect(client.quorum('dkginfo')).to.be.rejectedWith('Error Parsing JSON');
+      const { result } = await client.quorum('dkginfo');
+      expect(result).to.deep.equal(expected);
+      expect(stdout.called).to.equal(false);
+    } finally {
+      stdout.restore();
+      server.closeAllConnections();
+      server.close();
+    }
+  });
+
   it('should call getdeploymentinfo, where Core v24 reports platform activation', async function it() {
     // Recorded from Dash Core 24.0.0-rc.3 on regtest with testactivationheight=mn_rr@1000
     const deploymentInfo = JSON.parse(fs.readFileSync(

@@ -2,29 +2,39 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use rusqlite::{Connection, OptionalExtension};
 
+use dashcore::{Address, OutPoint, Txid};
 use dpp::prelude::Identifier;
+use key_wallet::account::AccountType;
+use key_wallet::managed_account::address_pool::AddressPoolType;
 use platform_wallet::changeset::{
-    ClientStartState, IdentityChangeSet, PersistenceCapabilities, PersistenceError,
-    PlatformWalletChangeSet, PlatformWalletPersistence,
+    ChainTruncation, ClientStartState, ClientWalletStartState, Merge, PersistenceCapabilities,
+    PersistenceError, PersistenceErrorKind, PlatformWalletChangeSet, PlatformWalletPersistence,
 };
+use platform_wallet::outbox::store::OutboxStoreError;
 use platform_wallet::wallet::identity::ManagedIdentity;
 use platform_wallet::wallet::platform_wallet::WalletId;
 
+use crate::parent_permissions::warn_on_insecure_ancestors;
 use crate::sqlite::backup::{self, BackupKind};
-use crate::sqlite::buffer::{Buffer, PendingWrites};
-use crate::sqlite::config::{FlushMode, LoadPolicy, SqlitePersisterConfig, Synchronous};
+use crate::sqlite::config::{LoadPolicy, SqlitePersisterConfig, Synchronous};
 use crate::sqlite::error::{AutoBackupOperation, WalletStorageError};
 use crate::sqlite::load_ctx::{LoadCtx, LoadDegradation, LoadSite};
+use crate::sqlite::outbox::{self, SqliteOutboxStore};
 use crate::sqlite::rehydrate::{
-    apply_persisted_core_state, build_wallet, restore_provider_platform_node_pool,
+    apply_persisted_core_state_with_stale_contacts, build_wallet,
+    extend_funding_pools_past_locks_on_chain,
 };
-use crate::sqlite::reports::{CommitReport, DeleteWalletReport};
+use crate::sqlite::reports::DeleteWalletReport;
 use crate::sqlite::schema;
-use crate::sqlite::util::permissions::{apply_secure_permissions, precreate_secure};
+use crate::sqlite::schema::asset_locks::IdentityRecipientAssignment;
+use crate::sqlite::schema::core_pool::{StaleContact, StaleContactAddresses};
+use crate::sqlite::util::permissions::{
+    apply_secure_permissions, create_owner_only_dirs, precreate_secure,
+};
 use crate::sqlite::util::safe_cast;
 
 /// Persisted-but-not-rehydrated areas, surfaced in the structured
@@ -132,7 +142,7 @@ pub fn prune_backups_in(
 
 /// Canonicalized paths held by a live [`SqlitePersister`] in this process.
 /// Refusing a second in-process open ([`WalletStorageError::AlreadyOpen`])
-/// prevents two handles with independent buffers diverging; cross-process
+/// keeps one connection, and so one order of writes, per database; cross-process
 /// peers are handled by SQLite's own EXCLUSIVE locking.
 fn open_path_registry() -> &'static Mutex<HashSet<PathBuf>> {
     static REGISTRY: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
@@ -232,21 +242,16 @@ pub struct SqlitePersister {
     // acceptable for the current per-wallet workload; a read-only pool is
     // the planned follow-up if read contention becomes measurable.
     conn: Arc<Mutex<Connection>>,
-    buffer: Buffer,
     /// What the most recent `load()` tolerated. Replaced per `load()`, so
     /// a repaired database that reloads clean reports clean.
     last_load_degradation: Mutex<LoadDegradation>,
-    /// Test-only one-shot injector for `flush_inner`.
+    /// The pending operation store of this database, once it was asked for.
+    /// One per persister: opening it drops what was recorded and never
+    /// dispatched, which a second one would do to the first one's records.
+    pending_operations: Mutex<Option<Arc<SqliteOutboxStore>>>,
+    /// Test-only one-shot failure of the next changeset written.
     #[cfg(any(test, feature = "__test-helpers"))]
-    primed_flush_error: Mutex<Option<WalletStorageError>>,
-    /// Test-only one-shot injector for `delete_wallet`'s pre-flush phase.
-    #[cfg(any(test, feature = "__test-helpers"))]
-    primed_pre_flush_error: Mutex<Option<WalletStorageError>>,
-    /// Test-only rendezvous fired between `store()`'s buffer merge and
-    /// its flush, so a test can drive another flusher at that seam
-    /// instead of racing for it.
-    #[cfg(any(test, feature = "__test-helpers"))]
-    store_flush_seam: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    primed_store_error: Mutex<Option<WalletStorageError>>,
 }
 
 impl SqlitePersister {
@@ -261,8 +266,6 @@ impl SqlitePersister {
     /// - [`WalletStorageError::Io`] (kind `NotFound`) — the parent of
     ///   `config.path` does not exist. The persister refuses to create
     ///   parent directories silently.
-    /// - [`WalletStorageError::InsecureParentDir`] — a database ancestor has
-    ///   unsafe replacement permissions or ownership on Unix.
     /// - [`WalletStorageError::ForeignKeysNotEnforced`] — the linked
     ///   SQLite build silently ignores `PRAGMA foreign_keys = ON`
     ///   (no FK support compiled in).
@@ -313,14 +316,7 @@ impl SqlitePersister {
                 format!("database parent directory not found: {}", parent.display()),
             )));
         }
-        crate::parent_permissions::check_parent_perms(parent).map_err(|error| match error {
-            crate::parent_permissions::ParentPermissionsError::Io(source) => {
-                WalletStorageError::Io(source)
-            }
-            crate::parent_permissions::ParentPermissionsError::Insecure { ancestor, reason } => {
-                WalletStorageError::InsecureParentDir { ancestor, reason }
-            }
-        })?;
+        warn_on_insecure_ancestors("database", parent);
 
         // Claim the path BEFORE anything touches the file. The registry exists
         // to stop two handles diverging, and the most destructive thing an
@@ -394,7 +390,7 @@ impl SqlitePersister {
             )?;
         }
 
-        let _report = crate::sqlite::migrations::run_for_open(&mut conn)?;
+        let _report = crate::sqlite::migrations::run_for_open(&mut conn, config.load_policy)?;
 
         // The open succeeded, so the claim passes to the persister, whose
         // `Drop` releases it.
@@ -404,14 +400,10 @@ impl SqlitePersister {
             config,
             registered_path,
             conn: Arc::new(Mutex::new(conn)),
-            buffer: Buffer::new(),
             last_load_degradation: Mutex::new(LoadDegradation::default()),
+            pending_operations: Mutex::new(None),
             #[cfg(any(test, feature = "__test-helpers"))]
-            primed_flush_error: Mutex::new(None),
-            #[cfg(any(test, feature = "__test-helpers"))]
-            primed_pre_flush_error: Mutex::new(None),
-            #[cfg(any(test, feature = "__test-helpers"))]
-            store_flush_seam: Mutex::new(None),
+            primed_store_error: Mutex::new(None),
         })
     }
 
@@ -431,10 +423,54 @@ impl SqlitePersister {
         &self,
         operation: &'static str,
     ) -> Result<(), WalletStorageError> {
-        if self.config.load_policy == LoadPolicy::Recovery {
+        // One predicate for enforcement and for the capability the manager
+        // reads before its own housekeeping writes.
+        if self.refuses_writes() {
             return Err(WalletStorageError::ReadOnlyRecoveryMode { operation });
         }
         Ok(())
+    }
+
+    /// The pending operation store of this database: where a wallet manager
+    /// built over this persister keeps the operations it sent and does not
+    /// know the outcome of
+    /// (`PlatformWalletManager::with_pending_operation_store`), so that they
+    /// are still known after a restart.
+    ///
+    /// Every call returns the same store. The first one opens it, which
+    /// drops the operations an earlier process recorded and never
+    /// dispatched and the closed ones past their retention. Its writes are
+    /// synced to disk before they return, whatever
+    /// [`SqlitePersisterConfig::synchronous`] is. [`delete_wallet`] removes
+    /// the wallet's pending operations with the rest of its rows.
+    ///
+    /// The store uses this persister's connection and does not keep the
+    /// database open: once the persister is dropped, every call of the store
+    /// answers [`OutboxStoreError::Storage`].
+    ///
+    /// # Errors
+    ///
+    /// [`OutboxStoreError::Storage`] in [`LoadPolicy::Recovery`], which
+    /// writes nothing, and when the database refuses the opening write.
+    ///
+    /// [`delete_wallet`]: Self::delete_wallet
+    pub fn pending_operation_store(&self) -> Result<Arc<SqliteOutboxStore>, OutboxStoreError> {
+        let refused = |error: WalletStorageError| OutboxStoreError::Storage(error.to_string());
+        self.ensure_writable("pending_operation_store")
+            .map_err(refused)?;
+        let mut opened = self
+            .pending_operations
+            .lock()
+            .map_err(|_| refused(WalletStorageError::LockPoisoned))?;
+        if let Some(store) = opened.as_ref() {
+            return Ok(Arc::clone(store));
+        }
+        let store = Arc::new(SqliteOutboxStore::open(
+            Arc::downgrade(&self.conn),
+            self.config.synchronous,
+        )?);
+        *opened = Some(Arc::clone(&store));
+        Ok(store)
     }
 
     /// What the most recent [`load`](PlatformWalletPersistence::load)
@@ -444,9 +480,10 @@ impl SqlitePersister {
     /// database restored from a backup and reloaded clean reports clean. A
     /// `load()` that returns `Err` leaves it empty — the error is the
     /// verdict there, not a partial tally.
-    /// [`load_unowned_identities`](Self::load_unowned_identities) *adds*
-    /// into the current snapshot, so its counts read as "since the last
-    /// `load()`". Reading does not clear. The point read
+    /// [`load_unowned_identities`](Self::load_unowned_identities) and
+    /// [`asset_lock_status`](Self::asset_lock_status) *add* into the current
+    /// snapshot, so their counts read as "since the last `load()`". Reading
+    /// does not clear. The point read
     /// [`get_core_tx_record`](PlatformWalletPersistence::get_core_tx_record)
     /// is the exception: its tolerated drift is logged and never tallied,
     /// because one read per transaction folded into a per-load snapshot
@@ -575,17 +612,9 @@ impl SqlitePersister {
             .parent()
             .filter(|path| !path.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."));
-        crate::parent_permissions::check_parent_perms(parent).map_err(|error| match error {
-            crate::parent_permissions::ParentPermissionsError::Io(source) => {
-                WalletStorageError::Io(source)
-            }
-            crate::parent_permissions::ParentPermissionsError::Insecure { ancestor, reason } => {
-                WalletStorageError::InsecureParentDir { ancestor, reason }
-            }
-        })?;
 
         // Refuse to overwrite a database a live persister in this process is
-        // still holding open: that handle's buffer/connection would silently
+        // still holding open: that handle's connection would silently
         // diverge from the restored bytes. Canonicalize to match how `open()`
         // registers the path (symlinks / `.`-segments resolve to one key); a
         // not-yet-existing dest can't be open, so the fallback path is fine.
@@ -634,6 +663,38 @@ impl SqlitePersister {
         prune_backups_in(dir, policy)
     }
 
+    /// One asset lock's persisted status by outpoint, `Consumed` rows
+    /// included, or `None` when `wallet_id` stored none for it.
+    ///
+    /// `load()` does not rehydrate a consumed lock without an operation ID,
+    /// so a lock missing from the live wallet after a reopen may have been
+    /// spent or never stored here;
+    /// this read tells them apart. A wallet delete removes every row, so a
+    /// re-imported wallet reads `None` for locks it held before.
+    ///
+    /// Status drift between the typed column and the lifecycle blob follows
+    /// the load policy: under [`LoadPolicy::Strict`] it is
+    /// [`WalletStorageError::AssetLockStatusMismatch`]; under
+    /// [`LoadPolicy::Recovery`] the read returns the reconciled status
+    /// (consumption is sticky) and *adds* one `AssetLockStatusDrift` to
+    /// [`last_load_degradation`](Self::last_load_degradation). The tally
+    /// counts reads, not rows: reading the same drifted lock again counts it
+    /// again.
+    pub fn asset_lock_status(
+        &self,
+        wallet_id: &WalletId,
+        outpoint: &dashcore::OutPoint,
+    ) -> Result<
+        Option<platform_wallet::wallet::asset_lock::tracked::AssetLockStatus>,
+        WalletStorageError,
+    > {
+        let conn = self.conn()?;
+        let ctx = LoadCtx::new(self.config.load_policy);
+        let status = schema::asset_locks::status_of(&conn, wallet_id, outpoint, &ctx)?;
+        self.merge_load_degradation(ctx.degradation());
+        Ok(status)
+    }
+
     /// Read every identity that belongs to NO wallet, each already
     /// carrying its own persisted public keys.
     ///
@@ -652,10 +713,10 @@ impl SqlitePersister {
     /// some wallet's bucket. That also keeps them out of any
     /// wallet-scoped changeset, which matters — an unowned identity that
     /// entered a wallet's changeset would be claimed by that wallet on
-    /// the next flush via the `identities` orphan-promotion upsert.
+    /// the next store via the `identities` orphan-promotion upsert.
     ///
     /// Write these back through a persister scoped to the all-zero
-    /// sentinel, the write counterpart of this read; flushing them under
+    /// sentinel, the write counterpart of this read; storing them under
     /// a real wallet's scope is what promotes them.
     ///
     /// Keys are folded in exactly as `load()` does for wallet-owned
@@ -730,13 +791,6 @@ impl SqlitePersister {
     /// `BEGIN EXCLUSIVE`, so under concurrent cross-process access the
     /// rollback point may miss writes a peer committed in between. Callers
     /// must serialize delete intent across processes.
-    ///
-    /// # Racing stores
-    ///
-    /// A `store(wallet_id, ...)` racing this call is **discarded** after
-    /// the delete commits — it may return `Ok(())` (Manual mode buffers
-    /// it) but a post-commit re-drain removes it. Synchronize at the
-    /// caller layer if you need other semantics.
     pub fn delete_wallet(
         &self,
         wallet_id: WalletId,
@@ -769,27 +823,6 @@ impl SqlitePersister {
         // cross-process peers are excluded by `BEGIN EXCLUSIVE` below.
         let mut conn = self.conn()?;
 
-        // Drain the buffer so a later flush can't resurrect the wallet and
-        // so a buffer-only wallet still counts as existing. Held in
-        // `drained_slot` and consumed only after commit.
-        let drained = self.buffer.take_for_flush(&wallet_id)?;
-        let had_buffered = drained.is_some();
-        let drained_slot: std::cell::Cell<Option<PendingWrites>> = std::cell::Cell::new(drained);
-
-        // Any pre-commit failure must restore the changeset so a delete
-        // that didn't happen doesn't lose pending writes.
-        let restore_buffer = |slot: &std::cell::Cell<Option<PendingWrites>>| {
-            if let Some(cs) = slot.take() {
-                if let Err(e) = self.buffer.restore(wallet_id, cs) {
-                    tracing::error!(
-                        wallet_id = %hex::encode(wallet_id),
-                        error_kind = e.error_kind_str(),
-                        "buffer restore failed during delete_wallet error path — changeset lost"
-                    );
-                }
-            }
-        };
-
         // Erase rather than merely unlink for the whole delete window. The
         // cascade releases whole pages to the freelist, and the steady-state
         // `FAST` setting does not clear those — only `ON` does. Raised here
@@ -800,7 +833,7 @@ impl SqlitePersister {
         let result: Result<DeleteWalletReport, WalletStorageError> = (|| {
             // Existence check before backup so we don't snapshot for an
             // unknown wallet.
-            let exists_pre_flush = conn
+            let exists = conn
                 .query_row(
                     "SELECT 1 FROM wallets WHERE wallet_id = ?1",
                     rusqlite::params![wallet_id.as_slice()],
@@ -808,73 +841,10 @@ impl SqlitePersister {
                 )
                 .optional()?
                 .is_some();
-            if !had_buffered && !exists_pre_flush {
+            // A wallet whose row never reached the disk can still have
+            // pending operations.
+            if !exists && !outbox::wallet_has_rows(&conn, wallet_id)? {
                 return Err(WalletStorageError::WalletNotFound { wallet_id });
-            }
-
-            // Test-only injector to fail the pre-flush below.
-            #[cfg(any(test, feature = "__test-helpers"))]
-            let primed_pre_flush_error = self.consume_primed_pre_flush_error();
-
-            // Flush the drained buffer (its own EXCLUSIVE tx) BEFORE
-            // `run_auto_backup` so the snapshot includes pending writes;
-            // otherwise rollback-from-backup can't recover them. The backup
-            // must precede the cascade's `BEGIN EXCLUSIVE` because
-            // `Backup::new` deadlocks if the source holds an active write tx.
-            // Applying a changeset outside `store()` is safe here because
-            // `identities::apply_upserts` re-runs the slot check in this very tx.
-            if let Some(cs) = drained_slot.take() {
-                #[cfg(any(test, feature = "__test-helpers"))]
-                if let Some(primed) = primed_pre_flush_error {
-                    drained_slot.set(Some(cs));
-                    return Err(primed);
-                }
-                let pre_flush_tx = match conn
-                    .transaction_with_behavior(rusqlite::TransactionBehavior::Exclusive)
-                {
-                    Ok(tx) => tx,
-                    Err(e) => {
-                        drained_slot.set(Some(cs));
-                        return Err(WalletStorageError::Sqlite(e));
-                    }
-                };
-                match apply_pending_writes_to_tx(&pre_flush_tx, &wallet_id, &cs) {
-                    Ok(()) => {
-                        if let Err(e) = pre_flush_tx.commit() {
-                            drained_slot.set(Some(cs));
-                            return Err(WalletStorageError::Sqlite(e));
-                        }
-                    }
-                    // An identity-slot collision means these pending
-                    // writes can never be persisted, so keeping them
-                    // would make the wallet undeletable — the one state
-                    // a user most wants gone. Proceed with the delete;
-                    // they name only this wallet, whose rows are about
-                    // to go. They are dropped after the cascade COMMITS,
-                    // not here: every step below can still fail, and a
-                    // wallet that survives the failure keeps its staged
-                    // writes. Every other constraint failure (FK, CHECK,
-                    // UNIQUE, NOT NULL) describes corruption elsewhere
-                    // in the schema and aborts the delete below.
-                    Err(
-                        e @ (WalletStorageError::IdentityIndexConflict { .. }
-                        | WalletStorageError::WalletlessIdentityIndex { .. }),
-                    ) => {
-                        let _ = pre_flush_tx.rollback();
-                        tracing::warn!(
-                            wallet_id = %hex::encode(wallet_id),
-                            error_kind = e.error_kind_str(),
-                            pending_field_count = populated_field_count(&cs),
-                            "pending writes violate a storage invariant and cannot be persisted — the delete proceeds and discards them once it commits"
-                        );
-                        drained_slot.set(Some(cs));
-                    }
-                    Err(e) => {
-                        let _ = pre_flush_tx.rollback();
-                        drained_slot.set(Some(cs));
-                        return Err(e);
-                    }
-                }
             }
 
             let backup_path = if skip_backup {
@@ -913,30 +883,10 @@ impl SqlitePersister {
             // triggers reap the `meta_*` rows (the completeness test
             // asserts nothing survives).
             crate::sqlite::schema::wallets::delete(&tx, &wallet_id)?;
-            tx.commit()?;
-            // The wallet is gone, so anything still staged for it — a
-            // changeset the carve-out above could not persist — dies
-            // here rather than being restored to a buffer no flush could
-            // ever drain.
-            drop(drained_slot.take());
-            // Discard any changeset a Manual-mode store buffered during the
-            // delete window — the wallet is gone.
-            match self.buffer.take_for_flush(&wallet_id) {
-                Ok(Some(_late)) => tracing::warn!(
-                    wallet_id = %hex::encode(wallet_id),
-                    "discarded racing buffered changeset after delete_wallet commit"
-                ),
-                Ok(None) => {}
-                // The delete itself already committed, so this still returns
-                // Ok — but a poisoned buffer mutex here is a signal every
-                // later store/flush on this persister will hit, so log it at
-                // the same level as the file's other LockPoisoned sites.
-                Err(e) => tracing::error!(
-                    wallet_id = %hex::encode(wallet_id),
-                    error_kind = e.error_kind_str(),
-                    "buffer mutex poisoned draining racing changeset after delete_wallet commit"
-                ),
-            }
+            // The trigger on the wallet's row removes its pending
+            // operations; a wallet with no row has them removed here.
+            outbox::purge_wallet_rows(&tx, wallet_id)?;
+            tx.commit().map_err(WalletStorageError::from_commit)?;
             Ok(DeleteWalletReport {
                 wallet_id,
                 backup_path,
@@ -944,80 +894,13 @@ impl SqlitePersister {
         })();
 
         restore_secure_delete_steady_state(&conn, wallet_id);
-
-        if result.is_err() {
-            restore_buffer(&drained_slot);
-        }
         result
     }
 
-    /// Flush every dirty wallet regardless of flush mode — the only way
-    /// `Manual` writes become durable, and the retry path for transient
-    /// `Immediate`-mode failures left in the buffer. "Durable" means across
-    /// application crash (WAL + `synchronous=NORMAL`); use
-    /// [`Synchronous::Full`](crate::Synchronous) for power-loss durability.
-    ///
-    /// Continues past per-wallet failures: each outcome lands on the
-    /// [`CommitReport`] (`succeeded` / `failed`), and `still_pending` fills
-    /// only when a `LockPoisoned` short-circuit skips the rest. Returns
-    /// `Err` only when enumerating the dirty set itself fails.
-    pub fn commit_writes(&self) -> Result<CommitReport, PersistenceError> {
-        self.commit_writes_inner()
-    }
-
-    fn commit_writes_inner(&self) -> Result<CommitReport, PersistenceError> {
-        // Before the report is built: a blocked commit is an `Err`, never a
-        // `CommitReport` a caller could mistake for "nothing to do".
-        self.ensure_writable("commit_writes")
-            .map_err(PersistenceError::from)?;
-        self.ensure_connection_usable()
-            .map_err(PersistenceError::from)?;
-        let mut report = CommitReport {
-            succeeded: Vec::new(),
-            failed: Vec::new(),
-            still_pending: Vec::new(),
-        };
-        // Even in `Immediate` mode the buffer can be non-empty: a transient
-        // `store()` failure re-merges the changeset, and only this drains
-        // it regardless of flush mode.
-        let dirty = self
-            .buffer
-            .dirty_wallets()
-            .map_err(PersistenceError::from)?;
-        let mut iter = dirty.into_iter();
-        while let Some(id) = iter.next() {
-            match self.flush_inner(&id) {
-                Ok(()) => report.succeeded.push(id),
-                Err(PersistenceError::LockPoisoned) => {
-                    // Mutex is gone; record this as failed and the rest as
-                    // never-attempted instead of hammering them.
-                    report.failed.push((id, PersistenceError::LockPoisoned));
-                    report.still_pending.extend(iter);
-                    return Ok(report);
-                }
-                Err(e) => report.failed.push((id, e)),
-            }
-        }
-        Ok(report)
-    }
-
-    /// Lock the write connection.
     pub(crate) fn conn(&self) -> Result<MutexGuard<'_, Connection>, WalletStorageError> {
-        match self.conn.lock() {
-            Ok(conn) => Ok(conn),
-            Err(_) => {
-                self.buffer.discard_all()?;
-                Err(WalletStorageError::LockPoisoned)
-            }
-        }
-    }
-
-    fn ensure_connection_usable(&self) -> Result<(), WalletStorageError> {
-        if self.conn.is_poisoned() {
-            self.buffer.discard_all()?;
-            return Err(WalletStorageError::LockPoisoned);
-        }
-        Ok(())
+        self.conn
+            .lock()
+            .map_err(|_| WalletStorageError::LockPoisoned)
     }
 
     // The `__test-helpers` feature uses Cargo's `__` prefix convention:
@@ -1038,293 +921,79 @@ impl SqlitePersister {
         &self.config
     }
 
-    fn flush_inner(&self, wallet_id: &WalletId) -> Result<(), PersistenceError> {
-        self.ensure_writable("flush")
-            .map_err(PersistenceError::from)?;
-        // Hold the connection across the take, the write AND the
-        // restore-on-failure. In between, the changeset is in neither
-        // the buffer nor the database, and a `store` probing that window
-        // would read a free slot that is not free. Taking the connection
-        // first denies it the window: `store` needs the same lock to
-        // check an identity write. Locking it also subsumes the
-        // `ensure_connection_usable` poison check.
-        let mut conn = self.conn().map_err(PersistenceError::from)?;
-        self.flush_locked(&mut conn, wallet_id)
-    }
-
-    /// Drain and write `wallet_id`'s buffered changeset under a
-    /// connection the caller already holds.
-    ///
-    /// Split out of [`flush_inner`](Self::flush_inner) so an
-    /// `Immediate`-mode `store` can span its merge and its flush with
-    /// ONE guard: `self.conn()` is not reentrant, so a `store` holding
-    /// the connection cannot call `flush_inner`.
-    fn flush_locked(
-        &self,
-        conn: &mut Connection,
-        wallet_id: &WalletId,
-    ) -> Result<(), PersistenceError> {
-        let cs = self
-            .buffer
-            .take_for_flush(wallet_id)
-            .map_err(PersistenceError::from)?;
-        let Some(cs) = cs else { return Ok(()) };
-
-        // Test-only injector: surface a primed failure without touching SQL.
-        #[cfg(any(test, feature = "__test-helpers"))]
-        if let Some(injected) = self.consume_primed_flush_error() {
-            return self.handle_flush_error(wallet_id, cs, injected);
-        }
-
-        match write_changeset_in_one_tx(conn, wallet_id, &cs) {
-            Ok(()) => Ok(()),
-            Err(e) => self.handle_flush_error(wallet_id, cs, e),
-        }
-    }
-
-    /// Merge `cs` into `wallet_id`'s buffer, refusing it if its
-    /// identities would contradict the slots already taken.
-    ///
-    /// The check runs against the merged view — buffered plus incoming,
-    /// exactly what a flush would write — from inside the buffer's
-    /// critical section, so two callers racing one slot are serialized:
-    /// the second sees the first as the occupant and is refused here
-    /// rather than merging into a contradictory changeset that the flush
-    /// would drop whole. `conn` is `None` only when the changeset can't
-    /// claim a slot in the first place, which makes the probe moot.
-    fn merge_checked(
-        &self,
-        conn: Option<&Connection>,
-        wallet_id: WalletId,
-        cs: PlatformWalletChangeSet,
-    ) -> Result<(), PersistenceError> {
-        self.buffer
-            .store_checked(wallet_id, cs, |buffered, incoming| {
-                let (Some(conn), Some(merged)) = (conn, merged_identities(buffered, incoming))
-                else {
-                    return Ok(());
-                };
-                schema::identities::check_index_conflicts(conn, &wallet_id, &merged)
-            })
-            .map_err(PersistenceError::from)
-    }
-
-    /// Classify the failure: transient errors restore the buffer and
-    /// surface as `FlushRetryable`; everything else drops the changeset
-    /// and returns the original variant.
-    fn handle_flush_error(
-        &self,
-        wallet_id: &WalletId,
-        cs: PendingWrites,
-        err: WalletStorageError,
-    ) -> Result<(), PersistenceError> {
-        let field_count = populated_field_count(&cs);
-        let kind = err.error_kind_str();
-        if err.is_transient() {
-            // A failed restore loses the changeset — itself fatal, so
-            // surface it instead of the transient signal.
-            if let Err(restore_err) = self.buffer.restore(*wallet_id, cs) {
-                tracing::error!(
-                    wallet_id = %hex::encode(wallet_id),
-                    error_kind = restore_err.error_kind_str(),
-                    restored_field_count = field_count,
-                    "buffer restore failed after transient flush error — changeset lost"
-                );
-                return Err(PersistenceError::from(restore_err));
-            }
-            // Narrow to the rusqlite source for `FlushRetryable`.
-            let source = match err {
-                WalletStorageError::Sqlite(rusq) => rusq,
-                WalletStorageError::FlushRetryable { source, .. } => source,
-                other => {
-                    // Defensive: "transient" but non-rusqlite source —
-                    // surface raw rather than mislabel the source type.
-                    tracing::warn!(
-                        wallet_id = %hex::encode(wallet_id),
-                        error_kind = kind,
-                        restored_field_count = field_count,
-                        "transient classification with non-sqlite source — propagating raw"
-                    );
-                    return Err(PersistenceError::from(other));
-                }
-            };
-            tracing::warn!(
-                wallet_id = %hex::encode(wallet_id),
-                error_kind = kind,
-                restored_field_count = field_count,
-                "flush failed transiently — buffer restored for retry"
-            );
-            Err(PersistenceError::from(WalletStorageError::FlushRetryable {
-                wallet_id: *wallet_id,
-                source,
-            }))
-        } else {
-            tracing::error!(
-                wallet_id = %hex::encode(wallet_id),
-                error_kind = kind,
-                dropped_field_count = field_count,
-                "flush failed fatally — buffer wiped"
-            );
-            drop(cs);
-            Err(PersistenceError::from(err))
-        }
-    }
-
-    /// Test-only: arm a one-shot injection for the next `flush_inner`,
-    /// for tests that care only how the wrapper reacts to the error.
-    #[doc(hidden)]
-    #[cfg(any(test, feature = "__test-helpers"))]
-    pub fn force_next_flush_to_fail(&self, err: WalletStorageError) {
-        *self.primed_flush_error.lock().expect("primed_flush_error") = Some(err);
-    }
-
-    #[cfg(any(test, feature = "__test-helpers"))]
-    fn consume_primed_flush_error(&self) -> Option<WalletStorageError> {
-        self.primed_flush_error
-            .lock()
-            .expect("primed_flush_error")
-            .take()
-    }
-
-    /// Test-only: arm a one-shot pre-flush failure for the next
-    /// `delete_wallet`; fires only when there's a drained changeset to flush.
-    #[doc(hidden)]
-    #[cfg(any(test, feature = "__test-helpers"))]
-    pub fn force_next_pre_flush_to_fail(&self, err: WalletStorageError) {
-        *self
-            .primed_pre_flush_error
-            .lock()
-            .expect("primed_pre_flush_error") = Some(err);
-    }
-
-    #[cfg(any(test, feature = "__test-helpers"))]
-    fn consume_primed_pre_flush_error(&self) -> Option<WalletStorageError> {
-        self.primed_pre_flush_error
-            .lock()
-            .expect("primed_pre_flush_error")
-            .take()
-    }
-
-    /// Test-only: install a callback fired between `store()`'s buffer
-    /// merge and its flush. Same visibility rules as
+    /// Test-only: fail the next changeset written, before it touches SQL.
+    /// Same visibility rules as
     /// [`lock_conn_for_test`](Self::lock_conn_for_test).
-    ///
-    /// Unlike [`force_next_flush_to_fail`](Self::force_next_flush_to_fail) /
-    /// [`force_next_pre_flush_to_fail`](Self::force_next_pre_flush_to_fail),
-    /// **this is not one-shot** — the callback stays armed and fires on
-    /// every subsequent `store()` call on this persister until overwritten
-    /// or cleared. A test that wants it to fire exactly once (the common
-    /// case) needs its own latch — see `release_at_store_seam` in
-    /// `tests/integration/common` for the pattern.
     #[doc(hidden)]
     #[cfg(any(test, feature = "__test-helpers"))]
-    pub fn set_store_flush_seam_for_test(&self, seam: Arc<dyn Fn() + Send + Sync>) {
-        *self.store_flush_seam.lock().expect("store_flush_seam") = Some(seam);
-    }
-
-    /// Clone the callback out before running it: a seam that re-enters
-    /// `store` would otherwise deadlock on this very mutex.
-    #[cfg(any(test, feature = "__test-helpers"))]
-    fn run_store_flush_seam(&self) {
-        let seam = self
-            .store_flush_seam
-            .lock()
-            .expect("store_flush_seam")
-            .clone();
-        if let Some(seam) = seam {
-            seam();
-        }
-    }
-
-    /// Test-only: whether the wallet has a buffered changeset (asserts the
-    /// buffer survives a failed pre-flush without consuming it).
-    #[doc(hidden)]
-    #[cfg(any(test, feature = "__test-helpers"))]
-    pub fn buffer_has_changeset_for_test(&self, wallet_id: &WalletId) -> bool {
-        self.buffer
-            .dirty_wallets()
-            .map(|v| v.iter().any(|w| w == wallet_id))
-            .unwrap_or(false)
+    pub fn force_next_store_to_fail(&self, err: WalletStorageError) {
+        *self.primed_store_error.lock().expect("primed_store_error") = Some(err);
     }
 }
 
-/// On drop of a `Manual`-mode persister with dirty wallets, log an error
-/// so the silent-data-loss footgun surfaces. We do NOT auto-flush from
-/// `Drop`: `flush_inner` can fail and `Drop` can't propagate, so swallowing
-/// would be worse than a loud log. `Immediate` mode never trips this.
 impl Drop for SqlitePersister {
     fn drop(&mut self) {
-        // Release the path claim FIRST so it happens regardless of flush
-        // mode (the warning below early-returns for Immediate).
-        release_open_path(&self.registered_path);
-        if self.config.flush_mode != FlushMode::Manual {
-            return;
-        }
-        // `dirty_wallets` only fails on a poisoned buffer mutex; surface
-        // the lost state where we can.
-        let dirty = match self.buffer.dirty_wallets() {
-            Ok(d) => d,
-            Err(e) => {
-                tracing::error!(
-                    target: "platform_wallet_storage",
-                    error_kind = e.error_kind_str(),
-                    "SqlitePersister dropped with buffer mutex poisoned — uncommitted state unrecoverable"
-                );
-                return;
+        // Close the pending operation store before the path is free again:
+        // under the connection's lock, so a call of it in flight is over,
+        // and no later one runs on this connection.
+        {
+            let _conn = self.conn.lock().unwrap_or_else(PoisonError::into_inner);
+            let store = self
+                .pending_operations
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if let Some(store) = store.as_ref() {
+                store.close();
             }
-        };
-        if dirty.is_empty() {
-            return;
         }
-        // `take_for_flush` drains the buffer — intentional in `Drop`: no
-        // future caller can observe it, and we need the changeset to count
-        // fields for the diagnostic.
-        let total_fields: usize = dirty
-            .iter()
-            .filter_map(|id| {
-                self.buffer
-                    .take_for_flush(id)
-                    .ok()
-                    .flatten()
-                    .map(|cs| populated_field_count(&cs))
-            })
-            .sum();
-        tracing::error!(
-            target: "platform_wallet_storage",
-            dirty_wallets = dirty.len(),
-            total_fields,
-            "SqlitePersister dropped with uncommitted Manual-mode writes"
-        );
+        release_open_path(&self.registered_path);
     }
 }
 
 impl PlatformWalletPersistence for SqlitePersister {
-    fn store_commits_inline(&self) -> bool {
-        self.config.flush_mode == FlushMode::Immediate
+    /// Every `store` writes the record in the same transaction as the cursor
+    /// it travels with (`core_sync_state` and `account_registrations`
+    /// columns, see `schema::dashpay_backfill`), and an empty record clears
+    /// the stored one.
+    fn stores_dashpay_backfill(&self) -> bool {
+        true
+    }
+
+    /// [`LoadPolicy::Recovery`] serves a degraded projection and refuses
+    /// every write ([`ensure_writable`](Self::ensure_writable)).
+    fn refuses_writes(&self) -> bool {
+        self.config.load_policy == LoadPolicy::Recovery
     }
 
     fn persistence_capabilities(&self) -> PersistenceCapabilities {
-        // Every `flush_inner` applies the complete changeset in one SQLite
+        // Every `store` applies the complete changeset in one SQLite
         // transaction. The current schema also has lossless token balances,
-        // invitations, account pools, tracked asset locks, and
-        // deferred-contact-crypto queue rows.
-        // Do NOT attest WALLET_RESTORE (and therefore not provider restore):
-        // token balances and the DashPay overlay have no load readers, so a
-        // full restore remains lossy. Shielded viewing keys are native when
-        // compiled in; notes, nullifiers, and sync state use ShieldedStore.
-        // WALLET_DRAIN folds in WALLET_RESTORE, so it stays unattested too.
+        // invitations, account pools, tracked asset locks,
+        // deferred-contact-crypto queue rows, and locked outpoints (applied
+        // by `core_state::apply`, handed back by `load_state`).
+        // WALLET_RESTORE covers the Core snapshot; auxiliary token, profile,
+        // invitation, and deferred-contact readback remains separate.
+        // Conflict cleanup can remove asset-lock operation evidence. Until it
+        // preserves that evidence, do not attest ASSET_LOCK_OPERATION_IDS:
+        // absence cannot safely mean NotSent, so wallet draining stays disabled.
         let capabilities = PersistenceCapabilities::ATOMIC_CHANGESETS
+            .union(PersistenceCapabilities::WALLET_RESTORE)
             .union(PersistenceCapabilities::INVITATIONS)
             .union(PersistenceCapabilities::ASSET_LOCK_FUNDING_INDICES)
             .union(PersistenceCapabilities::UNSIGNED_TOKEN_STORAGE)
             .union(PersistenceCapabilities::PENDING_CONTACT_CRYPTO)
             .union(PersistenceCapabilities::DPNS_NAME_STATES)
             .union(PersistenceCapabilities::TRACKED_ASSET_LOCKS)
-            .union(PersistenceCapabilities::ASSET_LOCK_OPERATION_IDS)
             .union(PersistenceCapabilities::ASSET_LOCK_SHIELDED_RECIPIENTS)
+            .union(PersistenceCapabilities::ASSET_LOCK_IDENTITY_RECIPIENTS)
+            .union(PersistenceCapabilities::ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS)
             .union(PersistenceCapabilities::TRACKED_MASTERNODES)
             .union(PersistenceCapabilities::CORE_SWEEP_REMOVAL)
-            .union(PersistenceCapabilities::DASHPAY_PAYMENTS);
+            .union(PersistenceCapabilities::DASHPAY_PAYMENTS)
+            .union(PersistenceCapabilities::OUTPOINT_LOCKS)
+            // `platform_addrs::apply` writes the `P2pqkh` entries and
+            // `platform_addrs::load_entry` hands every row back.
+            .union(PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES);
         #[cfg(feature = "shielded")]
         {
             capabilities.union(PersistenceCapabilities::SHIELDED_VIEWING_KEYS)
@@ -1352,7 +1021,7 @@ impl PlatformWalletPersistence for SqlitePersister {
         schema::tracked_masternodes::replace_all(&tx, network, records)
             .map_err(PersistenceError::from)?;
         tx.commit()
-            .map_err(|e| PersistenceError::from(WalletStorageError::from(e)))
+            .map_err(|e| PersistenceError::from(WalletStorageError::from_commit(e)))
     }
 
     fn load_tracked_masternodes(
@@ -1364,79 +1033,127 @@ impl PlatformWalletPersistence for SqlitePersister {
         schema::tracked_masternodes::load_all(&conn, network, &ctx).map_err(PersistenceError::from)
     }
 
-    /// Merge `changeset` into the per-wallet buffer.
+    /// Commit `changeset` in one transaction.
     ///
-    /// Durability matrix:
-    /// - [`FlushMode::Immediate`]: on `Ok`, durable across application
-    ///   crash — one transaction wraps every per-table apply (all-or-
-    ///   nothing). A transient failure restores the buffer and surfaces
-    ///   [`WalletStorageError::FlushRetryable`]. Use
-    ///   [`Synchronous::Full`](crate::Synchronous) for power-loss durability.
-    /// - [`FlushMode::Manual`]: only merges into the buffer; durability
-    ///   needs [`flush`](Self::flush) or
-    ///   [`commit_writes`](Self::commit_writes).
+    /// Durable across an application crash (WAL + `synchronous=NORMAL`); use
+    /// [`Synchronous::Full`](crate::Synchronous) for power-loss durability.
     ///
     /// # Errors
     ///
-    /// [`WalletStorageError::ReadOnlyRecoveryMode`] under
-    /// [`LoadPolicy::Recovery`](crate::LoadPolicy), raised before the
-    /// changeset is buffered so it cannot reach disk through a later flush.
-    ///
-    /// [`WalletStorageError::IdentityIndexConflict`] /
-    /// [`WalletStorageError::WalletlessIdentityIndex`] (kind `Constraint`)
-    /// when the identities sub-changeset would put two identities in one
-    /// wallet's derivation slot — whether the sitting occupant is on disk or
-    /// still buffered. The changeset is rejected whole and never reaches the
-    /// buffer.
+    /// Nothing of the changeset is on disk after any error but
+    /// [`WalletStorageError::CommitUnsettled`]. Refused with
+    /// [`WalletStorageError::IdentityIndexConflict`] or
+    /// [`WalletStorageError::WalletlessIdentityIndex`] when it would put two
+    /// identities in one wallet's derivation slot, and under
+    /// [`LoadPolicy::Recovery`](crate::LoadPolicy) always.
     fn store(
         &self,
         wallet_id: WalletId,
         changeset: PlatformWalletChangeSet,
     ) -> Result<(), PersistenceError> {
-        // Refused at the door, ahead of `buffer.store`, so a recovery-mode
-        // changeset can never sit in the buffer waiting to leak out through
-        // some later write path.
         self.ensure_writable("store")
             .map_err(PersistenceError::from)?;
-        self.ensure_connection_usable()
-            .map_err(PersistenceError::from)?;
-        // Validating BEFORE the changeset joins the shared per-wallet
-        // buffer makes the error name the write that caused it, and
-        // keeps a changeset another caller staged for the same wallet
-        // from being dropped as collateral of this one's rejection.
-        match self.config.flush_mode {
-            // ONE connection guard spans the merge AND the flush. Every
-            // path that drains the buffer takes the same lock, so no
-            // other flush can own — and fatally drop — the changeset
-            // merged just above: the flush below reports the fate of
-            // exactly what this call staged, which is what the
-            // durability contract above promises.
-            FlushMode::Immediate => {
-                let mut conn = self.conn().map_err(PersistenceError::from)?;
-                self.merge_checked(Some(&conn), wallet_id, changeset)?;
-                #[cfg(any(test, feature = "__test-helpers"))]
-                self.run_store_flush_seam();
-                self.flush_locked(&mut conn, &wallet_id)
-            }
-            // Nothing reaches disk here, so the connection is worth
-            // taking only for the identity-slot probe.
-            FlushMode::Manual => {
-                let conn = changeset
-                    .identities
-                    .is_some()
-                    .then(|| self.conn())
-                    .transpose()
-                    .map_err(PersistenceError::from)?;
-                self.merge_checked(conn.as_deref(), wallet_id, changeset)?;
-                #[cfg(any(test, feature = "__test-helpers"))]
-                self.run_store_flush_seam();
-                Ok(())
-            }
+        let mut conn = self.conn().map_err(PersistenceError::from)?;
+        if changeset.is_empty() {
+            return Ok(());
         }
+        #[cfg(any(test, feature = "__test-helpers"))]
+        if let Some(injected) = self
+            .primed_store_error
+            .lock()
+            .expect("primed_store_error")
+            .take()
+        {
+            return Err(PersistenceError::from(injected));
+        }
+        write_changeset_in_one_tx(&mut conn, &wallet_id, &changeset).map_err(|error| {
+            tracing::warn!(
+                wallet_id = %hex::encode(wallet_id),
+                error_kind = error.error_kind_str(),
+                transient = error.is_transient(),
+                field_count = schema::versions::touched_domains(&changeset).len(),
+                "changeset not stored"
+            );
+            PersistenceError::from(error)
+        })
     }
 
-    fn flush(&self, wallet_id: WalletId) -> Result<(), PersistenceError> {
-        self.flush_inner(&wallet_id)
+    /// In a transaction of its own ([`schema::core_state::apply_truncation`]).
+    fn store_chain_truncation(
+        &self,
+        wallet_id: WalletId,
+        truncation: &ChainTruncation,
+    ) -> Result<Option<Vec<Txid>>, PersistenceError> {
+        self.ensure_writable("store_chain_truncation")
+            .map_err(PersistenceError::from)?;
+        let mut conn = self.conn().map_err(PersistenceError::from)?;
+        truncate_chain_in_one_tx(&mut conn, &wallet_id, truncation)
+            .map(Some)
+            .map_err(PersistenceError::from)
+    }
+
+    /// The recipient alone is set, in a transaction of its own
+    /// ([`schema::asset_locks::assign_identity_recipient`]).
+    fn assign_asset_lock_identity_recipient(
+        &self,
+        wallet_id: WalletId,
+        out_point: OutPoint,
+        identity: Identifier,
+    ) -> Result<(), PersistenceError> {
+        self.ensure_writable("assign_asset_lock_identity_recipient")
+            .map_err(PersistenceError::from)?;
+        let mut conn = self.conn().map_err(PersistenceError::from)?;
+        let refusal = match schema::asset_locks::assign_identity_recipient(
+            &mut conn, &wallet_id, &out_point, &identity,
+        )
+        .map_err(PersistenceError::from)?
+        {
+            IdentityRecipientAssignment::Assigned
+            | IdentityRecipientAssignment::AlreadyRecorded => return Ok(()),
+            IdentityRecipientAssignment::NoRow => "the wallet stores no asset lock at it",
+            IdentityRecipientAssignment::RecordsAnother => {
+                "its asset lock already records another identity recipient"
+            }
+            IdentityRecipientAssignment::Consumed => "its asset lock is consumed",
+        };
+        Err(PersistenceError::backend_with_kind(
+            PersistenceErrorKind::Constraint,
+            format!("identity recipient not assigned at {out_point}: {refusal}"),
+        ))
+    }
+
+    /// The mark alone is cleared, in a transaction of its own
+    /// ([`schema::core_pool::release_unsent_address`]).
+    fn release_unsent_pool_address(
+        &self,
+        wallet_id: WalletId,
+        account_type: &AccountType,
+        pool_type: AddressPoolType,
+        index: u32,
+        address: &Address,
+    ) -> Result<(), PersistenceError> {
+        self.ensure_writable("release_unsent_pool_address")
+            .map_err(PersistenceError::from)?;
+        let conn = self.conn().map_err(PersistenceError::from)?;
+        schema::core_pool::release_unsent_address(
+            &conn,
+            &wallet_id,
+            account_type,
+            pool_type,
+            index,
+            address.script_pubkey().as_bytes(),
+        )
+        .map_err(PersistenceError::from)
+    }
+
+    /// Drops the wallet's platform address balance rows and sync watermark
+    /// and blanks the proven state of its `P2pqkh` rows, in one transaction.
+    fn reset_platform_address_state(&self, wallet_id: WalletId) -> Result<(), PersistenceError> {
+        self.ensure_writable("reset_platform_address_state")
+            .map_err(PersistenceError::from)?;
+        let mut conn = self.conn().map_err(PersistenceError::from)?;
+        reset_platform_address_state_in_one_tx(&mut conn, &wallet_id)
+            .map_err(PersistenceError::from)
     }
 
     /// Load every wallet's start-state from disk.
@@ -1458,11 +1175,14 @@ impl PlatformWalletPersistence for SqlitePersister {
     /// and counted on [`last_load_degradation`](Self::last_load_degradation)
     /// instead, and the persister is read-only for the rest of its life.
     ///
-    /// Two sites degrade in **both** policies because their signal cannot
-    /// distinguish corruption from a healthy wallet: a used address whose
-    /// owner is not one of this wallet's funds accounts, and a restored
-    /// address that does not resolve against its account xpub. Both re-warm
-    /// on the next sync and the balance total is exact regardless.
+    /// Sites that degrade in **both** policies include `OrphanedUtxoOwner` for
+    /// unavailable owners, `UnresolvedUtxoAddress` for addresses unresolved
+    /// against funding accounts, `PoolRowBeyondDerivationBudget` for pool
+    /// rows above the bounded derivation range, and `UnrestoredPoolReservation`
+    /// for reservations no restored pool took back. External contact rows and coins
+    /// outside the current key are reported and left on disk. Used or reserved
+    /// one-time funding keys that cannot be restored instead fail the wallet
+    /// (abort under Strict, drop the wallet under Recovery), preventing reuse.
     ///
     /// **Query budget.** Platform addresses load via grouped bulk scans
     /// (constant), but the keyless per-wallet payload is a fan-out: one
@@ -1474,7 +1194,7 @@ impl PlatformWalletPersistence for SqlitePersister {
     /// # Concurrency
     ///
     /// Holds the connection mutex for the whole read, so concurrent
-    /// `store` / `flush` / `delete_wallet` block until it returns. Intended
+    /// `store` / `delete_wallet` block until it returns. Intended
     /// for one-shot startup use, not the hot write path.
     ///
     /// # Examples
@@ -1518,7 +1238,7 @@ impl PlatformWalletPersistence for SqlitePersister {
     /// # }
     /// ```
     fn load(&self) -> Result<ClientStartState, PersistenceError> {
-        let conn = self.conn().map_err(PersistenceError::from)?;
+        let mut conn = self.conn().map_err(PersistenceError::from)?;
         let ctx = LoadCtx::new(self.config.load_policy);
         // Cleared up front so a failed load never leaves the previous load's
         // snapshot behind, masquerading as this one's verdict.
@@ -1531,46 +1251,26 @@ impl PlatformWalletPersistence for SqlitePersister {
                 .map_err(PersistenceError::from)?;
         }
 
-        let addrs_all = schema::platform_addrs::load_all(&conn).map_err(PersistenceError::from)?;
+        schema::platform_addrs::validate_wallet_ids(&conn).map_err(PersistenceError::from)?;
         let mut addresses_loaded: usize = 0;
-        // Wallets whose platform-address rows could not be read. They are
-        // already counted here, so the loop below skips them rather than
-        // rebuilding a wallet whose platform balance would be understated.
-        let mut unreadable: std::collections::BTreeSet<WalletId> =
-            std::collections::BTreeSet::new();
-        for (wallet_id, entry) in addrs_all {
-            let (addrs, count) = match entry {
-                Ok(entry) => entry,
-                Err(original) => {
-                    degrade_whole_wallet(&ctx, wallet_id, &original)
-                        .map_err(|_| PersistenceError::from(original))?;
-                    unreadable.insert(wallet_id);
-                    continue;
-                }
-            };
-            // Skip a wallet with no platform state at all (no addresses,
-            // no registrations, all sync watermarks zero).
-            if count > 0
-                || !addrs.per_account.is_empty()
-                || addrs.sync_height > 0
-                || addrs.sync_timestamp > 0
-                || addrs.last_known_recent_block > 0
-            {
-                addresses_loaded += count;
-                state.platform_addresses.insert(wallet_id, addrs);
-            }
-        }
 
         // Per-wallet keyless rehydration payload; the manager rebuilds each
         // wallet watch-only and derives signing keys later on demand.
         let wallet_ids = schema::wallets::list_ids(&conn).map_err(PersistenceError::from)?;
         let wallets_seen = wallet_ids.len();
         for wallet_id in wallet_ids {
-            if unreadable.contains(&wallet_id) {
-                continue;
-            }
-            match load_one_wallet(&conn, wallet_id, &ctx) {
-                Ok(wallet_state) => {
+            match load_one_wallet(&mut conn, wallet_id, &ctx) {
+                Ok((wallet_state, (addrs, count))) => {
+                    // Publish both halves only after the wallet's transaction succeeds.
+                    if count > 0
+                        || !addrs.per_account.is_empty()
+                        || addrs.sync_height > 0
+                        || addrs.sync_timestamp > 0
+                        || addrs.last_known_recent_block > 0
+                    {
+                        addresses_loaded += count;
+                        state.platform_addresses.insert(wallet_id, addrs);
+                    }
                     state.wallets.insert(wallet_id, wallet_state);
                 }
                 // The isolation boundary. One wallet's failure is recorded
@@ -1633,14 +1333,6 @@ impl PlatformWalletPersistence for SqlitePersister {
     /// writes (`DPNS_NAME_STATES` is attested above), so the marketplace
     /// sync pass can recover a departed name's `document_id` after a
     /// restart instead of orphaning the row.
-    ///
-    /// Reads the *committed* table. In [`FlushMode::Manual`] a row that
-    /// is still sitting in the write buffer is not visible yet and this
-    /// returns `Ok(None)` — the caller degrades to the pre-fix behaviour
-    /// for that one name, never to a wrong id. Not a concern for the
-    /// departure path: it is looking for a row written by an earlier
-    /// session, and the default [`FlushMode::Immediate`] commits on every
-    /// `store`.
     fn get_dpns_name_state(
         &self,
         wallet_id: WalletId,
@@ -1658,20 +1350,6 @@ impl PlatformWalletPersistence for SqlitePersister {
     }
 }
 
-/// Count of top-level changeset slots carrying data, for the
-/// `restored_field_count` / `dropped_field_count` / `pending_field_count`
-/// tracing fields. Computed
-/// from the public fields so no storage-only helper leaks into the
-/// `rs-platform-wallet` API.
-fn populated_field_count(cs: &PendingWrites) -> usize {
-    // Single source of truth with the version-domain mapping: each populated
-    // field is exactly one touched domain.
-    cs.segments
-        .iter()
-        .map(|segment| schema::versions::touched_domains(segment).len())
-        .sum()
-}
-
 /// Total rows sitting in the tables `load()` has no reader for.
 ///
 /// Informational, not a degradation: the data is intact and a future
@@ -1683,6 +1361,24 @@ fn populated_field_count(cs: &PendingWrites) -> usize {
 /// Extracted from `load()`'s loop so the loop has somewhere to put a
 /// boundary: every `?` in here ends this wallet, not the file.
 fn load_one_wallet(
+    conn: &mut Connection,
+    wallet_id: WalletId,
+    ctx: &LoadCtx,
+) -> Result<(ClientWalletStartState, schema::platform_addrs::LoadAllEntry), PersistenceError> {
+    let tx = conn
+        .transaction()
+        .map_err(WalletStorageError::from)
+        .map_err(PersistenceError::from)?;
+    let platform_state =
+        schema::platform_addrs::load_entry(&tx, &wallet_id).map_err(PersistenceError::from)?;
+    let state = load_wallet_snapshot(&tx, wallet_id, ctx)?;
+    tx.commit()
+        .map_err(WalletStorageError::from)
+        .map_err(PersistenceError::from)?;
+    Ok((state, platform_state))
+}
+
+fn load_wallet_snapshot(
     conn: &Connection,
     wallet_id: WalletId,
     ctx: &LoadCtx,
@@ -1705,7 +1401,7 @@ fn load_one_wallet(
 
     let account_manifest =
         schema::accounts::load_state(conn, &wallet_id, ctx).map_err(PersistenceError::from)?;
-    let (core_state, utxo_accounts) =
+    let (core_state, mut utxo_accounts) =
         schema::core_state::load_state(conn, &wallet_id, network, ctx)
             .map_err(PersistenceError::from)?;
     // Pre-keyed rehydration: each `ManagedIdentity` leaves the loader
@@ -1732,19 +1428,24 @@ fn load_one_wallet(
     // resolved-but-disagreeing owners for one script means the store
     // cannot say which account may re-issue the address, so the
     // policy decides: strict aborts, recovery keeps the pool owner.
-    let used_core_addresses = {
+    // Decode before restoring pools so malformed used scripts keep their original error.
+    // Merge after restore, when the excluded external contact addresses are known.
+    let pool = schema::core_pool::load_used_addresses_with_ctx(conn, &wallet_id, network, ctx)?;
+    let utxo = schema::core_state::load_used_addresses_with_ctx(conn, &wallet_id, network, ctx)?;
+    let merge_used = |excluded: &StaleContactAddresses| {
         let mut union: std::collections::HashMap<
             dashcore::Address,
             Option<schema::core_pool::OwningAccount>,
         > = std::collections::HashMap::new();
-        let pool = schema::core_pool::load_used_addresses_with_ctx(conn, &wallet_id, network, ctx)
-            .map_err(PersistenceError::from)?;
         for (addr, owner) in pool {
-            union.entry(addr).or_insert(Some(owner));
+            let owner = (!excluded.contains_key(&addr)).then_some(owner);
+            union.entry(addr).or_insert(owner);
         }
-        let utxo = schema::core_state::load_used_addresses_with_ctx(conn, &wallet_id, network, ctx)
-            .map_err(PersistenceError::from)?;
         for (addr, owner) in utxo {
+            if excluded.contains_key(&addr) {
+                union.insert(addr, None);
+                continue;
+            }
             match union.entry(addr) {
                 std::collections::hash_map::Entry::Occupied(existing) => {
                     if let (Some(pool_owner), Some(utxo_owner)) = (existing.get(), &owner) {
@@ -1770,7 +1471,7 @@ fn load_one_wallet(
                 }
             }
         }
-        union
+        Ok::<_, PersistenceError>(union)
     };
 
     // Reconstruct a populated `ManagedWalletInfo` from typed rows:
@@ -1805,12 +1506,7 @@ fn load_one_wallet(
             key_wallet::account::account_collection::AccountCollection::new(),
         )
     } else {
-        build_wallet(network, wallet_id, &account_manifest).map_err(|e| {
-            PersistenceError::backend(format!(
-                "watch-only wallet rebuild failed for {}: {e}",
-                hex::encode(wallet_id)
-            ))
-        })?
+        build_wallet(network, wallet_id, &account_manifest).map_err(PersistenceError::from)?
     };
     // TODO(insert-wallet-id-recompute): confirm whether key_wallet's
     // insert_wallet recomputes wallet_id — see PR's existing Deferred
@@ -1822,36 +1518,52 @@ fn load_one_wallet(
         &wallet,
         birth_height,
     );
+    // Pools come back first, so the used-address projection below marks the
+    // restored entries too: a stored row can still say "available" for an
+    // address that has since been funded.
+    let mut excluded =
+        schema::core_pool::restore_pools(conn, &wallet_id, &wallet, &mut wallet_info, ctx)?;
+    let retired = schema::core_pool::load_retired_addresses(conn, &wallet_id, network, ctx)
+        .map_err(PersistenceError::from)?;
+    excluded.extend(
+        retired
+            .iter()
+            .map(|(address, _)| (address.clone(), StaleContact::Retired)),
+    );
+    let mut used_core_addresses = merge_used(&excluded)?;
+    // A receiving account of this wallet can derive the same address, and must not hand it out.
+    for (address, _) in retired.into_iter().filter(|(_, used)| *used) {
+        used_core_addresses.entry(address).or_insert(None);
+    }
+    // A stale row cannot identify the owner: the bounded funds-account search places
+    // these coins, and one it does not reach is withheld instead of falling back.
+    for coin in &core_state.new_utxos {
+        if excluded.contains_key(&coin.address) {
+            utxo_accounts.remove(&coin.outpoint);
+        }
+    }
     // Provider key-material accounts hold no funds, so only the ECDSA
-    // half feeds the UTXO/balance projection here. The platform-node
-    // pre-derived-key pool is restored separately below.
-    apply_persisted_core_state(
+    // half feeds the UTXO/balance projection here.
+    apply_persisted_core_state_with_stale_contacts(
         &mut wallet_info,
         &account_manifest.ecdsa,
         &core_state,
         &utxo_accounts,
         &used_core_addresses,
+        &excluded,
         ctx,
     )
-    .map_err(|e| {
-        PersistenceError::backend(format!(
-            "core-state rehydration failed for {}: {e}",
-            hex::encode(wallet_id)
-        ))
-    })?;
-    if account_manifest
-        .provider
-        .iter()
-        .any(|entry| entry.account_type == key_wallet::account::AccountType::ProviderPlatformKeys)
-    {
-        restore_provider_platform_node_pool(&mut wallet_info, conn, &wallet_id, network, ctx)
-            .map_err(|e| {
-                PersistenceError::backend(format!(
-                    "platform-node pool rehydration failed for {}: {e}",
-                    hex::encode(wallet_id)
-                ))
-            })?;
-    }
+    .map_err(PersistenceError::from)?;
+    extend_funding_pools_past_locks_on_chain(
+        &wallet,
+        &mut wallet_info,
+        &core_state.records,
+        &wallet_id,
+        ctx,
+    )
+    .map_err(PersistenceError::from)?;
+    let dashpay_backfill = schema::dashpay_backfill::load_for_wallet(conn, &wallet_id)
+        .map_err(PersistenceError::from)?;
     Ok(platform_wallet::changeset::ClientWalletStartState {
         wallet,
         wallet_info,
@@ -1862,10 +1574,10 @@ fn load_one_wallet(
         // replay inert here, which is the behaviour this path had before the
         // field existed.
         unconfirmed_outgoing_txs: Vec::new(),
-        // Not persisted by this backend yet: the backfill record rides the
-        // FFI hosts' wallet row only. Empty keeps the rescan sweep on its
-        // pre-record behaviour here (a rewind per launch, never lossy).
-        dashpay_backfill: Default::default(),
+        dashpay_backfill,
+        // `core_pool::restore_pools` fails the wallet on unreachable used or
+        // reserved one-time funding rows, so no issuance floor is needed.
+        funding_issuance_floors: Default::default(),
     })
 }
 
@@ -1886,6 +1598,7 @@ fn record_wallet_degradation(
         crate::sqlite::load_ctx::SiteCoords {
             wallet_id: Some(wallet_id),
             account_type: &"wallet",
+            contact: None,
             affected: 1,
             detail: Some(&cause),
         },
@@ -1893,19 +1606,19 @@ fn record_wallet_degradation(
             wallet_id,
             cause: original.to_string(),
         },
-    )?;
+    )
+    // Strict: the caller propagates its original error, and a typed cause
+    // rarely names the wallet it came from, so this is where it is named.
+    // The error text is left out: a cause can name addresses and accounts.
+    .inspect_err(|_| {
+        tracing::error!(
+            wallet_id = %hex::encode(wallet_id),
+            error_kind = cause,
+            "strict load: a wallet could not be rebuilt, so the load fails"
+        );
+    })?;
     ctx.note_wallet_degraded(wallet_id, cause);
     Ok(())
-}
-
-/// [`record_wallet_degradation`] for a failure that is already a typed
-/// storage error, so its own kind tag is the cause.
-fn degrade_whole_wallet(
-    ctx: &LoadCtx,
-    wallet_id: WalletId,
-    original: &WalletStorageError,
-) -> Result<(), WalletStorageError> {
-    record_wallet_degradation(ctx, wallet_id, original.error_kind_str(), original)
 }
 
 /// The kind tag of the typed storage error inside a persistence error.
@@ -1982,7 +1695,7 @@ fn validate_config(config: &SqlitePersisterConfig) -> Result<(), WalletStorageEr
 /// asked for the wallet to be gone, and refusing to remove it because the file
 /// cannot be scrubbed leaves them strictly worse off. The residue that survives
 /// is the same residue the steady-state mode already leaves.
-fn raise_secure_delete_for_erase(conn: &Connection, wallet_id: WalletId) {
+pub(crate) fn raise_secure_delete_for_erase(conn: &Connection, wallet_id: WalletId) {
     set_secure_delete(
         conn,
         wallet_id,
@@ -1996,7 +1709,7 @@ fn raise_secure_delete_for_erase(conn: &Connection, wallet_id: WalletId) {
 ///
 /// A failure here leaves the connection MORE aggressive than configured, never
 /// less, so it costs I/O rather than confidentiality — logged and tolerated.
-fn restore_secure_delete_steady_state(conn: &Connection, wallet_id: WalletId) {
+pub(crate) fn restore_secure_delete_steady_state(conn: &Connection, wallet_id: WalletId) {
     set_secure_delete(
         conn,
         wallet_id,
@@ -2117,56 +1830,52 @@ fn apply_pragmas(
     Ok(())
 }
 
-/// The identity view a flush would write once `incoming` merges into
-/// `buffered` — the state the slot check has to judge.
-///
-/// Built with the same `Merge` impl the buffer uses, so the check sees
-/// what `apply` will see and not an approximation of it. `None` when
-/// `incoming` carries no identities.
-fn merged_identities(
-    buffered: Option<&PendingWrites>,
-    incoming: &PlatformWalletChangeSet,
-) -> Option<IdentityChangeSet> {
-    incoming.identities.as_ref()?;
-    Some(
-        buffered
-            .unwrap_or(&PendingWrites::default())
-            .identities_with(incoming),
-    )
-}
-
 /// Apply every populated sub-changeset under one transaction and
 /// commit. Returned `Err` is the per-area / commit failure verbatim —
 /// classification + buffer restore happen one level up. Takes the
 /// already-locked connection so the caller can span the take/write
 /// window with a single lock.
-fn write_changeset_in_one_tx(
+/// The platform address reset of `wallet_id`, in one transaction: committed
+/// whole, or rolled back when the transaction is dropped on an error.
+fn reset_platform_address_state_in_one_tx(
     conn: &mut Connection,
     wallet_id: &WalletId,
-    cs: &PendingWrites,
 ) -> Result<(), WalletStorageError> {
     let tx = conn.transaction()?;
-    apply_pending_writes_to_tx(&tx, wallet_id, cs)?;
-    tx.commit()?;
+    schema::platform_addrs::reset(&tx, wallet_id)?;
+    tx.commit().map_err(WalletStorageError::from_commit)?;
     Ok(())
 }
 
-/// Replay lifecycle segments atomically, including delete-wallet pre-flushes.
-fn apply_pending_writes_to_tx(
-    tx: &rusqlite::Transaction<'_>,
+fn truncate_chain_in_one_tx(
+    conn: &mut Connection,
     wallet_id: &WalletId,
-    pending: &PendingWrites,
-) -> Result<(), WalletStorageError> {
-    for cs in &pending.segments {
-        apply_changeset_to_tx(tx, wallet_id, cs)?;
+    truncation: &ChainTruncation,
+) -> Result<Vec<Txid>, WalletStorageError> {
+    let tx = conn.transaction()?;
+    let removed = schema::core_state::apply_truncation(&tx, wallet_id, truncation)?;
+    schema::versions::bump_domain(&tx, wallet_id, schema::versions::Domain::Core)?;
+    if schema::dashpay::unconfirm_payments(&tx, wallet_id, &removed)? {
+        let domain = schema::versions::Domain::DashpayPaymentsOverlay;
+        schema::versions::bump_domain(&tx, wallet_id, domain)?;
     }
+    tx.commit().map_err(WalletStorageError::from_commit)?;
+    Ok(removed)
+}
+
+fn write_changeset_in_one_tx(
+    conn: &mut Connection,
+    wallet_id: &WalletId,
+    cs: &PlatformWalletChangeSet,
+) -> Result<(), WalletStorageError> {
+    let tx = conn.transaction()?;
+    apply_changeset_to_tx(&tx, wallet_id, cs)?;
+    tx.commit().map_err(WalletStorageError::from_commit)?;
     Ok(())
 }
 
 /// Apply every populated sub-changeset of `cs` against `tx` without
-/// committing (caller owns the tx). Separate from
-/// `write_changeset_in_one_tx` so `delete_wallet_inner` can flush a drained
-/// buffer into its own pre-delete tx.
+/// committing (caller owns the tx).
 fn apply_changeset_to_tx(
     tx: &rusqlite::Transaction<'_>,
     wallet_id: &WalletId,
@@ -2174,6 +1883,14 @@ fn apply_changeset_to_tx(
 ) -> Result<(), WalletStorageError> {
     if let Some(meta) = cs.wallet_metadata.as_ref() {
         schema::wallets::upsert(tx, wallet_id, meta)?;
+    }
+    if !cs.account_pool_resets.is_empty() {
+        schema::core_pool::retire_replaced_pools(
+            tx,
+            wallet_id,
+            &cs.account_pool_resets,
+            &cs.account_registrations,
+        )?;
     }
     if !cs.account_registrations.is_empty() {
         schema::accounts::apply_registrations(tx, wallet_id, &cs.account_registrations)?;
@@ -2231,6 +1948,12 @@ fn apply_changeset_to_tx(
     if let Some(scan_state) = cs.identity_scan_state.as_ref() {
         schema::identity_scan_states::apply(tx, wallet_id, scan_state)?;
     }
+    if let Some(key_exchanges) = cs.key_exchanges.as_ref() {
+        schema::key_exchanges::apply(tx, wallet_id, key_exchanges)?;
+    }
+    if let Some(record) = cs.dashpay_backfill.as_ref() {
+        schema::dashpay_backfill::apply(tx, wallet_id, record)?;
+    }
     if let Some(balances) = cs.token_balances.as_ref() {
         schema::token_balances::apply(tx, wallet_id, balances)?;
     }
@@ -2244,7 +1967,7 @@ fn apply_changeset_to_tx(
     }
     // Identity removals land LAST: the delete cascades every identity-scoped
     // child row, so running it before the writers above would instead pull
-    // the FK parent out from under their inserts and fail the whole flush.
+    // the FK parent out from under their inserts and fail the whole store.
     // See `schema::identities::apply_removals`.
     if let Some(identities) = cs.identities.as_ref() {
         schema::identities::apply_removals(tx, wallet_id, identities)?;
@@ -2275,58 +1998,9 @@ pub(crate) fn run_auto_backup(
 }
 
 fn ensure_dir(dir: &Path) -> Result<(), WalletStorageError> {
-    #[cfg(unix)]
-    let mut missing_components = Vec::new();
-    if !dir.exists() {
-        #[cfg(unix)]
-        {
-            let mut component = dir;
-            while !component.exists() && !component.as_os_str().is_empty() {
-                missing_components.push(component.to_path_buf());
-                let Some(parent) = component.parent() else {
-                    break;
-                };
-                component = parent;
-            }
-        }
-        #[cfg(unix)]
-        let create_result = {
-            use std::os::unix::fs::DirBuilderExt;
-            let mut builder = std::fs::DirBuilder::new();
-            builder.recursive(true).mode(0o700).create(dir)
-        };
-        #[cfg(not(unix))]
-        let create_result = std::fs::create_dir_all(dir);
-        create_result.map_err(|source| WalletStorageError::AutoBackupDirUnwritable {
-            dir: dir.to_path_buf(),
-            source,
-        })?;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if missing_components.is_empty() {
-            missing_components.push(dir.to_path_buf());
-        }
-        for component in missing_components {
-            std::fs::set_permissions(&component, std::fs::Permissions::from_mode(0o700)).map_err(
-                |source| WalletStorageError::AutoBackupDirUnwritable {
-                    dir: component,
-                    source,
-                },
-            )?;
-        }
-    }
-    crate::parent_permissions::check_parent_perms(dir).map_err(|error| match error {
-        crate::parent_permissions::ParentPermissionsError::Io(source) => {
-            WalletStorageError::AutoBackupDirUnwritable {
-                dir: dir.to_path_buf(),
-                source,
-            }
-        }
-        crate::parent_permissions::ParentPermissionsError::Insecure { ancestor, reason } => {
-            WalletStorageError::InsecureParentDir { ancestor, reason }
-        }
+    create_owner_only_dirs(dir).map_err(|source| WalletStorageError::AutoBackupDirUnwritable {
+        dir: dir.to_path_buf(),
+        source,
     })?;
     // Fast-fail writability probe. TOCTOU by construction (the dir can flip
     // before `run_to`), but the real write has its own error path, so the
@@ -2393,34 +2067,50 @@ mod tests {
             "asset_locks",
             "contacts",
             "core_address_pool",
+            "core_address_pool_retired",
             "core_instant_locks",
+            "core_locked_outpoints",
             "core_sync_state",
             "core_transactions",
             "core_utxos",
+            "exchange_document_cursors",
             "identities",
             "identity_keys",
             "identity_scan_failed_indices",
             "identity_scan_states",
             "ignored_senders",
+            "key_exchange_channel_counters",
+            "key_exchange_cursors",
+            "key_exchange_read_heights",
+            "key_exchange_tag_keys",
+            "key_exchanges",
             "platform_address_sync",
             "platform_addresses",
+            "platform_p2pqkh_addresses",
+            "private_contact_requests_v2",
             "wallets",
         ];
         // Not rehydrated by `load()`, but read on demand by a production
         // entry point, so the state is reachable rather than abandoned.
         const READ_BY_A_DEDICATED_API: &[&str] = &[
-            "dpns_name_states",      // get_dpns_name_state
-            "meta_contact",          // the kv object store
-            "meta_data_versions",    // schema::versions
-            "meta_global",           // the kv object store
-            "meta_identity",         // the kv object store
-            "meta_platform_address", // the kv object store
-            "meta_store_generation", // schema::versions
-            "meta_token",            // the kv object store
-            "meta_wallet",           // the kv object store
-            "tracked_masternodes",   // load_tracked_masternodes
+            "core_transaction_inputs", // core_history::apply
+            "dpns_name_states",        // get_dpns_name_state
+            "meta_contact",            // the kv object store
+            "meta_data_versions",      // schema::versions
+            "meta_global",             // the kv object store
+            "meta_identity",           // the kv object store
+            "meta_platform_address",   // the kv object store
+            "meta_store_generation",   // schema::versions
+            "meta_token",              // the kv object store
+            "meta_wallet",             // the kv object store
+            "outbox_attempts",         // pending_operation_store
+            "outbox_gates",            // pending_operation_store
+            "outbox_operations",       // pending_operation_store
+            "tracked_masternodes",     // load_tracked_masternodes
         ];
         const INFRASTRUCTURE: &[&str] = &["refinery_schema_history"];
+        // First pre-repair bytes, retained for recovery.
+        const RETAINED_FOR_RECOVERY: &[&str] = &["core_transaction_record_originals"];
         // `load()` rehydrates these only with the `shielded` feature on, so
         // the classification follows the build rather than claiming one.
         #[cfg(feature = "shielded")]
@@ -2462,6 +2152,7 @@ mod tests {
                     && !READ_BY_A_DEDICATED_API.contains(&table.as_str())
                     && !LOAD_UNIMPLEMENTED_TABLES.contains(&table.as_str())
                     && !INFRASTRUCTURE.contains(&table.as_str())
+                    && !RETAINED_FOR_RECOVERY.contains(&table.as_str())
                     && !FEATURE_GATED.contains(&table.as_str())
                     && !NOT_REHYDRATED_WITHOUT_FEATURE.contains(&table.as_str())
             })

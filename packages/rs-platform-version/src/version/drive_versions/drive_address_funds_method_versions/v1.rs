@@ -15,7 +15,11 @@ pub const DRIVE_ADDRESS_FUNDS_METHOD_VERSIONS_V1: DriveAddressFundsMethodVersion
         prove_address_funds_branch_query: 0,
         address_funds_query_min_depth: 6,
         address_funds_query_max_depth: 9,
+        store_address_public_key: None,
+        fetch_address_public_keys: None,
+        prove_address_public_keys: None,
         cost_estimation: DriveAddressFundsCostEstimationMethodVersions {
             for_address_balance_update: 0,
+            for_address_public_key_insert: None,
         },
     };

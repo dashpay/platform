@@ -269,7 +269,7 @@ fn signed_proof(response: &mut GetIdentityByNonUniquePublicKeyHashResponse) -> &
             Some(V1Result::Proof(proof)) => proof,
             _ => panic!("proved V1"),
         },
-        None => panic!("version"),
+        Some(Version::V2(_)) | None => panic!("version"),
     }
 }
 #[tokio::test]

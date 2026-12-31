@@ -45,6 +45,7 @@ fn parse_with(
         &config,
         full_validation,
         &mut vec![],
+        &PARSER_GENERATION,
         platform_version,
     )
 }
@@ -247,6 +248,46 @@ fn rejects_transferable_documents() {
         parse_with(schema, PlatformVersion::latest(), false),
         "must not be transferable",
     );
+}
+
+#[test]
+fn should_reject_a_tradeable_index_only_type() {
+    let schema = likes_schema_with("tradeMode", Value::U8(1));
+    expect_structure_error(
+        parse_with(schema, PlatformVersion::latest(), false),
+        "must set tradeMode to none",
+    );
+}
+
+/// The batch transformer refuses a replace, a transfer, a price update and a purchase on any
+/// indexOnly type without looking at these settings (`refuse_action_on_an_index_only_type` in
+/// drive-abci). A version that admits one of them has to change that refusal as well.
+#[test]
+fn should_never_admit_an_index_only_type_whose_documents_change() {
+    for protocol_version in [14, 15, PlatformVersion::latest().protocol_version] {
+        let platform_version =
+            PlatformVersion::get(protocol_version).expect("expected the protocol version");
+        for full_validation in [false, true] {
+            for (key, value, refusal) in [
+                (
+                    "documentsMutable",
+                    Value::Bool(true),
+                    "documentsMutable: false",
+                ),
+                ("transferable", Value::U8(1), "must not be transferable"),
+                ("tradeMode", Value::U8(1), "must set tradeMode to none"),
+            ] {
+                expect_structure_error(
+                    parse_dispatched(
+                        likes_schema_with(key, value),
+                        platform_version,
+                        full_validation,
+                    ),
+                    refusal,
+                );
+            }
+        }
+    }
 }
 
 #[test]

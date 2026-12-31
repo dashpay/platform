@@ -64,40 +64,6 @@ fn store_is_blocked_in_recovery() {
 }
 
 #[test]
-fn store_in_recovery_leaves_buffer_empty() {
-    let wallet = wid(0x11);
-    let (persister, _tmp, _path) =
-        fresh_recovery_persister(|strict| common::ensure_wallet_meta(strict, &wallet));
-    let _ = persister.store(wallet, core_changeset());
-    assert!(
-        !persister.buffer_has_changeset_for_test(&wallet),
-        "a refused store must not stage a changeset that a later write could drain"
-    );
-}
-
-#[test]
-fn flush_is_blocked_in_recovery() {
-    let wallet = wid(0x12);
-    let (persister, _tmp, _path) =
-        fresh_recovery_persister(|strict| common::ensure_wallet_meta(strict, &wallet));
-    let err = persister
-        .flush(wallet)
-        .expect_err("flush must be refused in recovery mode");
-    assert_blocked(err, "flush");
-}
-
-#[test]
-fn commit_writes_is_blocked_in_recovery() {
-    let wallet = wid(0x13);
-    let (persister, _tmp, _path) =
-        fresh_recovery_persister(|strict| common::ensure_wallet_meta(strict, &wallet));
-    let err = persister
-        .commit_writes()
-        .expect_err("commit_writes must return Err, never an empty CommitReport");
-    assert_blocked(err, "commit_writes");
-}
-
-#[test]
 fn delete_wallet_is_blocked_in_recovery() {
     let wallet = wid(0x14);
     let (persister, _tmp, _path) =

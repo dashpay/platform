@@ -5,6 +5,13 @@ import ConfigIsNotPresentError from '../../../src/config/errors/ConfigIsNotPrese
 import Certificate from '../../../src/ssl/zerossl/Certificate.js';
 import { CONFIG_REFRESH_INTERVAL_MS } from '../../../src/helper/watchCertificateConfig.js';
 
+// Captures the retry being armed without waiting for it. The stub replaces the
+// global timer, so it must hand back a handle: a library timer firing meanwhile
+// (Yarn PnP closes its archives on one) re-arms itself and calls `unref()`.
+function stubSetTimeout(sandbox) {
+  return sandbox.stub(global, 'setTimeout').returns({ unref() { return this; } });
+}
+
 describe('scheduleRenewZeroSslCertificateFactory', () => {
   let config;
   let getCertificate;
@@ -72,7 +79,7 @@ describe('scheduleRenewZeroSslCertificateFactory', () => {
     // went unhandled and crashed the helper instead of backing off — silently
     // disabling renewal until the certificate expired.
     it('should not reject and should arm a 1 hour retry when the ZeroSSL API is unavailable', async function it() {
-      const setTimeoutStub = this.sinon.stub(global, 'setTimeout');
+      const setTimeoutStub = stubSetTimeout(this.sinon);
       const consoleErrorStub = this.sinon.stub(console, 'error');
 
       getCertificate.rejects(new Error('ZeroSSL API unavailable'));
@@ -87,7 +94,7 @@ describe('scheduleRenewZeroSslCertificateFactory', () => {
     });
 
     it('should arm a 1 hour retry when the certificate is not found', async function it() {
-      const setTimeoutStub = this.sinon.stub(global, 'setTimeout');
+      const setTimeoutStub = stubSetTimeout(this.sinon);
       this.sinon.stub(console, 'error');
 
       getCertificate.resolves(null);
@@ -99,7 +106,7 @@ describe('scheduleRenewZeroSslCertificateFactory', () => {
     });
 
     it('should preserve provider handoff across a retry', async function it() {
-      const setTimeoutStub = this.sinon.stub(global, 'setTimeout');
+      const setTimeoutStub = stubSetTimeout(this.sinon);
       const onConfigurationChanged = this.sinon.stub().resolves(true);
       this.sinon.stub(console, 'error');
       getCertificate.rejects(new Error('ZeroSSL API unavailable'));
@@ -116,7 +123,7 @@ describe('scheduleRenewZeroSslCertificateFactory', () => {
 
   describe('configuration refresh', () => {
     it('should hand off when the config was removed before scheduling completed', async function it() {
-      const setTimeoutStub = this.sinon.stub(global, 'setTimeout');
+      const setTimeoutStub = stubSetTimeout(this.sinon);
       const onConfigurationChanged = this.sinon.stub().resolves();
       configFileRepository.read.returns({
         getConfig: this.sinon.stub().throws(new ConfigIsNotPresentError('base')),
@@ -131,7 +138,7 @@ describe('scheduleRenewZeroSslCertificateFactory', () => {
     });
 
     it('should retry when the current config cannot be read', async function it() {
-      const setTimeoutStub = this.sinon.stub(global, 'setTimeout');
+      const setTimeoutStub = stubSetTimeout(this.sinon);
       this.sinon.stub(console, 'error');
       configFileRepository.read.throws(new Error('read failed'));
 

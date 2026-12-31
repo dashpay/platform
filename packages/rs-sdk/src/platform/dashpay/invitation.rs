@@ -67,31 +67,47 @@
 //!   emit it.
 
 use std::collections::BTreeMap;
+use std::sync::{Mutex, PoisonError};
+use zeroize::Zeroize;
 
+use crate::platform::types::identity_with_keys::fetch_large_identity;
+use dpp::consensus::basic::BasicError;
+use dpp::consensus::state::state_error::StateError;
+use dpp::consensus::ConsensusError;
 use dpp::dashcore::consensus::Decodable;
+use dpp::dashcore::crypto::ecdsa::EcdsaSecretKey as SecretKey;
 use dpp::dashcore::transaction::special_transaction::TransactionPayload;
 use dpp::dashcore::{InstantLock, Network, OutPoint, PrivateKey, ScriptBuf, Transaction, TxOut};
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::{
     IdentityPublicKeyGettersV0, IdentityPublicKeySettersV0,
 };
+use dpp::identity::identity_public_key::methods::hash::IdentityPublicKeyHashMethodsV0;
 use dpp::identity::signer::Signer;
 use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
 use dpp::identity::state_transition::asset_lock_proof::InstantAssetLockProof;
 use dpp::identity::v0::IdentityV0;
 use dpp::identity::{Identity, IdentityPublicKey, KeyID, Purpose, SecurityLevel};
-use dpp::prelude::{AssetLockProof, Identifier};
-use dpp::secp256k1::{PublicKey, SecretKey};
+use dpp::prelude::{AssetLockProof, Identifier, UserFeeIncrease};
+use dpp::state_transition::identity_create_transition::v0::IdentityCreateTransitionV0;
+use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
+use dpp::state_transition::StateTransition;
+use dpp::version::{PlatformVersion, PLATFORM_VERSIONS};
 
 use crate::core::FetchedCoreTransaction;
 use crate::platform::transition::asset_lock_submission::{
     as_asset_lock_transaction_too_many_inputs, is_asset_lock_already_consumed,
     is_instant_lock_proof_invalid, needs_chain_lock_proof, submit_with_cl_height_retry,
 };
-use crate::platform::transition::put_identity::PutIdentity;
+use crate::platform::transition::broadcast::TypedWaitResult;
+use crate::platform::transition::put_identity::{
+    identity_create_with_asset_lock_and_private_key, submit_identity_create_and_wait,
+};
 use crate::platform::transition::put_settings::PutSettings;
-use crate::platform::Fetch;
-use crate::{Error, Sdk};
+use crate::platform::types::identity::PublicKeyHash;
+use crate::{Error, ProtocolVersionInfo, Sdk};
+use dapi_grpc::platform::v0::{BroadcastStateTransitionRequest, ResponseMetadata};
+use rs_dapi_client::RequestSettings;
 
 /// Hard cap on the amount an invitation can lock (0.26 DASH). The voucher is a
 /// bearer credential, so the blast radius of a leaked link is bounded here in
@@ -156,10 +172,64 @@ pub enum InvitationError {
     /// Retry later: the link may be fine but cannot be used yet. Either the
     /// funding transaction has not reached the queried node, or it is not
     /// chain-locked yet and the claim needs a ChainLock proof (the link has
-    /// no islock, or Platform rejected its islock as stale). The message
-    /// says which.
-    #[error("{0}")]
-    NotChainLocked(String),
+    /// no islock, or Platform refused the claim submitted with its islock
+    /// proof). The message says which.
+    ///
+    /// `after_broadcast` says when it happened: `false` only where no node
+    /// could have answered, before the claim was built (the funding
+    /// transaction was not found, or a ChainLock invitation is not
+    /// chain-locked yet): retry once usable. `true` when the claim was
+    /// submitted with its islock proof and refused (a stale islock, a funding
+    /// transaction over the input cap, or a size verdict, which reads the same
+    /// from the SDK's own check and from a node) with no ChainLock fallback:
+    /// the claim may have been sent, so check whether the invitation's
+    /// identity exists before claiming again.
+    #[error("{message}")]
+    NotChainLocked {
+        message: String,
+        after_broadcast: bool,
+    },
+
+    /// The invitation is claimed: an identity already exists at its id. Whose
+    /// it is is not decided here; no key the claim submitted proves it (a
+    /// shared application key does not prove the master). It may be someone
+    /// else's claim, or an earlier claim of the same claimant whose result
+    /// was lost; a wallet tells the two apart only by an identity it already
+    /// records. Usually found before the broadcast, else from Platform's
+    /// consumed-outpoint refusal when the identity is not exactly the
+    /// submitted one.
+    ///
+    /// `after_broadcast` says which: `false` when the preflight lookup found
+    /// it and nothing was signed or sent, `true` when Platform refused the
+    /// submitted claim and the lookup that followed found it.
+    #[error("invitation was already claimed by identity {identity_id}")]
+    AlreadyClaimed {
+        identity_id: Identifier,
+        after_broadcast: bool,
+    },
+
+    /// A submitted key is already registered to another identity, so
+    /// Platform would refuse the claim and charge the voucher for it.
+    /// `identity_id` is that identity when the claim's own lookup found it,
+    /// and `None` when the refusal came from Platform after the broadcast
+    /// (a node that had not seen the identity yet answered the lookup).
+    /// `rejection` is then Platform's refusal itself (consensus error 40207,
+    /// or 10501 before protocol v11), kept for its consensus code.
+    #[error(
+        "a key of this claim is already registered to {}",
+        key_owner(identity_id)
+    )]
+    KeysAlreadyRegistered {
+        identity_id: Option<Identifier>,
+        #[source]
+        rejection: Option<Error>,
+    },
+
+    /// The claim's identity lookups could not be verified yet: the trusted
+    /// quorum source is not ready (see [`Error::is_quorum_source_unavailable`]).
+    /// Nothing was broadcast; retry once the wallet has synced.
+    #[error("cannot verify Platform's answer yet, retry once synced: {0}")]
+    NotReady(#[source] Error),
 
     /// An SDK call failed.
     #[error(transparent)]
@@ -253,7 +323,7 @@ impl Drop for ParsedInvitation {
     /// Scrub the voucher scalar on drop — it is literal bearer money. Mirrors
     /// the resolver signer's key hygiene (`WipingSecretKey`).
     fn drop(&mut self) {
-        self.voucher_key.non_secure_erase();
+        self.voucher_key.zeroize();
     }
 }
 
@@ -270,6 +340,14 @@ impl std::fmt::Debug for ParsedInvitation {
     }
 }
 
+/// The owner [`InvitationError::KeysAlreadyRegistered`] names in its message.
+fn key_owner(identity_id: &Option<Identifier>) -> String {
+    identity_id.map_or_else(
+        || "another identity".to_string(),
+        |id| format!("identity {id}"),
+    )
+}
+
 fn invalid(msg: impl Into<String>) -> InvitationError {
     InvitationError::Invalid(msg.into())
 }
@@ -277,7 +355,7 @@ fn invalid(msg: impl Into<String>) -> InvitationError {
 /// The P2PKH script the voucher key controls (compressed-pubkey hash160). This
 /// is the selector that binds the voucher key to its funded credit output.
 fn voucher_credit_script(voucher_key: &SecretKey) -> ScriptBuf {
-    let pubkey = PublicKey::from_secret_key(voucher_key);
+    let pubkey = voucher_key.public_key();
     let hash = dpp::dashcore::PublicKey::new(pubkey).pubkey_hash();
     ScriptBuf::new_p2pkh(&hash)
 }
@@ -424,7 +502,7 @@ pub fn encode_invitation_uri(
     };
 
     // WIF, compressed (the default for `PrivateKey::new`), network-correct.
-    let private_key = PrivateKey::from_byte_array(&voucher_key.to_secret_bytes(), network)
+    let private_key = PrivateKey::from_byte_array(&voucher_key.to_bytes(), network)
         .map_err(|e| invalid(format!("invalid invitation voucher key: {e}")))?;
     let mut wif = String::with_capacity(52);
     let wif_result = private_key.fmt_wif(&mut wif);
@@ -562,7 +640,7 @@ pub fn parse_invitation_uri(uri: &str) -> Result<ParsedInvitation, InvitationErr
     if !private_key.compressed {
         return Err(invalid("invitation pk must be a compressed WIF key"));
     }
-    let voucher_key = SecretKey::from_secret_bytes(*private_key.inner.to_bytes())
+    let voucher_key = SecretKey::from_bytes(&private_key.inner.to_bytes())
         .map_err(|e| invalid(format!("invalid invitation voucher scalar: {e}")))?;
     let voucher_key_network = private_key.network;
     drop(private_key);
@@ -704,6 +782,137 @@ fn preflight_keys_map(keys_map: &BTreeMap<u32, IdentityPublicKey>) -> Result<(),
             ))
         }
     }
+    // The transition carries each key's own id, not its map position, so a
+    // key filed under another slot is refused: the map's keys are then no
+    // longer a promise that the ids are unique. Two keys sharing an id would
+    // be refused by Platform with 10501, the code a key registered elsewhere
+    // also got before protocol v11, which the claim reads as
+    // `KeysAlreadyRegistered`.
+    if let Some((slot, key)) = keys_map.iter().find(|(slot, key)| key.id() != **slot) {
+        return Err(InvitationError::Invalid(format!(
+            "keys_map entry {slot} holds key id {id}; file each key under its own id \
+             (key {id} goes in entry {id})",
+            id = key.id()
+        )));
+    }
+    // More keys than any protocol version this build knows lets an identity
+    // create carry are refused here, before a lookup is started for each:
+    // the network's version is known only after those lookups, and a version
+    // newer than this build is refused then anyway.
+    let most_keys = PLATFORM_VERSIONS
+        .iter()
+        .map(|version| {
+            version
+                .dpp
+                .state_transitions
+                .identities
+                .max_public_keys_in_creation
+        })
+        .max()
+        .unwrap_or_default() as usize;
+    if keys_map.len() > most_keys {
+        return Err(InvitationError::Invalid(format!(
+            "keys_map holds {} keys, but an identity is created with at most \
+             {most_keys}; claim with at most {most_keys} keys and add the rest \
+             to the identity after the claim",
+            keys_map.len()
+        )));
+    }
+    Ok(())
+}
+
+/// The protocol version whose rules judge a claim's keys: the one the network
+/// signed in a verified answer, whose rules Platform applies to the claim. The
+/// version this SDK builds operations with does not judge them: it may be
+/// older or newer than the network's, and from protocol version 16 the rules
+/// are not stricter at each version (16 refuses an ECDSA_HASH160 key 15
+/// takes, 15 cannot decode a post-quantum key 16 takes). That the SDK can build
+/// the keys' format is checked apart, by [`validate_claim_keys_active`].
+/// Refused when no verified answer showed the network's version, or when this
+/// build lacks its rules: the keys cannot be checked, and Platform refuses bad
+/// ones only after charging part of the voucher.
+fn claim_keys_platform_version(
+    info: &ProtocolVersionInfo,
+) -> Result<&'static PlatformVersion, InvitationError> {
+    let network = info.verified_version.ok_or_else(|| {
+        invalid("the network's protocol version was not verified, so the identity keys cannot be checked")
+    })?;
+    PlatformVersion::get(network).map_err(|_| {
+        invalid(format!(
+            "the network runs protocol version {network}, newer than this SDK knows \
+             (up to {}), so the identity keys cannot be checked",
+            info.maximum_supported_version
+        ))
+    })
+}
+
+/// Refuse a disabled key, which the claim would register enabled, and a key
+/// set that Platform's structural validation of an identity create would refuse (duplicate key data, too many keys, master key count,
+/// security levels), using that validation itself. Platform refuses those
+/// only after it has charged part of the voucher.
+fn validate_claim_keys_structure(
+    keys_map: &BTreeMap<KeyID, IdentityPublicKey>,
+    platform_version: &PlatformVersion,
+) -> Result<(), InvitationError> {
+    let keys = IdentityPublicKeyInCreation::from_enabled_keys(keys_map.values()).map_err(|e| {
+        invalid(format!(
+            "the claim cannot register these identity keys: {e}"
+        ))
+    })?;
+    let result = IdentityPublicKeyInCreation::validate_identity_public_keys_structure(
+        &keys,
+        true,
+        platform_version,
+    )
+    .map_err(|e| invalid(format!("could not validate the identity keys: {e}")))?;
+    match result.errors.first() {
+        Some(error) => Err(invalid(format!(
+            "Platform would refuse these identity keys: {error}"
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// Refuse a key set whose format the network's protocol version does not
+/// accept yet (a version 1 key or a group-bound key before the version that
+/// introduced them), by DPP's own activation rule for an identity create.
+/// The node would drop such a claim undecoded, so it is refused before the
+/// signer is asked for anything. The version this SDK builds operations with
+/// (a pin, or what it detected) must accept the format as well. Without a
+/// verified network version [`claim_keys_platform_version`] has already
+/// refused the claim.
+fn validate_claim_keys_active(
+    keys_map: &BTreeMap<KeyID, IdentityPublicKey>,
+    info: &ProtocolVersionInfo,
+) -> Result<(), InvitationError> {
+    let Some(network) = info.verified_version else {
+        return Ok(());
+    };
+    let transition = StateTransition::IdentityCreate(
+        IdentityCreateTransitionV0 {
+            public_keys: keys_map.values().map(Into::into).collect(),
+            ..Default::default()
+        }
+        .into(),
+    );
+    let active = transition.active_version_range();
+    if !active.contains(&network) {
+        return Err(invalid(format!(
+            "the network runs protocol version {network}, but these identity keys \
+             need protocol version {} or later; claim with version 0 keys that are \
+             not bound to a contract group",
+            active.start()
+        )));
+    }
+    if !active.contains(&info.effective_version) {
+        return Err(invalid(format!(
+            "this SDK builds with protocol version {}, but these identity keys \
+             need protocol version {} or later; claim with version 0 keys that are \
+             not bound to a contract group, or build with the network's version",
+            info.effective_version,
+            active.start()
+        )));
+    }
     Ok(())
 }
 
@@ -795,8 +1004,10 @@ impl Sdk {
     ) -> Result<InvitationClaimStatus, InvitationError> {
         let funding = inspect_invitation_funding(self, invitation).await?;
         let prospective_identity_id = identity_id_for_out_point(funding.out_point);
-        let already_claimed = Identity::fetch(self, prospective_identity_id)
-            .await?
+        let already_claimed = fetch_large_identity(self, prospective_identity_id, None)
+            .await
+            .map_err(lookup_failure)?
+            .0
             .is_some();
         Ok(InvitationClaimStatus {
             prospective_identity_id,
@@ -835,7 +1046,9 @@ impl Sdk {
     /// size case only if the claim fits with it, and for the input cap case
     /// only if the islock proof's own transaction is over the cap. If the tx is not yet
     /// chain-locked no fallback is possible and the claim returns
-    /// [`InvitationError::NotChainLocked`] as a retry signal.
+    /// [`InvitationError::NotChainLocked`] with `after_broadcast: true`: the
+    /// refused claim may have been sent, so check the invitation's identity
+    /// before claiming again.
     ///
     /// The invitee's own identity keys (`keys_map`) are signed by
     /// `identity_signer`; the asset-lock's outer state-transition signature is
@@ -844,9 +1057,22 @@ impl Sdk {
     /// lock's inputs nor its tracking. `keys_map[0]` must be a MASTER-level
     /// AUTHENTICATION key.
     ///
-    /// A claim repeated after an earlier one landed is refused by Platform
-    /// because its outpoint is consumed; the identity at the prospective id is
-    /// returned when it carries exactly the submitted keys.
+    /// Before anything is broadcast, the claim looks up the identity at the
+    /// invitation's id and every identity registered under a submitted key's
+    /// hash, because Platform would charge the voucher
+    /// for a claim whose keys are taken. It returns, without broadcasting:
+    /// - [`InvitationError::AlreadyClaimed`] when an identity is already
+    ///   there, whoever's it is (no submitted key proves whose);
+    /// - [`InvitationError::KeysAlreadyRegistered`] when another identity
+    ///   already holds one of the keys;
+    /// - [`InvitationError::NotReady`] or [`InvitationError::Sdk`] when a
+    ///   lookup fails.
+    ///
+    /// A node that lags behind can still miss either identity. Platform then
+    /// refuses the broadcast: taken keys come back as
+    /// [`InvitationError::KeysAlreadyRegistered`] with no id, and a consumed
+    /// outpoint whose identity carries exactly the submitted keys returns that
+    /// identity.
     ///
     /// The caller records the returned identity in its own wallet; nothing is
     /// persisted here. The contact-bootstrap is a separate step: on success the
@@ -858,6 +1084,73 @@ impl Sdk {
         identity_signer: &S,
         settings: Option<PutSettings>,
     ) -> Result<Identity, InvitationError>
+    where
+        S: Signer<IdentityPublicKey> + Send + Sync,
+    {
+        self.claim_invitation_with_wait_result(invitation, keys_map, identity_signer, settings)
+            .await
+            .map(InvitationClaimed::into_identity)
+    }
+
+    /// [`Self::claim_invitation`] that returns the claimed identity with what the wait for its
+    /// create established: the guarantee, the metadata, the receipt and the state before the
+    /// create's block, as the asset-lock create's twin returns them
+    /// ([`PutIdentityWithWaitResult::put_to_platform_and_wait_for_response_with_private_key_with_wait_result`](crate::platform::transition::put_identity::PutIdentityWithWaitResult::put_to_platform_and_wait_for_response_with_private_key_with_wait_result)),
+    /// for the submission that created it (the islock proof, or the ChainLock fallback).
+    ///
+    /// A claim that landed earlier, adopted from a read of the identity at the invitation's
+    /// id, was not waited for, and is told apart: it comes as
+    /// [`InvitationClaimed::Adopted`], with that read's metadata and no result of a wait.
+    pub async fn claim_invitation_with_wait_result<S>(
+        &self,
+        invitation: ParsedInvitation,
+        keys_map: BTreeMap<KeyID, IdentityPublicKey>,
+        identity_signer: &S,
+        settings: Option<PutSettings>,
+    ) -> Result<InvitationClaimed, InvitationError>
+    where
+        S: Signer<IdentityPublicKey> + Send + Sync,
+    {
+        // Boxed so that this future does not grow by both halves: each holds
+        // the signed transitions inline.
+        let prepared = Box::pin(self.prepare_invitation_claim(
+            invitation,
+            keys_map,
+            identity_signer,
+            settings,
+        ))
+        .await?;
+        Box::pin(self.send_prepared_invitation_claim(prepared, identity_signer)).await
+    }
+
+    /// The first half of [`Self::claim_invitation`]: everything up to and including signing.
+    /// Nothing is broadcast, so a caller can store the signed transitions
+    /// ([`PreparedInvitationClaim::signed_transitions`]) before
+    /// [`Self::send_prepared_invitation_claim`] sends them.
+    ///
+    /// It refetches the funding transaction and rebuilds the proof, runs the lookups and the key
+    /// checks of the one-call claim, and returns its refusals unchanged
+    /// ([`InvitationError::AlreadyClaimed`], [`InvitationError::KeysAlreadyRegistered`],
+    /// [`InvitationError::NotReady`], all before anything is signed).
+    ///
+    /// The claim is signed at `settings`' `user_fee_increase`, once for the proof it is
+    /// submitted with first, and once more for the ChainLock fallback when the link carries an
+    /// islock and the funding transaction is already chain-locked. The fallback is signed here
+    /// rather than when the islock proof is refused, so that a caller that stored both can
+    /// still send it after a restart, when it no longer has the voucher key. Both spend the
+    /// same credit output, so at most one of them executes.
+    ///
+    /// A claim none of whose transitions could be built is refused as the one-call claim
+    /// refuses it: an islock claim over this SDK's size limit with no ChainLock fallback is
+    /// [`InvitationError::NotChainLocked`] with `after_broadcast: true`, which does not tell
+    /// this SDK's size check from a node's.
+    pub async fn prepare_invitation_claim<S>(
+        &self,
+        invitation: ParsedInvitation,
+        keys_map: BTreeMap<KeyID, IdentityPublicKey>,
+        identity_signer: &S,
+        settings: Option<PutSettings>,
+    ) -> Result<PreparedInvitationClaim, InvitationError>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -881,55 +1174,523 @@ impl Sdk {
         )?;
         let prospective_identity_id = identity_id_for_out_point(out_point);
 
-        // The voucher key signs the asset lock's outer ST signature (ECDSA over
-        // the credit-output pubkey hash), scrubbed on every exit path by the
-        // native secret-key owner.
-        let voucher_priv =
-            PrivateKey::from_byte_array(&invitation.voucher_key.to_secret_bytes(), self.network)
-                .map_err(|e| invalid(format!("invalid invitation voucher scalar: {e}")))?;
+        let key_hashes = claim_key_hashes(&keys_map)?;
+        if !keys_map.contains_key(&0) {
+            return Err(invalid("keys_map must include key id=0"));
+        }
+        let preflight = preflight_claim(
+            prospective_identity_id,
+            &key_hashes,
+            || async {
+                fetch_large_identity(self, prospective_identity_id, None)
+                    .await
+                    .map(|(identity, _)| identity)
+            },
+            |hash| async move {
+                fetch_large_identity(self, PublicKeyHash(hash), None)
+                    .await
+                    .map(|(identity, _)| identity)
+            },
+        );
 
-        // Build the placeholder identity ONCE so both the primary attempt and the
-        // IS→CL fallback submit the same key set without a `keys_map` clone.
-        let placeholder = Identity::V0(IdentityV0 {
-            id: Identifier::default(),
-            public_keys: keys_map,
-            balance: 0,
-            revision: 0,
-        });
+        claim_unless_refused(preflight, || async move {
+            // Checked here, after the preflight: its lookups are proved, so the
+            // network's signed protocol version is known, and the keys are
+            // judged by the rules Platform will apply rather than by the
+            // version an SDK starts with or is pinned to.
+            let version_info = self.protocol_version_info();
+            let rules = claim_keys_platform_version(&version_info)?;
+            validate_claim_keys_structure(&keys_map, rules)?;
+            validate_claim_keys_active(&keys_map, &version_info)?;
+
+            // Scrubbed on every exit path by the native secret-key owner.
+            let voucher_priv = voucher_private_key(&invitation, self.network)?;
+
+            // Build the placeholder identity ONCE so every signed attempt
+            // submits the same key set without a `keys_map` clone.
+            let placeholder = Identity::V0(IdentityV0 {
+                id: Identifier::default(),
+                public_keys: keys_map,
+                balance: 0,
+                revision: 0,
+            });
+
+            // Boxed, as the `PutIdentity` methods that build the same create
+            // are: the future is large.
+            let sign = |proof: AssetLockProof| async {
+                let signed = Box::pin(identity_create_with_asset_lock_and_private_key(
+                    &placeholder,
+                    self,
+                    proof.clone(),
+                    &voucher_priv,
+                    identity_signer,
+                    settings,
+                ))
+                .await;
+                PreparedAttempt { proof, signed }
+            };
+            let primary = sign(primary).await;
+            // A primary refused for a reason a ChainLock proof does not mend
+            // ends the claim, as it does when it is submitted: the signer is
+            // not asked for the fallback.
+            let fallback_may_be_sent = match &primary.signed {
+                Ok(_) => true,
+                Err(error) => needs_chain_lock_proof(error, &primary.proof),
+            };
+            let chain_fallback = match chain_fallback {
+                Some(proof) if fallback_may_be_sent => Some(sign(proof).await),
+                _ => None,
+            };
+            drop(voucher_priv);
+
+            PreparedInvitationClaim {
+                prospective_identity_id,
+                out_point,
+                primary,
+                chain_fallback,
+                invitation,
+                placeholder,
+                settings,
+            }
+            .refuse_unbuilt()
+            .await
+        })
+        .await
+    }
+
+    /// The second half of [`Self::claim_invitation`]: broadcast a claim
+    /// [`Self::prepare_invitation_claim`] signed and wait for its result, as the one-call
+    /// claim does. The transition signed for the first proof is submitted as prepared; the
+    /// prepared ChainLock fallback follows only when the islock proof is unusable (a stale
+    /// islock, a claim too large with it, a funding transaction over the input cap).
+    ///
+    /// Each submission keeps the retry for a ChainLock height Platform has not reached yet.
+    /// That retry raises `user_fee_increase`, which changes the signed bytes, so it alone
+    /// signs again here, with `identity_signer` and the voucher key the prepared claim holds
+    /// until this call ends. Those transitions are not among
+    /// [`PreparedInvitationClaim::signed_transitions`].
+    ///
+    /// The result is [`Self::claim_invitation_with_wait_result`]'s, which tells a claim that
+    /// landed earlier and is adopted from one this call waited for.
+    pub async fn send_prepared_invitation_claim<S>(
+        &self,
+        prepared: PreparedInvitationClaim,
+        identity_signer: &S,
+    ) -> Result<InvitationClaimed, InvitationError>
+    where
+        S: Signer<IdentityPublicKey> + Send + Sync,
+    {
+        let prospective_identity_id = prepared.prospective_identity_id;
+        prepared
+            .send_with(
+                self,
+                identity_signer,
+                |transition, request, settings| async move {
+                    // Boxed, as the `PutIdentity` method that sends the same
+                    // create is: the future is large.
+                    Box::pin(submit_identity_create_and_wait(
+                        self,
+                        &transition,
+                        request,
+                        settings,
+                    ))
+                    .await
+                },
+                // Read with the metadata, for the result
+                || {
+                    fetch_large_identity(
+                        self,
+                        prospective_identity_id,
+                        Some(RequestSettings::default()),
+                    )
+                },
+            )
+            .await
+    }
+}
+
+/// A signed identity create with the broadcast request built from it.
+type SignedCreate = (StateTransition, BroadcastStateTransitionRequest);
+
+/// One proof a claim can be submitted with, and the claim signed for it at the settings it was
+/// prepared with, or why that could not be built.
+struct PreparedAttempt {
+    proof: AssetLockProof,
+    signed: Result<SignedCreate, Error>,
+}
+
+/// An invitation claim signed and not yet sent, from [`Sdk::prepare_invitation_claim`]; sent by
+/// [`Sdk::send_prepared_invitation_claim`].
+///
+/// [`Self::signed_transitions`] is what a caller stores before sending. The value itself is not
+/// stored: it holds the invitation, with its voucher key, to sign the claim again for the
+/// ChainLock height retry, and scrubs the key when it is dropped.
+pub struct PreparedInvitationClaim {
+    prospective_identity_id: Identifier,
+    out_point: OutPoint,
+    primary: PreparedAttempt,
+    /// Signed over the same credit output, when the primary is an InstantSend proof and the
+    /// funding transaction is chain-locked.
+    chain_fallback: Option<PreparedAttempt>,
+    invitation: ParsedInvitation,
+    /// The keys every attempt submits, under a placeholder id.
+    placeholder: Identity,
+    settings: Option<PutSettings>,
+}
+
+impl std::fmt::Debug for PreparedInvitationClaim {
+    /// Names the claim only: the value holds the invitation, a bearer secret.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PreparedInvitationClaim")
+            .field("prospective_identity_id", &self.prospective_identity_id)
+            .field("signed_transitions", &self.signed_transitions().count())
+            .finish_non_exhaustive()
+    }
+}
+
+impl PreparedInvitationClaim {
+    /// The identity the claim creates (derived from the credit outpoint).
+    pub fn prospective_identity_id(&self) -> Identifier {
+        self.prospective_identity_id
+    }
+
+    /// The voucher's credit outpoint, which every transition of the claim spends.
+    pub fn out_point(&self) -> OutPoint {
+        self.out_point
+    }
+
+    /// The signed identity creates of this claim, in the order
+    /// [`Sdk::send_prepared_invitation_claim`] submits them: the one for the proof the claim is
+    /// submitted with first, then the ChainLock fallback when there is one. There is at least
+    /// one. An islock claim too large to submit is left out, and its fallback is then the only
+    /// one.
+    ///
+    /// They spend the same outpoint, so at most one executes, and they hold no private key.
+    pub fn signed_transitions(&self) -> impl Iterator<Item = &StateTransition> {
+        std::iter::once(&self.primary)
+            .chain(&self.chain_fallback)
+            .filter_map(|attempt| attempt.signed.as_ref().ok())
+            .map(|(transition, _)| transition)
+    }
+
+    /// Refuse a claim none of whose transitions could be built, with the error the submission
+    /// seam gives when each proof is refused that way ([`submit_claim_with_chain_lock_fallback`]).
+    /// Nothing is submitted: the seam is only handed the refusals.
+    async fn refuse_unbuilt(self) -> Result<Self, InvitationError> {
+        if self.signed_transitions().next().is_some() {
+            return Ok(self);
+        }
+        let Self {
+            primary,
+            chain_fallback,
+            ..
+        } = self;
+        let (fallback_proof, fallback_signed) = match chain_fallback {
+            Some(attempt) => (Some(attempt.proof), Some(attempt.signed)),
+            None => (None, None),
+        };
+        let mut unbuilt = std::iter::once(primary.signed).chain(fallback_signed);
+        let refused = submit_claim_with_chain_lock_fallback(primary.proof, fallback_proof, |_| {
+            let refusal = match unbuilt.next() {
+                Some(Err(refusal)) => refusal,
+                _ => Error::Generic("the invitation claim could not be signed".to_string()),
+            };
+            std::future::ready(Err::<std::convert::Infallible, _>(refusal))
+        })
+        .await;
+        match refused {
+            Err(refusal) => Err(refusal),
+            Ok(never) => match never {},
+        }
+    }
+
+    /// Submit the prepared claim: the body of [`Sdk::send_prepared_invitation_claim`], with
+    /// its two network steps injected (tests script them). `submit` sends one signed create
+    /// and waits for its result; `fetch` reads the identity at the invitation's id, for
+    /// [`adopt_already_landed_claim`].
+    async fn send_with<S, Sub, SubFut, F, FFut>(
+        self,
+        sdk: &Sdk,
+        identity_signer: &S,
+        submit: Sub,
+        fetch: F,
+    ) -> Result<InvitationClaimed, InvitationError>
+    where
+        S: Signer<IdentityPublicKey> + Send + Sync,
+        Sub: Fn(StateTransition, BroadcastStateTransitionRequest, Option<PutSettings>) -> SubFut,
+        SubFut: std::future::Future<Output = Result<TypedWaitResult<Identity>, Error>>,
+        F: FnOnce() -> FFut,
+        FFut: std::future::Future<Output = Result<(Option<Identity>, ResponseMetadata), Error>>,
+    {
+        let Self {
+            out_point,
+            primary,
+            chain_fallback,
+            invitation,
+            placeholder,
+            settings,
+            ..
+        } = self;
+        // Signs only a retry at a raised fee, scrubbed on every exit path by
+        // the native secret-key owner.
+        let voucher_priv = voucher_private_key(&invitation, sdk.network)?;
+        let prepared_fee = user_fee_increase(settings);
+        let (fallback_proof, fallback_signed) = match chain_fallback {
+            Some(attempt) => (Some(attempt.proof), Some(attempt.signed)),
+            None => (None, None),
+        };
+        // The fallback is the ChainLock proof that follows an InstantSend primary.
+        let has_fallback = fallback_proof.is_some();
+        // Each prepared transition is submitted once, at the fee it was signed with.
+        let primary_signed = Mutex::new(Some(primary.signed));
+        let fallback_signed = Mutex::new(fallback_signed);
 
         // Submit the primary proof first and — only when the IS proof is
-        // unusable (a stale islock, a claim too large to submit with it, or a
-        // funding transaction over the input cap) —
-        // the ChainLock fallback over the SAME credit output. Each
-        // submission is wrapped in the CL-height-too-low retry (Platform's
-        // observed Core tip briefly behind the proof's chain-locked height;
-        // harmless for an IS proof, which never triggers it).
-        let placeholder = &placeholder;
-        let voucher_priv = &voucher_priv;
+        // unusable (a stale islock, a claim too large to submit with it,
+        // or a funding transaction over the input cap) — the ChainLock
+        // fallback over the SAME credit output. Each submission is wrapped
+        // in the CL-height-too-low retry (Platform's observed Core tip briefly
+        // behind the proof's chain-locked height; harmless for an IS
+        // proof, which never triggers it).
+        let (placeholder, voucher_priv, submit) = (&placeholder, &voucher_priv, &submit);
+        let (primary_signed, fallback_signed) = (&primary_signed, &fallback_signed);
         let submitted =
-            submit_claim_with_chain_lock_fallback(primary, chain_fallback, move |proof| {
+            submit_claim_with_chain_lock_fallback(primary.proof, fallback_proof, move |proof| {
+                let prepared = if has_fallback && matches!(proof, AssetLockProof::Chain(_)) {
+                    fallback_signed
+                } else {
+                    primary_signed
+                };
                 submit_with_cl_height_retry(settings, move |s| {
-                    placeholder.put_to_platform_and_wait_for_response_with_private_key(
-                        self,
-                        proof.clone(),
-                        voucher_priv,
-                        identity_signer,
-                        s,
-                    )
+                    let proof = proof.clone();
+                    async move {
+                        let as_prepared = (user_fee_increase(s) == prepared_fee)
+                            .then(|| take_prepared(prepared))
+                            .flatten();
+                        let (transition, request) = match as_prepared {
+                            Some(signed) => signed?,
+                            None => {
+                                Box::pin(identity_create_with_asset_lock_and_private_key(
+                                    placeholder,
+                                    sdk,
+                                    proof,
+                                    voucher_priv,
+                                    identity_signer,
+                                    s,
+                                ))
+                                .await?
+                            }
+                        };
+                        submit(transition, request, s).await
+                    }
                 })
             })
             .await;
 
         // A lost-ACK duplicate of this very submission ("already in the
         // mempool / in chain") is resolved inside the result wait. What
-        // reaches here is a claim repeated after an earlier one landed, refused
-        // because its outpoint is consumed: adopt the identity when it carries
-        // exactly the keys we submitted.
-        adopt_already_landed_claim(submitted, &out_point, placeholder.public_keys(), || {
-            Identity::fetch(self, prospective_identity_id)
-        })
-        .await
+        // reaches here is a claim repeated after an earlier one landed,
+        // refused because its outpoint is consumed: adopt the identity
+        // when it carries exactly the keys we submitted.
+        keys_taken_on_broadcast(
+            adopt_already_landed_claim(submitted, &out_point, placeholder.public_keys(), fetch)
+                .await,
+        )
     }
+}
+
+/// The transition prepared for a proof, the first time it is asked for.
+fn take_prepared(
+    prepared: &Mutex<Option<Result<SignedCreate, Error>>>,
+) -> Option<Result<SignedCreate, Error>> {
+    prepared
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take()
+}
+
+/// The fee increase a claim is signed with at `settings`.
+fn user_fee_increase(settings: Option<PutSettings>) -> UserFeeIncrease {
+    settings
+        .and_then(|settings| settings.user_fee_increase)
+        .unwrap_or_default()
+}
+
+/// The voucher key as the key that signs the asset lock's outer ST signature
+/// (ECDSA over the credit-output pubkey hash).
+fn voucher_private_key(
+    invitation: &ParsedInvitation,
+    network: Network,
+) -> Result<PrivateKey, InvitationError> {
+    PrivateKey::from_byte_array(&invitation.voucher_key.to_bytes(), network)
+        .map_err(|e| invalid(format!("invalid invitation voucher scalar: {e}")))
+}
+
+/// The 20-byte hash of every key a claim submits: what Platform checks
+/// against its unique-key index before it creates the identity
+/// (`validate_unique_identity_public_key_hashes_not_in_state`), deduplicated.
+fn claim_key_hashes(
+    keys_map: &BTreeMap<KeyID, IdentityPublicKey>,
+) -> Result<Vec<[u8; 20]>, InvitationError> {
+    let mut hashes = Vec::with_capacity(keys_map.len());
+    for (id, key) in keys_map {
+        let hash = key
+            .public_key_hash()
+            .map_err(|e| invalid(format!("identity key {id} has no public key hash: {e}")))?;
+        if !hashes.contains(&hash) {
+            hashes.push(hash);
+        }
+    }
+    Ok(hashes)
+}
+
+/// Go on with the claim only when its preflight lets it through, and read
+/// a refusal of taken keys as [`InvitationError::KeysAlreadyRegistered`].
+///
+/// `preflight` and `submit` are the injectable seams (production passes
+/// [`preflight_claim`] and the signing of the claim, which broadcasts nothing;
+/// the submission that follows reads Platform's refusal the same way).
+async fn claim_unless_refused<T, P, S, SFut>(preflight: P, submit: S) -> Result<T, InvitationError>
+where
+    P: std::future::Future<Output = Result<(), InvitationError>>,
+    S: FnOnce() -> SFut,
+    SFut: std::future::Future<Output = Result<T, InvitationError>>,
+{
+    preflight.await?;
+    keys_taken_on_broadcast(submit().await)
+}
+
+/// Look the claim up before it is broadcast, so that it is never sent when
+/// Platform would refuse it and charge the voucher.
+///
+/// Fetches the identity at the invitation's id first: a proved identity there
+/// decides the claim alone, so the claim's key hashes are not sent. Otherwise
+/// fetches the identity under every submitted key hash, concurrently, and
+/// decides from all the answers, the invitation's identity first:
+/// 1. it exists → [`InvitationError::AlreadyClaimed`], whoever's it is;
+/// 2. any key hash names the invitation's identity → as in 1 (the lookup by
+///    id failed or reached a node that had not seen it yet), whatever the
+///    other key hashes found;
+/// 3. a key hash names another identity →
+///    [`InvitationError::KeysAlreadyRegistered`] (the first such identity);
+/// 4. a lookup failed → [`InvitationError::NotReady`] when any failed
+///    lookup could not be verified yet, else [`InvitationError::Sdk`].
+///
+/// Nothing is adopted or recorded here.
+///
+/// `fetch_by_id` and `fetch_by_hash` are the injectable seams (production
+/// passes `Identity::fetch` by id and by `PublicKeyHash`).
+async fn preflight_claim<FI, FIFut, FH, FHFut>(
+    prospective_identity_id: Identifier,
+    key_hashes: &[[u8; 20]],
+    fetch_by_id: FI,
+    fetch_by_hash: FH,
+) -> Result<(), InvitationError>
+where
+    FI: FnOnce() -> FIFut,
+    FIFut: std::future::Future<Output = Result<Option<Identity>, Error>>,
+    FH: Fn([u8; 20]) -> FHFut,
+    FHFut: std::future::Future<Output = Result<Option<Identity>, Error>>,
+{
+    // A failed lookup by id does not stop the key-hash answers from
+    // deciding: one of them may name the invitation's identity or a taken key.
+    let mut lookup_error = None;
+    let mut foreign_owner = None;
+    match fetch_by_id().await {
+        Ok(Some(identity)) => return Err(already_claimed(&identity, false)),
+        Ok(None) => {}
+        Err(error) => lookup_error = Some(error),
+    }
+    let by_hash =
+        futures::future::join_all(key_hashes.iter().map(|hash| fetch_by_hash(*hash))).await;
+    for result in by_hash {
+        match result {
+            // Each lookup may reach a different node: one that already has
+            // the invitation's identity can answer a key hash while the one
+            // asked by id had not seen it yet.
+            Ok(Some(identity)) if identity.id() == prospective_identity_id => {
+                return Err(already_claimed(&identity, false));
+            }
+            // A later key hash may still name the invitation's identity,
+            // which decides first.
+            Ok(Some(identity)) => {
+                foreign_owner.get_or_insert(identity.id());
+            }
+            Ok(None) => {}
+            // Keep "not verified yet" over any other failure: it is the one
+            // that tells the caller to retry once synced.
+            Err(error) => {
+                let keep = lookup_error
+                    .as_ref()
+                    .is_some_and(Error::is_quorum_source_unavailable);
+                if !keep {
+                    lookup_error = Some(error);
+                }
+            }
+        }
+    }
+    if let Some(identity_id) = foreign_owner {
+        return Err(InvitationError::KeysAlreadyRegistered {
+            identity_id: Some(identity_id),
+            rejection: None,
+        });
+    }
+    match lookup_error {
+        Some(error) => Err(lookup_failure(error)),
+        None => Ok(()),
+    }
+}
+
+/// The invitation's identity exists. No submitted key decides whose it is:
+/// a key the claim shares with that identity (a delegated application key,
+/// say) does not show that the claimant controls its master.
+/// `after_broadcast` is whether the claim was submitted before it was found.
+fn already_claimed(identity: &Identity, after_broadcast: bool) -> InvitationError {
+    InvitationError::AlreadyClaimed {
+        identity_id: identity.id(),
+        after_broadcast,
+    }
+}
+
+/// A preflight lookup that failed: [`InvitationError::NotReady`] when the
+/// trusted quorum source could not vouch for the answer yet.
+fn lookup_failure(error: Error) -> InvitationError {
+    if error.is_quorum_source_unavailable() {
+        InvitationError::NotReady(error)
+    } else {
+        InvitationError::Sdk(error)
+    }
+}
+
+/// Platform refused the broadcast claim because one of its keys is already
+/// registered to another identity: 40207 (`DuplicatedIdentityPublicKeyIdStateError`),
+/// or 10501 (`DuplicatedIdentityPublicKeyIdBasicError`) before protocol v11.
+/// That refusal is final for these keys, so it becomes
+/// [`InvitationError::KeysAlreadyRegistered`], which keeps the refusal for
+/// its consensus code. 10501 is also Platform's answer
+/// to two keys sharing an id inside one transition, which
+/// [`preflight_keys_map`] refuses before anything is sent.
+fn keys_taken_on_broadcast<T>(result: Result<T, InvitationError>) -> Result<T, InvitationError> {
+    match result {
+        Err(InvitationError::Sdk(error)) if is_identity_key_already_registered(&error) => {
+            Err(InvitationError::KeysAlreadyRegistered {
+                identity_id: None,
+                rejection: Some(error),
+            })
+        }
+        other => other,
+    }
+}
+
+fn is_identity_key_already_registered(error: &Error) -> bool {
+    matches!(
+        error.consensus_error(),
+        Some(ConsensusError::StateError(
+            StateError::DuplicatedIdentityPublicKeyIdStateError(_)
+        )) | Some(ConsensusError::BasicError(
+            BasicError::DuplicatedIdentityPublicKeyIdBasicError(_)
+        ))
+    )
 }
 
 /// The wrong-network guard, the funding-tx fetch and its inspection: what
@@ -1007,12 +1768,13 @@ where
             delay().await;
         }
     }
-    Err(InvitationError::NotChainLocked(
-        "invitation funding transaction not found (tried both byte orders across \
-         repeated attempts); it may not have propagated to the queried DAPI node yet — \
-         retry shortly"
+    Err(InvitationError::NotChainLocked {
+        message: "invitation funding transaction not found (tried both byte orders across \
+                  repeated attempts); it may not have propagated to the queried DAPI node \
+                  yet — retry shortly"
             .to_string(),
-    ))
+        after_broadcast: false,
+    })
 }
 
 /// Submit the claim's reconstructed proof with the IS → ChainLock fallback —
@@ -1035,8 +1797,9 @@ where
 /// On that rejection the ChainLock `chain_fallback` over the SAME credit output
 /// is submitted —
 /// or, when the funding tx was not yet chain-locked so no fallback could be
-/// built, [`InvitationError::NotChainLocked`] surfaces a clear retry signal instead of
-/// the raw consensus error. Every other error — from the primary or from the
+/// built, [`InvitationError::NotChainLocked`] with `after_broadcast: true`
+/// surfaces instead of the raw consensus error (the refusal may be a node's
+/// answer to the sent claim). Every other error — from the primary or from the
 /// fallback itself — propagates as [`InvitationError::Sdk`] with no
 /// further submission.
 async fn submit_claim_with_chain_lock_fallback<T, F, Fut>(
@@ -1060,26 +1823,42 @@ where
                 .is_some_and(|proof| needs_chain_lock_proof(&e, proof)) =>
         {
             let Some(chain_proof) = chain_fallback else {
+                // Every refusal here may come from a node that received the
+                // signed claim: a stale islock and the input cap are
+                // Platform's verdicts, and a size verdict decodes the same
+                // whether `checked_broadcast_request` raised it before sending
+                // or an endpoint returned it after (#6284 tracks evidence that
+                // tells the two apart). So the claim may have been sent.
                 let reason = if is_instant_lock_proof_invalid(&e) {
                     "was rejected by Platform (stale — quorum rotated or no longer recent)"
                 } else if as_asset_lock_transaction_too_many_inputs(&e).is_some() {
                     "was rejected by Platform (the funding transaction has more inputs than \
                      an islock proof may carry)"
                 } else {
-                    "makes the claim too large to submit"
+                    "was refused as too large (by this SDK's size check, or by a node that \
+                     received it)"
                 };
-                return Err(InvitationError::NotChainLocked(format!(
-                    "invitation islock proof {reason} and the funding transaction is not yet \
-                     chain-locked, so no ChainLock fallback is possible; retry once the \
-                     funding block is chain-locked"
-                )));
+                return Err(InvitationError::NotChainLocked {
+                    message: format!(
+                        "invitation claim with its islock proof {reason}, and the funding \
+                         transaction is not yet chain-locked, so no ChainLock fallback is \
+                         possible. The claim may have been sent: check whether the \
+                         invitation's identity exists before claiming again"
+                    ),
+                    after_broadcast: true,
+                });
             };
             tracing::warn!(
                 "invitation IS-lock proof unusable on claim ({}); retrying with a \
                  ChainLock proof over the same funding outpoint",
                 e
             );
-            submit(chain_proof).await.map_err(InvitationError::Sdk)
+            // The primary may have been sent (see above), so whatever the
+            // fallback answers — a local refusal before its own broadcast
+            // included — does not prove the claim was never accepted.
+            submit(chain_proof)
+                .await
+                .map_err(|fallback| InvitationError::Sdk(fallback.into_unconfirmed()))
         }
         Err(e) => Err(InvitationError::Sdk(e)),
     }
@@ -1109,40 +1888,107 @@ fn identity_id_for_out_point(out_point: OutPoint) -> Identifier {
     ChainAssetLockProof::new(0, out_point.into()).create_identifier()
 }
 
+/// What a claim of an invitation came to: the identity, with how this call knows of it.
+#[derive(Debug, PartialEq)]
+pub enum InvitationClaimed {
+    /// A submission of this call created the identity, and its wait established this.
+    Created(TypedWaitResult<Identity>),
+    /// Platform refused this call's submission because the voucher is spent, and a proved read
+    /// then found the identity. Nothing was waited for.
+    Adopted(AdoptedInvitationClaim),
+}
+
+/// The identity of a claim that had already landed, as a proved read found it
+/// ([`InvitationClaimed::Adopted`]).
+///
+/// The read shows the effect and no more: at `metadata`'s height an identity is at the
+/// invitation's id that carries exactly the keys this call submitted. It does not show which
+/// state transition created it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AdoptedInvitationClaim {
+    /// The identity read at the invitation's id.
+    pub identity: Identity,
+    /// The verified metadata of the read.
+    pub metadata: ResponseMetadata,
+    /// Whether a submission of this call may be the one that created the identity. `true`
+    /// where Platform's verdict that the voucher is spent came after an earlier submission of
+    /// this call whose result is not known: the islock proof before the ChainLock fallback, or
+    /// a broadcast that got no answer. `false` where the only submission was refused outright,
+    /// so an earlier call's claim created it.
+    pub own_submission_may_have_landed: bool,
+}
+
+impl InvitationClaimed {
+    /// The claimed identity.
+    pub fn identity(&self) -> &Identity {
+        match self {
+            Self::Created(created) => &created.value,
+            Self::Adopted(adopted) => &adopted.identity,
+        }
+    }
+
+    /// The claimed identity, taken out.
+    pub fn into_identity(self) -> Identity {
+        match self {
+            Self::Created(created) => created.value,
+            Self::Adopted(adopted) => adopted.identity,
+        }
+    }
+}
+
 /// Recognize a claim Platform already executed. A claim repeated after an
 /// earlier attempt landed (reported as a failure, or interrupted) is refused
 /// because its outpoint is consumed; the identity at the prospective id is
-/// ours when it carries exactly the keys we submitted, and is then the
-/// claim's result. Anything else (no identity, someone else's, a failed
-/// lookup) reports the original rejection.
+/// ours when it carries exactly the keys we submitted, at least one of them
+/// an ECDSA or BLS key, and is then the claim's result. Another identity
+/// there is [`InvitationError::AlreadyClaimed`]; no identity or a failed
+/// lookup reports the original rejection.
 ///
-/// `fetch` looks up the identity at the prospective id: the injectable seam
-/// (production passes `Identity::fetch`).
+/// The consumed verdict is also read through an unconfirmed wrapper: a ChainLock
+/// fallback after an InstantSend primary that may have landed comes back
+/// unconfirmed, and Platform's answer that its outpoint is consumed is then the
+/// usual sign that the primary created the identity. The wrapper stays on the
+/// error reported when the identity is not adopted.
+///
+/// `fetch` looks up the identity at the prospective id, with the metadata of its answer: the
+/// injectable seam (production passes `Identity::fetch_with_metadata`). An adopted identity was
+/// read, not waited for, and is returned as such ([`InvitationClaimed::Adopted`]), with that
+/// read's metadata. A submission that was waited for passes through as
+/// [`InvitationClaimed::Created`].
 async fn adopt_already_landed_claim<F, Fut>(
-    submitted: Result<Identity, InvitationError>,
+    submitted: Result<TypedWaitResult<Identity>, InvitationError>,
     out_point: &OutPoint,
     submitted_keys: &BTreeMap<KeyID, IdentityPublicKey>,
     fetch: F,
-) -> Result<Identity, InvitationError>
+) -> Result<InvitationClaimed, InvitationError>
 where
     F: FnOnce() -> Fut,
-    Fut: std::future::Future<Output = Result<Option<Identity>, Error>>,
+    Fut: std::future::Future<Output = Result<(Option<Identity>, ResponseMetadata), Error>>,
 {
     let error = match submitted {
-        Err(InvitationError::Sdk(error)) if is_asset_lock_already_consumed(&error, out_point) => {
-            error
-        }
-        other => return other,
+        Ok(created) => return Ok(InvitationClaimed::Created(created)),
+        Err(InvitationError::Sdk(error)) if reports_consumed_out_point(&error, out_point) => error,
+        Err(other) => return Err(other),
     };
     match fetch().await {
-        Ok(Some(identity)) if identity_carries_keys(&identity, submitted_keys) => {
+        Ok((Some(identity), metadata)) if identity_carries_keys(&identity, submitted_keys) => {
             tracing::info!(
                 identity_id = %identity.id(),
                 "invitation claim was already accepted by Platform; adopting its identity"
             );
-            Ok(identity)
+            Ok(InvitationClaimed::Adopted(AdoptedInvitationClaim {
+                identity,
+                metadata,
+                // Platform's verdict came wrapped as unconfirmed: a submission of this call
+                // may have reached a node before the one that answered.
+                own_submission_may_have_landed: matches!(
+                    error,
+                    Error::StateTransitionResultUnconfirmed(_)
+                ),
+            }))
         }
-        Ok(_) => Err(InvitationError::Sdk(error)),
+        Ok((Some(identity), _)) => Err(already_claimed(&identity, true)),
+        Ok((None, _)) => Err(InvitationError::Sdk(error)),
         Err(lookup) => {
             tracing::warn!(
                 error = %lookup,
@@ -1153,6 +1999,17 @@ where
     }
 }
 
+/// Whether `error` is Platform's verdict that `out_point` is consumed, also
+/// when it arrives wrapped as unconfirmed (see [`adopt_already_landed_claim`]).
+fn reports_consumed_out_point(error: &Error, out_point: &OutPoint) -> bool {
+    match error {
+        Error::StateTransitionResultUnconfirmed(inner) => {
+            reports_consumed_out_point(inner, out_point)
+        }
+        other => is_asset_lock_already_consumed(other, out_point),
+    }
+}
+
 /// The identity carries exactly `expected` public keys — every field of each
 /// key equal, other than `disabled_at`, which is not part of identity creation.
 /// A key limit the owner raised after creation also reads as a mismatch, which
@@ -1160,6 +2017,11 @@ where
 /// Key data is what only our signer could have produced, so a match means the
 /// identity was created by our claim, not by a finder of the link; the other
 /// fields (purpose, security level, bounds, limits) are what we asked for.
+/// That holds only for a key Platform admits with a signature, its proof of
+/// possession: a key of a unique type (`KeyType::is_unique_key_type`, DPP's
+/// own definition, which the post-quantum signing types meet as ECDSA and BLS
+/// do). A set of hash-only or ML-KEM keys anyone could copy, so it never
+/// matches.
 fn identity_carries_keys(
     identity: &Identity,
     expected: &BTreeMap<KeyID, IdentityPublicKey>,
@@ -1170,7 +2032,10 @@ fn identity_carries_keys(
         key
     };
     let actual = identity.public_keys();
-    actual.len() == expected.len()
+    expected
+        .values()
+        .any(|key| key.key_type().is_unique_key_type())
+        && actual.len() == expected.len()
         && expected.iter().all(|(id, key)| {
             actual
                 .get(id)
@@ -1226,11 +2091,10 @@ fn inspect_funding_tx(
     invitation: &ParsedInvitation,
 ) -> Result<InvitationFunding, InvitationError> {
     // Fail-fast: the fetched tx must actually be the funding tx (either byte
-    // order). DAPI returns whatever tx matches the id we asked for, so this
-    // guards a backend that answers with an unrelated tx.
+    // order).
     let fetched_txid = transaction.txid().to_string();
     let reversed_txid = reverse_txid_hex(&invitation.funding_txid).ok();
-    if fetched_txid != invitation.funding_txid
+    if !fetched_txid.eq_ignore_ascii_case(&invitation.funding_txid)
         && reversed_txid.as_deref() != Some(fetched_txid.as_str())
     {
         return Err(InvitationError::Invalid(
@@ -1328,11 +2192,12 @@ fn assemble_asset_lock_proof(
             // chain-locked otherwise. There is no separate fallback — this IS the
             // ChainLock proof.
             if !is_chain_locked {
-                return Err(InvitationError::NotChainLocked(
-                    "chainlock invitation funding transaction is not yet chain-locked; \
-                     retry once it confirms"
+                return Err(InvitationError::NotChainLocked {
+                    message: "chainlock invitation funding transaction is not yet \
+                              chain-locked; retry once it confirms"
                         .to_string(),
-                ));
+                    after_broadcast: false,
+                });
             }
             Ok(ReconstructedProof {
                 primary: chain_lock_proof(),
@@ -1348,9 +2213,10 @@ mod tests {
     use super::*;
     use dpp::dashcore::consensus::Encodable;
     use dpp::dashcore::transaction::special_transaction::asset_lock::AssetLockPayload;
+    use dpp::identity::KeyType;
 
     fn voucher() -> SecretKey {
-        SecretKey::from_secret_bytes([0x11u8; 32]).expect("valid scalar")
+        SecretKey::from_bytes(&[0x11u8; 32]).expect("valid scalar")
     }
 
     fn inviter_info() -> InviterInfo {
@@ -1364,7 +2230,7 @@ mod tests {
     /// Build an asset-lock tx whose credit output at `index` pays the voucher
     /// key (and `index` decoy outputs before it that do not).
     fn asset_lock_tx_paying_voucher_at(key: &SecretKey, index: usize) -> Transaction {
-        let decoy = SecretKey::from_secret_bytes([0x22u8; 32]).unwrap();
+        let decoy = SecretKey::from_bytes(&[0x22u8; 32]).unwrap();
         let mut credit_outputs = Vec::new();
         for _ in 0..index {
             credit_outputs.push(TxOut {
@@ -1398,13 +2264,13 @@ mod tests {
     #[test]
     fn should_round_trip_a_wif_keeping_compression_and_network() {
         for (network, first_byte) in [(Network::Mainnet, 204u8), (Network::Testnet, 239u8)] {
-            let wif = PrivateKey::from_byte_array(&voucher().to_secret_bytes(), network)
+            let wif = PrivateKey::from_byte_array(&voucher().to_bytes(), network)
                 .expect("valid voucher")
                 .to_wif();
             let decoded = PrivateKey::from_wif(&wif).expect("wif decodes");
             assert!(decoded.compressed, "voucher WIF must be compressed");
             assert_eq!(decoded.network, network, "network preserved");
-            assert_eq!(*decoded.inner.to_bytes(), voucher().to_secret_bytes());
+            assert_eq!(decoded.inner.to_bytes(), voucher().to_bytes());
             // Network byte matches bitcoinj/legacy (0xCC mainnet, 0xEF testnet).
             let raw = dpp::dashcore::base58::decode_check(&wif).unwrap();
             assert_eq!(raw[0], first_byte);
@@ -1420,10 +2286,7 @@ mod tests {
         assert!(uri.starts_with("dashpay://invite?"));
 
         let parsed = parse_invitation_uri(&uri).expect("parse");
-        assert_eq!(
-            parsed.voucher_key.to_secret_bytes(),
-            voucher().to_secret_bytes()
-        );
+        assert_eq!(parsed.voucher_key.to_bytes(), voucher().to_bytes());
         assert_eq!(parsed.inviter, Some(info));
         assert!(parsed.islock_hex.is_some());
         // The parsed txid matches the proof's transaction id (big-endian).
@@ -1448,7 +2311,7 @@ mod tests {
     /// byte-level, interop — the two legacy wallets differ in order).
     #[test]
     fn should_parse_a_link_regardless_of_field_order() {
-        let wif = PrivateKey::from_byte_array(&voucher().to_secret_bytes(), Network::Testnet)
+        let wif = PrivateKey::from_byte_array(&voucher().to_bytes(), Network::Testnet)
             .expect("valid voucher")
             .to_wif();
         let uri = format!("dashpay://invite?islock=deadbeef&pk={wif}&du=bob&assetlocktx=aabbcc");
@@ -1465,7 +2328,7 @@ mod tests {
     /// first-class alternative to the custom scheme (iOS emits it).
     #[test]
     fn should_parse_a_link_on_the_applink_host() {
-        let wif = PrivateKey::from_byte_array(&voucher().to_secret_bytes(), Network::Testnet)
+        let wif = PrivateKey::from_byte_array(&voucher().to_bytes(), Network::Testnet)
             .expect("valid voucher")
             .to_wif();
         let uri = format!(
@@ -1483,7 +2346,7 @@ mod tests {
     /// accepted over cleartext `http`. Neither mobile wallet emits an `http` link.
     #[test]
     fn should_reject_an_applink_over_plain_http() {
-        let wif = PrivateKey::from_byte_array(&voucher().to_secret_bytes(), Network::Testnet)
+        let wif = PrivateKey::from_byte_array(&voucher().to_bytes(), Network::Testnet)
             .expect("valid voucher")
             .to_wif();
         let uri =
@@ -1499,7 +2362,7 @@ mod tests {
     /// (a ChainLock-confirmed invite Android's own validator accepts).
     #[test]
     fn should_parse_an_islock_that_is_present_absent_or_null() {
-        let wif = PrivateKey::from_byte_array(&voucher().to_secret_bytes(), Network::Testnet)
+        let wif = PrivateKey::from_byte_array(&voucher().to_bytes(), Network::Testnet)
             .expect("valid voucher")
             .to_wif();
         let present = format!("dashpay://invite?assetlocktx=aa&pk={wif}&islock=00aa11");
@@ -1524,7 +2387,7 @@ mod tests {
     /// A `du`-less link still parses (iOS accepts du-less links).
     #[test]
     fn should_parse_a_link_without_a_du_field() {
-        let wif = PrivateKey::from_byte_array(&voucher().to_secret_bytes(), Network::Testnet)
+        let wif = PrivateKey::from_byte_array(&voucher().to_bytes(), Network::Testnet)
             .expect("valid voucher")
             .to_wif();
         let uri = format!("dashpay://invite?assetlocktx=aa&pk={wif}&islock=bb");
@@ -1534,7 +2397,7 @@ mod tests {
 
     #[test]
     fn should_reject_a_link_missing_pk_or_assetlocktx() {
-        let wif = PrivateKey::from_byte_array(&voucher().to_secret_bytes(), Network::Testnet)
+        let wif = PrivateKey::from_byte_array(&voucher().to_bytes(), Network::Testnet)
             .expect("valid voucher")
             .to_wif();
         // No pk.
@@ -1553,9 +2416,8 @@ mod tests {
 
     #[test]
     fn should_reject_an_uncompressed_wif() {
-        let mut private_key =
-            PrivateKey::from_byte_array(&voucher().to_secret_bytes(), Network::Testnet)
-                .expect("valid voucher");
+        let mut private_key = PrivateKey::from_byte_array(&voucher().to_bytes(), Network::Testnet)
+            .expect("valid voucher");
         private_key.compressed = false;
         let uncompressed = private_key.to_wif();
         let uri = format!("dashpay://invite?assetlocktx=aa&pk={uncompressed}");
@@ -1580,7 +2442,7 @@ mod tests {
     /// display-name + avatar-url) parses to the right fields.
     #[test]
     fn should_parse_an_android_style_link() {
-        let wif = PrivateKey::from_byte_array(&voucher().to_secret_bytes(), Network::Mainnet)
+        let wif = PrivateKey::from_byte_array(&voucher().to_bytes(), Network::Mainnet)
             .expect("valid voucher")
             .to_wif();
         // Android order: du, assetlocktx, pk, islock, display-name, avatar-url.
@@ -1628,7 +2490,7 @@ mod tests {
     #[test]
     fn should_reject_a_funding_tx_with_no_output_paying_the_voucher() {
         let key = voucher();
-        let other = SecretKey::from_secret_bytes([0x33u8; 32]).unwrap();
+        let other = SecretKey::from_bytes(&[0x33u8; 32]).unwrap();
         let tx = asset_lock_tx_paying_voucher_at(&other, 0);
         let err = voucher_output_index(&tx, &key).unwrap_err();
         assert!(err.to_string().contains("does not control"));
@@ -1651,7 +2513,7 @@ mod tests {
     /// surface them (the reference wallets emit those independently of `du`).
     #[test]
     fn should_keep_inviter_metadata_when_the_du_field_is_missing() {
-        let wif = PrivateKey::from_byte_array(&voucher().to_secret_bytes(), Network::Testnet)
+        let wif = PrivateKey::from_byte_array(&voucher().to_bytes(), Network::Testnet)
             .expect("valid voucher")
             .to_wif();
         let uri = format!(
@@ -1668,7 +2530,7 @@ mod tests {
     /// first) — reject rather than claim a wallet-dependent key.
     #[test]
     fn should_reject_a_link_with_duplicate_required_keys() {
-        let wif = PrivateKey::from_byte_array(&voucher().to_secret_bytes(), Network::Testnet)
+        let wif = PrivateKey::from_byte_array(&voucher().to_bytes(), Network::Testnet)
             .expect("valid voucher")
             .to_wif();
         let other = PrivateKey::from_byte_array(&[0x44u8; 32], Network::Testnet)
@@ -1693,7 +2555,7 @@ mod tests {
     /// (with a `pk`/`assetlocktx`) would be parsed.
     #[test]
     fn should_reject_a_link_with_a_decoy_scheme_or_host() {
-        let wif = PrivateKey::from_byte_array(&voucher().to_secret_bytes(), Network::Testnet)
+        let wif = PrivateKey::from_byte_array(&voucher().to_bytes(), Network::Testnet)
             .expect("valid voucher")
             .to_wif();
         // Suffixed authority — not exactly `invite`.
@@ -1762,7 +2624,13 @@ mod tests {
         let inv = parsed(key, txid, None);
         let err = assemble_asset_lock_proof(tx, false, 100, &inv).unwrap_err();
         assert!(
-            matches!(err, InvitationError::NotChainLocked(_)),
+            matches!(
+                err,
+                InvitationError::NotChainLocked {
+                    after_broadcast: false,
+                    ..
+                }
+            ),
             "expected the retry-later signal, got {err:?}"
         );
     }
@@ -1835,6 +2703,22 @@ mod tests {
         );
     }
 
+    /// `funding_txid` is public, so a hand-built invitation can carry it in
+    /// uppercase, in either byte order.
+    #[test]
+    fn should_accept_an_uppercase_funding_txid_in_either_byte_order() {
+        let tx = asset_lock_tx_paying_voucher_at(&voucher(), 0);
+        let txid = tx.txid().to_string();
+        let reversed = reverse_txid_hex(&txid).unwrap();
+        assert_ne!(txid, txid.to_uppercase());
+
+        for spelling in [txid.to_uppercase(), reversed.to_uppercase()] {
+            let invitation = parsed(voucher(), spelling, None);
+            let funding = inspect_funding_tx(&tx, true, &invitation).unwrap();
+            assert_eq!(funding.out_point, OutPoint::new(tx.txid(), 0));
+        }
+    }
+
     /// The prospective identity id is derived from the *selected* credit
     /// output's outpoint. Selection itself is pinned next to
     /// `voucher_output_index`; what matters here is that the id follows it — a
@@ -1844,7 +2728,7 @@ mod tests {
     #[test]
     fn should_derive_the_prospective_id_from_the_selected_credit_output() {
         let key = voucher();
-        let decoy = SecretKey::from_secret_bytes([0x22u8; 32]).unwrap();
+        let decoy = SecretKey::from_bytes(&[0x22u8; 32]).unwrap();
         let payload = AssetLockPayload {
             version: 1,
             credit_outputs: vec![
@@ -1972,6 +2856,59 @@ mod tests {
         [(0, test_key(0, 1)), (1, test_key(1, 2))].into()
     }
 
+    /// A hash-only (`ECDSA_HASH160`) key: Platform admits it without a
+    /// signature, so it proves nothing about who submitted it.
+    fn hash_key(id: KeyID, byte: u8) -> IdentityPublicKey {
+        use dpp::identity::KeyType;
+        use dpp::platform_value::BinaryData;
+
+        let mut key = test_key(id, byte);
+        key.set_key_type(KeyType::ECDSA_HASH160);
+        key.set_data(BinaryData::new(vec![byte; 20]));
+        key
+    }
+
+    /// `key` moved below the master: a claim carries one master key.
+    fn high(mut key: IdentityPublicKey) -> IdentityPublicKey {
+        key.set_security_level(SecurityLevel::HIGH);
+        key
+    }
+
+    /// A full ECDSA key with a real secp256k1 point, at HIGH.
+    fn signed_high_key(id: KeyID, byte: u8) -> IdentityPublicKey {
+        use dpp::platform_value::BinaryData;
+
+        let secret = secp256k1::SecretKey::from_secret_bytes([byte; 32]).expect("valid scalar");
+        let mut key = high(test_key(id, byte));
+        key.set_data(BinaryData::new(
+            secp256k1::PublicKey::from_secret_key(&secret)
+                .serialize()
+                .to_vec(),
+        ));
+        key
+    }
+
+    /// A hash-only master beside our full ECDSA key 1.
+    fn hash_master_keys() -> BTreeMap<KeyID, IdentityPublicKey> {
+        [(0, hash_key(0, 1)), (1, signed_high_key(1, 2))].into()
+    }
+
+    /// Only hash-only keys: nothing in it was signed.
+    fn all_hash_keys() -> BTreeMap<KeyID, IdentityPublicKey> {
+        [(0, hash_key(0, 1)), (1, high(hash_key(1, 2)))].into()
+    }
+
+    /// The hash-key fixtures are key sets an identity create can carry, so
+    /// the tests that use them describe claims that could have landed.
+    #[test]
+    fn should_build_hash_key_fixtures_platform_accepts() {
+        // Protocol version 15, the last that lets a new identity register
+        // these classical keys.
+        let platform_version = PlatformVersion::get(15).expect("protocol version 15");
+        assert!(validate_claim_keys_structure(&hash_master_keys(), platform_version).is_ok());
+        assert!(validate_claim_keys_structure(&all_hash_keys(), platform_version).is_ok());
+    }
+
     /// A claim that already landed is recognized as ours only by its keys:
     /// the same key set is ours, anything else (a finder of the link claiming
     /// first) is not.
@@ -1987,6 +2924,83 @@ mod tests {
         assert!(!identity_carries_keys(&identity_with_keys(theirs), &ours));
         let fewer: BTreeMap<KeyID, IdentityPublicKey> = [(0, test_key(0, 1))].into();
         assert!(!identity_carries_keys(&identity_with_keys(fewer), &ours));
+    }
+
+    /// An exact match counts only through a signed key: a hash-only master
+    /// beside our full key matches, a set of hash-only keys anyone could
+    /// copy never does.
+    #[test]
+    fn should_recognize_an_exact_match_only_through_a_full_key() {
+        let hash_master = hash_master_keys();
+        assert!(identity_carries_keys(
+            &identity_with_keys(hash_master.clone()),
+            &hash_master
+        ));
+        let all_hash = all_hash_keys();
+        assert!(!identity_carries_keys(
+            &identity_with_keys(all_hash.clone()),
+            &all_hash
+        ));
+    }
+
+    /// The signed key that makes a match ours can be of any type Platform
+    /// admits with a proof of possession, a post-quantum signing key included:
+    /// an invitee whose only signing key is an SLH_DSA_SHA2_128S or an
+    /// ML_DSA_65 master recognizes its own identity. An ML-KEM key carries no
+    /// signature, so beside hash-only keys it proves nothing either.
+    #[test]
+    fn should_recognize_an_exact_match_through_any_key_with_a_proof_of_possession() {
+        use dpp::platform_value::BinaryData;
+
+        let key_of_type = |id: KeyID, key_type: KeyType, purpose: Purpose| {
+            let mut key = test_key(id, 7);
+            key.set_key_type(key_type);
+            key.set_purpose(purpose);
+            key.set_data(BinaryData::new(vec![7; key_type.default_size()]));
+            key
+        };
+        for key_type in [
+            KeyType::SLH_DSA_SHA2_128S,
+            KeyType::ML_DSA_65,
+            KeyType::BLS12_381,
+        ] {
+            assert!(key_type.is_unique_key_type(), "{key_type}");
+            let keys: BTreeMap<KeyID, IdentityPublicKey> = [
+                (0, key_of_type(0, key_type, Purpose::AUTHENTICATION)),
+                (1, high(hash_key(1, 2))),
+            ]
+            .into();
+            assert!(
+                identity_carries_keys(&identity_with_keys(keys.clone()), &keys),
+                "{key_type}"
+            );
+            // The same key set with other key data is somebody else's.
+            let mut theirs = keys.clone();
+            let mut other = key_of_type(0, key_type, Purpose::AUTHENTICATION);
+            other.set_data(BinaryData::new(vec![8; key_type.default_size()]));
+            theirs.insert(0, other);
+            assert!(
+                !identity_carries_keys(&identity_with_keys(theirs), &keys),
+                "{key_type}"
+            );
+        }
+
+        for key_type in [
+            KeyType::ML_KEM_768,
+            KeyType::ML_KEM_1024,
+            KeyType::ML_KEM_768_ECDH_P384,
+        ] {
+            assert!(!key_type.is_unique_key_type(), "{key_type}");
+            let keys: BTreeMap<KeyID, IdentityPublicKey> = [
+                (0, hash_key(0, 1)),
+                (1, high(key_of_type(1, key_type, Purpose::ENCRYPTION))),
+            ]
+            .into();
+            assert!(
+                !identity_carries_keys(&identity_with_keys(keys.clone()), &keys),
+                "{key_type}"
+            );
+        }
     }
 
     /// Matching key data is not enough: a key that differs from what we
@@ -2095,14 +3109,583 @@ mod tests {
         );
     }
 
+    /// Two keys with the same id would be refused by Platform with the code
+    /// the claim reads as "keys already registered", so they never leave.
+    #[test]
+    fn should_refuse_a_keys_map_whose_key_ids_differ_from_their_slots() {
+        let mut keys = our_keys();
+        keys.insert(2, test_key(1, 3));
+        assert!(matches!(
+            preflight_keys_map(&keys),
+            Err(InvitationError::Invalid(_))
+        ));
+        assert!(preflight_keys_map(&our_keys()).is_ok());
+    }
+
+    /// A keys map larger than any known protocol version lets an identity
+    /// create carry is refused before a lookup is started for each key; one
+    /// at the limit passes.
+    #[test]
+    fn should_refuse_more_keys_than_any_version_allows_before_the_lookups() {
+        let most = PLATFORM_VERSIONS
+            .iter()
+            .map(|v| {
+                v.dpp
+                    .state_transitions
+                    .identities
+                    .max_public_keys_in_creation
+            })
+            .max()
+            .expect("versions") as u32;
+        let mut keys = our_keys();
+        for id in 1..most {
+            keys.insert(id, test_key(id, id as u8 + 1));
+        }
+        assert!(preflight_keys_map(&keys).is_ok());
+        keys.insert(most, test_key(most, most as u8 + 1));
+        assert!(matches!(
+            preflight_keys_map(&keys),
+            Err(InvitationError::Invalid(_))
+        ));
+    }
+
+    /// A key set Platform's structural validation refuses (here two keys with
+    /// the same data, refused with 10500 after part of the voucher is charged)
+    /// never leaves; a valid set passes.
+    #[test]
+    fn should_refuse_keys_platform_refuses_structurally() {
+        let high = |id: KeyID, byte: u8| {
+            let mut key = test_key(id, byte);
+            key.set_security_level(SecurityLevel::HIGH);
+            key
+        };
+        // Protocol version 15, the last that lets a new identity register
+        // secp256k1 keys without an expiry.
+        let platform_version = PlatformVersion::get(15).expect("protocol version 15");
+        let valid: BTreeMap<KeyID, IdentityPublicKey> =
+            [(0, test_key(0, 1)), (1, high(1, 2))].into();
+        assert!(validate_claim_keys_structure(&valid, platform_version).is_ok());
+
+        let duplicate_data: BTreeMap<KeyID, IdentityPublicKey> =
+            [(0, test_key(0, 1)), (1, high(1, 1))].into();
+        assert!(matches!(
+            validate_claim_keys_structure(&duplicate_data, platform_version),
+            Err(InvitationError::Invalid(_))
+        ));
+
+        let mut disabled = valid;
+        disabled.get_mut(&1).expect("key 1").set_disabled_at(1);
+        let refused = validate_claim_keys_structure(&disabled, platform_version);
+        assert!(
+            matches!(&refused, Err(InvitationError::Invalid(reason)) if reason.contains("1 is disabled")),
+            "{refused:?}"
+        );
+    }
+
+    /// The claim's keys are judged by the network's verified version, so an
+    /// SDK started or pinned at an older version still refuses keys the
+    /// network's rules refuse, and one pinned at a newer version does not refuse
+    /// keys the network takes. A hash key whose data is not 20 bytes passes
+    /// protocol version 13 and is refused by the latest. Without a verified
+    /// version, or with one this build has no rules for, the keys cannot be
+    /// checked and the claim is refused.
+    #[test]
+    fn should_judge_claim_keys_by_the_networks_verified_version() {
+        use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
+        use dpp::platform_value::BinaryData;
+
+        let latest = PlatformVersion::latest().protocol_version;
+        let info = |verified: Option<u32>, effective: u32| ProtocolVersionInfo {
+            verified_version: verified,
+            effective_version: effective,
+            maximum_supported_version: latest,
+            newer_protocol_available: verified.is_some_and(|v| v > latest),
+        };
+        let short_hash_key = IdentityPublicKey::V0(IdentityPublicKeyV0 {
+            id: 1,
+            purpose: Purpose::AUTHENTICATION,
+            security_level: SecurityLevel::HIGH,
+            contract_bounds: None,
+            key_type: KeyType::ECDSA_HASH160,
+            read_only: false,
+            data: BinaryData::new(vec![7; 19]),
+            disabled_at: None,
+        });
+        let keys: BTreeMap<KeyID, IdentityPublicKey> =
+            [(0, test_key(0, 1)), (1, short_hash_key)].into();
+
+        let v13 = PlatformVersion::get(13).expect("v13");
+        assert!(validate_claim_keys_structure(&keys, v13).is_ok());
+
+        // Started or pinned at 13, network verified at the latest.
+        let rules = claim_keys_platform_version(&info(Some(latest), 13)).expect("known");
+        assert_eq!(rules.protocol_version, latest);
+        assert!(matches!(
+            validate_claim_keys_structure(&keys, rules),
+            Err(InvitationError::Invalid(_))
+        ));
+
+        // Pinned ahead of the network: the network's rules all the same.
+        let rules = claim_keys_platform_version(&info(Some(13), latest)).expect("known");
+        assert_eq!(rules.protocol_version, 13);
+
+        assert!(matches!(
+            claim_keys_platform_version(&info(None, latest)),
+            Err(InvitationError::Invalid(_))
+        ));
+        assert!(matches!(
+            claim_keys_platform_version(&info(Some(latest + 1), 13)),
+            Err(InvitationError::Invalid(_))
+        ));
+    }
+
+    /// The claim looks up the hash of every key it submits, once each, and a
+    /// key with no valid hash stops the claim before any lookup.
+    #[test]
+    fn should_hash_every_submitted_key_once() {
+        use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
+        use dpp::platform_value::BinaryData;
+
+        let hash_key = |id: KeyID, byte: u8| {
+            IdentityPublicKey::V0(IdentityPublicKeyV0 {
+                id,
+                purpose: Purpose::AUTHENTICATION,
+                security_level: SecurityLevel::HIGH,
+                contract_bounds: None,
+                key_type: KeyType::ECDSA_HASH160,
+                read_only: false,
+                data: BinaryData::new(vec![byte; 20]),
+                disabled_at: None,
+            })
+        };
+        let keys: BTreeMap<KeyID, IdentityPublicKey> = [
+            (0, hash_key(0, 1)),
+            (1, hash_key(1, 2)),
+            (2, hash_key(2, 1)),
+        ]
+        .into();
+        assert_eq!(claim_key_hashes(&keys).unwrap(), vec![[1u8; 20], [2u8; 20]]);
+
+        // `test_key` data is 33 bytes that are not a secp256k1 point.
+        assert!(matches!(
+            claim_key_hashes(&our_keys()),
+            Err(InvitationError::Invalid(_))
+        ));
+    }
+
+    // --- preflight_claim: never broadcast a claim Platform would charge for ---
+
+    mod claim_preflight {
+        use std::cell::RefCell;
+
+        use super::super::{claim_unless_refused, preflight_claim, Error, InvitationError};
+        use super::{identity_with_keys, our_keys, test_key};
+        use crate::error::ContextProviderError;
+        use dpp::identity::accessors::{IdentityGettersV0, IdentitySettersV0};
+        use dpp::identity::{Identity, IdentityPublicKey, KeyID};
+        use dpp::prelude::Identifier;
+        use std::collections::BTreeMap;
+
+        const OUR_HASH: [u8; 20] = [1u8; 20];
+        const OTHER_HASH: [u8; 20] = [2u8; 20];
+
+        fn identity(id: u8, keys: BTreeMap<KeyID, IdentityPublicKey>) -> Identity {
+            let mut identity = identity_with_keys(keys);
+            identity.set_id(Identifier::new([id; 32]));
+            identity
+        }
+
+        fn ours() -> Identity {
+            identity(1, our_keys())
+        }
+
+        fn theirs() -> Identity {
+            identity(2, [(0, test_key(0, 9))].into())
+        }
+
+        fn not_ready() -> Error {
+            Error::ContextProviderError(ContextProviderError::QuorumSourceUnavailable(
+                "not verified yet".to_string(),
+            ))
+        }
+
+        fn timeout() -> Error {
+            Error::Generic("timeout".to_string())
+        }
+
+        /// Run the preflight with a scripted lookup by id and by each hash,
+        /// recording the hashes it looked up.
+        async fn preflight(
+            by_id: Result<Option<Identity>, Error>,
+            by_hash: impl Fn([u8; 20]) -> Result<Option<Identity>, Error>,
+        ) -> (Result<(), InvitationError>, Vec<[u8; 20]>) {
+            let looked_up = RefCell::new(Vec::new());
+            let result = preflight_claim(
+                ours().id(),
+                &[OUR_HASH, OTHER_HASH],
+                || async { by_id },
+                |hash| {
+                    looked_up.borrow_mut().push(hash);
+                    let answer = by_hash(hash);
+                    async move { answer }
+                },
+            )
+            .await;
+            (result, looked_up.into_inner())
+        }
+
+        #[tokio::test]
+        async fn should_let_the_claim_through_when_nothing_is_registered() {
+            let (result, looked_up) = preflight(Ok(None), |_| Ok(None)).await;
+            assert!(result.is_ok());
+            assert_eq!(looked_up, vec![OUR_HASH, OTHER_HASH]);
+        }
+
+        /// A proved identity at the invitation's id decides the claim, so
+        /// none of the claim's key hashes is sent.
+        #[tokio::test]
+        async fn should_send_no_key_hash_once_the_invitations_identity_is_found() {
+            let (result, looked_up) = preflight(Ok(Some(theirs())), |_| Ok(None)).await;
+            assert!(matches!(
+                result,
+                Err(InvitationError::AlreadyClaimed {
+                    after_broadcast: false,
+                    ..
+                })
+            ));
+            assert!(looked_up.is_empty(), "looked up {looked_up:?}");
+
+            let (result, looked_up) = preflight(Ok(Some(ours())), |_| Ok(None)).await;
+            assert!(matches!(
+                result,
+                Err(InvitationError::AlreadyClaimed {
+                    after_broadcast: false,
+                    ..
+                })
+            ));
+            assert!(looked_up.is_empty(), "looked up {looked_up:?}");
+        }
+
+        /// No submitted key decides whose the invitation's identity is: an
+        /// identity that carries every key the claim submits (our own landed
+        /// claim, or one that shares a delegated application key with it) is
+        /// reported as claimed, ownership unknown, and nothing is broadcast.
+        #[tokio::test]
+        async fn should_not_take_any_submitted_key_for_ownership() {
+            let submit_calls = std::cell::Cell::new(0);
+            let result = claim_unless_refused(
+                async { preflight(Ok(Some(ours())), |_| Ok(None)).await.0 },
+                || {
+                    submit_calls.set(submit_calls.get() + 1);
+                    async { Ok(ours()) }
+                },
+            )
+            .await;
+            assert!(matches!(
+                result,
+                Err(InvitationError::AlreadyClaimed { identity_id, after_broadcast: false })
+                    if identity_id == ours().id()
+            ));
+            assert_eq!(submit_calls.get(), 0, "nothing may be broadcast");
+        }
+
+        #[tokio::test]
+        async fn should_report_a_claim_by_someone_else() {
+            let (result, _) = preflight(Ok(Some(theirs())), |_| Ok(None)).await;
+            assert!(matches!(
+                result,
+                Err(InvitationError::AlreadyClaimed { identity_id, after_broadcast: false }) if identity_id == theirs().id()
+            ));
+        }
+
+        /// The invitation's identity decides before any key hash does.
+        #[tokio::test]
+        async fn should_put_the_invitations_identity_before_taken_keys() {
+            let (result, _) = preflight(Ok(Some(theirs())), |_| Ok(Some(ours()))).await;
+            assert!(matches!(
+                result,
+                Err(InvitationError::AlreadyClaimed {
+                    after_broadcast: false,
+                    ..
+                })
+            ));
+
+            // The lookup by id failed, but a key hash names the invitation's
+            // own identity: that answer stands.
+            let (result, _) = preflight(Err(timeout()), |_| Ok(Some(ours()))).await;
+            assert!(matches!(
+                result,
+                Err(InvitationError::AlreadyClaimed { identity_id, after_broadcast: false }) if identity_id == ours().id()
+            ));
+            let (result, _) = preflight(Err(timeout()), |_| Ok(None)).await;
+            assert!(matches!(result, Err(InvitationError::Sdk(_))));
+        }
+
+        /// Another identity of this wallet already holds the keys (the slot
+        /// was registered before): Platform would refuse the claim and charge
+        /// the voucher, so it is never sent.
+        #[tokio::test]
+        async fn should_refuse_keys_another_identity_holds() {
+            let (result, _) = preflight(Ok(None), |hash| {
+                Ok((hash == OTHER_HASH).then(|| identity(3, our_keys())))
+            })
+            .await;
+            assert!(matches!(
+                result,
+                Err(InvitationError::KeysAlreadyRegistered { identity_id: Some(id), .. })
+                    if id == Identifier::new([3; 32])
+            ));
+        }
+
+        /// A key that is known to be taken is the answer, even when another
+        /// key's lookup failed.
+        #[tokio::test]
+        async fn should_prefer_a_taken_key_over_a_failed_lookup() {
+            let (result, _) = preflight(Ok(None), |hash| {
+                if hash == OUR_HASH {
+                    Err(timeout())
+                } else {
+                    Ok(Some(theirs()))
+                }
+            })
+            .await;
+            assert!(matches!(
+                result,
+                Err(InvitationError::KeysAlreadyRegistered {
+                    identity_id: Some(_),
+                    ..
+                })
+            ));
+        }
+
+        #[tokio::test]
+        async fn should_not_claim_when_a_lookup_cannot_be_verified_yet() {
+            let (result, _) = preflight(Err(not_ready()), |_| Ok(None)).await;
+            assert!(matches!(result, Err(InvitationError::NotReady(_))));
+
+            let (result, _) = preflight(Ok(None), |hash| {
+                if hash == OTHER_HASH {
+                    Err(Error::NoAvailableAddressesToRetry(Box::new(not_ready())))
+                } else {
+                    Ok(None)
+                }
+            })
+            .await;
+            assert!(matches!(result, Err(InvitationError::NotReady(_))));
+        }
+
+        /// The node asked by id has not seen the invitation's identity yet,
+        /// but a node asked by key hash has: the invitation is claimed, not
+        /// "keys taken".
+        #[tokio::test]
+        async fn should_read_the_invitations_identity_found_by_hash_as_a_claim() {
+            let (result, _) = preflight(Ok(None), |_| Ok(Some(ours()))).await;
+            assert!(matches!(
+                result,
+                Err(InvitationError::AlreadyClaimed { identity_id, after_broadcast: false }) if identity_id == ours().id()
+            ));
+
+            let squatter = identity(1, [(0, test_key(0, 9))].into());
+            let (result, _) = preflight(Ok(None), move |_| Ok(Some(squatter.clone()))).await;
+            assert!(matches!(
+                result,
+                Err(InvitationError::AlreadyClaimed {
+                    after_broadcast: false,
+                    ..
+                })
+            ));
+        }
+
+        /// A key hash that names the invitation's identity decides whatever
+        /// an earlier key hash found: the order the keys were submitted in
+        /// does not turn the claim into "keys taken".
+        #[tokio::test]
+        async fn should_put_the_invitations_identity_before_an_earlier_taken_key() {
+            for by_id in [Ok(None), Err(timeout())] {
+                let (result, _) = preflight(by_id, |hash| {
+                    Ok(Some(if hash == OUR_HASH { theirs() } else { ours() }))
+                })
+                .await;
+                assert!(matches!(
+                    result,
+                    Err(InvitationError::AlreadyClaimed { identity_id, after_broadcast: false })
+                        if identity_id == ours().id()
+                ));
+            }
+        }
+
+        /// A refused preflight never reaches the submission (which signs and
+        /// broadcasts), and Platform's refusal of taken keys is typed.
+        #[tokio::test]
+        async fn should_broadcast_only_after_the_preflight_lets_the_claim_through() {
+            let refused = claim_unless_refused::<Identity, _, _, _>(
+                async {
+                    Err(InvitationError::AlreadyClaimed {
+                        identity_id: ours().id(),
+                        after_broadcast: false,
+                    })
+                },
+                || async { panic!("a refused claim must never be broadcast") },
+            )
+            .await;
+            assert!(matches!(
+                refused,
+                Err(InvitationError::AlreadyClaimed {
+                    after_broadcast: false,
+                    ..
+                })
+            ));
+
+            let taken = claim_unless_refused::<Identity, _, _, _>(async { Ok(()) }, || async {
+                Err(super::taken_keys_refusal())
+            })
+            .await;
+            assert!(matches!(
+                taken,
+                Err(InvitationError::KeysAlreadyRegistered {
+                    identity_id: None,
+                    rejection: Some(_),
+                })
+            ));
+
+            let claimed = claim_unless_refused(async { Ok(()) }, || async { Ok(ours()) }).await;
+            assert!(claimed.is_ok());
+        }
+
+        /// "Not verified yet" outlives any other failed key-hash lookup, so
+        /// the caller keeps its retry-once-synced signal.
+        #[tokio::test]
+        async fn should_keep_not_ready_over_a_failed_lookup_by_id() {
+            let (result, _) = preflight(Err(timeout()), |_| Err(not_ready())).await;
+            assert!(matches!(result, Err(InvitationError::NotReady(_))));
+
+            let (result, _) = preflight(Err(not_ready()), |_| Err(timeout())).await;
+            assert!(matches!(result, Err(InvitationError::NotReady(_))));
+        }
+
+        /// A key known to be taken decides even when the lookup by id failed.
+        #[tokio::test]
+        async fn should_refuse_taken_keys_when_the_lookup_by_id_failed() {
+            let (result, _) = preflight(Err(timeout()), |_| Ok(Some(theirs()))).await;
+            assert!(matches!(
+                result,
+                Err(InvitationError::KeysAlreadyRegistered {
+                    identity_id: Some(_),
+                    ..
+                })
+            ));
+        }
+
+        #[tokio::test]
+        async fn should_keep_not_ready_over_another_failed_lookup() {
+            for not_ready_hash in [OUR_HASH, OTHER_HASH] {
+                let (result, _) = preflight(Ok(None), |hash| {
+                    if hash == not_ready_hash {
+                        Err(not_ready())
+                    } else {
+                        Err(timeout())
+                    }
+                })
+                .await;
+                assert!(matches!(result, Err(InvitationError::NotReady(_))));
+            }
+        }
+
+        #[tokio::test]
+        async fn should_not_claim_when_a_lookup_fails() {
+            let (result, _) = preflight(Ok(None), |_| Err(timeout())).await;
+            assert!(matches!(
+                result,
+                Err(InvitationError::Sdk(Error::Generic(_)))
+            ));
+        }
+    }
+
+    /// Platform's 40207 refusal of a claim whose keys are taken.
+    fn taken_keys_refusal() -> InvitationError {
+        use dpp::consensus::state::identity::duplicated_identity_public_key_id_state_error::DuplicatedIdentityPublicKeyIdStateError;
+        use dpp::consensus::state::state_error::StateError;
+        use dpp::consensus::ConsensusError;
+
+        InvitationError::Sdk(Error::Protocol(dpp::ProtocolError::ConsensusError(
+            Box::new(ConsensusError::StateError(
+                StateError::DuplicatedIdentityPublicKeyIdStateError(
+                    DuplicatedIdentityPublicKeyIdStateError::new(vec![0]),
+                ),
+            )),
+        )))
+    }
+
+    // --- keys_taken_on_broadcast: Platform's refusal of taken keys ---
+
+    mod taken_keys_backstop {
+        use super::super::{keys_taken_on_broadcast, Error, InvitationError};
+        use super::{identity_with_keys, our_keys};
+        use dpp::consensus::basic::identity::{
+            DataContractBoundsNotPresentError, DuplicatedIdentityPublicKeyIdBasicError,
+        };
+        use dpp::consensus::basic::BasicError;
+        use dpp::consensus::codes::ErrorWithCode;
+        use dpp::consensus::state::identity::duplicated_identity_public_key_id_state_error::DuplicatedIdentityPublicKeyIdStateError;
+        use dpp::consensus::state::state_error::StateError;
+        use dpp::consensus::ConsensusError;
+        use dpp::identity::Identity;
+        use dpp::prelude::Identifier;
+
+        fn refused(error: ConsensusError) -> InvitationError {
+            InvitationError::Sdk(Error::Protocol(dpp::ProtocolError::ConsensusError(
+                Box::new(error),
+            )))
+        }
+
+        #[test]
+        fn should_read_a_duplicate_key_refusal_as_taken_keys() {
+            for error in [
+                ConsensusError::StateError(StateError::DuplicatedIdentityPublicKeyIdStateError(
+                    DuplicatedIdentityPublicKeyIdStateError::new(vec![0]),
+                )),
+                ConsensusError::BasicError(BasicError::DuplicatedIdentityPublicKeyIdBasicError(
+                    DuplicatedIdentityPublicKeyIdBasicError::new(vec![0]),
+                )),
+            ] {
+                let code = error.code();
+                // The refusal stays with the typed outcome, for its consensus code.
+                match keys_taken_on_broadcast::<Identity>(Err(refused(error))) {
+                    Err(InvitationError::KeysAlreadyRegistered {
+                        identity_id: None,
+                        rejection: Some(rejection),
+                    }) => assert_eq!(rejection.consensus_error().map(|e| e.code()), Some(code)),
+                    other => panic!("expected taken keys, got {other:?}"),
+                }
+            }
+        }
+
+        /// Platform charges the voucher for other refusals too (a key's
+        /// contract bounds); those are not about taken keys.
+        #[test]
+        fn should_pass_other_refusals_and_successes_through() {
+            let bounds = ConsensusError::BasicError(BasicError::DataContractBoundsNotPresentError(
+                DataContractBoundsNotPresentError::new(Identifier::new([4; 32])),
+            ));
+            assert!(matches!(
+                keys_taken_on_broadcast::<Identity>(Err(refused(bounds))),
+                Err(InvitationError::Sdk(Error::Protocol(_)))
+            ));
+            assert!(keys_taken_on_broadcast(Ok(identity_with_keys(our_keys()))).is_ok());
+        }
+    }
+
     // --- adopt_already_landed_claim: recognizing our own earlier claim ---
 
     mod claim_adoption {
         use std::cell::Cell;
 
         use super::super::adopt_already_landed_claim;
-        use super::super::{Error, InvitationError};
-        use super::{identity_with_keys, our_keys, test_key};
+        use super::super::{
+            AdoptedInvitationClaim, Error, InvitationClaimed, InvitationError, ResponseMetadata,
+            TypedWaitResult,
+        };
+        use super::{all_hash_keys, hash_master_keys, identity_with_keys, our_keys, test_key};
         use dpp::consensus::basic::identity::IdentityAssetLockTransactionOutPointAlreadyConsumedError;
         use dpp::consensus::basic::BasicError;
         use dpp::consensus::ConsensusError;
@@ -2137,14 +3720,52 @@ mod tests {
             submitted: Result<Identity, InvitationError>,
             lookup: Result<Option<Identity>, Error>,
         ) -> (Result<Identity, InvitationError>, u32) {
+            adopt_submitting(&our_keys(), submitted, lookup).await
+        }
+
+        /// [`adopt`] for a claim that submitted `keys`.
+        async fn adopt_submitting(
+            keys: &BTreeMap<KeyID, IdentityPublicKey>,
+            submitted: Result<Identity, InvitationError>,
+            lookup: Result<Option<Identity>, Error>,
+        ) -> (Result<Identity, InvitationError>, u32) {
             let calls = Cell::new(0);
-            let keys = our_keys();
-            let result = adopt_already_landed_claim(submitted, &out_point(), &keys, || {
+            let submitted = submitted
+                .map(|identity| TypedWaitResult::from_read(identity, ResponseMetadata::default()));
+            let result = adopt_already_landed_claim(submitted, &out_point(), keys, || {
                 calls.set(calls.get() + 1);
-                async { lookup }
+                async { lookup.map(|identity| (identity, ResponseMetadata::default())) }
             })
             .await;
-            (result, calls.get())
+            (result.map(InvitationClaimed::into_identity), calls.get())
+        }
+
+        /// A hash-only master beside our full key still adopts our landed
+        /// claim; a claim of hash-only keys never adopts, since anyone could
+        /// have submitted the same hashes first.
+        #[tokio::test]
+        async fn should_adopt_only_through_a_full_key() {
+            let (result, _) = adopt_submitting(
+                &hash_master_keys(),
+                Err(consumed(out_point())),
+                Ok(Some(identity_with_keys(hash_master_keys()))),
+            )
+            .await;
+            assert!(result.is_ok(), "our full key proves the landed claim ours");
+
+            let (result, _) = adopt_submitting(
+                &all_hash_keys(),
+                Err(consumed(out_point())),
+                Ok(Some(identity_with_keys(all_hash_keys()))),
+            )
+            .await;
+            assert!(matches!(
+                result,
+                Err(InvitationError::AlreadyClaimed {
+                    after_broadcast: true,
+                    ..
+                })
+            ));
         }
 
         #[tokio::test]
@@ -2165,15 +3786,69 @@ mod tests {
             assert_eq!(lookups, 1);
         }
 
+        /// A ChainLock fallback answered unconfirmed with the consumed verdict
+        /// (its InstantSend primary landed first) still adopts our identity;
+        /// with nothing to adopt it keeps the unconfirmed error.
         #[tokio::test]
-        async fn should_report_the_rejection_when_someone_else_claimed_first() {
+        async fn should_adopt_our_identity_behind_an_unconfirmed_consumed_verdict() {
+            let unconfirmed_consumed = || match consumed(out_point()) {
+                InvitationError::Sdk(error) => Err(InvitationError::Sdk(error.into_unconfirmed())),
+                other => panic!("consumed() builds an SDK error, got {other:?}"),
+            };
+
+            let (result, lookups) = adopt(
+                unconfirmed_consumed(),
+                Ok(Some(identity_with_keys(our_keys()))),
+            )
+            .await;
+            assert!(result.is_ok(), "our own landed claim is the claim's result");
+            assert_eq!(lookups, 1);
+
+            let (result, _) = adopt(unconfirmed_consumed(), Ok(None)).await;
+            match result {
+                Err(InvitationError::Sdk(error)) => {
+                    assert!(error.is_state_transition_result_unconfirmed(), "{error:?}")
+                }
+                other => panic!("expected the unconfirmed error, got {other:?}"),
+            }
+        }
+
+        #[tokio::test]
+        async fn should_report_a_claim_by_someone_else_first() {
             let theirs: BTreeMap<KeyID, IdentityPublicKey> = [(0, test_key(0, 9))].into();
             let (result, _) = adopt(
                 Err(consumed(out_point())),
                 Ok(Some(identity_with_keys(theirs))),
             )
             .await;
-            assert!(is_consumed(&result));
+            assert!(matches!(
+                result,
+                Err(InvitationError::AlreadyClaimed {
+                    after_broadcast: true,
+                    ..
+                })
+            ));
+        }
+
+        /// An identity that shares our master key but not exactly the keys we
+        /// submitted is not adopted, and no shared key makes it ours: it is
+        /// reported as claimed.
+        #[tokio::test]
+        async fn should_report_an_identity_sharing_our_master_key_as_claimed() {
+            let changed: BTreeMap<KeyID, IdentityPublicKey> =
+                [(0, test_key(0, 1)), (1, test_key(1, 7))].into();
+            let (result, _) = adopt(
+                Err(consumed(out_point())),
+                Ok(Some(identity_with_keys(changed))),
+            )
+            .await;
+            assert!(matches!(
+                result,
+                Err(InvitationError::AlreadyClaimed {
+                    after_broadcast: true,
+                    ..
+                })
+            ));
         }
 
         /// A reclaim top-up consumes the outpoint without creating the
@@ -2223,6 +3898,55 @@ mod tests {
                 Err(InvitationError::Sdk(Error::Generic(_)))
             ));
             assert_eq!(lookups, 0);
+        }
+
+        /// An adopted claim was read, not waited for, and says so: it carries the read's
+        /// metadata and no result of a wait. Refused outright, it was an earlier call's; refused
+        /// after a submission of this call whose result is not known, it may be this call's own.
+        /// A claim its submission confirmed keeps its wait's result, and nothing is read.
+        #[tokio::test]
+        async fn should_tell_an_adopted_claim_from_one_this_call_waited_for() {
+            let read_at = ResponseMetadata {
+                height: 7,
+                ..Default::default()
+            };
+            let unconfirmed = |refusal: InvitationError| match refusal {
+                InvitationError::Sdk(error) => InvitationError::Sdk(error.into_unconfirmed()),
+                other => other,
+            };
+            for (refusal, own_submission_may_have_landed) in [
+                (consumed(out_point()), false),
+                (unconfirmed(consumed(out_point())), true),
+            ] {
+                let adopted =
+                    adopt_already_landed_claim(Err(refusal), &out_point(), &our_keys(), || async {
+                        Ok((Some(identity_with_keys(our_keys())), read_at.clone()))
+                    })
+                    .await
+                    .expect("our landed claim is adopted");
+                assert_eq!(
+                    adopted,
+                    InvitationClaimed::Adopted(AdoptedInvitationClaim {
+                        identity: identity_with_keys(our_keys()),
+                        metadata: read_at.clone(),
+                        own_submission_may_have_landed,
+                    })
+                );
+            }
+
+            let waited_at = ResponseMetadata {
+                height: 42,
+                ..Default::default()
+            };
+            let waited =
+                || TypedWaitResult::from_read(identity_with_keys(our_keys()), waited_at.clone());
+            let confirmed =
+                adopt_already_landed_claim(Ok(waited()), &out_point(), &our_keys(), || async {
+                    panic!("a confirmed claim is not read")
+                })
+                .await
+                .expect("a confirmed claim passes through");
+            assert_eq!(confirmed, InvitationClaimed::Created(waited()));
         }
     }
 
@@ -2393,7 +4117,13 @@ mod tests {
                 .collect();
             let (result, calls, delays) = run(script).await;
             assert!(
-                matches!(result, Err(InvitationError::NotChainLocked(_))),
+                matches!(
+                    result,
+                    Err(InvitationError::NotChainLocked {
+                        after_broadcast: false,
+                        ..
+                    })
+                ),
                 "a funding tx that never appears must be a retry-later signal, got {result:?}"
             );
             assert_eq!(calls.len(), (CLAIM_FETCH_MAX_ATTEMPTS * 2) as usize);
@@ -2572,6 +4302,28 @@ mod tests {
             );
         }
 
+        /// The primary may have been sent before the fallback, so a fallback
+        /// that fails, even locally before its own broadcast, leaves the claim
+        /// unconfirmed rather than never sent.
+        #[tokio::test]
+        async fn should_keep_the_claim_unconfirmed_when_the_fallback_fails() {
+            let (result, submitted) = run(
+                Some(chain_fallback_proof()),
+                vec![
+                    Err(stale_islock_rejection()),
+                    Err(Error::Generic("signer key unavailable".to_string())),
+                ],
+            )
+            .await;
+            assert_eq!(submitted.len(), 2, "primary then fallback");
+            match result {
+                Err(InvitationError::Sdk(error)) => {
+                    assert!(error.is_state_transition_result_unconfirmed(), "{error:?}")
+                }
+                other => panic!("expected an unconfirmed SDK error, got {other:?}"),
+            }
+        }
+
         /// An InstantSend proof over a funding tx with many inputs makes the
         /// claim too large to submit; the ChainLock fallback over the same
         /// outpoint is submitted instead.
@@ -2591,16 +4343,27 @@ mod tests {
         }
 
         /// An oversized IS primary with no fallback (funding tx not yet
-        /// chain-locked) surfaces the retry signal after one submission.
+        /// chain-locked) is after the broadcast: the size verdict reads the
+        /// same from `checked_broadcast_request` and from an endpoint's gRPC
+        /// consensus metadata (`From<DapiClientError>` decodes both to this
+        /// `Protocol(ConsensusError)`), so the claim may have been sent.
         #[tokio::test]
         async fn should_surface_the_retry_signal_for_a_too_large_islock_proof_without_fallback() {
             let (result, submitted) = run(None, vec![Err(oversized_rejection())]).await;
 
             match result {
-                Err(InvitationError::NotChainLocked(message)) => {
+                Err(InvitationError::NotChainLocked {
+                    message,
+                    after_broadcast: true,
+                }) => {
                     assert!(
                         message.contains("too large"),
                         "unexpected message: {message}"
+                    );
+                    assert!(
+                        message.contains("may have been sent") && !message.contains("retry"),
+                        "an after-broadcast refusal must send the caller to check the claim, \
+                         not to retry: {message}"
                     );
                 }
                 other => panic!("expected the not-chain-locked retry signal, got {other:?}"),
@@ -2645,7 +4408,10 @@ mod tests {
             .await;
 
             match result {
-                Err(InvitationError::NotChainLocked(message)) => {
+                Err(InvitationError::NotChainLocked {
+                    message,
+                    after_broadcast: true,
+                }) => {
                     assert!(
                         message.contains("more inputs"),
                         "unexpected message: {message}"
@@ -2706,7 +4472,13 @@ mod tests {
         async fn should_ask_to_retry_when_a_stale_islock_has_no_chain_fallback() {
             let (result, submitted) = run(None, vec![Err(stale_islock_rejection())]).await;
             assert!(
-                matches!(result, Err(InvitationError::NotChainLocked(_))),
+                matches!(
+                    result,
+                    Err(InvitationError::NotChainLocked {
+                        after_broadcast: true,
+                        ..
+                    })
+                ),
                 "expected the not-chain-locked retry signal, got {result:?}"
             );
             assert_eq!(
@@ -2751,6 +4523,979 @@ mod tests {
                 "the fallback's own rejection must propagate as Sdk, got {result:?}"
             );
             assert_eq!(submitted.len(), 2, "no third submission may follow");
+        }
+    }
+
+    /// `Sdk::claim_invitation` against a mock SDK: the funding transaction
+    /// comes from Core, the preflight looks up the invitation's id and every
+    /// submitted key hash, and a refusal ends the claim before anything is
+    /// signed. The mock answers no broadcast and the signer signs nothing, so
+    /// a claim that reached the submission would fail with another error.
+    #[cfg(feature = "mocks")]
+    mod claim_through_the_sdk {
+        use super::super::{claim_key_hashes, identity_id_for_out_point, Error, InvitationError};
+        use super::{asset_lock_tx_paying_voucher_at, identity_with_keys, parsed, voucher};
+        use crate::platform::types::identity::PublicKeyHash;
+        use crate::SdkBuilder;
+        use dapi_grpc::core::v0::{GetTransactionRequest, GetTransactionResponse};
+        use dapi_grpc::platform::v0::ResponseMetadata;
+        use dpp::address_funds::AddressWitness;
+        use dpp::dashcore::consensus::Encodable;
+        use dpp::dashcore::{Network, OutPoint};
+        use dpp::identity::accessors::IdentitySettersV0;
+        use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
+        use dpp::identity::signer::Signer;
+        use dpp::identity::{Identity, IdentityPublicKey, KeyID, KeyType, Purpose, SecurityLevel};
+        use dpp::platform_value::BinaryData;
+        use dpp::prelude::Identifier;
+        use dpp::version::PlatformVersion;
+        use dpp::ProtocolError;
+        use secp256k1::{PublicKey, SecretKey};
+        use std::collections::BTreeMap;
+
+        #[derive(Debug)]
+        struct UnusedSigner;
+
+        #[async_trait::async_trait]
+        impl Signer<IdentityPublicKey> for UnusedSigner {
+            async fn sign(
+                &self,
+                _key: &IdentityPublicKey,
+                _data: &[u8],
+            ) -> Result<BinaryData, ProtocolError> {
+                Err(ProtocolError::Generic(
+                    "not signing in this test".to_string(),
+                ))
+            }
+
+            async fn sign_create_witness(
+                &self,
+                _key: &IdentityPublicKey,
+                _data: &[u8],
+            ) -> Result<AddressWitness, ProtocolError> {
+                Err(ProtocolError::Generic(
+                    "not signing in this test".to_string(),
+                ))
+            }
+
+            fn can_sign_with(&self, _key: &IdentityPublicKey) -> bool {
+                true
+            }
+        }
+
+        /// The last protocol version that lets a new identity register every
+        /// classical key type. (Protocol version 16 still takes the secp256k1
+        /// keys these tests claim with, and refuses the other classical
+        /// types.)
+        const LAST_VERSION_ADMITTING_CLASSICAL_KEYS: u32 = 15;
+
+        /// Two keys with real secp256k1 points, which Platform hashes for
+        /// its unique-key index: the master key and one more.
+        fn claim_keys() -> BTreeMap<KeyID, IdentityPublicKey> {
+            [0x31u8, 0x32]
+                .into_iter()
+                .zip(0..)
+                .map(|(byte, id)| {
+                    let secret = SecretKey::from_secret_bytes([byte; 32]).expect("valid scalar");
+                    let key = IdentityPublicKey::V0(IdentityPublicKeyV0 {
+                        id,
+                        purpose: Purpose::AUTHENTICATION,
+                        security_level: if id == 0 {
+                            SecurityLevel::MASTER
+                        } else {
+                            SecurityLevel::HIGH
+                        },
+                        contract_bounds: None,
+                        key_type: KeyType::ECDSA_SECP256K1,
+                        read_only: false,
+                        data: BinaryData::new(
+                            PublicKey::from_secret_key(&secret).serialize().to_vec(),
+                        ),
+                        disabled_at: None,
+                    });
+                    (id, key)
+                })
+                .collect()
+        }
+
+        fn identity_at(id: Identifier) -> Identity {
+            let mut identity = identity_with_keys(claim_keys());
+            identity.set_id(id);
+            identity
+        }
+
+        /// Claim a chain-locked invitation with `claim_keys()`. `by_id` answers
+        /// the lookup of the invitation's identity and `by_hash` the lookup of
+        /// each submitted key hash; it gets the invitation's id.
+        async fn claim(
+            by_id: impl FnOnce(Identifier) -> Option<Identity>,
+            by_hash: impl Fn([u8; 20], Identifier) -> Option<Identity>,
+        ) -> (Result<Identity, InvitationError>, Identifier) {
+            claim_with_keys(claim_keys(), by_id, by_hash).await
+        }
+
+        /// [`claim`] with the given keys, by an SDK and on a network at
+        /// protocol version 15, the last that admits the secp256k1 keys these
+        /// tests claim with. From 16 a claim carries post-quantum keys, which
+        /// wallets do not derive yet.
+        async fn claim_with_keys(
+            keys: BTreeMap<KeyID, IdentityPublicKey>,
+            by_id: impl FnOnce(Identifier) -> Option<Identity>,
+            by_hash: impl Fn([u8; 20], Identifier) -> Option<Identity>,
+        ) -> (Result<Identity, InvitationError>, Identifier) {
+            claim_on(
+                Some(
+                    PlatformVersion::get(LAST_VERSION_ADMITTING_CLASSICAL_KEYS)
+                        .expect("protocol version 15"),
+                ),
+                Some(LAST_VERSION_ADMITTING_CLASSICAL_KEYS),
+                keys,
+                by_id,
+                by_hash,
+            )
+            .await
+        }
+
+        /// [`claim_with_keys`] with an SDK pinned to `pinned` (else unpinned),
+        /// on a network whose verified answers are signed at `network` (else
+        /// none was verified). The mock answers without proofs, so the
+        /// network's version is recorded as a verified answer would record it.
+        async fn claim_on(
+            pinned: Option<&'static PlatformVersion>,
+            network: Option<u32>,
+            keys: BTreeMap<KeyID, IdentityPublicKey>,
+            by_id: impl FnOnce(Identifier) -> Option<Identity>,
+            by_hash: impl Fn([u8; 20], Identifier) -> Option<Identity>,
+        ) -> (Result<Identity, InvitationError>, Identifier) {
+            let key = voucher();
+            let tx = asset_lock_tx_paying_voucher_at(&key, 0);
+            let txid = tx.txid().to_string();
+            let invitation_id = identity_id_for_out_point(OutPoint::new(tx.txid(), 0));
+            let mut raw = Vec::new();
+            tx.consensus_encode(&mut raw)
+                .expect("encode the funding tx");
+
+            let mut builder = SdkBuilder::new_mock().with_network(Network::Testnet);
+            if let Some(version) = pinned {
+                builder = builder.with_version(version);
+            }
+            let mut sdk = builder.build().expect("mock sdk");
+            if let Some(protocol_version) = network {
+                let metadata = ResponseMetadata {
+                    protocol_version,
+                    height: 1,
+                    time_ms: chrono::Utc::now().timestamp_millis() as u64,
+                    ..Default::default()
+                };
+                sdk.accept_verified_metadata("test", &metadata, None)
+                    .expect("fresh metadata");
+            }
+            sdk.mock()
+                .expect_request(
+                    &GetTransactionRequest { id: txid.clone() },
+                    GetTransactionResponse {
+                        transaction: raw,
+                        height: 100,
+                        is_chain_locked: true,
+                        ..Default::default()
+                    },
+                )
+                .await
+                .expect("expect the funding tx");
+            sdk.mock()
+                .expect_fetch(invitation_id, by_id(invitation_id))
+                .await
+                .expect("expect the lookup by id");
+            for hash in claim_key_hashes(&keys).expect("key hashes") {
+                sdk.mock()
+                    .expect_fetch(PublicKeyHash(hash), by_hash(hash, invitation_id))
+                    .await
+                    .expect("expect the lookup by key hash");
+            }
+
+            let result = sdk
+                .claim_invitation(parsed(key, txid, None), keys, &UnusedSigner, None)
+                .await;
+            (result, invitation_id)
+        }
+
+        #[tokio::test]
+        async fn should_stop_the_claim_at_an_identity_found_by_id() {
+            let (result, invitation_id) = claim(|id| Some(identity_at(id)), |_, _| None).await;
+            assert!(
+                matches!(
+                    result,
+                    Err(InvitationError::AlreadyClaimed { identity_id, after_broadcast: false })
+                        if identity_id == invitation_id
+                ),
+                "got {result:?}"
+            );
+        }
+
+        /// The lookup of the last submitted key, not only the master key,
+        /// decides: another identity holding it stops the claim.
+        #[tokio::test]
+        async fn should_stop_the_claim_at_a_taken_key_found_by_its_hash() {
+            let foreign = Identifier::new([9; 32]);
+            let last_hash = *claim_key_hashes(&claim_keys())
+                .expect("key hashes")
+                .last()
+                .expect("a key hash");
+            let (result, _) = claim(
+                |_| None,
+                |hash, _| (hash == last_hash).then(|| identity_at(foreign)),
+            )
+            .await;
+            assert!(
+                matches!(
+                    result,
+                    Err(InvitationError::KeysAlreadyRegistered { identity_id: Some(id), rejection: None })
+                        if id == foreign
+                ),
+                "got {result:?}"
+            );
+        }
+
+        /// Keys Platform's structural validation refuses (two with the same
+        /// data) pass the preflight lookups but stop before anything is signed.
+        #[tokio::test]
+        async fn should_refuse_structurally_invalid_keys_before_signing() {
+            use dpp::identity::identity_public_key::accessors::v0::{
+                IdentityPublicKeyGettersV0, IdentityPublicKeySettersV0,
+            };
+
+            let mut keys = claim_keys();
+            let master_data = keys[&0].data().clone();
+            keys.get_mut(&1).expect("key 1").set_data(master_data);
+            let (result, _) = claim_with_keys(keys, |_| None, |_, _| None).await;
+            assert!(
+                matches!(&result, Err(InvitationError::Invalid(message))
+                    if message.starts_with("Platform would refuse these identity keys")),
+                "got {result:?}"
+            );
+        }
+
+        /// A master key with a budget passes protocol version 13's structural
+        /// validation and is refused by the latest. An SDK pinned to 13 on a
+        /// network that signed its answers at the latest still refuses it
+        /// before signing; on a network at 13 the key's version 1 format,
+        /// which 13 cannot decode, refuses it before signing instead.
+        #[tokio::test]
+        async fn should_judge_keys_by_the_networks_version_on_a_pinned_sdk() {
+            use dpp::identity::identity_public_key::v1::IdentityPublicKeyV1;
+
+            let mut keys = claim_keys();
+            let IdentityPublicKey::V0(master) = keys[&0].clone() else {
+                panic!("claim_keys() builds V0 keys");
+            };
+            keys.insert(
+                0,
+                IdentityPublicKey::V1(IdentityPublicKeyV1::from_v0_with_limits(
+                    master,
+                    Some(1_000),
+                    None,
+                )),
+            );
+            let v13 = PlatformVersion::get(13).expect("v13");
+            let latest = PlatformVersion::latest().protocol_version;
+
+            let (result, _) =
+                claim_on(Some(v13), Some(latest), keys.clone(), |_| None, |_, _| None).await;
+            assert!(
+                matches!(&result, Err(InvitationError::Invalid(message))
+                    if message.starts_with("Platform would refuse these identity keys")),
+                "got {result:?}"
+            );
+
+            let (result, _) = claim_on(Some(v13), Some(13), keys, |_| None, |_, _| None).await;
+            assert!(
+                matches!(&result, Err(InvitationError::Invalid(message))
+                    if message.starts_with("the network runs protocol version 13, but these identity keys need protocol version 14")),
+                "got {result:?}"
+            );
+        }
+
+        /// On a network at protocol version 13 a claim of version 0 keys goes
+        /// on to the signer, and one carrying a version 1 key, even without a
+        /// budget or an expiry, is refused before signing: 13 cannot decode
+        /// an identity create with that key format.
+        #[tokio::test]
+        async fn should_refuse_a_key_format_the_networks_version_cannot_decode() {
+            use dpp::identity::identity_public_key::v1::IdentityPublicKeyV1;
+
+            let v13 = PlatformVersion::get(13).expect("v13");
+
+            let (result, _) =
+                claim_on(Some(v13), Some(13), claim_keys(), |_| None, |_, _| None).await;
+            assert!(
+                matches!(
+                    &result,
+                    Err(InvitationError::Sdk(Error::Protocol(ProtocolError::Generic(message))))
+                        if message == "not signing in this test"
+                ),
+                "got {result:?}"
+            );
+
+            let mut keys = claim_keys();
+            let IdentityPublicKey::V0(master) = keys[&0].clone() else {
+                panic!("claim_keys() builds V0 keys");
+            };
+            keys.insert(
+                0,
+                IdentityPublicKey::V1(IdentityPublicKeyV1::from_v0_with_limits(master, None, None)),
+            );
+            let (result, _) =
+                claim_on(Some(v13), Some(13), keys.clone(), |_| None, |_, _| None).await;
+            assert!(
+                matches!(&result, Err(InvitationError::Invalid(message))
+                    if message.starts_with("the network runs protocol version 13, but these identity keys need protocol version 14")),
+                "got {result:?}"
+            );
+
+            // The same keys reach the signer on a network at protocol version
+            // 15, the last that admits secp256k1 keys without an expiry.
+            let version_15 = PlatformVersion::get(LAST_VERSION_ADMITTING_CLASSICAL_KEYS)
+                .expect("protocol version 15");
+            let (result, _) = claim_on(
+                Some(version_15),
+                Some(version_15.protocol_version),
+                keys,
+                |_| None,
+                |_, _| None,
+            )
+            .await;
+            assert!(
+                matches!(
+                    &result,
+                    Err(InvitationError::Sdk(Error::Protocol(ProtocolError::Generic(message))))
+                        if message == "not signing in this test"
+                ),
+                "got {result:?}"
+            );
+        }
+
+        /// An SDK pinned to protocol version 13 builds the claim with 13's
+        /// rules even on a newer network: version 0 keys go on to the signer,
+        /// and a version 1 key without a budget or an expiry, which 13 cannot
+        /// carry, is refused before signing.
+        #[tokio::test]
+        async fn should_refuse_a_key_format_the_pinned_sdk_version_cannot_build() {
+            use dpp::identity::identity_public_key::v1::IdentityPublicKeyV1;
+
+            let v13 = PlatformVersion::get(13).expect("v13");
+            // A newer network: 15, the last that admits these secp256k1 keys.
+            let newer = LAST_VERSION_ADMITTING_CLASSICAL_KEYS;
+
+            let (result, _) =
+                claim_on(Some(v13), Some(newer), claim_keys(), |_| None, |_, _| None).await;
+            assert!(
+                matches!(
+                    &result,
+                    Err(InvitationError::Sdk(Error::Protocol(ProtocolError::Generic(message))))
+                        if message == "not signing in this test"
+                ),
+                "got {result:?}"
+            );
+
+            let mut keys = claim_keys();
+            let IdentityPublicKey::V0(master) = keys[&0].clone() else {
+                panic!("claim_keys() builds V0 keys");
+            };
+            keys.insert(
+                0,
+                IdentityPublicKey::V1(IdentityPublicKeyV1::from_v0_with_limits(master, None, None)),
+            );
+            let (result, _) = claim_on(Some(v13), Some(newer), keys, |_| None, |_, _| None).await;
+            assert!(
+                matches!(&result, Err(InvitationError::Invalid(message))
+                    if message.starts_with("this SDK builds with protocol version 13, but these identity keys need protocol version 14")),
+                "got {result:?}"
+            );
+        }
+
+        /// Without a verified answer the network's protocol version is not
+        /// known, so the keys cannot be checked and nothing is signed.
+        #[tokio::test]
+        async fn should_refuse_when_the_networks_version_was_not_verified() {
+            let (result, _) = claim_on(None, None, claim_keys(), |_| None, |_, _| None).await;
+            assert!(
+                matches!(&result, Err(InvitationError::Invalid(message))
+                    if message.contains("protocol version was not verified")),
+                "got {result:?}"
+            );
+        }
+
+        /// An SDK built at the latest protocol version claims on a network that
+        /// still runs protocol version 15 with the keys that network takes:
+        /// secp256k1 keys reach the signer, judged by 15's rules, though the
+        /// SDK's own version would refuse them.
+        #[tokio::test]
+        async fn should_judge_keys_by_the_networks_older_version_on_a_newer_sdk() {
+            let latest = PlatformVersion::latest();
+            let (result, _) = claim_on(
+                Some(latest),
+                Some(LAST_VERSION_ADMITTING_CLASSICAL_KEYS),
+                claim_keys(),
+                |_| None,
+                |_, _| None,
+            )
+            .await;
+            assert!(
+                matches!(
+                    &result,
+                    Err(InvitationError::Sdk(Error::Protocol(ProtocolError::Generic(message))))
+                        if message == "not signing in this test"
+                ),
+                "got {result:?}"
+            );
+        }
+
+        /// From protocol version 16 a new identity cannot register an
+        /// ECDSA_HASH160 key, so a claim carrying one is refused before
+        /// anything is signed, by the same structure check Platform runs.
+        #[tokio::test]
+        async fn should_refuse_a_hash160_key_on_a_network_at_the_latest_version() {
+            let latest = PlatformVersion::latest();
+            let mut keys = claim_keys();
+            keys.insert(
+                1,
+                IdentityPublicKey::V0(IdentityPublicKeyV0 {
+                    id: 1,
+                    purpose: Purpose::AUTHENTICATION,
+                    security_level: SecurityLevel::HIGH,
+                    contract_bounds: None,
+                    key_type: KeyType::ECDSA_HASH160,
+                    read_only: false,
+                    data: BinaryData::new(vec![0x32; 20]),
+                    disabled_at: None,
+                }),
+            );
+            let (result, _) = claim_on(
+                Some(latest),
+                Some(latest.protocol_version),
+                keys,
+                |_| None,
+                |_, _| None,
+            )
+            .await;
+            assert!(
+                matches!(&result, Err(InvitationError::Invalid(message))
+                    if message.starts_with("Platform would refuse these identity keys")),
+                "got {result:?}"
+            );
+        }
+
+        /// Protocol version 16 still takes secp256k1 keys, a MASTER key
+        /// included, so a claim whose keys are all secp256k1 passes the key
+        /// check there and goes on to the submission.
+        #[tokio::test]
+        async fn should_take_secp256k1_keys_on_a_network_at_the_latest_version() {
+            let latest = PlatformVersion::latest();
+            let (result, _) = claim_on(
+                Some(latest),
+                Some(latest.protocol_version),
+                claim_keys(),
+                |_| None,
+                |_, _| None,
+            )
+            .await;
+            assert!(
+                matches!(
+                    &result,
+                    Err(InvitationError::Sdk(Error::Protocol(ProtocolError::Generic(message))))
+                        if message == "not signing in this test"
+                ),
+                "got {result:?}"
+            );
+        }
+
+        /// With nothing registered the claim goes on to the submission and
+        /// fails only at the signer: the mock answers the lookups the two
+        /// tests above stopped at.
+        #[tokio::test]
+        async fn should_reach_the_submission_when_nothing_is_registered() {
+            let (result, _) = claim(|_| None, |_, _| None).await;
+            assert!(
+                matches!(
+                    &result,
+                    Err(InvitationError::Sdk(Error::Protocol(ProtocolError::Generic(message))))
+                        if message == "not signing in this test"
+                ),
+                "got {result:?}"
+            );
+        }
+
+        /// The claim as its two halves: [`Sdk::prepare_invitation_claim`] signs and sends
+        /// nothing, and the submission of what it signed
+        /// ([`PreparedInvitationClaim::send_with`], with the network steps scripted) sends those
+        /// bytes. The mock SDK answers the funding transaction and the lookups only, so a
+        /// broadcast would find no expectation.
+        mod prepare_then_send {
+            use super::super::super::{ParsedInvitation, PreparedInvitationClaim};
+            use super::*;
+            use crate::platform::dashpay::InvitationClaimed;
+            use crate::platform::transition::broadcast::TypedWaitResult;
+            use crate::platform::transition::broadcast_request::{
+                decode_submission, BroadcastRequestForStateTransition,
+            };
+            use crate::platform::transition::put_settings::PutSettings;
+            use crate::sdk::put_test_support::{broadcast_count, CountingSigner};
+            use crate::Sdk;
+            use dpp::consensus::basic::identity::{
+                InvalidAssetLockProofCoreChainHeightError,
+                InvalidInstantAssetLockProofSignatureError,
+            };
+            use dpp::consensus::ConsensusError;
+            use dpp::dashcore::InstantLock;
+            use dpp::identity::accessors::IdentityGettersV0;
+            use dpp::identity::state_transition::AssetLockProved;
+            use dpp::prelude::AssetLockProof;
+            use dpp::serialization::PlatformSerializable;
+            use dpp::state_transition::split_form::RawStateTransition;
+            use dpp::state_transition::StateTransition;
+            use std::collections::VecDeque;
+            use std::sync::atomic::Ordering;
+            use std::sync::Mutex;
+
+            /// What the invitation's link and its funding transaction are like.
+            #[derive(Clone, Copy)]
+            struct Funding {
+                islock: bool,
+                chain_locked: bool,
+            }
+
+            const ISLOCK_AND_CHAIN_LOCKED: Funding = Funding {
+                islock: true,
+                chain_locked: true,
+            };
+            const CHAIN_LOCKED_ONLY: Funding = Funding {
+                islock: false,
+                chain_locked: true,
+            };
+
+            /// A mock SDK at protocol version 15 that answers the funding transaction of an
+            /// invitation and the claim's lookups, with the invitation and its id.
+            async fn sdk_answering(
+                funding: Funding,
+                by_id: impl FnOnce(Identifier) -> Option<Identity>,
+                by_hash: impl Fn([u8; 20]) -> Option<Identity>,
+            ) -> (Sdk, ParsedInvitation, Identifier) {
+                let key = voucher();
+                let tx = asset_lock_tx_paying_voucher_at(&key, 0);
+                let txid = tx.txid().to_string();
+                let invitation_id = identity_id_for_out_point(OutPoint::new(tx.txid(), 0));
+                let mut raw = Vec::new();
+                tx.consensus_encode(&mut raw)
+                    .expect("encode the funding tx");
+                let islock_hex = funding.islock.then(|| {
+                    let islock = InstantLock {
+                        txid: tx.txid(),
+                        ..Default::default()
+                    };
+                    let mut bytes = Vec::new();
+                    islock
+                        .consensus_encode(&mut bytes)
+                        .expect("encode the islock");
+                    hex::encode(bytes)
+                });
+
+                let mut sdk = SdkBuilder::new_mock()
+                    .with_network(Network::Testnet)
+                    .with_version(
+                        PlatformVersion::get(LAST_VERSION_ADMITTING_CLASSICAL_KEYS)
+                            .expect("protocol version 15"),
+                    )
+                    .build()
+                    .expect("mock sdk");
+                let metadata = ResponseMetadata {
+                    protocol_version: LAST_VERSION_ADMITTING_CLASSICAL_KEYS,
+                    height: 1,
+                    time_ms: chrono::Utc::now().timestamp_millis() as u64,
+                    ..Default::default()
+                };
+                sdk.accept_verified_metadata("test", &metadata, None)
+                    .expect("fresh metadata");
+                sdk.mock()
+                    .expect_request(
+                        &GetTransactionRequest { id: txid.clone() },
+                        GetTransactionResponse {
+                            transaction: raw,
+                            height: 100,
+                            is_chain_locked: funding.chain_locked,
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .expect("expect the funding tx");
+                sdk.mock()
+                    .expect_fetch(invitation_id, by_id(invitation_id))
+                    .await
+                    .expect("expect the lookup by id");
+                for hash in claim_key_hashes(&claim_keys()).expect("key hashes") {
+                    sdk.mock()
+                        .expect_fetch(PublicKeyHash(hash), by_hash(hash))
+                        .await
+                        .expect("expect the lookup by key hash");
+                }
+                (sdk, parsed(key, txid, islock_hex), invitation_id)
+            }
+
+            /// Prepare the claim of an unclaimed invitation with `claim_keys()`, signed by
+            /// `signer` at `settings`.
+            async fn prepare(
+                funding: Funding,
+                signer: &CountingSigner,
+                settings: Option<PutSettings>,
+            ) -> (Sdk, PreparedInvitationClaim, Identifier) {
+                let (sdk, invitation, invitation_id) =
+                    sdk_answering(funding, |_| None, |_| None).await;
+                let prepared = sdk
+                    .prepare_invitation_claim(invitation, claim_keys(), signer, settings)
+                    .await
+                    .expect("the claim is prepared");
+                (sdk, prepared, invitation_id)
+            }
+
+            fn bytes(transition: &StateTransition) -> Vec<u8> {
+                transition.serialize_to_bytes().expect("serialize")
+            }
+
+            fn signed_bytes(prepared: &PreparedInvitationClaim) -> Vec<Vec<u8>> {
+                prepared.signed_transitions().map(bytes).collect()
+            }
+
+            fn proof_of(transition: &StateTransition) -> &AssetLockProof {
+                let StateTransition::IdentityCreate(create) = transition else {
+                    panic!("a claim is an identity create, got {transition:?}");
+                };
+                create.asset_lock_proof()
+            }
+
+            fn stale_islock() -> Error {
+                ConsensusError::from(InvalidInstantAssetLockProofSignatureError::new()).into()
+            }
+
+            fn chain_lock_height_not_reached() -> Error {
+                ConsensusError::from(InvalidAssetLockProofCoreChainHeightError::new(100, 99)).into()
+            }
+
+            /// Send `prepared` with a scripted submission: each call records the signed
+            /// create it was handed and answers with the next scripted result, `Ok` as the
+            /// created identity. The request must carry the transition's own bytes. No
+            /// identity is read.
+            async fn send(
+                sdk: &Sdk,
+                prepared: PreparedInvitationClaim,
+                signer: &CountingSigner,
+                script: Vec<Result<(), Error>>,
+            ) -> (
+                Result<InvitationClaimed, InvitationError>,
+                Vec<StateTransition>,
+            ) {
+                let created = identity_at(prepared.prospective_identity_id());
+                let script = Mutex::new(VecDeque::from(script));
+                let submitted = Mutex::new(Vec::new());
+                let result = prepared
+                    .send_with(
+                        sdk,
+                        signer,
+                        |transition, request, _| {
+                            assert_eq!(request.state_transition, bytes(&transition));
+                            submitted.lock().expect("submitted").push(transition);
+                            let answer = script
+                                .lock()
+                                .expect("script")
+                                .pop_front()
+                                .expect("script exhausted: more was submitted than scripted");
+                            let created = created.clone();
+                            async move {
+                                answer.map(|()| {
+                                    TypedWaitResult::from_read(created, ResponseMetadata::default())
+                                })
+                            }
+                        },
+                        || async { Err(Error::Generic("no read is expected".to_string())) },
+                    )
+                    .await;
+                assert!(script.lock().expect("script").is_empty());
+                (result, submitted.into_inner().expect("submitted"))
+            }
+
+            /// Preparing signs the claim for the islock proof and for the ChainLock fallback
+            /// over the same outpoint, names the identity it creates, and sends neither.
+            #[tokio::test]
+            async fn should_sign_both_proofs_of_a_claim_without_broadcasting() {
+                let signer = CountingSigner::default();
+                let (sdk, prepared, invitation_id) =
+                    prepare(ISLOCK_AND_CHAIN_LOCKED, &signer, None).await;
+
+                assert_eq!(prepared.prospective_identity_id(), invitation_id);
+                assert_eq!(
+                    identity_id_for_out_point(prepared.out_point()),
+                    invitation_id
+                );
+                let transitions: Vec<_> = prepared.signed_transitions().collect();
+                assert_eq!(transitions.len(), 2);
+                assert!(matches!(
+                    proof_of(transitions[0]),
+                    AssetLockProof::Instant(_)
+                ));
+                assert!(matches!(proof_of(transitions[1]), AssetLockProof::Chain(_)));
+                // Each transition is signed by both keys of the claim.
+                assert_eq!(signer.0.load(Ordering::SeqCst), 2 * claim_keys().len());
+                for transition in transitions {
+                    let request = transition
+                        .broadcast_request_for_state_transition()
+                        .expect("a broadcast request");
+                    assert_eq!(broadcast_count(&sdk, &request).await, 0);
+                }
+            }
+
+            /// Without a ChainLock fallback to sign (the funding transaction is not
+            /// chain-locked, or the link has no islock) the claim is signed once.
+            #[tokio::test]
+            async fn should_sign_a_claim_once_when_it_has_no_fallback() {
+                for (funding, instant) in [
+                    (
+                        Funding {
+                            islock: true,
+                            chain_locked: false,
+                        },
+                        true,
+                    ),
+                    (CHAIN_LOCKED_ONLY, false),
+                ] {
+                    let signer = CountingSigner::default();
+                    let (_, prepared, _) = prepare(funding, &signer, None).await;
+                    let transitions: Vec<_> = prepared.signed_transitions().collect();
+                    assert_eq!(transitions.len(), 1);
+                    assert_eq!(
+                        matches!(proof_of(transitions[0]), AssetLockProof::Instant(_)),
+                        instant
+                    );
+                    assert_eq!(signer.0.load(Ordering::SeqCst), claim_keys().len());
+                }
+            }
+
+            /// The preflight's refusals come back from the prepare step as from the one-call
+            /// claim, before the signer is asked for anything.
+            #[tokio::test]
+            async fn should_refuse_a_claimed_invitation_and_taken_keys_without_signing() {
+                let signer = CountingSigner::default();
+
+                let (sdk, invitation, invitation_id) = sdk_answering(
+                    ISLOCK_AND_CHAIN_LOCKED,
+                    |id| Some(identity_at(id)),
+                    |_| None,
+                )
+                .await;
+                let result = sdk
+                    .prepare_invitation_claim(invitation, claim_keys(), &signer, None)
+                    .await;
+                assert!(
+                    matches!(
+                        result,
+                        Err(InvitationError::AlreadyClaimed { identity_id, after_broadcast: false })
+                            if identity_id == invitation_id
+                    ),
+                    "got {result:?}"
+                );
+
+                let foreign = Identifier::new([9; 32]);
+                let (sdk, invitation, _) = sdk_answering(
+                    ISLOCK_AND_CHAIN_LOCKED,
+                    |_| None,
+                    |_| Some(identity_at(foreign)),
+                )
+                .await;
+                let result = sdk
+                    .prepare_invitation_claim(invitation, claim_keys(), &signer, None)
+                    .await;
+                assert!(
+                    matches!(
+                        result,
+                        Err(InvitationError::KeysAlreadyRegistered { identity_id: Some(id), rejection: None })
+                            if id == foreign
+                    ),
+                    "got {result:?}"
+                );
+
+                assert_eq!(signer.0.load(Ordering::SeqCst), 0);
+            }
+
+            /// A signer that fails ends the prepare step with its error, as it ends the
+            /// one-call claim, and is not asked to sign the fallback as well.
+            #[tokio::test]
+            async fn should_report_a_signing_failure_from_the_prepare_step() {
+                let (sdk, invitation, _) =
+                    sdk_answering(ISLOCK_AND_CHAIN_LOCKED, |_| None, |_| None).await;
+                let result = sdk
+                    .prepare_invitation_claim(invitation, claim_keys(), &UnusedSigner, None)
+                    .await;
+                assert!(
+                    matches!(
+                        &result,
+                        Err(InvitationError::Sdk(Error::Protocol(ProtocolError::Generic(message))))
+                            if message == "not signing in this test"
+                    ),
+                    "got {result:?}"
+                );
+            }
+
+            /// What a caller stores is what a restarted wallet sends: the signed bytes decode,
+            /// as a stored submission is decoded, to the same transition with the same id,
+            /// encode to the same bytes again, and a second prepare of the same claim signs
+            /// the same bytes.
+            #[tokio::test]
+            async fn should_keep_the_signed_bytes_of_a_prepared_claim_stable() {
+                let (sdk, prepared, _) =
+                    prepare(ISLOCK_AND_CHAIN_LOCKED, &CountingSigner::default(), None).await;
+                for transition in prepared.signed_transitions() {
+                    let stored = bytes(transition);
+                    let raw = RawStateTransition {
+                        transaction: stored.clone(),
+                        witness: None,
+                    };
+                    let decoded = decode_submission(&raw, sdk.version()).expect("decode");
+                    assert_eq!(&decoded, transition);
+                    assert_eq!(bytes(&decoded), stored);
+                    assert_eq!(
+                        decoded.transaction_id().expect("id"),
+                        transition.transaction_id().expect("id")
+                    );
+                }
+
+                let (_, again, _) =
+                    prepare(ISLOCK_AND_CHAIN_LOCKED, &CountingSigner::default(), None).await;
+                assert_eq!(signed_bytes(&again), signed_bytes(&prepared));
+            }
+
+            /// Sending submits the transition signed for the islock proof, byte for byte,
+            /// and neither signs again nor touches the fallback when it is accepted.
+            #[tokio::test]
+            async fn should_send_the_prepared_transition_as_it_was_signed() {
+                let signer = CountingSigner::default();
+                let (sdk, prepared, invitation_id) =
+                    prepare(ISLOCK_AND_CHAIN_LOCKED, &signer, None).await;
+                let stored = signed_bytes(&prepared);
+                let signed_at_prepare = signer.0.load(Ordering::SeqCst);
+
+                let (result, submitted) = send(&sdk, prepared, &signer, vec![Ok(())]).await;
+
+                let created = result.expect("the claim is created").into_identity();
+                assert_eq!(created.id(), invitation_id);
+                let submitted: Vec<_> = submitted.iter().map(bytes).collect();
+                assert_eq!(submitted, stored[..1]);
+                assert_eq!(signer.0.load(Ordering::SeqCst), signed_at_prepare);
+            }
+
+            /// A stale islock is followed by the fallback signed at the prepare step, byte
+            /// for byte: nothing is signed after the first broadcast.
+            #[tokio::test]
+            async fn should_send_the_prepared_fallback_after_a_stale_islock() {
+                let signer = CountingSigner::default();
+                let (sdk, prepared, _) = prepare(ISLOCK_AND_CHAIN_LOCKED, &signer, None).await;
+                let stored = signed_bytes(&prepared);
+                let signed_at_prepare = signer.0.load(Ordering::SeqCst);
+
+                let (result, submitted) =
+                    send(&sdk, prepared, &signer, vec![Err(stale_islock()), Ok(())]).await;
+
+                assert!(result.is_ok(), "got {result:?}");
+                let submitted: Vec<_> = submitted.iter().map(bytes).collect();
+                assert_eq!(submitted, stored);
+                assert_eq!(signer.0.load(Ordering::SeqCst), signed_at_prepare);
+            }
+
+            /// A fallback that is refused too leaves the claim unconfirmed, as in the
+            /// one-call claim: the islock claim before it may have been accepted.
+            #[tokio::test]
+            async fn should_keep_the_claim_unconfirmed_when_the_prepared_fallback_is_refused() {
+                let signer = CountingSigner::default();
+                let (sdk, prepared, _) = prepare(ISLOCK_AND_CHAIN_LOCKED, &signer, None).await;
+
+                let (result, submitted) = send(
+                    &sdk,
+                    prepared,
+                    &signer,
+                    vec![
+                        Err(stale_islock()),
+                        Err(Error::Config("refused".to_string())),
+                    ],
+                )
+                .await;
+
+                assert!(
+                    matches!(
+                        &result,
+                        Err(InvitationError::Sdk(
+                            Error::StateTransitionResultUnconfirmed(_)
+                        ))
+                    ),
+                    "got {result:?}"
+                );
+                assert_eq!(submitted.len(), 2);
+            }
+
+            /// A stale islock with no fallback prepared is the retry-later signal of the
+            /// one-call claim, after the one submission.
+            #[tokio::test]
+            async fn should_ask_to_retry_when_a_stale_islock_has_no_prepared_fallback() {
+                let signer = CountingSigner::default();
+                let funding = Funding {
+                    islock: true,
+                    chain_locked: false,
+                };
+                let (sdk, prepared, _) = prepare(funding, &signer, None).await;
+
+                let (result, submitted) =
+                    send(&sdk, prepared, &signer, vec![Err(stale_islock())]).await;
+
+                assert!(
+                    matches!(
+                        &result,
+                        Err(InvitationError::NotChainLocked {
+                            after_broadcast: true,
+                            ..
+                        })
+                    ),
+                    "got {result:?}"
+                );
+                assert_eq!(submitted.len(), 1);
+            }
+
+            /// Only the ChainLock height retry signs again: it raises the fee, so its bytes
+            /// differ from the prepared ones, which were submitted first.
+            #[tokio::test(start_paused = true)]
+            async fn should_sign_again_only_to_retry_a_chain_lock_height_not_reached() {
+                let signer = CountingSigner::default();
+                let settings = Some(PutSettings {
+                    user_fee_increase: Some(3),
+                    ..Default::default()
+                });
+                let (sdk, prepared, _) = prepare(CHAIN_LOCKED_ONLY, &signer, settings).await;
+                let stored = signed_bytes(&prepared);
+                let signed_at_prepare = signer.0.load(Ordering::SeqCst);
+
+                let (result, submitted) = send(
+                    &sdk,
+                    prepared,
+                    &signer,
+                    vec![Err(chain_lock_height_not_reached()), Ok(())],
+                )
+                .await;
+
+                assert!(result.is_ok(), "got {result:?}");
+                assert_eq!(submitted.len(), 2);
+                assert_eq!(bytes(&submitted[0]), stored[0]);
+                assert_eq!(submitted[0].user_fee_increase(), 3);
+                assert_eq!(submitted[1].user_fee_increase(), 4);
+                assert_eq!(proof_of(&submitted[1]), proof_of(&submitted[0]));
+                assert_eq!(
+                    signer.0.load(Ordering::SeqCst),
+                    signed_at_prepare + claim_keys().len()
+                );
+            }
         }
     }
 }

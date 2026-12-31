@@ -4,6 +4,7 @@ use crate::{data_contract::DataContract, identity::KeyID, ProtocolError};
 
 use crate::contract_group::{ContractGroupMembership, ContractGroupRegistration};
 use crate::data_contract::accessors::v0::DataContractV0Setters;
+use crate::data_contract::serialized_version::DataContractInSerializationFormat;
 use crate::identity::signer::Signer;
 use crate::identity::{IdentityPublicKey, PartialIdentity};
 use crate::prelude::IdentityNonce;
@@ -13,7 +14,6 @@ use crate::state_transition::data_contract_create_transition::methods::{
 };
 use crate::state_transition::data_contract_create_transition::DataContractCreateTransition;
 use platform_version::version::PlatformVersion;
-use platform_version::TryIntoPlatformVersioned;
 
 use crate::state_transition::StateTransition;
 use crate::version::FeatureVersion;
@@ -63,7 +63,11 @@ impl DataContractCreateTransitionMethodsV1 for DataContractCreateTransitionV1 {
         data_contract.set_owner_id(identity.id);
 
         let transition = DataContractCreateTransition::V1(DataContractCreateTransitionV1 {
-            data_contract: data_contract.try_into_platform_versioned(platform_version)?,
+            data_contract:
+                DataContractInSerializationFormat::try_from_data_contract_for_transition(
+                    &data_contract,
+                    platform_version,
+                )?,
             identity_nonce,
             contract_group,
             contract_group_memberships,

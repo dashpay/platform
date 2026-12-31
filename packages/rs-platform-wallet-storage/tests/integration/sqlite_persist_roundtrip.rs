@@ -4,11 +4,12 @@
 //! the persister, decode the bincode-serde blob, and assert structural
 //! equality (or field-level equality where the type isn't `PartialEq`).
 //! CoreChangeSet records and multi-wallet coexistence are covered in
-//! `sqlite_buffer_semantics.rs`.
+//! `sqlite_store_semantics.rs`.
 
 use crate::common;
 
 use common::{ensure_wallet_meta, fresh_persister, wid};
+use key_wallet::bip32::ChildIndex;
 use key_wallet::Network;
 use platform_wallet::changeset::{
     CoreChangeSet, PlatformWalletChangeSet, PlatformWalletPersistence, WalletMetadataEntry,
@@ -159,10 +160,6 @@ fn tc079_synchronous_off_rejected() {
 #[test]
 fn tc080_config_defaults() {
     let cfg = SqlitePersisterConfig::new("/tmp/some.db");
-    assert!(matches!(
-        cfg.flush_mode,
-        platform_wallet_storage::FlushMode::Immediate
-    ));
     assert_eq!(cfg.busy_timeout, std::time::Duration::from_secs(5));
     assert!(matches!(
         cfg.journal_mode,
@@ -344,7 +341,7 @@ fn tc014_account_registration_roundtrip() {
     ).unwrap()).unwrap();
     let entry = AccountRegistrationEntry {
         account_type: AccountType::Standard {
-            index: 0,
+            index: ChildIndex::ZERO,
             standard_account_type: StandardAccountType::BIP44Account,
         },
         account_xpub: xpub,
@@ -407,6 +404,9 @@ fn tc010_asset_lock_roundtrip() {
         identity_index: 9,
         operation_id: None,
         shielded_recipient: None,
+        identity_recipient: None,
+        minimum_recipient_credits: None,
+        platform_address_recipients: None,
         amount_duffs: 12_345,
         status: AssetLockStatus::Built,
         proof: None,
@@ -450,8 +450,8 @@ fn tc010_asset_lock_roundtrip() {
 /// reconstruction's status, admitted by the V004 CHECK widening —
 /// round-trips through the writer's TEXT status mapping and the
 /// lifecycle blob, chain proof included.
-#[test]
-fn tc010b_recovered_from_chain_lock_roundtrip() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tc010b_recovered_from_chain_lock_roundtrip() {
     use dashcore::{OutPoint, Transaction, Txid};
     use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
     use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
@@ -474,6 +474,9 @@ fn tc010b_recovered_from_chain_lock_roundtrip() {
         identity_index: 0,
         operation_id: None,
         shielded_recipient: None,
+        identity_recipient: None,
+        minimum_recipient_credits: None,
+        platform_address_recipients: None,
         amount_duffs: 500_000,
         status: AssetLockStatus::RecoveredFromChain,
         proof: Some(dpp::prelude::AssetLockProof::Chain(ChainAssetLockProof {
@@ -485,6 +488,15 @@ fn tc010b_recovered_from_chain_lock_roundtrip() {
     locks.asset_locks.insert(outpoint, entry.clone());
 
     let (persister, tmp, path) = fresh_persister();
+    assert!(
+        persister.persistence_capabilities().contains(
+            platform_wallet::changeset::PersistenceCapabilities::ASSET_LOCK_RECONCILIATION
+        ),
+        "SQLite must support reconciliation of the asset-lock rows it restores"
+    );
+    assert!(persister
+        .persistence_capabilities()
+        .contains(platform_wallet::changeset::PersistenceCapabilities::WALLET_RESTORE));
     let w = wid(0xFB);
     ensure_wallet_meta(&persister, &w);
     persister
@@ -499,20 +511,45 @@ fn tc010b_recovered_from_chain_lock_roundtrip() {
     drop(persister);
 
     let p2 = SqlitePersister::open(SqlitePersisterConfig::new(&path)).unwrap();
-    let bucketed = platform_wallet_storage::sqlite::schema::asset_locks::load_state(
-        &p2.lock_conn_for_test(),
-        &w,
-        &platform_wallet_storage::LoadCtx::strict(),
-    )
-    .unwrap();
-    let tracked = &bucketed[&0][&outpoint];
+    let state = p2
+        .load()
+        .expect("public load restores recovered asset locks");
+    let tracked = &state.wallets[&w].unused_asset_locks[&0][&outpoint];
     assert_eq!(tracked.status, AssetLockStatus::RecoveredFromChain);
-    match &tracked.proof {
-        Some(dpp::prelude::AssetLockProof::Chain(chain)) => {
-            assert_eq!(chain.core_chain_locked_height, 411_495);
-        }
-        other => panic!("chain proof must survive the roundtrip, got {other:?}"),
-    }
+    assert_eq!(tracked.proof, entry.proof);
+    assert_eq!(tracked.amount, entry.amount_duffs);
+    assert_eq!(tracked.funding_type, entry.funding_type);
+
+    struct NoopHandler;
+    impl platform_wallet::events::EventHandler for NoopHandler {}
+    impl platform_wallet::PlatformEventHandler for NoopHandler {}
+
+    let sdk = std::sync::Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
+    let manager = platform_wallet::PlatformWalletManager::new(
+        sdk,
+        std::sync::Arc::new(p2),
+        std::sync::Arc::new(NoopHandler),
+    );
+    manager
+        .load_from_persistor()
+        .await
+        .expect("manager hydration");
+    let wallet_manager = manager.wallet_manager_arc();
+    let wallets = wallet_manager.read().await;
+    let restored = &wallets
+        .get_wallet_info(&w)
+        .expect("restored wallet")
+        .tracked_asset_locks[&outpoint];
+    assert_eq!(restored.status, tracked.status);
+    assert_eq!(restored.proof, tracked.proof);
+    assert_eq!(restored.out_point, tracked.out_point);
+    assert_eq!(restored.transaction, tracked.transaction);
+    assert_eq!(restored.amount, tracked.amount);
+    assert_eq!(restored.account_index, tracked.account_index);
+    assert_eq!(restored.identity_index, tracked.identity_index);
+    assert_eq!(restored.funding_type, tracked.funding_type);
+    drop(wallets);
+    assert!(manager.shutdown().await.all_clean());
     drop(tmp);
 }
 
@@ -546,6 +583,9 @@ fn tc010c_stale_recovery_snapshot_cannot_regress_consumed_row() {
         identity_index: 0,
         operation_id: None,
         shielded_recipient: None,
+        identity_recipient: None,
+        minimum_recipient_credits: None,
+        platform_address_recipients: None,
         amount_duffs: 1_000_000,
         status: status.clone(),
         proof: match status {
@@ -677,6 +717,7 @@ fn tc012_dashpay_overlay_roundtrip() {
         avatar_hash: None,
         avatar_fingerprint: None,
         public_message: Some("public".into()),
+        ..Default::default()
     };
     let payment = PaymentEntry::new_sent(Identifier::from([0x66; 32]), 7_500, Some("lunch".into()));
 
@@ -768,7 +809,6 @@ fn tc_p1_004_cache_scope_under_heavy_reuse() {
             ..Default::default()
         });
         persister.store(w, cs).expect("store");
-        persister.flush(w).expect("flush");
     }
     let conn = persister.lock_conn_for_test();
     let synced: i64 = conn

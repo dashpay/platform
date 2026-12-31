@@ -153,7 +153,7 @@ struct HiddenContactsView: View {
             defer { inFlightIds.remove(contact.contactId) }
             do {
                 let wallet = try requireWallet()
-                let signer = KeychainSigner(modelContainer: modelContext.container)
+                let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
                 _ = try await wallet.setDashPayContactInfo(
                     identityId: identity.identityId,
                     contactId: contact.contactId,

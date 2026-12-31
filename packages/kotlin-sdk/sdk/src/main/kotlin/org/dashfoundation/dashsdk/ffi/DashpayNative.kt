@@ -25,6 +25,14 @@ internal object DashpayNative {
     external fun managedIdentityDashPayPayments(identityHandle: Long): String?
 
     /**
+     * Have Rust store the payment history the wallet holds of [identityId]
+     * again, through [NativePersistenceBridge.onPersistDashpayPayment]
+     * (`platform_wallet_store_dashpay_payments_again`). Returns once the round
+     * is stored, so the caller must hold nothing the persistence callbacks need.
+     */
+    external fun storeDashPayPaymentsAgain(walletHandle: Long, identityId: ByteArray)
+
+    /**
      * Cached profile of [contactIdentityId] as seen by
      * [ownerIdentityId], or null when none is cached. Same JSON shape as
      * [TokensNative.getDashPayProfile].
@@ -51,11 +59,47 @@ internal object DashpayNative {
      * Live DPNS prefix search against Platform, wallet-scoped (the call
      * path iOS `AddContactView` drives — distinct from the
      * SDK-handle-scoped `QueriesNative.dpnsSearch`). Returns a JSON
-     * array of `{"label":…,"identityId":…hex}`; `limit` 0 = no limit.
+     * array of `{"label":…,"identityId":…hex}`; `limit` 0 = the SDK's
+     * default (currently 10).
      * Blocking (network). ← Swift
      * `ManagedPlatformWallet.searchDpnsNames(prefix:limit:)`.
      */
     external fun searchDpnsNames(walletHandle: Long, prefix: String, limit: Int): String?
+
+    /**
+     * Resolve a DPNS name (`"alice"` or `"alice.dash"`) to the 32-byte
+     * identity id that owns it, wallet-scoped; null when the name is
+     * unregistered. Blocking (network). Bridges
+     * `platform_wallet_resolve_dpns_name`.
+     * ← Swift `ManagedPlatformWallet.resolveDpnsName(_:)`.
+     */
+    external fun resolveDpnsName(walletHandle: Long, name: String): ByteArray?
+
+    /**
+     * Reserve a fresh Core payout address of the established contact
+     * [toContactIdentityId] for [fromIdentityId]; the wallet persists the
+     * reservation before returning, so each successful call consumes an
+     * address. [coreSignerHandle] is the manager's `MnemonicResolverHandle`.
+     * Returns the address string; throws on failure. Bridges
+     * `platform_wallet_reserve_dashpay_payment_address`.
+     * ← Swift `ManagedPlatformWallet.reserveDashPayPaymentAddress(fromIdentityId:toContactIdentityId:)`.
+     */
+    external fun reservePaymentAddress(
+        walletHandle: Long,
+        fromIdentityId: ByteArray,
+        toContactIdentityId: ByteArray,
+        coreSignerHandle: Long,
+    ): String?
+
+    /**
+     * The DashPay profile [identityId] publishes on Platform now, fetched
+     * with proof through the manager's SDK (no wallet needed). Same JSON
+     * shape as [TokensNative.getDashPayProfile], or null when the identity
+     * has no profile. Blocking (network). Bridges
+     * `platform_wallet_manager_fetch_dashpay_profile`.
+     * ← Swift `PlatformWalletManager.fetchDashPayProfile(identityId:)`.
+     */
+    external fun walletManagerFetchDashPayProfile(managerHandle: Long, identityId: ByteArray): String?
 
     /**
      * Per-account balance snapshot for [walletId] off the manager
@@ -128,28 +172,88 @@ internal object DashpayNative {
      * SHA-256 hash + perceptual fingerprint. Broadcasts a real document
      * state transition (blocking, network). Returns the resulting
      * profile JSON. ← Swift `createDashPayProfile` / `updateDashPayProfile`.
+     *
+     * Each payment address is an action and its bytes
+     * (`PaymentAddressUpdateFFI`): 0 keeps the published value, 1 sets it
+     * to the bytes, 2 removes it. Bridges
+     * `platform_wallet_create_or_update_dashpay_profile_with_addresses_with_signer`.
+     * Named apart from the earlier `createOrUpdateProfile` export so a stale
+     * native library fails to link instead of binding the wrong signature.
+     *
+     * Calls
+     * `platform_wallet_create_or_update_dashpay_profile_with_addresses_with_signer_with_wait_result`:
+     * [waitResultOut] is null for no evidence, or a one-element array that receives the write's
+     * evidence text on success (`rs-unified-sdk-jni/src/wait_result.rs`). Renamed from
+     * `createOrUpdateProfileWithAddresses` when the evidence slot was added, so a stale native
+     * library fails with `UnsatisfiedLinkError` instead of receiving mismatched arguments on a
+     * paid write.
      */
     @Suppress("LongParameterList")
-    external fun createOrUpdateProfile(
+    external fun createOrUpdateProfileWithAddressesV2(
         walletHandle: Long,
         identityId: ByteArray,
         displayName: String?,
         publicMessage: String?,
         avatarUrl: String?,
         avatarBytes: ByteArray?,
+        coreAddressAction: Int,
+        coreAddressBytes: ByteArray?,
+        platformAddressAction: Int,
+        platformAddressBytes: ByteArray?,
+        shieldedAddressAction: Int,
+        shieldedAddressBytes: ByteArray?,
         doCreate: Boolean,
         signerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): String?
+
+    // ── Profile payment addresses ─────────────────────────────────────
+
+    /**
+     * Which payment addresses a profile write may set on the network the
+     * wallet is connected to, as `[core, platform, shielded]`
+     * (`platform_wallet_dashpay_profile_payment_address_support`). Fetches
+     * the network's DashPay contract, so it blocks on the network. Throws on
+     * failure. ← Swift `ManagedPlatformWallet.dashPayPaymentAddressSupport()`.
+     */
+    external fun paymentAddressSupport(walletHandle: Long): BooleanArray?
+
+    /**
+     * The bytes a profile stores for the address [text] of [kind] (a
+     * `DASHPAY_PROFILE_PAYMENT_ADDRESS_*` value) on [network] (an FFINetwork
+     * ordinal), via `dashpay_profile_payment_address_from_string`. Throws
+     * with the wallet's reason for an address of another network or kind, or
+     * text that is not an address.
+     * ← Swift `DashPayProfile.paymentAddressBytes(kind:from:network:)`.
+     */
+    external fun paymentAddressFromString(kind: Int, text: String, network: Int): ByteArray?
+
+    /**
+     * The address string of [network] for the stored [bytes] of a [kind]
+     * address (`dashpay_profile_payment_address_to_string`), or null when the
+     * wallet does not read them as an address of that kind. An unknown
+     * [kind] throws.
+     * ← Swift `DashPayProfile.paymentAddressString(kind:bytes:network:)`.
+     */
+    external fun paymentAddressToString(kind: Int, bytes: ByteArray, network: Int): String?
 
     /**
      * Set owner-private contactInfo (alias / note / displayHidden) for
-     * `(identityId, contactId)`. Local state always updates; the
-     * encrypted on-chain publish is DIP-15-gated. Returns the outcome
+     * `(identityId, contactId)`. On success local state updated; the
+     * encrypted on-chain publish is DIP-15-gated. A refusal before the
+     * document to write is known (native code 129, saved details this
+     * wallet cannot read in full) changes nothing locally. Returns the outcome
      * discriminant: 0 published, 1 deferred until two contacts,
      * 2 skipped (watch-only). ← Swift `setDashPayContactInfo`.
+     *
+     * Calls `platform_wallet_set_dashpay_contact_info_with_signer_with_wait_result`:
+     * [waitResultOut] is null for no evidence, or a one-element array that receives the write's
+     * evidence text on success (`rs-unified-sdk-jni/src/wait_result.rs`). Renamed from
+     * `setContactInfo` when the evidence slot was added, so a stale native library fails with
+     * `UnsatisfiedLinkError` instead of receiving mismatched arguments on a paid write.
      */
     @Suppress("LongParameterList")
-    external fun setContactInfo(
+    external fun setContactInfoV2(
         walletHandle: Long,
         identityId: ByteArray,
         contactId: ByteArray,
@@ -158,6 +262,7 @@ internal object DashpayNative {
         displayHidden: Boolean,
         signerHandle: Long,
         coreSignerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): Int
 
     // ── DIP-15 auto-accept QR ─────────────────────────────────────────
@@ -178,20 +283,59 @@ internal object DashpayNative {
     ): String?
 
     /**
+     * The contact code [identityId] shows to be added as a contact, with what the
+     * wallet says of it (`platform_wallet_show_contact_code`), as
+     * [org.dashfoundation.dashsdk.tokens.ShownContactCode.of] reads it. [username]
+     * is as for [buildAutoAcceptQr]. Blocking (network), and it can wait for the
+     * shielded store.
+     */
+    external fun showContactCode(
+        walletHandle: Long,
+        identityId: ByteArray,
+        username: String,
+        coreSignerHandle: Long,
+    ): ByteArray?
+
+    /**
+     * Which kind of contact request the scanned contact [code] holds a key for
+     * (`platform_wallet_contact_code_kind`), a
+     * [org.dashfoundation.dashsdk.tokens.ContactCodeKind]'s number. Refuses the
+     * same texts as [contactCodeUsername].
+     */
+    external fun contactCodeKind(code: String): Int
+
+    /**
+     * The username the scanned contact [code] names
+     * (`platform_wallet_contact_code_username`). Signs, sends and looks up
+     * nothing. Throws for a text that is no contact code; the message holds
+     * nothing of its key.
+     */
+    external fun contactCodeUsername(code: String): String
+
+    /**
      * Scan-to-send: parse a DIP-15 auto-accept QR [uri] and send the
      * contact request it describes from [senderIdentityId] (the embedded
-     * proof key lets the owner auto-accept). Blocking (network). Returns
-     * the created `ContactRequest` handle — destroy via
-     * [TokensNative.contactRequestDestroy].
+     * proof key lets the owner auto-accept). Blocking (network). Takes
+     * [intent] and returns its longs as [TokensNative.sendContactRequestV2]
+     * does.
      * ← Swift `ManagedPlatformWallet.sendContactRequestFromQR`.
+     *
+     * Calls `platform_wallet_send_contact_request_from_qr_with_wait_result`: [waitResultOut] is
+     * null for no evidence, or a one-element array that receives the write's evidence text on
+     * success (`rs-unified-sdk-jni/src/wait_result.rs`). Renamed from `sendContactRequestFromQr`
+     * when the evidence slot was added, so a stale native library fails with
+     * `UnsatisfiedLinkError` instead of receiving mismatched arguments on a paid write.
      */
-    external fun sendContactRequestFromQr(
+    external fun sendContactRequestFromQrV2(
         walletHandle: Long,
         senderIdentityId: ByteArray,
         uri: String,
+        intent: Int,
+        leaveOutShieldedAddress: Boolean,
         signerHandle: Long,
         coreSignerHandle: Long,
-    ): Long
+        waitResultOut: Array<String?>?,
+    ): LongArray?
 
     // ── DIP-13 invitations ────────────────────────────────────────────
     //
@@ -207,11 +351,21 @@ internal object DashpayNative {
     external fun invitationMaxDuffs(): Long
 
     /**
-     * Rust-enforced floor on an invitation voucher's amount, in duffs — a
-     * smaller voucher can fund neither a claim nor a reclaim.
+     * Fixed floor under every invitation voucher, in duffs. Not the minimum
+     * a new voucher needs: that is [invitationMinimumDuffs].
      * ← Swift `ManagedPlatformWallet.minInvitationDuffs`.
      */
     external fun invitationMinDuffs(): Long
+
+    /**
+     * The smallest amount, in duffs, [createInvitation] funds a voucher with
+     * from this wallet. JNI descriptor `(J)J`; thin marshaler over
+     * `platform_wallet_invitation_minimum_duffs`. Needs no seed. Blocks on
+     * the network, so it is called off the main thread. Throws
+     * [DashSDKException] with the platform-wallet code offset by 1000.
+     * ← Swift `ManagedPlatformWallet.invitationMinimumDuffs()`.
+     */
+    external fun invitationMinimumDuffs(walletHandle: Long): Long
 
     /**
      * Decode a `dashpay://invite` link into a read-only preview — no
@@ -225,6 +379,30 @@ internal object DashpayNative {
      * ← Swift `ManagedPlatformWallet.parseInvitation`.
      */
     external fun parseInvitation(uri: String): String?
+
+    /**
+     * What an invitation holds and whether it was claimed, without claiming
+     * it. JNI descriptor `(JLjava/lang/String;)Ljava/lang/String;`; thin
+     * marshaler over `platform_wallet_invitation_claim_status_for_identity`.
+     * Returns a JSON object: `prospectiveIdentityId` (lower-hex 32 bytes),
+     * `amountDuffs`, `isInstant`, `isChainLocked`, `alreadyClaimed`,
+     * `claimedByThisWallet` (true, false, or null when unknown). Blocks on
+     * the network (up to ~12 s of retries). The [uri] is a bearer credential:
+     * never log it. Throws [DashSDKException] with the platform-wallet code
+     * offset by 1000.
+     * ← Swift `ManagedPlatformWallet.invitationClaimStatusForThisWallet(uri:)`.
+     */
+    external fun invitationClaimStatusForThisWallet(walletHandle: Long, uri: String): String?
+
+    /**
+     * Whether an invitation holding [amountDuffs] looks large enough to claim
+     * now. JNI descriptor `(JJ)Ljava/lang/String;`; thin marshaler over
+     * `platform_wallet_invitation_amount_check`. Returns a JSON object:
+     * `estimatedDuffs`, `mayBeTooSmall`. Blocks on the network. Throws
+     * [DashSDKException] with the platform-wallet code offset by 1000.
+     * ← Swift `ManagedPlatformWallet.invitationAmountCheck(amountDuffs:)`.
+     */
+    external fun invitationAmountCheck(walletHandle: Long, amountDuffs: Long): String?
 
     /**
      * Create a DashPay invitation voucher and return the shareable
@@ -254,14 +432,21 @@ internal object DashpayNative {
      * [IdentityNative.registerIdentityWithFunding] takes; no core signer
      * (the asset-lock signature uses the link's raw voucher key).
      * ← Swift `ManagedPlatformWallet.claimInvitation`.
+     *
+     * Calls `platform_wallet_claim_invitation_with_wait_result`: [waitResultOut] is null for no
+     * evidence, or a one-element array that receives the write's evidence text on success
+     * (`rs-unified-sdk-jni/src/wait_result.rs`). Renamed from `claimInvitation` when the evidence
+     * slot was added, so a stale native library fails with `UnsatisfiedLinkError` instead of
+     * receiving mismatched arguments on a paid write.
      */
-    external fun claimInvitation(
+    external fun claimInvitationV2(
         walletHandle: Long,
         uri: String,
         identityIndex: Int,
         pubkeysBlob: ByteArray,
         signerHandle: Long,
         nowUnix: Long,
+        waitResultOut: Array<String?>?,
     ): IdentityRegistrationNativeResult
 
     // ── DashPay private contact requests (protocol version 15) ────────
@@ -290,43 +475,59 @@ internal object DashpayNative {
      * Send a DashPay private contact request, paid from [account]'s
      * shielded notes on [walletId]. [resolverHandle] supplies the Orchard
      * spend authority and the DashPay keys; [signerHandle] is the identity
-     * signer [TokensNative.sendContactRequest] takes. [shieldedAddress]
-     * must be 43 raw Orchard bytes when set. Needs the `shielded` native
-     * feature. Returns the created `ContactRequest` handle (destroy via
-     * [TokensNative.contactRequestDestroy]).
+     * signer [TokensNative.sendContactRequestV2] takes. The wallet derives
+     * the Orchard address the request carries, one for this contact alone.
+     * Needs the `shielded` native feature. Takes [intent] and returns its
+     * longs as [TokensNative.sendContactRequestV2] does.
      * ← Swift `PlatformWalletManager.sendPrivateContactRequest`.
+     *
+     * Calls `platform_wallet_manager_send_private_contact_request_with_wait_result`:
+     * [waitResultOut] is null for no evidence, or a one-element array that receives the write's
+     * evidence JSON on success (`rs-unified-sdk-jni/src/wait_result.rs`). Renamed from
+     * `sendPrivateContactRequest` when the evidence slot was added, so a stale native library fails with
+     * `UnsatisfiedLinkError` instead of receiving mismatched arguments.
      */
     @Suppress("LongParameterList")
-    external fun sendPrivateContactRequest(
+    external fun sendPrivateContactRequestV2(
         managerHandle: Long,
         walletId: ByteArray,
         resolverHandle: Long,
         account: Int,
         senderIdentityId: ByteArray,
         recipientIdentityId: ByteArray,
+        intent: Int,
+        leaveOutShieldedAddress: Boolean,
         accountLabel: String?,
         autoAcceptProof: ByteArray?,
-        shieldedAddress: ByteArray?,
         signerHandle: Long,
-    ): Long
+        waitResultOut: Array<String?>?,
+    ): LongArray?
 
     /**
      * Accept the incoming contact request [requestHandle] with a private
      * reply, paid from [account]'s shielded notes. Handles as for
-     * [sendPrivateContactRequest]. Returns the `EstablishedContact` handle
-     * (destroy via [TokensNative.establishedContactDestroy]).
+     * [sendPrivateContactRequestV2], and the wallet derives the Orchard
+     * address the reply carries the same way. Returns its longs as
+     * [TokensNative.acceptContactRequestV2] does.
      * ← Swift `PlatformWalletManager.acceptPrivateContactRequest`.
+     *
+     * Calls `platform_wallet_manager_accept_private_contact_request_with_wait_result`:
+     * [waitResultOut] is null for no evidence, or a one-element array that receives the write's
+     * evidence JSON on success (`rs-unified-sdk-jni/src/wait_result.rs`). Renamed from
+     * `acceptPrivateContactRequest` when the evidence slot was added, so a stale native library fails with
+     * `UnsatisfiedLinkError` instead of receiving mismatched arguments.
      */
     @Suppress("LongParameterList")
-    external fun acceptPrivateContactRequest(
+    external fun acceptPrivateContactRequestV2(
         managerHandle: Long,
         walletId: ByteArray,
         resolverHandle: Long,
         account: Int,
         requestHandle: Long,
-        shieldedAddress: ByteArray?,
+        leaveOutShieldedAddress: Boolean,
         signerHandle: Long,
-    ): Long
+        waitResultOut: Array<String?>?,
+    ): LongArray?
 
     /**
      * What a managed identity's private contact requests with [contactId]
@@ -390,8 +591,10 @@ internal object DashpayNative {
      * Accept the incoming contact request [requestHandle] replying the way
      * it came: privately, paid from [account]'s shielded notes, when it came
      * privately and no reply exists yet; otherwise with a document, or by
-     * adopting the reply already sent. The wallet decides. Arguments and
-     * result as for [acceptPrivateContactRequest].
+     * adopting the reply already sent. The wallet decides. Arguments, but the
+     * evidence slot, and result as for [acceptPrivateContactRequestV2]. Calls
+     * the plain C form: Kotlin bridges an evidence form only where
+     * SwiftExampleApp calls the Swift method, and it does not call this one.
      * ← Swift `PlatformWalletManager.acceptContactRequestReplyingInKind`.
      */
     @Suppress("LongParameterList")
@@ -401,7 +604,7 @@ internal object DashpayNative {
         resolverHandle: Long,
         account: Int,
         requestHandle: Long,
-        shieldedAddress: ByteArray?,
+        leaveOutShieldedAddress: Boolean,
         signerHandle: Long,
-    ): Long
+    ): LongArray?
 }

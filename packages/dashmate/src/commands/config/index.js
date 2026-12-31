@@ -37,18 +37,18 @@ export default class ConfigCommand extends ConfigBaseCommand {
   ) {
     const options = raw ? config.getStoredOptions() : config.getOptions();
 
-    let configOptions;
+    let output;
     if (format === OUTPUT_FORMATS.JSON) {
-      // Left unannotated on purpose: this output is parsed by other tools.
-      configOptions = JSON.stringify(options, null, 2);
+      // No heading and no annotations on purpose: this output is parsed by other tools.
+      output = JSON.stringify(options, null, 2);
     } else {
-      configOptions = inspect(
+      const configOptions = inspect(
         raw ? options : annotateDerivedDefaults(config, options),
         { depth: Infinity, colors: chalk.supportsColor },
       );
-    }
 
-    const output = `${config.getName()} config:\n\n${configOptions}`;
+      output = `${config.getName()} config:\n\n${configOptions}`;
+    }
 
     // eslint-disable-next-line no-console
     console.log(output);

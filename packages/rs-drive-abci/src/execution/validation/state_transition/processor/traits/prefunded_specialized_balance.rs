@@ -3,8 +3,10 @@ use crate::execution::types::state_transition_execution_context::StateTransition
 use dpp::fee::Credits;
 use dpp::prefunded_specialized_balance::PrefundedSpecializedBalanceIdentifier;
 use dpp::prelude::ConsensusValidationResult;
+use dpp::state_transition::masternode_vote_transition::accessors::MasternodeVoteTransitionAccessorsV0;
 use dpp::state_transition::StateTransition;
 use dpp::version::PlatformVersion;
+use dpp::voting::votes::Vote;
 use drive::drive::Drive;
 use drive::grovedb::TransactionArg;
 use std::collections::BTreeMap;
@@ -66,7 +68,15 @@ impl StateTransitionPrefundedSpecializedBalanceValidationV0 for StateTransition 
     }
 
     fn uses_prefunded_specialized_balance_for_payment(&self) -> bool {
-        matches!(self, StateTransition::MasternodeVote(_))
+        match self {
+            // A vote on an emergency switch is free: it answers no poll, so there is no fund
+            // to pay it from. In place for every protocol version: no such vote decodes before
+            // 16 (`StateTransition::active_version_range`), so this arm is never taken there.
+            StateTransition::MasternodeVote(masternode_vote) => {
+                !matches!(masternode_vote.vote(), Vote::EmergencySwitchVote(_))
+            }
+            _ => false,
+        }
     }
 }
 

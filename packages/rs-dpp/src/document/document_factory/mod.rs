@@ -112,6 +112,9 @@ impl DocumentFactory {
         }
     }
 
+    /// Each counter holds the next nonce for an owner and contract. Missing pairs
+    /// start at one. Seed existing pairs with a valid nonzero nonce. Counters
+    /// advance only after every transition has been built successfully.
     #[cfg(feature = "state-transitions")]
     pub fn create_state_transition<'a>(
         &self,
@@ -417,6 +420,7 @@ mod tests {
     mod state_transition_tests {
         use super::*;
         use crate::document::errors::DocumentError;
+        use crate::document::specialized_document_factory::SpecializedDocumentFactory;
         use crate::document::{DocumentV0Setters, INITIAL_REVISION};
         use crate::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
         use crate::state_transition::state_transitions::document::batch_transition::batched_transition::document_transition_action_type::DocumentTransitionActionType;
@@ -632,6 +636,143 @@ mod tests {
             assert_eq!(*nonce_counter.get(&(owner, data_contract.id())).unwrap(), 8);
         }
 
+        fn check_factory_batch(version: &PlatformVersion, count: u16, supported: bool) {
+            let (fixture, contract) = setup_factory();
+            let owner = Identifier::from([9; 32]);
+            let ty = contract.document_type_for_name("noTimeDocument").unwrap();
+            let entries = || {
+                let docs = (1..=count)
+                    .map(|i| {
+                        let mut doc = build_doc(&fixture, &contract, owner, "noTimeDocument");
+                        let mut id = [0; 32];
+                        id[..2].copy_from_slice(&i.to_be_bytes());
+                        doc.set_id(Identifier::from(id));
+                        (doc, ty, Bytes32::new(id), None)
+                    })
+                    .collect();
+                [(DocumentTransitionActionType::Create, docs)]
+            };
+            let generic = DocumentFactory::new(version.protocol_version).unwrap();
+            let specialized =
+                SpecializedDocumentFactory::new(version.protocol_version, contract.clone())
+                    .unwrap();
+            let original = BTreeMap::from([((owner, contract.id()), 10), ((owner, owner), 42)]);
+            for specialized_factory in [false, true] {
+                let mut counters = original.clone();
+                let result = if specialized_factory {
+                    specialized.create_state_transition(entries(), &mut counters)
+                } else {
+                    generic.create_state_transition(entries(), &mut counters)
+                };
+                if !supported {
+                    assert_eq!(counters, original);
+                    assert!(result.is_err());
+                    continue;
+                }
+                let batch = result.unwrap();
+                assert_eq!(counters[&(owner, contract.id())], 10 + u64::from(count));
+                assert_eq!(batch.transitions_len(), usize::from(count));
+                assert!(batch
+                    .transitions_iter()
+                    .map(|item| item.identity_contract_nonce())
+                    .eq(10..10 + u64::from(count)));
+                let validation = batch.validate_base_structure(version).unwrap();
+                assert!(validation.is_valid(), "{:?}", validation.errors);
+                assert_eq!(matches!(batch, BatchTransition::V0(_)), count == 1);
+            }
+        }
+
+        #[test]
+        fn should_build_valid_document_batches_in_both_factories() {
+            check_factory_batch(PlatformVersion::get(15).unwrap(), 1, true);
+            let latest = PlatformVersion::latest();
+            let limit = latest.system_limits.max_transitions_in_documents_batch;
+            check_factory_batch(latest, 1, true);
+            check_factory_batch(latest, 2, limit >= 2);
+            check_factory_batch(latest, limit, true);
+        }
+
+        #[test]
+        fn should_reject_unsupported_document_batches_before_advancing_nonces() {
+            check_factory_batch(PlatformVersion::get(15).unwrap(), 2, false);
+            let latest = PlatformVersion::latest();
+            let limit = latest.system_limits.max_transitions_in_documents_batch;
+            check_factory_batch(latest, limit + 1, false);
+        }
+
+        #[test]
+        fn should_assign_nonzero_nonces_and_commit_counters_only_on_success() {
+            let version = PlatformVersion::latest();
+            let (generic, contract) = setup_factory();
+            let specialized =
+                SpecializedDocumentFactory::new(version.protocol_version, contract.clone())
+                    .unwrap();
+            let owner = Identifier::from([9; 32]);
+            let other = get_data_contract_fixture(Some(owner), 1, version.protocol_version)
+                .data_contract_owned();
+            let first = (owner, contract.id());
+            let second = (owner, other.id());
+
+            for use_specialized in [false, true] {
+                let build = |counters: &mut BTreeMap<_, _>, invalid_revision: bool| {
+                    let docs = [&contract, &other]
+                        .into_iter()
+                        .take(usize::from(
+                            version.system_limits.max_transitions_in_documents_batch,
+                        ))
+                        .map(|contract| {
+                            let mut doc = build_doc(&generic, contract, owner, "noTimeDocument");
+                            if invalid_revision && contract.id() == other.id() {
+                                doc.set_revision(None);
+                            }
+                            let ty = contract.document_type_for_name("noTimeDocument").unwrap();
+                            (doc, ty, Bytes32::default(), None)
+                        })
+                        .collect();
+                    let entries = [(DocumentTransitionActionType::Create, docs)];
+                    if use_specialized {
+                        specialized.create_state_transition(entries, counters)
+                    } else {
+                        generic.create_state_transition(entries, counters)
+                    }
+                };
+
+                for mut counters in [BTreeMap::new(), BTreeMap::from([(first, 7)])] {
+                    let start = counters.get(&first).copied().unwrap_or(1);
+                    let batch = build(&mut counters, false).unwrap();
+                    let nonces: Vec<_> = batch
+                        .transitions_iter()
+                        .map(|t| t.identity_contract_nonce())
+                        .collect();
+                    assert_eq!(nonces[0], start);
+                    assert_eq!(counters[&first], start + 1);
+                    if version.system_limits.max_transitions_in_documents_batch >= 2 {
+                        assert_eq!(nonces[1], 1);
+                        assert_eq!(counters[&second], 2);
+                    }
+                    let validation = batch.validate_base_structure(version).unwrap();
+                    assert!(validation.is_valid(), "{:?}", validation.errors);
+                }
+
+                for invalid in [0, u64::MAX] {
+                    let mut counters = BTreeMap::from([(first, invalid)]);
+                    assert!(build(&mut counters, false).is_err());
+                    assert_eq!(counters, BTreeMap::from([(first, invalid)]));
+                }
+
+                if version.system_limits.max_transitions_in_documents_batch >= 2 {
+                    for (mut counters, invalid_revision) in [
+                        (BTreeMap::from([(first, 7), (second, 0)]), false),
+                        (BTreeMap::new(), true),
+                    ] {
+                        let original = counters.clone();
+                        assert!(build(&mut counters, invalid_revision).is_err());
+                        assert_eq!(counters, original);
+                    }
+                }
+            }
+        }
+
         #[test]
         fn create_state_transition_mix_actions_combines_transitions() {
             let (factory, data_contract) = setup_factory();
@@ -665,12 +806,24 @@ mod tests {
                     vec![(r1, doc_type, Bytes32::default(), None)],
                 ),
             ];
-            let batch = factory
-                .create_state_transition(entries, &mut nonce_counter)
-                .expect("mixed batch should build");
+            let result = factory.create_state_transition(entries, &mut nonce_counter);
+            if PlatformVersion::latest()
+                .system_limits
+                .max_transitions_in_documents_batch
+                < 3
+            {
+                assert!(result.is_err());
+                assert!(nonce_counter.is_empty());
+                return;
+            }
+            let batch = result.expect("mixed batch should build");
+            assert!(matches!(batch, BatchTransition::V1(_)));
             assert_eq!(batch.transitions_len(), 3);
-            // 2 creates + 1 replace = nonce increments 3 times for same (owner, contract).
-            assert_eq!(*nonce_counter.get(&(owner, data_contract.id())).unwrap(), 3);
+            assert!(batch
+                .transitions_iter()
+                .map(|item| item.identity_contract_nonce())
+                .eq(1..=3));
+            assert_eq!(nonce_counter[&(owner, data_contract.id())], 4);
         }
     }
 }

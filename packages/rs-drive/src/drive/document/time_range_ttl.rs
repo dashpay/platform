@@ -3,12 +3,17 @@
 //!
 //! Three rules, one definition each:
 //!
-//! - **Writes never target expired buckets.** The insert path cannot
-//!   produce one by construction (`$createdAt` &co. are consensus-assigned
-//!   and validation requires `ttl >= range`), and the update path filters
-//!   its new entry keys through [`live_time_range_entry_keys`] — an update
-//!   of a document whose windows have all expired simply leaves it with no
-//!   entries under the TTL'd index, and never resurrects a dropped bucket.
+//! - **Writes never target expired buckets.** A created document cannot
+//!   name one (`$createdAt` &co. are consensus-assigned and validation
+//!   requires `ttl >= range`), but an insert is not always a create: the
+//!   winner of a contest is inserted when the contest ends, with the
+//!   timestamps it was submitted with. From protocol version 15 the insert
+//!   path filters its entry keys through [`live_time_range_index_keys`]
+//!   (before it, such an insert writes into the expired bucket), and the
+//!   update path filters its new entry keys through
+//!   [`live_time_range_entry_keys`]. A write of a document whose windows
+//!   have all expired simply leaves it with no entries under the TTL'd
+//!   index, and never resurrects a dropped bucket.
 //! - **Removals touch an expired bucket only while it still stands.** The
 //!   TTL drop is bucket-granular and lazy, so between a bucket's expiry
 //!   and its drop a delete (or key-changing update) of one of its
@@ -23,6 +28,17 @@
 //!   [`TimeRangeTransform::expiry_horizon_ms`], shared by these helpers
 //!   and the bucket-drop cleanup.
 //!
+//! # Who removes expired buckets
+//!
+//! Through protocol version 15 every write of a document of the type does, before it
+//! builds its own operations ([`Drive::prepare_document_time_range_ttl`]), within a budget
+//! taken from the index structure. From protocol version 16 no write does
+//! (`min_time_range_ttl_drop_operations_per_write` is `None`): the block end drops them,
+//! from a queue of windows that writes fill, and the write that creates a tree prepays its
+//! removal (see `time_range_ttl_windows`). The drop itself
+//! ([`Drive::drain_expired_time_range_buckets_within_budget`]) and the three rules above
+//! are the same at every version.
+//!
 //! # Billing
 //!
 //! Nothing in this module bills the triggering user: drainage operations
@@ -36,15 +52,21 @@
 //! bounded reads per write) and is system maintenance of state nobody
 //! holds refunds against; the planned ephemeral-bytes fee rate is where
 //! TTL writers pre-pay it in aggregate.
+//!
+//! That describes protocol versions 14 and 15. From protocol version 16 the drops are
+//! prepaid, tree by tree, by the writes that create the trees, and only the walkers'
+//! bookkeeping reads stay unbilled.
 
 use crate::drive::document::index_level_tree_types::index_level_tree_types_with_continuation_demotion;
 use crate::drive::document::paths::contract_document_type_path_vec;
+use crate::drive::document::time_range_ttl_windows::paths::window_start_of_key;
 use crate::drive::Drive;
 use crate::error::drive::DriveError;
 use crate::error::Error;
 use crate::fees::op::LowLevelDriveOperation;
 use crate::util::grove_operations::push_drive_operation_result;
 use crate::util::grove_operations::DirectQueryType;
+use crate::util::object_size_info::DriveKeyInfo;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use dpp::data_contract::document_type::DocumentTypeRef;
@@ -62,9 +84,7 @@ use grovedb_path::SubtreePath;
 /// is a bucket start — the null entry (empty key) and raw non-timestamp
 /// keys have no expiry semantics and live until their document goes.
 pub(crate) fn entry_key_bucket_start(entry_key: &[u8]) -> Option<u64> {
-    (entry_key.len() == 8)
-        .then(|| DocumentPropertyType::decode_date_timestamp(entry_key))
-        .flatten()
+    window_start_of_key(entry_key)
 }
 
 /// Filter a derived time-range entry-key set down to the keys whose
@@ -82,6 +102,30 @@ pub(crate) fn live_time_range_entry_keys(
     entry_keys
         .into_iter()
         .filter(|key| entry_key_bucket_start(key).is_none_or(|start| start >= horizon))
+        .collect()
+}
+
+/// [`live_time_range_entry_keys`] for the insert walker's keys. The walker
+/// calls it only when the insert is applied: an estimate keeps every bucket
+/// and stays the upper bound. A key that is only a size always passes.
+pub(crate) fn live_time_range_index_keys<'a>(
+    transform: &TimeRangeTransform,
+    index_keys: Vec<DriveKeyInfo<'a>>,
+    block_time_ms: u64,
+) -> Vec<DriveKeyInfo<'a>> {
+    let Some(horizon) = transform.expiry_horizon_ms(block_time_ms) else {
+        return index_keys;
+    };
+    index_keys
+        .into_iter()
+        .filter(|index_key| {
+            let entry_key = match index_key {
+                DriveKeyInfo::Key(key) => key.as_slice(),
+                DriveKeyInfo::KeyRef(key) => key,
+                DriveKeyInfo::KeySize(_) => return true,
+            };
+            entry_key_bucket_start(entry_key).is_none_or(|start| start >= horizon)
+        })
         .collect()
 }
 
@@ -334,13 +378,52 @@ impl Drive {
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
     ) -> Result<(), Error> {
-        let Some(horizon) = transform.expiry_horizon_ms(block_time_ms) else {
-            return Ok(());
-        };
         // Unbilled system maintenance — see the module's Billing section.
         let drive_operations: &mut Vec<LowLevelDriveOperation> = &mut vec![];
         let mut budget = max_operations;
-        while budget > 0 {
+        // The same loop as before it moved into
+        // `drain_expired_time_range_buckets_within_budget`: the same reads and
+        // drops in the same order, so every protocol version that drains inside
+        // a write (14 and 15) keeps its state. Whether anything expired is left
+        // is not used here.
+        self.drain_expired_time_range_buckets_within_budget(
+            transform,
+            bucket_level,
+            level_path,
+            block_time_ms,
+            &mut budget,
+            transaction,
+            drive_operations,
+            platform_version,
+        )?;
+        Ok(())
+    }
+
+    /// Drops expired buckets of the grid level at `level_path`, oldest first and
+    /// deepest first, until none is left or `budget` drops are spent; `budget`
+    /// is lowered by every drop made. The costs of the reads and drops are
+    /// pushed to `drive_operations`.
+    ///
+    /// Returns `true` when no expired bucket is left under the level, `false`
+    /// when the budget ran out first. `true` comes only from a read made while
+    /// budget is left, so it never comes with the budget spent: a caller that
+    /// counts one more unit for the work that follows always has it.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn drain_expired_time_range_buckets_within_budget(
+        &self,
+        transform: &TimeRangeTransform,
+        bucket_level: &IndexLevel,
+        level_path: &[Vec<u8>],
+        block_time_ms: u64,
+        budget: &mut u16,
+        transaction: TransactionArg,
+        drive_operations: &mut Vec<LowLevelDriveOperation>,
+        platform_version: &PlatformVersion,
+    ) -> Result<bool, Error> {
+        let Some(horizon) = transform.expiry_horizon_ms(block_time_ms) else {
+            return Ok(true);
+        };
+        while *budget > 0 {
             // Oldest expired bucket first. The null entry (empty key)
             // sorts below every bucket start and is excluded — null
             // entries are not windowed and live until their document goes.
@@ -372,7 +455,7 @@ impl Drive {
                 .map(|(key, _)| key)
                 .find(|key| entry_key_bucket_start(key).is_some_and(|start| start < horizon))
             else {
-                return Ok(());
+                return Ok(true);
             };
             let mut bucket_path = level_path.to_vec();
             bucket_path.push(bucket_key.clone());
@@ -384,16 +467,16 @@ impl Drive {
                 // The grid level is never an indexed primary — ranking the
                 // bucketed level is rejected at contract validation.
                 TreeType::NormalTree,
-                &mut budget,
+                budget,
                 transaction,
                 drive_operations,
                 platform_version,
             )?;
             if !fully_drained {
-                return Ok(());
+                return Ok(false);
             }
         }
-        Ok(())
+        Ok(false)
     }
 
     /// Drain one tree of an expired bucket, deepest-first, then drop the
@@ -557,6 +640,31 @@ impl Drive {
                 push_drive_operation_result(
                     self.grove
                         .delete_from_provable_count_provable_sum_indexed_tree(
+                            SubtreePath::from(parent_path_refs.as_slice()),
+                            node_key,
+                            transaction,
+                            &platform_version.drive.grove_version,
+                        ),
+                    drive_operations,
+                )?;
+            }
+            // The indexed trees of a type that keeps its sums in 128 bits. Such a tree exists
+            // only from protocol version 15, so earlier versions never reach these arms.
+            TreeType::ProvableBigSumIndexedTree => {
+                push_drive_operation_result(
+                    self.grove.delete_from_provable_big_sum_indexed_tree(
+                        SubtreePath::from(parent_path_refs.as_slice()),
+                        node_key,
+                        transaction,
+                        &platform_version.drive.grove_version,
+                    ),
+                    drive_operations,
+                )?;
+            }
+            TreeType::ProvableCountProvableBigSumIndexedTree => {
+                push_drive_operation_result(
+                    self.grove
+                        .delete_from_provable_count_provable_big_sum_indexed_tree(
                             SubtreePath::from(parent_path_refs.as_slice()),
                             node_key,
                             transaction,

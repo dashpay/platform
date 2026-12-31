@@ -36,6 +36,9 @@ public struct ShieldedLocalAccountBalance: Sendable, Equatable {
     /// Locally selectable credits, excluding spent notes and pending spend
     /// reservations. A new network scan may change this amount.
     public let spendableCredits: UInt64
+    /// Credits of unspent notes held by payments that are not settled yet.
+    /// Not in `spendableCredits`, and not gone.
+    public let reservedCredits: UInt64
     /// The account's local scan coverage. A persisted index of zero is
     /// distinct from absent scan history (`nil`).
     public let lastScannedIndex: UInt64?
@@ -43,10 +46,12 @@ public struct ShieldedLocalAccountBalance: Sendable, Equatable {
 
     public init(
         spendableCredits: UInt64,
+        reservedCredits: UInt64 = 0,
         lastScannedIndex: UInt64?,
         source: ShieldedBalanceSource
     ) {
         self.spendableCredits = spendableCredits
+        self.reservedCredits = reservedCredits
         self.lastScannedIndex = lastScannedIndex
         self.source = source
     }
@@ -88,13 +93,6 @@ struct PlatformWalletNativeShieldedLocalBalanceCalls: Sendable {
 }
 
 extension PlatformWalletManager {
-    /// Clear can purge notes before a later storage error is returned.
-    /// Invalidate before entering native code, including its failure path.
-    func withShieldedLocalBalanceMutation<T>(_ body: () throws -> T) rethrows -> T {
-        shieldedLocalBalanceGeneration.bump()
-        return try body()
-    }
-
     /// Native bind does not report whether it preserved or changed the
     /// registration. Mark queued delivery obsolete after either successful
     /// outcome; discard on failure because it cannot certify the old ledger.
@@ -114,20 +112,20 @@ extension PlatformWalletManager {
     /// Reads one coherent local balance snapshot after shielded binding.
     /// This performs no network requests. Call it before starting network
     /// sync during launch. Native lock waits have a 100 ms deadline. A scan
-    /// holds the store write lock throughout its streamed download, which
-    /// may take minutes; reads can return `PlatformWalletError.walletOperation`
-    /// (busy) for that entire period. Repeated immediate reads do not bypass
-    /// the scan. Retain the last usable balance, allow network sync to continue,
-    /// and consume its completion event or request a fresh read after it ends.
+    /// does not hold the store lock across its network I/O, so reads normally
+    /// succeed while it runs; they can still return
+    /// `PlatformWalletError.walletOperation` (busy) if they contend with a
+    /// scan's tree appends or final commit, or a restore. On busy,
+    /// retain the last usable balance and request a fresh read later.
     ///
     /// Each invocation performs one native read. A successful bind overlapping
     /// delivery throws `ShieldedLocalBalanceReadError.bindingChanged`; the host
-    /// decides whether and when to request a fresh read. Clear, stop, failed bind,
+    /// decides whether and when to request a fresh read. A stop, a failed bind
     /// and task cancellation discard obsolete delivery with `CancellationError`.
-    /// For Clear, stop, or failed bind, this cancels the obsolete read even if
+    /// For a stop or a failed bind, this cancels the obsolete read even if
     /// `Task.isCancelled` is false. The owner of that lifecycle operation must
-    /// apply its outcome to the display (for example, clear only after a
-    /// successful Clear) and request a new snapshot after rebind/restart.
+    /// apply its outcome to the display and request a new snapshot after
+    /// rebind/restart.
     /// Cancellation is not a signal to rebind or restart sync automatically.
     ///
     /// Native failures throw; unbound wallets and ledgers lacking complete
@@ -164,7 +162,7 @@ extension PlatformWalletManager {
         try Task.checkCancellation()
         guard isAdmittedNativeHandleValid(h), generation == shieldedSyncGeneration.current(),
               localGeneration == shieldedLocalBalanceGeneration.current() else {
-            // Clear, stop, or a failed bind makes this request obsolete.
+            // A stop or a failed bind makes this request obsolete.
             throw CancellationError()
         }
         guard bindGeneration == shieldedLocalBalanceBindGeneration.current() else {
@@ -227,6 +225,7 @@ extension PlatformWalletManager {
             }
             accounts[entry.account_index] = ShieldedLocalAccountBalance(
                 spendableCredits: entry.spendable_credits,
+                reservedCredits: entry.reserved_credits,
                 lastScannedIndex: entry.has_last_scanned_index ? entry.last_scanned_index : nil,
                 source: source)
         }

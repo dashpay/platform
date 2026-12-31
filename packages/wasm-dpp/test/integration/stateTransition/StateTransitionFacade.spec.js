@@ -71,10 +71,15 @@ describe('StateTransitionFacade', () => {
     identityPublicKey.setPurpose(IdentityPublicKey.PURPOSES.AUTHENTICATION);
     identityPublicKey.setReadOnly(false);
 
-    dataContract = await getDataContractFixture();
+    // The contract is built at the protocol version its transition is built at.
+    // A newer contract's `sizedIntegerTypes` has no place in a version 1 transition,
+    // and building one is refused.
+    const protocolVersion = 1;
+
+    dataContract = await getDataContractFixture(undefined, protocolVersion);
 
     // const dataContractValidator = new DataContractValidator();
-    const dataContractFactory = new DataContractFactory(1);
+    const dataContractFactory = new DataContractFactory(protocolVersion);
 
     dataContractCreateTransition = await dataContractFactory.createDataContractCreateTransition(
       dataContract,
@@ -99,10 +104,10 @@ describe('StateTransitionFacade', () => {
 
     const documents = await getDocumentsFixture(dataContract);
     documentsBatchTransition = documentFactory.createStateTransition({
-      create: documents,
+      create: [documents[0]],
     }, {
       [documents[0].getOwnerId().toString()]: {
-        [documents[0].getDataContractId().toString()]: '0',
+        [documents[0].getDataContractId().toString()]: '1',
       },
     });
     await documentsBatchTransition.sign(identityPublicKey, privateKey);

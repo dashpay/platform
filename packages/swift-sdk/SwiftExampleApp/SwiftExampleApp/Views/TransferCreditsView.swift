@@ -52,6 +52,7 @@ struct TransferCreditsView: View {
 
     private struct SubmitError: Identifiable {
         let id = UUID()
+        var title = "Transfer failed"
         let message: String
     }
 
@@ -77,7 +78,7 @@ struct TransferCreditsView: View {
             }
             .alert(item: $submitError) { err in
                 Alert(
-                    title: Text("Transfer failed"),
+                    title: Text(err.title),
                     message: Text(err.message),
                     dismissButton: .default(Text("OK"))
                 )
@@ -119,6 +120,8 @@ struct TransferCreditsView: View {
                     network: identity.network,
                     exclude: identity.identityId
                 )
+                // The result names the recipient, so it stays the one sent to.
+                .disabled(isSubmitting)
             } else {
                 Text("The wallet that owns this identity isn't loaded.")
                     .font(.subheadline)
@@ -247,6 +250,7 @@ struct TransferCreditsView: View {
     // MARK: - Submit
 
     private func submit() {
+        Keyboard.close()
         // Re-validate at submit time — the balance could have moved
         // (a concurrent sync) and the recipient/amount could have been
         // cleared between render and tap. Same shape as
@@ -262,6 +266,23 @@ struct TransferCreditsView: View {
             return
         }
 
+        // A recipient this device stores as a masternode's voter identity
+        // holds only a voting key, so what is sent to it could not be spent:
+        // refused, whether it was picked or pasted.
+        do {
+            if try PersistentIdentity.isKnownVotingOnlyIdentity(
+                recipient.identityId,
+                on: identity.network,
+                in: modelContext
+            ) {
+                submitError = .init(message: PersistentIdentity.votingOnlyRecipientMessage)
+                return
+            }
+        } catch {
+            submitError = .init(message: "The recipient could not be checked: \(error.localizedDescription)")
+            return
+        }
+
         isSubmitting = true
         submitGeneration &+= 1
         let gen = submitGeneration
@@ -269,7 +290,7 @@ struct TransferCreditsView: View {
         // `TokenTransferActionView` / `RegisterNameView`: the address
         // signer trampoline derives the identity-state-transition
         // signing key on demand — no bytes leave Rust.
-        let signer = KeychainSigner(modelContainer: modelContext.container)
+        let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
         // `Identifier` is a typealias for `Data`, so the 32-byte
         // `identityId` values pass straight through with no conversion.
         let fromId = identity.identityId
@@ -295,7 +316,12 @@ struct TransferCreditsView: View {
             } catch {
                 await MainActor.run {
                     guard self.submitGeneration == gen else { return }
-                    self.submitError = .init(message: error.localizedDescription)
+                    // Rust's class of the error says whether anything was sent.
+                    if let failure = PaymentFailure.ofPayment(error) {
+                        self.submitError = .init(title: failure.title, message: failure.message)
+                    } else {
+                        self.submitError = .init(message: error.localizedDescription)
+                    }
                     self.isSubmitting = false
                 }
             }

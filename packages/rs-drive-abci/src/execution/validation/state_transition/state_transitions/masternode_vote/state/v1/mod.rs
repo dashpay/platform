@@ -171,6 +171,14 @@ impl MasternodeVoteStateTransitionStateValidationV1 for MasternodeVoteTransition
                     )),
                 }
             }
+            // Reached from protocol version 16 only: before it a vote on an emergency switch is
+            // not active (`StateTransition::active_version_range`) and never decodes.
+            // A switch has no poll to find open: everything a flip is held to, the switch's
+            // status included, is checked where its action is built
+            // (`transform_into_action` 2), which check tx and a block both run.
+            ResolvedVote::EmergencySwitchVote(_) => Ok(ConsensusValidationResult::new_with_data(
+                masternode_vote_action.into(),
+            )),
         }
     }
 }

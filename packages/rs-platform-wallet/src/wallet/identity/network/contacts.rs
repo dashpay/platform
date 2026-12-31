@@ -3,39 +3,57 @@
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::Identity;
 use dpp::prelude::Identifier;
+use key_wallet::account::account_collection::DashpayAccountKey;
 use key_wallet::account::AccountType;
+use key_wallet::bip32::{ChildIndex, ExtendedPubKey};
+use key_wallet::managed_account::address_pool::KeySource;
 use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
+use key_wallet::managed_account::ManagedCoreFundsAccount;
 
 use super::*;
 use crate::broadcaster::TransactionBroadcaster;
 use crate::changeset::{AccountRegistrationEntry, PlatformWalletChangeSet};
 use crate::error::PlatformWalletError;
+use crate::wallet::identity::crypto::DEFAULT_CONTACT_GAP_LIMIT;
 use crate::wallet::identity::types::dashpay::established_contact::EstablishedContact;
 use crate::wallet::identity::types::dashpay::payment::DashpayAddressMatch;
 use crate::wallet::platform_wallet::PlatformWalletInfo;
 use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
+use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 use platform_encryption::account_reference_version;
 
-/// Return the last Core height already covered for our new receiving account.
+/// How many addresses past the last one a contact paid this wallet watches for that contact.
 ///
-/// Scanning resumes at `H + 1`, where `H` is the Platform-assigned
-/// `$createdAtCoreBlockHeight` of the earliest request that published our
-/// receiving xpub to `contact`: no payment to it can predate that document.
-/// Only OUR outgoing requests count, so the contact (who controls their own
-/// requests) can never lower this checkpoint.
-///
-/// Every request we send to one contact carries the same receiving xpub, so
-/// the earliest sent doc a sweep saw this process is used when known, whatever
-/// its version bits. Otherwise the tracked (newest) outgoing request is used,
-/// unless it is a rotation (non-zero `accountReference` version): the
-/// original request's height is then unknown.
-///
-/// Only Platform-assigned heights can establish coverage. Reconciliation
-/// lowers the cursor only when this checkpoint precedes it, preserving any
-/// deeper scan already in progress.
-///
-/// Falls back to the wallet birth floor when the owner is unknown, or no
-/// earliest height is known and the tracked request is missing or rotated.
+/// Wider than the [`DEFAULT_CONTACT_GAP_LIMIT`] of DIP-15 a sender should keep to, because not
+/// every sender does: one that skips addresses pays past that limit, and a payment to an address
+/// nothing watches is never seen.
+pub(crate) const CONTACT_RECEIVE_GAP_LIMIT: u32 = 2 * DEFAULT_CONTACT_GAP_LIMIT;
+
+/// Make `account`, which receives a contact's payments, watch [`CONTACT_RECEIVE_GAP_LIMIT`]
+/// addresses past the last used one. key-wallet builds it with the narrower DIP-15 limit.
+pub(crate) fn widen_receive_window(
+    account: &mut ManagedCoreFundsAccount,
+    account_xpub: ExtendedPubKey,
+) -> key_wallet::Result<()> {
+    account
+        .set_gap_limit(CONTACT_RECEIVE_GAP_LIMIT, &KeySource::Public(account_xpub))
+        .map(|_| ())
+}
+
+/// Whether `info` holds the account `owner` receives `contact`'s Core payments at.
+pub(super) fn has_receiving_account(
+    info: &ManagedWalletInfo,
+    owner: &Identifier,
+    contact: &Identifier,
+) -> bool {
+    let key = DashpayAccountKey {
+        index: ChildIndex::ZERO,
+        user_identity_id: owner.to_buffer(),
+        friend_identity_id: contact.to_buffer(),
+    };
+    info.accounts.dashpay_receival_accounts.contains_key(&key)
+}
+
 pub(super) fn receiving_scan_checkpoint(
     info: &PlatformWalletInfo,
     owner: &Identifier,
@@ -46,7 +64,10 @@ pub(super) fn receiving_scan_checkpoint(
         return birth_checkpoint;
     };
     let dashpay = managed.dashpay();
-    let tracked = dashpay.outgoing_request(contact);
+    // One through a key exchange gave the contact no key of this account, and names no height
+    let tracked = dashpay
+        .outgoing_request(contact)
+        .filter(|request| !request.came_through_key_exchange());
     let checkpoint = match (dashpay.earliest_sent_core_height(contact), tracked) {
         (Some(earliest), tracked) => tracked.map_or(earliest, |request| {
             earliest.min(request.core_height_created_at)
@@ -59,19 +80,15 @@ pub(super) fn receiving_scan_checkpoint(
     checkpoint.max(birth_checkpoint)
 }
 
-/// Build the persistence round for a newly registered DashPay account
-/// (`DashpayReceivingFunds` / `DashpayExternalAccount`): the
-/// [`AccountRegistrationEntry`] plus the account's initial address-pool
-/// snapshot — the same shape `wallet_lifecycle` emits at wallet
-/// creation. Without this round the account exists only in memory and
-/// vanishes on relaunch, so its persisted UTXOs are dropped at the next
-/// load (`load: ... dropped_no_account`) and received-payment history
-/// can't be rebuilt.
 fn dashpay_account_registration_changeset(
     account_type: AccountType,
     account_xpub: key_wallet::bip32::ExtendedPubKey,
-    managed: &key_wallet::managed_account::ManagedCoreFundsAccount,
+    managed: &ManagedCoreFundsAccount,
 ) -> PlatformWalletChangeSet {
+    let account_pool_resets = match account_type {
+        AccountType::DashpayExternalAccount { .. } => vec![account_type],
+        _ => Vec::new(),
+    };
     PlatformWalletChangeSet {
         account_registrations: vec![AccountRegistrationEntry {
             account_type,
@@ -81,6 +98,7 @@ fn dashpay_account_registration_changeset(
             account_type,
             managed.managed_account_type().address_pools(),
         ),
+        account_pool_resets,
         ..Default::default()
     }
 }
@@ -93,36 +111,23 @@ fn dashpay_account_registration_changeset(
 ///   retry on a poisoned channel).
 /// - **Transient** leaves the channel intact so the next sync sweep retries.
 ///
-/// (This method does not derive the ECDH scalar — the caller passes a
-/// signer-derived `shared_key` — so a "key material unavailable"
-/// classification cannot arise here; that DEFER decision lives at the drain's
-/// provider call.)
+/// (This method does not derive the ECDH scalar — the caller passes a signer-derived `shared_key` —
+/// so a "key material unavailable" classification cannot arise here; that DEFER decision lives at
+/// the drain's provider call.)
 ///
 /// [`register_external_contact_account`]: IdentityWallet::register_external_contact_account
 #[derive(Debug)]
 pub enum RegisterExternalError {
-    /// The request itself is unusable and re-deriving won't help — a
-    /// malformed encrypted xpub, a missing/non-secp recipient key. Mark the
-    /// channel broken.
+    /// The request itself is unusable and re-deriving won't help — a malformed encrypted xpub, a
+    /// missing/non-secp recipient key. Mark the channel broken.
     Permanent(PlatformWalletError),
-    /// A local persistence / in-memory-insert hiccup — the account simply
-    /// wasn't built this pass. Leave the channel intact; the next sweep
-    /// retries.
+    /// A local persistence / in-memory-insert hiccup — the account simply wasn't built this pass.
+    /// Leave the channel intact; the next sweep retries.
     Transient(PlatformWalletError),
 }
 
 /// Outcome of a successful [`register_external_contact_account`] call.
 ///
-/// The distinction matters to the rotation self-heal: only a [`Built`]
-/// outcome proves the account was (re)constructed from the payload the
-/// caller holds, so only [`Built`] may stamp the contact's
-/// `external_account_reference` marker. An [`AlreadyExisted`] row is keyed
-/// on `(index, user, friend)` — independent of `account_reference` — and
-/// may predate a rotation (stale xpub); stamping it as current would stop
-/// `external_account_needs_rebuild` from ever tearing it down.
-///
-/// [`Built`]: ExternalAccountRegistration::Built
-/// [`AlreadyExisted`]: ExternalAccountRegistration::AlreadyExisted
 /// [`register_external_contact_account`]: IdentityWallet::register_external_contact_account
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExternalAccountRegistration {
@@ -153,25 +158,18 @@ impl RegisterExternalError {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Established contacts accessor
-// ---------------------------------------------------------------------------
-
 impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     // TODO: We don't want to clone all contacts on get - it's terrible.
+    // / Get all established contacts across every identity managed by this wallet.
+    // /
+    // / Returns a flat list; each element includes the contact's identity ID.
     /// Get all established contacts across every identity managed by this wallet.
     ///
     /// Returns a flat list; each element includes the contact's identity ID.
     pub async fn established_contacts(&self) -> Vec<EstablishedContact> {
-        let wm = self.wallet_manager.read().await;
-        let Some(info) = wm.get_wallet_info(&self.wallet_id) else {
+        let Ok(info) = self.core.ledger().read().await else {
             return Vec::new();
         };
-        // Flatten contacts across both buckets — observed identities
-        // can hold contact requests too (received from a stranger we
-        // haven't onboarded as wallet-owned yet). Touching the bucket
-        // boundary explicitly keeps the iteration honest about what
-        // it's reading.
         let mut out: Vec<EstablishedContact> = info
             .identity_manager
             .out_of_wallet_identities
@@ -193,44 +191,32 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 
 impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// Register a DashPay contact account in the wallet's `ManagedWalletInfo`.
-    ///
-    /// Creates a `DashpayReceivingFunds` managed account with address pools
-    /// so the SPV adapter monitors incoming payments from this contact.
-    /// A sent request already exposes this account, even before reciprocation.
-    ///
-    /// No-op if the account already exists for this contact relationship.
     pub async fn register_contact_account(
         &self,
         our_identity_id: &Identifier,
         contact_identity_id: &Identifier,
         account_index: u32,
-        // Our receiving (friendship) xpub, derived by the Keychain signer. There
-        // is no resident-seed path — every caller supplies it.
         account_xpub: key_wallet::bip32::ExtendedPubKey,
     ) -> Result<(), PlatformWalletError> {
+        let account_index = ChildIndex::new(account_index).map_err(
+            PlatformWalletError::identity_failure("Invalid DashPay account index"),
+        )?;
         let account_type = AccountType::DashpayReceivingFunds {
             index: account_index,
             user_identity_id: our_identity_id.to_buffer(),
             friend_identity_id: contact_identity_id.to_buffer(),
         };
 
-        // Derive the account xpub and add to both Wallet and ManagedWalletInfo
-        let mut wm = self.wallet_manager.write().await;
+        let mut state = self.core.ledger().write().await?;
 
-        // Early-exit if the account already exists — keeps the recurring
-        // sweep's re-registration a true no-op (no duplicate persistence
-        // round, no managed-state churn).
         {
             use key_wallet::account::account_collection::DashpayAccountKey;
-            let info = wm
-                .get_wallet_info(&self.wallet_id)
-                .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
             let key = DashpayAccountKey {
                 index: account_index,
                 user_identity_id: our_identity_id.to_buffer(),
                 friend_identity_id: contact_identity_id.to_buffer(),
             };
-            if info
+            if state
                 .core_wallet
                 .accounts
                 .dashpay_receival_accounts
@@ -240,62 +226,49 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             }
         }
 
-        let wallet = wm
-            .get_wallet(&self.wallet_id)
-            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
+        let wallet = state.wallet();
 
         let account = key_wallet::Account {
             parent_wallet_id: Some(wallet.wallet_id),
             account_type,
-            network: self.sdk.network,
+            network: self.core.sdk.network,
             account_xpub,
             is_watch_only: false,
         };
 
-        // DashPay accounts are funds-bearing; use the typed
-        // `insert_funds_bearing_account` API exposed by the post-split
-        // collection rather than wrapping in `OwnedManagedCoreAccount`.
-        let managed = key_wallet::managed_account::ManagedCoreFundsAccount::from_account(&account);
+        let managed = ManagedCoreFundsAccount::from_account(&account)
+            .and_then(|mut managed| {
+                widen_receive_window(&mut managed, account_xpub)?;
+                Ok(managed)
+            })
+            .map_err(|source| PlatformWalletError::DashpayAccountBuild {
+                account_type,
+                source,
+            })?;
 
-        // Persist the registration BEFORE the in-memory inserts: a store
-        // failure aborts with nothing mutated, while an insert failure
-        // after a successful store leaves only a benign extra row that
-        // the next load restores into a valid (empty) account.
         self.persister
             .store(dashpay_account_registration_changeset(
                 account_type,
                 account_xpub,
                 &managed,
             ))
-            .map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!(
-                    "Failed to persist contact account registration: {e}"
-                ))
-            })?;
+            .map_err(PlatformWalletError::identity_failure(
+                "Failed to persist contact account registration",
+            ))?;
 
-        let (wallet, info) = wm
-            .get_wallet_mut_and_info_mut(&self.wallet_id)
-            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
+        let (wallet, info) = state.wallet_mut_and_info_mut();
 
-        // Mirror the restored shape: the immutable `wallet.accounts`
-        // collection holds the Account (like `build_wallet_start_state`
-        // recreates it at load), the managed collection holds pools +
-        // UTXO state.
         wallet
             .add_account(account_type, Some(account_xpub))
-            .map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!(
-                    "Failed to add contact account to wallet: {e}"
-                ))
-            })?;
+            .map_err(PlatformWalletError::identity_failure(
+                "Failed to add contact account to wallet",
+            ))?;
         info.core_wallet
             .accounts
             .insert_funds_bearing_account(managed)
-            .map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!(
-                    "Failed to register contact account: {e}"
-                ))
-            })?;
+            .map_err(PlatformWalletError::identity_failure(
+                "Failed to register contact account",
+            ))?;
         // A filter batch in flight right now was scanned without this
         // account's scripts: bump the account generation so the pipeline does
         // not certify it, and the range is rescanned with the account watched.
@@ -312,69 +285,41 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 
     /// Match an on-chain address against this wallet's registered
     /// DashPay contact receival accounts.
-    ///
-    /// Iterates every `DashpayReceivingFunds` account in this
-    /// wallet's [`key_wallet::managed_account::ManagedAccountCollection`]
-    /// and checks whether the address belongs to any of their
-    /// address pools. Returns the first match as a
-    /// [`DashpayAddressMatch`], or `None` if the address is not
-    /// a DashPay contact address for this wallet.
-    ///
-    /// Used by the SPV / backend task layer to classify observed
-    /// transaction outputs as DashPay incoming payments from a
-    /// specific contact. No separate reverse-lookup table is needed
-    /// in the UI layer: the authoritative state is already
-    /// tracked by `register_contact_account`, which inserts the
-    /// account into the wallet's `ManagedAccountCollection` so
-    /// key-wallet manages the address pool (derivation + gap limit
-    /// + used tracking).
-    ///
-    /// Only the external pool of each receival account is
-    /// searched: DashPay uses a single-pool account type so all
-    /// contact payment addresses live on that one pool.
     pub async fn match_incoming_dashpay_address(
         &self,
         address: &dashcore::Address,
     ) -> Option<DashpayAddressMatch> {
-        let wm = self.wallet_manager.read().await;
-        let info = wm.get_wallet_info(&self.wallet_id)?;
-        Self::match_in_collection(info, address)
+        let info = self.core.ledger().read().await.ok()?;
+        Self::match_in_collection(&info, address)
     }
 
-    /// Blocking variant of [`match_incoming_dashpay_address`] for
-    /// sync callers (SPV transaction-processing frame loop). Uses
-    /// `tokio::sync::RwLock::blocking_read` — must NOT be called
-    /// from within a tokio async context.
+    /// Blocking variant of [`match_incoming_dashpay_address`] for sync callers (SPV
+    /// transaction-processing frame loop). Uses `tokio::sync::RwLock::blocking_read` — must NOT be
+    /// called from within a tokio async context.
     pub fn match_incoming_dashpay_address_blocking(
         &self,
         address: &dashcore::Address,
     ) -> Option<DashpayAddressMatch> {
-        let wm = self.wallet_manager.blocking_read();
-        let info = wm.get_wallet_info(&self.wallet_id)?;
-        Self::match_in_collection(info, address)
+        let info = self.core.ledger().blocking_read().ok()?;
+        Self::match_in_collection(&info, address)
     }
 
-    /// Non-blocking variant of [`match_incoming_dashpay_address`].
-    /// Returns `Err(())` if the wallet-manager lock is currently
-    /// contended (e.g. SPV is processing a block). Returns `Ok(None)`
-    /// if the address does not belong to any DashPay receiving
-    /// account. Safe to call from any thread, including tokio runtime
-    /// threads, where the blocking variant would panic.
+    /// Non-blocking variant of [`match_incoming_dashpay_address`]. Returns `Err(())` if the
+    /// wallet-manager lock is currently contended (e.g. SPV is processing a block). Returns
+    /// `Ok(None)` if the address does not belong to any DashPay receiving account. Safe to call
+    /// from any thread, including tokio runtime threads, where the blocking variant would panic.
     #[allow(clippy::result_unit_err)]
     pub fn try_match_incoming_dashpay_address(
         &self,
         address: &dashcore::Address,
     ) -> Result<Option<DashpayAddressMatch>, ()> {
-        let wm = self.wallet_manager.try_read().map_err(|_| ())?;
-        let Some(info) = wm.get_wallet_info(&self.wallet_id) else {
+        let state = self.core.ledger().try_read().ok_or(())?;
+        let Ok(info) = state else {
             return Ok(None);
         };
-        Ok(Self::match_in_collection(info, address))
+        Ok(Self::match_in_collection(&info, address))
     }
 
-    /// Shared implementation that iterates
-    /// `info.core_wallet.accounts.dashpay_receival_accounts` and
-    /// checks each account's address pool for a match.
     pub(super) fn match_in_collection(
         info: &PlatformWalletInfo,
         address: &dashcore::Address,
@@ -400,8 +345,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             let Some(info) = account.get_address_info(address) else {
                 continue;
             };
-            // Sanity check — the collection key should match the
-            // account type's own identity ids.
             debug_assert_eq!(&key.user_identity_id, user_identity_id);
             debug_assert_eq!(&key.friend_identity_id, friend_identity_id);
             return Some(DashpayAddressMatch {
@@ -414,62 +357,24 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     }
 }
 
-// ---------------------------------------------------------------------------
-// External contact account registration (sending)
-// ---------------------------------------------------------------------------
-
 impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
-    /// Register a watch-only `DashpayExternalAccount` for sending payments
-    /// to a contact. Uses the contact's decrypted xpub from their
-    /// `contactRequest.encrypted_public_key`.
+    /// Register the contact's watch-only sending account. Provide the fetched identity used to
+    /// validate the key indices, the request's encrypted xpub (16-byte IV followed by 80 bytes of
+    /// AES-256-CBC ciphertext), and the ECDH shared secret from the crypto provider. The account
+    /// holds no private key. This method performs no network reads.
     ///
-    /// Called during contact establishment — once both parties have exchanged
-    /// requests and we can decrypt the contact's xpub. The account is
-    /// watch-only: we hold the contact's public key and derive their payment
-    /// addresses from it. We never hold a private key for this account.
+    /// `RegisterExternalError` distinguishes permanent crypto/data faults, which break the channel,
+    /// from transient storage or insertion failures, which can be retried. Under one wallet-manager
+    /// write guard, check the live incoming request, persist and insert the account.
+    /// `AlreadyExisted` and `Superseded` never overwrite a newer account or justify stamping a
+    /// rotation marker.
     ///
-    /// No-op (returns `Ok(())`) if the external account already exists.
+    /// For established contacts on atomic stores the account and outbound marker share a
+    /// round. On other backends stamp the marker only after the account is stored. The same round
+    /// stores the request's shielded address for established contacts on every backend.
     ///
-    /// # Arguments
-    ///
-    /// * `our_identity_id`            - Our identity that shares the contact relationship.
-    /// * `contact_identity`           - The contact's **already-fetched** identity. The
-    ///                                  caller fetches it once (for the key-index validation
-    ///                                  that must precede ECDH) and passes it in, so this
-    ///                                  method performs **no network I/O** — every failure it
-    ///                                  returns is therefore a permanent crypto/data fault,
-    ///                                  not a transient DAPI blip.
-    /// * `contact_encrypted_xpub`     - 96-byte encrypted xpub from the contact's
-    ///                                  `contactRequest` document (16-byte IV + 80-byte
-    ///                                  AES-256-CBC ciphertext).
-    /// * `shared_key`                 - The ECDH shared secret, computed by the Keychain
-    ///                                  signer (the raw scalar never enters this crate). The
-    ///                                  caller derives it through the `ContactCryptoProvider`;
-    ///                                  the key indices it used live with the caller.
-    ///
-    /// Returns [`RegisterExternalError`] so the caller can apply the
-    /// transient/permanent payment-channel policy: a `Permanent` failure
-    /// (malformed encrypted xpub, missing/non-secp key) breaks the channel;
-    /// a `Transient` one (persistence/insert hiccup) leaves it for retry.
-    /// On success returns [`ExternalAccountRegistration`] so the caller can
-    /// tell a real (re)build from an already-existed no-op — only the former
-    /// may stamp the rotation self-heal marker (see the enum docs).
-    ///
-    /// The absence check, the durable write and the in-memory inserts run
-    /// under ONE wallet-manager write guard, so registrations of the same
-    /// account are serialized: a registration that decrypted a payload and
-    /// then lost the race to another one finds the account present and
-    /// returns [`ExternalAccountRegistration::AlreadyExisted`], instead of
-    /// overwriting the newer account's durable xpub and pool. Under the same
-    /// guard the payload is checked against the contact's LIVE incoming
-    /// request, and a stale one returns
-    /// [`ExternalAccountRegistration::Superseded`] without writing anything.
-    /// When the contact is established and the backend's rounds are inline
-    /// and atomic, the account and the contact's outbound-account marker are
-    /// written in the same store round, so the durable marker always names
-    /// the request the durable account was built from. Any other backend
-    /// gets no marker from this round; the caller stamps it once the account
-    /// is stored (dashpay/platform#4302 review).
+    /// Do not hold the contact-payment gate. Registration takes it before the manager guard so a
+    /// payment cannot overwrite the replacement pool with an older snapshot.
     pub async fn register_external_contact_account(
         &self,
         our_identity_id: &Identifier,
@@ -478,17 +383,11 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         shared_key: zeroize::Zeroizing<[u8; 32]>,
     ) -> Result<ExternalAccountRegistration, RegisterExternalError> {
         use RegisterExternalError::{Permanent, Transient};
-        let account_index: u32 = 0;
+        let account_index = ChildIndex::ZERO;
         let contact_identity_id = contact_identity.id();
 
-        // --- 1. Early-exit if the external account already exists. ---
         {
-            let wm = self.wallet_manager.read().await;
-            let info = wm.get_wallet_info(&self.wallet_id).ok_or_else(|| {
-                Transient(PlatformWalletError::WalletNotFound(hex::encode(
-                    self.wallet_id,
-                )))
-            })?;
+            let info = self.core.ledger().read().await.map_err(Transient)?;
             use key_wallet::account::account_collection::DashpayAccountKey;
             let key = DashpayAccountKey {
                 index: account_index,
@@ -505,19 +404,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             }
         }
 
-        // --- 2. Decrypt the contact's xpub with the signer-derived secret. ---
-        //
-        // This failing is the most diagnostic event on the whole path, so the
-        // message names what it points at — as a likelihood, not a verdict.
-        // AES-CBC is unauthenticated here and PKCS7 is the only check on the
-        // plaintext, so a padding rejection is consistent with a mismatched
-        // ECDH secret AND with a corrupted or malformed ciphertext; a wrong key
-        // also clears padding roughly 1 in 256 times and lands at step 3
-        // instead. Neither outcome proves which, and stating otherwise would
-        // misdirect exactly the legacy-interop investigation these messages
-        // exist to serve. The ciphertext length is included because a
-        // non-96-byte blob points at a malformed document, which the contract's
-        // minItems/maxItems: 96 should already have prevented.
         let decrypted_xpub_bytes =
             platform_encryption::decrypt_extended_public_key(&shared_key, contact_encrypted_xpub)
                 .map_err(|e| {
@@ -545,19 +431,11 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         let contact_xpub = match platform_encryption::parse_compact_xpub(&decrypted_xpub_bytes) {
             Ok(compact) => crate::wallet::identity::crypto::dip14::reconstruct_contact_xpub(
                 compact,
-                self.sdk.network,
+                self.core.sdk.network,
             )
             .map_err(Permanent)?,
             Err(_) => {
                 key_wallet::bip32::ExtendedPubKey::decode(&decrypted_xpub_bytes).map_err(|e| {
-                    // PKCS7 unpadded cleanly but the plaintext is not a shape we
-                    // know. That is consistent with a correct secret over an
-                    // unexpected LAYOUT, and also with a wrong key whose garbage
-                    // happened to carry valid padding (~1 in 256) — the length
-                    // is the best discriminator available, so it leads the
-                    // message, but it is not proof either way. The bytes
-                    // themselves are never logged: they are the contact's
-                    // payment xpub, and this text reaches an exported log.
                     Permanent(PlatformWalletError::InvalidIdentityData(format!(
                         "Decrypted contact xpub is {} bytes — neither a 69-byte DIP-15 compact \
                          form nor a 78/107-byte BIP32/DIP-14 serialization ({e}). PKCS7 accepted \
@@ -569,15 +447,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             }
         };
 
-        // --- 4. Build the watch-only Account and register it. ---
-        //
-        // Two insertions are needed:
-        //   a) `wallet.accounts` (immutable AccountCollection) — stores the Account with
-        //      the contact's xpub so `send_payment` can retrieve it later for address
-        //      derivation without carrying the xpub in a separate structure.
-        //   b) `info.core_wallet.accounts` (ManagedAccountCollection) — stores the
-        //      ManagedCoreAccount with pre-generated address pools so SPV can watch
-        //      outbound addresses we have already derived for the contact.
         let account_type = AccountType::DashpayExternalAccount {
             index: account_index,
             user_identity_id: our_identity_id.to_buffer(),
@@ -585,31 +454,35 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         };
 
         let account = key_wallet::Account {
-            parent_wallet_id: Some(self.wallet_id),
+            parent_wallet_id: Some(self.core.wallet_id),
             account_type,
-            network: self.sdk.network,
+            network: self.core.sdk.network,
             account_xpub: contact_xpub,
             is_watch_only: true,
         };
 
-        // DashpayExternalAccount is funds-bearing; insert via the
-        // typed `insert_funds` API after the upstream split.
-        let managed = key_wallet::managed_account::ManagedCoreFundsAccount::from_account(&account);
+        let managed = ManagedCoreFundsAccount::from_account(&account).map_err(|source| {
+            Permanent(PlatformWalletError::DashpayAccountBuild {
+                account_type,
+                source,
+            })
+        })?;
+
+        let shielded_address = self
+            .read_contact_shielded_address(
+                our_identity_id,
+                &contact_identity_id,
+                contact_encrypted_xpub,
+                &shared_key,
+            )
+            .await;
 
         #[cfg(test)]
         registration_rendezvous::wait(&contact_identity_id).await;
-        let mut wm = self.wallet_manager.write().await;
-        let (wallet, info) = wm
-            .get_wallet_mut_and_info_mut(&self.wallet_id)
-            .ok_or_else(|| {
-                Transient(PlatformWalletError::WalletNotFound(hex::encode(
-                    self.wallet_id,
-                )))
-            })?;
+        let _payment_guard = self.persister.lock_contact_payments().await;
+        let mut state = self.core.ledger().write().await.map_err(Transient)?;
+        let (wallet, info) = state.wallet_mut_and_info_mut();
 
-        // Re-check under the guard that serializes registrations: the early
-        // check above ran under a read guard that was released for the
-        // decrypt, and another registration may have built the account since.
         let key = key_wallet::account::account_collection::DashpayAccountKey {
             index: account_index,
             user_identity_id: our_identity_id.to_buffer(),
@@ -627,7 +500,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         // The payload must still be the contact's live request. The durable
         // marker is bound to it in the same round as the account only where
         // the backend keeps markers durably at all
-        // (`persists_outbound_account_markers`: an inline, atomic round that
+        // (`persists_outbound_account_markers`: an atomic round that
         // writes accounts and pools). A backend without that guarantee could
         // reject or drop the account and pool yet keep the contact row,
         // leaving the live request's marker beside the previous account —
@@ -651,12 +524,27 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 );
                 return Ok(ExternalAccountRegistration::Superseded);
             }
-            Some(contact) if binds_marker => {
+            Some(contact) => {
                 let mut bound = contact.clone();
-                bound.external_account_reference = Some(contact.incoming_request.account_reference);
-                Some(bound)
+                // Elsewhere the store may keep this row and reject the account, and a restart would
+                // find the previous account beside a channel no longer marked broken. There the
+                // caller clears the mark once the account is stored.
+                if binds_marker {
+                    bound.payment_channel_broken = false;
+                    bound.external_account_reference =
+                        Some(contact.incoming_request.account_reference);
+                }
+                if let Some(read) = shielded_address.filter(|read| {
+                    contact.incoming_request.encrypted_shielded_address == read.field
+                }) {
+                    bound.contact_shielded_address = read.address;
+                }
+                (bound.payment_channel_broken != contact.payment_channel_broken
+                    || bound.external_account_reference != contact.external_account_reference
+                    || bound.contact_shielded_address != contact.contact_shielded_address)
+                    .then_some(bound)
             }
-            Some(_) | None => None,
+            None => None,
         };
 
         // Persist the registration BEFORE the in-memory inserts (same
@@ -682,8 +570,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             )))
         })?;
 
-        // (a) Insert Account into the immutable wallet account collection so the
-        //     xpub is accessible by `send_payment`.
         wallet
             .add_account(account_type, Some(contact_xpub))
             .map_err(|e| {
@@ -693,7 +579,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 )))
             })?;
 
-        // (b) Insert ManagedCoreFundsAccount for address-pool tracking.
         info.core_wallet
             .accounts
             .insert_funds_bearing_account(managed)
@@ -710,7 +595,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 .managed_identity_mut(our_identity_id)
                 .and_then(|managed| managed.established_contact_mut(&contact_identity_id))
             {
+                contact.payment_channel_broken = bound.payment_channel_broken;
                 contact.external_account_reference = bound.external_account_reference;
+                contact.contact_shielded_address = bound.contact_shielded_address;
             }
         }
 
@@ -724,11 +611,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     }
 }
 
-/// Test-only rendezvous between [`IdentityWallet::register_external_contact_account`]'s
-/// early absence check and its write-guard acquisition, so a test can hold
-/// several registrations of one contact at exactly that point and release
-/// them together. Keyed by contact id, so registrations of every other
-/// contact — and every other test — pass straight through.
 #[cfg(test)]
 pub(crate) mod registration_rendezvous {
     use std::collections::BTreeMap;
@@ -739,8 +621,6 @@ pub(crate) mod registration_rendezvous {
 
     static BARRIERS: Mutex<BTreeMap<Identifier, Arc<Barrier>>> = Mutex::new(BTreeMap::new());
 
-    /// Hold `parties` registrations of `contact` at the rendezvous until all
-    /// of them have arrived.
     pub(crate) fn install(contact: Identifier, parties: usize) {
         BARRIERS
             .lock()
@@ -748,7 +628,6 @@ pub(crate) mod registration_rendezvous {
             .insert(contact, Arc::new(Barrier::new(parties)));
     }
 
-    /// Stop holding registrations of `contact`.
     pub(crate) fn remove(contact: &Identifier) {
         BARRIERS.lock().unwrap().remove(contact);
     }

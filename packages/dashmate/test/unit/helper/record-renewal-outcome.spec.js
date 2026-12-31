@@ -16,6 +16,8 @@ import LegoArtifactsMissingError from '../../../src/ssl/errors/LegoArtifactsMiss
 import LegoResultNotObservedError from '../../../src/ssl/errors/LegoResultNotObservedError.js';
 import LegoDidNotStartError from '../../../src/ssl/errors/LegoDidNotStartError.js';
 import RenewalRecord from '../../../src/ssl/renewalRecord/RenewalRecord.js';
+import ConfigFileFormatTooNewError from '../../../src/config/errors/ConfigFileFormatTooNewError.js';
+import deriveRenewalGuidance, { SAFE_ACTION } from '../../../src/ssl/renewalGuidance.js';
 
 const CONFIG_NAME = 'mainnet';
 const PROVIDER = 'letsencrypt';
@@ -153,6 +155,23 @@ describe('recordRenewalOutcome', () => {
     expect(record.getCode()).to.equal(RENEWAL_FAILURE_CODES.PORT_80_UNREACHABLE);
     expect(record.isIssuanceUncertain()).to.equal(true);
     expect(record.isIssuanceOutstanding()).to.equal(true);
+  });
+
+  // An outdated helper refuses before it asks for anything, which on its own
+  // would allow a certificate to be requested. An issuance an earlier attempt
+  // may already have produced is still outstanding, though, so that refusal
+  // must not lift the guard against asking for a second one.
+  it('should keep an uncertain issuance when the next attempt is refused before any work', () => {
+    fail(new Error('guidance', { cause: new LegoResultNotObservedError(new Error('gone')) }));
+
+    fail(new ConfigFileFormatTooNewError('/config.json', '4.2.0', '4.1.0', { isBeforeAnyWork: true }));
+
+    const { record } = read();
+
+    expect(record.getCode()).to.equal(RENEWAL_FAILURE_CODES.HELPER_OUTDATED);
+    expect(record.isIssuanceUncertain()).to.equal(true);
+    expect(deriveRenewalGuidance({ record, isCertificateUsable: false }).safeAction)
+      .to.equal(SAFE_ACTION.DO_NOT_OBTAIN);
   });
 
   it('should clear an uncertain issuance once a certificate actually arrives', () => {

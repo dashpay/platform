@@ -400,6 +400,34 @@ public struct TransitionDefinitions {
             ]
         ),
 
+        "documentErase": TransitionDefinition(
+            key: "documentErase",
+            label: "Document Erase",
+            description: "Erase the retained revisions of a deleted keep-history document",
+            inputs: [
+                TransitionInput(
+                    name: "contractId",
+                    type: "contractPicker",
+                    label: "Data Contract",
+                    required: true
+                ),
+                TransitionInput(
+                    name: "documentType",
+                    type: "documentTypePicker",
+                    label: "Document Type",
+                    required: true,
+                    placeholder: "" // Will be filled with selected contractId
+                ),
+                TransitionInput(
+                    name: "documentId",
+                    type: "text",
+                    label: "Document ID",
+                    required: true,
+                    placeholder: "ID of the deleted document"
+                )
+            ]
+        ),
+
         "documentTransfer": TransitionDefinition(
             key: "documentTransfer",
             label: "Document Transfer",
@@ -465,7 +493,7 @@ public struct TransitionDefinitions {
                     type: "number",
                     label: "New Price (credits)",
                     required: true,
-                    help: "The new price for the document in credits (0 to remove price)"
+                    help: "The new price in credits. 0 does not take the document off sale: transfer it to its current owner for that. At a price of 0 the document is free: from protocol version 16 anyone who may buy it can take it, paying only the fees."
                 )
             ]
         ),

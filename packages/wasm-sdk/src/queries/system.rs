@@ -4,6 +4,7 @@ use crate::queries::ProofMetadataResponseWasm;
 use crate::sdk::WasmSdk;
 use dash_sdk::dpp::core_types::validator_set::v0::ValidatorSetV0Getters;
 use dash_sdk::drive::grovedb::{element::reference_path::path_from_reference_path_type, Element};
+use dash_sdk::platform::transition::node_status::NodeReportedResult;
 use dash_sdk::platform::Identifier;
 use js_sys::{Array, ArrayBuffer, BigInt, Object, Reflect, Uint8Array};
 use serde::{Deserialize, Serialize};
@@ -35,10 +36,15 @@ export type GroveElementType =
   | "itemWithSumItemWithBackwardsReferences"
   | "provableCountSumTree"
   | "provableCountProvableSumTree"
+  | "provableCountProvableBigSumTree"
+  | "countBigSumTree"
+  | "provableBigSumTree"
   | "provableSumTree"
   | "provableSumIndexedTree"
   | "provableCountIndexedTree"
   | "provableCountProvableSumIndexedTree"
+  | "provableBigSumIndexedTree"
+  | "provableCountProvableBigSumIndexedTree"
   | "commitmentTree"
   | "mmrTree"
   | "bulkAppendTree"
@@ -57,10 +63,15 @@ export type GroveElementType =
   | "nonCountedReferenceWithSumItem"
   | "nonCountedProvableCountSumTree"
   | "nonCountedProvableCountProvableSumTree"
+  | "nonCountedProvableCountProvableBigSumTree"
+  | "nonCountedCountBigSumTree"
+  | "nonCountedProvableBigSumTree"
   | "nonCountedProvableSumTree"
   | "nonCountedProvableSumIndexedTree"
   | "nonCountedProvableCountIndexedTree"
   | "nonCountedProvableCountProvableSumIndexedTree"
+  | "nonCountedProvableBigSumIndexedTree"
+  | "nonCountedProvableCountProvableBigSumIndexedTree"
   | "nonCountedCommitmentTree"
   | "nonCountedMmrTree"
   | "nonCountedBulkAppendTree"
@@ -71,12 +82,18 @@ export type GroveElementType =
   | "notSummedCountSumTree"
   | "notSummedProvableCountSumTree"
   | "notSummedProvableCountProvableSumTree"
+  | "notSummedProvableCountProvableBigSumTree"
+  | "notSummedCountBigSumTree"
+  | "notSummedProvableBigSumTree"
   | "notSummedProvableSumTree"
   | "notCountedOrSummedSumTree"
   | "notCountedOrSummedBigSumTree"
   | "notCountedOrSummedCountSumTree"
   | "notCountedOrSummedProvableCountSumTree"
   | "notCountedOrSummedProvableCountProvableSumTree"
+  | "notCountedOrSummedProvableCountProvableBigSumTree"
+  | "notCountedOrSummedCountBigSumTree"
+  | "notCountedOrSummedProvableBigSumTree"
   | "notCountedOrSummedProvableSumTree";
 "#;
 
@@ -883,6 +900,9 @@ fn element_sum(element: &Element) -> Option<i128> {
         Element::ItemWithSumItem(_, sum, _) => Some(*sum as i128),
         Element::ProvableCountSumTree(_, _, sum, _) => Some(*sum as i128),
         Element::ProvableCountProvableSumTree(_, _, sum, _) => Some(*sum as i128),
+        Element::ProvableCountProvableBigSumTree(_, _, sum, _) => Some(*sum),
+        Element::CountBigSumTree(_, _, sum, _) => Some(*sum),
+        Element::ProvableBigSumTree(_, sum, _) => Some(*sum),
         Element::ReferenceWithSumItem(_, _, sum, _) => Some(*sum as i128),
         Element::ProvableSumTree(_, sum, _) => Some(*sum as i128),
         // Indexed trees carry the same aggregate as their non-indexed
@@ -895,6 +915,8 @@ fn element_sum(element: &Element) -> Option<i128> {
         // deliberately absent here and falls through to `None`.
         Element::ProvableSumIndexedTree(_, _, sum, _) => Some(*sum as i128),
         Element::ProvableCountProvableSumIndexedTree(_, _, sum, _, _) => Some(*sum as i128),
+        Element::ProvableBigSumIndexedTree(_, _, sum, _) => Some(*sum),
+        Element::ProvableCountProvableBigSumIndexedTree(_, _, sum, _, _) => Some(*sum),
         Element::NonCounted(inner)
         | Element::NotSummed(inner)
         | Element::NotCountedOrSummed(inner) => element_sum(inner),
@@ -952,11 +974,18 @@ fn element_type_name(element: &Element) -> &'static str {
         Element::ReferenceWithSumItem(_, _, _, _) => "referenceWithSumItem",
         Element::ProvableCountSumTree(_, _, _, _) => "provableCountSumTree",
         Element::ProvableCountProvableSumTree(_, _, _, _) => "provableCountProvableSumTree",
+        Element::ProvableCountProvableBigSumTree(_, _, _, _) => "provableCountProvableBigSumTree",
+        Element::CountBigSumTree(_, _, _, _) => "countBigSumTree",
+        Element::ProvableBigSumTree(_, _, _) => "provableBigSumTree",
         Element::ProvableSumTree(_, _, _) => "provableSumTree",
         Element::ProvableSumIndexedTree(_, _, _, _) => "provableSumIndexedTree",
         Element::ProvableCountIndexedTree(_, _, _, _) => "provableCountIndexedTree",
         Element::ProvableCountProvableSumIndexedTree(_, _, _, _, _) => {
             "provableCountProvableSumIndexedTree"
+        }
+        Element::ProvableBigSumIndexedTree(_, _, _, _) => "provableBigSumIndexedTree",
+        Element::ProvableCountProvableBigSumIndexedTree(_, _, _, _, _) => {
+            "provableCountProvableBigSumIndexedTree"
         }
         Element::CommitmentTree(_, _, _) => "commitmentTree",
         Element::MmrTree(_, _) => "mmrTree",
@@ -992,11 +1021,20 @@ fn non_counted_element_type_name(element: &Element) -> &'static str {
         Element::ProvableCountProvableSumTree(_, _, _, _) => {
             "nonCountedProvableCountProvableSumTree"
         }
+        Element::ProvableCountProvableBigSumTree(_, _, _, _) => {
+            "nonCountedProvableCountProvableBigSumTree"
+        }
+        Element::CountBigSumTree(_, _, _, _) => "nonCountedCountBigSumTree",
+        Element::ProvableBigSumTree(_, _, _) => "nonCountedProvableBigSumTree",
         Element::ProvableSumTree(_, _, _) => "nonCountedProvableSumTree",
         Element::ProvableSumIndexedTree(_, _, _, _) => "nonCountedProvableSumIndexedTree",
         Element::ProvableCountIndexedTree(_, _, _, _) => "nonCountedProvableCountIndexedTree",
         Element::ProvableCountProvableSumIndexedTree(_, _, _, _, _) => {
             "nonCountedProvableCountProvableSumIndexedTree"
+        }
+        Element::ProvableBigSumIndexedTree(_, _, _, _) => "nonCountedProvableBigSumIndexedTree",
+        Element::ProvableCountProvableBigSumIndexedTree(_, _, _, _, _) => {
+            "nonCountedProvableCountProvableBigSumIndexedTree"
         }
         Element::CommitmentTree(_, _, _) => "nonCountedCommitmentTree",
         Element::MmrTree(_, _) => "nonCountedMmrTree",
@@ -1019,6 +1057,11 @@ fn not_summed_element_type_name(element: &Element) -> &'static str {
         Element::ProvableCountProvableSumTree(_, _, _, _) => {
             "notSummedProvableCountProvableSumTree"
         }
+        Element::ProvableCountProvableBigSumTree(_, _, _, _) => {
+            "notSummedProvableCountProvableBigSumTree"
+        }
+        Element::CountBigSumTree(_, _, _, _) => "notSummedCountBigSumTree",
+        Element::ProvableBigSumTree(_, _, _) => "notSummedProvableBigSumTree",
         Element::ProvableSumTree(_, _, _) => "notSummedProvableSumTree",
         _ => element_type_name(element),
     }
@@ -1033,6 +1076,11 @@ fn not_counted_or_summed_element_type_name(element: &Element) -> &'static str {
         Element::ProvableCountProvableSumTree(_, _, _, _) => {
             "notCountedOrSummedProvableCountProvableSumTree"
         }
+        Element::ProvableCountProvableBigSumTree(_, _, _, _) => {
+            "notCountedOrSummedProvableCountProvableBigSumTree"
+        }
+        Element::CountBigSumTree(_, _, _, _) => "notCountedOrSummedCountBigSumTree",
+        Element::ProvableBigSumTree(_, _, _) => "notCountedOrSummedProvableBigSumTree",
         Element::ProvableSumTree(_, _, _) => "notCountedOrSummedProvableSumTree",
         _ => element_type_name(element),
     }
@@ -1169,10 +1217,9 @@ pub struct StateTransitionResultWasm {
     pub status: String,
     #[wasm_bindgen(getter_with_clone)]
     pub error: Option<String>,
-    /// The credit balance of the transition's owner after it executed, as
-    /// DAPI read it without a proof. Present when the SDK did not ask for a
-    /// proof (it then asks for the balance); a proved wait of an owned,
-    /// fee-paying transition carries the balance inside the proof instead.
+    /// The credit balance of the transition's owner after it executed, as DAPI reported it
+    /// without a proof. A wait by hash asks for it only when the SDK does not verify proofs,
+    /// and DAPI may leave it out even then.
     owner_balance: Option<u64>,
 }
 
@@ -1199,6 +1246,27 @@ impl StateTransitionResultWasm {
     pub fn owner_balance(&self) -> Option<u64> {
         self.owner_balance
     }
+}
+
+/// Marshal what a node said of the transition `state_transition_hash`.
+fn state_transition_result(
+    state_transition_hash: String,
+    result: NodeReportedResult,
+) -> StateTransitionResultWasm {
+    let (status, error, owner_balance) = match result {
+        NodeReportedResult::Executed { owner_balance } => ("SUCCESS", None, owner_balance),
+        NodeReportedResult::Failed(error) => (
+            "ERROR",
+            Some(format!("Code: {}, Message: {}", error.code, error.message)),
+            None,
+        ),
+    };
+    StateTransitionResultWasm::new(
+        state_transition_hash,
+        status.to_string(),
+        error,
+        owner_balance,
+    )
 }
 
 #[wasm_bindgen]
@@ -1554,83 +1622,31 @@ impl WasmSdk {
         ))
     }
 
+    /// Wait for a state transition by its hash, and report what the node says became of it.
+    ///
+    /// The answer is the node's word: the hash alone does not say what a proof would have to
+    /// show, so this asks for no proof. Use a full-transition wait for a verified result.
     #[wasm_bindgen(js_name = "waitForStateTransitionResult")]
     pub async fn wait_for_state_transition_result(
         &self,
         #[wasm_bindgen(js_name = "stateTransitionHash")] state_transition_hash: &str,
     ) -> Result<StateTransitionResultWasm, WasmSdkError> {
-        use dapi_grpc::platform::v0::wait_for_state_transition_result_request::{
-            Version, WaitForStateTransitionResultRequestV0,
-        };
-        use dapi_grpc::platform::v0::WaitForStateTransitionResultRequest;
-
-        use dash_sdk::RequestSettings;
-        use rs_dapi_client::DapiRequestExecutor;
-
-        // Parse the hash from hex string to bytes
-        let hash_bytes = hex::decode(state_transition_hash).map_err(|e| {
+        let mut hash = [0; 32];
+        hex::decode_to_slice(state_transition_hash, &mut hash).map_err(|e| {
             WasmSdkError::invalid_argument(format!("Invalid state transition hash: {}", e))
         })?;
 
-        // Create the gRPC request
-        let request = WaitForStateTransitionResultRequest {
-            version: Some(Version::V0(WaitForStateTransitionResultRequestV0 {
-                state_transition_hash: hash_bytes,
-                prove: self.prove(),
-                // Without a proof, ask for the owner's balance instead.
-                request_user_balance: !self.prove(),
-            })),
-        };
-
-        // Execute the request
-        let response = self
+        let result = self
             .as_ref()
-            .execute(request, RequestSettings::default())
+            .wait_for_node_reported_result(hash, None)
             .await
             .map_err(|e| {
                 WasmSdkError::generic(format!("Failed to wait for state transition result: {}", e))
             })?;
 
-        // Parse the response
-        use dapi_grpc::platform::v0::wait_for_state_transition_result_response::{
-            wait_for_state_transition_result_response_v0::Result as V0Result,
-            Version as ResponseVersion,
-        };
-
-        let (status, error, owner_balance) = match response.inner.version {
-            Some(ResponseVersion::V0(v0)) => match v0.result {
-                Some(V0Result::Error(e)) => {
-                    let error_message = format!("Code: {}, Message: {}", e.code, e.message);
-                    ("ERROR".to_string(), Some(error_message), None)
-                }
-                Some(V0Result::Proof(_)) => {
-                    // State transition was successful
-                    ("SUCCESS".to_string(), None, None)
-                }
-                // A wait that asked for the owner's balance without a proof
-                Some(V0Result::SuccessWithOwnerBalance(success)) => {
-                    ("SUCCESS".to_string(), None, Some(success.owner_balance))
-                }
-                // A wait without a proof answers success with no result
-                None if !self.prove() => ("SUCCESS".to_string(), None, None),
-                None => (
-                    "UNKNOWN".to_string(),
-                    Some("No result returned".to_string()),
-                    None,
-                ),
-            },
-            None => (
-                "UNKNOWN".to_string(),
-                Some("No version in response".to_string()),
-                None,
-            ),
-        };
-
-        Ok(StateTransitionResultWasm::new(
+        Ok(state_transition_result(
             state_transition_hash.to_string(),
-            status,
-            error,
-            owner_balance,
+            result,
         ))
     }
 
@@ -1813,6 +1829,28 @@ mod tests {
 
     use super::*;
     use dash_sdk::drive::grovedb::element::reference_path::ReferencePathType;
+    use dash_sdk::platform::transition::node_status::NodeReportedError;
+
+    #[test]
+    fn should_marshal_what_the_node_says_of_a_waited_hash() {
+        let failed = NodeReportedResult::Failed(NodeReportedError {
+            code: 40100,
+            message: "refused".to_string(),
+            cause: None,
+        });
+        let executed = |owner_balance| NodeReportedResult::Executed { owner_balance };
+        for (result, status, error, owner_balance) in [
+            (executed(None), "SUCCESS", None, None),
+            (executed(Some(5)), "SUCCESS", None, Some(5)),
+            (failed, "ERROR", Some("Code: 40100, Message: refused"), None),
+        ] {
+            let marshalled = state_transition_result("hash".to_string(), result);
+            assert_eq!(marshalled.state_transition_hash, "hash");
+            assert_eq!(marshalled.status, status);
+            assert_eq!(marshalled.error.as_deref(), error);
+            assert_eq!(marshalled.owner_balance, owner_balance);
+        }
+    }
 
     #[test]
     fn should_render_bidirectional_elements_without_losing_payloads() {
@@ -2047,6 +2085,26 @@ mod tests {
                 "provableCountSumTree",
             ),
             (Element::ProvableSumTree(None, 2, None), "provableSumTree"),
+            (
+                Element::CountBigSumTree(None, 1, 2, None),
+                "countBigSumTree",
+            ),
+            (
+                Element::ProvableBigSumTree(None, 2, None),
+                "provableBigSumTree",
+            ),
+            (
+                Element::NonCounted(Box::new(Element::CountBigSumTree(None, 1, 2, None))),
+                "nonCountedCountBigSumTree",
+            ),
+            (
+                Element::NotSummed(Box::new(Element::ProvableBigSumTree(None, 2, None))),
+                "notSummedProvableBigSumTree",
+            ),
+            (
+                Element::NotCountedOrSummed(Box::new(Element::CountBigSumTree(None, 1, 2, None))),
+                "notCountedOrSummedCountBigSumTree",
+            ),
             (Element::CommitmentTree(1, 2, None), "commitmentTree"),
             (Element::MmrTree(1, None), "mmrTree"),
             (Element::BulkAppendTree(1, 2, None), "bulkAppendTree"),
@@ -2090,6 +2148,20 @@ mod tests {
             (
                 Element::ProvableCountIndexedTree(None, None, 1, None),
                 "provableCountIndexedTree",
+            ),
+            (
+                Element::ProvableBigSumIndexedTree(None, None, 2, None),
+                "provableBigSumIndexedTree",
+            ),
+            (
+                Element::ProvableCountProvableBigSumIndexedTree(None, 1, 2, vec![(0, None)], None),
+                "provableCountProvableBigSumIndexedTree",
+            ),
+            (
+                Element::NonCounted(Box::new(Element::ProvableBigSumIndexedTree(
+                    None, None, 2, None,
+                ))),
+                "nonCountedProvableBigSumIndexedTree",
             ),
             (
                 Element::ProvableCountProvableSumIndexedTree(None, 1, 2, vec![(0, None)], None),

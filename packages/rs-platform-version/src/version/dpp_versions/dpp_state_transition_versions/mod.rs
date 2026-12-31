@@ -1,10 +1,11 @@
-use versioned_feature_core::FeatureVersion;
+use versioned_feature_core::{FeatureVersion, OptionalFeatureVersion};
 
 pub mod v1;
 pub mod v2;
 pub mod v3;
 pub mod v4;
 pub mod v5;
+pub mod v6;
 
 #[derive(Clone, Debug, Default)]
 pub struct DPPStateTransitionVersions {
@@ -15,7 +16,17 @@ pub struct DPPStateTransitionVersions {
     pub shielded: ShieldedTransitionVersions,
     pub max_address_inputs: u16,
     pub max_address_outputs: u16,
+    /// The platform address types a state transition may no longer credit, read by
+    /// `validate_credited_address_types`: `None` refuses none, 0 (protocol version 16) refuses
+    /// `P2pkh` and `P2sh`. An address of a refused type stays spendable as an input.
+    pub deprecated_output_address_types: OptionalFeatureVersion,
     pub max_address_fee_strategies: u16,
+    /// What a balance pre-check asks a payer to hold for the fee of a state transition, read by
+    /// `min_fee_with_user_fee_increase` and by the pre-checks built on it: 0 the minimum fee of
+    /// the transition alone, 1 (protocol version 16) that minimum raised by the
+    /// `user_fee_increase` its sender chose. The batch reads its own version
+    /// (`identity_minimum_balance_pre_check`), whose generations 1 and 2 raise their minimum.
+    pub min_fee_with_user_fee_increase: FeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -52,7 +63,8 @@ pub struct AddressFundsTransitionVersions {
 pub struct ShieldedTransitionVersions {
     /// Stateless rules for the shielded withdrawal transition: 0 is the protocol version 13
     /// rule set, 1 adds the Core fee-rate cap and the fee-inclusive range check on the amount
-    /// reserved for Core of version 14.
+    /// reserved for Core of version 14. Generation 2 defers the range to the fee gate
+    /// when archive storage is charged.
     pub validate_withdrawal_structure: FeatureVersion,
 }
 

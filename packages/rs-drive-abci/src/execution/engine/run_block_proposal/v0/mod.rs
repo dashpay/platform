@@ -295,6 +295,26 @@ where
         #[cfg(debug_assertions)]
         phases.end_phase("update_validator_proposed_app_version");
 
+        // Advance the emergency switches from the share of the evonodes that have each one
+        // flipped, against the masternode list `update_core_info` just brought up to date and
+        // before anything a switch gates: the withdrawal steps and the state transitions of
+        // this block.
+        //
+        // Every protocol version selects this generation, so the call has to be inert at the
+        // ones that predate the switches, and it is: `evaluate_emergency_switches` is an
+        // optional versioned method, and its dispatcher returns `Ok(())` without reading or
+        // writing state when the feature version is `None`, which is what every
+        // `DRIVE_ABCI_METHOD_VERSIONS_V*` below protocol version 16 sets it to.
+        self.evaluate_emergency_switches(
+            &mut block_platform_state,
+            &block_info,
+            Some(transaction),
+            platform_version,
+        )?;
+
+        #[cfg(debug_assertions)]
+        phases.end_phase("evaluate_emergency_switches");
+
         // Rebroadcast expired withdrawals if they exist
         // We do that before we mark withdrawals as expired
         // to rebroadcast them on the next block but not the same
@@ -303,6 +323,7 @@ where
         self.rebroadcast_expired_withdrawal_documents(
             &block_info,
             last_committed_platform_state,
+            &block_platform_state,
             transaction,
             platform_version,
         )?;
@@ -340,6 +361,7 @@ where
             .dequeue_and_build_unsigned_withdrawal_transactions(
                 validator_set_quorum_hash,
                 &block_info,
+                &block_platform_state,
                 Some(transaction),
                 platform_version,
             )?;
@@ -406,6 +428,18 @@ where
         #[cfg(debug_assertions)]
         phases.end_phase("expire_documents");
 
+        // Remove the expired windows of `timeRange` indexes with a `ttl`: after the block's
+        // state transitions and the expired documents, whose deletions still find their
+        // entries in a window this then drops, and before fees are processed and the app
+        // hash is taken. Added in place in this shipped generation:
+        // `drain_expired_time_range_windows` is `None` in the method tables of every
+        // protocol version before 16, where the call returns without reading or writing
+        // anything.
+        self.drain_expired_time_range_windows(&block_info, transaction, platform_version)?;
+
+        #[cfg(debug_assertions)]
+        phases.end_phase("drain_expired_time_range_windows");
+
         // Record shielded pool anchor if the commitment tree changed this block.
         // This stores block_height → anchor_bytes so shielded transactions can
         // reference a recent anchor for spend authorization.
@@ -445,6 +479,7 @@ where
         self.pool_withdrawals_into_transactions_queue(
             &block_info,
             last_committed_platform_state,
+            &block_platform_state,
             Some(transaction),
             platform_version,
         )?;
@@ -477,6 +512,8 @@ where
                 block_address_balance_changes: std::collections::BTreeMap::new(),
                 block_platform_state,
                 proposer_results: None,
+                // Legacy proposals produce no parameter record.
+                consensus_params_record: None,
             }
             .into();
 

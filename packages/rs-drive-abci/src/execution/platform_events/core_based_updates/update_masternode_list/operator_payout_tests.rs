@@ -4,6 +4,7 @@
 use super::test::{empty_state_diff, masternode_with_operator_payout, operator_identity_keys};
 use crate::config::PlatformConfig;
 use crate::error::Error;
+use crate::platform_types::masternode::payout_address::{payout_hash, stored_payout_address};
 use crate::platform_types::platform_state::{PlatformState, PlatformStateV0Methods};
 use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult;
 use crate::rpc::core::MockCoreRPCLike;
@@ -126,7 +127,8 @@ fn masternode_list_after_diffs_with_core_payouts(
             state.operator_payout_address = core_payouts
                 .iter()
                 .find(|(masternode, height, _)| masternode == pro_tx_hash && *height == core_height)
-                .and_then(|(_, _, payout)| *payout);
+                .and_then(|(_, _, payout)| *payout)
+                .map(stored_payout_address);
             Ok(state)
         });
 
@@ -193,9 +195,12 @@ fn stored_operator_payout(
     state: &PlatformState,
     masternode: &MasternodeListItem,
 ) -> Option<[u8; 20]> {
-    state.full_masternode_list()[&masternode.pro_tx_hash]
-        .state
-        .operator_payout_address
+    payout_hash(
+        state.full_masternode_list()[&masternode.pro_tx_hash]
+            .state
+            .operator_payout_address
+            .as_ref(),
+    )
 }
 
 /// An operator payout Core reports in a diff reaches the stored list and the operator identity:
@@ -214,14 +219,14 @@ fn should_add_the_new_operator_payout_key_to_the_operator_identity() {
             (
                 changed.pro_tx_hash,
                 DMNStateDiff {
-                    operator_payout_address: Some(Some([0x81; 20])),
+                    operator_payout_address: Some(Some(stored_payout_address([0x81; 20]))),
                     ..empty_state_diff()
                 },
             ),
             (
                 first_set.pro_tx_hash,
                 DMNStateDiff {
-                    operator_payout_address: Some(Some([0x82; 20])),
+                    operator_payout_address: Some(Some(stored_payout_address([0x82; 20]))),
                     ..empty_state_diff()
                 },
             ),
@@ -267,7 +272,7 @@ fn should_not_give_a_new_operator_identity_the_previous_operators_payout_key() {
                 reset_and_set.pro_tx_hash,
                 DMNStateDiff {
                     pub_key_operator: Some(vec![0x74; 48]),
-                    operator_payout_address: Some(Some([0x84; 20])),
+                    operator_payout_address: Some(Some(stored_payout_address([0x84; 20]))),
                     ..empty_state_diff()
                 },
             ),
@@ -288,7 +293,9 @@ fn should_not_give_a_new_operator_identity_the_previous_operators_payout_key() {
         assert_eq!(
             transfer_keys(&platform, masternode, &masternode.state.pub_key_operator),
             [(
-                masternode.state.operator_payout_address.unwrap().to_vec(),
+                payout_hash(masternode.state.operator_payout_address.as_ref())
+                    .unwrap()
+                    .to_vec(),
                 false
             )],
             "the previous operator's identity of {}",
@@ -307,7 +314,7 @@ fn operator_key_change(
         masternode.pro_tx_hash,
         DMNStateDiff {
             pub_key_operator: Some(pub_key_operator.to_vec()),
-            operator_payout_address: payout.map(Some),
+            operator_payout_address: payout.map(|payout| Some(stored_payout_address(payout))),
             ..empty_state_diff()
         },
     )
@@ -339,7 +346,7 @@ fn should_leave_the_payout_keys_of_an_identity_a_masternode_switches_back_to_unt
             vec![(
                 with_payout.pro_tx_hash,
                 DMNStateDiff {
-                    operator_payout_address: Some(Some([0xa6; 20])),
+                    operator_payout_address: Some(Some(stored_payout_address([0xa6; 20]))),
                     ..empty_state_diff()
                 },
             )],
@@ -392,13 +399,13 @@ fn masternode_with_signable_operator_payout(id: u8) -> (MasternodeListItem, [u8;
     )
     .expect("expected a payout key");
     let mut masternode = masternode_with_operator_payout(id);
-    masternode.state.operator_payout_address = Some(
+    masternode.state.operator_payout_address = Some(stored_payout_address(
         payout_key
             .data()
             .as_slice()
             .try_into()
             .expect("expected a 20-byte payout"),
-    );
+    ));
     (masternode, private_key)
 }
 
@@ -448,9 +455,7 @@ async fn assert_first_operator_withdraws_with_its_payout_key(
     payout_private_key: [u8; 32],
 ) {
     let platform_version = PlatformVersion::latest();
-    let payout = masternode
-        .state
-        .operator_payout_address
+    let payout = payout_hash(masternode.state.operator_payout_address.as_ref())
         .expect("expected the first operator's payout");
     let identity = platform
         .drive
@@ -542,7 +547,9 @@ async fn should_keep_a_returning_operators_payout_key_when_the_owner_switches_ba
     assert_eq!(
         transfer_keys(&platform, &masternode, &operator_a),
         [(
-            masternode.state.operator_payout_address.unwrap().to_vec(),
+            payout_hash(masternode.state.operator_payout_address.as_ref())
+                .unwrap()
+                .to_vec(),
             false
         )]
     );
@@ -584,7 +591,9 @@ async fn should_keep_a_returning_operators_payout_key_when_the_owner_switches_ba
     assert_eq!(
         transfer_keys(&platform, &masternode, &operator_a),
         [(
-            masternode.state.operator_payout_address.unwrap().to_vec(),
+            payout_hash(masternode.state.operator_payout_address.as_ref())
+                .unwrap()
+                .to_vec(),
             false
         )]
     );
@@ -604,7 +613,7 @@ fn should_not_halt_when_a_diff_re_sends_the_stored_operator_payout() {
         (
             masternode.pro_tx_hash,
             DMNStateDiff {
-                operator_payout_address: Some(Some([payout; 20])),
+                operator_payout_address: Some(Some(stored_payout_address([payout; 20]))),
                 ..empty_state_diff()
             },
         )
@@ -717,9 +726,7 @@ fn should_add_an_operator_payout_or_node_id_key_that_repeats_another_keys_hash()
             .expect("expected an evonode")
     };
     let payout = |masternode: &MasternodeListItem| {
-        masternode
-            .state
-            .operator_payout_address
+        payout_hash(masternode.state.operator_payout_address.as_ref())
             .expect("expected an operator payout")
     };
     let operator_key_hash = ripemd160_sha256(&payout_is_operator_key_hash.state.pub_key_operator);
@@ -739,14 +746,18 @@ fn should_add_an_operator_payout_or_node_id_key_that_repeats_another_keys_hash()
                 entry(
                     &payout_is_node_id,
                     DMNStateDiff {
-                        operator_payout_address: Some(Some(node_id(&payout_is_node_id))),
+                        operator_payout_address: Some(Some(stored_payout_address(node_id(
+                            &payout_is_node_id,
+                        )))),
                         ..empty_state_diff()
                     },
                 ),
                 entry(
                     &payout_is_operator_key_hash,
                     DMNStateDiff {
-                        operator_payout_address: Some(Some(operator_key_hash)),
+                        operator_payout_address: Some(Some(stored_payout_address(
+                            operator_key_hash,
+                        ))),
                         ..empty_state_diff()
                     },
                 ),
@@ -770,7 +781,7 @@ fn should_add_an_operator_payout_or_node_id_key_that_repeats_another_keys_hash()
                     &payout_is_node_id,
                     DMNStateDiff {
                         platform_node_id: Some([0x7a; 20]),
-                        operator_payout_address: Some(Some([0x8a; 20])),
+                        operator_payout_address: Some(Some(stored_payout_address([0x8a; 20]))),
                         ..empty_state_diff()
                     },
                 ),
@@ -785,7 +796,7 @@ fn should_add_an_operator_payout_or_node_id_key_that_repeats_another_keys_hash()
             vec![entry(
                 &payout_was_node_id,
                 DMNStateDiff {
-                    operator_payout_address: Some(Some(earlier_node_id)),
+                    operator_payout_address: Some(Some(stored_payout_address(earlier_node_id))),
                     ..empty_state_diff()
                 },
             )],
@@ -872,7 +883,7 @@ fn should_create_a_new_operator_identity_whose_payout_equals_the_platform_node_i
             masternode.pro_tx_hash,
             DMNStateDiff {
                 pub_key_operator: Some(vec![0x7d; 48]),
-                operator_payout_address: Some(Some(node_id)),
+                operator_payout_address: Some(Some(stored_payout_address(node_id))),
                 ..empty_state_diff()
             },
         )]],
@@ -928,7 +939,8 @@ fn should_take_the_payout_core_reports_for_an_operator_key_change_printed_withou
             masternode.pro_tx_hash,
             DMNStateDiff {
                 pub_key_operator: Some(vec![key; 48]),
-                operator_payout_address: payout.map(|payout| Some([payout; 20])),
+                operator_payout_address: payout
+                    .map(|payout| Some(stored_payout_address([payout; 20]))),
                 ..empty_state_diff()
             },
         )
@@ -1106,52 +1118,56 @@ fn should_fail_when_core_cannot_report_the_payout_of_an_operator_key_change() {
 /// Core for the masternode's state: the list update applies nothing for it.
 #[test]
 fn should_not_ask_core_about_a_masternode_platform_does_not_list() {
-    let platform_version = PlatformVersion::latest();
-    let listed = masternode_with_operator_payout(0x76);
-    let unlisted = masternode_with_operator_payout(0x77);
-    let mut platform = TestPlatformBuilder::new().build_with_mock_rpc();
-    // Without the default answers, so asking Core anything else fails the test.
-    platform.core_rpc.checkpoint();
-    let entry = (
-        unlisted.pro_tx_hash,
-        DMNStateDiff {
-            pub_key_operator: Some(vec![0x87; 48]),
-            ..empty_state_diff()
-        },
-    );
-    let reported = entry.clone();
-    platform
-        .core_rpc
-        .expect_get_protx_diff_with_masternodes()
-        .returning(move |base_block, block| {
-            Ok(MasternodeListDiff {
-                base_height: base_block.unwrap_or_default(),
-                block_height: block,
-                added_mns: vec![],
-                removed_mns: vec![],
-                updated_mns: vec![reported.clone()],
-            })
-        });
-    let mut state = PlatformState::default_with_protocol_versions(
-        platform_version.protocol_version,
-        platform_version.protocol_version,
-        &PlatformConfig::default(),
-    )
-    .expect("expected a platform state");
-    state.insert_masternode(listed);
-    let listed_before = state.full_masternode_list().clone();
-    let transaction = platform.drive.grove.start_transaction();
-
-    let outcome = platform
-        .update_state_masternode_list_v2(
-            &mut state,
-            LIST_HEIGHT + 1,
-            false,
-            &transaction,
-            platform_version,
+    for platform_version in [
+        PlatformVersion::get(15).expect("expected protocol version 15"),
+        PlatformVersion::latest(),
+    ] {
+        let listed = masternode_with_operator_payout(0x76);
+        let unlisted = masternode_with_operator_payout(0x77);
+        let mut platform = TestPlatformBuilder::new().build_with_mock_rpc();
+        // Without the default answers, so asking Core anything else fails the test.
+        platform.core_rpc.checkpoint();
+        let entry = (
+            unlisted.pro_tx_hash,
+            DMNStateDiff {
+                pub_key_operator: Some(vec![0x87; 48]),
+                ..empty_state_diff()
+            },
+        );
+        let reported = entry.clone();
+        platform
+            .core_rpc
+            .expect_get_protx_diff_with_masternodes()
+            .returning(move |base_block, block| {
+                Ok(MasternodeListDiff {
+                    base_height: base_block.unwrap_or_default(),
+                    block_height: block,
+                    added_mns: vec![],
+                    removed_mns: vec![],
+                    updated_mns: vec![reported.clone()],
+                })
+            });
+        let mut state = PlatformState::default_with_protocol_versions(
+            platform_version.protocol_version,
+            platform_version.protocol_version,
+            &PlatformConfig::default(),
         )
-        .expect("expected to update the masternode list");
+        .expect("expected a platform state");
+        state.insert_masternode(listed);
+        let listed_before = state.full_masternode_list().clone();
+        let transaction = platform.drive.grove.start_transaction();
 
-    assert_eq!(outcome.masternode_list_diff.updated_mns, vec![entry]);
-    assert_eq!(state.full_masternode_list(), &listed_before);
+        let outcome = platform
+            .update_state_masternode_list(
+                &mut state,
+                LIST_HEIGHT + 1,
+                false,
+                &transaction,
+                platform_version,
+            )
+            .expect("expected to update the masternode list");
+
+        assert_eq!(outcome.masternode_list_diff.updated_mns, vec![entry]);
+        assert_eq!(state.full_masternode_list(), &listed_before);
+    }
 }

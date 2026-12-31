@@ -6,17 +6,23 @@ use crate::error::WasmSdkError;
 use crate::impl_wasm_serde_conversions;
 use crate::queries::utils::{deserialize_query_with_default, deserialize_required_query};
 use crate::sdk::WasmSdk;
+use crate::wallet::seed_source::{
+    mnemonic_from_options, options_without_secrets, secret_string, seed_of_mnemonic,
+};
 use bip39::{Language, Mnemonic};
 use dash_sdk::dpp::dashcore;
 use dash_sdk::dpp::key_wallet::bip32::{
     ChildNumber, DerivationPath as BIP32DerivationPath, ExtendedPrivKey as BIP32ExtendedPrivKey,
     ExtendedPubKey as BIP32ExtendedPubKey,
 };
+use dash_sdk::dpp::key_wallet::Mnemonic as KeyWalletMnemonic;
+use js_sys::{JsString, Uint8Array};
 use rand::{thread_rng, RngCore};
 use serde::{Deserialize, Serialize};
 use std::str::FromStr;
 use wasm_bindgen::prelude::*;
 use wasm_dpp2::NetworkWasm;
+use zeroize::Zeroizing;
 
 // TypeScript option bags (module scope) for wallet derivation helpers
 #[wasm_bindgen(typescript_custom_section)]
@@ -74,18 +80,12 @@ struct GenerateMnemonicInput {
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct DeriveFromSeedPhraseInput {
-    mnemonic: String,
-    #[serde(default)]
-    passphrase: Option<String>,
     network: String,
 }
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct DeriveFromSeedWithPathInput {
-    mnemonic: String,
-    #[serde(default)]
-    passphrase: Option<String>,
     path: String,
     network: String,
 }
@@ -346,12 +346,16 @@ impl WasmSdk {
         Ok(mnemonic.to_string())
     }
 
-    /// Validate a mnemonic phrase
+    /// Validate a mnemonic phrase. The phrase is read into a buffer wiped on drop
+    /// (`seed_source::secret_string`).
     #[wasm_bindgen(js_name = "validateMnemonic")]
     pub fn validate_mnemonic(
-        mnemonic: &str,
+        mnemonic: JsString,
         #[wasm_bindgen(js_name = "languageCode")] language_code: Option<String>,
     ) -> bool {
+        let Ok(mnemonic) = secret_string(&mnemonic, "mnemonic") else {
+            return false;
+        };
         // If language is specified, validate in that language
         if let Some(code) = language_code {
             let language = match code.as_str() {
@@ -367,28 +371,31 @@ impl WasmSdk {
                 "es" => Language::Spanish,
                 _ => return false,
             };
-            return Mnemonic::parse_in(language, mnemonic).is_ok();
+            return Mnemonic::parse_in(language, mnemonic.as_str()).is_ok();
         }
 
-        // Otherwise, try to parse in any language
-        Mnemonic::parse_normalized(mnemonic).is_ok()
+        // Otherwise as every Dash wallet parses it (key-wallet's `Mnemonic::validate`), so a
+        // phrase valid here is one the seed derivation takes
+        KeyWalletMnemonic::validate(&mnemonic)
     }
 
-    /// Derive a seed from a mnemonic phrase
+    /// Derive a seed from a mnemonic phrase, as every Dash wallet derives it (key-wallet's
+    /// `Mnemonic::from_phrase` and `to_seed`), so passing a phrase to a key derivation and
+    /// passing its seed give the same keys. The phrase and the passphrase are read into
+    /// buffers wiped on drop (`seed_source::secret_string`), and the seed is copied straight
+    /// into JavaScript memory; the module's own copy is wiped.
     #[wasm_bindgen(js_name = "mnemonicToSeed")]
     pub fn mnemonic_to_seed(
-        mnemonic: &str,
-        passphrase: Option<String>,
-    ) -> Result<Vec<u8>, WasmSdkError> {
-        // Parse the mnemonic
-        let mnemonic = Mnemonic::parse_normalized(mnemonic).map_err(|e| {
-            WasmSdkError::invalid_argument(format!("Invalid mnemonic phrase: {}", e))
-        })?;
-
-        // Generate seed with optional passphrase
-        let seed = mnemonic.to_seed(passphrase.as_deref().unwrap_or(""));
-
-        Ok(seed.to_vec())
+        mnemonic: JsString,
+        passphrase: Option<JsString>,
+    ) -> Result<Uint8Array, WasmSdkError> {
+        let mnemonic = secret_string(&mnemonic, "mnemonic")?;
+        let passphrase = match passphrase {
+            Some(passphrase) => secret_string(&passphrase, "passphrase")?,
+            None => Zeroizing::default(),
+        };
+        let seed = seed_of_mnemonic(&mnemonic, &passphrase)?;
+        Ok(Uint8Array::from(seed.as_slice()))
     }
 
     /// Derive a key from mnemonic phrase using BIP39/BIP44
@@ -396,17 +403,17 @@ impl WasmSdk {
     pub fn derive_key_from_seed_phrase(
         params: DeriveKeyFromSeedPhraseParamsJs,
     ) -> Result<SeedPhraseKeyInfoWasm, WasmSdkError> {
-        let DeriveFromSeedPhraseInput {
-            mnemonic,
-            passphrase,
-            network,
-        } = deserialize_required_query(
-            params,
+        // The other options first, with serde, from a copy without the secrets; the secrets
+        // last, into wiped buffers, so no other read runs while one is held.
+        let options: JsValue = params.into();
+        let DeriveFromSeedPhraseInput { network } = deserialize_required_query(
+            options_without_secrets(&options)?,
             "Options object is required",
             "deriveKeyFromSeedPhrase options",
         )?;
+        let (mnemonic, passphrase) = mnemonic_from_options(&options)?;
         // Get seed from mnemonic
-        let seed = Self::mnemonic_to_seed(&mnemonic, passphrase)?;
+        let seed = seed_of_mnemonic(&mnemonic, &passphrase)?;
 
         // For now, we'll use the first 32 bytes of the seed as the private key
         // Note: This is a simplified approach. Proper BIP32/BIP44 would use HD derivation
@@ -450,20 +457,18 @@ impl WasmSdk {
     ) -> Result<PathDerivedKeyInfoWasm, WasmSdkError> {
         use dash_sdk::dpp::key_wallet::{DerivationPath, ExtendedPrivKey};
 
-        // Types decoded in parse step are defined at module scope
-        let DeriveFromSeedWithPathInput {
-            mnemonic,
-            passphrase,
-            path,
-            network,
-        } = deserialize_required_query(
-            params,
+        // The other options first, with serde, from a copy without the secrets; the secrets
+        // last, into wiped buffers, so no other read runs while one is held.
+        let options: JsValue = params.into();
+        let DeriveFromSeedWithPathInput { path, network } = deserialize_required_query(
+            options_without_secrets(&options)?,
             "Options object is required",
             "deriveKeyFromSeedWithPath options",
         )?;
+        let (mnemonic, passphrase) = mnemonic_from_options(&options)?;
 
         // Get seed from mnemonic
-        let seed = Self::mnemonic_to_seed(&mnemonic, passphrase)?;
+        let seed = seed_of_mnemonic(&mnemonic, &passphrase)?;
 
         let network_wasm = NetworkWasm::try_from(JsValue::from_str(&network))?;
         let net: dashcore::Network = network_wasm.into();
@@ -474,7 +479,7 @@ impl WasmSdk {
         })?;
 
         // Create master extended private key from seed
-        let master_key = ExtendedPrivKey::new_master(net, &seed)
+        let master_key = ExtendedPrivKey::new_master(net, seed.as_slice())
             .map_err(|e| WasmSdkError::generic(format!("Failed to create master key: {}", e)))?;
 
         // Derive the key at the specified path

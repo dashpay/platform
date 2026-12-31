@@ -9,8 +9,12 @@ describe('Wallet#getIdentityHDKeyById', function suite() {
   this.timeout(10000);
   before(() => {
     expectedKeyMock = "123";
+    const identityIds = mockedStore.wallets[Object.keys(mockedStore.wallets)].identityIds;
     const walletStoreMock = {
-      getIndexedIdentityIds: () => mockedStore.wallets[Object.keys(mockedStore.wallets)].identityIds
+      getIdentityIndexById: (identityId) => {
+        const identityIndex = identityIds.indexOf(identityId);
+        return identityIndex === -1 ? undefined : identityIndex;
+      },
     }
 
     const storageMock = {

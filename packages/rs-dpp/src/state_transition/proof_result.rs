@@ -1,6 +1,10 @@
 use crate::address_funds::PlatformAddress;
 use crate::asset_lock::StoredAssetLockInfo;
 use crate::balances::credits::TokenAmount;
+use crate::data_contract::config::fee_shares::{
+    ContractFeeShareClaimState, ContractFeeShareOfferState, ContractFeeSharePurchaseState,
+    ContractFeeShareTransferState,
+};
 use crate::data_contract::config::moderation::{
     ContractDocumentRemoval, ContractModerationListStatuses,
 };
@@ -23,13 +27,20 @@ use crate::voting::votes::Vote;
 use platform_value::Identifier;
 use std::collections::BTreeMap;
 
-#[derive(Debug, PartialEq, strum::Display, derive_more::TryInto)]
+mod batch;
+pub use batch::*;
+
+#[derive(Debug, Clone, PartialEq, strum::Display, derive_more::TryInto)]
 #[cfg_attr(
     feature = "serde-conversion",
     derive(serde::Serialize, serde::Deserialize)
 )]
 pub enum StateTransitionProofResult {
     VerifiedDataContract(DataContract),
+    /// Returned by an `IdentityCreate` from a producer that proves every key the identity
+    /// holds (before protocol version 16): the identity, whose keys the verifier checks are
+    /// exactly the transition's. A producer whose proof names the keys the transition creates
+    /// returns `VerifiedCreatedIdentity`.
     VerifiedIdentity(Identity),
     VerifiedTokenBalanceAbsence(Identifier),
     // `TokenAmount`/`Credits` (u64) live in tuple variants / nested containers
@@ -90,6 +101,10 @@ pub enum StateTransitionProofResult {
         )]
         BTreeMap<PlatformAddress, Option<(AddressNonce, Credits)>>,
     ),
+    /// Returned by an `IdentityCreateFromAddresses` from a producer that proves every key the
+    /// identity holds: the identity, as for `VerifiedIdentity`, and what its addresses hold. A
+    /// producer whose proof names the keys the transition creates returns
+    /// `VerifiedCreatedIdentityWithAddressInfos`.
     VerifiedIdentityFullWithAddressInfos(
         Identity,
         #[cfg_attr(
@@ -149,7 +164,12 @@ pub enum StateTransitionProofResult {
     /// Returned by `IdentityCreateFromShieldedPool`. Carries the newly-created [`Identity`] AND the
     /// presence of each spent nullifier (`(nullifier_bytes, present)`), proven together in a single
     /// STRICT merged multi-root GroveDB proof. A light/SDK client can cryptographically confirm both
-    /// that the identity was created and that the funding nullifiers were consumed.
+    /// that the identity was created and that the funding nullifiers were consumed. Returned by a
+    /// producer that proves every key the identity holds; one whose proof names the keys the
+    /// transition creates (protocol version 16) returns
+    /// `VerifiedCreatedIdentityWithShieldedNullifiers`. A top-up from the shielded pool
+    /// returns this from an older producer, and
+    /// `VerifiedPartialIdentityWithShieldedNullifiers` from one that names its keys.
     VerifiedIdentityWithShieldedNullifiers(Identity, Vec<(Vec<u8>, bool)>),
     /// Returned by `ContractUserModeration`: the target identity's status on the lists the
     /// moderation touched (contract id, identity id, one status per list proved) after the
@@ -218,6 +238,83 @@ pub enum StateTransitionProofResult {
     /// so the proof holds while the approval stands: one deleted because its member left the
     /// team no longer proves.
     VerifiedContractTeamActionSignature(Identifier, Identifier, GroupActionStatus),
+    /// Final state of the keys named by a multi-item batch, in wire order.
+    VerifiedBatchFinalState(VerifiedBatchFinalState),
+    /// The state of the keys a state transition's proof names, each as a value or as absent,
+    /// in the order the proof's query lists them. It is what the proof held at its block, with
+    /// nothing compared with what the transition writes: the state before a state transition's
+    /// block is read as this for the kinds that have no narrower result of their own.
+    VerifiedStateEntries(Vec<StateEntry>),
+    /// Returned by an `IdentityTopUpFromShieldedPool` whose proof names the keys it changes
+    /// (generation 2 of the prover): the topped-up identity's balance and revision, with none
+    /// of its keys, and the nullifiers the top-up spent, each with whether it is spent. An
+    /// older producer proves the whole identity, returned as
+    /// `VerifiedIdentityWithShieldedNullifiers`.
+    VerifiedPartialIdentityWithShieldedNullifiers(PartialIdentity, Vec<(Vec<u8>, bool)>),
+    /// Returned by an `IdentityCreate` whose proof names the keys the transition creates
+    /// (generation 2 of the prover, protocol version 16): the identity's balance and revision,
+    /// and those keys, which the verifier checks are exactly the transition's. The proof shows
+    /// nothing of any other key, such as one an update added later, so this is not the
+    /// identity's whole key set: a caller that keeps the identity merges these keys into what
+    /// it holds, or fetches the identity, rather than replacing it with them. An older
+    /// producer proves every key, returned as `VerifiedIdentity`.
+    // Kept out of the `TryInto` derive: this shares a field-type list with a variant that
+    // predates it, and `derive_more` writes one `TryFrom` per distinct list. Including it
+    // would make that conversion accept either variant, so a caller using the tuple type to
+    // tell them apart would silently stop doing so. Match on the variant instead.
+    #[try_into(ignore)]
+    VerifiedCreatedIdentity(PartialIdentity),
+    /// Returned by an `IdentityCreateFromAddresses` whose proof names the keys the transition
+    /// creates: the identity as for `VerifiedCreatedIdentity`, and what its addresses hold. An
+    /// older producer proves every key, returned as `VerifiedIdentityFullWithAddressInfos`.
+    // Kept out of the `TryInto` derive for the reason `VerifiedCreatedIdentity` is.
+    #[try_into(ignore)]
+    VerifiedCreatedIdentityWithAddressInfos(
+        PartialIdentity,
+        #[cfg_attr(
+            feature = "json-conversion",
+            serde(with = "json_safe_address_info_map")
+        )]
+        BTreeMap<PlatformAddress, Option<(AddressNonce, Credits)>>,
+    ),
+    /// Returned by an `IdentityCreateFromShieldedPool` whose proof names the keys the
+    /// transition creates: the identity as for `VerifiedCreatedIdentity`, and each funding
+    /// nullifier with whether it is spent. An older producer proves every key, returned as
+    /// `VerifiedIdentityWithShieldedNullifiers`.
+    // Kept out of the `TryInto` derive for the reason `VerifiedCreatedIdentity` is.
+    #[try_into(ignore)]
+    VerifiedCreatedIdentityWithShieldedNullifiers(PartialIdentity, Vec<(Vec<u8>, bool)>),
+    /// Returned by a `ContractFeeClaim` of the owner pot of a contract that declares fee
+    /// shares, where each holder of the shares claims for itself, from a state that holds the
+    /// contract's fee shares: the claimant's balance and holding, the pot, what was paid out,
+    /// what the holding is owed there, and the pot's last claim from before the fee shares.
+    /// See [`ContractFeeShareClaimState`] for what it does and does not say about the claim.
+    ///
+    /// A verifier whose contract declares no fee shares, and a state from before the contract
+    /// declared them, give `VerifiedContractFeeClaim` instead: the proof is of the same keys
+    /// either way.
+    // Kept out of the `TryInto` derive: match on the variant instead.
+    #[try_into(ignore)]
+    VerifiedContractFeeShareClaim(ContractFeeShareClaimState),
+    /// Returned by a batch of one transfer of fee shares: the holdings of the transfer's signer
+    /// and of its recipient and the signer's offer of shares for sale, as the proof shows
+    /// them. See [`ContractFeeShareTransferState`] for what it does and does not say about
+    /// the transfer. No credits move, so no balance but the signer's is proved, beside the
+    /// result.
+    // Kept out of the `TryInto` derive: match on the variant instead.
+    #[try_into(ignore)]
+    VerifiedContractFeeShareTransfer(ContractFeeShareTransferState),
+    /// Returned by a batch of one `setPrice` of fee shares: the signer's offer of shares for
+    /// sale, as the proof shows it. See [`ContractFeeShareOfferState`].
+    // Kept out of the `TryInto` derive: match on the variant instead.
+    #[try_into(ignore)]
+    VerifiedContractFeeShareOffer(ContractFeeShareOfferState),
+    /// Returned by a batch of one purchase of fee shares: the holdings and the credit balances
+    /// of the buyer and of the seller, and the seller's offer, as the proof shows them. See
+    /// [`ContractFeeSharePurchaseState`].
+    // Kept out of the `TryInto` derive: match on the variant instead.
+    #[try_into(ignore)]
+    VerifiedContractFeeSharePurchase(ContractFeeSharePurchaseState),
 }
 
 /// The guarantee a verified state-transition proof establishes.
@@ -272,6 +369,13 @@ pub struct StateTransitionProofOutcome {
 impl StateTransitionProofOutcome {
     /// An outcome whose proof binds the execution of the transition.
     pub fn execution_proved(result: StateTransitionProofResult) -> Self {
+        if matches!(
+            result,
+            StateTransitionProofResult::VerifiedBatchFinalState(_)
+                | StateTransitionProofResult::VerifiedStateEntries(_)
+        ) {
+            return Self::affected_state(result);
+        }
         Self {
             guarantee: StateTransitionProofGuarantee::ExecutionProved,
             result,
@@ -314,8 +418,10 @@ impl StateTransitionProofOutcome {
         self.result
     }
 
-    /// The credit balance of the transition's owner after it executed, when
-    /// the proof carried it: a snapshot at the proof's block.
+    /// The credit balance of the transition's owner at the proof's block,
+    /// when the proof carried it: after the transition executed for the proof
+    /// of its execution, and before it for the proof of the state before its
+    /// block.
     pub fn owner_balance(&self) -> Option<Credits> {
         self.owner_balance
     }
@@ -594,6 +700,291 @@ mod json_convertible_tests {
         let recovered = StateTransitionProofResult::from_object(value).expect("from_object");
         assert_eq!(original, recovered);
     }
+    /// The keys an identity create names, with the identity's balance and revision, and the
+    /// credits its addresses hold, round-trip, credits past `Number.MAX_SAFE_INTEGER` as
+    /// strings. They are not a whole identity, so they do not convert into one.
+    #[test]
+    fn verified_created_identity_with_address_infos_round_trips_as_the_created_keys() {
+        use crate::identity::PartialIdentity;
+        use crate::serialization::JsonConvertible;
+        use crate::state_transition::proof_result::StateTransitionProofResult as Result;
+
+        let created = PartialIdentity {
+            id: Identifier::from([3u8; 32]),
+            loaded_public_keys: Default::default(),
+            balance: Some(9_007_199_254_740_993),
+            revision: Some(0),
+            not_found_public_keys: Default::default(),
+        };
+        let original = Result::VerifiedCreatedIdentityWithAddressInfos(
+            created.clone(),
+            BTreeMap::from([(
+                PlatformAddress::P2pkh([0x11; 20]),
+                Some((1, 9_007_199_254_740_993)),
+            )]),
+        );
+        let json = original.to_json().expect("to_json");
+        let infos = json["VerifiedCreatedIdentityWithAddressInfos"][1]
+            .as_object()
+            .expect("address infos");
+        assert_eq!(
+            infos.values().next().expect("an entry")[1],
+            json!("9007199254740993")
+        );
+        assert_eq!(Result::from_json(json).expect("from_json"), original);
+
+        let refused: std::result::Result<crate::identity::Identity, _> =
+            Result::VerifiedCreatedIdentity(created).try_into();
+        assert!(
+            refused.is_err(),
+            "the created keys are not a whole identity"
+        );
+    }
+
+    /// The claim of a fee share holding carries credits, 64 bits, and an index and a total
+    /// paid out, 128 bits: above what JavaScript holds exactly they travel as strings, and
+    /// come back as they went, also above what 64 bits hold.
+    #[test]
+    fn should_round_trip_a_fee_share_claim_through_json_with_large_amounts_as_strings() {
+        use crate::data_contract::config::fee_shares::{
+            ContractFeeShareClaimState, ContractFeeShareHolding,
+        };
+        use crate::data_contract::document_type::action_fees::ContractFeePotLastClaim;
+        use crate::serialization::JsonConvertible;
+
+        let original =
+            StateTransitionProofResult::VerifiedContractFeeShareClaim(ContractFeeShareClaimState {
+                contract_id: Identifier::new([0xab; 32]),
+                claimant_id: Identifier::new([0xcd; 32]),
+                balance: 9_007_199_254_740_993,
+                holding: Some(ContractFeeShareHolding {
+                    shares: 600_000,
+                    // One above what 64 bits hold.
+                    settled_index: 18_446_744_073_709_551_616,
+                    unclaimed: 7,
+                }),
+                pot_credits: 12,
+                paid_out: 340_282_366_920_938_463_463_374_607_431_768_211_455,
+                owed: 9_007_199_254_740_993,
+                last_claim: Some(ContractFeePotLastClaim {
+                    epoch_index: 3,
+                    time_ms: 1_700_000_000_000,
+                    claimant_id: Identifier::new([0xcd; 32]),
+                }),
+            });
+        let json = original.to_json().expect("to_json");
+        assert_eq!(
+            json,
+            json!({
+                "VerifiedContractFeeShareClaim": {
+                    "contractId": "CZ8YUVdk7znjrUmnb5n7kgySk9yRAsQDYmyCxzfSky9t",
+                    "claimantId": "ErNbLjU6E8tSbZH3REsMeTDP3Z8G52k6YedWwvBpAJ7v",
+                    "balance": "9007199254740993",
+                    "holding": {
+                        "shares": 600_000,
+                        "settledIndex": "18446744073709551616",
+                        "unclaimed": 7,
+                    },
+                    "potCredits": 12,
+                    "paidOut": "340282366920938463463374607431768211455",
+                    "owed": "9007199254740993",
+                    "lastClaim": {
+                        "epochIndex": 3,
+                        "timeMs": 1_700_000_000_000u64,
+                        "claimantId": "ErNbLjU6E8tSbZH3REsMeTDP3Z8G52k6YedWwvBpAJ7v",
+                    },
+                },
+            })
+        );
+        assert_eq!(
+            StateTransitionProofResult::from_json(json).expect("from_json"),
+            original
+        );
+
+        // A holding the claim removed, small numbers, and no last claim.
+        let removed =
+            StateTransitionProofResult::VerifiedContractFeeShareClaim(ContractFeeShareClaimState {
+                contract_id: Identifier::new([0xab; 32]),
+                claimant_id: Identifier::new([0xcd; 32]),
+                balance: 12,
+                holding: None,
+                pot_credits: 0,
+                paid_out: 9_007_199_254_740_991,
+                owed: 0,
+                last_claim: None,
+            });
+        let json = removed.to_json().expect("to_json");
+        let state = &json["VerifiedContractFeeShareClaim"];
+        assert_eq!(state["holding"], json!(null));
+        assert_eq!(state["lastClaim"], json!(null));
+        // The largest integer JavaScript holds exactly is still a number.
+        assert_eq!(state["paidOut"], json!(9_007_199_254_740_991u64));
+        assert_eq!(
+            StateTransitionProofResult::from_json(json).expect("from_json"),
+            removed
+        );
+    }
+
+    /// The transfer of fee shares carries two holdings, one of which may be gone, each with
+    /// an index of 128 bits that travels as a string above what JavaScript holds exactly.
+    #[test]
+    fn should_round_trip_a_fee_share_transfer_through_json() {
+        use crate::data_contract::config::fee_shares::{
+            ContractFeeShareHolding, ContractFeeShareOffer, ContractFeeShareTransferState,
+        };
+        use crate::serialization::JsonConvertible;
+
+        let original = StateTransitionProofResult::VerifiedContractFeeShareTransfer(
+            ContractFeeShareTransferState {
+                contract_id: Identifier::new([0xab; 32]),
+                sender_id: Identifier::new([0xcd; 32]),
+                sender_holding: None,
+                sender_offer: Some(ContractFeeShareOffer {
+                    shares: 3,
+                    price_per_share: 9_007_199_254_740_993,
+                }),
+                recipient_id: Identifier::new([0xef; 32]),
+                recipient_holding: Some(ContractFeeShareHolding {
+                    shares: 250_000,
+                    settled_index: 9_007_199_254_740_993,
+                    unclaimed: 7,
+                }),
+            },
+        );
+        let json = original.to_json().expect("to_json");
+        assert_eq!(
+            json,
+            json!({
+                "VerifiedContractFeeShareTransfer": {
+                    "contractId": "CZ8YUVdk7znjrUmnb5n7kgySk9yRAsQDYmyCxzfSky9t",
+                    "senderId": "ErNbLjU6E8tSbZH3REsMeTDP3Z8G52k6YedWwvBpAJ7v",
+                    "senderHolding": null,
+                    "senderOffer": {
+                        "shares": 3,
+                        "pricePerShare": "9007199254740993",
+                    },
+                    "recipientId": Identifier::new([0xef; 32]),
+                    "recipientHolding": {
+                        "shares": 250_000,
+                        "settledIndex": "9007199254740993",
+                        "unclaimed": 7,
+                    },
+                },
+            })
+        );
+        assert_eq!(
+            StateTransitionProofResult::from_json(json).expect("from_json"),
+            original
+        );
+    }
+
+    /// The offer a `setPrice` leaves, and the one a withdrawal leaves: none.
+    #[test]
+    fn should_round_trip_a_fee_share_offer_through_json() {
+        use crate::data_contract::config::fee_shares::{
+            ContractFeeShareOffer, ContractFeeShareOfferState,
+        };
+        use crate::serialization::JsonConvertible;
+
+        let original =
+            StateTransitionProofResult::VerifiedContractFeeShareOffer(ContractFeeShareOfferState {
+                contract_id: Identifier::new([0xab; 32]),
+                seller_id: Identifier::new([0xcd; 32]),
+                offer: Some(ContractFeeShareOffer {
+                    shares: 250_000,
+                    price_per_share: 9_007_199_254_740_993,
+                }),
+            });
+        let json = original.to_json().expect("to_json");
+        assert_eq!(
+            json,
+            json!({
+                "VerifiedContractFeeShareOffer": {
+                    "contractId": "CZ8YUVdk7znjrUmnb5n7kgySk9yRAsQDYmyCxzfSky9t",
+                    "sellerId": "ErNbLjU6E8tSbZH3REsMeTDP3Z8G52k6YedWwvBpAJ7v",
+                    "offer": {
+                        "shares": 250_000,
+                        "pricePerShare": "9007199254740993",
+                    },
+                },
+            })
+        );
+        assert_eq!(
+            StateTransitionProofResult::from_json(json).expect("from_json"),
+            original
+        );
+
+        let withdrawn =
+            StateTransitionProofResult::VerifiedContractFeeShareOffer(ContractFeeShareOfferState {
+                contract_id: Identifier::new([0xab; 32]),
+                seller_id: Identifier::new([0xcd; 32]),
+                offer: None,
+            });
+        let json = withdrawn.to_json().expect("to_json");
+        assert_eq!(json["VerifiedContractFeeShareOffer"]["offer"], json!(null));
+        assert_eq!(
+            StateTransitionProofResult::from_json(json).expect("from_json"),
+            withdrawn
+        );
+    }
+
+    /// The purchase of fee shares carries two holdings, an offer and two balances, each of
+    /// which travels as a string above what JavaScript holds exactly.
+    #[test]
+    fn should_round_trip_a_fee_share_purchase_through_json() {
+        use crate::data_contract::config::fee_shares::{
+            ContractFeeShareHolding, ContractFeeShareOffer, ContractFeeSharePurchaseState,
+        };
+        use crate::serialization::JsonConvertible;
+
+        let original = StateTransitionProofResult::VerifiedContractFeeSharePurchase(
+            ContractFeeSharePurchaseState {
+                contract_id: Identifier::new([0xab; 32]),
+                buyer_id: Identifier::new([0xcd; 32]),
+                buyer_holding: Some(ContractFeeShareHolding {
+                    shares: 250_000,
+                    settled_index: 12,
+                    unclaimed: 0,
+                }),
+                buyer_balance: 9_007_199_254_740_993,
+                seller_id: Identifier::new([0xef; 32]),
+                seller_holding: None,
+                seller_offer: Some(ContractFeeShareOffer {
+                    shares: 50_000,
+                    price_per_share: 1_000,
+                }),
+                seller_balance: Some(9_007_199_254_740_995),
+            },
+        );
+        let json = original.to_json().expect("to_json");
+        assert_eq!(
+            json,
+            json!({
+                "VerifiedContractFeeSharePurchase": {
+                    "contractId": "CZ8YUVdk7znjrUmnb5n7kgySk9yRAsQDYmyCxzfSky9t",
+                    "buyerId": "ErNbLjU6E8tSbZH3REsMeTDP3Z8G52k6YedWwvBpAJ7v",
+                    "buyerHolding": {
+                        "shares": 250_000,
+                        "settledIndex": 12,
+                        "unclaimed": 0,
+                    },
+                    "buyerBalance": "9007199254740993",
+                    "sellerId": Identifier::new([0xef; 32]),
+                    "sellerHolding": null,
+                    "sellerOffer": {
+                        "shares": 50_000,
+                        "pricePerShare": 1_000,
+                    },
+                    "sellerBalance": "9007199254740995",
+                },
+            })
+        );
+        assert_eq!(
+            StateTransitionProofResult::from_json(json).expect("from_json"),
+            original
+        );
+    }
+
     /// A pool balance must not convert through a pre-existing variant's `TryInto` impl.
     ///
     /// `derive_more::TryInto` writes one `TryFrom` per distinct field-type list and ORs every

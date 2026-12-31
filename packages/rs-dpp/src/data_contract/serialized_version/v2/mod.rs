@@ -49,7 +49,7 @@ impl DataContractInSerializationFormatV2 {
                     name.clone(),
                     DocumentTypeInSerializationFormat::try_from_document_type(
                         document_type.as_ref(),
-                        contract.schema_defs(),
+                        contract.contract_definitions(),
                         platform_version,
                     )?,
                 ))

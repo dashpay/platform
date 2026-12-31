@@ -22,10 +22,10 @@
 // failure-action semantics should add another value to one of those
 // fields rather than rename this file.
 
-mod contract_moderation_gate;
-mod moderator_fields;
+pub(in crate::execution::validation::state_transition::state_transitions::batch::transformer) mod contract_moderation_gate;
+pub(in crate::execution::validation::state_transition::state_transitions::batch::transformer) mod moderator_fields;
 pub(crate) mod property_constraint_aggregates;
-mod retraction;
+pub(in crate::execution::validation::state_transition::state_transitions::batch::transformer) mod retraction;
 
 use contract_moderation_gate::{BatchTransitionContractModerationGate, ContractModerationRefusal};
 use moderator_fields::judge_moderator_field_write;
@@ -36,13 +36,16 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use crate::error::execution::ExecutionError;
 use crate::error::Error;
+use crate::execution::validation::state_transition::authorization::TransitionForm;
 use crate::platform_types::platform::PlatformStateRef;
 use dpp::consensus::basic::document::{
     DataContractNotPresentError, DocumentTypePrivateError, InvalidDocumentTypeError,
 };
 use dpp::consensus::basic::value_error::ValueError;
 use dpp::consensus::basic::BasicError;
+use dpp::ProtocolError;
 
 use dpp::consensus::state::contract_moderation::ContractModerationCounterpartyRole;
 use dpp::consensus::state::document::document_not_found_error::DocumentNotFoundError;
@@ -75,12 +78,19 @@ use dpp::state_transition::batch_transition::batched_transition::document_purcha
 use dpp::state_transition::{StateTransitionHasUserFeeIncrease, StateTransitionOwned};
 use drive::state_transition_action::batch::batched_transition::document_transition::document_create_transition_action::DocumentCreateTransitionAction;
 use drive::state_transition_action::batch::batched_transition::document_transition::document_delete_transition_action::DocumentDeleteTransitionAction;
+use drive::state_transition_action::batch::batched_transition::document_transition::document_erase_transition_action::DocumentEraseTransitionAction;
 use drive::state_transition_action::batch::batched_transition::document_transition::document_index_only_delete_transition_action::DocumentIndexOnlyDeleteTransitionAction;
 use drive::state_transition_action::batch::batched_transition::document_transition::document_replace_transition_action::DocumentReplaceTransitionAction;
 use drive::state_transition_action::batch::BatchTransitionAction;
 use drive::state_transition_action::batch::v0::BatchTransitionActionV0;
 
-use crate::execution::validation::state_transition::batch::state::v0::fetch_documents::fetch_documents_for_transitions_knowing_contract_and_document_type;
+use crate::execution::validation::state_transition::batch::state::v0::fetch_documents::{
+    fetch_document_with_id_and_storage_flags,
+    fetch_documents_for_transitions_knowing_contract_and_document_type,
+};
+use crate::execution::validation::state_transition::state_transitions::batch::transformer::share_transition::transform_share_transitions_within_contract;
+use crate::execution::validation::state_transition::state_transitions::batch::transformer::v1::BatchTransitionDocumentTransformerV1;
+use dpp::data_contract::document_type::permissions::DocumentTypePermissionsGetters;
 use dpp::version::PlatformVersion;
 use drive::grovedb::TransactionArg;
 
@@ -88,6 +98,7 @@ use dpp::state_transition::batch_transition::batched_transition::document_replac
 use dpp::state_transition::batch_transition::batched_transition::document_transfer_transition::v0::v0_methods::DocumentTransferTransitionV0Methods;
 use dpp::state_transition::batch_transition::batched_transition::document_transition::{DocumentTransition, DocumentTransitionV0Methods};
 use dpp::state_transition::batch_transition::batched_transition::document_update_price_transition::v0::v0_methods::DocumentUpdatePriceTransitionV0Methods;
+use dpp::state_transition::batch_transition::batched_transition::share_transition::{ShareTransition, ShareTransitionV0Methods};
 use dpp::state_transition::batch_transition::batched_transition::token_transition::{TokenTransition, TokenTransitionV0Methods};
 use dpp::state_transition::batch_transition::document_base_transition::document_base_transition_trait::DocumentBaseTransitionAccessors;
 use dpp::state_transition::batch_transition::token_base_transition::v0::v0_methods::TokenBaseTransitionV0Methods;
@@ -121,22 +132,55 @@ use crate::execution::types::execution_operation::ValidationOperation;
 use crate::execution::types::state_transition_execution_context::{StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0};
 use crate::platform_types::platform_state::PlatformStateV0Methods;
 
+fn charge_bundle(
+    action_count: usize,
+    execution_context: &mut StateTransitionExecutionContext,
+    platform_version: &PlatformVersion,
+) -> Result<(), Error> {
+    execution_context.add_operation(ValidationOperation::PrecalculatedOperation(FeeResult {
+        processing_fee: compute_shielded_verification_fee(action_count, platform_version)?,
+        ..Default::default()
+    }));
+    Ok(())
+}
+
+// Only TokenPaymentInfo::V1 carries a shielded payment. Versions that do not
+// allow it reject it at the batch admission gate before reaching the transformer.
+fn charge_document_payment(
+    transition: &DocumentTransition,
+    execution_context: &mut StateTransitionExecutionContext,
+    platform_version: &PlatformVersion,
+) -> Result<(), Error> {
+    if let Some(payment) = transition
+        .base()
+        .token_payment_info_ref()
+        .as_ref()
+        .and_then(|info| info.shielded_payment())
+    {
+        charge_bundle(payment.actions.len(), execution_context, platform_version)?;
+    }
+    Ok(())
+}
+
 pub(in crate::execution::validation::state_transition::state_transitions::batch) trait BatchTransitionTransformerV0
 {
     fn try_into_action_v0(
         &self,
         platform: &PlatformStateRef,
         block_info: &BlockInfo,
+        form: TransitionForm,
         full_validation: bool,
         transaction: TransactionArg,
         execution_context: &mut StateTransitionExecutionContext,
     ) -> Result<ConsensusValidationResult<BatchTransitionAction>, Error>;
 }
 
-trait BatchTransitionInternalTransformerV0 {
+pub(in crate::execution::validation::state_transition::state_transitions::batch::transformer) trait BatchTransitionInternalTransformerV0
+{
     #[allow(clippy::too_many_arguments)]
     fn transform_document_transitions_within_contract_v0(
         platform: &PlatformStateRef,
+        form: TransitionForm,
         block_info: &BlockInfo,
         full_validation: bool,
         data_contract_id: &Identifier,
@@ -151,6 +195,7 @@ trait BatchTransitionInternalTransformerV0 {
     #[allow(clippy::too_many_arguments)]
     fn transform_document_transitions_within_document_type_v0(
         platform: &PlatformStateRef,
+        form: TransitionForm,
         block_info: &BlockInfo,
         full_validation: bool,
         data_contract_fetch_info: Arc<DataContractFetchInfo>,
@@ -166,6 +211,7 @@ trait BatchTransitionInternalTransformerV0 {
     #[allow(clippy::too_many_arguments)]
     fn transform_token_transitions_within_contract_v0(
         platform: &PlatformStateRef,
+        form: TransitionForm,
         data_contract_id: &Identifier,
         block_info: &BlockInfo,
         validate_against_state: bool,
@@ -206,6 +252,12 @@ trait BatchTransitionInternalTransformerV0 {
         execution_context: &mut StateTransitionExecutionContext,
         platform_version: &PlatformVersion,
     ) -> Result<ConsensusValidationResult<BatchedTransitionAction>, Error>;
+    /// Refuse a value nested deeper than the system allows before building the action.
+    fn document_transition_preamble_v0(
+        transition: &DocumentTransition,
+        owner_id: Identifier,
+        platform_version: &PlatformVersion,
+    ) -> Result<Option<ConsensusValidationResult<BatchedTransitionAction>>, Error>;
     fn find_replaced_document_v0<'a>(
         document_transition: &'a DocumentTransition,
         fetched_documents: &'a [Document],
@@ -233,6 +285,7 @@ impl BatchTransitionTransformerV0 for BatchTransition {
         &self,
         platform: &PlatformStateRef,
         block_info: &BlockInfo,
+        form: TransitionForm,
         validate_against_state: bool,
         transaction: TransactionArg,
         execution_context: &mut StateTransitionExecutionContext,
@@ -248,10 +301,27 @@ impl BatchTransitionTransformerV0 for BatchTransition {
         let mut token_transitions_by_contracts: BTreeMap<&Identifier, Vec<&TokenTransition>> =
             BTreeMap::new();
 
+        // The fee share items (`BatchedTransition::Share`). Edited in place: this body is every
+        // generation's, and decoding refuses a batch carrying one as not active on protocol
+        // versions up to 15 (`StateTransition::check_active_version`), so no batch a network
+        // takes there holds any, and a batch without one is transformed exactly as before.
+        let mut share_transitions_by_contracts: BTreeMap<Identifier, Vec<&ShareTransition>> =
+            BTreeMap::new();
+
         // We want to validate by contract, and then for each document type within a contract
         for transition in self.transitions_iter() {
             match transition {
                 BatchedTransitionRef::Document(document_transition) => {
+                    // Authorization verified every payment. Charged before contract lookup so a
+                    // paid refusal decided before the action is built (the moderation gate)
+                    // pays for it; a refusal without an action discards it.
+                    if form == TransitionForm::Split {
+                        charge_document_payment(
+                            document_transition,
+                            execution_context,
+                            platform_version,
+                        )?;
+                    }
                     let document_type = document_transition.base().document_type_name();
                     let data_contract_id = document_transition.base().data_contract_id_ref();
 
@@ -286,6 +356,10 @@ impl BatchTransitionTransformerV0 for BatchTransition {
                         }
                     }
                 }
+                BatchedTransitionRef::Share(share_transition) => share_transitions_by_contracts
+                    .entry(share_transition.data_contract_id())
+                    .or_default()
+                    .push(share_transition),
             }
         }
 
@@ -297,6 +371,7 @@ impl BatchTransitionTransformerV0 for BatchTransition {
                 |(data_contract_id, document_transitions_by_document_type)| {
                     Self::transform_document_transitions_within_contract_v0(
                         platform,
+                        form,
                         block_info,
                         validate_against_state,
                         data_contract_id,
@@ -318,6 +393,7 @@ impl BatchTransitionTransformerV0 for BatchTransition {
             .map(|(data_contract_id, token_transitions)| {
                 Self::transform_token_transitions_within_contract_v0(
                     platform,
+                    form,
                     data_contract_id,
                     block_info,
                     validate_against_state,
@@ -332,9 +408,31 @@ impl BatchTransitionTransformerV0 for BatchTransition {
             .collect::<Result<Vec<ConsensusValidationResult<Vec<BatchedTransitionAction>>>, Error>>(
             )?;
 
+        // After the documents and the tokens, by contract, as `prepare_batch_action` orders
+        // the members
+        let mut validation_result_shares = share_transitions_by_contracts
+            .iter()
+            .map(|(data_contract_id, share_transitions)| {
+                transform_share_transitions_within_contract(
+                    platform,
+                    data_contract_id,
+                    block_info,
+                    validate_against_state,
+                    owner_id,
+                    share_transitions,
+                    user_fee_increase,
+                    execution_context,
+                    transaction,
+                    platform_version,
+                )
+            })
+            .collect::<Result<Vec<ConsensusValidationResult<Vec<BatchedTransitionAction>>>, Error>>(
+            )?;
+
         let mut validation_results = validation_result_documents;
 
         validation_results.append(&mut validation_result_tokens);
+        validation_results.append(&mut validation_result_shares);
 
         let validation_result =
             ConsensusValidationResult::flatten(validation_results, platform_version)?;
@@ -385,6 +483,7 @@ impl BatchTransitionInternalTransformerV0 for BatchTransition {
     /// and its `_protocol_version_11` sibling for the regression pin.
     fn transform_token_transitions_within_contract_v0(
         platform: &PlatformStateRef,
+        form: TransitionForm,
         data_contract_id: &Identifier,
         block_info: &BlockInfo,
         validate_against_state: bool,
@@ -407,6 +506,15 @@ impl BatchTransitionInternalTransformerV0 for BatchTransition {
             )?
             .1
         else {
+            // With a contract, each token transformer includes verification even on
+            // failure. Only this exit skips the transformer. No fee settles without an action.
+            if form == TransitionForm::Split {
+                for token in token_transitions {
+                    if let Some(actions) = token.shielded_pool_actions() {
+                        charge_bundle(actions.len(), execution_context, platform_version)?;
+                    }
+                }
+            }
             return Ok(ConsensusValidationResult::new_with_error(
                 BasicError::DataContractNotPresentError(DataContractNotPresentError::new(
                     *data_contract_id,
@@ -438,6 +546,7 @@ impl BatchTransitionInternalTransformerV0 for BatchTransition {
     }
     fn transform_document_transitions_within_contract_v0(
         platform: &PlatformStateRef,
+        form: TransitionForm,
         block_info: &BlockInfo,
         validate_against_state: bool,
         data_contract_id: &Identifier,
@@ -513,7 +622,7 @@ impl BatchTransitionInternalTransformerV0 for BatchTransition {
             Some(ContractModerationRefusal {
                 refused,
                 passed,
-                retraction_bar,
+                bar: retraction_bar,
             }) => {
                 if passed.is_empty() {
                     // Everything was refused (the batch is never empty)
@@ -529,6 +638,7 @@ impl BatchTransitionInternalTransformerV0 for BatchTransition {
             .map(|(document_type_name, document_transitions)| {
                 Self::transform_document_transitions_within_document_type_v0(
                     platform,
+                    form,
                     block_info,
                     validate_against_state,
                     data_contract_fetch_info.clone(),
@@ -553,6 +663,7 @@ impl BatchTransitionInternalTransformerV0 for BatchTransition {
 
     fn transform_document_transitions_within_document_type_v0(
         platform: &PlatformStateRef,
+        form: TransitionForm,
         block_info: &BlockInfo,
         validate_against_state: bool,
         data_contract_fetch_info: Arc<DataContractFetchInfo>,
@@ -610,45 +721,139 @@ impl BatchTransitionInternalTransformerV0 for BatchTransition {
         // — but only when `transform_into_action: 1`. On v0 it forces
         // `epoch=None` (zero cost) and skips `add_operation`, matching
         // pre-PR exactly.
-        let fetched_documents_validation_result =
-            fetch_documents_for_transitions_knowing_contract_and_document_type(
-                platform.drive,
-                data_contract,
-                document_type,
-                replace_and_transfer_transitions.as_slice(),
-                &block_info.epoch,
-                execution_context,
-                transaction,
-                platform_version,
-            )?;
+        //
+        // The per-document generation 1 (`transform_into_action` 3, protocol version 16)
+        // writes a replace on a type with `permissions` in the stored owner's name, and one not
+        // signed by the owner leaves the storage with whoever holds it: on such a type each
+        // document is fetched by id with its storage flags, which name the holder, instead.
+        // It reads no document of an indexOnly type at all. Every earlier version fetches as
+        // before.
+        let per_document_generation = platform_version
+            .drive_abci
+            .validation_and_processing
+            .state_transitions
+            .batch_state_transition
+            .transform_into_action;
+        // Chosen with the per-document generation itself, so a new generation names both
+        let (fetches_stored_documents, reads_storage_holders) = match per_document_generation {
+            // The constants every version selecting these generations always had
+            0..=2 => (true, false),
+            // An indexOnly type keeps no rows, and Drive fails a read of one by id. The
+            // per-document generation 1 refuses every transition that needs such a row, so
+            // none is read.
+            3 => (
+                !document_type.index_only(),
+                document_type.permissions().is_some(),
+            ),
+            version => {
+                return Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
+                    method: "documents batch transition: transform_document_transition".to_string(),
+                    known_versions: vec![0, 1, 2, 3],
+                    received: version,
+                }))
+            }
+        };
+        let (replaced_documents, storage_holders) = if !fetches_stored_documents {
+            (Vec::new(), BTreeMap::new())
+        } else if reads_storage_holders {
+            let mut replaced_documents = Vec::with_capacity(replace_and_transfer_transitions.len());
+            let mut storage_holders = BTreeMap::new();
+            for transition in &replace_and_transfer_transitions {
+                let Some((document, storage_flags)) = fetch_document_with_id_and_storage_flags(
+                    platform.drive,
+                    data_contract,
+                    document_type,
+                    transition.base().id(),
+                    &block_info.epoch,
+                    execution_context,
+                    transaction,
+                    platform_version,
+                )?
+                else {
+                    continue;
+                };
+                storage_holders.insert(
+                    document.id(),
+                    storage_flags
+                        .and_then(|flags| flags.owner_id().copied())
+                        .map(Identifier::from),
+                );
+                replaced_documents.push(document);
+            }
+            (replaced_documents, storage_holders)
+        } else {
+            let fetched_documents_validation_result =
+                fetch_documents_for_transitions_knowing_contract_and_document_type(
+                    platform.drive,
+                    data_contract,
+                    document_type,
+                    replace_and_transfer_transitions.as_slice(),
+                    &block_info.epoch,
+                    execution_context,
+                    transaction,
+                    platform_version,
+                )?;
 
-        if !fetched_documents_validation_result.is_valid() {
-            return Ok(ConsensusValidationResult::new_with_errors(
-                fetched_documents_validation_result.errors,
-            ));
-        }
+            if !fetched_documents_validation_result.is_valid() {
+                return Ok(ConsensusValidationResult::new_with_errors(
+                    fetched_documents_validation_result.errors,
+                ));
+            }
 
-        let replaced_documents = fetched_documents_validation_result.into_data()?;
+            (
+                fetched_documents_validation_result.into_data()?,
+                BTreeMap::new(),
+            )
+        };
 
         Ok(if !dry_run {
             let document_transition_actions_validation_result = document_transitions
                 .iter()
                 .map(|transition| {
-                    // we validate every transition in this document type
-                    Self::transform_document_transition_v0(
-                        platform.drive,
-                        transaction,
-                        validate_against_state,
-                        block_info,
-                        data_contract_fetch_info.clone(),
-                        transition,
-                        &replaced_documents,
-                        user_fee_increase,
-                        owner_id,
-                        retraction_bar,
-                        execution_context,
-                        platform_version,
-                    )
+                    // The legacy form charges only on entry to per-document processing.
+                    // Both generations run the same preamble before any metered work.
+                    if form == TransitionForm::Legacy {
+                        charge_document_payment(transition, execution_context, platform_version)?;
+                    }
+                    // we validate every transition in this document type, by the per-document
+                    // generation `transform_into_action` selects
+                    match per_document_generation {
+                        0..=2 => Self::transform_document_transition_v0(
+                            platform.drive,
+                            transaction,
+                            validate_against_state,
+                            block_info,
+                            data_contract_fetch_info.clone(),
+                            transition,
+                            &replaced_documents,
+                            user_fee_increase,
+                            owner_id,
+                            retraction_bar,
+                            execution_context,
+                            platform_version,
+                        ),
+                        3 => Self::transform_document_transition_v1(
+                            platform.drive,
+                            transaction,
+                            validate_against_state,
+                            block_info,
+                            data_contract_fetch_info.clone(),
+                            transition,
+                            &replaced_documents,
+                            &storage_holders,
+                            user_fee_increase,
+                            owner_id,
+                            retraction_bar,
+                            execution_context,
+                            platform_version,
+                        ),
+                        version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
+                            method: "documents batch transition: transform_document_transition"
+                                .to_string(),
+                            known_versions: vec![0, 1, 2, 3],
+                            received: version,
+                        })),
+                    }
                 })
                 .collect::<Result<Vec<ConsensusValidationResult<BatchedTransitionAction>>, Error>>(
                 )?;
@@ -917,50 +1122,38 @@ impl BatchTransitionInternalTransformerV0 for BatchTransition {
         execution_context: &mut StateTransitionExecutionContext,
         platform_version: &PlatformVersion,
     ) -> Result<ConsensusValidationResult<BatchedTransitionAction>, Error> {
-        // A token cost paid out of the token's shielded pool carries an Orchard bundle whose
-        // Halo 2 verification and per-action work GroveDB cannot meter: charged here, before
-        // anything can fail, so CheckTx admission and block execution price it identically and
-        // a rejected document still pays for the proof it made the validators check.
-        //
-        // Inert on protocol versions 1 through 13, which select this shared transformer body
-        // through `transform_into_action` 0 and 1: only a `TokenPaymentInfo::V1` carries a
-        // shielded payment at all, and a batch holding a document whose payment info carries one
-        // is refused unpaid at the batch's `is_allowed` gate, which runs before the transformer,
-        // so this charge is never reached and no fee moves there.
-        if let Some(payment) = transition
-            .base()
-            .token_payment_info_ref()
-            .as_ref()
-            .and_then(|token_payment_info| token_payment_info.shielded_payment())
+        if let Some(refusal) =
+            Self::document_transition_preamble_v0(transition, owner_id, platform_version)?
         {
-            execution_context.add_operation(ValidationOperation::PrecalculatedOperation(
-                FeeResult {
-                    processing_fee: compute_shielded_verification_fee(
-                        payment.actions.len(),
-                        platform_version,
-                    )?,
-                    ..Default::default()
-                },
-            ));
-        }
-
-        if let Some(max_depth) = platform_version.system_limits.max_document_value_depth {
-            if let Some(actual_depth) = transition.first_data_depth_exceeding(max_depth as usize) {
-                return Self::failed_per_transition_action(
-                    transition.base(),
-                    owner_id,
-                    vec![ConsensusError::BasicError(BasicError::ValueError(
-                        ValueError::new_from_string(format!(
-                            "document value depth {actual_depth} exceeds system maximum {max_depth}"
-                        )),
-                    ))],
-                    platform_version,
-                );
-            }
+            return Ok(refusal);
         }
 
         match transition {
             DocumentTransition::Create(document_create_transition) => {
+                // A type summing a property it lists as transient, which registration refuses
+                // from protocol version 15 and a contract registered earlier may hold: its
+                // documents are stored without the value, so a create, contested or not, would
+                // reach Drive with nothing for the type's sums to read. Refused with the error
+                // registration refuses the type with, before anything is written. Edited in
+                // place: the method's gate, `validate_no_transient_summed_property`, is `None`
+                // before protocol version 15, so it refuses nothing there
+                if let Ok(document_type) = data_contract_fetch_info
+                    .contract
+                    .document_type_for_name(document_create_transition.base().document_type_name())
+                {
+                    match document_type.validate_no_transient_summed_property(platform_version) {
+                        Ok(()) => {}
+                        Err(ProtocolError::ConsensusError(error)) => {
+                            return Self::failed_per_transition_action(
+                                document_create_transition.base(),
+                                owner_id,
+                                vec![*error],
+                                platform_version,
+                            );
+                        }
+                        Err(error) => return Err(error.into()),
+                    }
+                }
                 let (mut document_create_action, fee_result) = DocumentCreateTransitionAction::try_from_document_borrowed_create_transition_with_contract_lookup(
                     drive, owner_id, transaction,
                     document_create_transition, block_info, user_fee_increase, |_identifier| {
@@ -977,6 +1170,7 @@ impl BatchTransitionInternalTransformerV0 for BatchTransition {
                     &data_contract_fetch_info.contract,
                     &mut document_create_action,
                     owner_id,
+                    None,
                     block_info,
                     execution_context,
                     transaction,
@@ -1087,7 +1281,9 @@ impl BatchTransitionInternalTransformerV0 for BatchTransition {
                         original_document,
                         owner_id,
                         bar,
-                    ) {
+                        execution_context,
+                        platform_version,
+                    )? {
                         return Self::failed_per_transition_action(
                             document_replace_transition.base(),
                             owner_id,
@@ -1104,6 +1300,7 @@ impl BatchTransitionInternalTransformerV0 for BatchTransition {
                     &data_contract_fetch_info.contract,
                     &mut document_replace_action,
                     owner_id,
+                    None,
                     block_info,
                     execution_context,
                     transaction,
@@ -1135,6 +1332,18 @@ impl BatchTransitionInternalTransformerV0 for BatchTransition {
             }
             DocumentTransition::Delete(document_delete_transition) => {
                 let (batched_action, fee_result) = DocumentDeleteTransitionAction::try_from_document_borrowed_delete_transition_with_contract_lookup(document_delete_transition, owner_id, user_fee_increase, |_identifier| {
+                    Ok(data_contract_fetch_info.clone())
+                })?;
+
+                execution_context
+                    .add_operation(ValidationOperation::PrecalculatedOperation(fee_result));
+
+                Ok(batched_action)
+            }
+            // Protocols through 14 publish no erase bounds, so their accepted batches
+            // never reach this arm.
+            DocumentTransition::Erase(document_erase_transition) => {
+                let (batched_action, fee_result) = DocumentEraseTransitionAction::try_from_document_borrowed_erase_transition_with_contract_lookup(document_erase_transition, owner_id, user_fee_increase, |_identifier| {
                     Ok(data_contract_fetch_info.clone())
                 })?;
 
@@ -1448,6 +1657,29 @@ impl BatchTransitionInternalTransformerV0 for BatchTransition {
                 Ok(document_purchase_action)
             }
         }
+    }
+
+    fn document_transition_preamble_v0(
+        transition: &DocumentTransition,
+        owner_id: Identifier,
+        platform_version: &PlatformVersion,
+    ) -> Result<Option<ConsensusValidationResult<BatchedTransitionAction>>, Error> {
+        if let Some(max_depth) = platform_version.system_limits.max_document_value_depth {
+            if let Some(actual_depth) = transition.first_data_depth_exceeding(max_depth as usize) {
+                return Self::failed_per_transition_action(
+                    transition.base(),
+                    owner_id,
+                    vec![ConsensusError::BasicError(BasicError::ValueError(
+                        ValueError::new_from_string(format!(
+                            "document value depth {actual_depth} exceeds system maximum {max_depth}"
+                        )),
+                    ))],
+                    platform_version,
+                )
+                .map(Some);
+            }
+        }
+        Ok(None)
     }
 
     fn find_replaced_document_v0<'a>(

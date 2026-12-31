@@ -5,38 +5,54 @@ use crate::metrics::{abci_response_code_metric_label, query_duration_metric};
 use crate::platform_types::platform::Platform;
 use crate::platform_types::platform_state::PlatformState;
 use crate::platform_types::platform_state::PlatformStateV0Methods;
+use crate::platform_types::state_transition_execution_proofs::{
+    ProofOfStateAtBlock, RegistrationLease, RegistrationRefused, StateTransitionExecutionProofs,
+    StateTransitionHash,
+};
 use crate::query::QueryValidationResult;
 use crate::rpc::core::DefaultCoreRPC;
 use crate::utils::spawn_blocking_task_with_name_if_supported;
 use async_trait::async_trait;
 use dapi_grpc::drive::v0::drive_internal_server::DriveInternal;
-use dapi_grpc::drive::v0::{GetProofsRequest, GetProofsResponse};
+use dapi_grpc::drive::v0::get_state_transition_execution_proof_response::StateAtBlock;
+use dapi_grpc::drive::v0::{
+    GetProofsRequest, GetProofsResponse, GetStateTransitionExecutionProofRequest,
+    GetStateTransitionExecutionProofResponse, RegisterStateTransitionExecutionProofRequest,
+    RegisterStateTransitionExecutionProofResponse, UnregisterStateTransitionExecutionProofRequest,
+    UnregisterStateTransitionExecutionProofResponse,
+};
 use dapi_grpc::platform::v0::get_path_elements_request;
 use dapi_grpc::platform::v0::platform_server::Platform as PlatformService;
 use dapi_grpc::platform::v0::{
     BroadcastStateTransitionRequest, BroadcastStateTransitionResponse, GetAddressInfoRequest,
     GetAddressInfoResponse, GetAddressesBranchStateRequest, GetAddressesBranchStateResponse,
-    GetAddressesInfosRequest, GetAddressesInfosResponse, GetAddressesTrunkStateRequest,
-    GetAddressesTrunkStateResponse, GetBlocksRequest, GetBlocksResponse, GetConsensusParamsRequest,
-    GetConsensusParamsResponse, GetContestedResourceIdentityVotesRequest,
-    GetContestedResourceIdentityVotesResponse, GetContestedResourceVoteStateRequest,
-    GetContestedResourceVoteStateResponse, GetContestedResourceVotersForIdentityRequest,
-    GetContestedResourceVotersForIdentityResponse, GetContestedResourcesRequest,
-    GetContestedResourcesResponse, GetContractDocumentRemovalsRequest,
-    GetContractDocumentRemovalsResponse, GetContractFeePotsRequest, GetContractFeePotsResponse,
-    GetContractGroupInfoRequest, GetContractGroupInfoResponse, GetContractGroupMembersRequest,
-    GetContractGroupMembersResponse, GetContractGroupsForContractRequest,
-    GetContractGroupsForContractResponse, GetContractModerationActionCountsRequest,
-    GetContractModerationActionCountsResponse, GetContractModerationEntriesRequest,
-    GetContractModerationEntriesResponse, GetContractModerationStatusRequest,
-    GetContractModerationStatusResponse, GetContractTeamActionSignersRequest,
-    GetContractTeamActionSignersResponse, GetContractTeamActionsRequest,
-    GetContractTeamActionsResponse, GetCurrentQuorumsInfoRequest, GetCurrentQuorumsInfoResponse,
-    GetDataContractHistoryRequest, GetDataContractHistoryResponse, GetDataContractRequest,
-    GetDataContractResponse, GetDataContractsByRangeRequest, GetDataContractsLatestVersionsRequest,
-    GetDataContractsLatestVersionsResponse, GetDataContractsRequest, GetDataContractsResponse,
-    GetDocumentHistoryRequest, GetDocumentHistoryResponse, GetDocumentsRequest,
-    GetDocumentsResponse, GetEpochsInfoRequest, GetEpochsInfoResponse,
+    GetAddressesInfosRequest, GetAddressesInfosResponse, GetAddressesPublicKeysRequest,
+    GetAddressesPublicKeysResponse, GetAddressesTrunkStateRequest, GetAddressesTrunkStateResponse,
+    GetAssetLockOutpointInfoRequest, GetAssetLockOutpointInfoResponse, GetBlocksRequest,
+    GetBlocksResponse, GetConsensusParamsRequest, GetConsensusParamsResponse,
+    GetContestedResourceIdentityVotesRequest, GetContestedResourceIdentityVotesResponse,
+    GetContestedResourceVoteStateRequest, GetContestedResourceVoteStateResponse,
+    GetContestedResourceVotersForIdentityRequest, GetContestedResourceVotersForIdentityResponse,
+    GetContestedResourcesRequest, GetContestedResourcesResponse,
+    GetContractDocumentRemovalsRequest, GetContractDocumentRemovalsResponse,
+    GetContractFeePotsRequest, GetContractFeePotsResponse, GetContractFeeShareHoldersRequest,
+    GetContractFeeShareHoldersResponse, GetContractFeeShareHoldingRequest,
+    GetContractFeeShareHoldingResponse, GetContractFeeShareOffersRequest,
+    GetContractFeeShareOffersResponse, GetContractGroupInfoRequest, GetContractGroupInfoResponse,
+    GetContractGroupMembersRequest, GetContractGroupMembersResponse,
+    GetContractGroupsForContractRequest, GetContractGroupsForContractResponse,
+    GetContractModerationActionCountsRequest, GetContractModerationActionCountsResponse,
+    GetContractModerationEntriesRequest, GetContractModerationEntriesResponse,
+    GetContractModerationStatusRequest, GetContractModerationStatusResponse,
+    GetContractTeamActionSignersRequest, GetContractTeamActionSignersResponse,
+    GetContractTeamActionsRequest, GetContractTeamActionsResponse, GetCurrentQuorumsInfoRequest,
+    GetCurrentQuorumsInfoResponse, GetDataContractHistoryRequest, GetDataContractHistoryResponse,
+    GetDataContractRequest, GetDataContractResponse, GetDataContractsByRangeRequest,
+    GetDataContractsLatestVersionsRequest, GetDataContractsLatestVersionsResponse,
+    GetDataContractsRequest, GetDataContractsResponse, GetDocumentHistoryRequest,
+    GetDocumentHistoryResponse, GetDocumentsRequest, GetDocumentsResponse,
+    GetEmergencySwitchFlipsRequest, GetEmergencySwitchFlipsResponse, GetEmergencySwitchesRequest,
+    GetEmergencySwitchesResponse, GetEpochsInfoRequest, GetEpochsInfoResponse,
     GetEvonodesProposedEpochBlocksByIdsRequest, GetEvonodesProposedEpochBlocksByRangeRequest,
     GetEvonodesProposedEpochBlocksResponse, GetFinalizedEpochInfosRequest,
     GetFinalizedEpochInfosResponse, GetGroupActionSignersRequest, GetGroupActionSignersResponse,
@@ -76,9 +92,11 @@ use dapi_grpc::platform::v0::{
     GetTokenStatusesRequest, GetTokenStatusesResponse, GetTokenTotalSupplyRequest,
     GetTokenTotalSupplyResponse, GetTotalCreditsInPlatformRequest,
     GetTotalCreditsInPlatformResponse, GetVotePollsByEndDateRequest, GetVotePollsByEndDateResponse,
-    GetYesNoVotePollStateRequest, GetYesNoVotePollStateResponse,
-    WaitForStateTransitionResultRequest, WaitForStateTransitionResultResponse,
+    GetYesNoVotePollStateRequest, GetYesNoVotePollStateResponse, SubscribeToEventsRequest,
+    SubscribeToEventsResponse, WaitForStateTransitionResultRequest,
+    WaitForStateTransitionResultResponse,
 };
+use dapi_grpc::tonic::codegen::BoxStream;
 use dapi_grpc::tonic::{Code, Request, Response, Status};
 use dpp::version::PlatformVersion;
 use drive::error::drive::DriveError as DriveInternalError;
@@ -98,6 +116,13 @@ const MAX_PATH_QUERY_BYTES: usize = 64 * 1024;
 /// sees a transport error instead of the original status and may retry it on other nodes.
 /// A message can echo a request field of any length, such as a document type name.
 const MAX_STATUS_MESSAGE_BYTES: usize = 1024;
+/// How long a query waits before it checks again that the platform state and the committed
+/// Drive state are of the same block.
+const COMMITTED_STATE_WAIT_INTERVAL: Duration = Duration::from_millis(10);
+/// How many times one query waits, 4 seconds in total, before it is refused. This stays well
+/// under the default 10 second request timeout of the clients, so they get the error and can
+/// retry on another node.
+const MAX_COMMITTED_STATE_WAITS: usize = 400;
 
 /// Service to handle platform queries
 pub struct QueryService {
@@ -121,7 +146,7 @@ impl QueryService {
         &self,
         request: Request<RQ>,
         query_method: QueryMethod<RQ, RS>,
-        endpoint_name: &str,
+        endpoint_name: &'static str,
     ) -> Result<Response<RS>, Status>
     where
         RS: Clone + Send + 'static,
@@ -137,6 +162,7 @@ impl QueryService {
             let query_request = request.into_inner();
 
             let mut query_counter = 0;
+            let mut wait_counter = 0;
 
             loop {
                 let platform_state = platform.state.load();
@@ -151,36 +177,27 @@ impl QueryService {
                 // them could lead to data races. `committed_block_height_guard` counter that represents
                 // the latest the height of latest committed Drive state and logic bellow ensures
                 // that query is executed only after/before both states are updated.
-                let mut needs_restart = false;
+                let committed_block_height_guard = platform
+                    .committed_block_height_guard
+                    .load(Ordering::Relaxed);
 
-                loop {
-                    let committed_block_height_guard = platform
-                        .committed_block_height_guard
-                        .load(Ordering::Relaxed);
-                    let mut counter = 0;
-                    if platform_state.last_committed_block_height() == committed_block_height_guard
-                    {
-                        break;
-                    } else {
-                        counter += 1;
-                        sleep(Duration::from_millis(10))
+                if platform_state.last_committed_block_height() != committed_block_height_guard {
+                    if wait_counter >= MAX_COMMITTED_STATE_WAITS {
+                        tracing::warn!(
+                            endpoint_name,
+                            state_block_height = platform_state.last_committed_block_height(),
+                            committed_block_height = committed_block_height_guard,
+                            "query refused: the platform state and the committed Drive state \
+                             stayed at different blocks",
+                        );
+                        return Err(query_error_into_status(QueryError::NotServiceable(
+                            "platform is saturated (did not attempt query)".to_string(),
+                        )));
                     }
 
-                    // We try for up to 1 second
-                    if counter >= 100 {
-                        query_counter += 1;
-                        needs_restart = true;
-                        break;
-                    }
-                }
-
-                if query_counter > 3 {
-                    return Err(query_error_into_status(QueryError::NotServiceable(
-                        "platform is saturated (did not attempt query)".to_string(),
-                    )));
-                }
-
-                if needs_restart {
+                    // The loaded state may be the outdated one, so it is loaded again after the wait
+                    wait_counter += 1;
+                    sleep(COMMITTED_STATE_WAIT_INTERVAL);
                     continue;
                 }
 
@@ -279,6 +296,16 @@ fn respond_with_unimplemented<RS>(name: &str) -> Result<Response<RS>, Status> {
 
 #[async_trait]
 impl PlatformService for QueryService {
+    // Served by DAPI from the Tenderdash block store, not by Drive.
+    type subscribeToEventsStream = BoxStream<SubscribeToEventsResponse>;
+
+    async fn subscribe_to_events(
+        &self,
+        _request: Request<SubscribeToEventsRequest>,
+    ) -> Result<Response<Self::subscribeToEventsStream>, Status> {
+        respond_with_unimplemented("subscribe_to_events")
+    }
+
     async fn broadcast_state_transition(
         &self,
         _request: Request<BroadcastStateTransitionRequest>,
@@ -378,6 +405,18 @@ impl PlatformService for QueryService {
             request,
             Platform::<DefaultCoreRPC>::query_balance_and_revision,
             "get_identity_balance_and_revision",
+        )
+        .await
+    }
+
+    async fn get_asset_lock_outpoint_info(
+        &self,
+        request: Request<GetAssetLockOutpointInfoRequest>,
+    ) -> Result<Response<GetAssetLockOutpointInfoResponse>, Status> {
+        self.handle_blocking_query(
+            request,
+            Platform::<DefaultCoreRPC>::query_asset_lock_outpoint_info,
+            "get_asset_lock_outpoint_info",
         )
         .await
     }
@@ -534,6 +573,42 @@ impl PlatformService for QueryService {
             request,
             Platform::<DefaultCoreRPC>::query_contract_fee_pots,
             "get_contract_fee_pots",
+        )
+        .await
+    }
+
+    async fn get_contract_fee_share_holding(
+        &self,
+        request: Request<GetContractFeeShareHoldingRequest>,
+    ) -> Result<Response<GetContractFeeShareHoldingResponse>, Status> {
+        self.handle_blocking_query(
+            request,
+            Platform::<DefaultCoreRPC>::query_contract_fee_share_holding,
+            "get_contract_fee_share_holding",
+        )
+        .await
+    }
+
+    async fn get_contract_fee_share_holders(
+        &self,
+        request: Request<GetContractFeeShareHoldersRequest>,
+    ) -> Result<Response<GetContractFeeShareHoldersResponse>, Status> {
+        self.handle_blocking_query(
+            request,
+            Platform::<DefaultCoreRPC>::query_contract_fee_share_holders,
+            "get_contract_fee_share_holders",
+        )
+        .await
+    }
+
+    async fn get_contract_fee_share_offers(
+        &self,
+        request: Request<GetContractFeeShareOffersRequest>,
+    ) -> Result<Response<GetContractFeeShareOffersResponse>, Status> {
+        self.handle_blocking_query(
+            request,
+            Platform::<DefaultCoreRPC>::query_contract_fee_share_offers,
+            "get_contract_fee_share_offers",
         )
         .await
     }
@@ -774,6 +849,30 @@ impl PlatformService for QueryService {
             request,
             Platform::<DefaultCoreRPC>::query_masternode_yes_no_vote,
             "get_masternode_yes_no_vote",
+        )
+        .await
+    }
+
+    async fn get_emergency_switches(
+        &self,
+        request: Request<GetEmergencySwitchesRequest>,
+    ) -> Result<Response<GetEmergencySwitchesResponse>, Status> {
+        self.handle_blocking_query(
+            request,
+            Platform::<DefaultCoreRPC>::query_emergency_switches,
+            "get_emergency_switches",
+        )
+        .await
+    }
+
+    async fn get_emergency_switch_flips(
+        &self,
+        request: Request<GetEmergencySwitchFlipsRequest>,
+    ) -> Result<Response<GetEmergencySwitchFlipsResponse>, Status> {
+        self.handle_blocking_query(
+            request,
+            Platform::<DefaultCoreRPC>::query_emergency_switch_flips,
+            "get_emergency_switch_flips",
         )
         .await
     }
@@ -1066,6 +1165,18 @@ impl PlatformService for QueryService {
         .await
     }
 
+    async fn get_addresses_public_keys(
+        &self,
+        request: Request<GetAddressesPublicKeysRequest>,
+    ) -> Result<Response<GetAddressesPublicKeysResponse>, Status> {
+        self.handle_blocking_query(
+            request,
+            Platform::<DefaultCoreRPC>::query_addresses_public_keys,
+            "get_addresses_public_keys",
+        )
+        .await
+    }
+
     async fn get_addresses_trunk_state(
         &self,
         request: Request<GetAddressesTrunkStateRequest>,
@@ -1212,6 +1323,111 @@ impl DriveInternal for QueryService {
         )
         .await
     }
+
+    async fn register_state_transition_execution_proof(
+        &self,
+        request: Request<RegisterStateTransitionExecutionProofRequest>,
+    ) -> Result<Response<RegisterStateTransitionExecutionProofResponse>, Status> {
+        register_state_transition_execution_proof(
+            &self.platform.state_transition_execution_proofs,
+            request.get_ref(),
+        )
+        .map(Response::new)
+    }
+
+    async fn unregister_state_transition_execution_proof(
+        &self,
+        request: Request<UnregisterStateTransitionExecutionProofRequest>,
+    ) -> Result<Response<UnregisterStateTransitionExecutionProofResponse>, Status> {
+        unregister_state_transition_execution_proof(
+            &self.platform.state_transition_execution_proofs,
+            request.get_ref(),
+        )
+        .map(Response::new)
+    }
+
+    async fn get_state_transition_execution_proof(
+        &self,
+        request: Request<GetStateTransitionExecutionProofRequest>,
+    ) -> Result<Response<GetStateTransitionExecutionProofResponse>, Status> {
+        get_state_transition_execution_proof(
+            &self.platform.state_transition_execution_proofs,
+            request.get_ref(),
+        )
+        .map(Response::new)
+    }
+}
+
+/// Registers a state transition for an execution proof. `RESOURCE_EXHAUSTED` when Drive holds
+/// as many registrations as it keeps.
+fn register_state_transition_execution_proof(
+    proofs: &StateTransitionExecutionProofs,
+    request: &RegisterStateTransitionExecutionProofRequest,
+) -> Result<RegisterStateTransitionExecutionProofResponse, Status> {
+    let hash = state_transition_hash(&request.state_transition_hash)?;
+    let lease = registration_lease(&request.lease)?;
+
+    proofs
+        .register(hash, lease)
+        .map_err(|refused| match refused {
+            RegistrationRefused::TooManyRegistered => Status::resource_exhausted(
+                "too many state transitions are registered for an execution proof",
+            ),
+            RegistrationRefused::LeaseReleased => Status::failed_precondition(
+                "the registration lease was released already; register with a new lease",
+            ),
+        })?;
+
+    Ok(RegisterStateTransitionExecutionProofResponse {})
+}
+
+/// Releases one registration of a state transition for an execution proof.
+fn unregister_state_transition_execution_proof(
+    proofs: &StateTransitionExecutionProofs,
+    request: &UnregisterStateTransitionExecutionProofRequest,
+) -> Result<UnregisterStateTransitionExecutionProofResponse, Status> {
+    let hash = state_transition_hash(&request.state_transition_hash)?;
+    let lease = registration_lease(&request.lease)?;
+
+    proofs.unregister(&hash, &lease);
+
+    Ok(UnregisterStateTransitionExecutionProofResponse {})
+}
+
+/// The execution proof Drive made for a state transition, both sides absent when it has none.
+fn get_state_transition_execution_proof(
+    proofs: &StateTransitionExecutionProofs,
+    request: &GetStateTransitionExecutionProofRequest,
+) -> Result<GetStateTransitionExecutionProofResponse, Status> {
+    let hash = state_transition_hash(&request.state_transition_hash)?;
+
+    let proof = proofs.get(&hash);
+    let state_at_block = |state: &ProofOfStateAtBlock| StateAtBlock {
+        proof: Some(state.proof.clone()),
+        metadata: Some(state.metadata.clone()),
+    };
+
+    Ok(GetStateTransitionExecutionProofResponse {
+        before: proof.as_deref().map(|proof| state_at_block(&proof.before)),
+        after: proof.as_deref().map(|proof| state_at_block(&proof.after)),
+    })
+}
+
+/// The hash a state transition is registered and fetched by, which is 32 bytes.
+fn state_transition_hash(bytes: &[u8]) -> Result<StateTransitionHash, Status> {
+    bytes.try_into().map_err(|_| {
+        Status::invalid_argument(format!(
+            "state_transition_hash must be 32 bytes, got {}",
+            bytes.len()
+        ))
+    })
+}
+
+/// The lease a registration is held by, which is 16 bytes.
+fn registration_lease(bytes: &[u8]) -> Result<RegistrationLease, Status> {
+    bytes.try_into().map_err(|_| {
+        Status::invalid_argument(format!("lease must be 16 bytes, got {}", bytes.len()))
+    })
 }
 
 fn query_error_into_status(error: QueryError) -> Status {
@@ -1231,8 +1447,18 @@ fn query_error_into_status(error: QueryError) -> Status {
         error @ QueryError::Drive(DriveError::Drive(DriveInternalError::VersionNotActive {
             ..
         })) => Status::invalid_argument(bounded_message(error.to_string())),
-        // A request this node cannot decode, or a request version it does not serve, may be
-        // one a newer node serves, so these stay retryable on another node.
+        // A request version below the ones the current protocol version serves was retired by
+        // a protocol upgrade. The versions served depend only on the protocol version, which
+        // every node at this height shares, so no other node serves it either: the refusal is
+        // the request's to change, and must not get this node banned by a client older than
+        // the network.
+        error @ QueryError::UnsupportedQueryVersion(_, min_version, _, _, given)
+            if given < min_version =>
+        {
+            Status::invalid_argument(bounded_message(error.to_string()))
+        }
+        // A request this node cannot decode, or a request version above the ones it serves,
+        // may be one a newer node serves, so these stay retryable on another node.
         _ => {
             tracing::error!("unexpected query error: {:?}", error);
 
@@ -1332,6 +1558,259 @@ mod tests {
     use super::*;
     use dapi_grpc::platform::v0::get_path_elements_request::GetPathElementsRequestV0;
 
+    mod state_transition_execution_proofs {
+        use super::*;
+        use crate::platform_types::state_transition_execution_proofs::{
+            StateTransitionExecutionProof, MAX_REGISTERED_STATE_TRANSITIONS,
+        };
+        use dapi_grpc::platform::v0::{Proof, ResponseMetadata};
+
+        fn register(
+            proofs: &StateTransitionExecutionProofs,
+            hash: Vec<u8>,
+            lease: Vec<u8>,
+        ) -> Result<(), Status> {
+            register_state_transition_execution_proof(
+                proofs,
+                &RegisterStateTransitionExecutionProofRequest {
+                    state_transition_hash: hash,
+                    lease,
+                },
+            )
+            .map(|_| ())
+        }
+
+        fn unregister(
+            proofs: &StateTransitionExecutionProofs,
+            hash: Vec<u8>,
+            lease: Vec<u8>,
+        ) -> Result<(), Status> {
+            unregister_state_transition_execution_proof(
+                proofs,
+                &UnregisterStateTransitionExecutionProofRequest {
+                    state_transition_hash: hash,
+                    lease,
+                },
+            )
+            .map(|_| ())
+        }
+
+        fn get(
+            proofs: &StateTransitionExecutionProofs,
+            hash: Vec<u8>,
+        ) -> Result<GetStateTransitionExecutionProofResponse, Status> {
+            get_state_transition_execution_proof(
+                proofs,
+                &GetStateTransitionExecutionProofRequest {
+                    state_transition_hash: hash,
+                },
+            )
+        }
+
+        fn side(height: u64) -> ProofOfStateAtBlock {
+            ProofOfStateAtBlock {
+                proof: Proof {
+                    grovedb_proof: vec![height as u8],
+                    ..Default::default()
+                },
+                metadata: ResponseMetadata {
+                    height,
+                    ..Default::default()
+                },
+            }
+        }
+
+        #[test]
+        fn should_answer_a_full_registry_with_resource_exhausted_until_a_slot_is_freed() {
+            let proofs = StateTransitionExecutionProofs::default();
+            for index in 0..MAX_REGISTERED_STATE_TRANSITIONS {
+                let mut hash = vec![0; 32];
+                hash[..8].copy_from_slice(&(index as u64).to_be_bytes());
+                let mut lease = vec![0; 16];
+                lease[..8].copy_from_slice(&(index as u64).to_be_bytes());
+                register(&proofs, hash, lease).expect("expected to register");
+            }
+
+            let status = register(&proofs, vec![255; 32], vec![255; 16]).unwrap_err();
+            assert_eq!(status.code(), Code::ResourceExhausted);
+
+            unregister(&proofs, vec![0; 32], vec![0; 16]).expect("expected to unregister");
+            register(&proofs, vec![255; 32], vec![255; 16]).expect("expected a freed slot");
+        }
+
+        #[test]
+        fn should_answer_a_registration_after_its_release_with_failed_precondition() {
+            let proofs = StateTransitionExecutionProofs::default();
+            unregister(&proofs, vec![1; 32], vec![1; 16]).expect("expected to unregister");
+
+            let status = register(&proofs, vec![1; 32], vec![1; 16]).unwrap_err();
+
+            assert_eq!(status.code(), Code::FailedPrecondition);
+            assert!(!proofs.has_registered());
+        }
+
+        #[test]
+        fn should_answer_both_sides_of_a_proof_and_none_without_one() {
+            let proofs = StateTransitionExecutionProofs::default();
+            proofs.store(
+                [1; 32],
+                10,
+                StateTransitionExecutionProof {
+                    before: side(9),
+                    after: side(10),
+                },
+            );
+
+            let response = get(&proofs, vec![1; 32]).expect("expected an answer");
+            let before = response.before.expect("expected the state before");
+            let after = response.after.expect("expected the state after");
+            assert_eq!(before.metadata.map(|metadata| metadata.height), Some(9));
+            assert_eq!(before.proof.map(|proof| proof.grovedb_proof), Some(vec![9]));
+            assert_eq!(after.metadata.map(|metadata| metadata.height), Some(10));
+            assert_eq!(after.proof.map(|proof| proof.grovedb_proof), Some(vec![10]));
+
+            let response = get(&proofs, vec![2; 32]).expect("expected an answer");
+            assert_eq!(response.before, None);
+            assert_eq!(response.after, None);
+        }
+
+        #[test]
+        fn should_refuse_a_hash_that_is_not_32_bytes_or_a_lease_that_is_not_16() {
+            let proofs = StateTransitionExecutionProofs::default();
+
+            for status in [
+                register(&proofs, vec![1; 31], vec![1; 16]).unwrap_err(),
+                register(&proofs, vec![1; 32], vec![1; 15]).unwrap_err(),
+                unregister(&proofs, vec![1; 33], vec![1; 16]).unwrap_err(),
+                unregister(&proofs, vec![1; 32], vec![]).unwrap_err(),
+                get(&proofs, vec![]).unwrap_err(),
+            ] {
+                assert_eq!(status.code(), Code::InvalidArgument);
+            }
+            assert!(!proofs.has_registered());
+        }
+    }
+
+    mod committed_state_wait {
+        use super::*;
+        use crate::config::PlatformConfig;
+        use crate::test::helpers::setup::TestPlatformBuilder;
+        use dpp::block::block_info::BlockInfo;
+        use dpp::block::extended_block_info::v0::ExtendedBlockInfoV0;
+        use std::future::Future;
+
+        fn last_committed_block_height(
+            _: &Platform<DefaultCoreRPC>,
+            _: (),
+            state: &PlatformState,
+            _: &PlatformVersion,
+        ) -> Result<QueryValidationResult<u64>, Error> {
+            Ok(QueryValidationResult::new_with_data(
+                state.last_committed_block_height(),
+            ))
+        }
+
+        fn store_state_of_block(platform: &Platform<DefaultCoreRPC>, height: u64) {
+            let mut state = platform.state.load().as_ref().clone();
+            state.set_last_committed_block_info(Some(
+                ExtendedBlockInfoV0 {
+                    basic_info: BlockInfo {
+                        height,
+                        ..Default::default()
+                    },
+                    app_hash: [0; 32],
+                    quorum_hash: [0; 32],
+                    block_id_hash: [0; 32],
+                    proposer_pro_tx_hash: [0; 32],
+                    signature: [0; 96],
+                    round: 0,
+                }
+                .into(),
+            ));
+            platform.state.store(Arc::new(state));
+        }
+
+        /// Queries a platform whose state is of block 0 and whose guard is of block 1, while
+        /// `during_query` runs beside the query. A query that never ends fails the test instead
+        /// of blocking it: the runtime does not wait for the query thread.
+        fn query_with_guard_ahead_of_state<F: Future<Output = ()>>(
+            during_query: impl FnOnce(Arc<Platform<DefaultCoreRPC>>) -> F,
+        ) -> Result<u64, Status> {
+            let mut config = PlatformConfig::default_testnet();
+            // The query never calls Core
+            config.core.consensus_rpc.host = "http://127.0.0.1".to_owned();
+            config.core.consensus_rpc.port = 1;
+            let temp_platform = TestPlatformBuilder::new()
+                .with_config(config)
+                .build_with_default_rpc();
+            let platform = Arc::new(temp_platform.platform);
+            assert_eq!(platform.state.load().last_committed_block_height(), 0);
+            platform
+                .committed_block_height_guard
+                .store(1, Ordering::Relaxed);
+            let service = QueryService::new(Arc::clone(&platform));
+
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .build()
+                .expect("expected a runtime");
+            let answer = runtime.block_on(async {
+                tokio::time::timeout(Duration::from_secs(30), async {
+                    tokio::join!(
+                        service.handle_blocking_query(
+                            Request::new(()),
+                            last_committed_block_height,
+                            "test",
+                        ),
+                        during_query(platform),
+                    )
+                    .0
+                })
+                .await
+            });
+            runtime.shutdown_background();
+
+            answer
+                .expect("expected the query to end in bounded time")
+                .map(Response::into_inner)
+        }
+
+        #[test]
+        fn should_refuse_a_query_when_the_guard_never_matches_the_state() {
+            let status = query_with_guard_ahead_of_state(|_| async {}).unwrap_err();
+
+            assert_eq!(status.code(), Code::Unknown);
+            assert!(
+                status
+                    .message()
+                    .contains("platform is saturated (did not attempt query)"),
+                "{status}"
+            );
+        }
+
+        #[test]
+        fn should_answer_from_the_reloaded_state_when_the_guard_is_ahead_of_the_first_one() {
+            let height = query_with_guard_ahead_of_state(|platform| async move {
+                // Long enough for the query to load the state of block 0 first
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                store_state_of_block(&platform, 1);
+            })
+            .expect("expected an answer");
+
+            assert_eq!(height, 1);
+        }
+    }
+
+    #[test]
+    fn should_take_a_state_transition_hash_of_32_bytes_only() {
+        assert_eq!(state_transition_hash(&[7; 32]).unwrap(), [7; 32]);
+
+        for length in [0, 31, 33] {
+            let status = state_transition_hash(&vec![7; length]).unwrap_err();
+            assert_eq!(status.code(), Code::InvalidArgument);
+        }
+    }
+
     #[test]
     fn path_elements_request_is_bounded_before_debug_formatting() {
         let request = GetPathElementsRequest {
@@ -1397,6 +1876,36 @@ mod query_error_status_tests {
             "could not decode data contracts query".to_string(),
         ));
         assert_eq!(undecodable.code(), Code::Unknown);
+    }
+
+    /// A protocol upgrade can retire a request version, as protocol version 15 retires document
+    /// history version 0. Every node at that height refuses it alike, so the refusal ends the
+    /// request instead of sending a client older than the network to ban one node after another.
+    /// A request version above the ones served stays retryable: a newer node may serve it.
+    #[test]
+    fn should_answer_a_retired_request_version_with_invalid_argument() {
+        let retired = query_error_into_status(QueryError::UnsupportedQueryVersion(
+            "document_history".to_string(),
+            1,
+            1,
+            15,
+            0,
+        ));
+        assert_eq!(retired.code(), Code::InvalidArgument);
+        assert!(retired
+            .message()
+            .contains("unsupported version for query: document_history"));
+        assert!(!retired.can_retry(), "{retired}");
+
+        let not_served_yet = query_error_into_status(QueryError::UnsupportedQueryVersion(
+            "document_history".to_string(),
+            0,
+            0,
+            14,
+            1,
+        ));
+        assert_eq!(not_served_yet.code(), Code::Unknown);
+        assert!(not_served_yet.can_retry(), "{not_served_yet}");
     }
 
     /// Every node at a height runs the same protocol version, so a feature that version does not

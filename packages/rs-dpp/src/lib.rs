@@ -14,8 +14,6 @@
 extern crate core;
 
 pub use dashcore;
-/// Low-level ECDSA primitives used by Platform signature validation.
-pub use secp256k1;
 
 #[cfg(feature = "core_key_wallet")]
 pub use key_wallet;
@@ -32,6 +30,25 @@ pub use dashcore_rpc;
 #[cfg(feature = "client")]
 pub use dash_platform_protocol::DashPlatformProtocol;
 pub use errors::*;
+
+/// Whether this build of dpp has its `validation` feature. A client's build, on dpp's default
+/// features, does not, and some behaviour differs between the two: which transitions
+/// `StateTransition::deserialize_from_bytes_untrusted_in_version` holds to their active
+/// version range, for one. Cargo builds dpp once for every crate in a build,
+/// with the features any of them asks for, so a crate cannot tell from its own manifest which
+/// build it got; it can ask this.
+pub const BUILT_WITH_VALIDATION: bool = cfg!(feature = "validation");
+
+/// Whether this build of dpp has its `legacy-schema-validation` feature: the schema checks of
+/// protocol versions 1 to 14, which held a document type's schema and its documents to JSON
+/// Schema. A node's build has it, to decide and to replay the blocks of those versions. A
+/// build with `validation` and without it, as a client's is, gives no verdict there on a
+/// document (`DataContract::validate_document` and `validate_document_properties`) or on a
+/// contract built under full validation: each returns `ProtocolError::NotSupported`. A
+/// system contract still loads there, without full validation. As with
+/// [`BUILT_WITH_VALIDATION`], a crate cannot tell from its own manifest which build it got;
+/// it can ask this.
+pub const BUILT_WITH_LEGACY_SCHEMA_VALIDATION: bool = cfg!(feature = "legacy-schema-validation");
 
 pub mod data_contract;
 pub mod document;
@@ -150,8 +167,6 @@ pub use bincode::enc::Encode;
 pub use data_contracts;
 #[cfg(feature = "ed25519-dalek")]
 pub use ed25519_dalek;
-#[cfg(feature = "jsonschema")]
-pub use jsonschema;
 pub use platform_serialization;
 pub use platform_serialization::de::{BorrowDecode, Decode, DefaultBorrowDecode, DefaultDecode};
 pub use platform_value;

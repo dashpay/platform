@@ -273,7 +273,7 @@ pub(crate) fn identity_query_keys_purpose_tree_path<'a>(
 }
 
 /// identity query keys purpose tree path vec
-#[cfg(feature = "server")]
+#[cfg(any(feature = "server", feature = "verify"))]
 /// Identity query keys purpose tree path vec
 pub(crate) fn identity_query_keys_purpose_tree_path_vec(
     identity_id: &[u8],

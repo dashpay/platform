@@ -1,11 +1,13 @@
 //! Identity top-up from addresses operations
 
+use crate::wait_result::{with_wait_result, WaitEvidence};
 use dash_sdk::dpp::address_funds::PlatformAddress;
 use dash_sdk::dpp::dashcore::PrivateKey;
 use dash_sdk::dpp::fee::Credits;
 use dash_sdk::dpp::prelude::Identity;
-use dash_sdk::platform::transition::top_up_identity_from_addresses::TopUpIdentityFromAddresses;
+use dash_sdk::platform::transition::top_up_identity_from_addresses::TopUpIdentityFromAddressesWithWaitResult;
 use std::collections::BTreeMap;
+use std::os::raw::c_char;
 use std::panic::{self, AssertUnwindSafe};
 
 use crate::address::transitions::AddressSigner;
@@ -49,6 +51,52 @@ pub unsafe extern "C" fn dash_sdk_identity_top_up_from_addresses(
     inputs_count: usize,
     put_settings: *const DashSDKPutSettings,
 ) -> DashSDKResult {
+    identity_top_up_from_addresses(
+        sdk_handle,
+        identity_handle,
+        inputs,
+        inputs_count,
+        put_settings,
+        &mut WaitEvidence::discard(),
+    )
+}
+
+/// The same as [`dash_sdk_identity_top_up_from_addresses`], and on success it also writes the evidence of the wait
+/// (`crate::wait_result`) to `wait_result_json_out`, to be freed with
+/// `dash_sdk_string_free`. On failure `wait_result_json_out` is left null.
+///
+/// # Safety
+/// - As for [`dash_sdk_identity_top_up_from_addresses`].
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+pub unsafe extern "C" fn dash_sdk_identity_top_up_from_addresses_with_wait_result(
+    sdk_handle: *const SDKHandle,
+    identity_handle: *const IdentityHandle,
+    inputs: *const DashSDKAddressTransferInput,
+    inputs_count: usize,
+    put_settings: *const DashSDKPutSettings,
+    wait_result_json_out: *mut *mut c_char,
+) -> DashSDKResult {
+    with_wait_result(wait_result_json_out, |evidence| {
+        identity_top_up_from_addresses(
+            sdk_handle,
+            identity_handle,
+            inputs,
+            inputs_count,
+            put_settings,
+            evidence,
+        )
+    })
+}
+
+unsafe fn identity_top_up_from_addresses(
+    sdk_handle: *const SDKHandle,
+    identity_handle: *const IdentityHandle,
+    inputs: *const DashSDKAddressTransferInput,
+    inputs_count: usize,
+    put_settings: *const DashSDKPutSettings,
+    evidence: &mut WaitEvidence,
+) -> DashSDKResult {
     // SAFETY: catch_unwind is kept intentionally despite `panic = "abort"` in the release profile.
     // With panic=abort, catch_unwind is optimized away (zero cost). But keeping it:
     // 1. Acts as a safety net if the panic strategy is ever changed (e.g., for debugging)
@@ -61,6 +109,7 @@ pub unsafe extern "C" fn dash_sdk_identity_top_up_from_addresses(
             inputs,
             inputs_count,
             put_settings,
+            evidence,
         )
     }));
 
@@ -91,6 +140,7 @@ unsafe fn dash_sdk_identity_top_up_from_addresses_inner(
     inputs: *const DashSDKAddressTransferInput,
     inputs_count: usize,
     put_settings: *const DashSDKPutSettings,
+    evidence: &mut WaitEvidence,
 ) -> DashSDKResult {
     // Validate parameters
     if sdk_handle.is_null() {
@@ -138,7 +188,7 @@ unsafe fn dash_sdk_identity_top_up_from_addresses_inner(
         }
 
         let address_bytes = std::slice::from_raw_parts(input.address, input.address_len);
-        let address = match PlatformAddress::from_bytes(address_bytes) {
+        let address = match PlatformAddress::from_bytes_exact(address_bytes) {
             Ok(addr) => addr,
             Err(e) => {
                 return DashSDKResult::error(DashSDKError::new(
@@ -160,7 +210,12 @@ unsafe fn dash_sdk_identity_top_up_from_addresses_inner(
             }
         };
 
-        signer.add_key(&address, private_key);
+        if let Err(e) = signer.add_key(&address, private_key) {
+            return DashSDKResult::error(DashSDKError::new(
+                DashSDKErrorCode::InvalidParameter,
+                format!("Input {}: {}", i, e),
+            ));
+        }
         input_map.insert(address, input.amount);
     }
 
@@ -170,11 +225,13 @@ unsafe fn dash_sdk_identity_top_up_from_addresses_inner(
     // Execute the top-up
     let result: Result<DashSDKIdentityTopUpFromAddressesResult, FFIError> =
         wrapper.runtime.block_on(async {
-            let (address_infos, identity_balance, _proof_height) = identity
-                .top_up_from_addresses(&wrapper.sdk, input_map, &signer, settings)
+            let waited = identity
+                .top_up_from_addresses_with_wait_result(&wrapper.sdk, input_map, &signer, settings)
                 .await
                 .map_err(FFIError::from)?;
 
+            // The proof height is the evidence's `metadata.height`.
+            let (address_infos, identity_balance) = evidence.keep(waited);
             // Convert address infos to FFI type
             let entries: Vec<DashSDKAddressInfoEntry> = address_infos
                 .iter()

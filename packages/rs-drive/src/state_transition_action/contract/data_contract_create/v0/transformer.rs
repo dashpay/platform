@@ -1,4 +1,5 @@
 use crate::state_transition_action::contract::data_contract_create::v0::DataContractCreateTransitionActionV0;
+use crate::state_transition_action::contract::CarriedContractBuild;
 use dpp::block::block_info::BlockInfo;
 use dpp::data_contract::accessors::v1::DataContractV1Setters;
 use dpp::prelude::DataContract;
@@ -34,13 +35,12 @@ impl DataContractCreateTransitionActionV0 {
     pub(in crate::state_transition_action::contract::data_contract_create) fn try_from_borrowed_transition(
         value: &DataContractCreateTransitionV0,
         block_info: &BlockInfo,
-        full_validation: bool,
+        build: CarriedContractBuild,
         validation_operations: &mut Vec<ProtocolValidationOperation>,
         platform_version: &PlatformVersion,
     ) -> Result<Self, ProtocolError> {
-        let mut data_contract = DataContract::try_from_platform_versioned(
+        let mut data_contract = build.build(
             value.data_contract.clone(),
-            full_validation,
             validation_operations,
             platform_version,
         )?;

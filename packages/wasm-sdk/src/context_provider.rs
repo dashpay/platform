@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use dash_sdk::dpp::dashcore::Network;
-use dash_sdk::platform::{ContextProvider, QuorumKeyFuture};
+use dash_sdk::platform::{ContextProvider, QuorumKeyFuture, QuorumKeySource};
 use dash_sdk::{
     dpp::{data_contract::TokenConfiguration, prelude::CoreBlockHeight, version::PlatformVersion},
     error::ContextProviderError,
@@ -151,6 +151,10 @@ impl ContextProvider for WasmTrustedContext {
     ) {
         self.inner
             .core_height_verified(quorum_type, quorum_hash, core_chain_locked_height)
+    }
+
+    fn quorum_source(&self) -> Option<QuorumKeySource> {
+        self.inner.quorum_source()
     }
 }
 
@@ -501,17 +505,6 @@ impl QuorumContext {
             Self::Verified(context) => context.remove_known_contract(id),
         }
     }
-
-    pub(crate) fn add_known_token_configuration(
-        &self,
-        token_id: Identifier,
-        config: TokenConfiguration,
-    ) {
-        match self {
-            Self::Trusted(context) => context.add_known_token_configuration(token_id, config),
-            Self::Verified(context) => context.add_known_token_configuration(token_id, config),
-        }
-    }
 }
 
 #[cfg(test)]
@@ -684,6 +677,15 @@ mod tests {
         stream.flush().expect("flush quorum response");
     }
 
+    /// The SDK asks its context provider where quorum keys come from; a wrapper that did not
+    /// pass the question on would read as a provider that says nothing.
+    #[test]
+    fn should_report_the_trusted_quorum_source_of_the_wrapped_provider() {
+        let context = WasmTrustedContext::for_testing(vec![]);
+
+        assert_eq!(context.quorum_source(), Some(QuorumKeySource::Trusted));
+    }
+
     /// A contract the SDK registers replaces the one the known-contracts cache held: a DPNS
     /// name registration built against DPNS v3 decodes its confirmations under v3, even when
     /// the cache was seeded with v2
@@ -727,13 +729,13 @@ mod tests {
         assert!(context.discovered_addresses().is_empty());
         assert_eq!(
             context
-                .get_quorum_public_key(1, [0x11; 32], 1)
+                .get_quorum_public_key(106, [0x11; 32], 1)
                 .expect("current quorum key must be cached"),
             quorum_key(0x41)
         );
         assert_eq!(
             context
-                .get_quorum_public_key(1, [0x12; 32], 1)
+                .get_quorum_public_key(106, [0x12; 32], 1)
                 .expect("previous quorum key must be cached"),
             quorum_key(0x42)
         );
@@ -766,7 +768,7 @@ mod tests {
         assert_eq!(discovered, vec![(Some("203.0.113.5"), Some(1443))]);
         assert_eq!(
             context
-                .get_quorum_public_key(1, [0x21; 32], 1)
+                .get_quorum_public_key(106, [0x21; 32], 1)
                 .expect("current quorum key must be cached"),
             quorum_key(0x51)
         );
@@ -804,7 +806,7 @@ mod tests {
             .expect("the trusted context is the SDK's provider");
 
         let key = provider
-            .fetch_quorum_public_key(6, [0x13; 32], 1)
+            .fetch_quorum_public_key(106, [0x13; 32], 1)
             .expect("the trusted context must fetch keys newer than its prefetch")
             .await
             .expect("the quorum service answered");
@@ -928,7 +930,7 @@ mod wasm_tests {
         );
 
         let result = context
-            .fetch_quorum_public_key(6, [0x11; 32], 1)
+            .fetch_quorum_public_key(106, [0x11; 32], 1)
             .expect("the trusted context fetches keys")
             .await;
 

@@ -1,5 +1,6 @@
 use crate::state_transition::batch_transition::batched_transition::{
-    BatchedTransition, BatchedTransitionRef, DocumentPurchaseTransition, DocumentTransferTransition,
+    BatchedTransition, BatchedTransitionRef, DocumentEraseTransition, DocumentPurchaseTransition,
+    DocumentTransferTransition,
 };
 use crate::state_transition::batch_transition::resolvers::v0::BatchTransitionResolversV0;
 use crate::state_transition::batch_transition::{
@@ -18,6 +19,7 @@ impl BatchTransitionResolversV0 for BatchedTransition {
         match self {
             BatchedTransition::Document(document) => document.as_transition_create(),
             BatchedTransition::Token(_) => None,
+            BatchedTransition::Share(_) => None,
         }
     }
 
@@ -25,6 +27,7 @@ impl BatchTransitionResolversV0 for BatchedTransition {
         match self {
             BatchedTransition::Document(document) => document.as_transition_replace(),
             BatchedTransition::Token(_) => None,
+            BatchedTransition::Share(_) => None,
         }
     }
 
@@ -32,6 +35,7 @@ impl BatchTransitionResolversV0 for BatchedTransition {
         match self {
             BatchedTransition::Document(document) => document.as_transition_delete(),
             BatchedTransition::Token(_) => None,
+            BatchedTransition::Share(_) => None,
         }
     }
 
@@ -39,6 +43,7 @@ impl BatchTransitionResolversV0 for BatchedTransition {
         match self {
             BatchedTransition::Document(document) => document.as_transition_transfer(),
             BatchedTransition::Token(_) => None,
+            BatchedTransition::Share(_) => None,
         }
     }
 
@@ -46,6 +51,15 @@ impl BatchTransitionResolversV0 for BatchedTransition {
         match self {
             BatchedTransition::Document(document) => document.as_transition_purchase(),
             BatchedTransition::Token(_) => None,
+            BatchedTransition::Share(_) => None,
+        }
+    }
+
+    fn as_transition_erase(&self) -> Option<&DocumentEraseTransition> {
+        match self {
+            BatchedTransition::Document(document) => document.as_transition_erase(),
+            BatchedTransition::Token(_) => None,
+            BatchedTransition::Share(_) => None,
         }
     }
 
@@ -53,6 +67,7 @@ impl BatchTransitionResolversV0 for BatchedTransition {
         match self {
             BatchedTransition::Document(_) => None,
             BatchedTransition::Token(token) => token.as_transition_token_burn(),
+            BatchedTransition::Share(_) => None,
         }
     }
 
@@ -60,6 +75,7 @@ impl BatchTransitionResolversV0 for BatchedTransition {
         match self {
             BatchedTransition::Document(_) => None,
             BatchedTransition::Token(token) => token.as_transition_token_mint(),
+            BatchedTransition::Share(_) => None,
         }
     }
 
@@ -67,6 +83,7 @@ impl BatchTransitionResolversV0 for BatchedTransition {
         match self {
             BatchedTransition::Document(_) => None,
             BatchedTransition::Token(token) => token.as_transition_token_transfer(),
+            BatchedTransition::Share(_) => None,
         }
     }
 
@@ -74,6 +91,7 @@ impl BatchTransitionResolversV0 for BatchedTransition {
         match self {
             BatchedTransition::Document(_) => None,
             BatchedTransition::Token(token) => token.as_transition_token_freeze(),
+            BatchedTransition::Share(_) => None,
         }
     }
 
@@ -81,6 +99,7 @@ impl BatchTransitionResolversV0 for BatchedTransition {
         match self {
             BatchedTransition::Document(_) => None,
             BatchedTransition::Token(token) => token.as_transition_token_unfreeze(),
+            BatchedTransition::Share(_) => None,
         }
     }
 
@@ -90,6 +109,7 @@ impl BatchTransitionResolversV0 for BatchedTransition {
         match self {
             BatchedTransition::Document(_) => None,
             BatchedTransition::Token(token) => token.as_transition_token_destroy_frozen_funds(),
+            BatchedTransition::Share(_) => None,
         }
     }
 
@@ -97,6 +117,7 @@ impl BatchTransitionResolversV0 for BatchedTransition {
         match self {
             BatchedTransition::Document(_) => None,
             BatchedTransition::Token(token) => token.as_transition_token_claim(),
+            BatchedTransition::Share(_) => None,
         }
     }
 
@@ -104,6 +125,7 @@ impl BatchTransitionResolversV0 for BatchedTransition {
         match self {
             BatchedTransition::Document(_) => None,
             BatchedTransition::Token(token) => token.as_transition_token_emergency_action(),
+            BatchedTransition::Share(_) => None,
         }
     }
 
@@ -111,6 +133,7 @@ impl BatchTransitionResolversV0 for BatchedTransition {
         match self {
             BatchedTransition::Document(_) => None,
             BatchedTransition::Token(token) => token.as_transition_token_config_update(),
+            BatchedTransition::Share(_) => None,
         }
     }
 
@@ -118,6 +141,7 @@ impl BatchTransitionResolversV0 for BatchedTransition {
         match self {
             BatchedTransition::Document(_) => None,
             BatchedTransition::Token(token) => token.as_transition_token_direct_purchase(),
+            BatchedTransition::Share(_) => None,
         }
     }
 
@@ -129,6 +153,7 @@ impl BatchTransitionResolversV0 for BatchedTransition {
             BatchedTransition::Token(token) => {
                 token.as_transition_token_set_price_for_direct_purchase()
             }
+            BatchedTransition::Share(_) => None,
         }
     }
 
@@ -136,6 +161,7 @@ impl BatchTransitionResolversV0 for BatchedTransition {
         match self {
             BatchedTransition::Document(_) => None,
             BatchedTransition::Token(token) => token.as_transition_token_shield(),
+            BatchedTransition::Share(_) => None,
         }
     }
 
@@ -143,6 +169,7 @@ impl BatchTransitionResolversV0 for BatchedTransition {
         match self {
             BatchedTransition::Document(_) => None,
             BatchedTransition::Token(token) => token.as_transition_token_unshield(),
+            BatchedTransition::Share(_) => None,
         }
     }
 
@@ -150,6 +177,7 @@ impl BatchTransitionResolversV0 for BatchedTransition {
         match self {
             BatchedTransition::Document(_) => None,
             BatchedTransition::Token(token) => token.as_transition_token_shielded_transfer(),
+            BatchedTransition::Share(_) => None,
         }
     }
 
@@ -157,6 +185,7 @@ impl BatchTransitionResolversV0 for BatchedTransition {
         match self {
             BatchedTransition::Document(_) => None,
             BatchedTransition::Token(token) => token.as_transition_token_mint_to_pool(),
+            BatchedTransition::Share(_) => None,
         }
     }
 
@@ -164,6 +193,7 @@ impl BatchTransitionResolversV0 for BatchedTransition {
         match self {
             BatchedTransition::Document(_) => None,
             BatchedTransition::Token(token) => token.as_transition_token_burn_from_pool(),
+            BatchedTransition::Share(_) => None,
         }
     }
 
@@ -171,6 +201,7 @@ impl BatchTransitionResolversV0 for BatchedTransition {
         match self {
             BatchedTransition::Document(_) => None,
             BatchedTransition::Token(token) => token.as_transition_token_claim_to_pool(),
+            BatchedTransition::Share(_) => None,
         }
     }
 
@@ -180,6 +211,7 @@ impl BatchTransitionResolversV0 for BatchedTransition {
         match self {
             BatchedTransition::Document(_) => None,
             BatchedTransition::Token(token) => token.as_transition_token_direct_purchase_to_pool(),
+            BatchedTransition::Share(_) => None,
         }
     }
 }
@@ -189,6 +221,7 @@ impl BatchTransitionResolversV0 for BatchedTransitionRef<'_> {
         match self {
             BatchedTransitionRef::Document(document) => document.as_transition_create(),
             BatchedTransitionRef::Token(_) => None,
+            BatchedTransitionRef::Share(_) => None,
         }
     }
 
@@ -196,6 +229,7 @@ impl BatchTransitionResolversV0 for BatchedTransitionRef<'_> {
         match self {
             BatchedTransitionRef::Document(document) => document.as_transition_replace(),
             BatchedTransitionRef::Token(_) => None,
+            BatchedTransitionRef::Share(_) => None,
         }
     }
 
@@ -203,6 +237,7 @@ impl BatchTransitionResolversV0 for BatchedTransitionRef<'_> {
         match self {
             BatchedTransitionRef::Document(document) => document.as_transition_delete(),
             BatchedTransitionRef::Token(_) => None,
+            BatchedTransitionRef::Share(_) => None,
         }
     }
 
@@ -210,6 +245,7 @@ impl BatchTransitionResolversV0 for BatchedTransitionRef<'_> {
         match self {
             BatchedTransitionRef::Document(document) => document.as_transition_transfer(),
             BatchedTransitionRef::Token(_) => None,
+            BatchedTransitionRef::Share(_) => None,
         }
     }
 
@@ -217,6 +253,15 @@ impl BatchTransitionResolversV0 for BatchedTransitionRef<'_> {
         match self {
             BatchedTransitionRef::Document(document) => document.as_transition_purchase(),
             BatchedTransitionRef::Token(_) => None,
+            BatchedTransitionRef::Share(_) => None,
+        }
+    }
+
+    fn as_transition_erase(&self) -> Option<&DocumentEraseTransition> {
+        match self {
+            BatchedTransitionRef::Document(document) => document.as_transition_erase(),
+            BatchedTransitionRef::Token(_) => None,
+            BatchedTransitionRef::Share(_) => None,
         }
     }
 
@@ -224,6 +269,7 @@ impl BatchTransitionResolversV0 for BatchedTransitionRef<'_> {
         match self {
             BatchedTransitionRef::Document(_) => None,
             BatchedTransitionRef::Token(token) => token.as_transition_token_burn(),
+            BatchedTransitionRef::Share(_) => None,
         }
     }
 
@@ -231,6 +277,7 @@ impl BatchTransitionResolversV0 for BatchedTransitionRef<'_> {
         match self {
             BatchedTransitionRef::Document(_) => None,
             BatchedTransitionRef::Token(token) => token.as_transition_token_mint(),
+            BatchedTransitionRef::Share(_) => None,
         }
     }
 
@@ -238,6 +285,7 @@ impl BatchTransitionResolversV0 for BatchedTransitionRef<'_> {
         match self {
             BatchedTransitionRef::Document(_) => None,
             BatchedTransitionRef::Token(token) => token.as_transition_token_transfer(),
+            BatchedTransitionRef::Share(_) => None,
         }
     }
 
@@ -245,6 +293,7 @@ impl BatchTransitionResolversV0 for BatchedTransitionRef<'_> {
         match self {
             BatchedTransitionRef::Document(_) => None,
             BatchedTransitionRef::Token(token) => token.as_transition_token_freeze(),
+            BatchedTransitionRef::Share(_) => None,
         }
     }
 
@@ -252,6 +301,7 @@ impl BatchTransitionResolversV0 for BatchedTransitionRef<'_> {
         match self {
             BatchedTransitionRef::Document(_) => None,
             BatchedTransitionRef::Token(token) => token.as_transition_token_unfreeze(),
+            BatchedTransitionRef::Share(_) => None,
         }
     }
 
@@ -261,6 +311,7 @@ impl BatchTransitionResolversV0 for BatchedTransitionRef<'_> {
         match self {
             BatchedTransitionRef::Document(_) => None,
             BatchedTransitionRef::Token(token) => token.as_transition_token_destroy_frozen_funds(),
+            BatchedTransitionRef::Share(_) => None,
         }
     }
 
@@ -268,6 +319,7 @@ impl BatchTransitionResolversV0 for BatchedTransitionRef<'_> {
         match self {
             BatchedTransitionRef::Document(_) => None,
             BatchedTransitionRef::Token(token) => token.as_transition_token_claim(),
+            BatchedTransitionRef::Share(_) => None,
         }
     }
 
@@ -275,6 +327,7 @@ impl BatchTransitionResolversV0 for BatchedTransitionRef<'_> {
         match self {
             BatchedTransitionRef::Document(_) => None,
             BatchedTransitionRef::Token(token) => token.as_transition_token_emergency_action(),
+            BatchedTransitionRef::Share(_) => None,
         }
     }
 
@@ -282,6 +335,7 @@ impl BatchTransitionResolversV0 for BatchedTransitionRef<'_> {
         match self {
             BatchedTransitionRef::Document(_) => None,
             BatchedTransitionRef::Token(token) => token.as_transition_token_config_update(),
+            BatchedTransitionRef::Share(_) => None,
         }
     }
 
@@ -289,6 +343,7 @@ impl BatchTransitionResolversV0 for BatchedTransitionRef<'_> {
         match self {
             BatchedTransitionRef::Document(_) => None,
             BatchedTransitionRef::Token(token) => token.as_transition_token_direct_purchase(),
+            BatchedTransitionRef::Share(_) => None,
         }
     }
 
@@ -300,6 +355,7 @@ impl BatchTransitionResolversV0 for BatchedTransitionRef<'_> {
             BatchedTransitionRef::Token(token) => {
                 token.as_transition_token_set_price_for_direct_purchase()
             }
+            BatchedTransitionRef::Share(_) => None,
         }
     }
 
@@ -307,6 +363,7 @@ impl BatchTransitionResolversV0 for BatchedTransitionRef<'_> {
         match self {
             BatchedTransitionRef::Document(_) => None,
             BatchedTransitionRef::Token(token) => token.as_transition_token_shield(),
+            BatchedTransitionRef::Share(_) => None,
         }
     }
 
@@ -314,6 +371,7 @@ impl BatchTransitionResolversV0 for BatchedTransitionRef<'_> {
         match self {
             BatchedTransitionRef::Document(_) => None,
             BatchedTransitionRef::Token(token) => token.as_transition_token_unshield(),
+            BatchedTransitionRef::Share(_) => None,
         }
     }
 
@@ -321,6 +379,7 @@ impl BatchTransitionResolversV0 for BatchedTransitionRef<'_> {
         match self {
             BatchedTransitionRef::Document(_) => None,
             BatchedTransitionRef::Token(token) => token.as_transition_token_shielded_transfer(),
+            BatchedTransitionRef::Share(_) => None,
         }
     }
 
@@ -328,6 +387,7 @@ impl BatchTransitionResolversV0 for BatchedTransitionRef<'_> {
         match self {
             BatchedTransitionRef::Document(_) => None,
             BatchedTransitionRef::Token(token) => token.as_transition_token_mint_to_pool(),
+            BatchedTransitionRef::Share(_) => None,
         }
     }
 
@@ -335,6 +395,7 @@ impl BatchTransitionResolversV0 for BatchedTransitionRef<'_> {
         match self {
             BatchedTransitionRef::Document(_) => None,
             BatchedTransitionRef::Token(token) => token.as_transition_token_burn_from_pool(),
+            BatchedTransitionRef::Share(_) => None,
         }
     }
 
@@ -342,6 +403,7 @@ impl BatchTransitionResolversV0 for BatchedTransitionRef<'_> {
         match self {
             BatchedTransitionRef::Document(_) => None,
             BatchedTransitionRef::Token(token) => token.as_transition_token_claim_to_pool(),
+            BatchedTransitionRef::Share(_) => None,
         }
     }
 
@@ -353,6 +415,7 @@ impl BatchTransitionResolversV0 for BatchedTransitionRef<'_> {
             BatchedTransitionRef::Token(token) => {
                 token.as_transition_token_direct_purchase_to_pool()
             }
+            BatchedTransitionRef::Share(_) => None,
         }
     }
 }

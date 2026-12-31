@@ -20,7 +20,11 @@ use crate::consensus::state::contract_moderation::{
     DocumentTypeNotDeletableOnceSettledError, SettledDeletionNotRestorableError,
     ModerationCharterAddedModeratorLimitReachedError, ModerationReasonNotListedError,
     ContractModerationNotEnabledError, ContractModerationTargetNotAllowedError,
-    ContractFeeClaimNotAllowedError, ContractFeesAlreadyClaimedThisEpochError,
+    ContractFeeClaimNotAllowedError, ContractFeeShareIdentityNotFoundError,
+    ContractFeeSharesLockedError, ContractFeeSharesNotDeclaredError,
+    FeeShareHoldingInsufficientError, FeeSharesNotReleasedError,
+    FeeShareOfferInsufficientError, FeeShareOfferNotFoundError, FeeSharePurchasePriceTooLowError,
+    ContractFeesAlreadyClaimedThisEpochError,
     ContractFeesNothingToClaimError, ContractModerationCounterpartyBarredError,
     ContractModerationTargetNotFoundError,
     ContractModeratorIdentityNotFoundError,
@@ -83,9 +87,13 @@ use crate::consensus::state::document::referenced_document_requirement_not_met_e
 use crate::consensus::state::document::referenced_document_removed_error::ReferencedDocumentRemovedError;
 use crate::consensus::state::document::referenced_document_type_moderated_error::ReferencedDocumentTypeModeratedError;
 use crate::consensus::state::document::referenced_document_type_index_only_error::ReferencedDocumentTypeIndexOnlyError;
+use crate::consensus::state::document::document_references_too_many_contracts_error::DocumentReferencesTooManyContractsError;
 use crate::consensus::state::document::referenced_document_type_private_error::ReferencedDocumentTypePrivateError;
 use crate::consensus::state::document::referenced_document_type_requirement_not_met_error::ReferencedDocumentTypeRequirementNotMetError;
 use crate::consensus::state::document::document_type_not_private_error::DocumentTypeNotPrivateError;
+use crate::consensus::state::document::document_sum_overflow_error::DocumentSumOverflowError;
+use crate::consensus::state::document::private_document_bucket_not_found_error::PrivateDocumentBucketNotFoundError;
+use crate::consensus::state::document::document_action_not_permitted_error::DocumentActionNotPermittedError;
 use crate::consensus::state::document::private_document_entry_size_mismatch_error::PrivateDocumentEntrySizeMismatchError;
 use crate::consensus::state::document::document_delete_constraint_violated_error::DocumentDeleteConstraintViolatedError;
 use crate::consensus::state::document::referenced_document_rule_read_invalid_error::ReferencedDocumentRuleReadInvalidError;
@@ -110,8 +118,9 @@ use crate::consensus::state::identity::identity_public_key_budget_exceeded_error
 use crate::consensus::state::identity::identity_public_key_limit_not_raised_error::IdentityPublicKeyLimitNotRaisedError;
 use crate::consensus::state::document::document_immutable_property_changed_error::DocumentImmutablePropertyChangedError;
 use crate::consensus::state::identity::identity_public_key_limit_not_set_error::IdentityPublicKeyLimitNotSetError;
+use crate::consensus::state::identity::temporary_identity_public_key_limit_exceeded_error::TemporaryIdentityPublicKeyLimitExceededError;
 use crate::consensus::state::identity::gas_sponsor_insufficient_balance_error::GasSponsorInsufficientBalanceError;
-use crate::consensus::state::token::{GasFeesPaidByNotAllowedError, InconsistentGasFeesPaidByInBatchError};
+use crate::consensus::state::token::{TokenClaimToPoolAmountMismatchError, GasFeesPaidByNotAllowedError, InconsistentGasFeesPaidByInBatchError};
 use crate::consensus::state::identity::identity_to_freeze_does_not_exist_error::IdentityToFreezeDoesNotExistError;
 use crate::consensus::state::identity::invalid_identity_contract_nonce_error::InvalidIdentityNonceError;
 use crate::consensus::state::identity::missing_transfer_key_error::MissingTransferKeyError;
@@ -119,6 +128,14 @@ use crate::consensus::state::identity::no_transfer_key_for_core_withdrawal_avail
 use crate::consensus::state::prefunded_specialized_balances::prefunded_specialized_balance_insufficient_error::PrefundedSpecializedBalanceInsufficientError;
 use crate::consensus::state::prefunded_specialized_balances::prefunded_specialized_balance_not_found_error::PrefundedSpecializedBalanceNotFoundError;
 use crate::consensus::state::token::{IdentityDoesNotHaveEnoughTokenBalanceError, IdentityTokenAccountFrozenError, IdentityTokenAccountNotFrozenError, InvalidGroupPositionError, NewAuthorizedActionTakerGroupDoesNotExistError, NewAuthorizedActionTakerIdentityDoesNotExistError, NewAuthorizedActionTakerMainGroupNotSetError, NewTokensDestinationIdentityDoesNotExistError, TokenMintPastMaxSupplyError, TokenSettingMaxSupplyToLessThanCurrentSupplyError, UnauthorizedTokenActionError, IdentityTokenAccountAlreadyFrozenError, TokenAlreadyPausedError, TokenIsPausedError, TokenNotPausedError, InvalidTokenClaimPropertyMismatch, InvalidTokenClaimNoCurrentRewards, InvalidTokenClaimWrongClaimant, PreProgrammedDistributionTimestampInPastError, TokenTransferRecipientIdentityNotExistError, IdentityHasNotAgreedToPayRequiredTokenAmountError, RequiredTokenPaymentInfoNotSetError, IdentityTryingToPayWithWrongTokenError, TokenDirectPurchaseUserPriceTooLow, TokenAmountUnderMinimumSaleAmount, TokenNotForDirectSale, InvalidTokenPositionStateError, TokenOncePerIdentityDistributionAlreadyClaimedError, TokenShieldedPoolNotEnabledError, TokenShieldedPaymentAmountMismatchError, TokenShieldedPaymentNotRequiredError, TokenNotTransferableError};
+use crate::consensus::state::emergency_switch::state_transition_refused_by_emergency_switch_error::StateTransitionRefusedByEmergencySwitchError;
+use crate::consensus::state::emergency_switch::emergency_switch_does_not_exist_error::EmergencySwitchDoesNotExistError;
+use crate::consensus::state::emergency_switch::emergency_switch_voter_not_evonode_error::EmergencySwitchVoterNotEvonodeError;
+use crate::consensus::state::emergency_switch::emergency_switch_flip_unchanged_error::EmergencySwitchFlipUnchangedError;
+use crate::consensus::state::emergency_switch::emergency_switch_flip_change_limit_reached_error::EmergencySwitchFlipChangeLimitReachedError;
+use crate::consensus::state::emergency_switch::emergency_switch_flip_withdrawal_while_paused_error::EmergencySwitchFlipWithdrawalWhilePausedError;
+use crate::consensus::state::emergency_switch::emergency_switch_already_off_error::EmergencySwitchAlreadyOffError;
+use crate::consensus::state::withdrawal::large_withdrawal_total_credits_too_low_error::LargeWithdrawalTotalCreditsTooLowError;
 use crate::consensus::state::voting::masternode_incorrect_voter_identity_id_error::MasternodeIncorrectVoterIdentityIdError;
 use crate::consensus::state::voting::masternode_incorrect_voting_address_error::MasternodeIncorrectVotingAddressError;
 use crate::consensus::state::voting::masternode_not_found_error::MasternodeNotFoundError;
@@ -777,6 +794,97 @@ pub enum StateError {
     // document type that does not meet its `documentTypeRequirements` (protocol version 15).
     #[error(transparent)]
     ReferencedDocumentTypeRequirementNotMetError(ReferencedDocumentTypeRequirementNotMetError),
+
+    // A document create or replace would take its type's total of the summed property past what
+    // the type's sums hold (protocol version 15).
+    #[error(transparent)]
+    DocumentSumOverflowError(DocumentSumOverflowError),
+
+    // The emergency switches (protocol version 16): the refusal of a state transition a paused
+    // or switched-off switch gates, and the refusals of a vote on a switch.
+    #[error(transparent)]
+    StateTransitionRefusedByEmergencySwitchError(StateTransitionRefusedByEmergencySwitchError),
+
+    #[error(transparent)]
+    EmergencySwitchDoesNotExistError(EmergencySwitchDoesNotExistError),
+
+    #[error(transparent)]
+    EmergencySwitchVoterNotEvonodeError(EmergencySwitchVoterNotEvonodeError),
+
+    #[error(transparent)]
+    EmergencySwitchFlipUnchangedError(EmergencySwitchFlipUnchangedError),
+
+    #[error(transparent)]
+    EmergencySwitchFlipChangeLimitReachedError(EmergencySwitchFlipChangeLimitReachedError),
+
+    #[error(transparent)]
+    EmergencySwitchFlipWithdrawalWhilePausedError(EmergencySwitchFlipWithdrawalWhilePausedError),
+
+    #[error(transparent)]
+    EmergencySwitchAlreadyOffError(EmergencySwitchAlreadyOffError),
+
+    // A withdrawal above what the Core-anchored limit always admits, while Platform holds
+    // fewer total credits than such a withdrawal needs (protocol version 16).
+    #[error(transparent)]
+    LargeWithdrawalTotalCreditsTooLowError(LargeWithdrawalTotalCreditsTooLowError),
+
+    // A private document create naming a bucket its private document type does not have
+    // (protocol version 16).
+    #[error(transparent)]
+    PrivateDocumentBucketNotFoundError(PrivateDocumentBucketNotFoundError),
+
+    // A document type's `permissions` refuse a document action (protocol version 16).
+    #[error(transparent)]
+    DocumentActionNotPermittedError(DocumentActionNotPermittedError),
+
+    #[error(transparent)]
+    TokenClaimToPoolAmountMismatchError(TokenClaimToPoolAmountMismatchError),
+
+    // A temporary classical key given an expiry or a budget above what such a key may carry
+    // (protocol version 16).
+    #[error(transparent)]
+    TemporaryIdentityPublicKeyLimitExceededError(TemporaryIdentityPublicKeyLimitExceededError),
+
+    // The references of a document write name more different contracts than one write reads
+    // (protocol version 16).
+    #[error(transparent)]
+    DocumentReferencesTooManyContractsError(DocumentReferencesTooManyContractsError),
+
+    // A contract's fee shares declaration (`config.feeShares`) allocating shares to an
+    // identity that does not exist. From protocol version 16.
+    #[error(transparent)]
+    ContractFeeShareIdentityNotFoundError(ContractFeeShareIdentityNotFoundError),
+
+    // A fee share transition (the `share` kind of a batch) on a contract that declares no fee
+    // shares. From protocol version 16.
+    #[error(transparent)]
+    ContractFeeSharesNotDeclaredError(ContractFeeSharesNotDeclaredError),
+
+    // A fee share transition moving more shares than the signer holds. From protocol version 16.
+    #[error(transparent)]
+    FeeShareHoldingInsufficientError(FeeShareHoldingInsufficientError),
+
+    // A fee share transition before the time the contract locks every share until. From protocol version 16.
+    #[error(transparent)]
+    ContractFeeSharesLockedError(ContractFeeSharesLockedError),
+
+    // A fee share transition moving shares the release rule of the signer's original
+    // allocation still locks. From protocol version 16.
+    #[error(transparent)]
+    FeeSharesNotReleasedError(FeeSharesNotReleasedError),
+
+    // A fee share transition naming an offer that does not exist: a purchase from an identity
+    // that offers nothing, or the withdrawal of an offer the signer does not have. From protocol version 16.
+    #[error(transparent)]
+    FeeShareOfferNotFoundError(FeeShareOfferNotFoundError),
+
+    // A purchase of more fee shares than the seller offers. From protocol version 16.
+    #[error(transparent)]
+    FeeShareOfferInsufficientError(FeeShareOfferInsufficientError),
+
+    // A purchase of fee shares agreeing to less than the shares cost at the seller's price. From protocol version 16.
+    #[error(transparent)]
+    FeeSharePurchasePriceTooLowError(FeeSharePurchasePriceTooLowError),
 }
 
 impl From<StateError> for ConsensusError {
@@ -791,6 +899,7 @@ mod tests {
     use crate::block::block_info::BlockInfo;
     use crate::consensus::basic::document::PropertyConstraintViolation;
     use crate::consensus::state::contract_moderation::ContractModerationCounterpartyRole;
+    use crate::consensus::state::document::document_action_not_permitted_error::DocumentActionRefusal;
     use crate::consensus::state::identity::identity_public_key_limit_not_set_error::KeyLimit;
     use crate::data_contract::config::moderation::{ContractModerationList, ModerationAbility};
     use crate::data_contract::document_type::action_fees::agreement::{
@@ -804,6 +913,7 @@ mod tests {
         LookupKeySource,
     };
     use crate::tokens::gas_fees_paid_by::GasFeesPaidBy;
+    use crate::voting::emergency_switch::EmergencySwitch;
     use crate::voting::vote_choices::resource_vote_choice::ResourceVoteChoice;
     use crate::voting::vote_info_storage::yes_no_vote_poll_stored_info::YesNoVotePollStatus;
     use crate::voting::vote_polls::contested_document_resource_vote_poll::ContestedDocumentResourceVotePoll;
@@ -1767,6 +1877,142 @@ mod tests {
                 )
             )),
             181
+        );
+        // A document write past its type's total of the summed property (protocol version 15):
+        // the tail of the enum.
+        assert_eq!(
+            discriminant_of(StateError::DocumentSumOverflowError(
+                DocumentSumOverflowError::new(
+                    identity_id,
+                    "tip".to_string(),
+                    "amount".to_string(),
+                    i64::MAX,
+                )
+            )),
+            182
+        );
+        // The emergency switches (protocol version 16): the tail of the enum.
+        assert_eq!(
+            discriminant_of(StateError::StateTransitionRefusedByEmergencySwitchError(
+                StateTransitionRefusedByEmergencySwitchError::new(
+                    EmergencySwitch::StopTransfersToCore,
+                    None,
+                )
+            )),
+            183
+        );
+        assert_eq!(
+            discriminant_of(StateError::EmergencySwitchAlreadyOffError(
+                EmergencySwitchAlreadyOffError::new(EmergencySwitch::StopTransfersToCore)
+            )),
+            189
+        );
+        // A large withdrawal from a Platform that holds too little (protocol version 16).
+        assert_eq!(
+            discriminant_of(StateError::LargeWithdrawalTotalCreditsTooLowError(
+                LargeWithdrawalTotalCreditsTooLowError::new(4, 3, 1, 2)
+            )),
+            190
+        );
+        assert_eq!(
+            discriminant_of(StateError::PrivateDocumentBucketNotFoundError(
+                PrivateDocumentBucketNotFoundError::new(Identifier::default(), String::new(), 1, 1)
+            )),
+            191
+        );
+        // A document action its type's permissions refuse (protocol version 16).
+        assert_eq!(
+            discriminant_of(StateError::DocumentActionNotPermittedError(
+                DocumentActionNotPermittedError::new(
+                    identity_id,
+                    "page".to_string(),
+                    "replace".to_string(),
+                    identity_id,
+                    DocumentActionRefusal::NotPermitted,
+                )
+            )),
+            192
+        );
+        assert_eq!(
+            discriminant_of(StateError::TokenClaimToPoolAmountMismatchError(
+                TokenClaimToPoolAmountMismatchError::new(identity_id, 444, 445)
+            )),
+            193
+        );
+        // A temporary classical key given a limit above what it may carry (protocol version
+        // 16).
+        assert_eq!(
+            discriminant_of(StateError::TemporaryIdentityPublicKeyLimitExceededError(
+                TemporaryIdentityPublicKeyLimitExceededError::new(1, KeyLimit::Expiry, Some(3), 2)
+            )),
+            194
+        );
+        // The contracts the references of one document write read (protocol version 16).
+        assert_eq!(
+            discriminant_of(StateError::DocumentReferencesTooManyContractsError(
+                DocumentReferencesTooManyContractsError::new(
+                    "note".to_string(),
+                    "reasons[16]".to_string(),
+                    16
+                )
+            )),
+            195
+        );
+        // A fee shares declaration allocating shares to an identity that does not exist.
+        assert_eq!(
+            discriminant_of(StateError::ContractFeeShareIdentityNotFoundError(
+                ContractFeeShareIdentityNotFoundError::new(group_id, identity_id)
+            )),
+            196
+        );
+        // A fee share transition on a contract that declares no fee shares.
+        assert_eq!(
+            discriminant_of(StateError::ContractFeeSharesNotDeclaredError(
+                ContractFeeSharesNotDeclaredError::new(group_id)
+            )),
+            197
+        );
+        // A fee share transition moving more shares than the signer holds.
+        assert_eq!(
+            discriminant_of(StateError::FeeShareHoldingInsufficientError(
+                FeeShareHoldingInsufficientError::new(group_id, identity_id, 1, 2)
+            )),
+            198
+        );
+        // A fee share transition before the contract's lock has passed.
+        assert_eq!(
+            discriminant_of(StateError::ContractFeeSharesLockedError(
+                ContractFeeSharesLockedError::new(group_id, 2, 1)
+            )),
+            199
+        );
+        // A fee share transition moving shares a release rule still locks.
+        assert_eq!(
+            discriminant_of(StateError::FeeSharesNotReleasedError(
+                FeeSharesNotReleasedError::new(group_id, identity_id, 3, 2, 2)
+            )),
+            200
+        );
+        // A fee share transition naming an offer that does not exist.
+        assert_eq!(
+            discriminant_of(StateError::FeeShareOfferNotFoundError(
+                FeeShareOfferNotFoundError::new(group_id, identity_id)
+            )),
+            201
+        );
+        // A purchase of more fee shares than the seller offers.
+        assert_eq!(
+            discriminant_of(StateError::FeeShareOfferInsufficientError(
+                FeeShareOfferInsufficientError::new(group_id, identity_id, 1, 2)
+            )),
+            202
+        );
+        // A purchase of fee shares agreeing to less than the seller's price.
+        assert_eq!(
+            discriminant_of(StateError::FeeSharePurchasePriceTooLowError(
+                FeeSharePurchasePriceTooLowError::new(group_id, identity_id, 1, 2)
+            )),
+            203
         );
     }
 }

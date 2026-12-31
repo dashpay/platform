@@ -15,8 +15,10 @@ use crate::identity::IdentityPublicKey;
 #[cfg(feature = "state-transition-signing")]
 use crate::prelude::{IdentityNonce, UserFeeIncrease};
 #[cfg(feature = "state-transition-signing")]
-use crate::shielded::OrchardBundleParams;
+use crate::shielded::{OrchardBundleParams, TokenClaimToPoolBundle};
 use crate::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
+#[cfg(feature = "state-transition-signing")]
+use crate::state_transition::batch_transition::batched_transition::ShareTransition;
 #[cfg(feature = "state-transition-signing")]
 use crate::state_transition::batch_transition::methods::StateTransitionCreationOptions;
 #[cfg(feature = "state-transition-signing")]
@@ -230,7 +232,8 @@ pub trait DocumentsBatchTransitionMethodsV1: DocumentsBatchTransitionAccessorsV0
     /// Creates a `StateTransition` claiming a distribution straight into the token's shielded
     /// pool as the notes in `bundle`. `claim_up_to` names the cycle-aligned moment a perpetual
     /// claim pays out to, so the bundle's value can be predicted; `owner_id` signs and pays the
-    /// credits fee.
+    /// credits fee. Passing plain `OrchardBundleParams` keeps version 0. Pass a
+    /// `TokenClaimToPoolBundle` with the amount to sign version 1.
     #[cfg(feature = "state-transition-signing")]
     #[allow(clippy::too_many_arguments)]
     async fn new_token_claim_to_pool_transition<S: Signer<IdentityPublicKey>>(
@@ -240,7 +243,7 @@ pub trait DocumentsBatchTransitionMethodsV1: DocumentsBatchTransitionAccessorsV0
         token_contract_position: u16,
         distribution_type: TokenDistributionType,
         claim_up_to: Option<u64>,
-        bundle: OrchardBundleParams,
+        bundle: impl Into<TokenClaimToPoolBundle>,
         public_note: Option<String>,
         identity_public_key: &IdentityPublicKey,
         identity_contract_nonce: IdentityNonce,
@@ -579,6 +582,38 @@ pub trait DocumentsBatchTransitionMethodsV1: DocumentsBatchTransitionAccessorsV0
         total_agreed_price: Credits,
         identity_public_key: &IdentityPublicKey,
         identity_contract_nonce: IdentityNonce,
+        user_fee_increase: UserFeeIncrease,
+        signer: &S,
+        platform_version: &PlatformVersion,
+        options: Option<StateTransitionCreationOptions>,
+    ) -> Result<StateTransition, ProtocolError>;
+
+    /// Creates a batch of the one fee share item `share`, a transfer, the setting of a price
+    /// or a purchase, signed by `owner_id`.
+    ///
+    /// The item carries the contract and the signer's nonce for it
+    /// ([`ShareTransition::new_transfer`], [`ShareTransition::new_set_price`],
+    /// [`ShareTransition::new_purchase`]). A batch carrying a fee share item takes a CRITICAL
+    /// key, of a purpose the item's action takes: the signing refuses any other.
+    ///
+    /// # Parameters
+    /// - `share`: The fee share item.
+    /// - `owner_id`: The identity that signs the batch.
+    /// - `identity_public_key`: The key the batch is signed with.
+    /// - `user_fee_increase`: Fee adjustment parameter.
+    /// - `signer`: Holds the private key of `identity_public_key`.
+    /// - `platform_version`: Selects the batch's format.
+    /// - `options`: Batch format and signing options.
+    ///
+    /// # Returns
+    /// The signed state transition, or the error of an unknown batch format or of a key the
+    /// batch does not take.
+    #[cfg(feature = "state-transition-signing")]
+    #[allow(clippy::too_many_arguments)]
+    async fn new_share_transition<S: Signer<IdentityPublicKey>>(
+        share: ShareTransition,
+        owner_id: Identifier,
+        identity_public_key: &IdentityPublicKey,
         user_fee_increase: UserFeeIncrease,
         signer: &S,
         platform_version: &PlatformVersion,

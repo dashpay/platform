@@ -3,7 +3,8 @@
 mod tests {
     use crate::config::{PlatformConfig, PlatformTestConfig};
     use crate::execution::validation::state_transition::state_transitions::test_helpers::{
-        create_dummy_witness, create_platform_address,
+        create_dummy_witness, create_output_address_for, create_p2pqkh_address,
+        create_platform_address, raise_total_credits_to_large_withdrawal_minimum,
         setup_address_with_balance_and_system_credits as setup_address_with_balance,
         TestAddressSigner, TestScriptBuf as ScriptBuf, OP_RETURN,
     };
@@ -1046,7 +1047,7 @@ mod tests {
             inputs.insert(input_address, (1 as AddressNonce, dash_to_credits!(1.5)));
 
             // Change output to a different address
-            let output = Some((create_platform_address(2), dash_to_credits!(0.3)));
+            let output = Some((create_p2pqkh_address(2), dash_to_credits!(0.3)));
 
             let transition = create_signed_address_credit_withdrawal_transition(
                 &signer,
@@ -1185,7 +1186,7 @@ mod tests {
             inputs.insert(input_address, (1 as AddressNonce, dash_to_credits!(1.5)));
 
             // Deduct fee from output instead of input
-            let output = Some((create_platform_address(2), dash_to_credits!(0.5)));
+            let output = Some((create_p2pqkh_address(2), dash_to_credits!(0.5)));
 
             let transition = create_signed_address_credit_withdrawal_transition(
                 &signer,
@@ -1424,7 +1425,7 @@ mod tests {
             let input_address = signer.add_p2pkh([1u8; 32]);
             setup_address_with_balance(&mut platform, input_address, 0, dash_to_credits!(2.0));
 
-            let output_address = create_platform_address(2);
+            let output_address = create_p2pqkh_address(2);
 
             // Verify output address doesn't exist initially
             let output_initial = platform
@@ -2994,7 +2995,7 @@ mod tests {
             inputs.insert(input_address, (1 as AddressNonce, dash_to_credits!(1.5)));
 
             // Output to another address
-            let output = Some((create_platform_address(2), dash_to_credits!(0.5)));
+            let output = Some((create_p2pqkh_address(2), dash_to_credits!(0.5)));
 
             // Combined strategy: try input first, then reduce output if needed
             let transition = create_signed_address_credit_withdrawal_transition(
@@ -3628,8 +3629,11 @@ mod tests {
 
         #[tokio::test]
         async fn test_fee_increase_with_sufficient_balance_succeeds() {
-            // Test that reasonable fee increases work with sufficient balance
-            // Fee base ~400M credits, even with 100% increase is ~800M credits
+            // Test that reasonable fee increases work with sufficient balance.
+            // `user_fee_increase` is in percent of the processing fee, which from protocol
+            // version 16 holds the 100M credit charge for the quorum's signature: 100% adds
+            // about 100M to a fee of about 210M.
+            // The minimum of about 400M is raised by it too, to about 800M.
             // 0.05 DASH = 5B credits remaining >> 800M required
             let platform_version = PlatformVersion::latest();
             let platform_config = PlatformConfig {
@@ -3662,13 +3666,13 @@ mod tests {
                 None,
                 vec![AddressFundsFeeStrategyStep::DeductFromInput(0)],
                 create_random_output_script(&mut rng),
-                10000, // 100% fee increase
+                100, // 100% fee increase
             )
             .await;
 
             let result = transition.serialize_to_bytes().expect("should serialize");
 
-            // Should succeed because 0.05 DASH remaining is enough for ~800M credits fee
+            // Should succeed because 0.05 DASH remaining is enough for the doubled processing fee
             assert!(
                 check_tx_is_valid(&platform, &result, platform_version),
                 "check_tx should accept when fee increase is within available balance"
@@ -3973,7 +3977,7 @@ mod tests {
 
         #[tokio::test]
         async fn test_large_amount_withdrawal() {
-            // Test withdrawal at the maximum allowed amount (500 Dash)
+            // Test withdrawal at the maximum allowed amount (4000 Dash from protocol version 16)
             let platform_version = PlatformVersion::latest();
             let platform_config = PlatformConfig {
                 testing_configs: PlatformTestConfig {
@@ -3991,15 +3995,15 @@ mod tests {
 
             let mut signer = TestAddressSigner::new();
             let input_address = signer.add_p2pkh([1u8; 32]);
+            let max_withdrawal = platform_version.system_limits.max_withdrawal_amount;
             // Balance large enough to cover max withdrawal + fees
-            let large_balance = dash_to_credits!(600.0);
+            let large_balance = max_withdrawal + dash_to_credits!(100.0);
             setup_address_with_balance(&mut platform, input_address, 0, large_balance);
 
             let mut rng = StdRng::seed_from_u64(567);
 
             let mut inputs = BTreeMap::new();
-            // Withdraw the max allowed amount (500 Dash = 50_000_000_000_000 credits)
-            let max_withdrawal = platform_version.system_limits.max_withdrawal_amount;
+            // Withdraw the max allowed amount
             inputs.insert(input_address, (1 as AddressNonce, max_withdrawal));
 
             let transition = create_signed_address_credit_withdrawal_transition(
@@ -4012,6 +4016,51 @@ mod tests {
             .await;
 
             let result = transition.serialize_to_bytes().expect("should serialize");
+
+            // A withdrawal above the floor of the Core-anchored limit (1500 Dash) is accepted
+            // only while Platform holds 50,000 Dash of credits. One credit short of that,
+            // check tx refuses it and a block refuses it without a fee.
+            raise_total_credits_to_large_withdrawal_minimum(&platform, 1);
+
+            assert_matches!(
+                run_check_tx(&platform, &result, platform_version)
+                    .errors
+                    .as_slice(),
+                [ConsensusError::StateError(
+                    StateError::LargeWithdrawalTotalCreditsTooLowError(error)
+                )] if error.amount() == max_withdrawal
+                    && error.total_credits() == dash_to_credits!(50000) - 1
+                    && error.min_total_credits() == dash_to_credits!(50000)
+            );
+
+            {
+                let platform_state = platform.state.load();
+                let transaction = platform.drive.grove.start_transaction();
+
+                let processing_result = platform
+                    .platform
+                    .process_raw_state_transitions(
+                        &vec![result.clone()],
+                        &platform_state,
+                        &BlockInfo::default(),
+                        &transaction,
+                        platform_version,
+                        false,
+                        None,
+                    )
+                    .expect("expected to process state transition");
+
+                assert_matches!(
+                    processing_result.execution_results().as_slice(),
+                    [StateTransitionExecutionResult::UnpaidConsensusError(
+                        ConsensusError::StateError(
+                            StateError::LargeWithdrawalTotalCreditsTooLowError(_)
+                        )
+                    )]
+                );
+            }
+
+            raise_total_credits_to_large_withdrawal_minimum(&platform, 0);
 
             assert!(
                 check_tx_is_valid(&platform, &result, platform_version),
@@ -5206,7 +5255,7 @@ mod tests {
             let input_address = signer.add_p2pkh([1u8; 32]);
             setup_address_with_balance(&mut platform, input_address, 0, dash_to_credits!(2.0));
 
-            let change_address = create_platform_address(99);
+            let change_address = create_p2pqkh_address(99);
 
             let mut rng = StdRng::seed_from_u64(567);
 
@@ -5927,8 +5976,12 @@ mod tests {
                 (1 as AddressNonce, dash_to_credits!(0.01)),
             );
 
-            // Output (change) is 100x larger than input sum
-            let output = Some((create_platform_address(2), dash_to_credits!(1.0)));
+            // Output (change) is 100x larger than input sum. The change goes to an address the
+            // version may credit, so the refusal is the amounts' and not the receiver rule's.
+            let output = Some((
+                create_output_address_for(2, platform_version),
+                dash_to_credits!(1.0),
+            ));
 
             let transition = AddressCreditWithdrawalTransitionV0 {
                 inputs,
@@ -5945,11 +5998,13 @@ mod tests {
 
             let result = transition.validate_structure(platform_version);
 
-            // SHOULD be invalid: output (1.0 Dash) > input (0.01 Dash) would
-            // cause underflow in withdrawal amount calculation.
-            // Currently FAILS: structure validation does not check this invariant.
-            assert!(
-                !result.is_valid(),
+            // Output (1.0 Dash) > input (0.01 Dash) would underflow the withdrawal amount:
+            // structure validation refuses it for the amounts.
+            assert_matches!(
+                result.errors.as_slice(),
+                [ConsensusError::BasicError(
+                    BasicError::WithdrawalBalanceMismatchError(_)
+                )],
                 "AUDIT C1: Structure validation should reject when output amount ({}) exceeds \
                 input sum ({}). The withdrawal amount would underflow to a huge u64 value.",
                 dash_to_credits!(1.0),
@@ -6186,7 +6241,12 @@ mod tests {
                 (1 as AddressNonce, input_amount),
             );
 
-            let output = Some((create_platform_address(2), output_amount));
+            // The change goes to an address the version may credit, so the refusal is the
+            // amount's and not the receiver rule's.
+            let output = Some((
+                create_output_address_for(2, platform_version),
+                output_amount,
+            ));
 
             let transition = AddressCreditWithdrawalTransitionV0 {
                 inputs,
@@ -6203,10 +6263,12 @@ mod tests {
 
             let result = transition.validate_structure(platform_version);
 
-            // SHOULD be invalid: 1000 credits is below any reasonable MIN_WITHDRAWAL_AMOUNT.
-            // The identity credit withdrawal enforces this, but address withdrawal does not.
-            assert!(
-                !result.is_valid(),
+            // 1000 credits is below the minimum withdrawal amount.
+            assert_matches!(
+                result.errors.as_slice(),
+                [ConsensusError::BasicError(
+                    BasicError::WithdrawalBelowMinAmountError(_)
+                )],
                 "AUDIT H2: Dust withdrawal of 1000 credits (input {} - output {} = {}) \
                 should be rejected by structure validation. Identity credit withdrawal \
                 enforces MIN_WITHDRAWAL_AMOUNT but address credit withdrawal does not. \
@@ -6343,6 +6405,160 @@ mod tests {
                 has_overflow_error,
                 "AUDIT H3: Expected OverflowError for input sum overflow, got {:?}",
                 result.errors
+            );
+        }
+    }
+
+    // ==========================================
+    // THRESHOLD SIGNING CHARGE
+    // A withdrawal pays for the quorum's signature on its asset unlock transaction
+    // from protocol version 16, as an identity withdrawal does.
+    // ==========================================
+
+    mod threshold_signing_charge {
+        use super::*;
+        use crate::execution::types::execution_operation::ValidationOperation;
+        use crate::execution::types::state_transition_execution_context::{
+            StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
+        };
+        use crate::execution::validation::state_transition::address_credit_withdrawal::StateTransitionAddressCreditWithdrawalTransitionActionTransformer;
+        use dpp::version::DefaultForPlatformVersion;
+
+        /// How many threshold signatures the transform charges a valid withdrawal on a chain
+        /// at `protocol_version`.
+        fn signing_charges_at(protocol_version: u32) -> usize {
+            let platform_version =
+                PlatformVersion::get(protocol_version).expect("protocol version exists");
+            let platform = TestPlatformBuilder::new()
+                .with_initial_protocol_version(protocol_version)
+                .build_with_mock_rpc()
+                .set_genesis_state();
+            let platform_state = platform.state.load();
+            let platform_ref = PlatformRef {
+                drive: &platform.drive,
+                state: &platform_state,
+                config: &platform.config,
+                core_rpc: &platform.core_rpc,
+            };
+            let input_address = create_platform_address(1);
+            let transition =
+                AddressCreditWithdrawalTransition::V0(AddressCreditWithdrawalTransitionV0 {
+                    inputs: BTreeMap::from([(
+                        input_address,
+                        (1 as AddressNonce, dash_to_credits!(0.5)),
+                    )]),
+                    output: None,
+                    fee_strategy: AddressFundsFeeStrategy::from(vec![
+                        AddressFundsFeeStrategyStep::DeductFromInput(0),
+                    ]),
+                    core_fee_per_byte: 1,
+                    pooling: Pooling::Never,
+                    output_script: CoreScript::new_p2pkh([5; 20]),
+                    user_fee_increase: 0,
+                    input_witnesses: vec![create_dummy_witness()],
+                });
+            let mut execution_context =
+                StateTransitionExecutionContext::default_for_platform_version(platform_version)
+                    .expect("execution context");
+
+            let result = transition
+                .transform_into_action_for_address_credit_withdrawal_transition(
+                    &platform_ref,
+                    &BlockInfo::default(),
+                    BTreeMap::from([(input_address, (1 as AddressNonce, dash_to_credits!(0.5)))]),
+                    &mut execution_context,
+                )
+                .expect("transform");
+            assert!(result.is_valid());
+
+            execution_context
+                .operations_slice()
+                .iter()
+                .filter(|op| matches!(op, ValidationOperation::PerformNetworkThresholdSigning))
+                .count()
+        }
+
+        #[test]
+        fn should_charge_the_threshold_signature_from_protocol_version_16_only() {
+            assert_eq!(signing_charges_at(15), 0);
+            assert_eq!(
+                signing_charges_at(PlatformVersion::latest().protocol_version),
+                1
+            );
+        }
+
+        #[tokio::test]
+        async fn should_pay_the_threshold_signing_fee_for_a_withdrawal_in_a_block() {
+            let platform_version = PlatformVersion::latest();
+            let mut platform = TestPlatformBuilder::new()
+                .with_latest_protocol_version()
+                .build_with_mock_rpc()
+                .set_genesis_state();
+
+            let mut signer = TestAddressSigner::new();
+            let input_address = signer.add_p2pkh([1u8; 32]);
+            let initial_balance = dash_to_credits!(1.0);
+            setup_address_with_balance(&mut platform, input_address, 0, initial_balance);
+
+            let mut rng = StdRng::seed_from_u64(567);
+            let withdrawal_amount = dash_to_credits!(0.5);
+            let transition = create_signed_address_credit_withdrawal_transition(
+                &signer,
+                BTreeMap::from([(input_address, (1 as AddressNonce, withdrawal_amount))]),
+                None,
+                vec![AddressFundsFeeStrategyStep::DeductFromInput(0)],
+                create_random_output_script(&mut rng),
+            )
+            .await;
+            let serialized = transition.serialize_to_bytes().expect("should serialize");
+
+            let platform_state = platform.state.load();
+            let transaction = platform.drive.grove.start_transaction();
+            let processing_result = platform
+                .platform
+                .process_raw_state_transitions(
+                    &vec![serialized],
+                    &platform_state,
+                    &BlockInfo::default(),
+                    &transaction,
+                    platform_version,
+                    false,
+                    None,
+                )
+                .expect("expected to process state transition");
+
+            let [StateTransitionExecutionResult::SuccessfulExecution { fee_result, .. }] =
+                processing_result.execution_results().as_slice()
+            else {
+                panic!(
+                    "expected a successful withdrawal, got {:?}",
+                    processing_result.execution_results()
+                )
+            };
+            let signing = platform_version
+                .fee_version
+                .processing
+                .perform_network_threshold_signing;
+            // Pinned, so a change of the charge or of the rest of the processing shows here.
+            // The rest is the metered reads and writes and the check of the one witness.
+            const REST_OF_PROCESSING: u64 = 2_742_960;
+            assert_eq!(
+                fee_result.processing_fee,
+                signing + REST_OF_PROCESSING,
+                "processing is the threshold signing charge, once, and the metered rest"
+            );
+
+            // The address pays it: what it keeps is its balance less the amount and the fee.
+            let (_, remaining_balance) = platform
+                .drive
+                .fetch_balance_and_nonce(&input_address, Some(&transaction), platform_version)
+                .expect("should fetch")
+                .expect("address should exist");
+            assert_eq!(
+                remaining_balance,
+                initial_balance
+                    - withdrawal_amount
+                    - fee_result.checked_total_fee().expect("total fee")
             );
         }
     }

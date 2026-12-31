@@ -553,6 +553,7 @@ mod tests {
             .rebroadcast_expired_withdrawal_documents(
                 &block_info(),
                 &platform.state.load(),
+                &platform.state.load(),
                 &transaction,
                 platform_version,
             )

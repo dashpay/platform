@@ -139,6 +139,15 @@ type PlatformgetDataContractsLatestVersions = {
   readonly responseType: typeof platform_pb.GetDataContractsLatestVersionsResponse;
 };
 
+type PlatformgetAssetLockOutpointInfo = {
+  readonly methodName: string;
+  readonly service: typeof Platform;
+  readonly requestStream: false;
+  readonly responseStream: false;
+  readonly requestType: typeof platform_pb.GetAssetLockOutpointInfoRequest;
+  readonly responseType: typeof platform_pb.GetAssetLockOutpointInfoResponse;
+};
+
 type PlatformgetDataContracts = {
   readonly methodName: string;
   readonly service: typeof Platform;
@@ -245,6 +254,33 @@ type PlatformgetContractFeePots = {
   readonly responseStream: false;
   readonly requestType: typeof platform_pb.GetContractFeePotsRequest;
   readonly responseType: typeof platform_pb.GetContractFeePotsResponse;
+};
+
+type PlatformgetContractFeeShareHolding = {
+  readonly methodName: string;
+  readonly service: typeof Platform;
+  readonly requestStream: false;
+  readonly responseStream: false;
+  readonly requestType: typeof platform_pb.GetContractFeeShareHoldingRequest;
+  readonly responseType: typeof platform_pb.GetContractFeeShareHoldingResponse;
+};
+
+type PlatformgetContractFeeShareHolders = {
+  readonly methodName: string;
+  readonly service: typeof Platform;
+  readonly requestStream: false;
+  readonly responseStream: false;
+  readonly requestType: typeof platform_pb.GetContractFeeShareHoldersRequest;
+  readonly responseType: typeof platform_pb.GetContractFeeShareHoldersResponse;
+};
+
+type PlatformgetContractFeeShareOffers = {
+  readonly methodName: string;
+  readonly service: typeof Platform;
+  readonly requestStream: false;
+  readonly responseStream: false;
+  readonly requestType: typeof platform_pb.GetContractFeeShareOffersRequest;
+  readonly responseType: typeof platform_pb.GetContractFeeShareOffersResponse;
 };
 
 type PlatformgetDocumentHistory = {
@@ -407,6 +443,24 @@ type PlatformgetMasternodeYesNoVote = {
   readonly responseStream: false;
   readonly requestType: typeof platform_pb.GetMasternodeYesNoVoteRequest;
   readonly responseType: typeof platform_pb.GetMasternodeYesNoVoteResponse;
+};
+
+type PlatformgetEmergencySwitches = {
+  readonly methodName: string;
+  readonly service: typeof Platform;
+  readonly requestStream: false;
+  readonly responseStream: false;
+  readonly requestType: typeof platform_pb.GetEmergencySwitchesRequest;
+  readonly responseType: typeof platform_pb.GetEmergencySwitchesResponse;
+};
+
+type PlatformgetEmergencySwitchFlips = {
+  readonly methodName: string;
+  readonly service: typeof Platform;
+  readonly requestStream: false;
+  readonly responseStream: false;
+  readonly requestType: typeof platform_pb.GetEmergencySwitchFlipsRequest;
+  readonly responseType: typeof platform_pb.GetEmergencySwitchFlipsResponse;
 };
 
 type PlatformgetPrefundedSpecializedBalance = {
@@ -598,6 +652,15 @@ type PlatformgetAddressesInfos = {
   readonly responseType: typeof platform_pb.GetAddressesInfosResponse;
 };
 
+type PlatformgetAddressesPublicKeys = {
+  readonly methodName: string;
+  readonly service: typeof Platform;
+  readonly requestStream: false;
+  readonly responseStream: false;
+  readonly requestType: typeof platform_pb.GetAddressesPublicKeysRequest;
+  readonly responseType: typeof platform_pb.GetAddressesPublicKeysResponse;
+};
+
 type PlatformgetAddressesTrunkState = {
   readonly methodName: string;
   readonly service: typeof Platform;
@@ -715,6 +778,15 @@ type PlatformgetBlocks = {
   readonly responseType: typeof platform_pb.GetBlocksResponse;
 };
 
+type PlatformsubscribeToEvents = {
+  readonly methodName: string;
+  readonly service: typeof Platform;
+  readonly requestStream: false;
+  readonly responseStream: true;
+  readonly requestType: typeof platform_pb.SubscribeToEventsRequest;
+  readonly responseType: typeof platform_pb.SubscribeToEventsResponse;
+};
+
 export class Platform {
   static readonly serviceName: string;
   static readonly broadcastStateTransition: PlatformbroadcastStateTransition;
@@ -732,6 +804,7 @@ export class Platform {
   static readonly getDataContract: PlatformgetDataContract;
   static readonly getDataContractHistory: PlatformgetDataContractHistory;
   static readonly getDataContractsLatestVersions: PlatformgetDataContractsLatestVersions;
+  static readonly getAssetLockOutpointInfo: PlatformgetAssetLockOutpointInfo;
   static readonly getDataContracts: PlatformgetDataContracts;
   static readonly getDataContractsByRange: PlatformgetDataContractsByRange;
   static readonly getContractGroupInfo: PlatformgetContractGroupInfo;
@@ -744,6 +817,9 @@ export class Platform {
   static readonly getContractTeamActionSigners: PlatformgetContractTeamActionSigners;
   static readonly getContractModerationActionCounts: PlatformgetContractModerationActionCounts;
   static readonly getContractFeePots: PlatformgetContractFeePots;
+  static readonly getContractFeeShareHolding: PlatformgetContractFeeShareHolding;
+  static readonly getContractFeeShareHolders: PlatformgetContractFeeShareHolders;
+  static readonly getContractFeeShareOffers: PlatformgetContractFeeShareOffers;
   static readonly getDocumentHistory: PlatformgetDocumentHistory;
   static readonly getDocuments: PlatformgetDocuments;
   static readonly getIdentityByPublicKeyHash: PlatformgetIdentityByPublicKeyHash;
@@ -762,6 +838,8 @@ export class Platform {
   static readonly getVotePollsByEndDate: PlatformgetVotePollsByEndDate;
   static readonly getYesNoVotePollState: PlatformgetYesNoVotePollState;
   static readonly getMasternodeYesNoVote: PlatformgetMasternodeYesNoVote;
+  static readonly getEmergencySwitches: PlatformgetEmergencySwitches;
+  static readonly getEmergencySwitchFlips: PlatformgetEmergencySwitchFlips;
   static readonly getPrefundedSpecializedBalance: PlatformgetPrefundedSpecializedBalance;
   static readonly getTotalCreditsInPlatform: PlatformgetTotalCreditsInPlatform;
   static readonly getPathElements: PlatformgetPathElements;
@@ -783,6 +861,7 @@ export class Platform {
   static readonly getGroupActionSigners: PlatformgetGroupActionSigners;
   static readonly getAddressInfo: PlatformgetAddressInfo;
   static readonly getAddressesInfos: PlatformgetAddressesInfos;
+  static readonly getAddressesPublicKeys: PlatformgetAddressesPublicKeys;
   static readonly getAddressesTrunkState: PlatformgetAddressesTrunkState;
   static readonly getAddressesBranchState: PlatformgetAddressesBranchState;
   static readonly getRecentAddressBalanceChanges: PlatformgetRecentAddressBalanceChanges;
@@ -796,6 +875,7 @@ export class Platform {
   static readonly getPrivateDocumentEntries: PlatformgetPrivateDocumentEntries;
   static readonly getOwnerTransactionsInBlock: PlatformgetOwnerTransactionsInBlock;
   static readonly getBlocks: PlatformgetBlocks;
+  static readonly subscribeToEvents: PlatformsubscribeToEvents;
 }
 
 export type ServiceError = { message: string, code: number; metadata: grpc.Metadata }
@@ -965,6 +1045,15 @@ export class PlatformClient {
     requestMessage: platform_pb.GetDataContractsLatestVersionsRequest,
     callback: (error: ServiceError|null, responseMessage: platform_pb.GetDataContractsLatestVersionsResponse|null) => void
   ): UnaryResponse;
+  getAssetLockOutpointInfo(
+    requestMessage: platform_pb.GetAssetLockOutpointInfoRequest,
+    metadata: grpc.Metadata,
+    callback: (error: ServiceError|null, responseMessage: platform_pb.GetAssetLockOutpointInfoResponse|null) => void
+  ): UnaryResponse;
+  getAssetLockOutpointInfo(
+    requestMessage: platform_pb.GetAssetLockOutpointInfoRequest,
+    callback: (error: ServiceError|null, responseMessage: platform_pb.GetAssetLockOutpointInfoResponse|null) => void
+  ): UnaryResponse;
   getDataContracts(
     requestMessage: platform_pb.GetDataContractsRequest,
     metadata: grpc.Metadata,
@@ -1072,6 +1161,33 @@ export class PlatformClient {
   getContractFeePots(
     requestMessage: platform_pb.GetContractFeePotsRequest,
     callback: (error: ServiceError|null, responseMessage: platform_pb.GetContractFeePotsResponse|null) => void
+  ): UnaryResponse;
+  getContractFeeShareHolding(
+    requestMessage: platform_pb.GetContractFeeShareHoldingRequest,
+    metadata: grpc.Metadata,
+    callback: (error: ServiceError|null, responseMessage: platform_pb.GetContractFeeShareHoldingResponse|null) => void
+  ): UnaryResponse;
+  getContractFeeShareHolding(
+    requestMessage: platform_pb.GetContractFeeShareHoldingRequest,
+    callback: (error: ServiceError|null, responseMessage: platform_pb.GetContractFeeShareHoldingResponse|null) => void
+  ): UnaryResponse;
+  getContractFeeShareHolders(
+    requestMessage: platform_pb.GetContractFeeShareHoldersRequest,
+    metadata: grpc.Metadata,
+    callback: (error: ServiceError|null, responseMessage: platform_pb.GetContractFeeShareHoldersResponse|null) => void
+  ): UnaryResponse;
+  getContractFeeShareHolders(
+    requestMessage: platform_pb.GetContractFeeShareHoldersRequest,
+    callback: (error: ServiceError|null, responseMessage: platform_pb.GetContractFeeShareHoldersResponse|null) => void
+  ): UnaryResponse;
+  getContractFeeShareOffers(
+    requestMessage: platform_pb.GetContractFeeShareOffersRequest,
+    metadata: grpc.Metadata,
+    callback: (error: ServiceError|null, responseMessage: platform_pb.GetContractFeeShareOffersResponse|null) => void
+  ): UnaryResponse;
+  getContractFeeShareOffers(
+    requestMessage: platform_pb.GetContractFeeShareOffersRequest,
+    callback: (error: ServiceError|null, responseMessage: platform_pb.GetContractFeeShareOffersResponse|null) => void
   ): UnaryResponse;
   getDocumentHistory(
     requestMessage: platform_pb.GetDocumentHistoryRequest,
@@ -1234,6 +1350,24 @@ export class PlatformClient {
   getMasternodeYesNoVote(
     requestMessage: platform_pb.GetMasternodeYesNoVoteRequest,
     callback: (error: ServiceError|null, responseMessage: platform_pb.GetMasternodeYesNoVoteResponse|null) => void
+  ): UnaryResponse;
+  getEmergencySwitches(
+    requestMessage: platform_pb.GetEmergencySwitchesRequest,
+    metadata: grpc.Metadata,
+    callback: (error: ServiceError|null, responseMessage: platform_pb.GetEmergencySwitchesResponse|null) => void
+  ): UnaryResponse;
+  getEmergencySwitches(
+    requestMessage: platform_pb.GetEmergencySwitchesRequest,
+    callback: (error: ServiceError|null, responseMessage: platform_pb.GetEmergencySwitchesResponse|null) => void
+  ): UnaryResponse;
+  getEmergencySwitchFlips(
+    requestMessage: platform_pb.GetEmergencySwitchFlipsRequest,
+    metadata: grpc.Metadata,
+    callback: (error: ServiceError|null, responseMessage: platform_pb.GetEmergencySwitchFlipsResponse|null) => void
+  ): UnaryResponse;
+  getEmergencySwitchFlips(
+    requestMessage: platform_pb.GetEmergencySwitchFlipsRequest,
+    callback: (error: ServiceError|null, responseMessage: platform_pb.GetEmergencySwitchFlipsResponse|null) => void
   ): UnaryResponse;
   getPrefundedSpecializedBalance(
     requestMessage: platform_pb.GetPrefundedSpecializedBalanceRequest,
@@ -1424,6 +1558,15 @@ export class PlatformClient {
     requestMessage: platform_pb.GetAddressesInfosRequest,
     callback: (error: ServiceError|null, responseMessage: platform_pb.GetAddressesInfosResponse|null) => void
   ): UnaryResponse;
+  getAddressesPublicKeys(
+    requestMessage: platform_pb.GetAddressesPublicKeysRequest,
+    metadata: grpc.Metadata,
+    callback: (error: ServiceError|null, responseMessage: platform_pb.GetAddressesPublicKeysResponse|null) => void
+  ): UnaryResponse;
+  getAddressesPublicKeys(
+    requestMessage: platform_pb.GetAddressesPublicKeysRequest,
+    callback: (error: ServiceError|null, responseMessage: platform_pb.GetAddressesPublicKeysResponse|null) => void
+  ): UnaryResponse;
   getAddressesTrunkState(
     requestMessage: platform_pb.GetAddressesTrunkStateRequest,
     metadata: grpc.Metadata,
@@ -1541,5 +1684,6 @@ export class PlatformClient {
     requestMessage: platform_pb.GetBlocksRequest,
     callback: (error: ServiceError|null, responseMessage: platform_pb.GetBlocksResponse|null) => void
   ): UnaryResponse;
+  subscribeToEvents(requestMessage: platform_pb.SubscribeToEventsRequest, metadata?: grpc.Metadata): ResponseStream<platform_pb.SubscribeToEventsResponse>;
 }
 

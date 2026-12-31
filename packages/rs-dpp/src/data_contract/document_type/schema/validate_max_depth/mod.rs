@@ -3,8 +3,17 @@ use crate::ProtocolError;
 use platform_value::Value;
 use platform_version::version::PlatformVersion;
 
+mod definitions;
+#[cfg(feature = "validation")]
+pub(in crate::data_contract::document_type) use definitions::DefinitionDepth;
+mod shared_definitions;
 mod v0;
 mod v1;
+mod v2;
+
+#[cfg(test)]
+pub(crate) use definitions::{definition_walks, written_difference};
+pub(crate) use definitions::{first_definition_max_depth_error, validate_definition_max_depth};
 
 #[derive(Debug, Copy, Clone, PartialEq)]
 pub struct MaxDepthValidationResult {
@@ -25,9 +34,10 @@ pub fn validate_max_depth(
     {
         0 => Ok(v0::validate_max_depth_v0(value, platform_version)),
         1 => Ok(v1::validate_max_depth_v1(value, platform_version)),
+        2 => Ok(v2::validate_max_depth_v2(value, platform_version)),
         version => Err(ProtocolError::UnknownVersionMismatch {
             method: "validate_max_depth".to_string(),
-            known_versions: vec![0, 1],
+            known_versions: vec![0, 1, 2],
             received: version,
         }),
     }

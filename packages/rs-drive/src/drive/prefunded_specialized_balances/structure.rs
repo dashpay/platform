@@ -52,8 +52,11 @@ pub(crate) fn structure() -> StructureNode {
         "ContractOwnerFees",
         "PREFUNDED_BALANCES_FOR_CONTRACT_OWNER_FEES",
         "The owner parts of every contract's document action fees, \
-         until the contract owner claims them.",
-        "What the contract's owner can claim, at most once per epoch.",
+         until the contract owner claims them, or, on a contract that declares fee \
+         shares, the holders of its shares.",
+        "What the contract's owner can claim, at most once per epoch. On a contract \
+         that declares fee shares, what the holders of its shares claim their holdings \
+         from, each for itself.",
     ))
     .child(
         StructureNode::fixed(
@@ -63,7 +66,7 @@ pub(crate) fn structure() -> StructureNode {
             "PREFUNDED_BALANCES_FOR_TOKEN_ORDERS",
         )
         .kind(ElementKind::SumTree)
-        .since(15)
+        .since(17)
         .source("packages/rs-drive/src/drive/prefunded_specialized_balances/mod.rs")
         .book("data-model/token-marketplace.md")
         .describe(

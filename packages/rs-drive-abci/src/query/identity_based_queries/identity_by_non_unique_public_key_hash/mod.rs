@@ -12,6 +12,7 @@ use dpp::version::PlatformVersion;
 
 mod v0;
 mod v1;
+mod v2;
 
 impl<C> Platform<C> {
     /// Querying of an identity by a public key hash
@@ -38,6 +39,7 @@ impl<C> Platform<C> {
         let feature_version = match &version {
             RequestVersion::V0(_) => 0,
             RequestVersion::V1(_) => 1,
+            RequestVersion::V2(_) => 2,
         };
 
         if !feature_version_bounds.check_version(feature_version) {
@@ -76,6 +78,19 @@ impl<C> Platform<C> {
                 Ok(
                     request.map(|response_v1| GetIdentityByNonUniquePublicKeyHashResponse {
                         version: Some(ResponseVersion::V1(response_v1)),
+                    }),
+                )
+            }
+            RequestVersion::V2(request_v2) => {
+                let request = self.query_identity_by_non_unique_public_key_hash_v2(
+                    request_v2,
+                    platform_state,
+                    platform_version,
+                )?;
+
+                Ok(
+                    request.map(|response_v2| GetIdentityByNonUniquePublicKeyHashResponse {
+                        version: Some(ResponseVersion::V2(response_v2)),
                     }),
                 )
             }

@@ -119,12 +119,36 @@ public final class PersistentDashpayProfile {
 extension PersistentDashpayProfile {
     /// Predicate filtering all rows that belong to a specific
     /// identity. Traverses the non-optional `identity` relationship
-    /// to match its `identityId` — same shape as
-    /// `PersistentDPNSName.predicate(identityId:)`.
+    /// to match its `identityId`, the same traversal as
+    /// `PersistentDPNSName.predicate(identityId:network:)`.
     public static func predicate(identityId: Data) -> Predicate<PersistentDashpayProfile> {
         let target = identityId
         return #Predicate<PersistentDashpayProfile> { profile in
             profile.identity.identityId == target
         }
+    }
+}
+
+// Address metadata is stored separately so released profile/identity relationships
+// retain their SwiftData schema identity across upgrades.
+extension PersistentDashpayProfile {
+    private var paymentAddresses: PersistentDashpayPaymentAddresses? {
+        guard let modelContext else { return nil }
+        return PersistentDashpayPaymentAddresses.fetchForDisplay(in: modelContext, networkRaw: networkRaw,
+            ownerIdentityId: identity.identityId, profileIdentityId: identity.identityId)
+    }
+    public var corePaymentAddress: Data? { paymentAddresses?.corePaymentAddress }
+    public var platformPaymentAddress: Data? { paymentAddresses?.platformPaymentAddress }
+    public var shieldedAddress: Data? { paymentAddresses?.shieldedAddress }
+
+    /// Whether the row itself holds nothing. With no payment address either, it
+    /// is one a removal emptied: Rust stores no profile without a field.
+    var hasNoFields: Bool {
+        displayName == nil && publicMessage == nil && bio == nil
+            && avatarUrl == nil && avatarHash == nil && avatarFingerprint == nil
+    }
+
+    var publishesNoAddress: Bool {
+        corePaymentAddress == nil && platformPaymentAddress == nil && shieldedAddress == nil
     }
 }

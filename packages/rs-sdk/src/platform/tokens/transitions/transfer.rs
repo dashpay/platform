@@ -4,7 +4,7 @@
 //! on the Dash Platform.
 
 use crate::platform::tokens::builders::transfer::TokenTransferTransitionBuilder;
-use crate::platform::transition::broadcast::BroadcastStateTransition;
+use crate::platform::transition::broadcast::TypedWaitResult;
 use crate::{Error, Sdk};
 use dpp::balances::credits::TokenAmount;
 use dpp::data_contract::group::GroupSumPower;
@@ -12,7 +12,9 @@ use dpp::document::Document;
 use dpp::identity::signer::Signer;
 use dpp::identity::IdentityPublicKey;
 use dpp::platform_value::Identifier;
-use dpp::state_transition::proof_result::StateTransitionProofResult;
+use dpp::state_transition::proof_result::{
+    StateTransitionProofGuarantee, StateTransitionProofResult,
+};
 use std::collections::BTreeMap;
 
 /// Result types returned from token transfer operations.
@@ -59,39 +61,60 @@ impl Sdk {
         signing_key: &IdentityPublicKey,
         signer: &S,
     ) -> Result<TransferResult, Error> {
+        self.token_transfer_with_wait_result(
+            transfer_tokens_transition_builder,
+            signing_key,
+            signer,
+        )
+        .await
+        .map(|waited| waited.value)
+    }
+
+    /// [`Sdk::token_transfer`] that returns its result with what the wait established: the
+    /// guarantee, the owner's balance, the metadata, the receipt and the state before the
+    /// transition's block.
+    pub async fn token_transfer_with_wait_result<S: Signer<IdentityPublicKey>>(
+        &self,
+        transfer_tokens_transition_builder: TokenTransferTransitionBuilder,
+        signing_key: &IdentityPublicKey,
+        signer: &S,
+    ) -> Result<TypedWaitResult<TransferResult>, Error> {
         let platform_version = self.version();
 
         let put_settings = transfer_tokens_transition_builder.settings;
 
-        let state_transition = transfer_tokens_transition_builder
-            .sign(self, signing_key, signer, platform_version)
-            .await?;
-
-        let proof_result = state_transition
-            // Whether this operation's proof binds execution depends on the token's
-            // keeps-history configuration (and group usage), which the SDK cannot
-            // know statically: accept the affected-state tag and treat no-history
-            // results as height-pinned snapshots, not execution evidence.
-            .broadcast_and_wait_for_affected_state::<StateTransitionProofResult>(self, put_settings)
-            .await?;
-
-        match proof_result {
-            StateTransitionProofResult::VerifiedTokenIdentitiesBalances(balances) => {
-                Ok(TransferResult::IdentitiesBalances(balances))
-            }
-            StateTransitionProofResult::VerifiedTokenActionWithDocument(doc) => {
-                Ok(TransferResult::HistoricalDocument(doc))
-            }
-            StateTransitionProofResult::VerifiedTokenGroupActionWithDocument(power, doc) => {
-                Ok(TransferResult::GroupActionWithDocument(power, doc))
-            }
-            _ => Err(Error::DriveProofError(
-                drive::error::proof::ProofError::UnexpectedResultProof(
-                    "Expected VerifiedTokenIdentitiesBalances, VerifiedTokenActionWithDocument, or VerifiedTokenGroupActionWithDocument for transfer transition".to_string(),
-                ),
-                vec![],
-                Default::default(),
-            )),
-        }
+        // Whether this operation's proof binds execution depends on the token's
+        // keeps-history configuration (and group usage), which the SDK cannot
+        // know statically: accept the affected-state tag and treat no-history
+        // results as height-pinned snapshots, not execution evidence.
+        self
+            .sign_and_wait::<StateTransitionProofResult, _, _>(
+                StateTransitionProofGuarantee::AffectedState,
+                put_settings,
+                || {
+                    transfer_tokens_transition_builder
+                    .clone()
+                    .sign(self, signing_key, signer, platform_version)
+                },
+            )
+            .await?
+            .try_map(|proof_result| match proof_result {
+                StateTransitionProofResult::VerifiedTokenIdentitiesBalances(balances) => {
+                    Ok(TransferResult::IdentitiesBalances(balances))
+                }
+                StateTransitionProofResult::VerifiedTokenActionWithDocument(doc) => {
+                    Ok(TransferResult::HistoricalDocument(doc))
+                }
+                StateTransitionProofResult::VerifiedTokenGroupActionWithDocument(power, doc) => {
+                    Ok(TransferResult::GroupActionWithDocument(power, doc))
+                }
+                _ => Err(Error::DriveProofError(
+                    drive::error::proof::ProofError::UnexpectedResultProof(
+                        "Expected VerifiedTokenIdentitiesBalances, VerifiedTokenActionWithDocument, or VerifiedTokenGroupActionWithDocument for transfer transition".to_string(),
+                    ),
+                    vec![],
+                    Default::default(),
+                )),
+            })
     }
 }

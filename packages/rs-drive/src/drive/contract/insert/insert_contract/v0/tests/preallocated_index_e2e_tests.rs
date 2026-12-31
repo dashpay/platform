@@ -45,6 +45,7 @@ use dpp::fee::fee_result::FeeResult;
 use dpp::platform_value::{Identifier, Value};
 use dpp::prelude::DataContract;
 use dpp::tests::json_document::{json_document_to_contract, json_document_to_json_value};
+use dpp::version::PlatformVersion;
 use serde_json::json;
 
 const OWNER_POSTER: [u8; 32] = [0x0F; 32];
@@ -1239,7 +1240,7 @@ fn should_keep_an_empty_preallocated_group_on_a_page_of_range_reads() {
         }]
     };
     // One page of one per kind of read, unproved and proved: (post, count, sum).
-    let page = |where_clauses: Vec<WhereClause>, kind: &str| -> Vec<(Vec<u8>, u64, i64)> {
+    let page = |where_clauses: Vec<WhereClause>, kind: &str| -> Vec<(Vec<u8>, u64, i128)> {
         let count_request = |prove| DocumentCountRequest {
             contract: &contract,
             document_type: tip_type,
@@ -1305,6 +1306,7 @@ fn should_keep_an_empty_preallocated_group_on_a_page_of_range_reads() {
                         tip_indexes,
                         &where_clauses,
                         &[],
+                        PlatformVersion::latest(),
                     )
                     .expect("byPost answers the range count"),
                     where_clauses: where_clauses.clone(),
@@ -1339,6 +1341,7 @@ fn should_keep_an_empty_preallocated_group_on_a_page_of_range_reads() {
                     &where_clauses,
                     "amount",
                     &[],
+                    PlatformVersion::latest(),
                 )
                 .expect("byPost answers the range sum");
                 let (root_hash, proved) = sum_query(index)
@@ -1371,6 +1374,7 @@ fn should_keep_an_empty_preallocated_group_on_a_page_of_range_reads() {
                     &where_clauses,
                     "amount",
                     &[],
+                    PlatformVersion::latest(),
                 )
                 .expect("byPost answers the range average");
                 let (root_hash, proved) = sum_query(index)
@@ -1525,6 +1529,7 @@ fn should_keep_an_empty_group_a_preallocated_sibling_creates() {
             like_indexes,
             &where_clauses,
             &[],
+            PlatformVersion::latest(),
         )
         .expect("an index answers the range count");
         assert_eq!(index.name, "byHashtag");

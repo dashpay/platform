@@ -7,17 +7,21 @@ use std::collections::{HashMap, HashSet};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
 use dashcore::ephemerealdata::chain_lock::ChainLock;
+use dashcore::transaction::special_transaction::TransactionPayload;
 use key_wallet::managed_account::transaction_record::TransactionRecord;
 use key_wallet::transaction_checking::TransactionContext;
 use key_wallet::Utxo;
-use platform_wallet::changeset::CoreChangeSet;
+use platform_wallet::changeset::{
+    ChainForkPlanner, ChainTruncation, CoreChangeSet, ReplacedTransaction, SpenderTransaction,
+    StoredLock, StoredSpender,
+};
 use platform_wallet::wallet::platform_wallet::WalletId;
 
 use crate::sqlite::error::WalletStorageError;
 use crate::sqlite::load_ctx::{LoadCtx, LoadSite};
-use crate::sqlite::schema::blob;
 use crate::sqlite::schema::blob::impl_persistable_blob;
-use crate::sqlite::schema::core_pool::{owning_account_for_script, OwningAccount};
+use crate::sqlite::schema::core_pool::{self, owning_account_for_script, OwningAccount};
+use crate::sqlite::schema::{asset_locks, blob, core_history};
 
 // PUBLIC material only: core-chain state reaching `record_blob` /
 // `islock_blob` (transaction records + InstantLocks are public chain data).
@@ -92,13 +96,15 @@ pub fn apply(
                 finalized = excluded.finalized, \
                 record_blob = excluded.record_blob",
         )?;
-        for record in &cs.records {
+        for incoming in &cs.records {
+            ensure_current_transaction_identity(incoming)?;
+            let record = core_history::preserve_known_details(tx, wallet_id, incoming)?;
             let block_info = record.block_info();
             let height = block_info.map(|b| i64::from(b.height()));
             let block_hash = block_info.map(|b| AsRef::<[u8]>::as_ref(&b.block_hash()).to_vec());
             let block_time = block_info.map(|b| i64::from(b.timestamp()));
             let finalized = block_info.is_some();
-            let payload = blob::encode(record)?;
+            let payload = blob::encode(&record)?;
             stmt.execute(params![
                 wallet_id.as_slice(),
                 AsRef::<[u8]>::as_ref(&record.txid),
@@ -108,11 +114,41 @@ pub fn apply(
                 finalized,
                 payload,
             ])?;
+            core_history::index_record(tx, wallet_id, &record)?;
         }
     }
-    // `addresses_derived` is intentionally NOT persisted here — the pool
+    // `addresses_derived` is otherwise NOT persisted here — the pool
     // snapshot (`account_address_pools`) is the derived-address source used
-    // to resolve UTXO ownership during rehydration.
+    // to resolve UTXO ownership during rehydration. Only asset-lock funding
+    // accounts' derivations are kept, as unused rows: their pools are
+    // restored from stored rows alone, and the window a seen lock moved would
+    // otherwise be lost (`core_pool::insert_derived_funding_address`).
+    for derived in &cs.addresses_derived {
+        core_pool::insert_derived_funding_address(
+            tx,
+            wallet_id,
+            &derived.account_type,
+            derived.pool_type,
+            derived.derivation_index,
+            derived.address.script_pubkey().as_bytes(),
+            &derived.public_key.inner.to_compressed(),
+        )?;
+    }
+    // After the derived rows, so a mark lands on the row its derivation added.
+    // The other accounts' marks reach `core_address_pool` through the pool
+    // snapshots and their UTXOs; a funding address has no UTXO, and sync can
+    // mark it used with no snapshot following before the wallet closes.
+    for marked in &cs.addresses_marked_used {
+        core_pool::mark_funding_address_used(
+            tx,
+            wallet_id,
+            &marked.account_type,
+            marked.pool_type,
+            marked.info.index,
+            marked.info.address.script_pubkey().as_bytes(),
+            marked.info.public_key.as_ref(),
+        )?;
+    }
     if !cs.new_utxos.is_empty() {
         // Blob-bearing records always win; height-only writes never overwrite them.
         // Placeholder confirmation is `height IS NOT NULL`; `finalized` stays 0.
@@ -144,7 +180,10 @@ pub fn apply(
                      refresh the record itself to update its confirmation height"
                 );
             }
-            execute_upsert_utxo(&mut utxo_stmt, wallet_id, utxo, false)?;
+            // An output the wallet recognises without holding it is no coin to hand back: something
+            // it keeps already spends it, and that spend was stored before this output.
+            let uncredited = cs.utxo_credit_verdicts.contains_key(&utxo.outpoint);
+            execute_upsert_utxo(&mut utxo_stmt, wallet_id, utxo, uncredited)?;
         }
     }
     if !cs.spent_utxos.is_empty() {
@@ -193,6 +232,25 @@ pub fn apply(
             ])?;
         }
     }
+    if !cs.outpoint_locks.is_empty() {
+        // A lock is a row of its own, never a `core_utxos` column: it can
+        // name a coin that has not arrived yet and outlives the coin's spend.
+        let mut lock_stmt = tx.prepare_cached(
+            "INSERT INTO core_locked_outpoints (wallet_id, outpoint) VALUES (?1, ?2) \
+             ON CONFLICT(wallet_id, outpoint) DO NOTHING",
+        )?;
+        let mut unlock_stmt = tx.prepare_cached(
+            "DELETE FROM core_locked_outpoints WHERE wallet_id = ?1 AND outpoint = ?2",
+        )?;
+        for (outpoint, locked) in &cs.outpoint_locks {
+            let key = blob::encode_outpoint(outpoint)?;
+            if *locked {
+                lock_stmt.execute(params![wallet_id.as_slice(), &key[..]])?;
+            } else {
+                unlock_stmt.execute(params![wallet_id.as_slice(), &key[..]])?;
+            }
+        }
+    }
     let chainlock_height = cs
         .last_applied_chain_lock
         .as_ref()
@@ -211,6 +269,7 @@ pub fn apply(
             wallet_id,
             cs.last_processed_height,
             cs.synced_height,
+            cs.synced_height_is_rewind,
             cl_bytes,
             chainlock_height,
         )?;
@@ -227,6 +286,7 @@ pub fn apply(
         if heights_advanced {
             collect_finalized_tombstones(tx, wallet_id)?;
         }
+        core_history::apply(tx, wallet_id, cs)?;
         return Ok(());
     }
 
@@ -331,8 +391,8 @@ pub fn apply(
         // once the batch's losers are done — not only through each loser's
         // decoded inputs above. A chained-sweep claim is a `core_utxos`
         // placeholder that exists independently of any transaction row, and
-        // the loser now freeing it need not have one: a fatal flush error
-        // wipes a buffered round (the winner's record with it) while the
+        // the loser now freeing it need not have one: a fatal store error
+        // loses a round (the winner's record with it) while the
         // faulted wallet keeps persisting later rounds, and `apply_sweep`
         // above returns before its input loop when the swept txid has no
         // row. Dropping the release set there would leave the held
@@ -364,32 +424,214 @@ pub fn apply(
             // nothing above has removed the parent's materialised output,
             // so releasing it in place would hand back a spendable coin
             // from a transaction that can never confirm.
-            let mut swept_output_drop_stmt =
-                tx.prepare_cached("DELETE FROM core_utxos WHERE wallet_id = ?1 AND outpoint = ?2")?;
-            let mut release_drop_stmt = tx.prepare_cached(
-                "DELETE FROM core_utxos \
-                 WHERE wallet_id = ?1 AND outpoint = ?2 AND is_sweep_placeholder = 1",
-            )?;
-            let mut release_stmt = tx.prepare_cached(
-                "UPDATE core_utxos SET spent = 0, spent_in_txid = NULL \
-                 WHERE wallet_id = ?1 AND outpoint = ?2",
-            )?;
-            for outpoint in &released {
-                let key = blob::encode_outpoint(outpoint)?;
-                if swept_txids.contains(&outpoint.txid) {
-                    swept_output_drop_stmt.execute(params![wallet_id.as_slice(), &key[..]])?;
-                    continue;
-                }
-                let dropped = release_drop_stmt.execute(params![wallet_id.as_slice(), &key[..]])?;
-                if dropped == 0 {
-                    release_stmt.execute(params![wallet_id.as_slice(), &key[..]])?;
-                }
-            }
+            release_outpoints(tx, wallet_id, &released, &swept_txids)?;
         }
     }
     if heights_advanced {
         collect_finalized_tombstones(tx, wallet_id)?;
     }
+    core_history::apply(tx, wallet_id, cs)?;
+    Ok(())
+}
+
+/// Make `released` unspent again. An output of one of `removed_txids` is no coin any more, and a
+/// hold on a coin that was never funded has nothing to hand back: both rows go.
+fn release_outpoints(
+    tx: &Transaction<'_>,
+    wallet_id: &WalletId,
+    released: &HashSet<dashcore::OutPoint>,
+    removed_txids: &HashSet<dashcore::Txid>,
+) -> Result<(), WalletStorageError> {
+    let mut removed_output_drop_stmt =
+        tx.prepare_cached("DELETE FROM core_utxos WHERE wallet_id = ?1 AND outpoint = ?2")?;
+    let mut release_drop_stmt = tx.prepare_cached(
+        "DELETE FROM core_utxos \
+         WHERE wallet_id = ?1 AND outpoint = ?2 AND is_sweep_placeholder = 1",
+    )?;
+    let mut release_stmt = tx.prepare_cached(
+        "UPDATE core_utxos SET spent = 0, spent_in_txid = NULL \
+         WHERE wallet_id = ?1 AND outpoint = ?2",
+    )?;
+    for outpoint in released {
+        let key = blob::encode_outpoint(outpoint)?;
+        if removed_txids.contains(&outpoint.txid) {
+            removed_output_drop_stmt.execute(params![wallet_id.as_slice(), &key[..]])?;
+            continue;
+        }
+        let dropped = release_drop_stmt.execute(params![wallet_id.as_slice(), &key[..]])?;
+        if dropped == 0 {
+            release_stmt.execute(params![wallet_id.as_slice(), &key[..]])?;
+        }
+    }
+    Ok(())
+}
+
+/// Take the blocks above `truncation.height` out of the wallet's rows
+/// ([`PlatformWalletPersistence::store_chain_truncation`](platform_wallet::changeset::PlatformWalletPersistence::store_chain_truncation)).
+///
+/// The replaced rows are found by their height. The wallet names only the transactions it holds,
+/// and [`load_state`] hands it the coins of a stored history without the history, so after a
+/// restart it can name none. Returns the transactions that went.
+pub fn apply_truncation(
+    tx: &Transaction<'_>,
+    wallet_id: &WalletId,
+    truncation: &ChainTruncation,
+) -> Result<Vec<dashcore::Txid>, WalletStorageError> {
+    let fork = i64::from(truncation.height);
+    let locked_funding = asset_locks::finalized_funding_txids(tx, wallet_id)?;
+    let mut planner = {
+        let mut replaced = tx.prepare_cached(
+            "SELECT t.txid, EXISTS ( \
+                SELECT 1 FROM core_instant_locks l \
+                WHERE l.wallet_id = t.wallet_id AND l.txid = t.txid) \
+             FROM core_transactions t WHERE t.wallet_id = ?1 AND t.height > ?2",
+        )?;
+        let mut rows = replaced.query(params![wallet_id.as_slice(), fork])?;
+        let mut replaced = Vec::new();
+        while let Some(row) = rows.next()? {
+            let txid = dashcore::Txid::from_slice(&row.get::<_, Vec<u8>>(0)?)?;
+            replaced.push(ReplacedTransaction {
+                txid,
+                lock: StoredLock {
+                    recorded: row.get(1)?,
+                    by_asset_lock: locked_funding.contains(&txid),
+                },
+            });
+        }
+        ChainForkPlanner::new(truncation, replaced)
+    };
+    if planner.needs_spenders() {
+        for_each_stored_record(tx, wallet_id, |row| {
+            if planner.removes(&row.txid) {
+                return Ok(());
+            }
+            let record = row.decode()?;
+            // The column, by which the replaced rows are found too. A mined record without it is
+            // not one of them.
+            let height = row.height.and_then(|height| u32::try_from(height).ok());
+            planner.add_spender(&StoredSpender {
+                txid: record.txid,
+                block_height: record.is_confirmed().then_some(height.unwrap_or(0)),
+                lock: StoredLock {
+                    recorded: matches!(record.context, TransactionContext::InstantSend(_)),
+                    by_asset_lock: locked_funding.contains(&record.txid),
+                },
+                linked_coins: &[],
+                transaction: SpenderTransaction::Decoded(&record.transaction),
+            });
+            Ok(())
+        })?;
+    }
+    let plan = planner.finish();
+
+    for txid in &plan.removed {
+        let key: &[u8] = txid.as_ref();
+        // The hold a sweep left for this transaction on a coin that was never funded. Before the
+        // row goes, whose removal clears the link. A hold for a transaction the wallet does not
+        // record stays, as it does in the wallet.
+        tx.execute(
+            "DELETE FROM core_utxos \
+             WHERE wallet_id = ?1 AND is_sweep_placeholder = 1 AND spent_in_txid = ?2",
+            params![wallet_id.as_slice(), key],
+        )?;
+        // Nothing ties a lock to its transaction's row, so it would outlive the transaction.
+        tx.execute(
+            "DELETE FROM core_instant_locks WHERE wallet_id = ?1 AND txid = ?2",
+            params![wallet_id.as_slice(), key],
+        )?;
+        tx.execute(
+            "DELETE FROM core_transactions WHERE wallet_id = ?1 AND txid = ?2",
+            params![wallet_id.as_slice(), key],
+        )?;
+        // `encode_outpoint_txid_occupies_bytes_two_to_thirty_three` pins this prefix.
+        tx.execute(
+            "DELETE FROM core_utxos WHERE wallet_id = ?1 AND substr(outpoint, 2, 32) = ?2",
+            params![wallet_id.as_slice(), key],
+        )?;
+    }
+    for txid in &plan.unconfirmed {
+        unconfirm_transaction(tx, wallet_id, txid)?;
+    }
+
+    release_outpoints(
+        tx,
+        wallet_id,
+        &plan.unspent.into_iter().collect(),
+        // The plan names no coin of a removed transaction.
+        &HashSet::new(),
+    )?;
+
+    // `MIN` of a NULL height is NULL: a height that was never stored stays that way.
+    tx.execute(
+        "UPDATE core_sync_state SET \
+            last_processed_height = MIN(last_processed_height, ?2), \
+            synced_height = MIN(synced_height, ?2) \
+         WHERE wallet_id = ?1",
+        params![wallet_id.as_slice(), fork],
+    )?;
+    Ok(plan.removed.into_iter().collect())
+}
+
+fn stored_instant_lock(
+    tx: &Transaction<'_>,
+    wallet_id: &WalletId,
+    txid: &dashcore::Txid,
+) -> Result<Option<dashcore::InstantLock>, WalletStorageError> {
+    let mut stmt = tx.prepare_cached(
+        "SELECT length(islock_blob), islock_blob FROM core_instant_locks \
+         WHERE wallet_id = ?1 AND txid = ?2",
+    )?;
+    let mut rows = stmt.query(params![wallet_id.as_slice(), AsRef::<[u8]>::as_ref(txid)])?;
+    let Some(row) = rows.next()? else {
+        return Ok(None);
+    };
+    blob::check_size(row.get(0)?)?;
+    let lock: dashcore::InstantLock = blob::decode(&row.get::<_, Vec<u8>>(1)?)?;
+    if lock.txid != *txid {
+        return Err(WalletStorageError::blob_decode(
+            "core_instant_locks.txid disagrees with the stored lock's txid",
+        ));
+    }
+    Ok(Some(lock))
+}
+
+/// Store a transaction whose block is gone as unconfirmed, with the InstantSend lock the store
+/// holds of it: a record that says it is locked is what settles a payment and keeps its inputs
+/// claimed.
+fn unconfirm_transaction(
+    tx: &Transaction<'_>,
+    wallet_id: &WalletId,
+    txid: &dashcore::Txid,
+) -> Result<(), WalletStorageError> {
+    let key: &[u8] = txid.as_ref();
+    let stored: Option<Vec<u8>> = tx.query_row(
+        "SELECT record_blob FROM core_transactions WHERE wallet_id = ?1 AND txid = ?2",
+        params![wallet_id.as_slice(), key],
+        |row| row.get(0),
+    )?;
+    let payload = match stored {
+        Some(stored) => {
+            let mut record = decode_transaction_record(&stored)?;
+            if record.txid != *txid {
+                return Err(WalletStorageError::blob_decode(
+                    "core_transactions.txid disagrees with the kept record's txid",
+                ));
+            }
+            record.update_context(match stored_instant_lock(tx, wallet_id, txid)? {
+                Some(lock) => TransactionContext::InstantSend(lock),
+                None => TransactionContext::Mempool,
+            });
+            Some(blob::encode(&record)?)
+        }
+        // A row that only gave its coins a height.
+        None => None,
+    };
+    tx.execute(
+        "UPDATE core_transactions SET height = NULL, block_hash = NULL, block_time = NULL, \
+            finalized = 0, record_blob = ?3 \
+         WHERE wallet_id = ?1 AND txid = ?2",
+        params![wallet_id.as_slice(), key, payload],
+    )?;
     Ok(())
 }
 
@@ -444,31 +686,14 @@ fn surviving_stored_input_claims(
     wallet_id: &WalletId,
     swept_txids: &HashSet<dashcore::Txid>,
 ) -> Result<HashSet<dashcore::OutPoint>, WalletStorageError> {
-    let mut stmt =
-        tx.prepare_cached("SELECT txid, record_blob FROM core_transactions WHERE wallet_id = ?1 AND record_blob IS NOT NULL")?;
-    let mut rows = stmt.query(params![wallet_id.as_slice()])?;
     let mut claims: HashSet<dashcore::OutPoint> = HashSet::new();
-    while let Some(row) = rows.next()? {
-        let txid_bytes: Vec<u8> = row.get(0)?;
-        let Ok(txid_array) = <[u8; 32]>::try_from(txid_bytes.as_slice()) else {
-            return Err(WalletStorageError::blob_decode(
-                "core_transactions.txid must be exactly 32 bytes",
-            ));
-        };
-        let key_txid = dashcore::Txid::from_byte_array(txid_array);
-        if swept_txids.contains(&key_txid) {
-            continue;
+    for_each_stored_record(tx, wallet_id, |row| {
+        if swept_txids.contains(&row.txid) {
+            return Ok(());
         }
-        let blob_bytes: Vec<u8> = row.get(1)?;
-        let record: TransactionRecord = blob::decode(&blob_bytes)?;
-        if record.txid != key_txid {
-            return Err(WalletStorageError::blob_decode(
-                "core_transactions.txid disagrees with the decoded record's txid",
-            ));
-        }
-
+        let record = row.decode()?;
         if matches!(record.context, TransactionContext::Mempool) {
-            continue;
+            return Ok(());
         }
         claims.extend(
             record
@@ -477,8 +702,56 @@ fn surviving_stored_input_claims(
                 .iter()
                 .map(|input| input.previous_output),
         );
-    }
+        Ok(())
+    })?;
     Ok(claims)
+}
+
+/// A `core_transactions` row that has a record.
+struct StoredRecordRow {
+    txid: dashcore::Txid,
+    height: Option<i64>,
+    payload: Vec<u8>,
+}
+
+impl StoredRecordRow {
+    fn decode(&self) -> Result<TransactionRecord, WalletStorageError> {
+        let record: TransactionRecord = blob::decode(&self.payload)?;
+        if record.txid != self.txid {
+            return Err(WalletStorageError::blob_decode(
+                "core_transactions.txid disagrees with the decoded record's txid",
+            ));
+        }
+        Ok(record)
+    }
+}
+
+/// Hand every stored record of the wallet to `visit`, undecoded, so a row it skips cannot fail the
+/// round.
+fn for_each_stored_record(
+    tx: &Transaction<'_>,
+    wallet_id: &WalletId,
+    mut visit: impl FnMut(&StoredRecordRow) -> Result<(), WalletStorageError>,
+) -> Result<(), WalletStorageError> {
+    let mut stmt = tx.prepare_cached(
+        "SELECT txid, height, record_blob FROM core_transactions \
+         WHERE wallet_id = ?1 AND record_blob IS NOT NULL",
+    )?;
+    let mut rows = stmt.query(params![wallet_id.as_slice()])?;
+    while let Some(row) = rows.next()? {
+        let txid_bytes: Vec<u8> = row.get(0)?;
+        let Ok(txid) = <[u8; 32]>::try_from(txid_bytes.as_slice()) else {
+            return Err(WalletStorageError::blob_decode(
+                "core_transactions.txid must be exactly 32 bytes",
+            ));
+        };
+        visit(&StoredRecordRow {
+            txid: dashcore::Txid::from_byte_array(txid),
+            height: row.get(1)?,
+            payload: row.get(2)?,
+        })?;
+    }
+    Ok(())
 }
 
 /// Delete a swept transaction's row and outputs, then resolve the coins it
@@ -595,7 +868,7 @@ fn apply_sweep(
         .optional()?;
     // Before the early return, deliberately. `instant_locks_for_non_final_records`
     // is a separate map that merges independently of `records`, so a lock row can
-    // outlive its record — a fatal flush that discards a buffered round is the
+    // outlive its record — a round lost to a fatal store error is the
     // documented way. Nothing ties that table to `core_transactions` (no foreign
     // key, no trigger), so a lock skipped here survives forever, describing a
     // transaction the wallet has removed. The delete is txid-keyed and
@@ -809,6 +1082,7 @@ fn upsert_sync_state(
     wallet_id: &WalletId,
     last_processed: Option<u32>,
     synced: Option<u32>,
+    synced_is_rewind: bool,
     chain_lock_bytes: Option<Vec<u8>>,
     chainlock: Option<u32>,
 ) -> Result<(), WalletStorageError> {
@@ -823,7 +1097,7 @@ fn upsert_sync_state(
         )
         .optional()?
         .unwrap_or((None, None, None));
-    // Monotonic-max semantics for sync watermarks.
+    // Monotonic-max semantics for sync watermarks, except a deliberate rewind.
     let current = (
         height_column_u32("core_sync_state.last_processed_height", current_raw.0)?,
         height_column_u32("core_sync_state.synced_height", current_raw.1)?,
@@ -832,7 +1106,13 @@ fn upsert_sync_state(
         (Some(a), Some(b)) => Some(a.max(b)),
         (a, b) => a.or(b),
     };
+    // A rewind is the one exception: a wallet resync and the DashPay backfill
+    // lower the cursor so the scanner re-walks a range. The backfill's record,
+    // committed in this same transaction, vouches for the lowered value:
+    // keeping the max would leave the record beside a cursor that never came
+    // down, so the next launch would skip the re-walk.
     let sy = match (current.1, synced) {
+        (_, Some(rewound)) if synced_is_rewind => Some(rewound),
         (Some(a), Some(b)) => Some(a.max(b)),
         (a, b) => a.or(b),
     };
@@ -896,6 +1176,11 @@ fn upsert_sync_state(
 ///   and checked against their typed txid and height columns.
 /// - **IS-locks** / **sync watermarks**: decoded bit-exact, fail-hard on a
 ///   corrupt blob.
+/// - **Locked outpoints** (`outpoint_locks`): every `core_locked_outpoints`
+///   row, as a lock, whether or not the wallet holds the coin. Each restored
+///   UTXO's `is_locked` follows it. Fail-hard on a malformed outpoint, like
+///   the UTXO reader: a dropped lock would hand a masternode collateral back
+///   to coin selection.
 ///
 /// # Deferred to the first post-load `sync` (safe re-warm)
 ///
@@ -937,7 +1222,7 @@ pub fn load_state(
             if let Some(record_blob_len) = row.get::<_, Option<i64>>(3)? {
                 blob::check_size(record_blob_len)?;
                 let payload: Vec<u8> = row.get(4)?;
-                let record = blob::decode::<TransactionRecord>(&payload)?;
+                let record = decode_transaction_record(&payload)?;
                 effective_txid = record.txid;
                 effective_height = record.block_info().map(|block_info| block_info.height());
                 if let Err(mismatch) =
@@ -955,6 +1240,24 @@ pub fn load_state(
                     .entry(effective_txid)
                     .or_insert(effective_height);
             }
+        }
+    }
+
+    // Locked outpoints, read before the coins so each restored coin carries
+    // its lock. The wallet re-derives every coin's flag from the lock set it
+    // is handed (`ManagedWalletInfo::lock_outpoint`), so these flags only
+    // keep this changeset consistent with itself. Same pre-read length gate
+    // as the `core_utxos.outpoint` read below.
+    {
+        let mut stmt = conn.prepare(
+            "SELECT length(outpoint), outpoint FROM core_locked_outpoints WHERE wallet_id = ?1",
+        )?;
+        let mut rows = stmt.query(params![wallet_id.as_slice()])?;
+        while let Some(row) = rows.next()? {
+            blob::check_size(row.get::<_, i64>(0)?)?;
+            let op_bytes: Vec<u8> = row.get(1)?;
+            cs.outpoint_locks
+                .insert(blob::decode_outpoint(&op_bytes)?, true);
         }
     }
 
@@ -1007,7 +1310,7 @@ pub fn load_state(
                 is_coinbase: false,
                 is_confirmed: height.is_some(),
                 is_instantlocked: false,
-                is_locked: false,
+                is_locked: cs.outpoint_locks.get(&outpoint).copied().unwrap_or(false),
                 is_trusted: false,
             };
             cs.new_utxos.push(utxo);
@@ -1253,7 +1556,7 @@ pub fn get_tx_record(
     };
     blob::check_size(record_blob_len)?;
     let payload: Vec<u8> = row.get(2)?;
-    let record = blob::decode(&payload)?;
+    let record = decode_transaction_record(&payload)?;
     drop(rows);
     drop(stmt);
     if let Err(mismatch) = ensure_transaction_record_matches_columns(txid, height, &record) {
@@ -1269,6 +1572,39 @@ pub fn get_tx_record(
         }
     }
     Ok(Some(record))
+}
+
+/// Decode historical records without changing their stored identifiers or index keys.
+pub(crate) fn decode_transaction_record(
+    payload: &[u8],
+) -> Result<TransactionRecord, WalletStorageError> {
+    let record: TransactionRecord = blob::decode(payload)?;
+    if let Err(error) = ensure_current_transaction_identity(&record) {
+        // Before stable AssetUnlock txids, the writer committed the full quorum
+        // information. Only that historical payload shape may use an instance hash.
+        let historical_unlock = (record.transaction.version as i16) >= 3
+            && matches!(
+                &record.transaction.special_transaction_payload,
+                Some(TransactionPayload::AssetUnlockPayloadType(payload)) if payload.base.version >= 2
+            )
+            && record.txid == record.transaction.instance_hash();
+        if !historical_unlock {
+            return Err(error);
+        }
+    }
+    Ok(record)
+}
+
+/// New writes use the current canonical identifier; historical aliases are read-only.
+fn ensure_current_transaction_identity(
+    record: &TransactionRecord,
+) -> Result<(), WalletStorageError> {
+    if record.txid != record.transaction.txid() {
+        return Err(WalletStorageError::blob_decode(
+            "transaction record txid disagrees with its transaction body hash",
+        ));
+    }
+    Ok(())
 }
 
 /// Diagnose typed txid/height columns that disagree with the authoritative blob.
@@ -1339,16 +1675,196 @@ pub fn list_unspent_utxos(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sqlite::config::LoadPolicy;
+    use crate::sqlite::migrations::{self, insert_test_wallet, rewind_to_v021, wallet_db};
     use dashcore::address::Payload;
     use dashcore::{BlockHash, OutPoint, PubkeyHash, Transaction, TxOut, Txid};
     use key_wallet::account::{AccountType, StandardAccountType};
+    use key_wallet::bip32::ChildIndex;
     use key_wallet::managed_account::transaction_record::{
         TransactionDirection, TransactionRecord,
     };
     use key_wallet::transaction_checking::{BlockInfo, TransactionContext, TransactionType};
 
-    fn transaction_record(txid: Txid, context: TransactionContext) -> TransactionRecord {
-        let mut record = TransactionRecord::new(
+    // Encoded by TransactionRecord::new at rust-dashcore d631aaca3632cc713143476e363c9a9aca038d2e,
+    // using grovedb-bincode 2.1.0 serde standard config. Public mempool records, not finality proofs.
+    // Unlock: version 2, index 71, fee 1000, request height 200, quorum hash [0x31;32], sig [0x42;96].
+    // The second record spends its historical outpoint. Never regenerate these with the live writer.
+    fn historical_asset_unlock_rows() -> Vec<(Txid, Vec<u8>, TransactionRecord)> {
+        include_str!("../../../tests/fixtures/v019_asset_unlock_v2.txt")
+            .lines()
+            .map(|line| {
+                let fields: Vec<_> = line.split_whitespace().collect();
+                let txid = Txid::from_slice(&hex::decode(fields[1]).unwrap()).unwrap();
+                let bytes = hex::decode(fields[2]).unwrap();
+                let record: TransactionRecord = blob::decode(&bytes).unwrap();
+                assert_eq!(record.txid, txid);
+                assert_eq!(blob::encode(&record).unwrap(), bytes);
+                (txid, bytes, record)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn should_migrate_and_read_historical_asset_unlock_without_rekeying() {
+        let wallet = [0x74; 32];
+        let mut conn = wallet_db(&wallet);
+        let rows = historical_asset_unlock_rows();
+        let (legacy, _, withdrawal) = &rows[0];
+        let canonical = withdrawal.transaction.txid();
+        assert_eq!(
+            hex::encode(canonical.as_byte_array()),
+            "8df73be32e0ac0dea8619c57f212076f88e528563d1505e8316a2757abe32333"
+        );
+        assert_ne!(*legacy, canonical);
+        assert_eq!(*legacy, withdrawal.transaction.instance_hash());
+        for (txid, bytes, _) in &rows {
+            conn.execute("INSERT INTO core_transactions (wallet_id, txid, finalized, record_blob) VALUES (?1, ?2, 0, ?3)",
+                params![wallet.as_slice(), txid.as_byte_array().as_slice(), bytes]).unwrap();
+        }
+        rewind_to_v021(&conn);
+        migrations::run_for_open(&mut conn, LoadPolicy::Strict).unwrap();
+        for (index, (txid, bytes, original)) in rows.iter().enumerate() {
+            let loaded = get_tx_record(&conn, &wallet, txid, &LoadCtx::strict())
+                .unwrap()
+                .unwrap();
+            assert_eq!(loaded.txid, *txid);
+            assert_eq!(loaded.transaction, original.transaction);
+            let stored: Vec<u8> = conn
+                .query_row(
+                    "SELECT record_blob FROM core_transactions WHERE wallet_id = ?1 AND txid = ?2",
+                    params![wallet.as_slice(), txid.as_byte_array().as_slice()],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            if index == 0 {
+                assert_eq!(
+                    &stored, bytes,
+                    "unchanged accounting keeps the exact historical bytes"
+                );
+            } else {
+                // The spend's only input is the unlock's output, which the
+                // wallet holds, so the repair records the fee it paid and
+                // changes nothing else.
+                assert_eq!(original.fee, None);
+                let mut expected = original.clone();
+                expected.fee = Some(1_000);
+                assert_eq!(stored, blob::encode(&expected).unwrap());
+            }
+        }
+        assert!(
+            get_tx_record(&conn, &wallet, &canonical, &LoadCtx::strict())
+                .unwrap()
+                .is_none()
+        );
+        let (state, _) = load_state(
+            &conn,
+            &wallet,
+            dashcore::Network::Testnet,
+            &LoadCtx::strict(),
+        )
+        .unwrap();
+        assert!(state.records.iter().any(|r| r.txid == *legacy));
+        let indexed: (Vec<u8>, Vec<u8>) = conn
+            .query_row(
+                "SELECT txid, outpoint FROM core_transaction_inputs",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(indexed.0, rows[1].0.as_byte_array());
+        assert_eq!(
+            blob::decode_outpoint(&indexed.1).unwrap(),
+            OutPoint::new(*legacy, 0)
+        );
+    }
+
+    #[test]
+    fn should_reject_tampering_with_historical_asset_unlock_identity() {
+        let original = historical_asset_unlock_rows().remove(0).2;
+        for mutation in [
+            "output",
+            "quorum",
+            "version",
+            "type",
+            "record id",
+            "row key",
+        ] {
+            let wallet = [0x75; 32];
+            let mut conn = wallet_db(&wallet);
+            let mut record = original.clone();
+            let mut key = original.txid;
+            match mutation {
+                "output" => record.transaction.output[0].value += 1,
+                "quorum" => {
+                    let Some(TransactionPayload::AssetUnlockPayloadType(payload)) =
+                        &mut record.transaction.special_transaction_payload
+                    else {
+                        panic!("fixture payload")
+                    };
+                    payload.quorum_sig = [0x43; 96].into();
+                }
+                "version" => {
+                    let Some(TransactionPayload::AssetUnlockPayloadType(payload)) =
+                        &mut record.transaction.special_transaction_payload
+                    else {
+                        panic!("fixture payload")
+                    };
+                    payload.base.version = 1;
+                }
+                "type" => record.transaction.special_transaction_payload = None,
+                "record id" => record.txid = Txid::from_byte_array([0x76; 32]),
+                "row key" => key = Txid::from_byte_array([0x76; 32]),
+                _ => unreachable!(),
+            }
+            conn.execute("INSERT INTO core_transactions (wallet_id, txid, finalized, record_blob) VALUES (?1, ?2, 0, ?3)",
+                params![wallet.as_slice(), key.as_byte_array().as_slice(), blob::encode(&record).unwrap()]).unwrap();
+            assert!(
+                get_tx_record(&conn, &wallet, &key, &LoadCtx::strict()).is_err(),
+                "{mutation}"
+            );
+            rewind_to_v021(&conn);
+            assert!(
+                migrations::run_for_open(&mut conn, LoadPolicy::Strict).is_err(),
+                "{mutation}"
+            );
+            let version: i64 = conn
+                .query_row(
+                    "SELECT max(version) FROM refinery_schema_history",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(version, 21, "{mutation}: failed migration is atomic");
+        }
+    }
+
+    #[test]
+    fn should_require_canonical_asset_unlock_identity_for_current_writes() {
+        let wallet = [0x77; 32];
+        let mut conn = wallet_db(&wallet);
+        let historical = historical_asset_unlock_rows().remove(0).2;
+        {
+            let tx = conn.transaction().unwrap();
+            assert!(
+                apply(&tx, &wallet, &round(vec![historical.clone()], vec![])).is_err(),
+                "legacy aliases are accepted only on historical reads"
+            );
+        }
+        let mut canonical = historical;
+        canonical.txid = canonical.transaction.txid();
+        let tx = conn.transaction().unwrap();
+        apply(&tx, &wallet, &round(vec![canonical.clone()], vec![])).unwrap();
+        tx.commit().unwrap();
+        let loaded = get_tx_record(&conn, &wallet, &canonical.txid, &LoadCtx::strict())
+            .unwrap()
+            .unwrap();
+        assert_eq!(loaded.txid, canonical.txid);
+        assert_eq!(loaded.transaction, canonical.transaction);
+    }
+
+    fn transaction_record(context: TransactionContext) -> TransactionRecord {
+        TransactionRecord::new(
             Transaction {
                 version: 3,
                 lock_time: 0,
@@ -1357,7 +1873,7 @@ mod tests {
                 special_transaction_payload: None,
             },
             AccountType::Standard {
-                index: 0,
+                index: ChildIndex::ZERO,
                 standard_account_type: StandardAccountType::BIP44Account,
             },
             context,
@@ -1366,9 +1882,7 @@ mod tests {
             Vec::new(),
             Vec::new(),
             100,
-        );
-        record.txid = txid;
-        record
+        )
     }
 
     fn sample_utxo(txid: Txid, height: u32, is_confirmed: bool) -> Utxo {
@@ -1392,6 +1906,495 @@ mod tests {
         }
     }
 
+    /// A record spending `coins` in `context`, with no details and a zero net.
+    fn spend(coins: &[OutPoint], context: TransactionContext) -> TransactionRecord {
+        let mut record = transaction_record(context);
+        record.transaction.input = coins
+            .iter()
+            .map(|&previous_output| dashcore::TxIn {
+                previous_output,
+                ..Default::default()
+            })
+            .collect();
+        record.txid = record.transaction.txid();
+        record.net_amount = 0;
+        record
+    }
+
+    fn round(records: Vec<TransactionRecord>, new_utxos: Vec<Utxo>) -> CoreChangeSet {
+        CoreChangeSet {
+            records,
+            new_utxos,
+            ..Default::default()
+        }
+    }
+
+    fn stored_record(conn: &Connection, wallet_id: &[u8; 32], txid: &Txid) -> TransactionRecord {
+        get_tx_record(conn, wallet_id, txid, &LoadCtx::strict())
+            .unwrap()
+            .unwrap()
+    }
+
+    fn original_blob(conn: &Connection, wallet_id: &[u8; 32], txid: &Txid) -> Vec<u8> {
+        conn.query_row(
+            "SELECT record_blob FROM core_transaction_record_originals \
+             WHERE wallet_id = ?1 AND txid = ?2",
+            params![&wallet_id[..], AsRef::<[u8]>::as_ref(txid)],
+            |row| row.get(0),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn should_repair_accounting_without_changing_spend_claims() {
+        let wallet_id = [0xAC; 32];
+        let mut conn = wallet_db(&wallet_id);
+        let funding = sample_utxo(Txid::from_byte_array([0x32; 32]), 100, true);
+        let context = TransactionContext::InBlock(BlockInfo::new(101, BlockHash::all_zeros(), 123));
+        let spending = spend(&[funding.outpoint], context);
+        let tx = conn.transaction().unwrap();
+        apply(
+            &tx,
+            &wallet_id,
+            &round(vec![spending.clone()], vec![funding.clone()]),
+        )
+        .unwrap();
+        tx.execute("UPDATE core_utxos SET spent = 0, spent_in_txid = NULL", [])
+            .unwrap();
+
+        core_history::apply(&tx, &wallet_id, &round(vec![spending.clone()], vec![])).unwrap();
+
+        assert_eq!(
+            stored_record(&tx, &wallet_id, &spending.txid).net_amount,
+            -150_000
+        );
+        let claim: (bool, Option<Vec<u8>>) = tx.query_row(
+            "SELECT spent, spent_in_txid FROM core_utxos WHERE wallet_id = ?1 AND outpoint = ?2",
+            params![wallet_id.as_slice(), blob::encode_outpoint(&funding.outpoint).unwrap()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ).unwrap();
+        assert_eq!(
+            claim,
+            (false, None),
+            "accounting cannot authorize or reserve a spend"
+        );
+    }
+
+    #[test]
+    fn should_backfill_v019_accounting_without_discarding_history_or_spend_state() {
+        for context in [
+            TransactionContext::Mempool,
+            TransactionContext::InBlock(BlockInfo::new(101, BlockHash::all_zeros(), 123)),
+        ] {
+            let wallet_id = [0xAD; 32];
+            let mut conn = wallet_db(&wallet_id);
+            let funding = sample_utxo(Txid::from_byte_array([0x33; 32]), 100, true);
+            let spending = spend(&[funding.outpoint], context);
+            let original = blob::encode(&spending).unwrap();
+            let tx = conn.transaction().unwrap();
+            apply(
+                &tx,
+                &wallet_id,
+                &round(vec![spending.clone()], vec![funding.clone()]),
+            )
+            .unwrap();
+            tx.execute(
+                "UPDATE core_transactions SET record_blob = ?1 WHERE txid = ?2",
+                params![original, spending.txid.as_byte_array().as_slice()],
+            )
+            .unwrap();
+            tx.execute(
+                "UPDATE core_utxos SET spent = 1, spent_in_txid = ?1",
+                params![spending.txid.as_byte_array().as_slice()],
+            )
+            .unwrap();
+            tx.execute("INSERT INTO core_sync_state (wallet_id, synced_height, last_processed_height) VALUES (?1, 200, 200)", params![wallet_id.as_slice()]).unwrap();
+            tx.commit().unwrap();
+            let snapshot = |conn: &Connection| {
+                let coin: (i64, Option<Vec<u8>>, i64, Vec<u8>) = conn.query_row(
+                    "SELECT spent, spent_in_txid, value, script FROM core_utxos WHERE wallet_id = ?1",
+                    params![wallet_id.as_slice()], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                ).unwrap();
+                let sync: (i64, i64) = conn.query_row(
+                    "SELECT synced_height, last_processed_height FROM core_sync_state WHERE wallet_id = ?1",
+                    params![wallet_id.as_slice()], |row| Ok((row.get(0)?, row.get(1)?)),
+                ).unwrap();
+                (coin, sync)
+            };
+            let before = snapshot(&conn);
+            rewind_to_v021(&conn);
+
+            migrations::run_for_open(&mut conn, LoadPolicy::Strict).unwrap();
+
+            let repaired = stored_record(&conn, &wallet_id, &spending.txid);
+            assert_eq!(repaired.net_amount, -150_000);
+            assert_eq!(repaired.input_details.len(), 1);
+            assert_eq!(repaired.context, spending.context);
+            assert_eq!(original_blob(&conn, &wallet_id, &spending.txid), original);
+            assert_eq!(snapshot(&conn), before);
+            let indexed: i64 = conn
+                .query_row(
+                    "SELECT count(*) FROM core_transaction_inputs WHERE txid = ?1",
+                    params![spending.txid.as_byte_array().as_slice()],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(indexed, 1);
+        }
+    }
+
+    #[test]
+    fn should_skip_failed_accounting_repair_without_partial_index_or_archive() {
+        let wallet_id = [0xAE; 32];
+        let mut conn = wallet_db(&wallet_id);
+        let funding = sample_utxo(Txid::from_byte_array([0x34; 32]), 100, true);
+        let bad = spend(&[funding.outpoint], TransactionContext::Mempool);
+        let mut good = bad.clone();
+        good.transaction.version += 1;
+        good.txid = good.transaction.txid();
+        let tx = conn.transaction().unwrap();
+        apply(
+            &tx,
+            &wallet_id,
+            &round(vec![bad.clone(), good.clone()], vec![funding]),
+        )
+        .unwrap();
+        for record in [&bad, &good] {
+            tx.execute(
+                "UPDATE core_transactions SET record_blob = ?1 WHERE txid = ?2",
+                params![
+                    blob::encode(record).unwrap(),
+                    record.txid.as_byte_array().as_slice()
+                ],
+            )
+            .unwrap();
+        }
+        tx.execute(
+            "UPDATE core_transactions SET height = 999 WHERE txid = ?1",
+            params![bad.txid.as_byte_array().as_slice()],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        rewind_to_v021(&conn);
+
+        migrations::run_for_open(&mut conn, LoadPolicy::Recovery).unwrap();
+
+        let unchanged: Vec<u8> = conn
+            .query_row(
+                "SELECT record_blob FROM core_transactions WHERE txid = ?1",
+                params![bad.txid.as_byte_array().as_slice()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(unchanged, blob::encode(&bad).unwrap());
+        for table in [
+            "core_transaction_inputs",
+            "core_transaction_record_originals",
+        ] {
+            let count: i64 = conn
+                .query_row(
+                    &format!("SELECT count(*) FROM {table} WHERE txid = ?1"),
+                    params![bad.txid.as_byte_array().as_slice()],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(count, 0, "failed repair leaves no partial {table} row");
+        }
+        assert_eq!(
+            stored_record(&conn, &wallet_id, &good.txid).net_amount,
+            -150_000
+        );
+        assert_eq!(
+            original_blob(&conn, &wallet_id, &good.txid),
+            blob::encode(&good).unwrap()
+        );
+    }
+
+    #[test]
+    fn should_repair_indexed_legacy_history_when_spent_funding_arrives_after_migration() {
+        let wallet_id = [0xAF; 32];
+        let mut conn = wallet_db(&wallet_id);
+        let funding = sample_utxo(Txid::from_byte_array([0x35; 32]), 100, true);
+        let spending = spend(&[funding.outpoint], TransactionContext::Mempool);
+        let tx = conn.transaction().unwrap();
+        apply(&tx, &wallet_id, &round(vec![spending.clone()], vec![])).unwrap();
+        tx.commit().unwrap();
+        rewind_to_v021(&conn);
+        migrations::run_for_open(&mut conn, LoadPolicy::Strict).unwrap();
+
+        let tx = conn.transaction().unwrap();
+        apply(
+            &tx,
+            &wallet_id,
+            &CoreChangeSet {
+                spent_utxos: vec![funding],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        assert_eq!(
+            stored_record(&tx, &wallet_id, &spending.txid).net_amount,
+            -150_000
+        );
+        assert_eq!(
+            original_blob(&tx, &wallet_id, &spending.txid),
+            blob::encode(&spending).unwrap()
+        );
+    }
+
+    #[test]
+    fn should_repair_history_when_spent_funding_arrives_late() {
+        let wallet_id = [0xAB; 32];
+        let mut conn = wallet_db(&wallet_id);
+        let funding = sample_utxo(Txid::from_byte_array([0x31; 32]), 100, true);
+        let block = BlockInfo::new(101, BlockHash::all_zeros(), 123);
+        let mut spending = spend(&[funding.outpoint], TransactionContext::InBlock(block));
+        spending.transaction.output.push(TxOut {
+            value: 90_000,
+            script_pubkey: funding.txout.script_pubkey.clone(),
+        });
+        spending.txid = spending.transaction.txid();
+        spending.net_amount = 90_000;
+        let mut change = sample_utxo(spending.txid, 101, true);
+        change.txout.value = 90_000;
+        let tx = conn.transaction().unwrap();
+        apply(
+            &tx,
+            &wallet_id,
+            &round(vec![spending.clone()], vec![change]),
+        )
+        .unwrap();
+        let other_wallet = [0xCD; 32];
+        insert_test_wallet(&tx, &other_wallet, 0);
+        apply(&tx, &other_wallet, &round(vec![], vec![funding.clone()])).unwrap();
+        assert_eq!(
+            stored_record(&tx, &wallet_id, &spending.txid).net_amount,
+            90_000,
+            "another wallet's funding must not affect this history"
+        );
+        apply(
+            &tx,
+            &wallet_id,
+            &CoreChangeSet {
+                spent_utxos: vec![funding.clone()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let repaired = stored_record(&tx, &wallet_id, &spending.txid);
+        assert_eq!(repaired.net_amount, -60_000);
+        assert_eq!(repaired.direction, TransactionDirection::Internal);
+        assert_eq!(repaired.input_details.len(), 1);
+        assert_eq!(repaired.block_info().unwrap().height(), 101);
+        let original = original_blob(&tx, &wallet_id, &spending.txid);
+        assert_eq!(
+            blob::decode::<TransactionRecord>(&original)
+                .unwrap()
+                .net_amount,
+            90_000,
+            "the pre-repair record is kept verbatim"
+        );
+        apply(
+            &tx,
+            &wallet_id,
+            &round(vec![spending.clone()], vec![funding]),
+        )
+        .unwrap();
+        let replayed = stored_record(&tx, &wallet_id, &spending.txid);
+        assert_eq!(replayed.net_amount, -60_000);
+        assert_eq!(replayed.input_details.len(), 1);
+    }
+
+    /// A store at V019 holding one kept pending record whose body no longer
+    /// decodes.
+    fn v019_store_with_undecodable_kept_record(wallet_id: &[u8; 32]) -> rusqlite::Connection {
+        let mut conn = wallet_db(wallet_id);
+        let funding = sample_utxo(Txid::from_byte_array([0x81; 32]), 150, true);
+        let pending = spend(&[funding.outpoint], TransactionContext::Mempool);
+        let coins = vec![funding];
+        let tx = conn.transaction().unwrap();
+        apply(
+            &tx,
+            wallet_id,
+            &CoreChangeSet {
+                spent_utxos: coins.clone(),
+                ..round(vec![pending.clone()], coins)
+            },
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        rewind_to_v021(&conn);
+        conn.execute(
+            "UPDATE core_transactions SET record_blob = x'00' WHERE txid = ?1",
+            [pending.txid.as_byte_array().to_vec()],
+        )
+        .unwrap();
+        conn
+    }
+
+    fn schema_version(conn: &rusqlite::Connection) -> i64 {
+        conn.query_row(
+            "SELECT max(version) FROM refinery_schema_history",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap()
+    }
+
+    /// Under `Strict`, a kept pending record V022 cannot decode fails the
+    /// upgrade instead of being skipped: a skipped body leaves its inputs
+    /// unindexed with no signal, so a record-codec regression would only
+    /// show up as coins stuck later. The failed upgrade rolls back to V019.
+    #[test]
+    fn should_fail_v022_under_strict_on_a_kept_record_it_cannot_decode() {
+        let mut conn = v019_store_with_undecodable_kept_record(&[0xB8u8; 32]);
+
+        migrations::run_for_open(&mut conn, LoadPolicy::Strict)
+            .expect_err("an undecodable kept record must fail V022 under Strict");
+
+        assert_eq!(
+            schema_version(&conn),
+            21,
+            "the failed upgrade must roll back"
+        );
+    }
+
+    /// Under `Recovery`, V022 skips a kept record it cannot read and the
+    /// upgrade completes; that wallet degrades at load instead.
+    #[test]
+    fn should_skip_an_undecodable_kept_record_in_v022_under_recovery() {
+        let mut conn = v019_store_with_undecodable_kept_record(&[0xB9u8; 32]);
+
+        migrations::run_for_open(&mut conn, LoadPolicy::Recovery)
+            .expect("Recovery must complete V022 past an undecodable kept record");
+
+        // Every later migration runs too, up to the latest embedded one.
+        let latest = migrations::embedded_migrations()
+            .into_iter()
+            .map(|(version, _)| version)
+            .max()
+            .expect("embedded migrations");
+        assert_eq!(
+            i64::from(latest),
+            schema_version(&conn),
+            "the upgrade must complete V022 and every migration after it"
+        );
+    }
+
+    #[test]
+    fn should_reject_corrupt_prior_record_when_storing_the_transaction() {
+        let wallet_id = [0xA9u8; 32];
+        let mut conn = wallet_db(&wallet_id);
+        let record = transaction_record(TransactionContext::Mempool);
+        conn.execute(
+            "INSERT INTO core_transactions (wallet_id, txid, finalized, record_blob) \
+             VALUES (?1, ?2, 0, ?3)",
+            params![
+                &wallet_id[..],
+                AsRef::<[u8]>::as_ref(&record.txid),
+                &[0xffu8][..]
+            ],
+        )
+        .unwrap();
+        let tx = conn.transaction().unwrap();
+        assert!(
+            apply(&tx, &wallet_id, &round(vec![record], vec![])).is_err(),
+            "normal operation treats corrupt stored history as an error"
+        );
+    }
+
+    #[test]
+    fn should_exclude_historical_contact_outputs_from_accounting() {
+        use key_wallet::managed_account::transaction_record::{OutputDetail, OutputRole};
+        let wallet_id = [0xAFu8; 32];
+        let mut conn = wallet_db(&wallet_id);
+        let mut record = transaction_record(TransactionContext::Mempool);
+        let mut output = sample_utxo(record.txid, 0, false);
+        record.transaction.output = vec![output.txout.clone()];
+        record.txid = record.transaction.txid();
+        record.output_details = vec![OutputDetail {
+            index: 0,
+            role: OutputRole::Received,
+            address: Some(output.address.clone()),
+            value: output.value(),
+        }];
+        record.net_amount = output.value() as i64;
+        output.outpoint.txid = record.txid;
+        insert_contact_script(&conn, &wallet_id, &output.txout.script_pubkey);
+        let tx = conn.transaction().unwrap();
+        apply(&tx, &wallet_id, &round(vec![record.clone()], vec![output])).unwrap();
+        let repaired = stored_record(&tx, &wallet_id, &record.txid);
+        assert_eq!(repaired.net_amount, 0);
+        assert_eq!(repaired.output_details[0].role, OutputRole::Sent);
+    }
+
+    /// Tracks `script` only on a contact's watch-only chain.
+    fn insert_contact_script(conn: &Connection, wallet_id: &[u8; 32], script: &dashcore::Script) {
+        conn.execute(
+            "INSERT INTO core_address_pool \
+             (wallet_id, account_type, account_index, pool_type, address_index, script) \
+             VALUES (?1, 'dashpay_external', 0, 0, 0, ?2)",
+            params![&wallet_id[..], script.as_bytes()],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn should_count_an_output_to_a_replaced_contact_key_as_sent() {
+        use key_wallet::managed_account::transaction_record::{OutputDetail, OutputRole};
+        let wallet_id = [0xB1u8; 32];
+        let mut conn = wallet_db(&wallet_id);
+        let mut record = transaction_record(TransactionContext::Mempool);
+        let mut output = sample_utxo(record.txid, 0, false);
+        record.transaction.output = vec![output.txout.clone()];
+        record.txid = record.transaction.txid();
+        output.outpoint.txid = record.txid;
+        record.output_details = vec![OutputDetail {
+            index: 0,
+            role: OutputRole::Received,
+            address: Some(output.address.clone()),
+            value: output.value(),
+        }];
+        record.net_amount = output.value() as i64;
+        conn.execute(
+            "INSERT INTO core_address_pool_retired \
+             (wallet_id, account_type, account_index, account_xpub, pool_type, address_index, \
+              script) \
+             VALUES (?1, 'dashpay_external', 0, X'01', 2, 0, ?2)",
+            params![&wallet_id[..], output.txout.script_pubkey.as_bytes()],
+        )
+        .unwrap();
+        let tx = conn.transaction().unwrap();
+        apply(&tx, &wallet_id, &round(vec![record.clone()], vec![output])).unwrap();
+        let stored = stored_record(&tx, &wallet_id, &record.txid);
+        assert_eq!(stored.net_amount, 0);
+        assert_eq!(stored.output_details[0].role, OutputRole::Sent);
+    }
+
+    #[test]
+    fn should_preserve_known_inputs_when_replay_has_no_historical_txo() {
+        use key_wallet::managed_account::transaction_record::InputDetail;
+        let wallet_id = [0xB0u8; 32];
+        let mut conn = wallet_db(&wallet_id);
+        let funding = sample_utxo(Txid::from_byte_array([0x42; 32]), 100, true);
+        let mut record = spend(&[funding.outpoint], TransactionContext::Mempool);
+        record.input_details = vec![InputDetail {
+            index: 0,
+            value: funding.value(),
+            address: funding.address,
+        }];
+        record.net_amount = -150_000;
+        let tx = conn.transaction().unwrap();
+        apply(&tx, &wallet_id, &round(vec![record.clone()], vec![])).unwrap();
+        record.input_details.clear();
+        record.net_amount = 0;
+        apply(&tx, &wallet_id, &round(vec![record.clone()], vec![])).unwrap();
+        let repaired = stored_record(&tx, &wallet_id, &record.txid);
+        assert_eq!(repaired.net_amount, -150_000);
+        assert_eq!(repaired.input_details.len(), 1);
+    }
+
     fn sample_chain_lock(height: u32) -> ChainLock {
         ChainLock {
             block_height: height,
@@ -1407,7 +2410,7 @@ mod tests {
     #[test]
     fn load_state_rejects_oversize_instant_lock_txid() {
         let mut conn = rusqlite::Connection::open_in_memory().unwrap();
-        crate::sqlite::migrations::run(&mut conn).unwrap();
+        migrations::run(&mut conn).unwrap();
         let w = [0xABu8; 32];
         conn.execute(
             "INSERT INTO wallets (wallet_id, network, birth_height) VALUES (?1, 'testnet', 0)",
@@ -1435,7 +2438,7 @@ mod tests {
     #[test]
     fn load_state_reconciles_utxo_height_from_confirmed_transaction_record() {
         let mut conn = rusqlite::Connection::open_in_memory().unwrap();
-        crate::sqlite::migrations::run(&mut conn).unwrap();
+        migrations::run(&mut conn).unwrap();
         let wallet_id = [0x42u8; 32];
         conn.execute(
             "INSERT INTO wallets (wallet_id, network, birth_height) VALUES (?1, 'testnet', 0)",
@@ -1443,7 +2446,7 @@ mod tests {
         )
         .unwrap();
 
-        let txid = Txid::from_byte_array([0x7Eu8; 32]);
+        let txid = transaction_record(TransactionContext::Mempool).txid;
         let utxo = sample_utxo(txid, 123, true);
         let outpoint = utxo.outpoint;
 
@@ -1454,7 +2457,7 @@ mod tests {
                 &wallet_id,
                 &CoreChangeSet {
                     new_utxos: vec![utxo],
-                    records: vec![transaction_record(txid, TransactionContext::Mempool)],
+                    records: vec![transaction_record(TransactionContext::Mempool)],
                     ..Default::default()
                 },
             )
@@ -1469,14 +2472,13 @@ mod tests {
                 &tx,
                 &wallet_id,
                 &CoreChangeSet {
-                    records: vec![transaction_record(
-                        txid,
-                        TransactionContext::InChainLockedBlock(BlockInfo::new(
+                    records: vec![transaction_record(TransactionContext::InChainLockedBlock(
+                        BlockInfo::new(
                             confirmed_height,
                             BlockHash::from_byte_array([0x34u8; 32]),
                             1_735_689_600,
-                        )),
-                    )],
+                        ),
+                    ))],
                     ..Default::default()
                 },
             )
@@ -1503,7 +2505,7 @@ mod tests {
     #[test]
     fn load_state_restores_confirmed_recordless_utxo_height() {
         let mut conn = rusqlite::Connection::open_in_memory().unwrap();
-        crate::sqlite::migrations::run(&mut conn).unwrap();
+        migrations::run(&mut conn).unwrap();
         let wallet_id = [0x44u8; 32];
         conn.execute(
             "INSERT INTO wallets (wallet_id, network, birth_height) VALUES (?1, 'testnet', 0)",
@@ -1546,7 +2548,7 @@ mod tests {
     #[test]
     fn height_only_placeholder_does_not_regress() {
         let mut conn = rusqlite::Connection::open_in_memory().unwrap();
-        crate::sqlite::migrations::run(&mut conn).unwrap();
+        migrations::run(&mut conn).unwrap();
         let wallet_id = [0x49u8; 32];
         conn.execute(
             "INSERT INTO wallets (wallet_id, network, birth_height) VALUES (?1, 'testnet', 0)",
@@ -1596,7 +2598,7 @@ mod tests {
     #[test]
     fn load_state_treats_height_zero_as_confirmed() {
         let mut conn = rusqlite::Connection::open_in_memory().unwrap();
-        crate::sqlite::migrations::run(&mut conn).unwrap();
+        migrations::run(&mut conn).unwrap();
         let wallet_id = [0x4Au8; 32];
         conn.execute(
             "INSERT INTO wallets (wallet_id, network, birth_height) VALUES (?1, 'testnet', 0)",
@@ -1631,7 +2633,7 @@ mod tests {
     #[test]
     fn transaction_record_always_overrides_height_only_placeholder() {
         let mut conn = rusqlite::Connection::open_in_memory().unwrap();
-        crate::sqlite::migrations::run(&mut conn).unwrap();
+        migrations::run(&mut conn).unwrap();
         let wallet_id = [0x45u8; 32];
         conn.execute(
             "INSERT INTO wallets (wallet_id, network, birth_height) VALUES (?1, 'testnet', 0)",
@@ -1639,7 +2641,7 @@ mod tests {
         )
         .unwrap();
 
-        let txid = Txid::from_byte_array([0x81u8; 32]);
+        let txid = transaction_record(TransactionContext::Mempool).txid;
         let mut utxo = sample_utxo(txid, 456, true);
         {
             let tx = conn.transaction().unwrap();
@@ -1661,7 +2663,7 @@ mod tests {
                 &tx,
                 &wallet_id,
                 &CoreChangeSet {
-                    records: vec![transaction_record(txid, TransactionContext::Mempool)],
+                    records: vec![transaction_record(TransactionContext::Mempool)],
                     ..Default::default()
                 },
             )
@@ -1702,14 +2704,13 @@ mod tests {
                 &tx,
                 &wallet_id,
                 &CoreChangeSet {
-                    records: vec![transaction_record(
-                        txid,
-                        TransactionContext::InChainLockedBlock(BlockInfo::new(
+                    records: vec![transaction_record(TransactionContext::InChainLockedBlock(
+                        BlockInfo::new(
                             confirmed_height,
                             BlockHash::from_byte_array([0x35u8; 32]),
                             1_735_689_700,
-                        )),
-                    )],
+                        ),
+                    ))],
                     ..Default::default()
                 },
             )
@@ -1731,7 +2732,7 @@ mod tests {
     #[test]
     fn load_state_defaults_utxo_without_transaction_record_to_unconfirmed() {
         let mut conn = rusqlite::Connection::open_in_memory().unwrap();
-        crate::sqlite::migrations::run(&mut conn).unwrap();
+        migrations::run(&mut conn).unwrap();
         let wallet_id = [0x43u8; 32];
         conn.execute(
             "INSERT INTO wallets (wallet_id, network, birth_height) VALUES (?1, 'testnet', 0)",
@@ -1787,9 +2788,105 @@ mod tests {
     }
 
     #[test]
+    fn should_bulk_load_historical_asset_unlock_without_rekeying_under_both_policies() {
+        let wallet_id = [0x78; 32];
+        let conn = wallet_db(&wallet_id);
+        let rows = historical_asset_unlock_rows();
+        assert_ne!(rows[0].0, rows[0].2.transaction.txid());
+        for (txid, bytes, _) in &rows {
+            conn.execute(
+                "INSERT INTO core_transactions (wallet_id, txid, finalized, record_blob) \
+                 VALUES (?1, ?2, 0, ?3)",
+                params![wallet_id.as_slice(), txid.as_byte_array().as_slice(), bytes],
+            )
+            .unwrap();
+        }
+        for ctx in [LoadCtx::strict(), LoadCtx::recovery()] {
+            let (state, _) =
+                load_state(&conn, &wallet_id, dashcore::Network::Testnet, &ctx).unwrap();
+            assert_eq!(state.records.len(), rows.len());
+            for (txid, bytes, original) in &rows {
+                let loaded = state.records.iter().find(|r| r.txid == *txid).unwrap();
+                assert_eq!(loaded.transaction, original.transaction);
+                assert_eq!(blob::encode(loaded).unwrap(), *bytes);
+                let stored: Vec<u8> = conn
+                    .query_row(
+                        "SELECT record_blob FROM core_transactions WHERE wallet_id = ?1 AND txid = ?2",
+                        params![wallet_id.as_slice(), txid.as_byte_array().as_slice()],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                assert_eq!(
+                    stored, *bytes,
+                    "bulk read preserves historical identity and bytes"
+                );
+            }
+        }
+    }
+
+    fn assert_bulk_load_rejects_body_identity_mismatch(ctx: &LoadCtx) {
+        let wallet_id = [0x72; 32];
+        let conn = wallet_db(&wallet_id);
+        let record = transaction_record(TransactionContext::Mempool);
+        conn.execute(
+            "INSERT INTO core_transactions (wallet_id, txid, record_blob, finalized) \
+             VALUES (?1, ?2, ?3, 0)",
+            params![
+                wallet_id.as_slice(),
+                record.txid.as_byte_array().as_slice(),
+                blob::encode(&record).unwrap()
+            ],
+        )
+        .unwrap();
+        let (loaded, _) = load_state(&conn, &wallet_id, dashcore::Network::Testnet, ctx).unwrap();
+        assert_eq!(loaded.records[0].txid, record.txid);
+
+        for change_body in [true, false] {
+            let mut tampered = record.clone();
+            if change_body {
+                tampered.transaction.lock_time += 1;
+            } else {
+                tampered.txid = Txid::from_byte_array([0x73; 32]);
+            }
+            let payload = blob::encode(&tampered).unwrap();
+            conn.execute(
+                "UPDATE core_transactions SET txid = ?1, record_blob = ?2 WHERE wallet_id = ?3",
+                params![
+                    tampered.txid.as_byte_array().as_slice(),
+                    &payload,
+                    wallet_id.as_slice()
+                ],
+            )
+            .unwrap();
+            assert!(matches!(
+                load_state(&conn, &wallet_id, dashcore::Network::Testnet, ctx),
+                Err(WalletStorageError::BlobDecode { .. })
+            ));
+            let stored: Vec<u8> = conn
+                .query_row(
+                    "SELECT record_blob FROM core_transactions WHERE wallet_id = ?1",
+                    params![wallet_id.as_slice()],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(stored, payload, "a failed read must not rewrite history");
+        }
+    }
+
+    #[test]
+    fn should_reject_bulk_history_body_identity_mismatch_in_strict_mode() {
+        assert_bulk_load_rejects_body_identity_mismatch(&LoadCtx::strict());
+    }
+
+    #[test]
+    fn should_reject_bulk_history_body_identity_mismatch_in_recovery_mode() {
+        assert_bulk_load_rejects_body_identity_mismatch(&LoadCtx::recovery());
+    }
+
+    #[test]
     fn load_state_tolerates_transaction_blob_txid_drift_in_recovery_without_repairing() {
         let mut conn = rusqlite::Connection::open_in_memory().unwrap();
-        crate::sqlite::migrations::run(&mut conn).unwrap();
+        migrations::run(&mut conn).unwrap();
         let wallet_id = [0x46u8; 32];
         conn.execute(
             "INSERT INTO wallets (wallet_id, network, birth_height) VALUES (?1, 'testnet', 0)",
@@ -1797,7 +2894,7 @@ mod tests {
         )
         .unwrap();
 
-        let blob_txid = Txid::from_byte_array([0x82u8; 32]);
+        let blob_txid = transaction_record(TransactionContext::Mempool).txid;
         let typed_txid = Txid::from_byte_array([0x83u8; 32]);
         {
             let tx = conn.transaction().unwrap();
@@ -1805,7 +2902,7 @@ mod tests {
                 &tx,
                 &wallet_id,
                 &CoreChangeSet {
-                    records: vec![transaction_record(blob_txid, TransactionContext::Mempool)],
+                    records: vec![transaction_record(TransactionContext::Mempool)],
                     ..Default::default()
                 },
             )
@@ -1842,9 +2939,9 @@ mod tests {
 
     #[test]
     fn load_state_blob_height_wins_over_drifted_typed_column_in_either_scan_order() {
-        for (case, typed_byte) in [0x10, 0xF0].into_iter().enumerate() {
+        for (case, typed_byte) in [0x00, 0xFF].into_iter().enumerate() {
             let mut conn = rusqlite::Connection::open_in_memory().unwrap();
-            crate::sqlite::migrations::run(&mut conn).unwrap();
+            migrations::run(&mut conn).unwrap();
             let wallet_id = [0x50 + case as u8; 32];
             conn.execute(
                 "INSERT INTO wallets (wallet_id, network, birth_height) \
@@ -1853,7 +2950,7 @@ mod tests {
             )
             .unwrap();
 
-            let blob_txid = Txid::from_byte_array([0x80; 32]);
+            let blob_txid = transaction_record(TransactionContext::Mempool).txid;
             let typed_txid = Txid::from_byte_array([typed_byte; 32]);
             let confirmed_utxo = sample_utxo(blob_txid, 500, true);
             let tx = conn.transaction().unwrap();
@@ -1862,14 +2959,9 @@ mod tests {
                 &wallet_id,
                 &CoreChangeSet {
                     new_utxos: vec![confirmed_utxo.clone()],
-                    records: vec![transaction_record(
-                        blob_txid,
-                        TransactionContext::InChainLockedBlock(BlockInfo::new(
-                            500,
-                            BlockHash::from_byte_array([0x38; 32]),
-                            1_735_690_000,
-                        )),
-                    )],
+                    records: vec![transaction_record(TransactionContext::InChainLockedBlock(
+                        BlockInfo::new(500, BlockHash::from_byte_array([0x38; 32]), 1_735_690_000),
+                    ))],
                     ..Default::default()
                 },
             )
@@ -1911,7 +3003,7 @@ mod tests {
     #[test]
     fn load_state_tolerates_transaction_blob_height_drift_in_recovery_without_repairing() {
         let mut conn = rusqlite::Connection::open_in_memory().unwrap();
-        crate::sqlite::migrations::run(&mut conn).unwrap();
+        migrations::run(&mut conn).unwrap();
         let wallet_id = [0x47u8; 32];
         conn.execute(
             "INSERT INTO wallets (wallet_id, network, birth_height) VALUES (?1, 'testnet', 0)",
@@ -1919,21 +3011,19 @@ mod tests {
         )
         .unwrap();
 
-        let txid = Txid::from_byte_array([0x84u8; 32]);
         {
             let tx = conn.transaction().unwrap();
             apply(
                 &tx,
                 &wallet_id,
                 &CoreChangeSet {
-                    records: vec![transaction_record(
-                        txid,
-                        TransactionContext::InChainLockedBlock(BlockInfo::new(
+                    records: vec![transaction_record(TransactionContext::InChainLockedBlock(
+                        BlockInfo::new(
                             500,
                             BlockHash::from_byte_array([0x36u8; 32]),
                             1_735_689_800,
-                        )),
-                    )],
+                        ),
+                    ))],
                     ..Default::default()
                 },
             )
@@ -1975,7 +3065,7 @@ mod tests {
     #[test]
     fn get_tx_record_declines_a_txid_drifted_row_in_recovery_without_repairing() {
         let mut conn = rusqlite::Connection::open_in_memory().unwrap();
-        crate::sqlite::migrations::run(&mut conn).unwrap();
+        migrations::run(&mut conn).unwrap();
         let wallet_id = [0x4Bu8; 32];
         conn.execute(
             "INSERT INTO wallets (wallet_id, network, birth_height) VALUES (?1, 'testnet', 0)",
@@ -1983,14 +3073,14 @@ mod tests {
         )
         .unwrap();
 
-        let blob_txid = Txid::from_byte_array([0x88u8; 32]);
+        let blob_txid = transaction_record(TransactionContext::Mempool).txid;
         let typed_txid = Txid::from_byte_array([0x89u8; 32]);
         let tx = conn.transaction().unwrap();
         apply(
             &tx,
             &wallet_id,
             &CoreChangeSet {
-                records: vec![transaction_record(blob_txid, TransactionContext::Mempool)],
+                records: vec![transaction_record(TransactionContext::Mempool)],
                 ..Default::default()
             },
         )
@@ -2031,7 +3121,7 @@ mod tests {
     #[test]
     fn get_tx_record_tolerates_blob_height_drift_in_recovery_without_repairing() {
         let mut conn = rusqlite::Connection::open_in_memory().unwrap();
-        crate::sqlite::migrations::run(&mut conn).unwrap();
+        migrations::run(&mut conn).unwrap();
         let wallet_id = [0x4Cu8; 32];
         conn.execute(
             "INSERT INTO wallets (wallet_id, network, birth_height) VALUES (?1, 'testnet', 0)",
@@ -2039,20 +3129,15 @@ mod tests {
         )
         .unwrap();
 
-        let txid = Txid::from_byte_array([0x8Au8; 32]);
+        let txid = transaction_record(TransactionContext::Mempool).txid;
         let tx = conn.transaction().unwrap();
         apply(
             &tx,
             &wallet_id,
             &CoreChangeSet {
-                records: vec![transaction_record(
-                    txid,
-                    TransactionContext::InChainLockedBlock(BlockInfo::new(
-                        600,
-                        BlockHash::from_byte_array([0x37u8; 32]),
-                        1_735_689_900,
-                    )),
-                )],
+                records: vec![transaction_record(TransactionContext::InChainLockedBlock(
+                    BlockInfo::new(600, BlockHash::from_byte_array([0x37u8; 32]), 1_735_689_900),
+                ))],
                 ..Default::default()
             },
         )
@@ -2089,7 +3174,7 @@ mod tests {
     #[test]
     fn load_used_addresses_wraps_address_error_as_address_decode() {
         let mut conn = rusqlite::Connection::open_in_memory().unwrap();
-        crate::sqlite::migrations::run(&mut conn).unwrap();
+        migrations::run(&mut conn).unwrap();
         let w = [0x99u8; 32];
         conn.execute(
             "INSERT INTO wallets (wallet_id, network, birth_height) VALUES (?1, 'testnet', 0)",
@@ -2124,7 +3209,7 @@ mod tests {
     #[test]
     fn apply_refuses_an_empty_script_on_a_new_utxo() {
         let mut conn = rusqlite::Connection::open_in_memory().unwrap();
-        crate::sqlite::migrations::run(&mut conn).unwrap();
+        migrations::run(&mut conn).unwrap();
         let wallet_id = [0x5Bu8; 32];
         conn.execute(
             "INSERT INTO wallets (wallet_id, network, birth_height) VALUES (?1, 'testnet', 0)",
@@ -2159,7 +3244,7 @@ mod tests {
     #[test]
     fn apply_refuses_an_empty_script_on_a_synthetic_spent_row() {
         let mut conn = rusqlite::Connection::open_in_memory().unwrap();
-        crate::sqlite::migrations::run(&mut conn).unwrap();
+        migrations::run(&mut conn).unwrap();
         let wallet_id = [0x5Cu8; 32];
         conn.execute(
             "INSERT INTO wallets (wallet_id, network, birth_height) VALUES (?1, 'testnet', 0)",
@@ -2191,7 +3276,7 @@ mod tests {
     #[test]
     fn apply_still_marks_an_existing_utxo_spent() {
         let mut conn = rusqlite::Connection::open_in_memory().unwrap();
-        crate::sqlite::migrations::run(&mut conn).unwrap();
+        migrations::run(&mut conn).unwrap();
         let wallet_id = [0x5Du8; 32];
         conn.execute(
             "INSERT INTO wallets (wallet_id, network, birth_height) VALUES (?1, 'testnet', 0)",

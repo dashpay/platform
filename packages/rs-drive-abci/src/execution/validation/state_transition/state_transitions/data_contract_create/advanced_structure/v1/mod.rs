@@ -62,6 +62,7 @@ mod tests {
         use super::*;
         use dpp::consensus::ConsensusError;
         use dpp::data_contract::accessors::v0::{DataContractV0Getters, DataContractV0Setters};
+        use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
         use dpp::prelude::{Identifier, IdentityNonce};
         use dpp::state_transition::data_contract_create_transition::DataContractCreateTransitionV0;
         use dpp::tests::fixtures::get_data_contract_fixture;
@@ -84,8 +85,11 @@ mod tests {
 
             data_contract.set_id(invalid_id);
 
-            let data_contract_for_serialization = data_contract
-                .try_into_platform_versioned(platform_version)
+            let data_contract_for_serialization =
+                DataContractInSerializationFormat::try_from_data_contract_for_transition(
+                    &data_contract,
+                    platform_version,
+                )
                 .expect("failed to convert data contract");
 
             let transition: DataContractCreateTransition = DataContractCreateTransitionV0 {

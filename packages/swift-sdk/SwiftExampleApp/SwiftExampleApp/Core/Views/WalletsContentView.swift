@@ -86,8 +86,17 @@ struct WalletsContentView: View {
         .navigationDestination(for: TransactionsRoute.self) { route in
             TransactionListView(walletId: route.walletId)
         }
+        .navigationDestination(for: AccountRoute.self) { route in
+            AccountDetailView(wallet: route.wallet, account: route.account)
+        }
         .navigationDestination(for: ShieldedActivityRoute.self) { route in
             ShieldedActivityListView(walletId: route.walletId)
+        }
+        .navigationDestination(for: ShieldedTokensRoute.self) { route in
+            ShieldedTokenPoolsView(walletId: route.walletId)
+        }
+        .navigationDestination(for: PendingOperationsRoute.self) { route in
+            PendingOperationsView(walletId: route.walletId)
         }
         .navigationTitle("Wallets")
         .toolbar {

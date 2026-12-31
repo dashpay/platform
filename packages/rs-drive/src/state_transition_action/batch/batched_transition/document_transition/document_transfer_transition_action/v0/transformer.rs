@@ -95,6 +95,7 @@ impl DocumentTransferTransitionActionV0 {
                     base,
                     document: modified_document,
                     property_constraint_reads: Default::default(),
+                    stored_document: None,
                 }
                 .into(),
             ))

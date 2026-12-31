@@ -1,3 +1,8 @@
+/// Archive fees spread to this epoch.
+pub const KEY_POOL_ARCHIVE_FEES: &[u8; 1] = b"a";
+/// Epoch archive fee key as a byte.
+pub const KEY_POOL_ARCHIVE_FEES_U8: u8 = b'a';
+
 /// Processing fee pool key
 pub const KEY_POOL_PROCESSING_FEES: &[u8; 1] = b"p"; // 112
 /// Processing fee pool key as u8

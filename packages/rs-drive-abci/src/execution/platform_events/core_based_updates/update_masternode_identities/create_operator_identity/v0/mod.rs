@@ -1,4 +1,6 @@
 use crate::error::Error;
+use crate::platform_types::masternode::payout_address::payout_hash;
+use crate::platform_types::masternode::payout_address::MasternodePayout;
 use crate::platform_types::platform::Platform;
 use crate::rpc::core::CoreRPCLike;
 use dpp::dashcore_rpc::dashcore_rpc_json::MasternodeListItem;
@@ -20,7 +22,10 @@ where
         let mut identity = Identity::create_basic_identity(operator_identifier, platform_version)?;
         identity.add_public_keys(Self::get_operator_identity_keys(
             masternode.state.pub_key_operator.clone(),
-            masternode.state.operator_payout_address,
+            // Inert for every protocol version selecting this generation: generation 0 of the key
+            // builder takes the 20 bytes back out.
+            payout_hash(masternode.state.operator_payout_address.as_ref())
+                .map(MasternodePayout::P2pkh),
             masternode.state.platform_node_id,
             platform_version,
         )?);
@@ -31,6 +36,7 @@ where
 
 #[cfg(test)]
 mod tests {
+    use crate::platform_types::masternode::payout_address::stored_payout_address;
     use crate::platform_types::platform::Platform;
     use crate::rpc::core::MockCoreRPCLike;
     use dpp::dashcore::hashes::Hash;
@@ -61,10 +67,10 @@ mod tests {
                 revocation_reason: 0,
                 owner_address: Some([0u8; 20]),
                 voting_address: [0u8; 20],
-                payout_address: Some([0u8; 20]),
+                payout_address: Some(stored_payout_address([0u8; 20])),
                 payouts: None,
                 pub_key_operator: vec![1u8; 48],
-                operator_payout_address,
+                operator_payout_address: operator_payout_address.map(stored_payout_address),
                 platform_node_id,
                 #[allow(deprecated)]
                 legacy_platform_p2p_port: None,
@@ -79,7 +85,7 @@ mod tests {
     /// (the BLS12_381 operator key).
     #[test]
     fn v0_operator_identity_minimal_one_key() {
-        let platform_version = PlatformVersion::latest();
+        let platform_version = PlatformVersion::get(15).expect("PV15");
         let mn = make_masternode([0x10u8; 32], None, None);
 
         let identity =
@@ -93,7 +99,7 @@ mod tests {
     /// identity has exactly three keys.
     #[test]
     fn v0_operator_identity_full_three_keys() {
-        let platform_version = PlatformVersion::latest();
+        let platform_version = PlatformVersion::get(15).expect("PV15");
         let mn = make_masternode([0x20u8; 32], Some([0xaau8; 20]), Some([0xbbu8; 20]));
 
         let identity =
@@ -106,7 +112,7 @@ mod tests {
     /// even if other MN fields are identical.
     #[test]
     fn v0_distinct_pro_tx_hashes_yield_distinct_operator_identities() {
-        let platform_version = PlatformVersion::latest();
+        let platform_version = PlatformVersion::get(15).expect("PV15");
         let a = make_masternode([0x01u8; 32], None, None);
         let b = make_masternode([0x02u8; 32], None, None);
 
@@ -120,7 +126,7 @@ mod tests {
     /// Only payout_address set → 2 keys (operator + transfer).
     #[test]
     fn v0_operator_identity_with_only_payout() {
-        let platform_version = PlatformVersion::latest();
+        let platform_version = PlatformVersion::get(15).expect("PV15");
         let mn = make_masternode([0x30u8; 32], Some([0xccu8; 20]), None);
         let identity =
             Platform::<MockCoreRPCLike>::create_operator_identity_v0(&mn, platform_version)
@@ -131,7 +137,7 @@ mod tests {
     /// Only platform_node_id set → 2 keys (operator + node).
     #[test]
     fn v0_operator_identity_with_only_node_id() {
-        let platform_version = PlatformVersion::latest();
+        let platform_version = PlatformVersion::get(15).expect("PV15");
         let mn = make_masternode([0x40u8; 32], None, Some([0xddu8; 20]));
         let identity =
             Platform::<MockCoreRPCLike>::create_operator_identity_v0(&mn, platform_version)

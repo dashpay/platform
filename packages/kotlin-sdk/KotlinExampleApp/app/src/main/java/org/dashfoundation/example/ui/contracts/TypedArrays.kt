@@ -11,6 +11,23 @@ import kotlinx.serialization.json.doubleOrNull
 import org.dashfoundation.example.util.Base58
 import org.dashfoundation.example.util.toHex
 
+/** The schema `type` of a whole number that names no type it is stored as. */
+internal const val INTEGER_SCHEMA_TYPE = "integer"
+
+/**
+ * The names a schema's `type` gives the integer type a value is stored as,
+ * from protocol version 16. DPP holds a value to the range of the type it
+ * names: this form only reads the name, to show it and to take a whole number.
+ */
+internal val INTEGER_TYPE_NAMES = setOf("u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64")
+
+/**
+ * Whether a schema's `type` is a whole number: `integer`, or the name of an
+ * integer type.
+ */
+internal fun isIntegerSchemaType(type: String?): Boolean =
+    type == INTEGER_SCHEMA_TYPE || type in INTEGER_TYPE_NAMES
+
 /**
  * What every element of a typed array is (protocol version 14). Mirrors the
  * `DocumentTypedArrayItem` union wasm-dpp2 exposes, read off the property's
@@ -20,12 +37,19 @@ internal sealed interface TypedArrayItem {
     /** Short name for captions: the schema keyword, or byteArray / identifier. */
     val label: String
 
+    /**
+     * [typeName] is the schema's `type`: the integer type the elements are
+     * stored as (`u8` to `i64`, from protocol version 16), or `integer` in a
+     * contract registered before it. [minimum] and [maximum] are the bounds
+     * the schema declares; the range of a named type is DPP's to hold.
+     */
     data class IntegerItem(
         val minimum: BigInteger? = null,
         val maximum: BigInteger? = null,
         val allowedValues: List<BigInteger>? = null,
+        val typeName: String = INTEGER_SCHEMA_TYPE,
     ) : TypedArrayItem {
-        override val label: String get() = "integer"
+        override val label: String get() = typeName
     }
 
     data class NumberItem(
@@ -130,13 +154,21 @@ internal fun documentTypedArrays(schema: JsonObject?): List<DocumentTypedArray> 
     return found.sortedBy { it.path }
 }
 
-private fun typedArrayItem(items: JsonObject): TypedArrayItem? = when (items.stringField("type")) {
-    "integer" -> TypedArrayItem.IntegerItem(
-        minimum = items.bigIntegerField("minimum"),
-        maximum = items.bigIntegerField("maximum"),
-        allowedValues = items.arrayField("enum")
-            ?.mapNotNull { (it as? JsonPrimitive)?.takeUnless { p -> p.isString }?.content?.toBigIntegerOrNull() },
-    )
+private fun typedArrayItem(items: JsonObject): TypedArrayItem? {
+    val type = items.stringField("type")
+    if (isIntegerSchemaType(type)) {
+        return TypedArrayItem.IntegerItem(
+            minimum = items.bigIntegerField("minimum"),
+            maximum = items.bigIntegerField("maximum"),
+            allowedValues = items.arrayField("enum")
+                ?.mapNotNull { (it as? JsonPrimitive)?.takeUnless { p -> p.isString }?.content?.toBigIntegerOrNull() },
+            typeName = type ?: INTEGER_SCHEMA_TYPE,
+        )
+    }
+    return otherTypedArrayItem(items)
+}
+
+private fun otherTypedArrayItem(items: JsonObject): TypedArrayItem? = when (items.stringField("type")) {
     "number" -> TypedArrayItem.NumberItem(
         minimum = (items["minimum"] as? JsonPrimitive)?.doubleOrNull,
         maximum = (items["maximum"] as? JsonPrimitive)?.doubleOrNull,

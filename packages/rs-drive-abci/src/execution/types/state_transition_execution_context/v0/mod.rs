@@ -1,6 +1,9 @@
 use crate::execution::types::execution_operation::ValidationOperation;
 use crate::execution::types::signing_key_limits::SigningKeyLimits;
 
+use dpp::fee::archive_fee::ArchiveBytes;
+use dpp::fee::Credits;
+
 /// The V0 struct of the state transition execution context
 #[derive(Debug, Clone, Default)]
 pub struct StateTransitionExecutionContextV0 {
@@ -8,9 +11,16 @@ pub struct StateTransitionExecutionContextV0 {
     // Dry run is execution on check tx
     /// Are we in a dry run?
     pub dry_run: bool,
+    /// Wire lengths used to price both successful and refused transitions.
+    pub archive_bytes: ArchiveBytes,
     /// The execution operations
     pub operations: Vec<ValidationOperation>,
     /// The usage limits of the key that signed the state transition, when it has any. Set by
     /// identity signature validation from protocol version 14.
     pub signing_key_limits: Option<SigningKeyLimits>,
+    /// What the transition has been charged so far for matching the texts of its documents
+    /// against patterns, which one transition is held to a limit for. The context of an item
+    /// of a batch starts at what the items before it were charged. The charge itself is
+    /// among `operations`. Zero before protocol version 16.
+    pub pattern_match_fee: Credits,
 }

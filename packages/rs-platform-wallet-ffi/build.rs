@@ -27,10 +27,14 @@ fn main() {
         println!("cargo:rerun-if-changed={index}");
     }
 
+    // `OUT_DIR` is `target/<profile>/build/<package>-<hash>/out` up to Cargo 1.99 and
+    // `target/<profile>/build/<package>/<hash>/out` from Cargo 1.100, so the profile
+    // directory is the parent of `build`, whatever lies between `build` and `out`.
     let target_dir = Path::new(&out_dir)
         .ancestors()
-        .nth(3) // This line moves up to the target/<PROFILE> directory
-        .expect("Failed to find target dir");
+        .find(|dir| dir.file_name().is_some_and(|name| name == "build"))
+        .and_then(Path::parent)
+        .expect("OUT_DIR lies under target/<profile>/build");
 
     let include_dir = target_dir.join("include").join(&crate_name);
 
@@ -50,7 +54,13 @@ fn main() {
 }
 
 fn run_git(args: &[&str]) -> Option<String> {
-    let output = Command::new("git").args(args).output().ok()?;
+    // `git status` may rewrite the index, which this script watches: the next
+    // build would then find it changed and build this crate once more.
+    let output = Command::new("git")
+        .arg("--no-optional-locks")
+        .args(args)
+        .output()
+        .ok()?;
 
     if !output.status.success() {
         return None;

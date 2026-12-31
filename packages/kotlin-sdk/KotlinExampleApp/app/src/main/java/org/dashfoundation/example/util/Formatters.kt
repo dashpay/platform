@@ -23,6 +23,12 @@ val LenientJson: Json = Json {
 
 fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it) }
 
+/**
+ * A Core transaction id or block hash, stored in wire order, as Core and block explorers
+ * write it: the bytes reversed. Not for a proTxHash, which is shown in the order it is stored.
+ */
+fun ByteArray.toDisplayHashHex(): String = reversedArray().toHex()
+
 fun String.hexToBytes(): ByteArray =
     chunked(2).map { it.toInt(16).toByte() }.toByteArray()
 
@@ -67,6 +73,13 @@ fun formatDuffs(duffs: Long): String = formatDashAmount(duffs.toDouble() / 100_0
  * `formatCredits` helpers in WalletDetailView / CoreContentView.
  */
 fun formatCredits(credits: Long): String =
+    formatDashAmount(credits.toDouble() / 100_000_000_000.0)
+
+/**
+ * [formatCredits] for an amount the SDK reads as unsigned (a fee, a contest fund): it is
+ * never narrowed to [Long], which would show an amount past [Long.MAX_VALUE] as negative.
+ */
+fun formatCredits(credits: ULong): String =
     formatDashAmount(credits.toDouble() / 100_000_000_000.0)
 
 private fun formatDashAmount(dash: Double): String {

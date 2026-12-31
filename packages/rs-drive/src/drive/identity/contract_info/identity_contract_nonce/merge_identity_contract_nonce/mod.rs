@@ -10,6 +10,8 @@ use dpp::prelude::IdentityNonce;
 use grovedb::TransactionArg;
 use platform_version::version::PlatformVersion;
 
+#[cfg(all(test, feature = "full"))]
+mod merge_identity_nonce_tests;
 mod v0;
 
 impl Drive {

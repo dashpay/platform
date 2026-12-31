@@ -6,6 +6,8 @@ use crate::state_transition::batch_transition::token_burn_from_pool_transition::
 use crate::state_transition::batch_transition::TokenBurnFromPoolTransition;
 use crate::prelude::IdentityNonce;
 use crate::state_transition::batch_transition::batched_transition::multi_party_action::AllowedAsMultiPartyAction;
+use crate::shielded::{burn_from_pool_bundle_shape, GroupBundleDigests, orchard_bundle_commitment};
+use crate::state_transition::batch_transition::token_base_transition::v0::v0_methods::TokenBaseTransitionV0Methods;
 use crate::util::hash::hash_double;
 use crate::ProtocolError;
 use platform_value::Identifier;
@@ -111,5 +113,38 @@ impl TokenBurnFromPoolTransition {
         bytes.extend_from_slice(actions_digest);
 
         hash_double(bytes).into()
+    }
+
+    /// The digest of the bundle in the split form: its Orchard commitment, over the actions
+    /// without their signatures, the flags and value balance of a pool burn of `amount`, and
+    /// the anchor. It is computed from the content alone, so also from a transaction whose
+    /// witness has been pruned. A group action proposed in the split form stores it.
+    pub fn split_bundle_digest(&self) -> Result<[u8; 32], ProtocolError> {
+        let (flags, value_balance) = burn_from_pool_bundle_shape(self.amount())?;
+        orchard_bundle_commitment(self.actions(), flags, value_balance, self.anchor())
+    }
+
+    /// The group action id a proposer `owner_id` computes in the split form: the legacy
+    /// formula with [`Self::split_bundle_digest`] in place of the digest of the serialized
+    /// actions, so the id commits to no signature.
+    pub fn calculate_split_action_id(
+        &self,
+        owner_id: Identifier,
+    ) -> Result<Identifier, ProtocolError> {
+        Ok(Self::calculate_action_id_with_fields(
+            self.base().token_id().as_bytes(),
+            owner_id.as_bytes(),
+            self.base().identity_contract_nonce(),
+            self.amount(),
+            &self.split_bundle_digest()?,
+        ))
+    }
+
+    /// The digests of the bundle in both forms, for a signer that compares them with the
+    /// digest a stored group action holds. The legacy digest reads the spend authorization
+    /// signatures, so the bundle must carry them.
+    pub fn group_bundle_digests(&self) -> Result<GroupBundleDigests, ProtocolError> {
+        let (flags, value_balance) = burn_from_pool_bundle_shape(self.amount())?;
+        GroupBundleDigests::new(self.actions(), flags, value_balance, self.anchor())
     }
 }

@@ -31,6 +31,7 @@ impl TryFrom<Block> for CleanedBlock {
             evidence,
             last_commit,
             core_chain_lock,
+            witness_part_set_header: _,
         } = value;
         let Some(header) = header else {
             return Err(AbciError::BadRequest("block is missing header".to_string()).into());

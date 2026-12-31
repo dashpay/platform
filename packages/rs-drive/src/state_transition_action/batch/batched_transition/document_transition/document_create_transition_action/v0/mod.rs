@@ -1,3 +1,4 @@
+use dpp::data_contract::document_type::permissions::ChangeSet;
 pub mod transformer;
 
 use dpp::block::block_info::BlockInfo;
@@ -24,7 +25,6 @@ use crate::state_transition_action::batch::batched_transition::document_transiti
 use crate::state_transition_action::batch::batched_transition::document_transition::drop_transient_values;
 
 use crate::drive::votes::resolved::vote_polls::contested_document_resource_vote_poll::ContestedDocumentResourceVotePollWithContractInfo;
-use crate::util::storage_flags::StorageFlags;
 use dpp::version::PlatformVersion;
 use dpp::voting::vote_info_storage::contested_document_vote_poll_stored_info::ContestedDocumentVotePollStoredInfo;
 
@@ -72,6 +72,10 @@ pub struct DocumentCreateTransitionActionV0 {
     /// decision proposals contract, and `None` for any other create: the fund it states. Boxed,
     /// since only such a create holds one.
     pub decision_proposal: Option<Box<DecisionProposalCreate>>,
+    /// What the create sets, as a document type's permissions judge it, computed where the
+    /// action is built on a type with permissions; `None` on any other type. Boxed, since
+    /// only such a create holds one.
+    pub change_set: Option<Box<ChangeSet>>,
 }
 
 /// What a decision proposal's create carries beside its document (protocol version 15).
@@ -95,24 +99,19 @@ pub struct ConsumedDocument {
     pub document_id: Identifier,
     /// The consumed document's type, in the create's contract.
     pub document_type_name: String,
-    /// What the lookup read of the consumed document, kept by document reference validation 1
-    /// (protocol version 15) so the create conversion 1 deletes it without reading it again.
-    /// `None` from document reference validation 0, whose conversion deletes it by id.
-    pub read: Option<ConsumedDocumentRead>,
-}
-
-/// A consumed document as its `refersTo` lookup read it: the document and the storage flags
-/// of its stored element, which the delete refunds by.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ConsumedDocumentRead {
-    /// The consumed document.
-    pub document: Document,
-    /// The storage flags of the consumed document's stored element.
-    pub storage_flags: Option<StorageFlags>,
+    /// The consumed document as its `refersTo` lookup read it, kept by document reference
+    /// validation 1 (protocol version 15) so the create conversion 1 deletes it without reading
+    /// it again. `None` from document reference validation 0, whose conversion deletes it by id.
+    pub read: Option<Document>,
 }
 
 /// document create transition action accessors v0
 pub trait DocumentCreateTransitionActionAccessorsV0 {
+    /// What the create sets, as a document type's permissions judge it; `None` on a type
+    /// without permissions
+    fn change_set(&self) -> Option<&ChangeSet>;
+    /// Records what the create sets, as a document type's permissions judge it
+    fn set_change_set(&mut self, change_set: ChangeSet);
     /// base
     fn base(&self) -> &DocumentBaseTransitionAction;
     /// base owned
@@ -348,6 +347,7 @@ impl DocumentFromCreateTransitionActionV0 for Document {
                         creator_id,
                         moderated_at: moderated.then_some(block_info.time_ms),
                         moderated_by: moderated.then_some(owner_id),
+                        editor_id: None,
                     }
                     .into()),
                     version => Err(ProtocolError::UnknownVersionMismatch {
@@ -480,6 +480,7 @@ impl DocumentFromCreateTransitionActionV0 for Document {
                         creator_id,
                         moderated_at: (*moderated).then_some(block_info.time_ms),
                         moderated_by: (*moderated).then_some(owner_id),
+                        editor_id: None,
                     }
                     .into()),
                     version => Err(ProtocolError::UnknownVersionMismatch {

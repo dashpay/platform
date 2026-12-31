@@ -13,15 +13,19 @@ use crate::consensus::basic::contract_group::{
 };
 use crate::consensus::basic::contract_moderation::{
     ContractModerationReasonTooLongError, ContractModerationSelfTargetError,
-    DocumentActionFeesWithoutModerationError, InvalidContractModerationConfigError,
-    InvalidContractModerationDocumentFieldsError, InvalidContractModerationReasonDocumentsError,
+    DocumentActionFeesWithoutModerationError, FeeSharePurchaseFromOurselfError,
+    FeeShareTransferToOurselfError, InvalidContractFeeSharesError,
+    InvalidContractModerationConfigError, InvalidContractModerationDocumentFieldsError,
+    InvalidContractModerationReasonDocumentsError, InvalidFeeShareAgreedPriceError,
+    InvalidFeeShareAmountError, InvalidFeeSharePriceError,
 };
 use crate::consensus::basic::data_contract::data_contract_max_depth_exceed_error::DataContractMaxDepthExceedError;
 use crate::consensus::basic::data_contract::{
     ContestedUniqueIndexOnMutableDocumentTypeError, ContestedUniqueIndexWithUniqueIndexError,
-    DataContractCompiledMaxSizeExceededError, DataContractHaveNewUniqueIndexError,
-    DataContractImmutablePropertiesUpdateError, DataContractInvalidIndexDefinitionUpdateError,
-    DataContractInvalidRequiredFieldsUpdateError, DataContractTokenConfigurationUpdateError,
+    DataContractCompiledMaxSizeExceededError, DataContractExpandedDefinitionsSizeExceededError,
+    DataContractHaveNewUniqueIndexError, DataContractImmutablePropertiesUpdateError,
+    DataContractInvalidIndexDefinitionUpdateError, DataContractInvalidRequiredFieldsUpdateError,
+    DataContractMaxSerializedSizeExceededError, DataContractTokenConfigurationUpdateError,
     DataContractUniqueIndicesChangedError, DecimalsOverLimitError, DuplicateIndexError,
     DuplicateIndexNameError, GroupExceedsMaxMembersError, GroupHasTooFewMembersError,
     GroupMemberHasPowerOfZeroError, GroupMemberHasPowerOverLimitError,
@@ -29,10 +33,11 @@ use crate::consensus::basic::data_contract::{
     GroupRequiredPowerIsInvalidError, GroupTotalPowerLessThanRequiredError,
     IncompatibleDataContractSchemaError, IncompatibleDocumentTypeSchemaError,
     IncompatibleRe2PatternError, InvalidCompoundIndexError, InvalidDataContractIdError,
-    InvalidDataContractVersionError, InvalidDocumentTypeNameError,
-    InvalidDocumentTypeRequiredSecurityLevelError, InvalidIndexPropertyTypeError,
-    InvalidIndexedPropertyConstraintError, InvalidKeywordCharacterError,
-    InvalidTokenBaseSupplyError, InvalidTokenDistributionFunctionDivideByZeroError,
+    InvalidDataContractVersionError, InvalidDocumentTypeDefinitionError,
+    InvalidDocumentTypeNameError, InvalidDocumentTypeRequiredSecurityLevelError,
+    InvalidIndexPropertyTypeError, InvalidIndexedPropertyConstraintError,
+    InvalidKeywordCharacterError, InvalidTokenBaseSupplyError,
+    InvalidTokenDistributionFunctionDivideByZeroError,
     InvalidTokenDistributionFunctionIncoherenceError,
     InvalidTokenDistributionFunctionInvalidParameterError,
     InvalidTokenDistributionFunctionInvalidParameterTupleError, InvalidTokenLanguageCodeError,
@@ -58,23 +63,32 @@ use crate::consensus::basic::decode::{
     ProtocolVersionParsingError, SerializedObjectParsingError, VersionError,
 };
 use crate::consensus::basic::document::{
+    BatchDocumentEraseError, BatchMintMissingRecipientError,
     ContestedDocumentsTemporarilyNotAllowedError, DataContractNotPresentError,
     DocumentCreationNotAllowedError, DocumentFieldMaxSizeExceededError,
+    DocumentGeneratedPropertiesTooLargeError, DocumentPatternMatchFeeLimitExceededError,
     DocumentPropertyConstraintViolatedError, DocumentPropertyMaxBytesExceededError,
     DocumentPropertyNotDistinctError, DocumentPropertyNotGeneratedError,
     DocumentReferencePreimageInvalidError, DocumentTransitionsAreAbsentError,
     DocumentTypePrivateError, DuplicateDocumentTransitionsWithIdsError,
     DuplicateDocumentTransitionsWithIndicesError, DuplicatePrivateDocumentEntryError,
-    InconsistentCompoundIndexDataError, InvalidDocumentTransitionActionError,
-    InvalidDocumentTransitionIdError, InvalidDocumentTypeError, InvalidEncryptedPropertyShapeError,
+    DuplicatePrivateDocumentTargetError, InconsistentCompoundIndexDataError,
+    InvalidDocumentTransitionActionError, InvalidDocumentTransitionIdError,
+    InvalidDocumentTypeError, InvalidEncryptedPropertyShapeError,
     InvalidPrivateDocumentEntryCountError, InvalidPrivateDocumentEntrySizeError,
-    MaxDocumentsTransitionsExceededError, MissingDataContractIdBasicError,
-    MissingDocumentTransitionActionError, MissingDocumentTransitionTypeError,
-    MissingDocumentTypeError, MissingPositionsInDocumentTypePropertiesError, NonceOutOfBoundsError,
+    InvalidPrivateDocumentTargetCountError, MaxDocumentsTransitionsExceededError,
+    MissingDataContractIdBasicError, MissingDocumentTransitionActionError,
+    MissingDocumentTransitionTypeError, MissingDocumentTypeError,
+    MissingPositionsInDocumentTypePropertiesError, MultipleBatchShieldedBundlesError,
+    NonIncreasingBatchNonceError, NonceOutOfBoundsError,
 };
+use crate::consensus::basic::identity::ClassicalIdentityPublicKeyNotAllowedError;
 use crate::consensus::basic::identity::ContractGroupBoundKeyNotAllowedInShieldedIdentityCreationError;
 use crate::consensus::basic::identity::IdentityKeyLimitsUpdateEmptyError;
 use crate::consensus::basic::identity::IdentityPublicKeyLimitsNotAllowedInShieldedIdentityCreationError;
+use crate::consensus::basic::identity::IdentityPublicKeyTypeNotAllowedForMasterError;
+use crate::consensus::basic::identity::IdentityPublicKeyTypeNotAllowedForPurposeError;
+use crate::consensus::basic::identity::TemporaryIdentityPublicKeyBudgetError;
 use crate::consensus::basic::identity::{
     DataContractBoundsNotPresentError, DisablingKeyIdAlsoBeingAddedInSameTransitionError,
     DuplicatedIdentityPublicKeyBasicError, DuplicatedIdentityPublicKeyIdBasicError,
@@ -104,12 +118,12 @@ use crate::consensus::basic::moderation_charter::{
     ModerationCharterMalformedFieldError, ModerationCharterRewardSplitNotOneHundredError,
 };
 use crate::consensus::basic::state_transition::{
-    FeeStrategyDuplicateError, FeeStrategyEmptyError, FeeStrategyIndexOutOfBoundsError,
-    FeeStrategyTooManyStepsError, InputBelowMinimumError, InputOutputBalanceMismatchError,
-    InputWitnessCountMismatchError, InputsNotLessThanOutputsError, InsufficientFundingAmountError,
-    InvalidRemainderOutputCountError, InvalidStateTransitionTypeError,
-    MissingStateTransitionTypeError, OutputAddressAlsoInputError, OutputBelowMinimumError,
-    OutputsNotGreaterThanInputsError, ShieldedEmptyProofError,
+    DeprecatedPlatformAddressTypeError, FeeStrategyDuplicateError, FeeStrategyEmptyError,
+    FeeStrategyIndexOutOfBoundsError, FeeStrategyTooManyStepsError, InputBelowMinimumError,
+    InputOutputBalanceMismatchError, InputWitnessCountMismatchError, InputsNotLessThanOutputsError,
+    InsufficientFundingAmountError, InvalidRemainderOutputCountError,
+    InvalidStateTransitionTypeError, MissingStateTransitionTypeError, OutputAddressAlsoInputError,
+    OutputBelowMinimumError, OutputsNotGreaterThanInputsError, ShieldedEmptyProofError,
     ShieldedEncryptedNoteSizeMismatchError, ShieldedImplicitFeeCapExceededError,
     ShieldedInvalidDenominationError, ShieldedInvalidValueBalanceError, ShieldedNoActionsError,
     ShieldedTooManyActionsError, ShieldedZeroAnchorError, StateTransitionMaxSizeExceededError,
@@ -903,6 +917,104 @@ pub enum BasicError {
 
     #[error(transparent)]
     DuplicatePrivateDocumentEntryError(DuplicatePrivateDocumentEntryError),
+
+    // A key registered for a purpose its key type cannot serve (protocol version 16).
+    #[error(transparent)]
+    IdentityPublicKeyTypeNotAllowedForPurposeError(IdentityPublicKeyTypeNotAllowedForPurposeError),
+
+    // A document type's typed definition that breaks a rule of registration (protocol
+    // version 16).
+    #[error(transparent)]
+    InvalidDocumentTypeDefinitionError(InvalidDocumentTypeDefinitionError),
+
+    // A contract over the size Drive stores a contract at, measured in schema form, which a
+    // transition carrying typed definitions can reach (protocol version 16).
+    #[error(transparent)]
+    DataContractMaxSerializedSizeExceededError(DataContractMaxSerializedSizeExceededError),
+
+    // A contract whose document types expand past the most a contract's may, every reference
+    // to one of its definitions written out (protocol version 16).
+    #[error(transparent)]
+    DataContractExpandedDefinitionsSizeExceededError(
+        DataContractExpandedDefinitionsSizeExceededError,
+    ),
+
+    // A transition crediting a platform address of a type that may no longer receive credits,
+    // P2PKH or P2SH (protocol version 16).
+    #[error(transparent)]
+    DeprecatedPlatformAddressTypeError(DeprecatedPlatformAddressTypeError),
+
+    // A key of a classical key type registered where its type is not allowed (protocol
+    // version 16).
+    #[error(transparent)]
+    ClassicalIdentityPublicKeyNotAllowedError(ClassicalIdentityPublicKeyNotAllowedError),
+
+    #[error(transparent)]
+    NonIncreasingBatchNonceError(NonIncreasingBatchNonceError),
+
+    #[error(transparent)]
+    MultipleBatchShieldedBundlesError(MultipleBatchShieldedBundlesError),
+
+    #[error(transparent)]
+    BatchDocumentEraseError(BatchDocumentEraseError),
+
+    #[error(transparent)]
+    BatchMintMissingRecipientError(BatchMintMissingRecipientError),
+
+    // A temporary classical key added without a total budget, or with one above the most such
+    // a key may carry (protocol version 16).
+    #[error(transparent)]
+    TemporaryIdentityPublicKeyBudgetError(TemporaryIdentityPublicKeyBudgetError),
+
+    // A private document create of version 1 naming no target or too many, and one naming a
+    // store twice (protocol version 16).
+    #[error(transparent)]
+    InvalidPrivateDocumentTargetCountError(InvalidPrivateDocumentTargetCountError),
+
+    #[error(transparent)]
+    DuplicatePrivateDocumentTargetError(DuplicatePrivateDocumentTargetError),
+
+    // The `generatedFrom` properties a document leaves out take more text than the platform
+    // writes into one document (protocol version 16).
+    #[error(transparent)]
+    DocumentGeneratedPropertiesTooLargeError(DocumentGeneratedPropertiesTooLargeError),
+
+    // A key of a post-quantum key type added at MASTER, whose type may not be a master key
+    // (protocol version 16).
+    #[error(transparent)]
+    IdentityPublicKeyTypeNotAllowedForMasterError(IdentityPublicKeyTypeNotAllowedForMasterError),
+
+    // A contract's fee shares declaration (`config.feeShares`) breaking one of its pure-data
+    // rules. From protocol version 16.
+    #[error(transparent)]
+    InvalidContractFeeSharesError(InvalidContractFeeSharesError),
+
+    // A fee share transition (the `share` kind of a batch) naming no shares or more than a
+    // contract can have. From protocol version 16.
+    #[error(transparent)]
+    InvalidFeeShareAmountError(InvalidFeeShareAmountError),
+
+    // A transfer of fee shares to the identity that signs it. From protocol version 16.
+    #[error(transparent)]
+    FeeShareTransferToOurselfError(FeeShareTransferToOurselfError),
+
+    // An offer of fee shares for sale at no credits a share, or costing as a whole more
+    // credits than there are. From protocol version 16.
+    #[error(transparent)]
+    InvalidFeeSharePriceError(InvalidFeeSharePriceError),
+
+    // A purchase of fee shares agreeing to a price no offer could ask for. From protocol version 16.
+    #[error(transparent)]
+    InvalidFeeShareAgreedPriceError(InvalidFeeShareAgreedPriceError),
+
+    // A purchase of fee shares from the identity that signs it. From protocol version 16.
+    #[error(transparent)]
+    FeeSharePurchaseFromOurselfError(FeeSharePurchaseFromOurselfError),
+
+    // The documents of a transition would be charged more for matching their texts against
+    // patterns than one transition may be (protocol version 16).
+    #[error(transparent)]
+    DocumentPatternMatchFeeLimitExceededError(DocumentPatternMatchFeeLimitExceededError),
 }
 
 impl From<BasicError> for ConsensusError {
@@ -914,7 +1026,9 @@ impl From<BasicError> for ConsensusError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::address_funds::PlatformAddress;
     use crate::consensus::basic::document::PropertyConstraintViolation;
+    use crate::identity::{KeyType, Purpose, SecurityLevel};
     use platform_value::Identifier;
 
     /// `BasicError` is bincode-encoded positionally, so a variant inserted anywhere but the tail
@@ -1168,6 +1282,184 @@ mod tests {
                 DuplicatePrivateDocumentEntryError::new(0, 3)
             )),
             213
+        );
+        // A key registered for a purpose its key type cannot serve (protocol version 16).
+        assert_eq!(
+            discriminant_of(BasicError::IdentityPublicKeyTypeNotAllowedForPurposeError(
+                IdentityPublicKeyTypeNotAllowedForPurposeError::new(
+                    1,
+                    KeyType::ML_DSA_65,
+                    Purpose::ENCRYPTION
+                )
+            )),
+            214
+        );
+        // A document type's typed definition that breaks a rule of registration (protocol
+        // version 16).
+        assert_eq!(
+            discriminant_of(BasicError::InvalidDocumentTypeDefinitionError(
+                InvalidDocumentTypeDefinitionError::new(
+                    "note".to_string(),
+                    "indices".to_string(),
+                    "reason".to_string()
+                )
+            )),
+            215
+        );
+        // A contract over the size Drive stores a contract at, in schema form (protocol
+        // version 16).
+        assert_eq!(
+            discriminant_of(BasicError::DataContractMaxSerializedSizeExceededError(
+                DataContractMaxSerializedSizeExceededError::new(65_001, 65_000)
+            )),
+            216
+        );
+        // A contract whose document types expand past the cap (protocol version 16).
+        assert_eq!(
+            discriminant_of(
+                BasicError::DataContractExpandedDefinitionsSizeExceededError(
+                    DataContractExpandedDefinitionsSizeExceededError::new(262_145, 262_144)
+                )
+            ),
+            217
+        );
+        // A transition crediting a P2PKH or a P2SH address (protocol version 16).
+        assert_eq!(
+            discriminant_of(BasicError::DeprecatedPlatformAddressTypeError(
+                DeprecatedPlatformAddressTypeError::new(PlatformAddress::P2pkh([1; 20]))
+            )),
+            218
+        );
+        // A key of a classical key type registered where its type is not allowed (protocol
+        // version 16).
+        assert_eq!(
+            discriminant_of(BasicError::ClassicalIdentityPublicKeyNotAllowedError(
+                ClassicalIdentityPublicKeyNotAllowedError::new(
+                    1,
+                    KeyType::ECDSA_P384,
+                    Purpose::AUTHENTICATION,
+                    SecurityLevel::HIGH
+                )
+            )),
+            219
+        );
+        assert_eq!(
+            discriminant_of(BasicError::NonIncreasingBatchNonceError(
+                NonIncreasingBatchNonceError::new(1)
+            )),
+            220
+        );
+        assert_eq!(
+            discriminant_of(BasicError::MultipleBatchShieldedBundlesError(
+                MultipleBatchShieldedBundlesError::new(1)
+            )),
+            221
+        );
+        assert_eq!(
+            discriminant_of(BasicError::BatchDocumentEraseError(
+                BatchDocumentEraseError::new(1)
+            )),
+            222
+        );
+        assert_eq!(
+            discriminant_of(BasicError::BatchMintMissingRecipientError(
+                BatchMintMissingRecipientError::new(1)
+            )),
+            223
+        );
+        // A temporary classical key without a budget such a key may carry (protocol version
+        // 16).
+        assert_eq!(
+            discriminant_of(BasicError::TemporaryIdentityPublicKeyBudgetError(
+                TemporaryIdentityPublicKeyBudgetError::new(1, None, 2)
+            )),
+            224
+        );
+        // The targets of a private document create of version 1 (protocol version 16).
+        assert_eq!(
+            discriminant_of(BasicError::InvalidPrivateDocumentTargetCountError(
+                InvalidPrivateDocumentTargetCountError::new(5, 4)
+            )),
+            225
+        );
+        assert_eq!(
+            discriminant_of(BasicError::DuplicatePrivateDocumentTargetError(
+                DuplicatePrivateDocumentTargetError::new(0, 1)
+            )),
+            226
+        );
+        // The generated text the platform writes into one document (protocol version 16).
+        assert_eq!(
+            discriminant_of(BasicError::DocumentGeneratedPropertiesTooLargeError(
+                DocumentGeneratedPropertiesTooLargeError::new(
+                    "note".to_string(),
+                    "lowerBody".to_string(),
+                    65_535
+                )
+            )),
+            227
+        );
+        // A key type that may not be a master key (protocol version 16).
+        assert_eq!(
+            discriminant_of(BasicError::IdentityPublicKeyTypeNotAllowedForMasterError(
+                IdentityPublicKeyTypeNotAllowedForMasterError::new(1, KeyType::ML_DSA_65)
+            )),
+            228
+        );
+        // A contract's fee shares declaration breaking one of its rules.
+        assert_eq!(
+            discriminant_of(BasicError::InvalidContractFeeSharesError(
+                InvalidContractFeeSharesError::new("reason".to_string())
+            )),
+            229
+        );
+        // A fee share transition naming a number of shares no contract can have.
+        assert_eq!(
+            discriminant_of(BasicError::InvalidFeeShareAmountError(
+                InvalidFeeShareAmountError::new(Identifier::from([1; 32]), 0, 1_000_000)
+            )),
+            230
+        );
+        // A transfer of fee shares to the signer.
+        assert_eq!(
+            discriminant_of(BasicError::FeeShareTransferToOurselfError(
+                FeeShareTransferToOurselfError::new(
+                    Identifier::from([1; 32]),
+                    Identifier::from([2; 32])
+                )
+            )),
+            231
+        );
+        // An offer of fee shares at a price no offer may have.
+        assert_eq!(
+            discriminant_of(BasicError::InvalidFeeSharePriceError(
+                InvalidFeeSharePriceError::new(Identifier::from([1; 32]), 5, 0, 9)
+            )),
+            232
+        );
+        // A purchase of fee shares agreeing to a price no offer could ask for.
+        assert_eq!(
+            discriminant_of(BasicError::InvalidFeeShareAgreedPriceError(
+                InvalidFeeShareAgreedPriceError::new(Identifier::from([1; 32]), 5, 4, 9)
+            )),
+            233
+        );
+        // A purchase of fee shares from the signer.
+        assert_eq!(
+            discriminant_of(BasicError::FeeSharePurchaseFromOurselfError(
+                FeeSharePurchaseFromOurselfError::new(
+                    Identifier::from([1; 32]),
+                    Identifier::from([2; 32])
+                )
+            )),
+            234
+        );
+        // The charge for matching the texts of a transition's documents against patterns.
+        assert_eq!(
+            discriminant_of(BasicError::DocumentPatternMatchFeeLimitExceededError(
+                DocumentPatternMatchFeeLimitExceededError::new("note".to_string(), 50_000_000)
+            )),
+            235
         );
     }
 

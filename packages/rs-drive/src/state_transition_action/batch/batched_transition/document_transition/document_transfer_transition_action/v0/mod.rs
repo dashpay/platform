@@ -5,6 +5,7 @@ use dpp::data_contract::document_type::property_constraints::{
 };
 use crate::state_transition_action::batch::batched_transition::document_transition::property_constraint_reads::PropertyConstraintReads;
 use dpp::document::Document;
+use dpp::identifier::Identifier;
 use std::collections::BTreeMap;
 
 use crate::state_transition_action::batch::batched_transition::document_transition::document_base_transition_action::DocumentBaseTransitionAction;
@@ -21,6 +22,10 @@ pub struct DocumentTransferTransitionActionV0 {
     /// `sumOf` totals, each as it will be once this write is done, and the system values of
     /// the stored version it replaces, which a rule reads through `$old.`.
     pub property_constraint_reads: Option<Box<PropertyConstraintReads>>,
+    /// The stored document the action acts on, which a document type's permissions read, set
+    /// where the action is built on a type with permissions; `None` on any other type. Boxed,
+    /// since only such an action holds one.
+    pub stored_document: Option<Box<Document>>,
 }
 
 /// document transfer transition action accessors v0
@@ -47,4 +52,14 @@ pub trait DocumentTransferTransitionActionAccessorsV0 {
 
     /// Sets the system values of the stored version this write replaces, once it is read
     fn set_stored_system_values(&mut self, values: StoredSystemValues);
+
+    /// The stored document the action acts on, on a type with permissions
+    fn stored_document(&self) -> Option<&Document>;
+
+    /// Records the stored document the action acts on, which a permission decision reads
+    fn set_stored_document(&mut self, stored_document: Document);
+
+    /// Sets the `$editorId` the document the action writes records: the identity writing it
+    /// when that is not its owner, `None` when the owner writes it
+    fn set_editor_id(&mut self, editor_id: Option<Identifier>);
 }

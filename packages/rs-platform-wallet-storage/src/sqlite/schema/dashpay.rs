@@ -29,9 +29,11 @@
 //! # Precondition
 //!
 //! Every `identity_id` MUST already exist in `identities` and belong to the
-//! flush's `wallet_id`. The FK enforces existence; the wallet match is checked
-//! here and propagates [`WalletStorageError::WalletIdMismatch`] on a
-//! mis-attributed caller.
+//! store's `wallet_id`. The FK enforces existence. A payment of an identity
+//! another wallet's row holds is refused with
+//! [`WalletStorageError::WalletIdMismatch`]; a profile of one is left out, as
+//! the identity upsert of the same round is: two wallets of one database may
+//! know the same identity, and the profile comes with every change of it.
 
 use std::collections::BTreeMap;
 
@@ -45,9 +47,17 @@ use platform_wallet::wallet::platform_wallet::WalletId;
 use crate::sqlite::error::WalletStorageError;
 use crate::sqlite::schema::blob;
 use crate::sqlite::schema::blob::impl_persistable_blob;
+use crate::sqlite::schema::identity_profile_encoding::decode_identity;
 
 // PUBLIC material only: DashPay overlay types reaching `_blob` columns.
 impl_persistable_blob!(DashPayProfile, PaymentEntry);
+
+// `profile_blob` carries an encoding stamp (`profile_format`, V021): 0 is the
+// pre-payment-address `DashPayProfile` shape, 1 the current one. Every write
+// stamps 1; nothing in the crate reads the column back yet (see the module
+// doc), so the stamped decoder is exported for hosts and for the day `load()`
+// grows a reader.
+pub use super::identity_profile_encoding::decode_profile;
 
 /// Both tables are keyed by identity only; their FK to
 /// `identities(identity_id)` cascades via the `wallets → identities` chain.
@@ -58,22 +68,28 @@ pub fn apply(
     profiles: Option<&BTreeMap<Identifier, Option<DashPayProfile>>>,
     payments: Option<&BTreeMap<Identifier, BTreeMap<String, PaymentEntry>>>,
 ) -> Result<(), WalletStorageError> {
-    let touched: std::collections::BTreeSet<Identifier> = profiles
-        .iter()
-        .flat_map(|m| m.keys().copied())
-        .chain(payments.iter().flat_map(|m| m.keys().copied()))
-        .collect();
+    let touched: std::collections::BTreeSet<Identifier> =
+        payments.iter().flat_map(|m| m.keys().copied()).collect();
     super::assert_identities_belong_to_wallet(tx, wallet_id, &touched)?;
     if let Some(profiles) = profiles {
         if !profiles.is_empty() {
             let mut delete_stmt =
                 tx.prepare_cached("DELETE FROM dashpay_profiles WHERE identity_id = ?1")?;
             let mut insert_stmt = tx.prepare_cached(
-                "INSERT INTO dashpay_profiles (identity_id, profile_blob) \
-                 VALUES (?1, ?2) \
-                 ON CONFLICT(identity_id) DO UPDATE SET profile_blob = excluded.profile_blob",
+                "INSERT INTO dashpay_profiles (identity_id, profile_blob, profile_format) \
+                 VALUES (?1, ?2, 1) \
+                 ON CONFLICT(identity_id) DO UPDATE SET \
+                    profile_blob = excluded.profile_blob, profile_format = 1",
             )?;
             for (identity_id, profile) in profiles {
+                match super::assert_identities_belong_to_wallet(
+                    tx,
+                    wallet_id,
+                    &[*identity_id].into(),
+                ) {
+                    Err(WalletStorageError::WalletIdMismatch { .. }) => continue,
+                    checked => checked?,
+                }
                 match profile {
                     None => {
                         delete_stmt.execute(params![identity_id.as_slice()])?;
@@ -106,6 +122,46 @@ pub fn apply(
     Ok(())
 }
 
+/// Take back the confirmation of the wallet's sent payments among `unmined`, transactions a chain
+/// fork removed. Returns whether a payment moved.
+pub fn unconfirm_payments(
+    tx: &Transaction<'_>,
+    wallet_id: &WalletId,
+    unmined: &[dashcore::Txid],
+) -> Result<bool, WalletStorageError> {
+    if unmined.is_empty() {
+        return Ok(false);
+    }
+    let mut moved: BTreeMap<Identifier, BTreeMap<String, PaymentEntry>> = BTreeMap::new();
+    {
+        let mut stmt = tx.prepare_cached(
+            "SELECT length(entry_blob), entry_blob, entry_format, identity_id FROM identities \
+             WHERE wallet_id IS ?1",
+        )?;
+        let mut rows = stmt.query(params![super::wallet_id_to_param(wallet_id)])?;
+        while let Some(row) = rows.next()? {
+            blob::check_size(row.get(0)?)?;
+            let payload: Vec<u8> = row.get(1)?;
+            let entry: IdentityEntry = decode_identity(&payload, row.get(2)?)?;
+            // The entry's own id says below where its payments are written.
+            if entry.id.as_slice() != row.get::<_, Vec<u8>>(3)? {
+                return Err(WalletStorageError::IdentityEntryIdMismatch);
+            }
+            for txid in unmined {
+                let txid = txid.to_string();
+                let Some(mut payment) = entry.dashpay_payments.get(&txid).cloned() else {
+                    continue;
+                };
+                if payment.unconfirm() {
+                    moved.entry(entry.id).or_default().insert(txid, payment);
+                }
+            }
+        }
+    }
+    apply(tx, wallet_id, None, Some(&moved))?;
+    Ok(!moved.is_empty())
+}
+
 /// Fold the overlay's rows into each owning identity's authoritative
 /// `entry_blob`, one identity at a time, inside the caller's transaction.
 ///
@@ -121,6 +177,11 @@ pub fn apply(
 /// order the two mean: the snapshot is the round's view of the identity, the
 /// overlay is the round's view of the payments that moved.
 ///
+/// The row is decoded through its `entry_format` stamp (a pre-V021 row is
+/// the legacy shape) and written back in the current shape stamped 1 in the
+/// same statement, so a payment-only rewrite never leaves current bytes
+/// under a legacy stamp or reads legacy bytes as the current record.
+///
 /// A missing `identities` row is not an error here. The FK would have
 /// rejected the overlay insert above, so by this point the row exists for
 /// every identity in `payments` unless it was deleted inside this same
@@ -130,28 +191,30 @@ fn patch_payments_into_entry_blobs(
     payments: &BTreeMap<Identifier, BTreeMap<String, PaymentEntry>>,
 ) -> Result<(), WalletStorageError> {
     let mut read = tx.prepare_cached(
-        "SELECT length(entry_blob), entry_blob FROM identities WHERE identity_id = ?1",
+        "SELECT length(entry_blob), entry_blob, entry_format FROM identities \
+         WHERE identity_id = ?1",
     )?;
-    let mut write =
-        tx.prepare_cached("UPDATE identities SET entry_blob = ?2 WHERE identity_id = ?1")?;
+    let mut write = tx.prepare_cached(
+        "UPDATE identities SET entry_blob = ?2, entry_format = 1 WHERE identity_id = ?1",
+    )?;
     for (identity_id, by_tx) in payments {
         if by_tx.is_empty() {
             continue;
         }
-        let stored: Option<(i64, Vec<u8>)> = read
+        let stored: Option<(i64, Vec<u8>, i64)> = read
             .query_row(params![identity_id.as_slice()], |row| {
-                Ok((row.get(0)?, row.get(1)?))
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
             })
             .map(Some)
             .or_else(|e| match e {
                 rusqlite::Error::QueryReturnedNoRows => Ok(None),
                 other => Err(other),
             })?;
-        let Some((len, payload)) = stored else {
+        let Some((len, payload, format)) = stored else {
             continue;
         };
         blob::check_size(len)?;
-        let mut entry: IdentityEntry = blob::decode(&payload)?;
+        let mut entry: IdentityEntry = decode_identity(&payload, format)?;
         for (tx_id, row) in by_tx {
             entry.dashpay_payments.insert(tx_id.clone(), row.clone());
         }

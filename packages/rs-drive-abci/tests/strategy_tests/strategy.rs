@@ -27,9 +27,9 @@ use dpp::ProtocolError;
 //     Scope, SpendAuthorizingKey, SpendingKey,
 // };
 
+use dpp::dashcore::crypto::ecdsa::EcdsaSecretKey as SecretKey;
 use dpp::data_contract::document_type::random_document::CreateRandomDocument;
 use dpp::data_contract::{DataContract, DataContractFactory};
-use dpp::secp256k1::SecretKey;
 use dpp::state_transition::identity_topup_transition::IdentityTopUpTransition;
 use strategy_tests::frequency::Frequency;
 use strategy_tests::operations::FinalizeBlockOperation::IdentityAddKeys;
@@ -37,6 +37,10 @@ use strategy_tests::operations::{
     AmountRange, DocumentAction, DocumentOp, ExtraKeys, FinalizeBlockOperation, IdentityUpdateOp,
     MaybeOutputAmount, OperationType, OutputCountRange, TokenOp,
     UseExistingAddressesAsOutputChance, YesNoVoteOp,
+};
+use strategy_tests::platform_addresses::{
+    add_random_creditable_address_key, max_p2pqkh_inputs_per_transition, may_be_credited,
+    sign_identity_create_from_addresses_within_size_limit,
 };
 use strategy_tests::KeyMaps;
 
@@ -96,8 +100,6 @@ use dpp::state_transition::batch_transition::{
 };
 use dpp::state_transition::data_contract_create_transition::methods::v0::DataContractCreateTransitionMethodsV0;
 use dpp::state_transition::data_contract_update_transition::methods::DataContractUpdateTransitionMethodsV0;
-use dpp::state_transition::identity_create_from_addresses_transition::methods::IdentityCreateFromAddressesTransitionMethodsV0;
-use dpp::state_transition::identity_create_from_addresses_transition::v0::IdentityCreateFromAddressesTransitionV0;
 use dpp::state_transition::identity_topup_from_addresses_transition::methods::IdentityTopUpFromAddressesTransitionMethodsV0;
 use dpp::state_transition::identity_topup_from_addresses_transition::v0::IdentityTopUpFromAddressesTransitionV0;
 use dpp::state_transition::masternode_vote_transition::methods::MasternodeVoteTransitionMethodsV0;
@@ -140,7 +142,8 @@ use strategy_tests::transitions::{
     create_identity_credit_transfer_to_addresses_transition_with_outputs,
     create_identity_credit_transfer_transition, create_state_transitions_for_identities,
     create_state_transitions_for_identities_and_proofs,
-    instant_asset_lock_proof_fixture_with_dynamic_range,
+    instant_asset_lock_proof_fixture_with_dynamic_range, make_identity_keys_addable,
+    signing_key_types,
 };
 use strategy_tests::Strategy;
 use tenderdash_abci::proto::abci::{ExecTxResult, ValidatorSetUpdate};
@@ -343,6 +346,8 @@ pub struct NetworkStrategy {
     pub strategy: Strategy,
     pub total_hpmns: u16,
     pub extra_normal_mns: u16,
+    /// Additional regular masternodes with a deterministic Core history, starting at genesis.
+    pub scheduled_masternodes: Vec<MasternodeListItemWithUpdates>,
     pub validator_quorum_count: u16,
     pub chain_lock_quorum_count: u16,
     pub instant_lock_quorum_count: u16,
@@ -359,6 +364,10 @@ pub struct NetworkStrategy {
     pub independent_process_proposal_verification: bool,
     pub sign_chain_locks: bool,
     pub sign_instant_locks: bool,
+    /// Prebuilt transitions for families without a random operation generator.
+    pub scheduled_transitions: BTreeMap<BlockHeight, Vec<StateTransition>>,
+    /// One vote from the first masternode at the given height.
+    pub scheduled_votes: BTreeMap<BlockHeight, Vote>,
     /// Timestamp of the first block. Defaults to a fixed 2023 instant so runs
     /// are reproducible; tests exercising behaviour that keys on how old a
     /// block is relative to the wall clock (checkpoints) set it near now.
@@ -371,6 +380,7 @@ impl Default for NetworkStrategy {
             strategy: Default::default(),
             total_hpmns: 100,
             extra_normal_mns: 0,
+            scheduled_masternodes: vec![],
             validator_quorum_count: 24,
             chain_lock_quorum_count: 24,
             instant_lock_quorum_count: 24,
@@ -387,6 +397,8 @@ impl Default for NetworkStrategy {
             independent_process_proposal_verification: false,
             sign_chain_locks: false,
             sign_instant_locks: false,
+            scheduled_transitions: BTreeMap::new(),
+            scheduled_votes: BTreeMap::new(),
             start_time_ms: GENESIS_TIME_MS,
         }
     }
@@ -780,7 +792,7 @@ impl NetworkStrategy {
                                 .get_first_public_key_matching(
                                     Purpose::AUTHENTICATION,
                                     HashSet::from([SecurityLevel::HIGH, SecurityLevel::CRITICAL]),
-                                    HashSet::from([KeyType::ECDSA_SECP256K1, KeyType::BLS12_381]),
+                                    signing_key_types(),
                                     false,
                                 )
                                 .expect("expected to get a signing key");
@@ -906,7 +918,7 @@ impl NetworkStrategy {
                                 .get_first_public_key_matching(
                                     Purpose::AUTHENTICATION,
                                     HashSet::from([SecurityLevel::HIGH, SecurityLevel::CRITICAL]),
-                                    HashSet::from([KeyType::ECDSA_SECP256K1, KeyType::BLS12_381]),
+                                    signing_key_types(),
                                     false,
                                 )
                                 .expect("expected to get a signing key");
@@ -1075,6 +1087,119 @@ impl NetworkStrategy {
                                 .expect(
                                     "the identity should already have a nonce for that contract",
                                 );
+                            *identity_contract_nonce += 1;
+
+                            let document_replace_transition: DocumentReplaceTransition =
+                                DocumentReplaceTransitionV0 {
+                                    base: DocumentBaseTransitionV0 {
+                                        id: document.id(),
+                                        identity_contract_nonce: *identity_contract_nonce,
+                                        document_type_name: document_type.name().clone(),
+                                        data_contract_id: contract.id(),
+                                    }
+                                    .into(),
+                                    revision: document
+                                        .revision()
+                                        .expect("expected to unwrap revision")
+                                        + 1,
+                                    data: random_new_document.properties_consumed(),
+                                }
+                                .into();
+
+                            let document_batch_transition: BatchTransition = BatchTransitionV0 {
+                                owner_id: identity.id,
+                                transitions: vec![document_replace_transition.into()],
+                                user_fee_increase: 0,
+                                signature_public_key_id: 0,
+                                signature: BinaryData::default(),
+                            }
+                            .into();
+
+                            let mut document_batch_transition: StateTransition =
+                                document_batch_transition.into();
+
+                            let identity_public_key = identity
+                                .loaded_public_keys
+                                .values()
+                                .next()
+                                .expect("expected a key");
+
+                            document_batch_transition
+                                .sign_external(
+                                    identity_public_key,
+                                    signer,
+                                    Some(|_data_contract_id, _document_type_name| {
+                                        Ok(SecurityLevel::HIGH)
+                                    }),
+                                )
+                                .await
+                                .expect("expected to sign");
+
+                            operations.push(document_batch_transition);
+                        }
+                    }
+                    OperationType::Document(DocumentOp {
+                        action: DocumentAction::DocumentActionReplaceRandomByAnotherIdentity,
+                        document_type,
+                        contract,
+                    }) => {
+                        let any_item_query =
+                            DriveDocumentQuery::any_item_query(contract, document_type.as_ref());
+                        let mut items = platform
+                            .drive
+                            .query_documents(
+                                any_item_query,
+                                Some(&block_info.epoch),
+                                false,
+                                None,
+                                Some(platform_version.protocol_version),
+                            )
+                            .expect("expect to execute query")
+                            .documents_owned();
+
+                        items.retain(|item| !deleted.contains(&item.id()));
+
+                        items.retain(|item| !replaced.contains(&item.id()));
+
+                        items.retain(|item| !transferred.contains(&item.id()));
+
+                        let others: Vec<Identifier> = match items.first() {
+                            Some(document) => current_identities
+                                .iter()
+                                .map(|identity| identity.id())
+                                .filter(|id| *id != document.owner_id())
+                                .collect(),
+                            None => vec![],
+                        };
+                        if !others.is_empty() {
+                            let document = items.remove(0);
+
+                            replaced.push(document.id());
+
+                            let signer_id = others[rng.gen_range(0..others.len())];
+
+                            let random_new_document = document_type
+                                .random_document_with_rng(rng, platform_version)
+                                .unwrap();
+                            let request = IdentityKeysRequest {
+                                identity_id: signer_id.to_buffer(),
+                                request_type: KeyRequestType::SpecificKeys(vec![1]),
+                                limit: Some(1),
+                                offset: None,
+                            };
+                            // An identity this block adds is not in state yet
+                            let Some(identity) = platform
+                                .drive
+                                .fetch_identity_balance_with_keys(request, None, platform_version)
+                                .expect("expected to be able to get identity")
+                            else {
+                                replaced.retain(|id| *id != document.id());
+                                continue;
+                            };
+                            // The signer may never have written to the contract
+                            let identity_contract_nonce = contract_nonce_counter
+                                .entry((identity.id, contract.id()))
+                                .or_default();
                             *identity_contract_nonce += 1;
 
                             let document_replace_transition: DocumentReplaceTransition =
@@ -1306,7 +1431,7 @@ impl NetworkStrategy {
                                 )
                                 .await
                             else {
-                                // no funds left
+                                // no funds left, or no input fits beside the identity's keys
                                 break;
                             };
                             operations.push(state_transition);
@@ -1659,7 +1784,7 @@ impl NetworkStrategy {
                                 .get_first_public_key_matching(
                                     Purpose::AUTHENTICATION,
                                     HashSet::from([SecurityLevel::CRITICAL]),
-                                    HashSet::from([KeyType::ECDSA_SECP256K1]),
+                                    signing_key_types(),
                                     false,
                                 )
                                 .expect("Expected to get identity public key in ContractCreate");
@@ -2165,6 +2290,23 @@ impl NetworkStrategy {
             state_transitions.append(&mut contract_update_state_transitions);
         }
 
+        if let Some(vote) = self.scheduled_votes.remove(&block_info.height) {
+            let (hash, masternode) = platform_state.full_masternode_list().iter().next().unwrap();
+            state_transitions.push(
+                signed_masternode_vote(
+                    vote,
+                    hash.to_byte_array(),
+                    masternode.state.voting_address,
+                    signer,
+                    identity_nonce_counter,
+                    platform_version,
+                )
+                .await,
+            );
+        }
+        if let Some(extra) = self.scheduled_transitions.remove(&block_info.height) {
+            state_transitions.extend(extra);
+        }
         (state_transitions, finalize_block_operations)
     }
 
@@ -2252,9 +2394,9 @@ impl NetworkStrategy {
             .random_public_and_private_key_data(rng, platform_version)
             .unwrap();
         let sk: [u8; 32] = pk.try_into().unwrap();
-        let secret_key = SecretKey::from_str(hex::encode(sk).as_str()).unwrap();
+        let secret_key = SecretKey::from_bytes(&sk).unwrap();
         let mut asset_lock_proof = instant_asset_lock_proof_fixture_with_dynamic_range(
-            PrivateKey::from_byte_array(secret_key.as_secret_bytes(), Network::Mainnet)
+            PrivateKey::from_byte_array(&secret_key.to_bytes(), Network::Mainnet)
                 .expect("valid test secret key"),
             amount_range,
             rng,
@@ -2297,7 +2439,7 @@ impl NetworkStrategy {
         IdentityTopUpTransition::try_from_identity_with_private_key(
             identity,
             asset_lock_proof,
-            secret_key.as_secret_bytes(),
+            secret_key.to_bytes().as_ref(),
             0,
             platform_version,
             None,
@@ -2317,9 +2459,9 @@ impl NetworkStrategy {
             .random_public_and_private_key_data(rng, platform_version)
             .unwrap();
         let sk_bytes: [u8; 32] = pk.try_into().unwrap();
-        let secret_key = SecretKey::from_str(hex::encode(sk_bytes).as_str()).unwrap();
+        let secret_key = SecretKey::from_bytes(&sk_bytes).unwrap();
         let mut asset_lock_proof = instant_asset_lock_proof_fixture_with_dynamic_range(
-            PrivateKey::from_byte_array(secret_key.as_secret_bytes(), Network::Mainnet)
+            PrivateKey::from_byte_array(&secret_key.to_bytes(), Network::Mainnet)
                 .expect("valid test secret key"),
             amount_range,
             rng,
@@ -2372,7 +2514,7 @@ impl NetworkStrategy {
 
         (
             asset_lock_proof,
-            secret_key.to_secret_bytes().to_vec(),
+            secret_key.to_bytes().to_vec(),
             funded_amount,
         )
     }
@@ -2386,8 +2528,11 @@ impl NetworkStrategy {
         rng: &mut StdRng,
         platform_version: &PlatformVersion,
     ) -> Option<StateTransition> {
-        let inputs =
-            current_addresses_with_balance.take_random_amounts_with_range(amount_range, rng)?;
+        let inputs = current_addresses_with_balance.take_random_amounts_with_range(
+            amount_range,
+            max_p2pqkh_inputs_per_transition(platform_version),
+            rng,
+        )?;
         tracing::trace!(
             ?inputs,
             "Preparing identity top-up transition with addresses"
@@ -2425,12 +2570,19 @@ impl NetworkStrategy {
         rng: &mut StdRng,
         platform_version: &PlatformVersion,
     ) -> Option<(Identity, StateTransition)> {
-        let inputs =
-            current_addresses_with_balance.take_random_amounts_with_range(amount_range, rng)?;
+        let inputs = current_addresses_with_balance.take_random_amounts_with_range(
+            amount_range,
+            max_p2pqkh_inputs_per_transition(platform_version),
+            rng,
+        )?;
         tracing::debug!(
             ?inputs,
             "Preparing identity create from addresses transition"
         );
+
+        // The candidate identity's private keys, and that of its change address, are staged
+        // apart: they join the signer only if the transition is emitted.
+        let mut candidate_keys = SimpleSigner::default();
 
         // Create a new identity with random keys
         let (mut identity, keys) = Identity::random_identity_with_main_keys_with_private_key::<
@@ -2453,44 +2605,54 @@ impl NetworkStrategy {
                     )
                     .expect("expected to create random key");
                     identity.add_public_key(key.clone());
-                    signer.add_identity_public_key(key, private_key);
+                    candidate_keys.add_identity_public_key(key, private_key);
                 }
             }
         }
 
-        // Add all keys to the signer
-        signer.add_identity_public_keys(keys);
+        // Stage all keys
+        candidate_keys.add_identity_public_keys(keys);
+        // From protocol version 16 a new identity's keys must be of a type a transition may add.
+        make_identity_keys_addable(&mut identity, &mut candidate_keys, rng, platform_version);
 
         // Determine fee strategy
         let fee_strategy = fee_strategy
             .clone()
             .unwrap_or(vec![AddressFundsFeeStrategyStep::DeductFromInput(0)]);
 
-        // Create output if maybe_output_amount is provided
+        // Create output if maybe_output_amount is provided. Its address is registered once the
+        // transition is signed.
         let output = maybe_output_amount.as_ref().map(|output_range| {
             let output_amount = rng.gen_range(output_range.clone());
-            let output_address = signer.add_random_address_key(rng);
-            // Register the output address with balance
-            current_addresses_with_balance.register_new_address_keep_only_highest(
-                output_address.clone(),
-                output_amount,
-                self.max_addresses_to_choose_from_in_cache,
-            );
+            let output_address =
+                add_random_creditable_address_key(&mut candidate_keys, rng, platform_version);
             (output_address, output_amount)
         });
 
-        let transition = IdentityCreateFromAddressesTransitionV0::try_from_inputs_with_signer(
-            &identity,
-            inputs,
-            output,
-            fee_strategy,
-            signer, // identity public key signer
-            signer, // address signer
-            0,      // user_fee_increase
-            platform_version,
-        )
-        .await
-        .expect("expected to create identity from addresses transition");
+        // The inputs that do not fit beside the identity's keys are given back. When no valid
+        // transition fits, no identity is created, rather than one whose transition is refused
+        // for its size or its amounts, and the signer keeps none of the candidate's keys.
+        let (transition, _inputs, _fee_strategy) =
+            sign_identity_create_from_addresses_within_size_limit(
+                &identity,
+                inputs,
+                output,
+                fee_strategy,
+                candidate_keys,
+                signer,
+                current_addresses_with_balance,
+                platform_version,
+            )
+            .await?;
+
+        // Register the output address with balance
+        if let Some((output_address, output_amount)) = output {
+            current_addresses_with_balance.register_new_address_keep_only_highest(
+                output_address,
+                output_amount,
+                self.max_addresses_to_choose_from_in_cache,
+            );
+        }
 
         tracing::debug!(
             ?transition,
@@ -2511,8 +2673,11 @@ impl NetworkStrategy {
         rng: &mut StdRng,
         platform_version: &PlatformVersion,
     ) -> Option<StateTransition> {
-        let inputs =
-            current_addresses_with_balance.take_random_amounts_with_range(amount_range, rng)?;
+        let inputs = current_addresses_with_balance.take_random_amounts_with_range(
+            amount_range,
+            max_p2pqkh_inputs_per_transition(platform_version),
+            rng,
+        )?;
 
         tracing::debug!(?inputs, "Preparing address funds transfer transition");
 
@@ -2535,12 +2700,15 @@ impl NetworkStrategy {
         let amount_per_output = total_input / output_count as Credits;
         let mut outputs = BTreeMap::new();
 
-        // Collect existing addresses that are not used as inputs (for potential reuse as outputs)
+        // Collect existing addresses that are not used as inputs, of a type that may still be
+        // credited (for potential reuse as outputs)
         let input_addresses: std::collections::HashSet<_> = inputs.keys().cloned().collect();
         let mut available_existing_addresses: Vec<_> = current_addresses_with_balance
             .addresses_with_balance
             .keys()
-            .filter(|addr| !input_addresses.contains(*addr))
+            .filter(|addr| {
+                !input_addresses.contains(*addr) && may_be_credited(addr, platform_version)
+            })
             .cloned()
             .collect();
 
@@ -2569,7 +2737,7 @@ impl NetworkStrategy {
                 existing_address
             } else {
                 // Create a new address
-                let new_address = signer.add_random_address_key(rng);
+                let new_address = add_random_creditable_address_key(signer, rng, platform_version);
                 current_addresses_with_balance
                     .addresses_in_block_with_new_balance
                     .insert(new_address.clone(), (0, amount_per_output));
@@ -2608,8 +2776,11 @@ impl NetworkStrategy {
         rng: &mut StdRng,
         platform_version: &PlatformVersion,
     ) -> Option<StateTransition> {
-        let inputs =
-            current_addresses_with_balance.take_random_amounts_with_range(amount_range, rng)?;
+        let inputs = current_addresses_with_balance.take_random_amounts_with_range(
+            amount_range,
+            max_p2pqkh_inputs_per_transition(platform_version),
+            rng,
+        )?;
 
         let fee_strategy = fee_strategy
             .clone()
@@ -2619,7 +2790,7 @@ impl NetworkStrategy {
         // Determine if we have an output (change address) and its amount
         let output = if let Some(output_amount_range) = maybe_output_amount {
             let output_amount = rng.gen_range(output_amount_range.clone());
-            let output_address = signer.add_random_address_key(rng);
+            let output_address = add_random_creditable_address_key(signer, rng, platform_version);
             current_addresses_with_balance
                 .addresses_in_block_with_new_balance
                 .insert(output_address.clone(), (0, output_amount));
@@ -2676,7 +2847,7 @@ impl NetworkStrategy {
                 platform_version,
             );
 
-        let address = signer.add_random_address_key(rng);
+        let address = add_random_creditable_address_key(signer, rng, platform_version);
         current_addresses_with_balance.register_new_address_keep_only_highest(
             address,
             funded_amount,
@@ -3150,6 +3321,7 @@ pub struct ValidatorVersionMigration {
 
 #[derive(Debug)]
 pub struct ChainExecutionOutcome<'a> {
+    pub archive_fees: Credits,
     pub init_chain_consensus_params: Option<ConsensusParams>,
     pub consensus_param_updates: BTreeMap<u64, ConsensusParams>,
     pub abci_app: FullAbciApplication<'a, MockCoreRPCLike>,
@@ -3267,10 +3439,9 @@ fn create_signed_instant_asset_lock_proofs_for_identities(
                 .unwrap();
 
             let pk_fixed: [u8; 32] = pk.try_into().unwrap();
-            let secret_key = SecretKey::from_str(hex::encode(pk_fixed).as_str()).unwrap();
-            let private_key =
-                PrivateKey::from_byte_array(secret_key.as_secret_bytes(), Network::Mainnet)
-                    .expect("valid test secret key");
+            let secret_key = SecretKey::from_bytes(&pk_fixed).unwrap();
+            let private_key = PrivateKey::from_byte_array(&secret_key.to_bytes(), Network::Mainnet)
+                .expect("valid test secret key");
 
             let mut asset_lock_proof = instant_asset_lock_proof_fixture_with_dynamic_range(
                 private_key,

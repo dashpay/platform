@@ -8,28 +8,34 @@
 //!    which returns immediately.
 //! 3. Kotlin decrypts the private key (BiometricPrompt hop if the Keystore
 //!    auth window expired), signs via the one-shot
-//!    `dash_sdk_signer_create_from_private_key` + `dash_sdk_signer_sign`
-//!    helpers (exactly like Swift — no crypto in the language layer),
-//!    zeroes the buffer, then calls
-//!    `completeSign(token, signature, errorCode, error)`.
+//!    `dash_sdk_sign_with_identity_private_key` helper, which checks the
+//!    private key belongs to the key and signs in the scheme of its type
+//!    (exactly like Swift; no crypto in the language layer), zeroes the
+//!    buffer, then calls `completeSign(token, signature, errorCode, error)`.
+//!    Which key types it signs is Rust's answer too
+//!    (`dash_sdk_identity_private_key_signs_key_type`).
 //! 4. `completeSign` reclaims the token and fires the Rust completion
 //!    exactly once.
 //!
 //! `can_sign_with` stays synchronous: a fast Kotlin lookup.
 
-use crate::results::{unwrap_handle, unwrap_signature};
-use crate::support::{guard, JVM};
+use crate::results::unwrap_signature;
+use crate::support::{
+    guard, net_from_ord, read_jcstring, read_jstring, throw_sdk_exception, JCStringError, JVM,
+};
 use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JString};
-use jni::sys::{jbyteArray, jint, jlong};
+use jni::sys::{jboolean, jbyteArray, jint, jlong};
 use jni::JNIEnv;
+use platform_wallet_ffi::{dash_sdk_identity_private_key_match, IdentityPrivateKeyMatchFFI};
 use rs_sdk_ffi::{
-    dash_sdk_sign_with_mnemonic_and_path, dash_sdk_signer_create_from_private_key,
-    dash_sdk_signer_create_with_ctx, dash_sdk_signer_destroy, dash_sdk_signer_sign, FFINetwork,
-    SignCompletionCallback, SignerHandle, SIGN_WITH_MNEMONIC_OK,
+    dash_sdk_identity_private_key_signs_key_type, dash_sdk_sign_with_identity_private_key,
+    dash_sdk_sign_with_mnemonic_and_path, dash_sdk_signer_create_with_ctx, dash_sdk_signer_destroy,
+    DashSDKErrorCode, SignCompletionCallback, SignerHandle, SIGN_WITH_MNEMONIC_OK,
 };
 use std::ffi::{c_void, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
+use zeroize::Zeroizing;
 
 struct KotlinSignerCtx {
     bridge: GlobalRef,
@@ -265,67 +271,154 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_SignerNative_complete
         let message: String = if error_message.is_null() {
             String::from("signing failed")
         } else {
-            env.get_string(&error_message)
-                .map(|s| s.into())
-                .unwrap_or_else(|_| {
-                    let _ = env.exception_clear();
-                    String::from("signing failed")
-                })
+            read_jstring(env, &error_message).unwrap_or_else(|_| {
+                let _ = env.exception_clear();
+                String::from("signing failed")
+            })
         };
         unsafe { complete_with_error(*pending, error_code, &message) };
     });
 }
 
-/// One-shot ECDSA sign helper: build a single-key signer from raw private
-/// key bytes, sign `data`, destroy the signer — the exact FFI route
-/// `KeychainSigner.swift` uses so no crypto runs in the language layer.
-/// Zeroes nothing itself: the caller owns and zeroes the key array.
+/// Whether [`Java_org_dashfoundation_dashsdk_ffi_SignerNative_signWithIdentityPrivateKey`]
+/// signs for an identity key of the DPP `key_type`: Rust's answer
+/// (`dash_sdk_identity_private_key_signs_key_type`), true for the two ECDSA secp256k1 key types,
+/// `ECDSA_P384` and the post-quantum signature types (`ML_DSA_44`, 12, and
+/// `ML_DSA_65_ECDSA_P384`, 11, among them) and false for every other,
+/// so the Kotlin signer keeps no list of key types. A value outside a byte is no key type and
+/// is `false`.
 #[no_mangle]
-pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_SignerNative_signWithPrivateKey(
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_SignerNative_identityPrivateKeySignsKeyType(
     mut env: JNIEnv,
     _class: JClass,
+    key_type: jint,
+) -> jboolean {
+    guard(&mut env, 0, |_env| {
+        u8::try_from(key_type)
+            .is_ok_and(|key_type| unsafe { dash_sdk_identity_private_key_signs_key_type(key_type) })
+            as jboolean
+    })
+}
+
+/// Whether `private_key` is the private key of the identity key of the DPP `key_type` whose
+/// data is `public_key`, without signing anything: platform-wallet-ffi's
+/// `dash_sdk_identity_private_key_match`, the wallet's one rule, for every key type a private
+/// key can belong to (EdDSA, BLS, ML-KEM, `ECDSA_P384`, `ML_DSA_65_ECDSA_P384` and
+/// `ML_KEM_768_ECDH_P384` included).
+/// Returns its discriminant:
+/// `0` matches, `1` does not match (another key's private key, or one of the wrong size for the
+/// type), `2` cannot be checked (a script hash key, a byte that is no key type, a value outside
+/// a byte, an argument JNI cannot read, or any other failure; never a mismatch). Throws
+/// nothing. The private key is copied into a buffer zeroed as soon as the call returns; the
+/// caller zeroes its array.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_SignerNative_identityPrivateKeyMatch(
+    mut env: JNIEnv,
+    _class: JClass,
+    key_type: jint,
+    public_key: JByteArray,
+    private_key: JByteArray,
+    network: jint,
+) -> jint {
+    let cannot_check = IdentityPrivateKeyMatchFFI::CannotCheck as jint;
+    guard(&mut env, cannot_check, |env| {
+        let Ok(key_type) = u8::try_from(key_type) else {
+            return cannot_check;
+        };
+        // The public key first and the private key last, each read short-circuiting: after a
+        // failed read an exception may be pending, and CheckJNI aborts on any further JNI call.
+        let Ok(public_key) = env.convert_byte_array(&public_key) else {
+            let _ = env.exception_clear();
+            return cannot_check;
+        };
+        let Ok(private_key) = env.convert_byte_array(&private_key).map(Zeroizing::new) else {
+            let _ = env.exception_clear();
+            return cannot_check;
+        };
+        let matched = unsafe {
+            dash_sdk_identity_private_key_match(
+                key_type,
+                public_key.as_ptr(),
+                public_key.len(),
+                private_key.as_ptr(),
+                private_key.len(),
+                net_from_ord(network),
+            )
+        };
+        // Rust read the key in place and kept no copy; zero this one now.
+        drop(private_key);
+        matched as jint
+    })
+}
+
+/// One-shot sign for an identity key with the private key stored for it, in the scheme of the
+/// key's type: `dash_sdk_sign_with_identity_private_key`, the route `KeychainSigner.swift`
+/// takes, so no crypto runs in the language layer. `public_key` is the key's data as the
+/// identity holds it, the bytes the signer callback received; Rust checks the private key is
+/// that key's before signing.
+///
+/// Throws `DashSDKException` with the FFI error code on failure: `InvalidParameter` for a key
+/// type Rust does not sign this way (a value outside a byte included), `NotFound` for a private
+/// key that is not the key's or not of the size its type takes, and `CryptoError` for a failed
+/// signature. The private key is copied into a buffer zeroed as soon as the call returns; the
+/// caller zeroes its array.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_SignerNative_signWithIdentityPrivateKey(
+    mut env: JNIEnv,
+    _class: JClass,
+    key_type: jint,
+    public_key: JByteArray,
     private_key: JByteArray,
     network: jint,
     data: JByteArray,
 ) -> jbyteArray {
     guard(&mut env, ptr::null_mut(), |env| {
-        let (Ok(key), Ok(payload)) = (
-            env.convert_byte_array(&private_key),
-            env.convert_byte_array(&data),
-        ) else {
+        let invalid_parameter = DashSDKErrorCode::InvalidParameter as i32;
+        let Ok(key_type) = u8::try_from(key_type) else {
+            throw_sdk_exception(
+                env,
+                invalid_parameter,
+                &format!("{key_type} is no identity key type"),
+            );
+            return ptr::null_mut();
+        };
+        // The non-secret arguments first and the private key last, each read short-circuiting:
+        // after a failed read an exception may be pending, and CheckJNI aborts on any further
+        // JNI call.
+        let Ok(public_key) = env.convert_byte_array(&public_key) else {
             let _ = env.exception_clear();
-            crate::support::throw_sdk_exception(env, 1, "invalid signer arguments");
+            throw_sdk_exception(env, invalid_parameter, "invalid signer arguments");
             return ptr::null_mut();
         };
-        let mut key = key;
-
-        let network = match network {
-            0 => FFINetwork::Mainnet,
-            2 => FFINetwork::Devnet,
-            3 => FFINetwork::Regtest,
-            _ => FFINetwork::Testnet,
-        };
-
-        let created =
-            unsafe { dash_sdk_signer_create_from_private_key(key.as_ptr(), key.len(), network) };
-        // Zero our copy of the key material as soon as the Rust side has
-        // its own zeroizing buffer.
-        key.iter_mut().for_each(|b| *b = 0);
-
-        let signer = unsafe { unwrap_handle(env, created) };
-        if signer == 0 {
+        let Ok(payload) = env.convert_byte_array(&data) else {
+            let _ = env.exception_clear();
+            throw_sdk_exception(env, invalid_parameter, "invalid signer arguments");
             return ptr::null_mut();
-        }
+        };
+        let Ok(private_key) = env.convert_byte_array(&private_key).map(Zeroizing::new) else {
+            let _ = env.exception_clear();
+            throw_sdk_exception(env, invalid_parameter, "invalid signer arguments");
+            return ptr::null_mut();
+        };
 
         let signed = unsafe {
-            dash_sdk_signer_sign(signer as *mut SignerHandle, payload.as_ptr(), payload.len())
+            dash_sdk_sign_with_identity_private_key(
+                key_type,
+                public_key.as_ptr(),
+                public_key.len(),
+                private_key.as_ptr(),
+                private_key.len(),
+                payload.as_ptr(),
+                payload.len(),
+                net_from_ord(network),
+            )
         };
-        let result = unsafe { unwrap_signature(env, signed) }
-            .map(|arr| arr.into_raw())
-            .unwrap_or(ptr::null_mut());
+        // Rust read the key in place and kept no copy; zero this one now.
+        drop(private_key);
 
-        unsafe { dash_sdk_signer_destroy(signer as *mut SignerHandle) };
-        result
+        unsafe { unwrap_signature(env, signed) }
+            .map(|arr| arr.into_raw())
+            .unwrap_or(ptr::null_mut())
     })
 }
 
@@ -355,12 +448,17 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_SignerNative_signWith
 ///
 /// The mnemonic crosses JNI as raw UTF-8 `byte[]` (never a `java.lang.String`,
 /// which cannot be scrubbed): the caller owns and zeroes the array after the
-/// call, and Rust holds the only remaining copy in a scrubbed `CString`.
+/// call, and Rust holds the only remaining copy in a scrubbed buffer.
+///
+/// `passphrase_utf8` is the wallet's BIP-39 passphrase as UTF-8 bytes, with
+/// the same discipline, or null for a wallet without one: Rust derives the
+/// seed from both, so a passphrase wallet signs with its own keys.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_SignerNative_signWithMnemonicAndPathInto(
     mut env: JNIEnv,
     _class: JClass,
     mnemonic_utf8: JByteArray,
+    passphrase_utf8: JByteArray,
     derivation_path: JString,
     network: jint,
     data: JByteArray,
@@ -369,73 +467,44 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_SignerNative_signWith
         // Decode the non-secret arguments FIRST, the mnemonic LAST: a
         // sibling-conversion failure must never orphan an already-decoded
         // plaintext copy of the phrase.
-        let (Ok(path_str), Ok(payload)) = (
-            env.get_string(&derivation_path).map(String::from),
-            env.convert_byte_array(&data),
-        ) else {
+        // Each read short-circuits: after a failed read an exception may be
+        // pending, and CheckJNI aborts on any further JNI call.
+        let path_c = match read_jcstring(env, &derivation_path) {
+            Ok(path_c) => path_c,
+            Err(JCStringError::InteriorNul) => {
+                // Interior NULs would truncate the C string mid-derivation-path;
+                // reject rather than silently sign under a wrong path.
+                throw_sdk_exception(env, 1, "derivation path contained an interior NUL");
+                return ptr::null_mut();
+            }
+            Err(_) => {
+                let _ = env.exception_clear();
+                throw_sdk_exception(env, 1, "invalid mnemonic-sign arguments");
+                return ptr::null_mut();
+            }
+        };
+        let Ok(payload) = env.convert_byte_array(&data) else {
             let _ = env.exception_clear();
-            crate::support::throw_sdk_exception(env, 1, "invalid mnemonic-sign arguments");
-            return ptr::null_mut();
-        };
-        let Ok(path_c) = CString::new(path_str) else {
-            // Interior NULs would truncate the C string mid-derivation-path;
-            // reject rather than silently sign under a wrong path.
-            crate::support::throw_sdk_exception(
-                env,
-                1,
-                "derivation path contained an interior NUL",
-            );
+            throw_sdk_exception(env, 1, "invalid mnemonic-sign arguments");
             return ptr::null_mut();
         };
 
-        // Read the phrase into a `Zeroizing` buffer sized to N+1 and keep the
-        // plaintext inside it end-to-end: reject interior NULs, NUL-terminate in
-        // place (the spare slot means `push` never reallocates), and hand the
-        // FFI a pointer straight into this buffer. Routing the secret through a
-        // `CString` instead would move it into a plain (non-`Zeroizing`)
-        // allocation whose `into_boxed_slice` shrink-to-fit can silently realloc
-        // and free the plaintext UNSCRUBBED; keeping it in the `Zeroizing`
-        // buffer means it is scrubbed on drop AND on any panic unwind, across
-        // the FFI call. (`convert_byte_array` is avoided for the same reason —
-        // its capacity==len buffer would force such a realloc.)
-        let n = match env.get_array_length(&mnemonic_utf8) {
-            Ok(len) if len >= 0 => len as usize,
-            _ => {
-                let _ = env.exception_clear();
-                crate::support::throw_sdk_exception(env, 1, "invalid mnemonic argument");
-                return ptr::null_mut();
+        // The passphrase is read before the phrase, and both read last: a
+        // failed read never leaves the other secret behind unscrubbed (each
+        // buffer is `Zeroizing` and dropped on the early return).
+        let passphrase_bytes = if passphrase_utf8.is_null() {
+            None
+        } else {
+            match read_secret_c_bytes(env, &passphrase_utf8, "passphrase") {
+                Some(bytes) => Some(bytes),
+                None => return ptr::null_mut(),
             }
         };
-        let mut mnemonic_bytes: zeroize::Zeroizing<Vec<u8>> =
-            zeroize::Zeroizing::new(Vec::with_capacity(n + 1));
-        mnemonic_bytes.resize(n, 0);
-        {
-            // `get_byte_array_region` copies straight into Rust memory (no
-            // pinned JVM buffer). jbyte is i8; the Vec is u8 — same layout.
-            let dst = unsafe {
-                std::slice::from_raw_parts_mut(mnemonic_bytes.as_mut_ptr().cast::<i8>(), n)
-            };
-            if env.get_byte_array_region(&mnemonic_utf8, 0, dst).is_err() {
-                let _ = env.exception_clear();
-                crate::support::throw_sdk_exception(env, 1, "invalid mnemonic argument");
-                return ptr::null_mut();
-            }
-        }
-        // An interior NUL would truncate the phrase at the C boundary; reject it
-        // rather than sign under a partial phrase. Then NUL-terminate in place —
-        // capacity is already N+1, so this `push` cannot reallocate.
-        if mnemonic_bytes.contains(&0) {
-            crate::support::throw_sdk_exception(env, 1, "mnemonic contained an interior NUL");
+        let Some(mnemonic_bytes) = read_secret_c_bytes(env, &mnemonic_utf8, "mnemonic") else {
             return ptr::null_mut();
-        }
-        mnemonic_bytes.push(0);
-
-        let network = match network {
-            0 => FFINetwork::Mainnet,
-            2 => FFINetwork::Devnet,
-            3 => FFINetwork::Regtest,
-            _ => FFINetwork::Testnet,
         };
+
+        let network = net_from_ord(network);
 
         // ECDSA compact-recoverable signatures are 65 bytes; 128 leaves
         // headroom without an ABI change (matches the Swift buffer).
@@ -448,7 +517,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_SignerNative_signWith
         let rc = unsafe {
             dash_sdk_sign_with_mnemonic_and_path(
                 mnemonic_bytes.as_ptr().cast::<std::os::raw::c_char>(),
-                ptr::null(), // empty passphrase
+                passphrase_bytes
+                    .as_ref()
+                    .map_or(ptr::null(), |p| p.as_ptr().cast::<std::os::raw::c_char>()),
                 path_c.as_ptr(),
                 payload.as_ptr(),
                 payload.len(),
@@ -466,13 +537,10 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_SignerNative_signWith
         // Rust-side copy. The caller's `byte[]` is scrubbed Kotlin-side; no
         // un-scrubbable `String` of the phrase exists.
         drop(mnemonic_bytes);
+        drop(passphrase_bytes);
 
         if rc != 0 || err_tag != SIGN_WITH_MNEMONIC_OK {
-            crate::support::throw_sdk_exception(
-                env,
-                1,
-                &format!("derive-and-sign failed (tag {err_tag})"),
-            );
+            throw_sdk_exception(env, 1, &format!("derive-and-sign failed (tag {err_tag})"));
             return ptr::null_mut();
         }
 
@@ -485,4 +553,51 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_SignerNative_signWith
         sig_buf.iter_mut().for_each(|b| *b = 0);
         result
     })
+}
+
+/// Read a secret `byte[]` into a `Zeroizing` buffer sized to N+1 and keep the
+/// plaintext inside it end to end: reject interior NULs and NUL-terminate in
+/// place (the spare slot means `push` never reallocates), so the FFI gets a
+/// pointer straight into this buffer. Routing the secret through a `CString`
+/// instead would move it into a plain (non-`Zeroizing`) allocation whose
+/// `into_boxed_slice` shrink-to-fit can silently realloc and free the
+/// plaintext UNSCRUBBED; keeping it in the `Zeroizing` buffer means it is
+/// scrubbed on drop AND on any panic unwind, across the FFI call.
+/// (`convert_byte_array` is avoided for the same reason — its capacity==len
+/// buffer would force such a realloc.)
+///
+/// On failure throws `DashSDKException` code 1 naming `what` and returns
+/// `None`. An interior NUL would truncate the secret at the C boundary, so it
+/// is refused rather than signing under a partial phrase or passphrase.
+fn read_secret_c_bytes(
+    env: &mut JNIEnv,
+    secret_utf8: &JByteArray,
+    what: &str,
+) -> Option<Zeroizing<Vec<u8>>> {
+    let n = match env.get_array_length(secret_utf8) {
+        Ok(len) if len >= 0 => len as usize,
+        _ => {
+            let _ = env.exception_clear();
+            throw_sdk_exception(env, 1, &format!("invalid {what} argument"));
+            return None;
+        }
+    };
+    let mut bytes: Zeroizing<Vec<u8>> = Zeroizing::new(Vec::with_capacity(n + 1));
+    bytes.resize(n, 0);
+    {
+        // `get_byte_array_region` copies straight into Rust memory (no
+        // pinned JVM buffer). jbyte is i8; the Vec is u8 — same layout.
+        let dst = unsafe { std::slice::from_raw_parts_mut(bytes.as_mut_ptr().cast::<i8>(), n) };
+        if env.get_byte_array_region(secret_utf8, 0, dst).is_err() {
+            let _ = env.exception_clear();
+            throw_sdk_exception(env, 1, &format!("invalid {what} argument"));
+            return None;
+        }
+    }
+    if bytes.contains(&0) {
+        throw_sdk_exception(env, 1, &format!("{what} contained an interior NUL"));
+        return None;
+    }
+    bytes.push(0);
+    Some(bytes)
 }

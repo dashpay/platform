@@ -15,11 +15,15 @@ use crate::state_transition::batch_transition::accessors::DocumentsBatchTransiti
 use crate::state_transition::batch_transition::document_base_transition::v0::v0_methods::DocumentBaseTransitionV0Methods;
 #[cfg(feature = "state-transition-signing")]
 use crate::state_transition::StateTransition;
-use crate::ProtocolError;
+use crate::{NonConsensusError, ProtocolError};
 use platform_value::Identifier;
 #[cfg(feature = "state-transition-signing")]
 use platform_version::version::PlatformVersion;
-use crate::state_transition::batch_transition::batched_transition::{BatchedTransition, BatchedTransitionRef};
+use crate::state_transition::batch_transition::batched_transition::{
+    BatchedTransition, BatchedTransitionMutRef, BatchedTransitionRef,
+};
+use crate::state_transition::batch_transition::batched_transition::share_transition::ShareTransitionV0Methods;
+use crate::state_transition::batch_transition::batched_transition::token_transition::TokenTransitionV0Methods;
 #[cfg(feature = "state-transition-signing")]
 use crate::state_transition::batch_transition::methods::StateTransitionCreationOptions;
 use crate::state_transition::state_transitions::document::batch_transition::batched_transition::document_transition::DocumentTransitionV0Methods;
@@ -65,6 +69,25 @@ pub trait DocumentsBatchTransitionMethodsV0: DocumentsBatchTransitionAccessorsV0
         identity_contract_nonce: IdentityNonce,
         user_fee_increase: UserFeeIncrease,
         token_payment_info: Option<TokenPaymentInfo>,
+        signer: &S,
+        platform_version: &PlatformVersion,
+        options: Option<StateTransitionCreationOptions>,
+    ) -> Result<StateTransition, ProtocolError>;
+
+    /// Builds a signed erase of one already deleted keep-history document.
+    ///
+    /// The transition carries no token payment: the deletion cost was charged
+    /// when the document was deleted. Whether this erase starts or continues an
+    /// erasure, and how many revisions it removes, are read from committed
+    /// state rather than signed here.
+    #[cfg(feature = "state-transition-signing")]
+    #[allow(clippy::too_many_arguments)]
+    async fn new_document_erase_transition_from_document<S: Signer<IdentityPublicKey>>(
+        document: Document,
+        document_type: DocumentTypeRef<'_>,
+        identity_public_key: &IdentityPublicKey,
+        identity_contract_nonce: IdentityNonce,
+        user_fee_increase: UserFeeIncrease,
         signer: &S,
         platform_version: &PlatformVersion,
         options: Option<StateTransitionCreationOptions>,
@@ -129,17 +152,20 @@ pub trait DocumentsBatchTransitionMethodsV0: DocumentsBatchTransitionAccessorsV0
         // requirement is the highest level across all documents affected by the ST./
         let mut highest_security_level = SecurityLevel::lowest_level();
 
-        if self
-            .transitions_iter()
-            .any(|transition| matches!(transition, BatchedTransitionRef::Token(_)))
-        {
-            // If we ever have a token transition it will be security level critical and so will the whole state transition
+        if self.transitions_iter().any(|transition| {
+            matches!(
+                transition,
+                BatchedTransitionRef::Token(_) | BatchedTransitionRef::Share(_)
+            )
+        }) {
+            // If we ever have a token or a fee share transition it will be security level
+            // critical and so will the whole state transition
             highest_security_level = SecurityLevel::CRITICAL;
         } else if self
             .transitions_iter()
             .any(|transition| matches!(transition, BatchedTransitionRef::Document(_)))
         {
-            // We know we don't have token transitions at this point
+            // We know we don't have token or fee share transitions at this point
             let get_data_contract_security_level_requirement =
                 get_data_contract_security_level_requirement.ok_or(
                     ProtocolError::CorruptedCodeExecution(
@@ -156,10 +182,10 @@ pub trait DocumentsBatchTransitionMethodsV0: DocumentsBatchTransitionAccessorsV0
                         document_type_name.to_owned(),
                     )?;
 
-                    // lower enum representation means higher in security
-                    if document_security_level < highest_security_level {
-                        highest_security_level = document_security_level;
-                    }
+                    // In place: `strongest` is the minimum under the derived order, the `<`
+                    // this compared by, so the level is unchanged.
+                    highest_security_level =
+                        SecurityLevel::strongest([highest_security_level, document_security_level]);
                 }
             }
         };
@@ -172,9 +198,49 @@ pub trait DocumentsBatchTransitionMethodsV0: DocumentsBatchTransitionAccessorsV0
         Ok(highest_security_level.document_signing_levels())
     }
 
-    fn set_transitions(&mut self, transitions: Vec<BatchedTransition>);
+    /// Replaces the batch's transitions. Refused, with the batch left as it is, when its
+    /// version cannot hold one of them: version 0 holds documents only.
+    fn set_transitions(&mut self, transitions: Vec<BatchedTransition>)
+        -> Result<(), ProtocolError>;
 
-    fn set_identity_contract_nonce(&mut self, identity_contract_nonce: IdentityNonce);
+    // Client editing only. Validation and execution read the nonce of each item directly.
+    /// Only a singleton batch has a scalar contract nonce.
+    fn identity_contract_nonce(&self) -> Option<IdentityNonce> {
+        if self.transitions_len() != 1 {
+            return None;
+        }
+        Some(self.first_transition()?.identity_contract_nonce())
+    }
+
+    /// Set the nonce of a singleton without overwriting independent item nonces.
+    /// Rebuild document creates whose IDs depend on the nonce. This setter
+    /// changes only the nonce field and cannot recompute the ID.
+    fn try_set_identity_contract_nonce(
+        &mut self,
+        nonce: IdentityNonce,
+    ) -> Result<(), ProtocolError> {
+        if self.transitions_len() > 1 {
+            return Err(NonConsensusError::StateTransitionCreationError(
+                "Cannot set a scalar nonce on a multi-item batch. Use per-item nonce setters, \
+                 but rebuild document creates with their final nonce when the ID depends on it."
+                    .into(),
+            )
+            .into());
+        }
+        match self.first_transition_mut() {
+            Some(BatchedTransitionMutRef::Document(doc)) => doc.set_identity_contract_nonce(nonce),
+            Some(BatchedTransitionMutRef::Token(token)) => token.set_identity_contract_nonce(nonce),
+            Some(BatchedTransitionMutRef::Share(share)) => share.set_identity_contract_nonce(nonce),
+            None => {}
+        }
+        Ok(())
+    }
+
+    /// Legacy infallible setter. Leaves empty and multi-item batches unchanged.
+    #[deprecated(note = "use try_set_identity_contract_nonce or set each item's nonce separately")]
+    fn set_identity_contract_nonce(&mut self, identity_contract_nonce: IdentityNonce) {
+        let _ = self.try_set_identity_contract_nonce(identity_contract_nonce);
+    }
 
     fn all_conflicting_index_collateral_voting_funds(
         &self,

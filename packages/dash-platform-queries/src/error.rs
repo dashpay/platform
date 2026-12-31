@@ -15,6 +15,10 @@ pub enum Error {
     /// Query is not configured properly for the target platform version
     #[error("SDK misconfigured: {0}")]
     Config(String),
+    /// What the caller asks for is malformed, so no node would answer it: the request has to
+    /// change
+    #[error("Invalid request: {0}")]
+    InvalidRequest(String),
     /// Drive error
     #[error("Drive error: {0}")]
     Drive(#[from] drive::error::Error),

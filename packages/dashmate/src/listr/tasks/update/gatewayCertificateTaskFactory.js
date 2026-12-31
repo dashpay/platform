@@ -4,6 +4,8 @@ import CertificateUnresolvedError from '../../../ssl/errors/CertificateUnresolve
 import ConfigurationLockLostError from '../../../ssl/errors/ConfigurationLockLostError.js';
 import deriveRenewalGuidance, { SAFE_ACTION } from '../../../ssl/renewalGuidance.js';
 import renderObtainCommand from '../../../ssl/renderObtainCommand.js';
+import renderGatewayRestartCommand from '../../../ssl/renderGatewayRestartCommand.js';
+import { renderHeldRequest } from '../../../ssl/renderCertificateGuidance.js';
 import { RENEWAL_RECORD_STATES } from '../../../ssl/renewalRecord/RenewalRecordRepository.js';
 import {
   CERTIFICATE_REASONS,
@@ -58,11 +60,13 @@ ${verdict.warnings.map(({ message }) => `    - ${message}\n`).join('')}`;
  * @param {Object} [options]
  * @param {Object} [options.verdict] - decides what declining leaves behind, and
  *   carries the warnings the operator is being asked to weigh
+ * @param {string|null} [options.cause] - why renewal is failing, when that is
+ *   recorded: often the reason the switch is worth making
  * @return {string}
  */
-function renderSwitchOffer(config, externalIp, { verdict } = {}) {
+function renderSwitchOffer(config, externalIp, { verdict, cause = null } = {}) {
   return `  Switch to Let's Encrypt and get a free certificate for ${externalIp}.
-
+${cause ? `\n  Renewal is failing: ${cause}.\n` : ''}
   You need inbound port 80 reachable from the internet permanently, for
   certificate reissue. Answer No if it is not open yet.
 ${renderDeclining(verdict ?? { status: CERTIFICATE_STATUS.INVALID, warnings: [] })}`;
@@ -177,9 +181,11 @@ export default function gatewayCertificateTaskFactory(
     return deriveRenewalGuidance({
       record: applicable,
       isRecordUnreadable: isManaged && state === RENEWAL_RECORD_STATES.UNREADABLE,
-      // This surface only speaks when the certificate did not pass, so waiting
-      // for the next automatic attempt is never affordable here.
-      isCertificateUsable: false,
+      // Whether waiting for the next automatic attempt is affordable. The
+      // ZeroSSL warning speaks while the certificate still works, and only a
+      // verdict this build recognises as passing says it does.
+      isCertificateUsable: verdict?.status === CERTIFICATE_STATUS.CHECKS_PASSED
+        || verdict?.status === CERTIFICATE_STATUS.WARN,
     });
   }
   /**
@@ -225,8 +231,11 @@ export default function gatewayCertificateTaskFactory(
    * changed listener structure take effect while the old process drains. A
    * container restart would achieve the same thing and cost an outage.
    *
+   * A gateway that is not running is no failure here: the certificate reaches
+   * the wire when that gateway starts.
+   *
    * @param {Config} config
-   * @return {Promise<void>}
+   * @return {Promise<boolean>} false when the gateway was not running to load it
    */
   async function reloadGateway(config) {
     try {
@@ -240,8 +249,30 @@ export default function gatewayCertificateTaskFactory(
         throw new Error(`The certificate is installed, but the gateway could not be signalled`
           + ` to load it: ${e.message}\n`
           + 'The node keeps serving the certificate it had until it is loaded:\n'
-          + `    dashmate restart ${renderConfigFlag(config.getName())} --platform`);
+          + `    ${renderGatewayRestartCommand(config)}`);
       }
+
+      return false;
+    }
+
+    return true;
+  }
+
+  /**
+   * Record that the command has to say how to start a stopped gateway on the
+   * certificate just installed.
+   *
+   * Only for a certificate that now works: one that still fails its checks is
+   * reported as unresolved, and a line telling the operator to start the
+   * gateway on it would contradict that report.
+   *
+   * @param {Object} ctx
+   * @param {boolean} isReloaded
+   * @param {Object} after - the verdict taken after the install
+   */
+  function recordSkippedReload(ctx, isReloaded, after) {
+    if (!isReloaded && after.status !== CERTIFICATE_STATUS.INVALID) {
+      ctx.isGatewayReloadSkipped = true;
     }
   }
 
@@ -284,9 +315,12 @@ export default function gatewayCertificateTaskFactory(
 
       persistProvider(config);
 
-      await reloadGateway(config);
+      const isReloaded = await reloadGateway(config);
+      const after = checkGatewayCertificate(config);
 
-      return checkGatewayCertificate(config);
+      recordSkippedReload(ctx, isReloaded, after);
+
+      return after;
     }
 
     /**
@@ -344,19 +378,31 @@ export default function gatewayCertificateTaskFactory(
         // all, so a node that already has an issuance outstanding, or one that
         // could not save what it obtained, was offered another anyway.
         const guidance = renewalGuidanceFor(config, verdict);
-        const mayAsk = guidance.safeAction !== SAFE_ACTION.DO_NOT_OBTAIN;
+        // Neither a withheld request nor one renewal makes by itself once the
+        // cause clears is offered here, or switched to: the certificate still
+        // works, so neither is urgent.
+        const mayAsk = guidance.safeAction !== SAFE_ACTION.DO_NOT_OBTAIN
+          && guidance.safeAction !== SAFE_ACTION.WAIT_AFTER_LOCAL_FIX;
 
-        const withheld = `\n\n    Do not obtain one yet - a certificate may already have been issued.
-    Send a report instead: dashmate doctor report ${cfg}`;
+        // The recorded cause first, whatever follows it: beside a request it is
+        // often the reason to make it, and beside a withheld one it is what the
+        // ending refers to. Indented to sit under the warning's first line.
+        const cause = guidance.cause ? `    Renewal is failing: ${guidance.cause}.\n\n` : '';
+
+        // Without a request to offer, the ending comes from the same place the
+        // expired-certificate report takes it.
+        const renderWithheld = () => renderHeldRequest(cfg, guidance).trimEnd().split('\n')
+          .map((line) => (line ? `  ${line}` : line))
+          .join('\n');
 
         const warn = () => {
           ctx.certificateWarnings = [
             ...(ctx.certificateWarnings ?? []),
             `This node uses ZeroSSL and its certificate expires ${remaining}.`
             + ' A free ZeroSSL account allows three certificates in total, so renewals'
-            + ` stop working after about 270 days.${mayAsk
-              ? `\n\n    ${renderObtainCommand({ configName: config.getName(), guidance })}`
-              : withheld}`,
+            + ` stop working after about 270 days.\n\n${cause}${mayAsk
+              ? `    ${renderObtainCommand({ configName: config.getName(), guidance })}`
+              : renderWithheld()}`,
           ];
         };
 
@@ -369,7 +415,10 @@ export default function gatewayCertificateTaskFactory(
 
         const accepted = await promptOrThrow(task, {
           type: 'toggle',
-          header: renderSwitchOffer(config, config.get('externalIp'), { verdict }),
+          header: renderSwitchOffer(config, config.get('externalIp'), {
+            verdict,
+            cause: guidance.cause,
+          }),
           message: "Switch to Let's Encrypt and obtain a certificate now?",
           enabled: 'Yes',
           disabled: 'Not now',
@@ -464,7 +513,7 @@ export default function gatewayCertificateTaskFactory(
 
         persistProvider(config);
 
-        await reloadGateway(config);
+        const isReloaded = await reloadGateway(config);
 
         // Judged by what the node holds afterwards, like every other branch.
         // Persisting can fail, the reload can fail, and the installed pair can
@@ -474,6 +523,7 @@ export default function gatewayCertificateTaskFactory(
 
         ctx.certificate = after;
         collectWarnings(ctx, after);
+        recordSkippedReload(ctx, isReloaded, after);
 
         if (after.status === CERTIFICATE_STATUS.INVALID) {
           throw new CertificateUnresolvedError(after);
@@ -515,11 +565,12 @@ export default function gatewayCertificateTaskFactory(
 
           persistProvider(config);
 
-          await reloadGateway(config);
+          const isReloaded = await reloadGateway(config);
 
           const after = checkGatewayCertificate(config);
           ctx.certificate = after;
           collectWarnings(ctx, after);
+          recordSkippedReload(ctx, isReloaded, after);
 
           if (after.status !== CERTIFICATE_STATUS.INVALID) {
             return;

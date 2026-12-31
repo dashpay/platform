@@ -8,16 +8,19 @@
 use crate::error::drive::DriveError;
 use crate::error::Error;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
-use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
+use dpp::data_contract::document_type::accessors::{DocumentTypeV0Getters, DocumentTypeV2Getters};
 use dpp::data_contract::document_type::methods::DocumentTypeBasicMethods;
 use dpp::data_contract::document_type::{DocumentProperty, DocumentPropertyType, DocumentTypeRef};
 use dpp::data_contract::DataContract;
-use dpp::document::{Document, DocumentV0};
-use dpp::platform_value::btreemap_extensions::BTreeValueMapInsertionPathHelper;
+use dpp::document::{Document, DocumentV0, DocumentV0Getters};
+use dpp::platform_value::btreemap_extensions::{
+    BTreeValueMapInsertionPathHelper, BTreeValueMapPathHelper,
+};
 use dpp::platform_value::{Identifier, Value};
 use dpp::version::PlatformVersion;
 use indexmap::IndexMap;
-use std::collections::{BTreeMap, BTreeSet};
+use std::borrow::Cow;
+use std::collections::BTreeMap;
 
 /// The block time the document is created at: its timestamps are 8 bytes
 /// whatever the time.
@@ -29,7 +32,9 @@ pub struct FieldChoice {
     /// Whether an optional field is present; required fields always are.
     pub present: Option<bool>,
     /// The length of a variable-size value: characters of a string, bytes
-    /// of a byte array, elements of an array.
+    /// of a byte array, elements of an array. A string is filled with ASCII,
+    /// a byte for a character, and a `generatedFrom` text ignores this: its
+    /// length follows from the texts it reads.
     pub length: Option<u32>,
 }
 
@@ -238,22 +243,16 @@ fn distinct_element(element: Value, ordinal: u32) -> Value {
     }
 }
 
-/// Fills `properties` into `data`, recording each field in `fields`. A
-/// transient property, by top-level name, is judged on the transition and
-/// never stored (`drop_transient_values`): it is neither filled nor listed.
+/// Fills `properties` into `data`, recording each field in `fields`.
 fn fill(
     properties: &IndexMap<String, DocumentProperty>,
     prefix: &str,
     choices: &BTreeMap<String, FieldChoice>,
-    transient: &BTreeSet<String>,
     data: &mut BTreeMap<String, Value>,
     fields: &mut Vec<FieldSize>,
     platform_version: &PlatformVersion,
 ) {
     for (name, property) in properties {
-        if prefix.is_empty() && transient.contains(name) {
-            continue;
-        }
         let path = format!("{prefix}{name}");
         let choice = choices.get(&path).copied().unwrap_or_default();
         let optional = !property.required;
@@ -282,7 +281,6 @@ fn fill(
                     sub_properties,
                     &format!("{path}."),
                     choices,
-                    transient,
                     &mut sub_data,
                     fields,
                     platform_version,
@@ -304,10 +302,111 @@ fn fill(
     }
 }
 
+/// Sets each `generatedFrom` text of `data` to what the transition builders make a create
+/// carry (`regenerate_generated_properties`), or removes it where a text it reads is absent,
+/// and records the sizes that gives in `fields`. A value the platform generates from its state,
+/// which the builders leave out, stands in wherever the platform stores one: where the document
+/// holds the parameter it reads, whether or not `choices` named the field.
+fn generate_values(
+    document_type: DocumentTypeRef,
+    data: &mut BTreeMap<String, Value>,
+    fields: &mut [FieldSize],
+    platform_version: &PlatformVersion,
+) -> Result<(), Error> {
+    let generated_from_fields = document_type.generated_from_fields();
+    if generated_from_fields.is_empty() {
+        return Ok(());
+    }
+    document_type.regenerate_generated_properties(data, platform_version)?;
+    for (path, generated_from) in generated_from_fields {
+        if generated_from.function.reads_state() {
+            let mut reads_all = true;
+            for param in generated_from.property_params() {
+                reads_all &= data.get_optional_at_path(param)?.is_some();
+            }
+            let property = document_type.flattened_properties().get(path);
+            if let Some(property) = property.filter(|_| reads_all) {
+                // Of one size whatever the state holds: an integer
+                let stand_in = value_of(&property.property_type, 0, platform_version);
+                data.insert_at_path(path, stand_in)?;
+            }
+        }
+        let value = data.get_optional_at_path(path)?;
+        let text = value.and_then(Value::as_text);
+        if let Some(field) = fields.iter_mut().find(|field| field.path == *path) {
+            field.present = value.is_some();
+            if let (Some(length), Some(text)) = (&mut field.length, text) {
+                *length = u32::try_from(text.chars().count()).unwrap_or(u32::MAX);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Moves each integer-range source `data` holds clear of the bottom of its grid. Integers are
+/// sampled as 1, which can sit in the clamped bottom window and so price fewer windows than a
+/// typical document writes; this prices the grid's full fan-out.
+fn sample_full_fan_out(
+    document_type: DocumentTypeRef,
+    data: &mut BTreeMap<String, Value>,
+) -> Result<(), Error> {
+    for index in document_type.indexes().values() {
+        let Some(transform) = &index.integer_range else {
+            continue;
+        };
+        if data.get_optional_at_path(&transform.source)?.is_none() {
+            continue;
+        }
+        if let Some(value) = transform.key_type.value_of(transform.full_fan_out_value()) {
+            data.insert_at_path(&transform.source, value)?;
+        }
+    }
+    Ok(())
+}
+
 /// A document of `document_type` of the sizes `choices` name, owned by a
 /// placeholder identity, as a create stores it, with the fields it was
-/// filled with.
+/// filled with. A `generatedFrom` property is what its function gives for the
+/// sampled values it reads, whatever `choices` names for it.
 pub fn sized_document(
+    contract: &DataContract,
+    document_type: DocumentTypeRef,
+    choices: &BTreeMap<String, FieldChoice>,
+    platform_version: &PlatformVersion,
+) -> Result<(Document, Vec<FieldSize>), Error> {
+    let (sent, mut fields) =
+        sized_sent_document(contract, document_type, choices, platform_version)?;
+    keep_stored_fields(&mut fields, document_type);
+    Ok((as_stored(&sent, document_type).into_owned(), fields))
+}
+
+/// Leaves out of `fields` those of the transient fields, which no stored document holds.
+pub(super) fn keep_stored_fields(fields: &mut Vec<FieldSize>, document_type: DocumentTypeRef) {
+    let transient_fields = document_type.transient_fields();
+    fields.retain(|field| {
+        let top_level = field.path.split('.').next().unwrap_or_default();
+        !transient_fields.contains(top_level)
+    });
+}
+
+/// `sent`, a document a create carries, as it is stored: without its transient fields.
+pub(super) fn as_stored<'d>(
+    sent: &'d Document,
+    document_type: DocumentTypeRef,
+) -> Cow<'d, Document> {
+    let transient_fields = document_type.transient_fields();
+    if transient_fields.is_empty() {
+        return Cow::Borrowed(sent);
+    }
+    let mut stored = sent.clone();
+    stored
+        .properties_mut()
+        .retain(|name, _| !transient_fields.contains(name));
+    Cow::Owned(stored)
+}
+
+/// The same document as its create carries it, transient fields included.
+pub(super) fn sized_sent_document(
     contract: &DataContract,
     document_type: DocumentTypeRef,
     choices: &BTreeMap<String, FieldChoice>,
@@ -328,22 +427,15 @@ pub fn sized_document(
         document_type.properties(),
         "",
         choices,
-        document_type.transient_fields(),
         &mut data,
         &mut fields,
         platform_version,
     );
-    // Integers are sampled as 1, which for an integer-range source can sit in
-    // the clamped bottom window and so price fewer windows than a typical
-    // document writes. Such a source is sampled clear of the bottom instead,
-    // so the estimate prices the grid's full fan-out.
-    for index in document_type.indexes().values() {
-        if let Some(transform) = &index.integer_range {
-            if let Some(value) = transform.key_type.value_of(transform.full_fan_out_value()) {
-                data.insert_at_path(&transform.source, value)?;
-            }
-        }
-    }
+    // In this order: which generated fields the document holds, then the value of each
+    // integer-range source, a generated one included, so that nothing sampled after it
+    // puts it back in fewer windows
+    generate_values(document_type, &mut data, &mut fields, platform_version)?;
+    sample_full_fan_out(document_type, &mut data)?;
 
     let owner_id = Identifier::from([1; 32]);
     let required = document_type.required_fields();
@@ -375,6 +467,7 @@ pub fn sized_document(
         creator_id,
         moderated_at: None,
         moderated_by: None,
+        editor_id: None,
     };
     Ok((document.into(), fields))
 }

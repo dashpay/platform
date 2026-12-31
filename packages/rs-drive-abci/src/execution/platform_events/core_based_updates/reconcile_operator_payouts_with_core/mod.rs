@@ -1,5 +1,6 @@
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
+use crate::platform_types::masternode::payout_address::{payout_hash, stored_payout_address};
 use crate::platform_types::platform::Platform;
 use crate::platform_types::platform_state::PlatformState;
 use crate::platform_types::platform_state::PlatformStateV0Methods;
@@ -84,13 +85,16 @@ where
             .into());
         }
         let listed_by_core = core_list.added_mns.len();
+        // Inert for protocol version 15, whose upgrade block this is: the 20 bytes of a payout
+        // address are what Core's RPC client gave here, and what the stored list held, before
+        // the client gave the address. Payouts are compared, stored and applied as those bytes.
         let core_payouts = core_list
             .added_mns
             .into_iter()
             .map(|masternode| {
                 (
                     masternode.pro_tx_hash,
-                    masternode.state.operator_payout_address,
+                    payout_hash(masternode.state.operator_payout_address.as_ref()),
                 )
             })
             .collect::<BTreeMap<ProTxHash, Option<[u8; 20]>>>();
@@ -130,7 +134,7 @@ where
             .values()
             .zip(core_payouts.values())
             .filter(|(masternode, core_payout)| {
-                masternode.state.operator_payout_address != **core_payout
+                payout_hash(masternode.state.operator_payout_address.as_ref()) != **core_payout
             })
             .map(|(masternode, core_payout)| (masternode.clone(), *core_payout))
             .collect::<Vec<_>>();
@@ -150,7 +154,7 @@ where
         );
 
         for (mut masternode, core_payout) in corrections {
-            masternode.state.operator_payout_address = core_payout;
+            masternode.state.operator_payout_address = core_payout.map(stored_payout_address);
             block_platform_state.insert_masternode(masternode);
         }
         let updated_mns = core_payouts
@@ -226,7 +230,7 @@ fn operator_payout_diff(operator_payout_address: Option<[u8; 20]>) -> DMNStateDi
         payout_address: None,
         payouts: None,
         pub_key_operator: None,
-        operator_payout_address: Some(operator_payout_address),
+        operator_payout_address: Some(operator_payout_address.map(stored_payout_address)),
         platform_node_id: None,
         #[allow(deprecated)]
         legacy_platform_p2p_port: None,
@@ -241,6 +245,7 @@ mod tests {
     use crate::config::PlatformConfig;
     use crate::error::execution::ExecutionError;
     use crate::error::Error;
+    use crate::platform_types::masternode::payout_address::{payout_hash, stored_payout_address};
     use crate::platform_types::platform_state::{PlatformState, PlatformStateV0Methods};
     use crate::rpc::core::MockCoreRPCLike;
     use crate::test::helpers::setup::{TempPlatform, TestPlatformBuilder};
@@ -283,10 +288,11 @@ mod tests {
                 revocation_reason: 0,
                 owner_address: Some([id ^ 0x10; 20]),
                 voting_address: [id ^ 0x20; 20],
-                payout_address: Some([id ^ 0x30; 20]),
+                payout_address: Some(stored_payout_address([id ^ 0x30; 20])),
                 payouts: None,
                 pub_key_operator: vec![id; 48],
-                operator_payout_address: operator_payout.map(|payout| [payout; 20]),
+                operator_payout_address: operator_payout
+                    .map(|payout| stored_payout_address([payout; 20])),
                 platform_node_id: None,
                 #[allow(deprecated)]
                 legacy_platform_p2p_port: None,
@@ -441,7 +447,8 @@ mod tests {
         let matching = masternode(0x64, Some(0x64));
         let in_core = |masternode: &MasternodeListItem, payout: Option<u8>| {
             let mut masternode = masternode.clone();
-            masternode.state.operator_payout_address = payout.map(|payout| [payout; 20]);
+            masternode.state.operator_payout_address =
+                payout.map(|payout| stored_payout_address([payout; 20]));
             masternode
         };
         let (platform, calls) = platform_with_core(
@@ -471,9 +478,12 @@ mod tests {
             (&matching, Some([0x64; 20])),
         ] {
             assert_eq!(
-                state.full_masternode_list()[&masternode.pro_tx_hash]
-                    .state
-                    .operator_payout_address,
+                payout_hash(
+                    state.full_masternode_list()[&masternode.pro_tx_hash]
+                        .state
+                        .operator_payout_address
+                        .as_ref()
+                ),
                 payout,
                 "{}",
                 masternode.pro_tx_hash
@@ -483,7 +493,7 @@ mod tests {
             state.hpmn_masternode_list()[&first_set.pro_tx_hash]
                 .state
                 .operator_payout_address,
-            Some([0x83; 20])
+            Some(stored_payout_address([0x83; 20]))
         );
         assert_eq!(
             state.masternode_changes.upserted,
@@ -552,7 +562,7 @@ mod tests {
             state.full_masternode_list()[&listed.pro_tx_hash]
                 .state
                 .operator_payout_address,
-            Some([0x67; 20])
+            Some(stored_payout_address([0x67; 20]))
         );
     }
 

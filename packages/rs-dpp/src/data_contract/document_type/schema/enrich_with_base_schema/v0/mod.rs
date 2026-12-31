@@ -8,7 +8,7 @@ pub const DATA_CONTRACT_SCHEMA_URI_V0: &str =
 
 pub const PROPERTY_SCHEMA: &str = "$schema";
 
-const SYSTEM_GENERATED_FIELDS: [&str; 9] = [
+pub(super) const SYSTEM_GENERATED_FIELDS: [&str; 9] = [
     "$createdAt",
     "$updatedAt",
     "$transferredAt",

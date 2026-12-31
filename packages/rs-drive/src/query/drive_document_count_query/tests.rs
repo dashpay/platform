@@ -87,6 +87,7 @@ fn insert_person_doc(
         creator_id: None,
         moderated_at: None,
         moderated_by: None,
+        editor_id: None,
     }
     .into();
 
@@ -145,6 +146,7 @@ fn test_count_query_fully_covered_equal_succeeds_on_both_paths() {
         document_type.indexes(),
         std::slice::from_ref(&age_eq_30),
         &[],
+        platform_version,
     )
     .expect("expected picker to accept fully-covered byAge index");
 
@@ -204,6 +206,7 @@ fn test_count_query_picker_rejects_partial_coverage() {
         document_type.indexes(),
         &[],
         &[],
+        PlatformVersion::latest(),
     );
     assert!(
         no_match.is_none(),
@@ -222,6 +225,7 @@ fn test_count_query_picker_rejects_partial_coverage() {
         document_type.indexes(),
         &first_name_only,
         &[],
+        PlatformVersion::latest(),
     );
     assert!(
         no_match_partial.is_none(),
@@ -240,6 +244,7 @@ fn test_count_query_picker_rejects_partial_coverage() {
         document_type.indexes(),
         &age_only,
         &[],
+        PlatformVersion::latest(),
     )
     .expect("byAge is exactly covered");
     assert_eq!(picked.properties.len(), 1);
@@ -274,6 +279,7 @@ fn test_find_countable_index_for_where_clauses_no_match() {
         document_type.indexes(),
         &[where_clause],
         &[],
+        platform_version,
     );
 
     assert!(
@@ -350,6 +356,7 @@ fn test_find_countable_index_rejects_unsupported_operator() {
             document_type.indexes(),
             std::slice::from_ref(&gt_clause),
             &[],
+            platform_version,
         )
         .is_none()
     );
@@ -383,6 +390,7 @@ fn test_count_query_total_count_with_in_operator() {
         document_type.indexes(),
         std::slice::from_ref(&in_clause),
         &[],
+        platform_version,
     )
     .expect("expected to find countable index for In on age");
 
@@ -429,6 +437,7 @@ fn test_count_query_total_count_with_in_operator_no_matches() {
         document_type.indexes(),
         std::slice::from_ref(&in_clause),
         &[],
+        platform_version,
     )
     .expect("expected to find countable index for In on age");
 
@@ -615,6 +624,7 @@ fn test_count_query_in_operator_rejects_duplicate_values() {
         document_type.indexes(),
         std::slice::from_ref(&in_clause),
         &[],
+        platform_version,
     )
     .expect("expected to find countable index for In on age");
 
@@ -704,6 +714,7 @@ fn test_count_query_in_on_before_last_with_trailing_equal_succeeds_on_both_paths
         document_type.indexes(),
         &where_clauses,
         &[],
+        platform_version,
     )
     .expect("expected picker to accept byFirstNameLastName for In + Equal coverage");
     // Sanity-check the picker really chose the 2-prop index, not the
@@ -828,6 +839,7 @@ fn test_count_query_in_on_first_of_three_with_two_trailing_equals_succeeds_on_bo
         document_type.indexes(),
         &where_clauses,
         &[],
+        platform_version,
     )
     .expect("expected picker to accept the 3-prop covering index");
     // Sanity-pin the picker actually chose the 3-prop unique
@@ -958,6 +970,7 @@ fn test_point_lookup_proof_omits_absent_in_branches_from_entries() {
         document_type.indexes(),
         std::slice::from_ref(&in_clause),
         &[],
+        platform_version,
     )
     .expect("expected picker to accept byAge for In on age");
     // Sanity-pin the picker chose the single-property `byAge` index —
@@ -1108,6 +1121,7 @@ fn test_count_query_in_operator_accepts_max_sized_array() {
         document_type.indexes(),
         std::slice::from_ref(&in_clause),
         &[],
+        platform_version,
     )
     .expect("expected picker to accept byAge for In on age");
     assert_eq!(index.properties.len(), 1);
@@ -1296,6 +1310,7 @@ fn test_compound_range_in_summed_no_proof_uses_per_in_aggregate_fanout() {
             creator_id: None,
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         }
         .into();
         let storage_flags = Some(Cow::Owned(StorageFlags::SingleEpoch(0)));
@@ -1574,6 +1589,7 @@ fn test_range_distinct_proof_uses_compile_time_default_query_limit_not_operator_
             creator_id: None,
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         }
         .into();
         let storage_flags = Some(Cow::Owned(StorageFlags::SingleEpoch(0)));
@@ -1651,6 +1667,7 @@ fn test_range_distinct_proof_uses_compile_time_default_query_limit_not_operator_
         document_type.indexes(),
         std::slice::from_ref(&color_gt_blue),
         &[],
+        platform_version,
     )
     .expect("byColor range_countable index covers `color > blue`");
     let count_query = DriveDocumentCountQuery {
@@ -2031,6 +2048,7 @@ fn test_countable_allowing_offset_variant_end_to_end() {
         document_type.indexes(),
         std::slice::from_ref(&first_name_eq_alice),
         &[],
+        platform_version,
     )
     .expect("expected picker to accept CountableAllowingOffset index");
     assert_eq!(picked.countable, IndexCountability::CountableAllowingOffset);
@@ -2105,6 +2123,7 @@ fn test_count_query_unique_countable_index_returns_correct_count() {
         document_type.indexes(),
         &where_clauses,
         &[],
+        platform_version,
     )
     .expect("expected to find a countable index covering all 3 properties");
 
@@ -2140,6 +2159,9 @@ mod range_countable_picker_tests {
     //! `drive::contract::insert::insert_contract::v0::range_countable_index_e2e_tests`.
 
     use super::*;
+    use crate::query::drive_document_sum_query::index_picker::{
+        find_range_summable_index_for_where_clauses, find_summable_index_for_where_clauses,
+    };
     use dpp::data_contract::document_type::{Index, IndexCountability, IndexProperty};
 
     fn make_index(
@@ -2191,6 +2213,77 @@ mod range_countable_picker_tests {
         indexes.into_iter().map(|i| (i.name.clone(), i)).collect()
     }
 
+    #[test]
+    fn should_cover_every_filter_in_count_and_sum_index_shape_selection() {
+        let index = |name, fields: &[&str]| {
+            let mut index = make_index(name, fields, IndexCountability::Countable, true);
+            index.summable = Some("price".to_string());
+            index.range_summable = true;
+            index
+        };
+        let indexes = make_indexes(vec![
+            index("first", &["a", "a"]),
+            index("second", &["a", "b"]),
+        ]);
+        let eq = |name| clause(name, WhereOperator::Equal, Value::U64(1));
+        let point = [eq("a"), eq("b")];
+        for picked in [
+            DriveDocumentCountQuery::find_countable_index_for_where_clauses(
+                &indexes,
+                &point,
+                &[],
+                PlatformVersion::latest(),
+            ),
+            find_summable_index_for_where_clauses(
+                &indexes,
+                &point,
+                "price",
+                &[],
+                PlatformVersion::latest(),
+            ),
+        ] {
+            assert_eq!(picked.expect("valid pair").name, "second");
+        }
+        let indexes = make_indexes(vec![
+            index("first", &["a", "a", "c"]),
+            index("second", &["a", "b", "c"]),
+        ]);
+        let range = [
+            eq("a"),
+            eq("b"),
+            clause("c", WhereOperator::GreaterThan, Value::U64(0)),
+        ];
+        for picked in [
+            DriveDocumentCountQuery::find_range_countable_index_for_where_clauses(
+                &indexes,
+                &range,
+                &[],
+                PlatformVersion::latest(),
+            ),
+            find_range_summable_index_for_where_clauses(
+                &indexes,
+                &range,
+                "price",
+                &[],
+                PlatformVersion::latest(),
+            ),
+        ] {
+            assert_eq!(picked.expect("valid prefix").name, "second");
+        }
+        let indexes = make_indexes(vec![index("byPair", &["a", "b", "a"])]);
+        let version = PlatformVersion::latest();
+        let picked = DriveDocumentCountQuery::find_countable_index_for_where_clauses(
+            &indexes,
+            &point,
+            &[],
+            version,
+        );
+        assert_eq!(
+            picked.expect("the prefix covers both fields").name,
+            "byPair"
+        );
+    }
+
     /// A `[brand, color]` index skipping documents without a `color`: a
     /// count of one brand's documents read at its `brand` level would count
     /// only those carrying a color, so no count picker may route a query
@@ -2233,6 +2326,7 @@ mod range_countable_picker_tests {
                     &indexes,
                     &brand_only,
                     &[],
+                    PlatformVersion::latest(),
                 )
                 .is_none(),
                 "index_only {index_only}: a brand count cannot be read off a color-skipping index"
@@ -2250,6 +2344,7 @@ mod range_countable_picker_tests {
                     &indexes,
                     &both,
                     &[],
+                    PlatformVersion::latest(),
                 )
                 .map(|index| index.name.as_str()),
                 Some("byBrandColor"),
@@ -2268,6 +2363,7 @@ mod range_countable_picker_tests {
                     &indexes,
                     &range,
                     &[],
+                    PlatformVersion::latest(),
                 )
                 .map(|index| index.name.as_str()),
                 Some("byBrandColor"),
@@ -2299,6 +2395,7 @@ mod range_countable_picker_tests {
                 &indexes,
                 &upper_only,
                 &[],
+                PlatformVersion::latest(),
             )
             .is_none()
         );
@@ -2310,6 +2407,7 @@ mod range_countable_picker_tests {
                 &indexes,
                 &upper_only,
                 &[],
+                PlatformVersion::latest(),
             )
             .is_some()
         );
@@ -2334,6 +2432,7 @@ mod range_countable_picker_tests {
             &indexes,
             &where_clauses,
             &[],
+            PlatformVersion::latest(),
         );
         assert!(picked.is_some());
         assert_eq!(picked.unwrap().name, "byColor");
@@ -2368,6 +2467,7 @@ mod range_countable_picker_tests {
             &indexes,
             &where_clauses,
             &[],
+            PlatformVersion::latest(),
         );
         assert!(picked.is_some());
         assert_eq!(picked.unwrap().name, "byBrandColor");
@@ -2395,6 +2495,7 @@ mod range_countable_picker_tests {
                 &indexes,
                 &where_clauses,
                 &[],
+                PlatformVersion::latest(),
             )
             .is_none(),
             "a range on a non-terminator property must not match — the storage \
@@ -2439,6 +2540,7 @@ mod range_countable_picker_tests {
                 &indexes,
                 &where_clauses,
                 &[],
+                PlatformVersion::latest(),
             )
             .is_none(),
             "an equality clause the index cannot cover must disqualify it"
@@ -2477,6 +2579,7 @@ mod range_countable_picker_tests {
             &indexes,
             &where_clauses,
             &[],
+            PlatformVersion::latest(),
         );
         assert_eq!(
             picked.map(|index| index.name.as_str()),
@@ -2506,6 +2609,7 @@ mod range_countable_picker_tests {
                 &indexes,
                 &where_clauses,
                 &[],
+                PlatformVersion::latest(),
             )
             .is_none()
         );
@@ -2538,6 +2642,7 @@ mod range_countable_picker_tests {
                 &indexes,
                 &where_clauses,
                 &[],
+                PlatformVersion::latest(),
             )
             .is_none(),
             "two separate range operators must be rejected (use Between to express a bounded range)"
@@ -2564,6 +2669,7 @@ mod range_countable_picker_tests {
                 &indexes,
                 &where_clauses,
                 &[],
+                PlatformVersion::latest(),
             )
             .is_none(),
             "no range operator → not the range picker's job"
@@ -3038,6 +3144,7 @@ mod range_countable_point_lookup_tests {
             creator_id: None,
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         }
         .into();
         let storage_flags = Some(Cow::Owned(StorageFlags::SingleEpoch(0)));
@@ -3088,6 +3195,7 @@ mod range_countable_point_lookup_tests {
             creator_id: None,
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         }
         .into();
         let storage_flags = Some(Cow::Owned(StorageFlags::SingleEpoch(0)));
@@ -3154,6 +3262,7 @@ mod range_countable_point_lookup_tests {
             document_type.indexes(),
             std::slice::from_ref(&brand_eq),
             &[],
+            platform_version,
         )
         .expect("byBrand covers brand==acme");
         assert!(
@@ -3271,6 +3380,7 @@ mod range_countable_point_lookup_tests {
             document_type.indexes(),
             std::slice::from_ref(&brand_in),
             &[],
+            platform_version,
         )
         .expect("byBrand covers brand IN [...]");
         assert!(index.range_countable);
@@ -3439,6 +3549,7 @@ mod range_countable_point_lookup_tests {
             document_type.indexes(),
             &clauses,
             &[],
+            platform_version,
         )
         .expect("byBrandColor covers brand IN + color =");
         assert!(index.range_countable);
@@ -3559,6 +3670,7 @@ mod range_countable_point_lookup_tests {
             document_type.indexes(),
             std::slice::from_ref(&category_eq),
             &[],
+            platform_version,
         )
         .expect("byCategory covers category=tools");
         assert!(
@@ -3756,6 +3868,7 @@ mod time_range_picker_tests {
             &indexes,
             &where_clauses,
             &source_resolution(),
+            PlatformVersion::latest(),
         )
         .expect("the bucketed index exactly covers the resolved clause set");
         assert_eq!(picked.name, "trending");
@@ -3775,6 +3888,7 @@ mod time_range_picker_tests {
             &indexes,
             &where_clauses,
             &[],
+            PlatformVersion::latest(),
         )
         .expect("the plain index covers a raw equality on both fields");
         assert_eq!(picked.name, "byHashtag");
@@ -3807,6 +3921,7 @@ mod time_range_picker_tests {
                 &indexes,
                 &where_clauses,
                 &[],
+                PlatformVersion::latest(),
             )
             .is_none()
         );
@@ -3829,6 +3944,7 @@ mod time_range_picker_tests {
                 &indexes,
                 &where_clauses,
                 &source_resolution(),
+                PlatformVersion::latest(),
             )
             .is_none()
         );
@@ -3857,6 +3973,7 @@ mod time_range_picker_tests {
                 &indexes,
                 &where_clauses,
                 &mismatched,
+                PlatformVersion::latest(),
             )
             .is_none(),
             "a resolution carrying a grid no index declares must not admit \
@@ -3980,6 +4097,7 @@ mod prefix_to_last {
             indexes,
             &where_clauses,
             &[],
+            PlatformVersion::latest(),
         )
         .expect("the prefix-to-last fallback must pick byHashtagPost");
         assert_eq!(
@@ -4018,6 +4136,7 @@ mod prefix_to_last {
             like_type_indexes,
             &hashtag_equal("alpha"),
             &[],
+            platform_version,
         )
         .expect("leading coverage of an unranked rangeCountable index must match");
         assert_eq!(picked.properties.len(), 2);
@@ -4043,6 +4162,7 @@ mod prefix_to_last {
                 yappr_like_indexes,
                 &hashtag_equal("alpha"),
                 &[],
+                platform_version,
             )
             .is_none(),
             "a ranked terminal must stay rejected — its element is an indexed tree"
@@ -4079,6 +4199,7 @@ mod prefix_to_last {
                     },
                 ],
                 &[],
+                platform_version,
             )
             .is_none(),
             "leading coverage without rangeCountable must stay rejected"
@@ -4156,6 +4277,7 @@ mod prefix_to_last {
             indexes,
             &where_clauses,
             &[],
+            platform_version,
         )
         .expect("the at-form index's non-indexed terminal must be servable");
         assert!(
@@ -4439,6 +4561,7 @@ mod prefix_to_last_in_with_trailing_equal {
             indexes,
             &where_clauses,
             &[],
+            platform_version,
         )
         .expect("the fallback must accept the two leading pins of the 3-property index");
         assert_eq!(index.properties.len(), 3);
@@ -4623,6 +4746,7 @@ mod at_chain_value_tree_counts {
             indexes,
             &where_clauses,
             &[],
+            PlatformVersion::latest(),
         )
         .expect("the at-chain fallback must pick the ranked index");
         DriveDocumentCountQuery {
@@ -4802,6 +4926,7 @@ mod at_chain_value_tree_counts {
                 indexes,
                 &[equal("region", "r1")],
                 &[],
+                PlatformVersion::latest(),
             )
             .is_none(),
             "a pin above the shallowest at level addresses a plain tree"

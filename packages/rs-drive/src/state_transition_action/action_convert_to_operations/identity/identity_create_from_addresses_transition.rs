@@ -1,5 +1,6 @@
 use crate::error::drive::DriveError;
 use crate::error::Error;
+use crate::state_transition_action::action_convert_to_operations::address_funds::store_input_public_keys_operations;
 use crate::state_transition_action::action_convert_to_operations::DriveHighLevelOperationConverter;
 use crate::state_transition_action::identity::identity_create_from_addresses::{
     IdentityCreateFromAddressesTransitionAction,
@@ -48,6 +49,8 @@ impl DriveHighLevelOperationConverter for IdentityCreateFromAddressesTransitionA
                     ));
                 }
 
+                let input_public_keys_to_store = self.input_public_keys_to_store().clone();
+
                 for (address, (nonce, remaining_balance)) in
                     self.inputs_with_remaining_balance_owned()
                 {
@@ -59,6 +62,10 @@ impl DriveHighLevelOperationConverter for IdentityCreateFromAddressesTransitionA
                         },
                     ));
                 }
+
+                drive_operations.extend(store_input_public_keys_operations(
+                    input_public_keys_to_store,
+                ));
 
                 Ok(drive_operations)
             }
@@ -76,6 +83,9 @@ impl DriveHighLevelOperationConverter for IdentityCreateFromAddressesTransitionA
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state_transition_action::action_convert_to_operations::address_funds::test_helpers::{
+        key_to_store, stored_keys,
+    };
     use crate::state_transition_action::identity::identity_create_from_addresses::v0::IdentityCreateFromAddressesTransitionActionV0;
     use dpp::address_funds::fee_strategy::AddressFundsFeeStrategy;
     use dpp::address_funds::PlatformAddress;
@@ -96,6 +106,7 @@ mod tests {
         IdentityCreateFromAddressesTransitionAction::V0(
             IdentityCreateFromAddressesTransitionActionV0 {
                 inputs_with_remaining_balance: inputs,
+                input_public_keys_to_store: BTreeMap::new(),
                 output: Some((PlatformAddress::P2sh([0x22; 20]), 100)),
                 fee_strategy: AddressFundsFeeStrategy::default(),
                 public_keys: vec![key],
@@ -117,6 +128,7 @@ mod tests {
         IdentityCreateFromAddressesTransitionAction::V0(
             IdentityCreateFromAddressesTransitionActionV0 {
                 inputs_with_remaining_balance: inputs,
+                input_public_keys_to_store: BTreeMap::new(),
                 output: None,
                 fee_strategy: AddressFundsFeeStrategy::default(),
                 public_keys: vec![key],
@@ -221,5 +233,28 @@ mod tests {
             }
             _ => unreachable!(),
         }
+    }
+
+    /// The key an input witness asked to have stored becomes one operation that stores it; an
+    /// action that carries none stores none.
+    #[test]
+    fn should_store_the_public_key_an_input_witness_asked_for() {
+        let epoch = Epoch::new(0).unwrap();
+        let platform_version = PlatformVersion::latest();
+        let without = make_action_with_output()
+            .into_high_level_drive_operations(&epoch, platform_version)
+            .expect("expected operations");
+        assert_eq!(stored_keys(&without), vec![]);
+
+        let (address, public_key) = key_to_store();
+        let mut action = make_action_with_output();
+        let IdentityCreateFromAddressesTransitionAction::V0(v0) = &mut action;
+        v0.input_public_keys_to_store
+            .insert(address, public_key.clone());
+        let with = action
+            .into_high_level_drive_operations(&epoch, platform_version)
+            .expect("expected operations");
+        assert_eq!(stored_keys(&with), vec![(address, public_key)]);
+        assert_eq!(with.len(), without.len() + 1);
     }
 }

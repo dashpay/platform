@@ -47,7 +47,6 @@ use tenderdash_abci::proto::abci::{ResponseInitChain, ValidatorSetUpdate};
 use tenderdash_abci::proto::crypto::public_key::Sum::Bls12381;
 use tenderdash_abci::proto::google::protobuf::Timestamp;
 use tenderdash_abci::proto::FromMillis;
-use tenderdash_abci::Application;
 
 pub const GENESIS_TIME_MS: u64 = 1681094380000;
 
@@ -70,7 +69,8 @@ pub(crate) async fn run_chain_for_strategy<'a>(
 
     let mut rng = StdRng::seed_from_u64(seed);
 
-    let any_changes_in_strategy = strategy.proposer_strategy.any_is_set();
+    let any_changes_in_strategy =
+        strategy.proposer_strategy.any_is_set() || !strategy.scheduled_masternodes.is_empty();
     let updated_proposers_in_strategy = strategy.proposer_strategy.any_kind_of_update_is_set();
 
     let core_height_increase = strategy.core_height_increase.clone();
@@ -120,7 +120,7 @@ pub(crate) async fn run_chain_for_strategy<'a>(
             None
         };
 
-        let (initial_masternodes, initial_hpmns) = masternodes::generate_test_masternodes(
+        let (mut initial_masternodes, initial_hpmns) = masternodes::generate_test_masternodes(
             strategy.extra_normal_mns,
             strategy.total_hpmns,
             generate_updates,
@@ -129,6 +129,7 @@ pub(crate) async fn run_chain_for_strategy<'a>(
             add_payout_keys_to_signer,
         );
 
+        initial_masternodes.extend(strategy.scheduled_masternodes.iter().cloned());
         let mut all_masternodes = initial_masternodes.clone();
         let mut all_hpmns = initial_hpmns.clone();
 
@@ -546,8 +547,8 @@ pub(crate) async fn run_chain_for_strategy<'a>(
             let diff = if base_block.is_none() {
                 // Core's whole list at `block`: the initial masternodes at the genesis core
                 // height, where init chain starts, and what the strategy made of them at a later
-                // height, which the first block of protocol version 15 reads to reconcile
-                // operator payouts.
+                // height, which the first blocks of versions 15 and 16 read to
+                // reconcile payout keys.
                 let added_mns = match (
                     with_extra_masternodes_with_updates.get(&block),
                     with_extra_hpmns_with_updates.get(&block),
@@ -822,6 +823,18 @@ pub(crate) async fn run_chain_for_strategy<'a>(
         .expect_verify_chain_lock()
         .returning(|_| Ok(true));
 
+    let mut strategy = strategy;
+    if !strategy.scheduled_votes.is_empty() {
+        let voting = add_voting_keys_to_signer
+            .as_ref()
+            .expect("scheduled votes need voting keys");
+        strategy
+            .strategy
+            .signer
+            .get_or_insert_with(SimpleSigner::default)
+            .private_keys
+            .extend(voting.private_keys.clone());
+    }
     create_chain_for_strategy(
         platform,
         block_count,
@@ -930,7 +943,7 @@ pub(crate) async fn start_chain_for_strategy<'a>(
         consensus_params,
         ..
     } = abci_application
-        .init_chain(init_chain_request)
+        .mimic_init_chain(init_chain_request)
         .expect("should init chain");
 
     // initialization will change the current quorum hash
@@ -1027,6 +1040,7 @@ pub(crate) async fn continue_chain_for_strategy<'a>(
 
     let mut state_transitions_per_block = BTreeMap::new();
     let mut state_transition_results_per_block = BTreeMap::new();
+    let mut archive_fees = 0u64;
     let mut shielded_state: Option<crate::strategy::ShieldedState> = None;
 
     for block_height in block_start..(block_start + block_count) {
@@ -1156,6 +1170,7 @@ pub(crate) async fn continue_chain_for_strategy<'a>(
         }
 
         let MimicExecuteBlockOutcome {
+            archive_fees: block_archive_fees,
             consensus_param_updates: block_consensus_params,
             state_transaction_results,
             withdrawal_transactions: withdrawals_this_block,
@@ -1215,6 +1230,7 @@ pub(crate) async fn continue_chain_for_strategy<'a>(
             );
         }
 
+        archive_fees = archive_fees.checked_add(block_archive_fees).unwrap();
         state_transition_results_per_block.insert(block_height, state_transaction_results);
 
         if let Some(query_strategy) = &strategy.query_testing {
@@ -1303,6 +1319,7 @@ pub(crate) async fn continue_chain_for_strategy<'a>(
         withdrawals: total_withdrawals,
         validator_set_updates,
         state_transition_results_per_block,
+        archive_fees,
         instant_lock_quorums,
         signer,
     }

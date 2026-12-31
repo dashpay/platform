@@ -17,7 +17,6 @@ drive = { path = "../rs-drive", default-features = false, features = [
   "verify",
 ] }
 rand = "0.8.5"
-hex = "0.4.3"
 dpp = { path = "../rs-dpp", default-features = false, features = [
   "abci",
   "bls-signatures",
@@ -39,4 +38,4 @@ platform-version = { path = "../rs-platform-version" }
 platform-version = { path = "../rs-platform-version", features = [
   "mock-versions",
 ] }
-tokio = { version = "1.45", features = ["macros", "rt"] }
+tokio = { workspace = true, features = ["macros", "rt"] }

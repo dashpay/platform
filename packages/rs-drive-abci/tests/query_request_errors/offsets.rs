@@ -1,4 +1,5 @@
 use super::*;
+use dapi_grpc::platform::v0::get_document_history_request::get_document_history_request_v1::Filter as DocumentHistoryFilter;
 use dpp::data_contract::conversion::json::DataContractJsonConversionMethodsV0;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::Identity;
@@ -19,6 +20,18 @@ fn key_request(
         prove,
     }
     .into()
+}
+
+/// Whether nodes at `version` answer a search for keys of request V0. From protocol version 16
+/// they refuse it: V1 is the request whose search finds keys.
+pub(super) fn answers_v0_search(version: &PlatformVersion) -> bool {
+    version
+        .drive_abci
+        .query
+        .identity_based_queries
+        .keys
+        .max_version
+        == 0
 }
 
 pub(super) fn search_kind() -> KeyRequestKind {
@@ -81,6 +94,46 @@ async fn should_refuse_unsupported_positive_offsets_over_tonic() {
         let (contract_id, _) = fixture.store_contract();
         let profile = history_contract(&fixture);
         let (mut client, server) = fixture.client();
+        let request: wire::GetDocumentHistoryRequest = if version
+            .drive_abci
+            .query
+            .document_history
+            .default_current_version
+            == 0
+        {
+            wire::get_document_history_request::GetDocumentHistoryRequestV0 {
+                data_contract_id: profile.id().to_vec(),
+                document_type_name: "profile".to_owned(),
+                document_id: vec![9; 32],
+                limit: Some(u32::MAX),
+                offset: None,
+                start_at_ms: 0,
+                prove: true,
+            }
+            .into()
+        } else {
+            wire::get_document_history_request::GetDocumentHistoryRequestV1 {
+                data_contract_id: profile.id().to_vec(),
+                document_type_name: "profile".to_owned(),
+                document_id: vec![9; 32],
+                limit: Some(u32::MAX),
+                filter: Some(DocumentHistoryFilter::StartAtMs(0)),
+                prove: true,
+            }
+            .into()
+        };
+        let status = client
+            .get_document_history(request)
+            .await
+            .expect_err("document-history limit must fit the query range");
+        if status.code() != Code::InvalidArgument
+            || !status.message().contains("limit out of bounds")
+        {
+            failures.push(format!(
+                "PV{} document history limit: {status}",
+                version.protocol_version
+            ));
+        }
         for offset in [1, u16::MAX as u32] {
             for (name, kind, prove) in [
                 (
@@ -91,12 +144,16 @@ async fn should_refuse_unsupported_positive_offsets_over_tonic() {
                 ("proved SearchKey", search_kind(), true),
                 ("raw SearchKey", search_kind(), false),
             ] {
+                let refused_search =
+                    matches!(kind, KeyRequestKind::SearchKey(_)) && !answers_v0_search(version);
                 let status = client
                     .get_identity_keys(key_request(kind, Some(offset), prove))
                     .await
                     .expect_err("unsupported offset must be refused");
                 if status.code() != Code::InvalidArgument
-                    || !status.message().contains(if prove {
+                    || !status.message().contains(if refused_search {
+                        "needs version 1 of the request"
+                    } else if prove {
                         "requesting proof with offset error: proof requests do not support offsets"
                     } else {
                         "search key requests without a proof do not support offsets"
@@ -127,30 +184,6 @@ async fn should_refuse_unsupported_positive_offsets_over_tonic() {
             {
                 failures.push(format!(
                     "PV{} contract history offset={offset}: {status}",
-                    version.protocol_version
-                ));
-            }
-            let status = client
-                .get_document_history(wire::GetDocumentHistoryRequest::from(
-                    wire::get_document_history_request::GetDocumentHistoryRequestV0 {
-                        data_contract_id: profile.id().to_vec(),
-                        document_type_name: "profile".to_owned(),
-                        document_id: vec![9; 32],
-                        limit: Some(2),
-                        offset: Some(offset),
-                        start_at_ms: 0,
-                        prove: true,
-                    },
-                ))
-                .await
-                .expect_err("document-history proof cannot page by offset");
-            if status.code() != Code::InvalidArgument
-                || !status.message().contains(
-                    "requesting proof with offset error: proof requests do not support offsets",
-                )
-            {
-                failures.push(format!(
-                    "PV{} document history offset={offset}: {status}",
                     version.protocol_version
                 ));
             }
@@ -195,7 +228,7 @@ async fn should_serve_explicit_zero_search_offsets_like_omitted_offsets() {
     for version in [
         PlatformVersion::get(12).unwrap(),
         PlatformVersion::get(13).unwrap(),
-        PlatformVersion::latest(),
+        PlatformVersion::get(15).unwrap(),
     ] {
         let fixture = QueryFixture::new_with_version(version);
         let identity = Identity::random_identity(5, Some(91823), version).expect("seeded identity");
@@ -404,13 +437,12 @@ async fn should_keep_all_thirteen_nodes_available_after_three_bad_offset_request
     assert_no_node_bans(
         DocumentHistoryQuery {
             fixture: Arc::clone(&fixture),
-            request: wire::get_document_history_request::GetDocumentHistoryRequestV0 {
+            request: wire::get_document_history_request::GetDocumentHistoryRequestV1 {
                 data_contract_id: profile.id().to_vec(),
                 document_type_name: "profile".to_owned(),
                 document_id: vec![9; 32],
                 limit: Some(2),
-                offset: Some(1),
-                start_at_ms: 0,
+                filter: None,
                 prove: true,
             }
             .into(),
@@ -440,7 +472,7 @@ async fn should_keep_all_thirteen_nodes_available_after_three_bad_offset_request
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn should_validate_proof_offsets_before_missing_history_lookups() {
+async fn should_validate_query_shapes_before_missing_history_lookups() {
     for version in [
         PlatformVersion::get(12).unwrap(),
         PlatformVersion::get(13).unwrap(),
@@ -454,31 +486,64 @@ async fn should_validate_proof_offsets_before_missing_history_lookups() {
             (profile.id().to_vec(), "absentType"),
         ] {
             for prove in [false, true] {
-                let request = wire::get_document_history_request::GetDocumentHistoryRequestV0 {
-                    data_contract_id: id.clone(),
-                    document_type_name: name.to_owned(),
-                    document_id: vec![9; 32],
-                    limit: Some(2),
-                    offset: Some(1),
-                    start_at_ms: 0,
-                    prove,
-                };
-                let status = client
-                    .get_document_history(wire::GetDocumentHistoryRequest::from(request))
-                    .await
-                    .expect_err("missing history or unsupported proof offset");
-                assert_eq!(
-                    status.code(),
-                    if prove {
-                        Code::InvalidArgument
+                for filter in [None, Some(DocumentHistoryFilter::StartAtMs(0))] {
+                    let malformed = filter.is_none();
+                    let legacy = version
+                        .drive_abci
+                        .query
+                        .document_history
+                        .default_current_version
+                        == 0;
+                    let request: wire::GetDocumentHistoryRequest = if legacy {
+                        wire::get_document_history_request::GetDocumentHistoryRequestV0 {
+                            data_contract_id: id.clone(),
+                            document_type_name: name.to_owned(),
+                            document_id: vec![9; 32],
+                            limit: Some(if malformed { 0 } else { 2 }),
+                            offset: None,
+                            start_at_ms: 0,
+                            prove,
+                        }
+                        .into()
                     } else {
-                        Code::NotFound
+                        wire::get_document_history_request::GetDocumentHistoryRequestV1 {
+                            data_contract_id: id.clone(),
+                            document_type_name: name.to_owned(),
+                            document_id: vec![9; 32],
+                            limit: Some(2),
+                            filter,
+                            prove,
+                        }
+                        .into()
+                    };
+                    let status = client
+                        .get_document_history(request)
+                        .await
+                        .expect_err("missing history or malformed filter");
+                    assert_eq!(
+                        status.code(),
+                        if malformed {
+                            Code::InvalidArgument
+                        } else {
+                            Code::NotFound
+                        }
+                    );
+                    if malformed {
+                        assert!(
+                            status.message().contains(if legacy {
+                                "limit 0 out of bounds"
+                            } else {
+                                "exactly one history filter is required"
+                            }),
+                            "{status}"
+                        );
                     }
-                );
-                if prove {
-                    assert!(status.message().contains("requesting proof with offset error: proof requests do not support offsets"),"{status}");
                 }
             }
+        }
+        if !answers_v0_search(version) {
+            server.abort();
+            continue;
         }
         let mut request = key_request(search_kind(), Some(1), true);
         let Some(wire::get_identity_keys_request::Version::V0(v0)) = &mut request.version else {

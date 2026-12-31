@@ -7,9 +7,13 @@ use platform_serialization_derive::{
 };
 use thiserror::Error;
 
-/// Two entries of a `PrivateDocumentCreateFromShieldedPool` are the same bytes (protocol version
-/// 15). A recipient keeps one copy of an entry, so a second copy in the same transition would
-/// only be stored, and scanned by every wallet of the type, for nothing.
+/// Two entries a `PrivateDocumentCreateFromShieldedPool` appends to one store are the same
+/// bytes (protocol version 15). A recipient keeps one copy of an entry, so a second copy in the
+/// same store would only be stored, and scanned by every wallet of the type, for nothing.
+///
+/// A transition of version 0 appends to one store, so its indexes count its entries. One of
+/// version 1 (protocol version 16) may append to several: the rule holds within each target,
+/// and the indexes count the entries of the target the two are in.
 #[derive(
     Error,
     Debug,

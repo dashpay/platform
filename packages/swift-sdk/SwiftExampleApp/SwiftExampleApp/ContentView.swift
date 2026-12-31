@@ -1,7 +1,6 @@
 import SwiftUI
 import SwiftDashSDK
 import SwiftData
-import LocalAuthentication
 
 enum RootTab: Hashable {
     case sync, wallets, identities, dashpay, settings
@@ -60,6 +59,8 @@ struct ContentView: View {
     @State private var recoveryInProgress = false
     @State private var recoveryError: String?
     @State private var orphanCheckDone = false
+    /// Wallets not offered again until their devnet's address is set.
+    @State private var devnetAddressWait = DevnetAddressWait()
 
     var body: some View {
         if !isInitialized {
@@ -92,67 +93,80 @@ struct ContentView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            TabView(selection: selectedTab) {
-                // Tab 1: Sync Status
-                SyncStatusView()
-                    .tabItem {
-                        Label("Sync", systemImage: "arrow.triangle.2.circlepath")
-                    }
-                    .tag(RootTab.sync)
+            // A settled pending operation is announced on every screen. The
+            // banner takes its own room above the tabs: laid over them it
+            // covered the navigation bar, whose buttons then did not answer
+            // and took the taps meant for its Dismiss. A leaf for the same
+            // reason as the sync indicator below.
+            VStack(spacing: 0) {
+                ResolvedPendingOperationBanner()
+                TabView(selection: selectedTab) {
+                    // Tab 1: Sync Status
+                    SyncStatusView()
+                        .tabItem {
+                            Label("Sync", systemImage: "arrow.triangle.2.circlepath")
+                        }
+                        .tag(RootTab.sync)
 
-                // Tab 2: Wallets
-                WalletsTabView()
-                    .accessibilityIdentifier("rootTab.wallets")
-                    .tabItem {
-                        Label("Wallets", systemImage: "wallet.pass")
-                    }
-                    .tag(RootTab.wallets)
+                    // Tab 2: Wallets
+                    WalletsTabView()
+                        .accessibilityIdentifier("rootTab.wallets")
+                        .tabItem {
+                            Label("Wallets", systemImage: "wallet.pass")
+                        }
+                        .tag(RootTab.wallets)
 
-                // Tab 3: Identities
-                IdentitiesTabView(network: platformState.currentNetwork)
-                    .tabItem {
-                        Label("Identities", systemImage: "person.crop.circle")
-                    }
-                    .tag(RootTab.identities)
+                    // Tab 3: Identities
+                    IdentitiesTabView(network: platformState.currentNetwork)
+                        .tabItem {
+                            Label("Identities", systemImage: "person.crop.circle")
+                        }
+                        .tag(RootTab.identities)
 
-                // Tab 4: DashPay — first-class contacts / requests /
-                // payments surface. The root-tab
-                // selection binding lets its empty states
-                // deep-link to the Wallets / Identities tabs.
-                DashPayTabView(
-                    network: platformState.currentNetwork,
-                    selectedTab: selectedTab
-                )
-                .accessibilityIdentifier("dashpay.tab")
-                .tabItem {
-                    Label("DashPay", systemImage: "person.2.fill")
+                    // Tab 4: DashPay — first-class contacts / requests /
+                    // payments surface. The root-tab
+                    // selection binding lets its empty states
+                    // deep-link to the Wallets / Identities tabs.
+                    DashPayTabView(
+                        network: platformState.currentNetwork,
+                        selectedTab: selectedTab
+                    )
+                    .accessibilityIdentifier("dashpay.tab")
+                    .tabItem {
+                        Label("DashPay", systemImage: "person.2.fill")
+                    }
+                    .tag(RootTab.dashpay)
+
+                    // Tab 5: Settings (Platform section + Contracts, which
+                    // moved here from its own tab so the bar shows 5 tabs
+                    // directly instead of collapsing into iOS's "More").
+                    SettingsView()
+                        .tabItem {
+                            Label("Settings", systemImage: "gearshape")
+                        }
+                        .tag(RootTab.settings)
                 }
-                .tag(RootTab.dashpay)
-
-                // Tab 5: Settings (Platform section + Contracts, which
-                // moved here from its own tab so the bar shows 5 tabs
-                // directly instead of collapsing into iOS's "More").
-                SettingsView()
-                    .tabItem {
-                        Label("Settings", systemImage: "gearshape")
-                    }
-                    .tag(RootTab.settings)
-            }
-            .overlay(alignment: .top) {
-                // The sync indicator depends on `walletManager.spvProgress`,
-                // which publishes on a fast cadence while syncing. Reading
-                // it directly in `ContentView.body` would subscribe the
-                // whole `TabView` to every progress tick, re-creating each
-                // tab's content (and any sheet it presents) several times a
-                // second — which tears down a pushed drill-down and
-                // dismisses sheets presented from it (e.g. the
-                // document-create flow). Isolating the volatile observation
-                // in this leaf keeps the tab content stable; only the
-                // overlay re-renders on progress.
-                GlobalSyncIndicatorOverlay(isSyncTab: selectedTab.wrappedValue == .sync)
+                .overlay(alignment: .top) {
+                    // The sync indicator depends on `walletManager.spvProgress`,
+                    // which publishes on a fast cadence while syncing. Reading
+                    // it directly in `ContentView.body` would subscribe the
+                    // whole `TabView` to every progress tick, re-creating each
+                    // tab's content (and any sheet it presents) several times a
+                    // second — which tears down a pushed drill-down and
+                    // dismisses sheets presented from it (e.g. the
+                    // document-create flow). Isolating the volatile observation
+                    // in this leaf keeps the tab content stable; only the
+                    // overlay re-renders on progress.
+                    GlobalSyncIndicatorOverlay(isSyncTab: selectedTab.wrappedValue == .sync)
+                }
             }
             .onAppear { checkForOrphanMnemonic() }
             .onChange(of: persistentWallets.count) { _, _ in
+                checkForOrphanMnemonic()
+            }
+            // The app moved onto a rebuilt SDK, for example to a devnet whose
+            // address was missing when a recovery failed: offer it again.
+            .onChange(of: platformState.walletScopedServicesRebindTick) { _, _ in
                 checkForOrphanMnemonic()
             }
             .alert(recoverAlertTitle, isPresented: $showRecoverAlert) {
@@ -201,6 +215,14 @@ struct ContentView: View {
             } message: { message in
                 Text(message)
             }
+            // Failures reported through `AppState.showError`, for example an
+            // SPV stop, SDK build or wallet-manager move that failed while
+            // Options rebuilt the SDK.
+            .alert("Error", isPresented: $platformState.showError) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(platformState.errorMessage)
+            }
         }
     }
 
@@ -241,6 +263,11 @@ struct ContentView: View {
         orphanEntries.count <= 1 ? "Delete" : "Delete All"
     }
 
+    /// The devnet address saved in Settings.
+    private static var devnetQuorumURL: String? {
+        UserDefaults.standard.string(forKey: "platformQuorumURL")
+    }
+
     /// Detect keychain mnemonics with no matching `PersistentWallet`
     /// row and prime the recovery flow. Runs once per launch after
     /// the first tab becomes visible. Subsequent `persistentWallets`
@@ -253,12 +280,14 @@ struct ContentView: View {
         let storage = WalletStorage()
         let keychainIds = (try? storage.listWalletIdsWithMnemonic()) ?? []
         let localIds = Set(persistentWallets.map(\.walletId))
-        let orphans = keychainIds.filter { !localIds.contains($0) }
+        let orphans = devnetAddressWait.offerable(
+            keychainIds.filter { !localIds.contains($0) }, devnetQuorumURL: Self.devnetQuorumURL)
 
         guard !orphans.isEmpty else {
             // Nothing to do; mark the check done so we don't re-scan
-            // every time a wallet is added/removed mid-session.
-            orphanCheckDone = true
+            // every time a wallet is added/removed mid-session. A wallet
+            // still waiting for its devnet's address keeps the check open.
+            orphanCheckDone = devnetAddressWait.isEmpty
             return
         }
 
@@ -287,7 +316,7 @@ struct ContentView: View {
 
     /// Run the auth + re-derivation pipeline for the user's choices.
     /// All wallets with `samePinCode == true` collapse into a single
-    /// `LAContext.evaluatePolicy` call; everything else gets its own
+    /// `runAuthPrompt` call; everything else gets its own
     /// prompt. A cancel / policy failure on the shared prompt aborts
     /// the shared group and bounces to the keep/delete decision; a
     /// failure on a per-wallet prompt skips just that wallet.
@@ -312,7 +341,7 @@ struct ContentView: View {
         // errors returned from `recoverWallet`) accumulate here so the
         // user sees every problem at the end rather than the last one
         // overwriting earlier messages.
-        var perWalletFailures: [String] = []
+        var perWalletFailures: [WalletRecoveryFailure] = []
 
         if !shared.isEmpty {
             let reason = shared.count == 1
@@ -379,17 +408,14 @@ struct ContentView: View {
             case .failed(let detail):
                 let entryFailure = "\(entry.displayName): \(detail)"
                 SDKLogger.error("Recovery: auth failed — \(entryFailure)")
-                perWalletFailures.append(entryFailure)
+                perWalletFailures.append(WalletRecoveryFailure(entryFailure))
                 continue
             }
         }
         if !perWalletFailures.isEmpty {
             // One combined prompt at the end, joining every wallet's
             // failure into one message so none get lost.
-            let prefix = perWalletFailures.count == 1
-                ? "Recovery failed: "
-                : "Recovery failed for \(perWalletFailures.count) wallets:\n"
-            let combined = prefix + perWalletFailures.joined(separator: "\n")
+            let combined = WalletRecoveryFailure.message(for: perWalletFailures)
             SDKLogger.error("Recovery: aggregated failures — \(combined)")
             recoveryError = combined
         }
@@ -399,7 +425,13 @@ struct ContentView: View {
         // stay queued — the next `checkForOrphanMnemonic()` (after
         // `persistentWallets` reactivity fires) will re-arm the
         // alert with the trimmed set.
-        orphanEntries.removeAll { recovered.contains($0.walletId) }
+        // A wallet whose devnet has no address leaves the set too: it would
+        // only fail again, and the alert would stand in the way of Settings.
+        // `checkForOrphanMnemonic()` offers it again once the address is set,
+        // or at the next launch.
+        orphanEntries.removeAll {
+            recovered.contains($0.walletId) || devnetAddressWait.contains($0.walletId)
+        }
         orphanCheckDone = false
         if !orphanEntries.isEmpty {
             // Small defer so the sheet dismiss has time to settle
@@ -418,38 +450,30 @@ struct ContentView: View {
         case failed(String)
     }
 
-    /// Single LAContext-backed system prompt. Maps every cancel /
-    /// policy / error path to a typed outcome so callers can decide
-    /// whether to abort or skip.
+    /// Single system prompt through `DeviceOwnerAuthentication`, mapped
+    /// to a typed outcome so callers can decide whether to abort or skip.
+    /// A cancelled prompt is the user bailing, so it maps to `.denied`.
     private func runAuthPrompt(reason: String) async -> AuthOutcome {
-        let context = LAContext()
-        context.localizedCancelTitle = "Cancel"
-        var policyError: NSError?
-        guard context.canEvaluatePolicy(
-            .deviceOwnerAuthentication,
-            error: &policyError
-        ) else {
-            return .unavailable(policyError?.localizedDescription ?? "unknown")
-        }
-        do {
-            let authorized = try await context.evaluatePolicy(
-                .deviceOwnerAuthentication,
-                localizedReason: reason
-            )
-            return authorized ? .authorized : .denied
-        } catch {
-            return .failed(error.localizedDescription)
+        switch await DeviceOwnerAuthentication.authorize(reason: reason) {
+        case .authorized:
+            return .authorized
+        case .cancelled:
+            return .denied
+        case .unavailable(let detail):
+            return .unavailable(detail)
+        case .failed(let detail):
+            return .failed(detail)
         }
     }
 
     /// Read the keychain mnemonic + metadata for `entry`, then
     /// re-create the wallet. Returns `nil` on success or the
-    /// failure message on failure. The caller aggregates failures
+    /// failure on failure. The caller aggregates failures
     /// across multiple recoveries — relying on `recoveryError`
     /// (a single `String?`) loses every error but the last when a
     /// multi-wallet recovery has more than one failure.
     @MainActor
-    private func recoverWallet(entry: OrphanWalletEntry) async -> String? {
+    private func recoverWallet(entry: OrphanWalletEntry) async -> WalletRecoveryFailure? {
         let storage = WalletStorage()
         let mnemonic: String
         do {
@@ -458,7 +482,7 @@ struct ContentView: View {
             let message = "\"\(entry.displayName)\": failed to read stored mnemonic — "
                 + error.localizedDescription
             SDKLogger.error("Recovery: \(message)")
-            return message
+            return WalletRecoveryFailure(message)
         }
 
         // Re-fetch metadata at recovery time rather than relying on
@@ -495,12 +519,19 @@ struct ContentView: View {
         // changing the user's currently visible network.
         let recoveryManager: PlatformWalletManager
         do {
-            recoveryManager = try walletManagerStore.backgroundManager(for: restoredNetwork)
+            recoveryManager = try await walletManagerStore.backgroundManager(for: restoredNetwork)
         } catch {
-            let message = "\"\(entry.displayName)\" (\(restoredNetwork.displayName)): "
-                + "failed to prepare wallet manager — \(error.localizedDescription)"
-            SDKLogger.error("Recovery: \(message) (raw: \(error))")
-            return message
+            let failure = WalletRecoveryFailure(
+                walletName: entry.displayName,
+                network: restoredNetwork,
+                devnetQuorumURL: Self.devnetQuorumURL,
+                error: error
+            )
+            SDKLogger.error("Recovery: \(failure.text) (raw: \(error))")
+            if failure.needsDevnetAddress {
+                devnetAddressWait.add(entry.walletId)
+            }
+            return failure
         }
 
         do {
@@ -516,6 +547,9 @@ struct ContentView: View {
                 name: restoredName,
                 birthHeight: restoredBirthHeight ?? 0
             )
+            // The wallet may have used more post-quantum addresses than it
+            // derived now.
+            recoveryManager.p2pqkhDiscoveryCoordinator.startSearch(walletId: managed.walletId)
             let walletIdMatch = managed.walletId
             let descriptor = FetchDescriptor<PersistentWallet>(
                 predicate: #Predicate { $0.walletId == walletIdMatch }
@@ -565,7 +599,7 @@ struct ContentView: View {
             let message = "\"\(entry.displayName)\" (\(restoredNetwork.displayName)): "
                 + error.localizedDescription
             SDKLogger.error("Recovery: createWallet failed — \(message) (raw: \(error))")
-            return message
+            return WalletRecoveryFailure(message)
         }
     }
 

@@ -10,6 +10,7 @@ x-default-logging: &default-logging
 services:
   core_insight:
     image: ${CORE_INSIGHT_DOCKER_IMAGE:?err}
+    pull_policy: never
     labels:
       org.dashmate.service.title: "Core Insight API"
     restart: unless-stopped

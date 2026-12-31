@@ -1,3 +1,4 @@
+pub mod emergency_switch_vote;
 pub mod resource_vote;
 pub mod yes_no_vote;
 
@@ -5,6 +6,7 @@ pub mod yes_no_vote;
 use crate::serialization::JsonConvertible;
 #[cfg(feature = "value-conversion")]
 use crate::serialization::ValueConvertible;
+use crate::voting::votes::emergency_switch_vote::EmergencySwitchVote;
 use crate::voting::votes::resource_vote::accessors::v0::ResourceVoteGettersV0;
 use crate::voting::votes::resource_vote::ResourceVote;
 use crate::voting::votes::yes_no_vote::accessors::v0::YesNoVoteGettersV0;
@@ -47,6 +49,9 @@ pub enum Vote {
     /// A vote on a yes/no poll (protocol version 15). Appended: the bincode discriminant is
     /// the variant position.
     YesNoVote(YesNoVote),
+    /// An evonode's flip of an emergency switch, or its withdrawal (protocol version 16).
+    /// Appended: the bincode discriminant is the variant position.
+    EmergencySwitchVote(EmergencySwitchVote),
 }
 
 // Manual impl because Vote is a flat enum (not versioned V0/V1).
@@ -62,7 +67,8 @@ impl Default for Vote {
 impl Vote {
     /// The prefunded balance the votes on this vote's poll are paid from. A yes/no vote names
     /// its poll by id, and a yes/no poll's balance has the poll's id
-    /// (`YesNoVotePoll::specialized_balance_id`).
+    /// (`YesNoVotePoll::specialized_balance_id`). A vote on an emergency switch is paid
+    /// from no fund: it is free.
     pub fn specialized_balance_id(
         &self,
         platform_version: &PlatformVersion,
@@ -72,10 +78,12 @@ impl Vote {
                 .vote_poll()
                 .specialized_balance_id(platform_version),
             Vote::YesNoVote(yes_no_vote) => Ok(Some(yes_no_vote.vote_poll_id())),
+            Vote::EmergencySwitchVote(_) => Ok(None),
         }
     }
 
-    /// The id of the poll this vote answers. A yes/no vote carries it.
+    /// The id of the poll this vote answers. A yes/no vote carries it. A vote on an emergency
+    /// switch answers no poll, and asking for one is an error.
     pub fn vote_poll_unique_id(
         &self,
         platform_version: &PlatformVersion,
@@ -85,6 +93,9 @@ impl Vote {
                 resource_vote.vote_poll().unique_id(platform_version)
             }
             Vote::YesNoVote(yes_no_vote) => Ok(yes_no_vote.vote_poll_id()),
+            Vote::EmergencySwitchVote(_) => Err(ProtocolError::VoteError(
+                "a vote on an emergency switch answers no vote poll".to_string(),
+            )),
         }
     }
 }

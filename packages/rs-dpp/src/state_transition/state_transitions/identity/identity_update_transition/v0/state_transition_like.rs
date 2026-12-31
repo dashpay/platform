@@ -38,12 +38,14 @@ impl StateTransitionLike for IdentityUpdateTransitionV0 {
         vec![self.identity_id]
     }
 
-    /// We want things to be unique based on the nonce, so we don't add the transition type
+    /// Deduplicates concurrent updates for the same identity and target revision so at most one
+    /// update per `(identity_id, revision)` can sit in the mempool even across distinct nonces.
+    /// Uses a `-rev-` tag so it cannot collide with nonce-keyed transitions of other kinds.
     fn unique_identifiers(&self) -> Vec<String> {
         vec![format!(
-            "{}-{:x}",
+            "{}-rev-{:x}",
             BASE64_STANDARD.encode(self.identity_id),
-            self.nonce
+            self.revision
         )]
     }
 }

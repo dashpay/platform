@@ -13,9 +13,7 @@
 //! prove what the plan names, and the SDK's verifiers rebuild the path query
 //! from the same plan, so the two cannot read one request differently; a
 //! client refuses before sending what the plan refuses, in the server's
-//! words. The planners read no version table, so every protocol version
-//! that serves a proved sum or average plans the same proof for the same
-//! request.
+//! words. Both planners apply the active version's index rules.
 
 use super::index_picker::{
     find_range_summable_index_for_where_clauses, find_summable_index_for_where_clauses,
@@ -93,6 +91,7 @@ impl DriveDocumentSumQuery<'_> {
         order_clauses: &[OrderClause],
         limit: Option<u32>,
         max_query_limit: Option<u16>,
+        platform_version: &PlatformVersion,
     ) -> Result<SumProofPlan<'a>, Error> {
         let left_to_right = order_clauses.first().map(|c| c.ascending).unwrap_or(true);
         let range_index = || {
@@ -101,6 +100,7 @@ impl DriveDocumentSumQuery<'_> {
                 where_clauses,
                 sum_property,
                 resolved_time_ranges,
+                platform_version,
             )
             .ok_or_else(|| {
                 Error::Query(QuerySyntaxError::WhereClauseOnNonIndexedProperty(
@@ -158,6 +158,7 @@ impl DriveDocumentSumQuery<'_> {
                     where_clauses,
                     sum_property,
                     resolved_time_ranges,
+                    platform_version,
                 )
                 .map(SumProofPlan::PointLookup)
                 .ok_or_else(|| {
@@ -200,6 +201,7 @@ impl DriveDocumentSumQuery<'_> {
                     where_clauses,
                     sum_property,
                     resolved_time_ranges,
+                    platform_version,
                 )
                 .ok_or_else(|| {
                     Error::Query(QuerySyntaxError::WhereClauseOnNonIndexedProperty(

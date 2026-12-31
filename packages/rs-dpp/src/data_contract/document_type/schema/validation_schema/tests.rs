@@ -5,7 +5,7 @@
 use super::*;
 use crate::tests::fixtures::get_dashpay_contract_fixture;
 #[cfg(feature = "validation")]
-use crate::validation::JsonSchemaValidator;
+use crate::validation::crate_reference::JsonSchemaValidator;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
@@ -376,7 +376,17 @@ pub(super) fn generated_schema(
         insert("multipleOf", cases.pick(&divisors));
     }
     if cases.chance(10) {
-        insert("enum", json!([cases.pick(values), cases.pick(values)]));
+        // Now and then an enum long enough to be looked up rather than scanned
+        let members: Vec<serde_json::Value> = if cases.chance(30) {
+            values
+                .iter()
+                .filter(|_| cases.chance(70))
+                .cloned()
+                .collect()
+        } else {
+            vec![cases.pick(values), cases.pick(values)]
+        };
+        insert("enum", serde_json::Value::Array(members));
     }
     if cases.chance(8) {
         insert("const", cases.pick(values));
@@ -456,4 +466,221 @@ pub(super) fn generated_schema(
         insert("additionalItems", json!(false));
     }
     serde_json::Value::Object(schema)
+}
+
+/// Every pattern a validation schema holds, at its root and in every schema a `$ref` reaches.
+#[cfg(feature = "validation")]
+fn held_patterns(schema: &ValidationSchema) -> BTreeSet<String> {
+    let mut patterns = BTreeSet::new();
+    let mut nodes: Vec<&SchemaNode> = vec![&schema.root];
+    nodes.extend(schema.references.values().map(|node| node.as_ref()));
+    while let Some(node) = nodes.pop() {
+        if let Some(pattern) = node.string.as_deref().and_then(|s| s.pattern.as_ref()) {
+            patterns.insert(pattern.clone());
+        }
+        if let Some(object) = node.object.as_deref() {
+            nodes.extend(object.properties.iter().flatten().map(|(_, node)| node));
+        }
+        if let Some(array) = node.array.as_deref() {
+            nodes.extend(array.items.as_deref());
+            nodes.extend(array.contains.as_deref());
+        }
+    }
+    patterns
+}
+
+/// Every pattern the `regex` crate compiles also passes the syntax check a native validator
+/// is built with, so a type whose patterns registration compiled is built alike by a node
+/// reading it back. Checked over every pattern of every contract corpus document type, each of
+/// which compiles under the crate's default size limit, and over generated patterns.
+#[cfg(feature = "validation")]
+#[test]
+fn should_parse_every_pattern_that_compiles() {
+    use crate::serialization::PlatformDeserializableWithPotentialValidationFromVersionedStructureTrusted;
+    use platform_value::string_encoding::{decode, Encoding};
+
+    let platform_version = PlatformVersion::latest();
+    let mut corpus_patterns = 0;
+    for line in include_str!("../../../../../tests/fixtures/contract_corpus/mainnet.jsonl")
+        .lines()
+        .chain(include_str!("../../../../../tests/fixtures/contract_corpus/testnet.jsonl").lines())
+    {
+        let line: serde_json::Value =
+            serde_json::from_str(line).expect("expected a JSON corpus line");
+        let bytes = decode(
+            line["data"].as_str().expect("expected contract bytes"),
+            Encoding::Base64,
+        )
+        .expect("expected base64 contract bytes");
+        let contract = DataContract::versioned_deserialize_trusted(&bytes, false, platform_version)
+            .expect("expected a corpus contract to load");
+        for name in contract.document_types().keys() {
+            let schema = contract
+                .document_type_validation_schema(name, platform_version)
+                .expect("expected the validation schema");
+            for pattern in held_patterns(&schema) {
+                assert!(
+                    validator_regex(&pattern).is_some(),
+                    "{} {name}: `{pattern}` does not compile",
+                    line["id"]
+                );
+                assert!(
+                    validator_regex_parses(&pattern),
+                    "{} {name}: `{pattern}` does not parse",
+                    line["id"]
+                );
+                corpus_patterns += 1;
+            }
+        }
+    }
+    assert!(corpus_patterns > 0, "expected the corpus to hold patterns");
+
+    let fragments = [
+        "a",
+        "b",
+        ".",
+        "^",
+        "$",
+        "|",
+        "*",
+        "+",
+        "?",
+        "{2}",
+        "{2,}",
+        "{2,1}",
+        "{,3}",
+        "{",
+        "}",
+        "(",
+        ")",
+        "(?:",
+        "(?i)",
+        "(?-u)",
+        "(?-u:\\xFF)",
+        "(?-u:.)",
+        "(?<n>x)",
+        "(?P<n>x)",
+        "[",
+        "]",
+        "[a-z]",
+        "[^0-9]",
+        "[\\d-z]",
+        "[[:alpha:]]",
+        "[a&&b]",
+        "[a--b]",
+        "-",
+        "\\",
+        "\\d",
+        "\\D",
+        "\\w",
+        "\\W",
+        "\\s",
+        "\\S",
+        "\\cA",
+        "\\cz",
+        "\\c1",
+        "\\c",
+        "\\b",
+        "\\B",
+        "\\A",
+        "\\z",
+        "\\Q",
+        "\\k<n>",
+        "\\1",
+        "\\101",
+        "\\x41",
+        "\\x{263A}",
+        "\\u0041",
+        "\\p{L}",
+        "\\pN",
+        "\\P{Lu}",
+        "\\p{Greek}",
+        "\\p{Foobar}",
+        "(?=a)",
+        "(?!a)",
+        "(?<=a)",
+    ];
+    let mut cases = Cases(0x5eed_0f9a_77e2_a5c3);
+    let (mut compiled, mut parsed_only, mut refused) = (0, 0, 0);
+    for _ in 0..5_000 {
+        let pattern: String = (0..=cases.below(6))
+            .map(|_| fragments[cases.below(fragments.len())])
+            .collect();
+        let parses = validator_regex_parses(&pattern);
+        if validator_regex(&pattern).is_some() {
+            assert!(parses, "`{pattern}` compiles but does not parse");
+            compiled += 1;
+        } else if parses {
+            parsed_only += 1;
+        } else {
+            refused += 1;
+        }
+    }
+    assert!(
+        compiled > 0 && parsed_only > 0 && refused > 0,
+        "expected every outcome: {compiled} compiled, {parsed_only} only parsed, {refused} \
+         neither"
+    );
+}
+
+/// Protocol versions 15 and 16 build a document type's validator with the one generation of
+/// the builder in two ways, each kept in its own slot of the type: protocol version 15
+/// refuses a `type` that names an integer type, which protocol version 16 reads. What one
+/// protocol version built and kept is never what the other reads, whichever asked first.
+#[cfg(feature = "validation")]
+#[test]
+fn should_keep_the_validator_of_each_protocol_version_apart_whichever_is_built_first() {
+    use crate::data_contract::config::DataContractConfig;
+    use crate::data_contract::serialized_version::v1::DataContractInSerializationFormatV1;
+    use platform_value::{platform_value, Identifier};
+
+    let latest = PlatformVersion::latest();
+    let version_15 = PlatformVersion::get(15).expect("expected protocol version 15");
+    let contract = || {
+        let format = DataContractInSerializationFormatV1 {
+            id: Identifier::new([5; 32]),
+            config: DataContractConfig::default_for_version(latest).expect("expected a config"),
+            version: 1,
+            owner_id: Identifier::new([6; 32]),
+            schema_defs: None,
+            document_schemas: [(
+                "note".to_string(),
+                platform_value!({
+                    "type": "object",
+                    "properties": { "count": { "type": "u8", "position": 0 } },
+                    "additionalProperties": false,
+                }),
+            )]
+            .into_iter()
+            .collect(),
+            created_at: None,
+            updated_at: None,
+            created_at_block_height: None,
+            updated_at_block_height: None,
+            created_at_epoch: None,
+            updated_at_epoch: None,
+            groups: Default::default(),
+            tokens: Default::default(),
+            keywords: Default::default(),
+            description: None,
+        };
+        DataContract::try_from_platform_versioned(format.into(), false, &mut vec![], latest)
+            .expect("expected the contract to build from its schemas")
+    };
+    let at = |contract: &DataContract, platform_version| {
+        contract
+            .document_type_validation_schema("note", platform_version)
+            .map(|schema| schema.root.clone())
+            .map_err(|error| error.to_string())
+    };
+
+    let first_at_15 = contract();
+    let refused = at(&first_at_15, version_15).expect_err("expected the name refused at 15");
+    let built = at(&first_at_15, latest).expect("expected the name read at 16");
+
+    let first_at_16 = contract();
+    assert_eq!(at(&first_at_16, latest).as_ref(), Ok(&built));
+    assert_eq!(at(&first_at_16, version_15), Err(refused));
+    // And asked again, each protocol version gives what it gave
+    assert_eq!(at(&first_at_15, latest), Ok(built));
 }

@@ -8,6 +8,7 @@ use crate::data_contract::document_type::property_constraints::{
     DocumentSystemValues, STORED_DOCUMENT_KEY,
 };
 use platform_value::platform_value;
+use platform_value::string_encoding::Encoding;
 
 /// A contract config keeping the lists named, moderated by the contract owner.
 fn config_keeping(banlist: bool, suspensions: bool, warnings: bool) -> DataContractConfig {
@@ -282,6 +283,30 @@ fn should_keep_the_condition_fixed_on_contract_update() {
             )),
             "expected {expected:?}, got: {:?}",
             result.errors
+        );
+    }
+}
+
+/// The condition says what a retracted document holds, judged on a barred owner's replace
+/// before anything reads who signs it: the actor, which an `immutable` condition reads from
+/// protocol version 16, is refused here.
+#[test]
+fn should_refuse_the_actor_in_the_condition() {
+    let author = Identifier::new([4; 32]).to_string(Encoding::Base58);
+    for full_validation in [false, true] {
+        expect_structure_error(
+            parse_with_config(
+                post_schema(
+                    platform_value!({ "allOf": [
+                        { "present": "deleted" },
+                        { "notEqual": ["$actorId", { "const": author.clone() }] }
+                    ] }),
+                    platform_value!({}),
+                ),
+                &config_keeping(true, false, false),
+                full_validation,
+            ),
+            "document type \"post\" retractedWhen reads $actorId",
         );
     }
 }

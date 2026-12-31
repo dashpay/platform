@@ -1,6 +1,7 @@
 use crate::data_contract::config::v0::DataContractConfigV0;
 use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
+use crate::data_contract::document_type::HeldSchemaDefs;
 
 use crate::data_contract::v0::DataContractV0;
 use crate::data_contract::v1::DataContractV1;
@@ -84,7 +85,7 @@ impl From<DataContract> for DataContractInSerializationFormatV0 {
                         .into_iter()
                         .map(|(key, document_type)| (key, document_type.schema_owned()))
                         .collect(),
-                    schema_defs,
+                    schema_defs: schema_defs.map(HeldSchemaDefs::into_schema_defs),
                 }
             }
         }
@@ -141,7 +142,7 @@ impl FromPlatformVersioned<DataContract> for DataContractInSerializationFormatV0
                         .into_iter()
                         .map(|(key, document_type)| (key, document_type.schema_owned()))
                         .collect(),
-                    schema_defs,
+                    schema_defs: schema_defs.map(HeldSchemaDefs::into_schema_defs),
                 }
             }
         }

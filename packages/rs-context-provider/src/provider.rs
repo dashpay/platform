@@ -1,4 +1,6 @@
 use crate::error::ContextProviderError;
+use crate::{ContextProviderMode, QuorumKeySource, SpvSourceSlot};
+use dpp::dashcore::sml::llmq_type::network::NetworkLLMQExt;
 use dpp::dashcore::Network;
 use dpp::data_contract::TokenConfiguration;
 use dpp::prelude::{CoreBlockHeight, DataContract, Identifier};
@@ -8,8 +10,9 @@ use std::{future::Future, ops::Deref, pin::Pin, sync::Arc};
 
 #[cfg(feature = "mocks")]
 use {
+    dpp::data_contract::accessors::v0::DataContractV0Getters,
     dpp::data_contract::serialized_version::DataContractInSerializationFormat, hex::ToHex,
-    std::io::ErrorKind,
+    std::collections::BTreeMap, std::io::ErrorKind, std::sync::Mutex,
 };
 
 /// Future returned by [ContextProvider::fetch_quorum_public_key].
@@ -19,6 +22,24 @@ use {
 /// the call without holding a guard across an await.
 pub type QuorumKeyFuture =
     Pin<Box<dyn Future<Output = Result<Option<[u8; 48]>, ContextProviderError>> + Send + 'static>>;
+
+/// The Core height at which Platform activated (its L1 locked height) on
+/// `network`.
+pub fn platform_activation_height(network: Network) -> CoreBlockHeight {
+    match network {
+        Network::Mainnet => 2_132_092,
+        Network::Testnet => 1_090_319,
+        Network::Devnet | Network::Regtest => 1,
+    }
+}
+
+/// Whether `quorum_type` is `network`'s Platform quorum type, the only
+/// quorum type whose key may verify Platform proofs. A proof names its own
+/// quorum type, and a quorum of a lower-threshold type must never vouch for
+/// Platform state.
+pub fn is_platform_quorum_type(network: Network, quorum_type: u32) -> bool {
+    quorum_type == u32::from(u8::from(network.platform_type()))
+}
 
 /// Interface between the Sdk and state of the application.
 ///
@@ -89,6 +110,10 @@ pub trait ContextProvider: Send + Sync {
 
     /// Fetches the public key for a specified quorum.
     ///
+    /// Report missing local history as [`ContextProviderError::QuorumHistoryNotCovered`].
+    /// The height comes from an unverified answer. Only the caller knows whether
+    /// the request can legitimately require a historical quorum.
+    ///
     /// # Arguments
     ///
     /// * `quorum_type`: The type of the quorum.
@@ -115,7 +140,7 @@ pub trait ContextProvider: Send + Sync {
     /// inside the synchronous lookup, fetch a key that is newer than its cache.
     ///
     /// The arguments come from a response that has not been verified yet. The
-    /// key must come from the provider's own trusted source, never from the
+    /// key must come from a source the provider itself trusts, never from the
     /// arguments, and the work done must stay bounded whatever they are.
     ///
     /// # Returns
@@ -126,8 +151,8 @@ pub trait ContextProvider: Send + Sync {
     /// * `Some(future)`, resolving to:
     ///   * `Ok(Some(key))`: the key, which `get_quorum_public_key` now returns
     ///     as well.
-    ///   * `Ok(None)`: the trusted source, asked after this call was made,
-    ///     answered and does not know this quorum.
+    ///   * `Ok(None)`: the provider's source, asked after this call was
+    ///     made, says it does not know this quorum.
     ///   * `Err(_)`: the provider could not find out, for example because its
     ///     trusted source was unreachable.
     fn fetch_quorum_public_key(
@@ -194,8 +219,67 @@ pub trait ContextProvider: Send + Sync {
         _core_chain_locked_height: u32,
     ) {
     }
+
+    /// The source this provider asks first for quorum keys right now, for
+    /// diagnostics: its only source, or, for a provider that switches between
+    /// sources, the one it would ask first now. A provider that falls back to
+    /// another source for a key the first cannot serve still reports the
+    /// first. For one that chooses by whether a published SPV client is
+    /// ready, a client that cannot say counts as not ready, so this reports
+    /// the trusted source then.
+    ///
+    /// The default, `None`, makes no claim. A provider wrapping another
+    /// forwards this, `policy_revision`, `set_quorum_mode` and
+    /// `spv_source_slot`, or the wrapped provider reads as one that says
+    /// nothing, reports no policy revision, has no mode and no SPV slot.
+    fn quorum_source(&self) -> Option<QuorumKeySource> {
+        None
+    }
+
+    /// A revision of which quorum keys this provider accepts to authenticate
+    /// proofs, so a caller can tell whether a proof verified earlier was
+    /// authenticated under the quorum-key policy now in force. It never
+    /// decreases, and increases on every change, such as every
+    /// [`set_quorum_mode`](Self::set_quorum_mode) that changes the mode, so
+    /// the sum of a provider's and its delegates' revisions is one too. It
+    /// never blocks.
+    ///
+    /// It covers quorum keys only. The data contracts and token
+    /// configurations a provider serves can change without it moving, so a
+    /// result read through them must not be reused on its strength.
+    ///
+    /// The default, `None`, makes no claim, and no earlier result may be
+    /// reused. A provider opts in only when it can report every change,
+    /// including those of the providers it delegates quorum lookups to. An
+    /// SPV client published into an [`SpvSourceSlot`] is not tracked: it must
+    /// serve only SPV-verified keys. Neither is a choice between sources
+    /// within one mode, such as Auto moving from the trusted provider to an
+    /// SPV client that became ready.
+    fn policy_revision(&self) -> Option<u64> {
+        None
+    }
+
+    /// Change which source later quorum lookups use, on a provider that
+    /// switches between sources at run time.
+    ///
+    /// The default refuses with [`ContextProviderError::Config`]: a provider
+    /// with a single source has no mode.
+    fn set_quorum_mode(&self, mode: ContextProviderMode) -> Result<(), ContextProviderError> {
+        Err(ContextProviderError::Config(format!(
+            "the context provider has no quorum mode to set to {mode:?}"
+        )))
+    }
+
+    /// The slot an SPV client publishes this provider's quorum keys into, if
+    /// it takes them from one. The default, `None`, takes none.
+    fn spv_source_slot(&self) -> Option<Arc<SpvSourceSlot>> {
+        None
+    }
 }
 
+/// For pointers to a provider, such as `Arc<dyn ContextProvider>`: `as_ref`
+/// must always borrow the same provider, since the SDK checks `network` and
+/// `requires_proofs` once, at install, and `policy_revision` is forwarded.
 impl<C: AsRef<dyn ContextProvider> + Send + Sync> ContextProvider for C {
     fn get_data_contract(
         &self,
@@ -256,6 +340,22 @@ impl<C: AsRef<dyn ContextProvider> + Send + Sync> ContextProvider for C {
     ) {
         self.as_ref()
             .core_height_verified(quorum_type, quorum_hash, core_chain_locked_height)
+    }
+
+    fn quorum_source(&self) -> Option<QuorumKeySource> {
+        self.as_ref().quorum_source()
+    }
+
+    fn policy_revision(&self) -> Option<u64> {
+        self.as_ref().policy_revision()
+    }
+
+    fn set_quorum_mode(&self, mode: ContextProviderMode) -> Result<(), ContextProviderError> {
+        self.as_ref().set_quorum_mode(mode)
+    }
+
+    fn spv_source_slot(&self) -> Option<Arc<SpvSourceSlot>> {
+        self.as_ref().spv_source_slot()
     }
 }
 
@@ -330,6 +430,27 @@ where
         let lock = self.lock().expect("lock poisoned");
         lock.core_height_verified(quorum_type, quorum_hash, core_chain_locked_height)
     }
+
+    fn quorum_source(&self) -> Option<QuorumKeySource> {
+        let lock = self.lock().expect("lock poisoned");
+        lock.quorum_source()
+    }
+
+    /// `None`: the provider inside can be replaced without the revision
+    /// changing.
+    fn policy_revision(&self) -> Option<u64> {
+        None
+    }
+
+    fn set_quorum_mode(&self, mode: ContextProviderMode) -> Result<(), ContextProviderError> {
+        let lock = self.lock().expect("lock poisoned");
+        lock.set_quorum_mode(mode)
+    }
+
+    fn spv_source_slot(&self) -> Option<Arc<SpvSourceSlot>> {
+        let lock = self.lock().expect("lock poisoned");
+        lock.spv_source_slot()
+    }
 }
 
 /// A trait that provides a function that can be used to look up a [DataContract] by its [Identifier].
@@ -362,10 +483,15 @@ impl<C: ContextProvider + ?Sized> DataContractProvider for C {
 /// Mock ContextProvider that can read quorum keys from files.
 ///
 /// Use [dash_sdk::SdkBuilder::with_dump_dir()] to generate quorum keys files.
+///
+/// It keeps the data contracts registered with it and resolves them afterwards, as a
+/// provider with a known-contracts cache does, so code that gives a provider the contract a
+/// proof is read with behaves under the mock as it does under a real provider.
 #[cfg(feature = "mocks")]
 #[derive(Debug)]
 pub struct MockContextProvider {
     quorum_keys_dir: Option<std::path::PathBuf>,
+    registered_contracts: Mutex<BTreeMap<Identifier, Arc<DataContract>>>,
 }
 
 #[cfg(feature = "mocks")]
@@ -381,7 +507,16 @@ impl MockContextProvider {
     pub fn new() -> Self {
         Self {
             quorum_keys_dir: None,
+            registered_contracts: Mutex::new(BTreeMap::new()),
         }
+    }
+
+    /// The contract registered under `id`, if one was.
+    fn registered_contract(&self, id: &Identifier) -> Option<Arc<DataContract>> {
+        self.registered_contracts
+            .lock()
+            .ok()
+            .and_then(|contracts| contracts.get(id).cloned())
     }
 
     /// Set the directory where quorum keys are stored.
@@ -401,6 +536,10 @@ impl Default for MockContextProvider {
 
 #[cfg(feature = "mocks")]
 impl ContextProvider for MockContextProvider {
+    fn policy_revision(&self) -> Option<u64> {
+        Some(0)
+    }
+
     /// Mock implementation of [ContextProvider] that returns keys from files saved on disk.
     ///
     /// Use [dash_sdk::SdkBuilder::with_dump_dir()] to generate quorum keys files.
@@ -443,6 +582,10 @@ impl ContextProvider for MockContextProvider {
         data_contract_id: &Identifier,
         platform_version: &PlatformVersion,
     ) -> Result<Option<Arc<DataContract>>, ContextProviderError> {
+        // A contract registered with the provider comes before the files.
+        if let Some(contract) = self.registered_contract(data_contract_id) {
+            return Ok(Some(contract));
+        }
         let path = match &self.quorum_keys_dir {
             Some(p) => p,
             None => return Err(ContextProviderError::Config("dump dir not set".to_string())),
@@ -488,6 +631,18 @@ impl ContextProvider for MockContextProvider {
         Ok(Some(Arc::new(dc)))
     }
 
+    /// Keeps `contract`, unless a contract of a higher version is held under its id.
+    fn register_data_contract(&self, contract: Arc<DataContract>) {
+        if let Ok(mut contracts) = self.registered_contracts.lock() {
+            let newer_is_held = contracts
+                .get(&contract.id())
+                .is_some_and(|held| held.version() > contract.version());
+            if !newer_is_held {
+                contracts.insert(contract.id(), contract);
+            }
+        }
+    }
+
     fn get_token_configuration(
         &self,
         _token_id: &Identifier,
@@ -527,6 +682,7 @@ mod tests {
     /// heights reported verified.
     #[derive(Default)]
     struct FetchingProvider {
+        revision: u64,
         calls: AtomicUsize,
         asked: Mutex<Option<(u32, [u8; 32], u32)>>,
         verified: Mutex<Vec<Verified>>,
@@ -575,6 +731,10 @@ mod tests {
             Ok(1)
         }
 
+        fn policy_revision(&self) -> Option<u64> {
+            Some(self.revision)
+        }
+
         fn network(&self) -> Option<Network> {
             Some(Network::Testnet)
         }
@@ -602,7 +762,10 @@ mod tests {
     /// would let the SDK accept a provider it must refuse.
     #[test]
     fn should_forward_provider_requirements_through_every_wrapper() {
-        let inner = Arc::new(FetchingProvider::default());
+        let inner = Arc::new(FetchingProvider {
+            revision: 7,
+            ..Default::default()
+        });
         let boxed: Arc<Box<dyn ContextProvider>> =
             Arc::new(Box::new(Arc::clone(&inner)) as Box<dyn ContextProvider>);
         let mutex = std::sync::Mutex::new(Arc::clone(&inner));
@@ -611,6 +774,37 @@ mod tests {
             assert_eq!(provider.network(), Some(Network::Testnet));
             assert!(provider.requires_proofs());
         }
+        assert_eq!(inner.policy_revision(), Some(7));
+        assert_eq!(boxed.policy_revision(), Some(7));
+    }
+
+    #[test]
+    fn should_report_no_policy_revision_through_a_mutex_without_locking_it() {
+        let mutex = Arc::new(Mutex::new(FetchingProvider::default()));
+        let held = mutex.lock().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let reader = {
+            let mutex = Arc::clone(&mutex);
+            std::thread::spawn(move || tx.send(mutex.policy_revision()).unwrap())
+        };
+        let revision = rx.recv_timeout(std::time::Duration::from_secs(5));
+        drop(held);
+        reader.join().unwrap();
+        assert_eq!(revision, Ok(None));
+    }
+
+    /// A provider that does not say where its quorum keys come from is
+    /// reported as custom, has no mode to change and no SPV slot: the FFI
+    /// must not present it as trusted, nor claim a mode change it ignored.
+    #[test]
+    fn should_report_no_quorum_source_mode_or_slot_by_default() {
+        let provider = FetchingProvider::default();
+        assert_eq!(provider.quorum_source(), None);
+        assert!(matches!(
+            provider.set_quorum_mode(ContextProviderMode::Spv),
+            Err(ContextProviderError::Config(_))
+        ));
+        assert!(provider.spv_source_slot().is_none());
     }
 
     /// The proof verifier reports verified heights through the same

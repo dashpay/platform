@@ -72,8 +72,7 @@ final class AddressPoolBulkFetchTests: XCTestCase {
     private func entry(
         _ address: String,
         index: Int,
-        isUsed: Bool = false,
-        balance: UInt64 = 0
+        isUsed: Bool = false
     ) -> PlatformWalletPersistenceHandler.CoreAddressEntrySnapshot {
         .init(
             address: address,
@@ -82,7 +81,6 @@ final class AddressPoolBulkFetchTests: XCTestCase {
             poolTypeTag: 0,
             addressIndex: UInt32(index),
             isUsed: isUsed,
-            balance: balance,
             derivationPath: "m/44'/1'/0'/0/\(index)"
         )
     }
@@ -93,14 +91,19 @@ final class AddressPoolBulkFetchTests: XCTestCase {
         let context = ModelContext(container)
         let tx = PersistentTransaction(txid: Data(repeating: seed, count: 32), transactionData: Data())
         context.insert(tx)
-        context.insert(PersistentTxo(transaction: tx, vout: 0, amount: 1_000, address: address))
+        let coin = PersistentTxo(transaction: tx, vout: 0, amount: 1_000, address: address)
+        coin.walletId = walletId
+        context.insert(coin)
         try context.save()
     }
 
     private func seedCoreAddressRow(in container: ModelContainer, address: String) throws {
         let context = ModelContext(container)
-        context.insert(PersistentCoreAddress(
-            address: address, poolTypeTag: 0, addressIndex: 0, derivationPath: "m/0", isUsed: false))
+        let row = PersistentCoreAddress(
+            address: address, poolTypeTag: 0, addressIndex: 0, derivationPath: "m/0", isUsed: false,
+            walletId: walletId)
+        context.insert(row)
+        row.account = try XCTUnwrap(context.fetch(FetchDescriptor<PersistentAccount>()).first)
         try context.save()
     }
 
@@ -150,11 +153,12 @@ final class AddressPoolBulkFetchTests: XCTestCase {
         let context = ModelContext(container)
         for i in 0..<2_000 {
             context.insert(PersistentCoreAddress(
-                address: coreAddress(i), poolTypeTag: 0, addressIndex: UInt32(i), derivationPath: "m/\(i)"))
+                address: coreAddress(i), poolTypeTag: 0, addressIndex: UInt32(i), derivationPath: "m/\(i)",
+                walletId: walletId))
         }
         try context.save()
         context.insert(PersistentCoreAddress(
-            address: "staged", poolTypeTag: 0, addressIndex: 0, derivationPath: "m/s"))
+            address: "staged", poolTypeTag: 0, addressIndex: 0, derivationPath: "m/s", walletId: walletId))
 
         let keys = (0..<2_000).map(coreAddress) + ["staged", "missing"]
         func fetchAll(includePending: Bool) throws -> Set<String> {

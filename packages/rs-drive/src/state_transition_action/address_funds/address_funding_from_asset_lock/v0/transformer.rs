@@ -6,6 +6,7 @@ use dpp::consensus::ConsensusError;
 use dpp::fee::Credits;
 use dpp::platform_value::Bytes36;
 use dpp::prelude::AddressNonce;
+use dpp::state_transition::StateTransitionWitnessSigned;
 use dpp::state_transition::signable_bytes_hasher::SignableBytesHasher;
 use dpp::state_transition::state_transitions::address_funds::address_funding_from_asset_lock_transition::v0::AddressFundingFromAssetLockTransitionV0;
 use std::collections::BTreeMap;
@@ -47,6 +48,7 @@ impl AddressFundingFromAssetLockTransitionActionV0 {
             asset_lock_value_to_be_consumed,
             asset_lock_outpoint: Bytes36::new(asset_lock_outpoint.into()),
             inputs_with_remaining_balance,
+            input_public_keys_to_store: value.public_keys_to_store(),
             input_contributions_total,
             outputs: outputs.clone(),
             fee_strategy: fee_strategy.clone(),

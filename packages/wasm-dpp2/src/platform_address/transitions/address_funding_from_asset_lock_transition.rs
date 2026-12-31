@@ -25,7 +25,7 @@ export interface AddressFundingFromAssetLockTransitionOptions {
     assetLockProof: AssetLockProof;
     inputs: PlatformAddressInput[];
     outputs: PlatformAddressOutput[];
-    feeStrategy?: FeeStrategyStep[];
+    feeStrategy?: Array<FeeStrategyStep | FeeStrategyStepObject>;
     userFeeIncrease?: number;
 }
 

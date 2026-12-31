@@ -1,8 +1,6 @@
 #![allow(clippy::field_reassign_with_default)]
 
-//! `WalletStorageError::is_transient` + `error_kind_str` exhaustiveness,
-//! plus the boundary mapping of `FlushRetryable` into
-//! `PersistenceError::Backend`.
+//! `WalletStorageError::is_transient` + `error_kind_str` exhaustiveness.
 //!
 //! The check is a wildcard-free `match` with one arm per variant (no
 //! `_`), so a new `WalletStorageError` variant fails to compile here
@@ -11,10 +9,8 @@
 
 use std::path::PathBuf;
 
-use platform_wallet::changeset::PersistenceError;
 use platform_wallet_storage::sqlite::error::AutoBackupOperation;
 use platform_wallet_storage::sqlite::util::safe_cast::SafeCastTarget;
-use platform_wallet_storage::InsecureAncestor;
 use platform_wallet_storage::WalletStorageError;
 use rusqlite::{Error as SqlErr, ErrorCode};
 
@@ -137,9 +133,8 @@ fn core_transaction_mismatch_display_uses_domain_height_labels() {
 /// One representative sample per `WalletStorageError` variant.
 ///
 /// The samples are passed through a wildcard-free `match` below; the
-/// compiler enforces every variant is named. `Sqlite(_)` and the
-/// `FlushRetryable` retry path are split into their classified
-/// sub-cases (busy / locked / non-retryable) inside the body.
+/// compiler enforces every variant is named. `Sqlite(_)` is split
+/// into its classified sub-cases (busy / locked / non-retryable) inside the body.
 fn samples() -> Vec<WalletStorageError> {
     vec![
         WalletStorageError::Io(std::io::Error::other("boom")),
@@ -172,10 +167,6 @@ fn samples() -> Vec<WalletStorageError> {
         WalletStorageError::AutoBackupDirUnwritable {
             dir: PathBuf::from("/nope"),
             source: std::io::Error::other("nope"),
-        },
-        WalletStorageError::InsecureParentDir {
-            ancestor: PathBuf::from("/opt/dash"),
-            reason: InsecureAncestor::WritableWithoutSticky { mode: 0o777 },
         },
         WalletStorageError::WalletNotFound {
             wallet_id: [0u8; 32],
@@ -212,6 +203,19 @@ fn samples() -> Vec<WalletStorageError> {
             blob_txid: "22".repeat(32),
             typed_height: Some(100),
             blob_height: Some(101),
+        },
+        WalletStorageError::TransactionBodyConflict {
+            wallet_id: [0x33; 32],
+            txid: dashcore::Txid::from_byte_array([0x44; 32]),
+        },
+        WalletStorageError::UnknownWalletNetwork {
+            wallet_id: [0x33; 32],
+            label: "moonnet".into(),
+        },
+        WalletStorageError::NetAmountOverflow {
+            wallet_id: [0x33; 32],
+            txid: dashcore::Txid::from_byte_array([0x44; 32]),
+            value: i128::from(u64::MAX) * 2,
         },
         WalletStorageError::BlobTooLarge {
             len_bytes: 32 * 1024 * 1024,
@@ -262,6 +266,10 @@ fn samples() -> Vec<WalletStorageError> {
         WalletStorageError::AddressDecode {
             source: dashcore::address::Error::UnrecognizedScript,
         },
+        WalletStorageError::PlatformAddressRecipientsDecode {
+            source: platform_wallet::changeset::PlatformAddressRecipients::from_bytes(&[])
+                .expect_err("empty bytes"),
+        },
         WalletStorageError::AccountRegistrationEntryMismatch,
         WalletStorageError::ProviderKeyAccountEntryMismatch,
         WalletStorageError::ProviderKeyAccountConflict {
@@ -271,10 +279,18 @@ fn samples() -> Vec<WalletStorageError> {
             account_type: "provider_platform",
             address_index: 0,
         },
+        WalletStorageError::P2pqkhAddressConflict {
+            account_index: 0,
+            address_index: 0,
+        },
         // BincodeEncode / BincodeDecode / HashDecode / ConsensusCodec
         // need real upstream errors; omitted but covered by their arms.
         WalletStorageError::BlobDecode {
             reason: "bad shape",
+        },
+        WalletStorageError::UnknownBlobFormat {
+            column: "identities.entry_format",
+            format: 2,
         },
         WalletStorageError::BackupDestinationExists {
             path: PathBuf::from("/x"),
@@ -301,16 +317,6 @@ fn samples() -> Vec<WalletStorageError> {
             position: 0,
             expected: key_wallet::managed_account::address_pool::AddressPoolType::External,
             found: key_wallet::managed_account::address_pool::AddressPoolType::Internal,
-        },
-        WalletStorageError::FlushRetryable {
-            wallet_id: [0xAB; 32],
-            source: SqlErr::SqliteFailure(
-                rusqlite::ffi::Error {
-                    code: ErrorCode::DatabaseBusy,
-                    extended_code: rusqlite::ffi::SQLITE_BUSY,
-                },
-                Some("busy".into()),
-            ),
         },
         WalletStorageError::ReadOnlyRecoveryMode { operation: "store" },
         WalletStorageError::RehydrationEnsureDerivedFailed { index: 45 },
@@ -353,6 +359,15 @@ fn samples() -> Vec<WalletStorageError> {
         WalletStorageError::DatabasePathIsSymlink {
             path: PathBuf::from("/tmp/wallet.db"),
         },
+        WalletStorageError::CommitUnsettled {
+            source: SqlErr::SqliteFailure(
+                rusqlite::ffi::Error {
+                    code: ErrorCode::SystemIoFailure,
+                    extended_code: rusqlite::ffi::SQLITE_IOERR_FSYNC,
+                },
+                None,
+            ),
+        },
     ]
 }
 
@@ -378,7 +393,6 @@ fn tc_p2_005_is_transient_table() {
                 _ => (false, "sqlite_other"),
             },
             WalletStorageError::Sqlite(_) => (false, "sqlite_other"),
-            WalletStorageError::FlushRetryable { .. } => (true, "flush_retryable"),
             WalletStorageError::Io(_) => (false, "io"),
             WalletStorageError::Migration(_) => (false, "migration"),
             WalletStorageError::IntegrityCheckFailed { .. } => (false, "integrity_check_failed"),
@@ -394,7 +408,6 @@ fn tc_p2_005_is_transient_table() {
             WalletStorageError::AutoBackupDirUnwritable { .. } => {
                 (false, "auto_backup_dir_unwritable")
             }
-            WalletStorageError::InsecureParentDir { .. } => (false, "insecure_parent_dir"),
             WalletStorageError::WalletNotFound { .. } => (false, "wallet_not_found"),
             WalletStorageError::WalletIdMismatch { .. } => (false, "wallet_id_mismatch"),
             WalletStorageError::LockPoisoned => (false, "lock_poisoned"),
@@ -405,9 +418,13 @@ fn tc_p2_005_is_transient_table() {
             WalletStorageError::BincodeEncode { .. } => (false, "bincode_encode"),
             WalletStorageError::BincodeDecode { .. } => (false, "bincode_decode"),
             WalletStorageError::BlobDecode { .. } => (false, "blob_decode"),
+            WalletStorageError::UnknownBlobFormat { .. } => (false, "unknown_blob_format"),
             WalletStorageError::HashDecode { .. } => (false, "hash_decode"),
             WalletStorageError::ConsensusCodec { .. } => (false, "consensus_codec"),
             WalletStorageError::AddressDecode { .. } => (false, "address_decode"),
+            WalletStorageError::PlatformAddressRecipientsDecode { .. } => {
+                (false, "platform_address_recipients_decode")
+            }
             WalletStorageError::BackupDestinationExists { .. } => {
                 (false, "backup_destination_exists")
             }
@@ -436,6 +453,11 @@ fn tc_p2_005_is_transient_table() {
             WalletStorageError::CoreTransactionEntryMismatch { .. } => {
                 (false, "core_transaction_entry_mismatch")
             }
+            WalletStorageError::TransactionBodyConflict { .. } => {
+                (false, "transaction_body_conflict")
+            }
+            WalletStorageError::UnknownWalletNetwork { .. } => (false, "unknown_wallet_network"),
+            WalletStorageError::NetAmountOverflow { .. } => (false, "net_amount_overflow"),
             WalletStorageError::BlobTooLarge { .. } => (false, "blob_too_large"),
             WalletStorageError::ForeignKeysNotEnforced => (false, "foreign_keys_not_enforced"),
             WalletStorageError::JournalModeNotApplied { .. } => (false, "journal_mode_not_applied"),
@@ -458,6 +480,7 @@ fn tc_p2_005_is_transient_table() {
                 (false, "provider_key_account_conflict")
             }
             WalletStorageError::TypedPoolKeyConflict { .. } => (false, "typed_pool_key_conflict"),
+            WalletStorageError::P2pqkhAddressConflict { .. } => (false, "p2pqkh_address_conflict"),
             WalletStorageError::MissingAccount { .. } => {
                 (false, "missing_account_registration_entry")
             }
@@ -493,6 +516,7 @@ fn tc_p2_005_is_transient_table() {
                 (false, "empty_pool_address_script")
             }
             WalletStorageError::DatabasePathIsSymlink { .. } => (false, "database_path_is_symlink"),
+            WalletStorageError::CommitUnsettled { .. } => (false, "sqlite_commit_unsettled"),
         }
     }
 
@@ -511,56 +535,4 @@ fn tc_p2_005_is_transient_table() {
             err.error_kind_str()
         );
     }
-}
-
-/// `FlushRetryable` flowing through the `From` impl into
-/// `PersistenceError::Backend { kind, source }`: the outer
-/// `Display` carries the variant markers ops grep for, and the typed
-/// source chain still reaches the inner rusqlite payload (consumers
-/// downcast or `Error::source`-walk to get there).
-#[test]
-fn tc_p2_010_boundary_error_mapping() {
-    let err = WalletStorageError::FlushRetryable {
-        wallet_id: [0xAB; 32],
-        source: rusqlite::Error::SqliteFailure(
-            rusqlite::ffi::Error {
-                code: ErrorCode::DatabaseBusy,
-                extended_code: rusqlite::ffi::SQLITE_BUSY,
-            },
-            Some("database is locked".into()),
-        ),
-    };
-    let pe: PersistenceError = err.into();
-    let source = match pe {
-        PersistenceError::Backend { source, .. } => source,
-        other => panic!("expected Backend {{ .. }}, got {other:?}"),
-    };
-    let outer = source.to_string();
-    assert!(
-        outer.contains("FlushRetryable"),
-        "missing FlushRetryable variant marker: {outer}"
-    );
-    assert!(
-        outer.contains("flush failed transiently"),
-        "missing FlushRetryable display body: {outer}"
-    );
-    assert!(
-        outer.contains("abab"),
-        "missing wallet_id hex prefix: {outer}"
-    );
-
-    // Walk the typed source chain to the inner rusqlite payload: the
-    // source is `Box<dyn Error + Send + Sync>`, so the chain is preserved
-    // structurally, not just stringified.
-    let mut chain = String::new();
-    let mut cur: Option<&(dyn std::error::Error + 'static)> = source.source();
-    while let Some(e) = cur {
-        chain.push_str(&e.to_string());
-        chain.push('\n');
-        cur = e.source();
-    }
-    assert!(
-        chain.contains("database is locked"),
-        "inner source text missing from chain walk: {chain}"
-    );
 }

@@ -15,6 +15,8 @@ pub mod public_keys;
 pub mod resolve;
 
 #[cfg(test)]
+mod absent_test;
+#[cfg(test)]
 mod resolve_test;
 
 // Re-export main functions for convenient access

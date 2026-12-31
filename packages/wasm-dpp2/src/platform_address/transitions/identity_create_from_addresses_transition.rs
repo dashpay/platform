@@ -28,7 +28,7 @@ export interface IdentityCreateFromAddressesTransitionOptions {
     publicKeys: IdentityPublicKeyInCreation[];
     inputs: PlatformAddressInput[];
     output?: PlatformAddressOutput;
-    feeStrategy?: FeeStrategyStep[];
+    feeStrategy?: Array<FeeStrategyStep | FeeStrategyStepObject>;
     userFeeIncrease?: number;
 }
 

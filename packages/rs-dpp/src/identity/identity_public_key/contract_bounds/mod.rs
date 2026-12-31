@@ -1,5 +1,7 @@
 #[cfg(feature = "state-transitions")]
 use crate::contract_group::ContractGroupMember;
+#[cfg(feature = "state-transitions")]
+use crate::data_contract::TokenContractPosition;
 use crate::identifier::Identifier;
 use crate::identity::identity_public_key::contract_bounds::ContractBounds::{
     ContractGroup, SingleContract, SingleContractDocumentType,
@@ -10,6 +12,8 @@ use crate::serialization::JsonConvertible;
 use crate::serialization::ValueConvertible;
 #[cfg(feature = "state-transitions")]
 use crate::state_transition::batch_transition::batched_transition::document_transition::DocumentTransitionV0Methods;
+#[cfg(feature = "state-transitions")]
+use crate::state_transition::batch_transition::batched_transition::share_transition::ShareTransitionV0Methods;
 #[cfg(feature = "state-transitions")]
 use crate::state_transition::batch_transition::batched_transition::token_transition::TokenTransitionV0Methods;
 #[cfg(feature = "state-transitions")]
@@ -217,6 +221,49 @@ impl ContractBounds {
         }
     }
 
+    /// What authorizing an operation on the token at `token_contract_position` of the contract
+    /// `contract_id` with a key carrying these bounds needs: the rule
+    /// [`Self::check_batched_transition`] applies to a token transition, for a client that
+    /// picks a key before it builds one. Token operations are contract-wide, so a document-type
+    /// bound never covers them; a contract group bound is answered by state.
+    #[cfg(feature = "state-transitions")]
+    pub fn check_token_operation(
+        &self,
+        contract_id: Identifier,
+        token_contract_position: TokenContractPosition,
+    ) -> BatchedTransitionBoundsCheck {
+        match self {
+            SingleContract { id } if *id == contract_id => BatchedTransitionBoundsCheck::Allowed,
+            SingleContract { .. } | SingleContractDocumentType { .. } => {
+                BatchedTransitionBoundsCheck::Denied
+            }
+            ContractGroup { id } => BatchedTransitionBoundsCheck::RequiresContractGroupMembership {
+                contract_group_id: *id,
+                contract_id,
+                member: ContractGroupMember::Token(token_contract_position),
+            },
+        }
+    }
+
+    /// What authorizing a fee share transition of the contract `contract_id` with a key carrying
+    /// these bounds needs: the rule [`Self::check_batched_transition`] applies to a fee share
+    /// transition, for a client that picks a key before it builds one. A fee share transition
+    /// is contract-wide, as a token operation is: a key bound to the whole contract covers it
+    /// and a document-type bound never does. A contract group has documents and tokens as
+    /// members and no fee shares, so a group bound covers none, and no state is asked.
+    #[cfg(feature = "state-transitions")]
+    pub fn check_fee_share_operation(
+        &self,
+        contract_id: Identifier,
+    ) -> BatchedTransitionBoundsCheck {
+        match self {
+            SingleContract { id } if *id == contract_id => BatchedTransitionBoundsCheck::Allowed,
+            SingleContract { .. } | SingleContractDocumentType { .. } | ContractGroup { .. } => {
+                BatchedTransitionBoundsCheck::Denied
+            }
+        }
+    }
+
     /// What authorizing `transition` with a key carrying these bounds needs. Consensus uses this
     /// to authorize a batch signed by a contract-bound AUTHENTICATION key. Token operations are
     /// contract-wide, so a document-type bound never covers them. A contract group bound is
@@ -233,9 +280,6 @@ impl ContractBounds {
             (SingleContract { id }, BatchedTransitionRef::Document(document)) => {
                 allowed_if(document.data_contract_id() == *id)
             }
-            (SingleContract { id }, BatchedTransitionRef::Token(token)) => {
-                allowed_if(token.data_contract_id() == *id)
-            }
             (
                 SingleContractDocumentType {
                     id,
@@ -246,7 +290,6 @@ impl ContractBounds {
                 document.data_contract_id() == *id
                     && document.document_type_name() == document_type_name.as_str(),
             ),
-            (SingleContractDocumentType { .. }, BatchedTransitionRef::Token(_)) => Denied,
             (ContractGroup { id }, BatchedTransitionRef::Document(document)) => {
                 RequiresContractGroupMembership {
                     contract_group_id: *id,
@@ -256,12 +299,17 @@ impl ContractBounds {
                     ),
                 }
             }
-            (ContractGroup { id }, BatchedTransitionRef::Token(token)) => {
-                RequiresContractGroupMembership {
-                    contract_group_id: *id,
-                    contract_id: token.data_contract_id(),
-                    member: ContractGroupMember::Token(token.base().token_contract_position()),
-                }
+            // A token operation is judged by the one rule clients also ask before building one.
+            (_, BatchedTransitionRef::Token(token)) => self.check_token_operation(
+                token.data_contract_id(),
+                token.base().token_contract_position(),
+            ),
+            // A fee share transition is judged by the one rule clients also ask before
+            // building one. The rule is the one this arm had written out: only its place
+            // changed, and a batch carrying a fee share item is decoded from protocol version
+            // 16 only.
+            (_, BatchedTransitionRef::Share(share)) => {
+                self.check_fee_share_operation(share.data_contract_id())
             }
         }
     }
@@ -575,13 +623,14 @@ mod tests {
 }
 
 #[cfg(all(test, feature = "state-transitions"))]
-mod batched_transition_tests {
+pub(crate) mod batched_transition_tests {
     use super::{BatchedTransitionBoundsCheck, ContractBounds};
     use crate::contract_group::ContractGroupMember;
     use crate::identifier::Identifier;
     use crate::state_transition::batch_transition::batched_transition::{
         document_create_transition::DocumentCreateTransitionV0,
         document_delete_transition::DocumentDeleteTransitionV0,
+        document_erase_transition::DocumentEraseTransitionV0,
         document_index_only_delete_transition::DocumentIndexOnlyDeleteTransitionV0,
         document_purchase_transition::DocumentPurchaseTransitionV0,
         document_replace_transition::DocumentReplaceTransitionV0,
@@ -590,9 +639,11 @@ mod batched_transition_tests {
         token_transfer_transition::TokenTransferTransitionV0, BatchedTransitionRef,
         DocumentTransition, TokenTransition,
     };
+    use crate::state_transition::batch_transition::batched_transition::token_transition_action_type::TokenTransitionActionTypeGetter;
+    use std::collections::BTreeSet;
 
     // Default transitions target contract [0; 32] and the empty document type name.
-    fn documents() -> Vec<DocumentTransition> {
+    pub(crate) fn documents() -> Vec<DocumentTransition> {
         vec![
             DocumentTransition::Create(DocumentCreateTransitionV0::default().into()),
             DocumentTransition::Replace(DocumentReplaceTransitionV0::default().into()),
@@ -603,10 +654,12 @@ mod batched_transition_tests {
             DocumentTransition::Transfer(DocumentTransferTransitionV0::default().into()),
             DocumentTransition::UpdatePrice(DocumentUpdatePriceTransitionV0::default().into()),
             DocumentTransition::Purchase(DocumentPurchaseTransitionV0::default().into()),
+            DocumentTransition::Erase(DocumentEraseTransitionV0::default().into()),
         ]
     }
 
-    fn tokens() -> Vec<TokenTransition> {
+    /// One transition per token action; `should_list_every_token_action` keeps it complete.
+    pub(crate) fn tokens() -> Vec<TokenTransition> {
         vec![
             TokenTransition::Burn(Default::default()),
             TokenTransition::Mint(Default::default()),
@@ -619,6 +672,13 @@ mod batched_transition_tests {
             TokenTransition::ConfigUpdate(Default::default()),
             TokenTransition::DirectPurchase(Default::default()),
             TokenTransition::SetPriceForDirectPurchase(Default::default()),
+            TokenTransition::Shield(Default::default()),
+            TokenTransition::Unshield(Default::default()),
+            TokenTransition::ShieldedTransfer(Default::default()),
+            TokenTransition::MintToPool(Default::default()),
+            TokenTransition::BurnFromPool(Default::default()),
+            TokenTransition::ClaimToPool(Default::default()),
+            TokenTransition::DirectPurchaseToPool(Default::default()),
         ]
     }
 
@@ -719,5 +779,14 @@ mod batched_transition_tests {
                 "{token:?}"
             );
         }
+    }
+
+    #[test]
+    fn should_list_every_token_action() {
+        let actions: BTreeSet<String> = tokens()
+            .iter()
+            .map(|token| token.action_type().to_string())
+            .collect();
+        assert_eq!(actions.len(), 18, "{actions:?}");
     }
 }

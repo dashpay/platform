@@ -19,6 +19,8 @@ impl DriveHighLevelBatchOperationConverter for BatchedTransitionAction {
                 .into_high_level_batch_drive_operations(epoch, owner_id, platform_version),
             BatchedTransitionAction::TokenAction(token_action) => token_action
                 .into_high_level_batch_drive_operations(epoch, owner_id, platform_version),
+            BatchedTransitionAction::ShareAction(share_action) => share_action
+                .into_high_level_batch_drive_operations(epoch, owner_id, platform_version),
             BatchedTransitionAction::BumpIdentityDataContractNonce(
                 bump_identity_contract_nonce_action,
             ) => bump_identity_contract_nonce_action

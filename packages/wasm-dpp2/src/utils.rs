@@ -1,7 +1,7 @@
 use crate::error::{WasmDppError, WasmDppResult};
+use crate::serialization::js_input_to_platform_value;
 use dpp::platform_value::Value;
 use js_sys::{Array, Error as JsError, Function, Map, Object, Reflect};
-use serde_json::Value as JsonValue;
 use std::collections::BTreeMap;
 use std::convert::TryInto;
 use wasm_bindgen::convert::{RefFromWasmAbi, RefMutFromWasmAbi};
@@ -85,20 +85,17 @@ impl JsMapExt for Map {
     }
 }
 
-/// Extension trait for converting JsValue to serde/platform values
+/// Extension trait for converting a value a caller wrote in JavaScript to platform values:
+/// a `bigint` stays an integer and a `Uint8Array` stays bytes, see
+/// [`js_input_to_platform_value`].
 pub trait ToSerdeJSONExt {
-    fn with_serde_to_json_value(&self) -> WasmDppResult<JsonValue>;
     fn with_serde_to_platform_value(&self) -> WasmDppResult<Value>;
     fn with_serde_to_platform_value_map(&self) -> WasmDppResult<BTreeMap<String, Value>>;
 }
 
 impl ToSerdeJSONExt for JsValue {
-    fn with_serde_to_json_value(&self) -> WasmDppResult<JsonValue> {
-        crate::serialization::js_value_to_json(self)
-    }
-
     fn with_serde_to_platform_value(&self) -> WasmDppResult<Value> {
-        Ok(self.with_serde_to_json_value()?.into())
+        js_input_to_platform_value(self)
     }
 
     fn with_serde_to_platform_value_map(&self) -> WasmDppResult<BTreeMap<String, Value>> {
@@ -335,6 +332,34 @@ pub fn try_from_options_mut<T: RefMutFromWasmAbi<Abi = u32>>(
 
     let ptr = wasm_ptr_of_js_val(&value, class_name)?;
     Ok(unsafe { T::ref_mut_from_abi(ptr) })
+}
+
+/// [`try_from_options_mut`] for an optional property: `Ok(None)` when it is undefined or null.
+///
+/// The property is read once, so the object borrowed is the one checked, and an error reading
+/// it (a throwing getter) is returned rather than taken as an absent property.
+///
+/// # Example
+///
+/// ```ignore
+/// if let Some(mut signer) =
+///     try_from_options_optional_mut::<PlatformAddressSignerWasm>(&options, "signer", "PlatformAddressSigner")?
+/// {
+///     signer.add_key(&key)?;
+/// }
+/// ```
+pub fn try_from_options_optional_mut<T: RefMutFromWasmAbi<Abi = u32>>(
+    options: &JsValue,
+    property_name: &str,
+    class_name: &str,
+) -> WasmDppResult<Option<T::Anchor>> {
+    let value = read_property(options, property_name)?;
+    if value.is_undefined() || value.is_null() {
+        return Ok(None);
+    }
+
+    let ptr = wasm_ptr_of_js_val(&value, class_name)?;
+    Ok(Some(unsafe { T::ref_mut_from_abi(ptr) }))
 }
 
 /// Extract an optional property from a JS object and convert it using TryFrom.

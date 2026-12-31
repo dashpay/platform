@@ -1,4 +1,5 @@
 import https from 'https';
+import os from 'os';
 import semver from 'semver';
 
 const MAX_REQUEST_TIMEOUT = 5000;
@@ -186,6 +187,21 @@ const parseVersionFromTagName = (tagName) => {
   return normalizedVersion;
 };
 
+/**
+ * Report whether an IPv4 address is assigned to a network interface of this host
+ *
+ * Loopback addresses are left out: a request sent from one cannot reach a remote host.
+ *
+ * @param {string} ip
+ * @returns {boolean}
+ */
+const isLocalAddress = (ip) => Object.values(os.networkInterfaces())
+  .flat()
+  .some((networkInterface) => Boolean(networkInterface)
+    && networkInterface.family === 'IPv4'
+    && !networkInterface.internal
+    && networkInterface.address === ip);
+
 const insightURLs = {
   testnet: 'https://testnet-insight.dashevo.org/insight-api',
   mainnet: 'https://insight.dash.org/insight-api',
@@ -283,6 +299,13 @@ export default {
         method: 'GET',
         family: 4, // Force IPv4
       };
+
+      // mnowatch.org answers INVALID_IP when the request comes from an address other than
+      // validateIp, so on a host with several IPv4 addresses the request has to leave from
+      // the node's own one. Behind NAT that address is not local and nothing is bound.
+      if (ip && isLocalAddress(ip)) {
+        options.localAddress = ip;
+      }
 
       return new Promise((resolve, reject) => {
         const req = https.request(options, (res) => {

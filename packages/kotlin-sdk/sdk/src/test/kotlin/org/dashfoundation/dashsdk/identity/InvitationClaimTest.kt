@@ -1,6 +1,9 @@
 package org.dashfoundation.dashsdk.identity
 
 import kotlinx.coroutines.test.runTest
+import org.dashfoundation.dashsdk.errors.DashSdkError
+import org.dashfoundation.dashsdk.errors.PaymentDelivery
+import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.dashfoundation.dashsdk.ffi.IdentityRegistrationNativeResult
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -23,7 +26,7 @@ class InvitationClaimTest {
         var capturedIndex = -1
         var capturedNow = 0L
         val registration = IdentityRegistration(
-            claimInvitationNative = ClaimInvitationNativeCall { _, uri, index, _, _, now ->
+            claimInvitationNative = ClaimInvitationNativeCall { _, uri, index, _, _, now, _ ->
                 capturedUri = uri
                 capturedIndex = index
                 capturedNow = now
@@ -53,16 +56,30 @@ class InvitationClaimTest {
     fun `claim frees the handle when native result validation fails`() = runTest {
         val destroyed = mutableListOf<Long>()
         val registration = IdentityRegistration(
-            claimInvitationNative = ClaimInvitationNativeCall { _, _, _, _, _, _ ->
+            claimInvitationNative = ClaimInvitationNativeCall { _, _, _, _, _, _, _ ->
                 IdentityRegistrationNativeResult(ByteArray(31), 91L)
             },
             destroyManagedIdentity = destroyed::add,
+            handbackFailure = { what, cause ->
+                DashSdkError.fromNative(
+                    DashSDKException(
+                        code = DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 5,
+                        message = what,
+                        consensusError = null,
+                        paymentDelivery = PaymentDelivery.MAYBE_SENT,
+                    ),
+                ).also { it.addSuppressed(cause) }
+            },
         )
 
         val failure = runCatching {
             registration.claimInvitation(1, "dashpay://invite?x", 4, keySet(4), 2)
         }
-        assertTrue(failure.exceptionOrNull() is IllegalStateException)
+        // The identity is registered: a result Kotlin cannot read carries
+        // Rust's handback class, and the handle is still freed.
+        val error = failure.exceptionOrNull() as DashSdkError
+        assertEquals(PaymentDelivery.MAYBE_SENT, error.delivery)
+        assertTrue(error.suppressed.single() is IllegalStateException)
         assertEquals(listOf(91L), destroyed)
     }
 
@@ -70,7 +87,7 @@ class InvitationClaimTest {
     fun `claim rejects a key set derived for a different slot before JNI`() = runTest {
         var called = false
         val registration = IdentityRegistration(
-            claimInvitationNative = ClaimInvitationNativeCall { _, _, _, _, _, _ ->
+            claimInvitationNative = ClaimInvitationNativeCall { _, _, _, _, _, _, _ ->
                 called = true
                 IdentityRegistrationNativeResult(ByteArray(32), 1)
             },

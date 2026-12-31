@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import contextlib
 import copy
+import io
+import json
 import sys
 import tempfile
 import unittest
@@ -133,12 +136,192 @@ class SdkParityManifestTest(unittest.TestCase):
 
         checker.validate_manifest(manifest, self.repo_root)
 
-    def test_stale_generated_summary_is_rejected(self) -> None:
-        summary_path = self.repo_root / "summary.md"
-        summary_path.write_text("stale\n", encoding="utf-8")
+    def _host(self, manifest: dict, host: str) -> dict:
+        return manifest["capabilities"][0]["hosts"][host]
 
-        with self.assertRaisesRegex(checker.ManifestError, "summary is stale"):
-            checker.check_summary(summary_path, checker.render_summary(self.manifest))
+    def test_caller_is_optional_and_leaves_the_summary_unchanged(self) -> None:
+        # Rows written before the field have no caller; they stay valid while
+        # their callers are filled in, and recording one changes no count.
+        manifest = copy.deepcopy(self.manifest)
+        self._host(manifest, "swift")["caller"] = "@dashevo/react-native-sdk"
+
+        checker.validate_manifest(self.manifest, self.repo_root)
+        checker.validate_manifest(manifest, self.repo_root)
+
+        self.assertEqual(
+            checker.render_summary(manifest), checker.render_summary(self.manifest)
+        )
+
+    def test_caller_is_accepted_beside_a_partial_example_app(self) -> None:
+        # A partial screen may leave some of a capability's calls to a host
+        # wallet, so the field is allowed whenever the app is not supported.
+        manifest = copy.deepcopy(self.manifest)
+        kotlin = self._host(manifest, "kotlin")
+        kotlin.update(
+            {
+                "sdk": "partial",
+                "example_app": "partial",
+                "reason": "The fixture's example app shows part of the capability.",
+                "caller": "An outside host wallet that reads the value before a send.",
+            }
+        )
+        manifest["capabilities"][0]["verification"].append(
+            {"host": "kotlin", "kind": "manual", "file": "tests/plan.md", "id": "CAP-01"}
+        )
+
+        checker.validate_manifest(manifest, self.repo_root)
+
+    def test_caller_rejects_null(self) -> None:
+        # Absent already means "none recorded"; null would be a second way to
+        # say it.
+        manifest = copy.deepcopy(self.manifest)
+        self._host(manifest, "swift")["caller"] = None
+
+        with self.assertRaisesRegex(checker.ManifestError, r"hosts\.swift\.caller: expected a non-empty string"):
+            checker.validate_manifest(manifest, self.repo_root)
+
+    def test_caller_rejects_an_empty_or_blank_string(self) -> None:
+        for caller in ("", "   ", "\n\t"):
+            with self.subTest(caller=caller):
+                manifest = copy.deepcopy(self.manifest)
+                self._host(manifest, "swift")["caller"] = caller
+
+                with self.assertRaisesRegex(checker.ManifestError, "expected a non-empty string"):
+                    checker.validate_manifest(manifest, self.repo_root)
+
+    def test_caller_rejects_a_value_that_is_not_a_string(self) -> None:
+        for caller in (["@dashevo/react-native-sdk"], {"name": "x"}, 1, True):
+            with self.subTest(caller=caller):
+                manifest = copy.deepcopy(self.manifest)
+                self._host(manifest, "swift")["caller"] = caller
+
+                with self.assertRaisesRegex(checker.ManifestError, "expected a non-empty string"):
+                    checker.validate_manifest(manifest, self.repo_root)
+
+    def test_caller_rejects_a_host_whose_sdk_bridges_nothing(self) -> None:
+        not_applicable = {
+            "sdk": "not-applicable",
+            "example_app": "not-applicable",
+            "restart": "not_applicable",
+            "reason": None,
+        }
+        for status, host_update in (("unsupported", {}), ("not-applicable", not_applicable)):
+            with self.subTest(sdk=status):
+                manifest = copy.deepcopy(self.manifest)
+                kotlin = self._host(manifest, "kotlin")
+                kotlin.update(host_update)
+                checker.validate_manifest(manifest, self.repo_root)
+                kotlin["caller"] = "@dashevo/react-native-sdk"
+
+                with self.assertRaisesRegex(
+                    checker.ManifestError,
+                    rf"hosts\.kotlin\.caller: sdk is '{status}', so there is no bridge",
+                ):
+                    checker.validate_manifest(manifest, self.repo_root)
+
+    def test_caller_rejects_a_host_whose_example_app_is_supported(self) -> None:
+        manifest = copy.deepcopy(self.manifest)
+        swift = self._host(manifest, "swift")
+        swift["example_app"] = "supported"
+        checker.validate_manifest(manifest, self.repo_root)
+        swift["caller"] = "@dashevo/react-native-sdk"
+
+        with self.assertRaisesRegex(
+            checker.ManifestError,
+            r"hosts\.swift\.caller: example_app is 'supported', so the example app is the caller",
+        ):
+            checker.validate_manifest(manifest, self.repo_root)
+
+    def test_host_fields_stay_closed_beside_the_optional_caller(self) -> None:
+        misspelled = copy.deepcopy(self.manifest)
+        self._host(misspelled, "swift")["callers"] = "@dashevo/react-native-sdk"
+        with self.assertRaisesRegex(checker.ManifestError, r"hosts\.swift: unknown fields: callers"):
+            checker.validate_manifest(misspelled, self.repo_root)
+
+        missing = copy.deepcopy(self.manifest)
+        self._host(missing, "swift")["caller"] = "@dashevo/react-native-sdk"
+        del self._host(missing, "swift")["reason"]
+        with self.assertRaisesRegex(checker.ManifestError, r"hosts\.swift: missing fields: reason"):
+            checker.validate_manifest(missing, self.repo_root)
+
+    def _write_manifest(self, manifest: dict) -> None:
+        (self.repo_root / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+    def _run_main(self, *extra: str) -> tuple[int, str]:
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(io.StringIO()):
+            code = checker.main(
+                ["--repo-root", str(self.repo_root), "--manifest", "manifest.json", *extra]
+            )
+        return code, stdout.getvalue()
+
+    def test_check_mode_passes_without_a_committed_summary(self) -> None:
+        # Parallel PRs must not collide on a committed rendering: check mode
+        # validates the manifest alone and never reads or writes a summary.
+        self._write_manifest(self.manifest)
+
+        code, _ = self._run_main()
+
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            sorted(p.name for p in self.repo_root.iterdir()),
+            ["manifest.json", "src", "tests"],
+        )
+
+    def test_check_mode_rejects_an_invalid_manifest(self) -> None:
+        manifest = copy.deepcopy(self.manifest)
+        manifest["capabilities"][0]["hosts"]["kotlin"]["reason"] = None
+        self._write_manifest(manifest)
+
+        code, _ = self._run_main()
+
+        self.assertEqual(code, 1)
+
+    def test_rendered_summary_is_printed_for_the_job_summary(self) -> None:
+        # CI appends stdout to $GITHUB_STEP_SUMMARY, so stdout must be exactly
+        # the rendered Markdown with no status line mixed in.
+        self._write_manifest(self.manifest)
+
+        code, stdout = self._run_main("--print-summary")
+
+        self.assertEqual(code, 0)
+        self.assertEqual(stdout, checker.render_summary(self.manifest))
+
+    def test_print_summary_emits_nothing_for_an_invalid_manifest(self) -> None:
+        # Printing the summary must not weaken the gate: an invalid manifest
+        # still fails the step and leaves no partial rendering behind.
+        manifest = copy.deepcopy(self.manifest)
+        manifest["capabilities"][0]["hosts"]["kotlin"]["reason"] = None
+        self._write_manifest(manifest)
+
+        code, stdout = self._run_main("--print-summary")
+
+        self.assertEqual(code, 1)
+        self.assertEqual(stdout, "")
+
+    def test_write_summary_writes_the_rendering_to_the_given_path(self) -> None:
+        self._write_manifest(self.manifest)
+
+        code, _ = self._run_main("--write-summary", "out/summary.md")
+
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            (self.repo_root / "out/summary.md").read_text(encoding="utf-8"),
+            checker.render_summary(self.manifest),
+        )
+
+    def test_bare_write_summary_uses_the_git_ignored_default_path(self) -> None:
+        # The default path is listed in .gitignore so a local rendering cannot
+        # be committed by accident.
+        self._write_manifest(self.manifest)
+
+        code, _ = self._run_main("--write-summary")
+
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            (self.repo_root / checker.DEFAULT_SUMMARY).read_text(encoding="utf-8"),
+            checker.render_summary(self.manifest),
+        )
 
     def test_swift_example_app_test_rejects_swift_package_command(self) -> None:
         example_test = self.repo_root / "packages/swift-sdk/SwiftExampleApp/SwiftExampleAppTests"

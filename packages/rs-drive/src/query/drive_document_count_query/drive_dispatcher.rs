@@ -441,6 +441,7 @@ impl Drive {
                     &order_clauses,
                     request.limit,
                     Some(request.drive_config.max_query_limit),
+                    platform_version,
                 )?;
                 Ok(DocumentCountResponse::Proof(
                     self.execute_document_count_proof(

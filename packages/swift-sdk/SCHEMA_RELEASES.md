@@ -2,7 +2,7 @@
 
 SwiftData schemas become supported history when a build reaches App Store
 distribution. TestFlight uploads capture provenance and a synthetic SQLite
-fixture, but do not by themselves register a released schema. The accepted frozen V1 remains unchanged. Historical V2 is now reconstructed
+fixture, but do not by themselves register a released schema. The accepted frozen V1 keeps its stored shape and its fixture. Historical V2 is now reconstructed
 from `52e8d4ec68f0c772313fa1bbef223fb1eabbf1cc`; all 35 entity hashes and the
 model checksum match the observed App Store 9.0.2 database. Active models are
 V3. Other intermediate development shapes remain unsupported.
@@ -27,20 +27,86 @@ closed. Check internal devices still carrying that label before the next
 shape change and migrate or deliberately reset them then, rather than
 discovering them afterwards as failed opens.
 
+V7 adds the `PersistentTransactionAccounting` entity and the
+`PersistentWallet.transactionAccountingBackfilled` attribute (default `false`)
+through its lightweight V6 → V7 migration. Each accounting row, one per
+`(walletId, txid)`, holds the net amount, direction and fee `rs-platform-wallet`
+emitted for that wallet. Migrated stores start with no rows; at the first load
+of each wallet Rust reads back the wallet's transactions that lack a row
+(`on_load_core_history_for_accounting_fn`), fetches any funding transaction it
+needs through `on_get_core_tx_record_fn`, and writes the rows
+(`on_persist_transaction_accounting_fn`) and the marker
+(`on_persist_core_history_accounted_fn`) in one round. A transaction whose
+wallet-signed input Rust cannot resolve yet gets no row, and the round then
+writes no marker, so the next load reads the transactions still without a
+row again. A missing row means "not yet accounted", never zero. Once the
+marker is set, later loads skip the read. Deleting a wallet deletes its rows;
+deleting a transaction cascades to them.
+
+V7 also adds three optional attributes to `PersistentWallet`:
+`dashpayBackfillFloor`, `dashpayBackfillRewoundFrom` and
+`dashpayBackfillCovered`. Together they hold Rust's record of the DashPay
+backfill, written by `on_persist_wallet_dashpay_backfill_fn` in the round that
+stores the lowered `syncedHeight` and handed back when the wallet is loaded, so
+a relaunch does not scan the same blocks again. Migrated rows start with `nil`,
+which hands back no record: the first launch scans once more and stores one.
+
+V7 also adds the identity to the uniqueness key of `PersistentDPNSName`:
+`(networkRaw, normalizedParentDomainName, normalizedLabel, identity)`. A name
+traded between two identities on the device has a row for each, the seller's
+kept as history and the buyer's owned. The new key contains the published V6
+one, so every migrated row is kept unchanged and none can collide. V6 kept only
+one side of such a trade, and the migration cannot restore the other.
+
+V7 also makes a Core address unique per account and a Platform address unique
+per wallet, instead of in the whole store: `PersistentCoreAddress` by
+`(walletId, address, account)`, `PersistentPlatformAddress` by
+`(address, walletId)` and `(addressHash, walletId)`. Testnet, devnet and regtest
+share address strings, so one phrase imported on two of them has the same
+addresses in two wallets. Within one wallet two accounts have the same ones when
+two of its identities are each other's DashPay contacts: the account one receives
+on and the account the other pays it from. The new keys contain the published
+ones, so every migrated row is kept and none can collide.
+
+The migration does not split a row two such accounts shared in V6. It stays with
+the account that wrote it last. The other account stores its own row, and takes
+over its coins, when Rust next sends that address for it.
+
+`PersistentCoreAddress.walletId` is a new column. `AddressRowUpgrade` runs at the
+end of every open and fills it from the row's account where it is still empty.
+It is not a custom migration stage because SwiftData labels the store V7 before
+`didMigrate` runs: a stage that throws or is killed would never run again. Before
+it fills the column, the same step repairs what V6 did to such wallets:
+
+- It gives a wallet back the Standard, CoinJoin and Platform payment rows another
+  wallet of its phrase took, and links each coin to its own wallet's row. Two
+  wallets are of one phrase when Rust renders the same extended public key for
+  their accounts; the stored network is not used.
+- It sets the height of every test network Platform balance to zero, which is
+  "unknown" to Rust, and drops the wallet's sync position. A row that changed
+  wallets kept the other network's balance, and a greater height kept a scan from
+  correcting it. The wallet's next Platform sync scans all its addresses and
+  replaces the balances; until then the stored ones stay. Mainnet rows are left
+  alone.
+
+It cannot restore rows already deleted with the other wallet, or rows of other
+account types, because nothing stored says which of their keys were used.
+
 The route decision is logged as `store_migration_route` with the validated
 `source_version`, `source_checksum` and one of `new-store`,
 `accepted-v1-to-v3`, `historical-v2-to-v3`, `previous-live-v2-current-shape`,
 `unsupported-v2`, `published-v3-to-v4`, `published-v4-to-v5`,
-`labelled-current-v5`, `ordinary-current-plan` or, from the
-bridge, `legacy-v1-bridge-to-v3`. Resolving a frozen schema's identity builds
-a temporary store, so it is memoized per process and consulted only where a
-label is undecidable without it (`1.0.0`, `2.0.0`); a `3.0.0` label takes the
-default plan without any probe, and a probe failure on the undecidable labels
-refuses the open with the probe's own error while leaving the store untouched.
+`published-v5-to-v6`, `published-v6-to-v7`, `labelled-current-v7`,
+`ordinary-current-plan` or, from the bridge, `legacy-v1-bridge-to-v3`.
+Resolving a frozen schema's identity builds a temporary store, so it is memoized
+per process and consulted only where a label is undecidable without it
+(`1.0.0`, `2.0.0`); a `3.0.0` label takes the default plan without any probe,
+and a probe failure on the undecidable labels refuses the open with the probe's
+own error while leaving the store untouched.
 
 ## Legacy stores before the release registry
 
-Frozen V1 and its fixture remain unchanged. They describe the accepted baseline,
+Frozen V1 keeps its stored shape, and its fixture remains unchanged. They describe the accepted baseline,
 but do not establish the exact schema shipped by the first App Store binary.
 Some older app sources created an unversioned `Schema(modelTypes)` and omitted
 the explicit migration plan; those databases still report version `1.0.0`.
@@ -246,6 +312,25 @@ standard Swift/Foundation names are assumed not to be shadowed by application
 types. It does not prove custom encoding or helper-method behavior, so native
 captured-store hash/index checks and code review remain required.
 
+A generated snapshot file keeps what a store depends on and nothing else: each
+model's stored properties as written (macros, type, optionality and default),
+its `#Index` and `#Unique` declarations, its initializers and the helpers they
+call. Value types a model stores inline are copied whole. Methods, computed
+properties and extensions are left out: no store depends on them.
+
+For a released version these never change: the stored shape, the fixture, the
+source commit and the registry entry. The generated text may change only with
+a change to `freeze_schema_models.py` that regenerates every version in the
+same pull request, and only while `DashReleasedSchemaTests` and
+`DashModelMigrationTests` still find each version equal to its fixture in
+checksum, entity hashes, SQLite indexes and archived model. The generator
+refuses a model it cannot reduce safely (a `@Transient` property, a property
+observer, a nested type, a conformance, an initializer in an extension). It
+keeps a helper an initializer reaches through `Self.`, `self.`, the model's
+name or a call. A helper an initializer reads only by its bare name is left
+out, and the snapshot then fails to compile. In both cases extend the
+generator; never edit a generated file.
+
 A released snapshot has its own namespace, for example `DashSchemaSnapshotV3`.
 It is not automatically registered alongside identical current models. When
 changing the structure after a release, explicitly register the historical
@@ -256,8 +341,8 @@ indexes associates another App Store version with the existing snapshot.
 If development changes while Apple reviews a build, freezing still uses the
 uploaded commit. CI must expose any missing migration or incompatible current
 models; reconcile the next version and migration in the draft PR before merging.
-Never roll development back automatically and never change a released fixture
-or snapshot to make a test pass. A changed structure under an already released
+Never roll development back automatically and never change a released fixture,
+or the stored shape of a snapshot, to make a test pass. A changed structure under an already released
 schema number is an error, including changes to SQLite indexes (which entity
 hashes alone do not cover).
 
@@ -269,6 +354,31 @@ CI runs again; PR Hygiene waits for that build. It never force-pushes, so pull
 before pushing your own edits to the draft. A base change landing in the minute
 before you merge can still be missed: check that the PR's latest CI run started
 after it.
+
+Until a freeze PR merges, the release it records is not in the registry, so
+`DashReleasedSchemaTests` on other pull requests cannot see it. **Swift schema
+freeze guard** covers that window: while a freeze PR is open, every other pull
+request to the same base gets a failing `Swift schema freeze guard` status if
+it changes what the models store compared with its merge base: a stored
+property, its type, default or macros, an `#Index`/`#Unique`, a stored value
+type, the model inventory, the models `modelTypes` registers, or a
+`DashSchemaVN` declaration. Comments, methods,
+computed and `@Transient` members do not count. The status says to merge the
+freeze PR first; do that, then update the refused pull request from its base.
+If the live schema there is still the released version, the pull request needs
+the next version and its migration. If the freeze PR already introduced an
+unreleased live version, change that version and its migration instead of
+adding another stage. The guard compares declarations as text
+(`schema_freeze_guard.py`); it narrows the window and does not replace the
+native hash and index checks. Opening, reopening or closing a freeze PR
+re-evaluates every open pull request to that base, so a build that was green
+before the release was published is refused too. Other events on a pull request
+that changes nothing under `packages/swift-sdk/` do not run the guard, because
+it cannot change the stored shape. A refusal blocks merging through `PR Hygiene`,
+which does not pass while any status on the pull request is failed; one that had
+already passed is blocked when `PR Hygiene` next runs, at the latest in its hourly
+sweep. Do not make the guard's status a required check itself: the pull requests
+that skip the guard may never get one.
 
 Fixtures contain synthetic records created by the release code on an arm64
 simulator in Release configuration. They are not extracted from the device IPA
@@ -302,6 +412,16 @@ and never contain user wallet material.
   or an invalid token. Merge the base into the branch, or replace the token,
   then rerun the workflow on that base branch with `dry_run` cleared. Manual
   runs default to a dry run that only reports PRs that are behind.
+- A pull request refused by **Swift schema freeze guard** is released when the
+  freeze PR merges or is closed; nothing needs to be pushed. If a status looks
+  stale (for example after the pull request or the freeze PR moved to a base
+  where it changes nothing under `packages/swift-sdk/`), or the guard reports
+  that it cannot read the model shape, run the workflow manually on the base
+  branch, and on the one a freeze PR left: with
+  `dry_run` it only prints each open pull request's verdict, without it the
+  statuses are set again. A freeze
+  PR closed without merging lifts the guard while its release is still
+  unregistered; reopen it rather than leaving that release unprotected.
 
 Run the automation tests with:
 

@@ -149,11 +149,12 @@ extension PlatformWalletManager {
 
     // MARK: - DashPay payment history refresh
 
-    /// Refresh the persisted DashPay payment history for one
-    /// identity: one FFI read
-    /// (`managed_identity_get_dashpay_payments`) + one persistence
-    /// pass upserting `PersistentDashpayPayment` rows, so the UI can
-    /// `@Query` them.
+    /// Store the DashPay payment history of one identity again, so its
+    /// `PersistentDashpayPayment` rows are what the wallet holds, and return it.
+    ///
+    /// Rust writes the rows, in order with the chain forks that take a
+    /// confirmation back. Written from here, a history read before a fork could
+    /// land after it.
     ///
     /// Requires the manager to have been configured with a
     /// `ModelContainer` (no-persistence mode has nowhere to land the
@@ -172,16 +173,60 @@ extension PlatformWalletManager {
                 "no loaded wallet with id \(walletId.toHexString())"
             )
         }
-        guard let persistenceHandler = persistence else {
+        guard persistence != nil else {
             throw PlatformWalletError.invalidHandle(
                 "refreshDashPayPayments requires a persistence handler — configure the manager with a ModelContainer"
             )
         }
-        let payments = try wallet.getDashPayPayments(identityId: identityId)
-        persistenceHandler.persistDashpayPayments(
-            ownerIdentityId: identityId,
-            payments: payments
-        )
-        return payments
+        try identityId.withFFIBytes {
+            platform_wallet_store_dashpay_payments_again(wallet.handle, $0)
+        }.check()
+        return try wallet.getDashPayPayments(identityId: identityId)
+    }
+
+    // MARK: - DashPay profile read
+
+    /// The DashPay profile `identityId` publishes on Platform now, fetched
+    /// with proof through the manager's SDK. Needs no wallet and no key, so
+    /// any identity can be read, not only one a loaded wallet holds.
+    ///
+    /// Returns the same `DashPayProfile` the cached reads return
+    /// (`ManagedPlatformWallet.getDashPayProfile(identityId:)` and
+    /// `getContactProfile(ownerIdentityId:contactIdentityId:)`), sanitized
+    /// the same way by the Rust wallet. Returns `nil` when the identity has
+    /// no profile, which is also the answer for an identity the network
+    /// does not hold. Reads nothing from and writes nothing to the wallets'
+    /// profile caches.
+    ///
+    /// Throws the `PlatformWalletError` Rust reports when the network read
+    /// or its proof fails, `.invalidHandle` when the manager is not
+    /// configured, and `.invalidParameter` for an `identityId` that is not
+    /// 32 bytes.
+    public func fetchDashPayProfile(identityId: Identifier) async throws -> DashPayProfile? {
+        guard isConfigured, handle != NULL_HANDLE else {
+            throw PlatformWalletError.invalidHandle("PlatformWalletManager not configured")
+        }
+        guard identityId.count == 32 else {
+            throw PlatformWalletError.invalidParameter("identityId must be exactly 32 bytes")
+        }
+        try admitNativeOp("fetchDashPayProfile")
+        defer { finishNativeOp() }
+        let handle = self.handle
+        return try await Task.detached(priority: .userInitiated) { () -> DashPayProfile? in
+            var ffiProfile = DashPayProfileFFI()
+            var hasProfile: Bool = false
+            let result = try identityId.withFFIBytes { idPtr in
+                platform_wallet_manager_fetch_dashpay_profile(
+                    handle,
+                    idPtr,
+                    &ffiProfile,
+                    &hasProfile
+                )
+            }
+            defer { dashpay_profile_ffi_free(&ffiProfile) }
+            try result.check()
+            guard hasProfile else { return nil }
+            return DashPayProfile(ffi: ffiProfile)
+        }.value
     }
 }

@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "latest_protocol_version": 15,
+  "latest_protocol_version": 16,
   "element_kinds": [
     {
       "name": "Item",
@@ -155,6 +155,36 @@
     {
       "name": "ItemWithSumItemWithBackwardsReferences",
       "is_tree": false,
+      "is_opaque": false,
+      "is_reference": false
+    },
+    {
+      "name": "ProvableCountProvableBigSumTree",
+      "is_tree": true,
+      "is_opaque": false,
+      "is_reference": false
+    },
+    {
+      "name": "CountBigSumTree",
+      "is_tree": true,
+      "is_opaque": false,
+      "is_reference": false
+    },
+    {
+      "name": "ProvableBigSumTree",
+      "is_tree": true,
+      "is_opaque": false,
+      "is_reference": false
+    },
+    {
+      "name": "ProvableBigSumIndexedTree",
+      "is_tree": true,
+      "is_opaque": false,
+      "is_reference": false
+    },
+    {
+      "name": "ProvableCountProvableBigSumIndexedTree",
+      "is_tree": true,
       "is_opaque": false,
       "is_reference": false
     }
@@ -792,7 +822,7 @@
             "kinds": [
               "BigSumTree"
             ],
-            "since": 15,
+            "since": 17,
             "presence": "always",
             "source": "packages/rs-drive/src/drive/tokens/paths.rs",
             "book": "data-model/token-marketplace.md",
@@ -813,7 +843,7 @@
                 "kinds": [
                   "SumTree"
                 ],
-                "since": 15,
+                "since": 17,
                 "presence": "lazy",
                 "source": "packages/rs-drive/src/drive/tokens/paths.rs",
                 "description": "The escrowed listings of one token; created with its first listing.",
@@ -834,7 +864,7 @@
                       "SumItem"
                     ],
                     "value": "token amount",
-                    "since": 15,
+                    "since": 17,
                     "presence": "lazy",
                     "source": "packages/rs-drive/src/drive/tokens/paths.rs",
                     "description": "What one open listing still holds.",
@@ -2044,7 +2074,7 @@
             "kinds": [
               "SumTree"
             ],
-            "since": 15,
+            "since": 17,
             "presence": "always",
             "source": "packages/rs-drive/src/drive/prefunded_specialized_balances/mod.rs",
             "book": "data-model/token-marketplace.md",
@@ -2066,7 +2096,7 @@
                   "SumItem"
                 ],
                 "value": "credits",
-                "since": 15,
+                "since": 17,
                 "presence": "lazy",
                 "source": "packages/rs-drive/src/drive/prefunded_specialized_balances/mod.rs",
                 "description": "What one open offer still holds.",
@@ -2089,7 +2119,7 @@
             "presence": "always",
             "source": "packages/rs-drive/src/drive/contract/paths.rs",
             "book": "fees/overview.md",
-            "description": "The owner parts of every contract's document action fees, until the contract owner claims them.",
+            "description": "The owner parts of every contract's document action fees, until the contract owner claims them, or, on a contract that declares fee shares, the holders of its shares.",
             "children": [
               {
                 "id": "prefunded_balances.owner_fee_pots.pot",
@@ -2110,7 +2140,7 @@
                 "since": 14,
                 "presence": "lazy",
                 "source": "packages/rs-drive/src/drive/contract/paths.rs",
-                "description": "What the contract's owner can claim, at most once per epoch.",
+                "description": "What the contract's owner can claim, at most once per epoch. On a contract that declares fee shares, what the holders of its shares claim their holdings from, each for itself.",
                 "children": []
               }
             ]
@@ -2215,6 +2245,24 @@
         "book": "fees/overview.md",
         "description": "Credits collected as fees and not yet paid out. A sum tree, so its total is every credit held by the pools.",
         "children": [
+          {
+            "id": "pools.archive_fee_pool",
+            "key": {
+              "type": "fixed",
+              "hex": "00",
+              "label": "ArchiveFeePool",
+              "constant": "KEY_ARCHIVE_FEE_POOL"
+            },
+            "kinds": [
+              "SumItem"
+            ],
+            "value": "credits",
+            "since": 16,
+            "presence": "always",
+            "source": "packages/rs-drive/src/drive/credit_pools/epochs/epochs_root_tree_key_constants.rs",
+            "description": "Archive fees waiting to be spread over the coming epochs.",
+            "children": []
+          },
           {
             "id": "pools.lifetime_storage_fee_pools",
             "key": {
@@ -2359,7 +2407,7 @@
               {
                 "name": "future",
                 "title": "Future",
-                "description": "Created at genesis with every epoch of the next 50 eras, so that storage fees can be spread forward to it. It holds only its share of those fees.",
+                "description": "Created at genesis with every epoch of the next 50 eras, so that storage fees can be spread forward to it. It may also hold a nonzero share of archive fees.",
                 "keys": [
                   "storage_fees"
                 ]
@@ -2367,8 +2415,9 @@
               {
                 "name": "running",
                 "title": "Running, or ended and not paid yet",
-                "description": "Started by its first block, which in one batch writes the start fields, the protocol version, the fee multiplier and the proposers tree, and pays the block's processing fees in. The epoch stays like this after it ends, until its proposers are paid.",
+                "description": "Started by its first block, which in one batch writes the start fields, the protocol version, the fee multiplier and the proposers tree, and pays the block's processing fees in. The epoch stays like this after it ends, until its proposers are paid. Archive fees are present only for a nonzero share.",
                 "keys": [
+                  "archive_fees",
                   "start_block_core_height",
                   "start_block_height",
                   "proposers",
@@ -2382,7 +2431,7 @@
               {
                 "name": "paid",
                 "title": "Paid out",
-                "description": "One batch pays the proposers, deletes the proposers tree and both fee items, and writes the finished epoch info. The summary exists since protocol version 9; before that a paid epoch kept its start fields only.",
+                "description": "One batch pays the proposers, deletes the proposers tree and the fee items, and writes the finished epoch info. The summary exists since protocol version 9; before that a paid epoch kept its start fields only.",
                 "keys": [
                   "start_block_core_height",
                   "finished_epoch_info",
@@ -2394,6 +2443,25 @@
               }
             ],
             "children": [
+              {
+                "id": "pools.epoch.archive_fees",
+                "key": {
+                  "type": "fixed",
+                  "hex": "61",
+                  "label": "ArchiveFees",
+                  "constant": "KEY_POOL_ARCHIVE_FEES",
+                  "ascii": true
+                },
+                "kinds": [
+                  "SumItem"
+                ],
+                "value": "credits",
+                "since": 16,
+                "presence": "lazy",
+                "source": "packages/rs-drive/src/drive/credit_pools/epochs/epoch_key_constants.rs",
+                "description": "Archive fees distributed to this epoch. Removed on payout or recycling.",
+                "children": []
+              },
               {
                 "id": "pools.epoch.start_block_core_height",
                 "key": {
@@ -2841,6 +2909,46 @@
                 "children": []
               }
             ]
+          },
+          {
+            "id": "address_balances.public_keys",
+            "key": {
+              "type": "fixed",
+              "hex": "6b",
+              "label": "AddressPublicKeys",
+              "constant": "ADDRESS_PUBLIC_KEYS",
+              "ascii": true
+            },
+            "kinds": [
+              "Tree"
+            ],
+            "since": 16,
+            "presence": "always",
+            "source": "packages/rs-drive/src/drive/address_funds/queries.rs",
+            "description": "Public keys stored for post-quantum addresses, so that a later witness of the address can leave its key out. A key is written once, when a witness asks for it, and never rewritten or removed.",
+            "children": [
+              {
+                "id": "address_balances.public_keys.address",
+                "key": {
+                  "type": "dynamic",
+                  "name": "address",
+                  "matcher": {
+                    "type": "any"
+                  },
+                  "encoding": "raw",
+                  "description": "The serialized Platform address"
+                },
+                "kinds": [
+                  "Item"
+                ],
+                "value": "the key type as one byte, then the public key",
+                "since": 16,
+                "presence": "always",
+                "source": "packages/rs-drive/src/drive/address_funds/queries.rs",
+                "description": "One address: the public key it is the hash of.",
+                "children": []
+              }
+            ]
           }
         ]
       },
@@ -3015,7 +3123,11 @@
                           "CountSumTree",
                           "ProvableCountSumTree",
                           "ProvableCountProvableSumTree",
-                          "PrivateDocumentStore"
+                          "PrivateDocumentStore",
+                          "BigSumTree",
+                          "ProvableBigSumTree",
+                          "CountBigSumTree",
+                          "ProvableCountProvableBigSumTree"
                         ],
                         "kinds_note": "Chosen by the document type's documentsCountable and documentsSummable settings; see primary_key_tree_type.rs. A private document store for a private type; see private_document_store.rs.",
                         "flags": [
@@ -3027,7 +3139,7 @@
                         "presence": "lazy",
                         "source": "packages/rs-drive/src/drive/document/primary_key_tree_type.rs",
                         "book": "drive/document-count-trees.md",
-                        "description": "The documents, by id. Absent for index only document types, which store no documents. For a private document type (protocol version 15), its fixed-size encrypted entries in append order, each behind a 16-byte header of the block height and time; such a type has no index levels.",
+                        "description": "The documents, by id. Absent for index only document types, which store no documents. For a private document type (protocol version 15), its fixed-size encrypted entries in append order, each behind a 16-byte header of the block height and time; such a type has no index levels. A private type that declares buckets (protocol version 16) has this store for bucket 0 and, beside it, the store of each other bucket b at the one-byte key [b], up to 256 stores of the same entry size and chunk power.",
                         "children": [
                           {
                             "id": "contracts.contract.documents.document_type.primary_key.document",
@@ -3045,15 +3157,18 @@
                               "Item",
                               "ItemWithSumItem",
                               "Tree",
-                              "SumTree"
+                              "SumTree",
+                              "Reference",
+                              "ReferenceWithSumItem"
                             ],
-                            "kinds_note": "An item; with a sum when the document type is summable; a tree of revisions when it keeps history.",
+                            "kinds_note": "An item; with a sum when the document type is summable; a tree of revisions when it keeps history before protocol version 15, and a reference to its retained current revision from version 15.",
                             "flags": [
                               "EpochOwned",
                               "None"
                             ],
                             "flags_note": "The owner is the owner of the document, who is refunded when it is deleted. Documents the system writes, and documents of a type declaring a `ttl`, carry no flags.",
                             "value": "serialized document",
+                            "reference": "contracts.contract.documents.document_type.history.document.revision",
                             "since": 1,
                             "presence": "always",
                             "source": "packages/rs-drive/src/drive/document/primary_key_tree_type.rs",
@@ -3072,8 +3187,14 @@
                                   "ReferenceWithSumItem"
                                 ],
                                 "kinds_note": "With a sum when the document type is summable.",
+                                "flags": [
+                                  "EpochOwned",
+                                  "None"
+                                ],
+                                "flags_note": "The document owner when the contract can be deleted; otherwise no flags.",
                                 "reference": "contracts.contract.documents.document_type.primary_key.document.revision",
                                 "since": 1,
+                                "until": 14,
                                 "presence": "always",
                                 "source": "packages/rs-drive/src/drive/document/primary_key_tree_type.rs",
                                 "description": "A sibling reference to the newest revision.",
@@ -3101,9 +3222,141 @@
                                 "flags_note": "The owner is the owner of the document, who is refunded when it is deleted. Documents the system writes, and documents of a type declaring a `ttl`, carry no flags.",
                                 "value": "serialized document",
                                 "since": 1,
+                                "until": 14,
                                 "presence": "always",
                                 "source": "packages/rs-drive/src/drive/document/primary_key_tree_type.rs",
                                 "description": "The document as it was at that time.",
+                                "children": []
+                              }
+                            ]
+                          }
+                        ]
+                      },
+                      {
+                        "id": "contracts.contract.documents.document_type.lifecycle",
+                        "key": {
+                          "type": "fixed",
+                          "hex": "01",
+                          "label": "Lifecycle",
+                          "constant": "DOCUMENT_LIFECYCLE_TREE_KEY"
+                        },
+                        "kinds": [
+                          "Tree",
+                          "PrivateDocumentStore"
+                        ],
+                        "kinds_note": "A tree of lifecycle records; for a private type of more than one bucket (protocol version 16), the store of bucket 1 instead, as a private type keeps no lifecycle records.",
+                        "flags": [
+                          "None",
+                          "EpochOwned"
+                        ],
+                        "flags_note": "Unflagged as lifecycle records; the store of bucket 1 of a private type carries the contract's flags.",
+                        "since": 15,
+                        "presence": "lazy",
+                        "source": "packages/rs-drive/src/drive/document/paths.rs",
+                        "description": "An unflagged normal tree of lifecycle records for a type that keeps history. Created on the first delete and retained after all records are erased.",
+                        "children": [
+                          {
+                            "id": "contracts.contract.documents.document_type.lifecycle.record",
+                            "key": {
+                              "type": "dynamic",
+                              "name": "document_id",
+                              "matcher": {
+                                "type": "len",
+                                "len": 32
+                              },
+                              "encoding": "identifier32",
+                              "description": "The deleted document id"
+                            },
+                            "kinds": [
+                              "Item"
+                            ],
+                            "flags": [
+                              "EpochOwned",
+                              "None"
+                            ],
+                            "flags_note": "The deletion's storage payer, including its gas sponsor when sponsored; no flags when the caller supplies no payer. Erase refunds the record's stored flag owner.",
+                            "value": "versioned DPP DocumentLifecycleRecord",
+                            "since": 15,
+                            "presence": "lazy",
+                            "source": "packages/rs-dpp/src/document/lifecycle/mod.rs",
+                            "description": "One document's lifecycle record, present while Deleted or Erasing. The terminal erase removes it together with the remaining history.",
+                            "children": []
+                          }
+                        ]
+                      },
+                      {
+                        "id": "contracts.contract.documents.document_type.history",
+                        "key": {
+                          "type": "fixed",
+                          "hex": "02",
+                          "label": "History",
+                          "constant": "DOCUMENT_HISTORY_TREE_KEY"
+                        },
+                        "kinds": [
+                          "Tree",
+                          "PrivateDocumentStore"
+                        ],
+                        "kinds_note": "A tree of retained revisions; for a private type of more than two buckets (protocol version 16), the store of bucket 2 instead, as a private type keeps no history.",
+                        "flags": [
+                          "EpochOwned",
+                          "None"
+                        ],
+                        "flags_note": "The contract's flags. Only the system contracts the upgrades to protocol versions 6, 9 and 13 registered carry them (wallet utils, token history, keyword search and document history), owned by the all-zero system owner in the epoch of the upgrade. Genesis, state transitions and later upgrades write none.",
+                        "since": 15,
+                        "presence": "lazy",
+                        "source": "packages/rs-drive/src/drive/document/paths.rs",
+                        "description": "Retained revisions of a type that keeps history, separate from its current primary entries.",
+                        "children": [
+                          {
+                            "id": "contracts.contract.documents.document_type.history.document",
+                            "key": {
+                              "type": "dynamic",
+                              "name": "document_id",
+                              "matcher": {
+                                "type": "len",
+                                "len": 32
+                              },
+                              "encoding": "identifier32",
+                              "description": "The document id"
+                            },
+                            "kinds": [
+                              "ProvableCountTree"
+                            ],
+                            "flags": [
+                              "EpochOwned",
+                              "None"
+                            ],
+                            "flags_note": "The owner is the owner of the document, who is refunded when it is deleted. Documents the system writes, and documents of a type declaring a `ttl`, carry no flags.",
+                            "since": 15,
+                            "presence": "always",
+                            "source": "packages/rs-drive/src/drive/document/paths.rs",
+                            "description": "One document's retained history, with an authenticated revision count.",
+                            "children": [
+                              {
+                                "id": "contracts.contract.documents.document_type.history.document.revision",
+                                "key": {
+                                  "type": "dynamic",
+                                  "name": "block_time_and_revision",
+                                  "matcher": {
+                                    "type": "len",
+                                    "len": 16
+                                  },
+                                  "encoding": "composite",
+                                  "description": "The block time followed by the revision, both unsigned u64 big endian"
+                                },
+                                "kinds": [
+                                  "Item"
+                                ],
+                                "flags": [
+                                  "EpochOwned",
+                                  "None"
+                                ],
+                                "flags_note": "The owner is the owner of the document, who is refunded when it is deleted. Documents the system writes, and documents of a type declaring a `ttl`, carry no flags.",
+                                "value": "serialized document",
+                                "since": 15,
+                                "presence": "always",
+                                "source": "packages/rs-drive/src/drive/document/paths.rs",
+                                "description": "An immutable retained revision.",
                                 "children": []
                               }
                             ]
@@ -3131,7 +3384,11 @@
                           "ProvableCountProvableSumTree",
                           "ProvableCountIndexedTree",
                           "ProvableSumIndexedTree",
-                          "ProvableCountProvableSumIndexedTree"
+                          "ProvableCountProvableSumIndexedTree",
+                          "ProvableBigSumTree",
+                          "ProvableCountProvableBigSumTree",
+                          "ProvableBigSumIndexedTree",
+                          "ProvableCountProvableBigSumIndexedTree"
                         ],
                         "kinds_note": "A plain tree unless the index is range countable, range summable or ranked, or the level carries a ranking's counts or sums up to an earlier level; see ranked_index_tree_type.rs.",
                         "flags": [
@@ -3163,7 +3420,10 @@
                               "CountSumTree",
                               "ProvableCountSumTree",
                               "ProvableCountProvableSumTree",
-                              "SumItem"
+                              "SumItem",
+                              "BigSumTree",
+                              "CountBigSumTree",
+                              "ProvableCountProvableBigSumTree"
                             ],
                             "kinds_note": "A plain tree unless the index is countable or summable, so each value carries its count or sum. At the last property of a summableOffCountIndex index, a sum item counting the source index's entries for the value, in place of the tree.",
                             "flags": [
@@ -3194,7 +3454,11 @@
                                   "ProvableCountSumTree",
                                   "ProvableCountProvableSumTree",
                                   "Reference",
-                                  "ReferenceWithSumItem"
+                                  "ReferenceWithSumItem",
+                                  "BigSumTree",
+                                  "ProvableBigSumTree",
+                                  "CountBigSumTree",
+                                  "ProvableCountProvableBigSumTree"
                                 ],
                                 "kinds_note": "The end of an index: a tree of members, or for a unique index the one reference itself.",
                                 "flags": [
@@ -3263,7 +3527,11 @@
                                   "ProvableCountProvableSumTree",
                                   "ProvableCountIndexedTree",
                                   "ProvableSumIndexedTree",
-                                  "ProvableCountProvableSumIndexedTree"
+                                  "ProvableCountProvableSumIndexedTree",
+                                  "ProvableBigSumTree",
+                                  "ProvableCountProvableBigSumTree",
+                                  "ProvableBigSumIndexedTree",
+                                  "ProvableCountProvableBigSumIndexedTree"
                                 ],
                                 "kinds_note": "A plain tree unless the index is range countable, range summable or ranked, or the level carries a ranking's counts or sums up to an earlier level; see ranked_index_tree_type.rs.",
                                 "flags": [
@@ -3281,6 +3549,33 @@
                             ]
                           }
                         ]
+                      },
+                      {
+                        "id": "contracts.contract.documents.document_type.private_bucket",
+                        "key": {
+                          "type": "dynamic",
+                          "name": "bucket",
+                          "matcher": {
+                            "type": "len",
+                            "len": 1
+                          },
+                          "encoding": "u8",
+                          "description": "The bucket's number, from 3 to 255; buckets 0, 1 and 2 are at the primary key, lifecycle and history keys"
+                        },
+                        "kinds": [
+                          "PrivateDocumentStore"
+                        ],
+                        "flags": [
+                          "EpochOwned",
+                          "None"
+                        ],
+                        "flags_note": "The contract's flags. Only the system contracts the upgrades to protocol versions 6, 9 and 13 registered carry them (wallet utils, token history, keyword search and document history), owned by the all-zero system owner in the epoch of the upgrade. Genesis, state transitions and later upgrades write none.",
+                        "since": 16,
+                        "presence": "always",
+                        "source": "packages/rs-drive/src/drive/document/private_document_store/mod.rs",
+                        "description": "The store of one bucket of a private type that declares buckets, created with the type, of the same entry size and chunk power as the store of bucket 0. Such a type has no index levels, so no index property shares this layer.",
+                        "opaque": "Fixed-size encrypted entries in append order, each behind a 16-byte header of the block height and time, in a bulk append tree.",
+                        "children": []
                       }
                     ]
                   }
@@ -3714,6 +4009,143 @@
                     "source": "packages/rs-drive/src/drive/contract/paths.rs",
                     "description": "The contract's version, readable without deserializing the contract. Rewritten on every update.",
                     "children": []
+                  },
+                  {
+                    "id": "contracts.contract.other.fee_shares",
+                    "key": {
+                      "type": "fixed",
+                      "hex": "50",
+                      "label": "FeeShares",
+                      "constant": "CONTRACT_FEE_SHARES_KEY"
+                    },
+                    "kinds": [
+                      "Tree"
+                    ],
+                    "flags": [
+                      "EpochOwned",
+                      "None"
+                    ],
+                    "flags_note": "The contract's flags. Only the system contracts the upgrades to protocol versions 6, 9 and 13 registered carry them (wallet utils, token history, keyword search and document history), owned by the all-zero system owner in the epoch of the upgrade. Genesis, state transitions and later upgrades write none.",
+                    "since": 16,
+                    "presence": "lazy",
+                    "source": "packages/rs-drive/src/drive/contract/paths.rs",
+                    "description": "The shares of the contract's owner fee pot: who holds how many, what is offered for sale and what the shareholders were paid out. Only for a contract whose config declares fee shares (`config.feeShares`), created with the contract or by the update that adds the declaration. The pot itself stays where it is, in the prefunded specialized balances. Never read by a document transition, so it sorts below the banlist.",
+                    "children": [
+                      {
+                        "id": "contracts.contract.other.fee_shares.holdings",
+                        "key": {
+                          "type": "fixed",
+                          "hex": "48",
+                          "label": "FeeShareHoldings",
+                          "constant": "CONTRACT_FEE_SHARE_HOLDINGS_KEY",
+                          "ascii": true
+                        },
+                        "kinds": [
+                          "Tree"
+                        ],
+                        "flags": [
+                          "EpochOwned",
+                          "None"
+                        ],
+                        "flags_note": "The contract's flags. Only the system contracts the upgrades to protocol versions 6, 9 and 13 registered carry them (wallet utils, token history, keyword search and document history), owned by the all-zero system owner in the epoch of the upgrade. Genesis, state transitions and later upgrades write none.",
+                        "since": 16,
+                        "presence": "always",
+                        "source": "packages/rs-drive/src/drive/contract/paths.rs",
+                        "description": "Who holds the contract's shares. Starts as one holding per allocation of the declaration.",
+                        "children": [
+                          {
+                            "id": "contracts.contract.other.fee_shares.holdings.holder",
+                            "key": {
+                              "type": "dynamic",
+                              "name": "identity_id",
+                              "matcher": {
+                                "type": "len",
+                                "len": 32
+                              },
+                              "encoding": "identifier32",
+                              "description": "The identity holding the shares"
+                            },
+                            "kinds": [
+                              "Item"
+                            ],
+                            "flags_note": "None: every holding has the same size, so a replacement adds no bytes for anyone to own.",
+                            "value": "28 bytes: the shares, u32 big endian; the settled index, u128 big endian; the unclaimed credits, u64 big endian",
+                            "since": 16,
+                            "presence": "always",
+                            "source": "packages/rs-drive/src/drive/contract/paths.rs",
+                            "description": "One holding: how many shares the identity holds, the credits one share had earned when the holding was last settled, and what it earned up to then and has not claimed. The settled index counts the pot's whole life, so it is 128 bits. It stores no dates: what a release rule still locks is read from the contract.",
+                            "children": []
+                          }
+                        ]
+                      },
+                      {
+                        "id": "contracts.contract.other.fee_shares.offers",
+                        "key": {
+                          "type": "fixed",
+                          "hex": "4f",
+                          "label": "FeeShareOffers",
+                          "constant": "CONTRACT_FEE_SHARE_OFFERS_KEY",
+                          "ascii": true
+                        },
+                        "kinds": [
+                          "Tree"
+                        ],
+                        "flags": [
+                          "EpochOwned",
+                          "None"
+                        ],
+                        "flags_note": "The contract's flags. Only the system contracts the upgrades to protocol versions 6, 9 and 13 registered carry them (wallet utils, token history, keyword search and document history), owned by the all-zero system owner in the epoch of the upgrade. Genesis, state transitions and later upgrades write none.",
+                        "since": 16,
+                        "presence": "always",
+                        "source": "packages/rs-drive/src/drive/contract/paths.rs",
+                        "description": "The shares offered for sale, one offer per seller. Empty until a holder offers shares.",
+                        "children": [
+                          {
+                            "id": "contracts.contract.other.fee_shares.offers.seller",
+                            "key": {
+                              "type": "dynamic",
+                              "name": "identity_id",
+                              "matcher": {
+                                "type": "len",
+                                "len": 32
+                              },
+                              "encoding": "identifier32",
+                              "description": "The identity offering the shares"
+                            },
+                            "kinds": [
+                              "Item"
+                            ],
+                            "flags_note": "None: every offer has the same size, so a replacement adds no bytes for anyone to own, and a removal refunds nobody.",
+                            "value": "12 bytes: the shares, u32 big endian; the price of one share in credits, u64 big endian",
+                            "since": 16,
+                            "presence": "always",
+                            "source": "packages/rs-drive/src/drive/contract/paths.rs",
+                            "description": "One offer: how many of the seller's shares are for sale and what a buyer pays for each. The offered shares stay in the seller's holding and keep earning. It never covers more shares than the seller has free: a transfer or a purchase that leaves the seller with fewer lowers it, and it is removed when nothing is left of it or the seller withdraws it.",
+                            "children": []
+                          }
+                        ]
+                      },
+                      {
+                        "id": "contracts.contract.other.fee_shares.paid_out",
+                        "key": {
+                          "type": "fixed",
+                          "hex": "50",
+                          "label": "FeeSharesPaidOut",
+                          "constant": "CONTRACT_FEE_SHARES_PAID_OUT_KEY",
+                          "ascii": true
+                        },
+                        "kinds": [
+                          "Item"
+                        ],
+                        "flags_note": "None: the item has one size for good, so a replacement adds no bytes for anyone to own.",
+                        "value": "16 bytes: credits, u128 big endian",
+                        "since": 16,
+                        "presence": "always",
+                        "source": "packages/rs-drive/src/drive/contract/paths.rs",
+                        "description": "What the shareholders were ever paid out of the contract's owner fee pot. Written as 0 with the tree; with what the pot holds it says what the pot ever took in for the shares. It counts the pot's whole life, and the same credits come back as fees, so it is 128 bits.",
+                        "children": []
+                      }
+                    ]
                   },
                   {
                     "id": "contracts.contract.other.last_moderators_fee_claim",
@@ -4535,7 +4967,7 @@
         "since": 1,
         "presence": "always",
         "source": "packages/rs-drive/src/drive/mod.rs",
-        "description": "Chain wide values: total credits, total token supplies, the genesis core height, the Core forks Platform has seen active, and the documents waiting to expire.",
+        "description": "Chain wide values: total credits, total token supplies, the genesis core height, the Core forks Platform has seen active, the documents waiting to expire, and the windows of time range indexes waiting to expire.",
         "children": [
           {
             "id": "misc.genesis_core_height",
@@ -4695,6 +5127,47 @@
                 "presence": "always",
                 "source": "packages/rs-drive/src/drive/balances/mod.rs",
                 "description": "The supply of one token. Must equal the sum of its balances.",
+                "children": []
+              }
+            ]
+          },
+          {
+            "id": "misc.time_range_ttl_windows",
+            "key": {
+              "type": "fixed",
+              "hex": "57",
+              "label": "TimeRangeTtlWindows",
+              "constant": "TIME_RANGE_TTL_WINDOWS_KEY",
+              "ascii": true
+            },
+            "kinds": [
+              "Tree"
+            ],
+            "since": 16,
+            "presence": "always",
+            "source": "packages/rs-drive/src/drive/document/time_range_ttl_windows/paths.rs",
+            "book": "drive/time-range-ttl.md",
+            "description": "Every window a write created under a `timeRange` index that declares a `ttl`, by the time it expires. After each block's state transitions the platform drops the expired windows, oldest first, a versioned number of trees per block.",
+            "children": [
+              {
+                "id": "misc.time_range_ttl_windows.window",
+                "key": {
+                  "type": "dynamic",
+                  "name": "expires_at_and_grid",
+                  "matcher": {
+                    "type": "any"
+                  },
+                  "encoding": "raw",
+                  "description": "When the window expires, in ms as a big endian u64, then the contract id (32 bytes), the document type name, a zero byte and the key of the index level the window is under"
+                },
+                "kinds": [
+                  "Item"
+                ],
+                "value": "empty",
+                "since": 16,
+                "presence": "always",
+                "source": "packages/rs-drive/src/drive/document/time_range_ttl_windows/paths.rs",
+                "description": "One window. Removed once no expired window is left under its index level. No flags: the write that created the window paid for the entry's removal.",
                 "children": []
               }
             ]
@@ -5098,13 +5571,13 @@
                                     "id": "votes.contested_resource.active_polls.contract.document_type.indexes.value.contender",
                                     "key": {
                                       "type": "dynamic",
-                                      "name": "identity_id",
+                                      "name": "contender_id",
                                       "matcher": {
                                         "type": "len",
                                         "len": 32
                                       },
                                       "encoding": "identifier32",
-                                      "description": "The contending identity's id"
+                                      "description": "The contending identity's id, or the contending document's id in a vote among documents (contested index resolution 2, protocol version 15)"
                                     },
                                     "kinds": [
                                       "Tree"
@@ -5117,7 +5590,7 @@
                                     "since": 1,
                                     "presence": "always",
                                     "source": "packages/rs-drive/src/drive/votes/paths.rs",
-                                    "description": "One contender, below the last value of the index. A 32 byte key is an index value at the levels before that, so what is below the key tells the two apart.",
+                                    "description": "One contender, below the last value of the index. A 32 byte key is an index value at the levels before that, so what is below the key tells the two apart. A contest keeps one contender for each identity, except a vote among documents, which keeps one for each document entered.",
                                     "children": [
                                       {
                                         "id": "votes.contested_resource.active_polls.contract.document_type.indexes.value.contender.document",
@@ -5526,11 +5999,11 @@
                   "EpochOwned",
                   "None"
                 ],
-                "flags_note": "The owner is the identity whose contested document started the poll. A yes/no poll is opened by the system and carries none.",
+                "flags_note": "The owner is the identity whose contested document started the poll. A yes/no poll is opened by the system and carries none, and so does a contest the system lists under the left open end date.",
                 "since": 1,
                 "presence": "always",
                 "source": "packages/rs-drive/src/drive/votes/paths.rs",
-                "description": "The polls ending at this time.",
+                "description": "The polls ending at this time. The last key, VOTE_POLLS_LEFT_OPEN_END_DATE (i64::MAX), is a time no block reaches: it lists the contests whose end left them open because the winner could not be awarded its document (protocol version 15). Such a contest keeps its contenders, documents, votes, record and prefunded balance.",
                 "children": [
                   {
                     "id": "votes.end_date_queries.end_date.poll",
@@ -5551,12 +6024,111 @@
                       "EpochOwned",
                       "None"
                     ],
-                    "flags_note": "The owner is the identity whose contested document started the poll. A yes/no poll is opened by the system and carries none.",
+                    "flags_note": "The owner is the identity whose contested document started the poll. A yes/no poll is opened by the system and carries none, and so does a contest the system lists under the left open end date.",
                     "value": "serialized VotePoll",
                     "since": 1,
                     "presence": "always",
                     "source": "packages/rs-drive/src/drive/votes/paths.rs",
                     "description": "One poll ending at this time.",
+                    "children": []
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "id": "votes.emergency_switches",
+            "key": {
+              "type": "fixed",
+              "hex": "73",
+              "label": "EmergencySwitches",
+              "constant": "EMERGENCY_SWITCHES_TREE_KEY",
+              "ascii": true
+            },
+            "kinds": [
+              "Tree"
+            ],
+            "since": 16,
+            "presence": "always",
+            "source": "packages/rs-drive/src/drive/votes/emergency_switch/paths.rs",
+            "description": "Emergency switches: off switches for single features, defined in code and flipped by the evonodes. A share of the evonodes pauses the feature a switch gates, and a larger share turns it off.",
+            "children": [
+              {
+                "id": "votes.emergency_switches.statuses",
+                "key": {
+                  "type": "fixed",
+                  "hex": "00",
+                  "label": "EmergencySwitchStatuses",
+                  "constant": "EMERGENCY_SWITCH_STATUSES_TREE_KEY"
+                },
+                "kinds": [
+                  "Tree"
+                ],
+                "since": 16,
+                "presence": "always",
+                "source": "packages/rs-drive/src/drive/votes/emergency_switch/paths.rs",
+                "description": "Where each switch stands. A switch nobody has voted on has no entry: its status is the default one.",
+                "children": [
+                  {
+                    "id": "votes.emergency_switches.statuses.status",
+                    "key": {
+                      "type": "dynamic",
+                      "name": "switch_id",
+                      "matcher": {
+                        "type": "len",
+                        "len": 2
+                      },
+                      "encoding": "u16_be",
+                      "description": "The switch's id: its position in the EmergencySwitch enum, u16 big endian"
+                    },
+                    "kinds": [
+                      "Item"
+                    ],
+                    "value": "serialized EmergencySwitchStatus",
+                    "since": 16,
+                    "presence": "always",
+                    "source": "packages/rs-drive/src/drive/votes/emergency_switch/paths.rs",
+                    "description": "How many evonodes had the switch flipped when a block last advanced it, which of its pauses have fired, until when the feature is paused, and since when it is off.",
+                    "children": []
+                  }
+                ]
+              },
+              {
+                "id": "votes.emergency_switches.flips",
+                "key": {
+                  "type": "fixed",
+                  "hex": "01",
+                  "label": "EmergencySwitchFlips",
+                  "constant": "EMERGENCY_SWITCH_FLIPS_TREE_KEY"
+                },
+                "kinds": [
+                  "Tree"
+                ],
+                "since": 16,
+                "presence": "always",
+                "source": "packages/rs-drive/src/drive/votes/emergency_switch/paths.rs",
+                "description": "Each evonode's flip of each switch. The flips of one switch are the keys that start with its id.",
+                "children": [
+                  {
+                    "id": "votes.emergency_switches.flips.flip",
+                    "key": {
+                      "type": "dynamic",
+                      "name": "switch_id_and_pro_tx_hash",
+                      "matcher": {
+                        "type": "len",
+                        "len": 34
+                      },
+                      "encoding": "raw",
+                      "description": "The switch's id, u16 big endian, followed by the evonode's pro tx hash"
+                    },
+                    "kinds": [
+                      "Item"
+                    ],
+                    "value": "serialized EmergencySwitchFlip",
+                    "since": 16,
+                    "presence": "always",
+                    "source": "packages/rs-drive/src/drive/votes/emergency_switch/paths.rs",
+                    "description": "Whether the evonode has the switch flipped, and how many times it changed that. Stays when the flip is withdrawn, and is dropped when the masternode leaves the list.",
                     "children": []
                   }
                 ]
@@ -6065,8 +6637,17 @@
     ]
   },
   "layer_shapes": {
+    "address_balances": {
+      "origin": "genesis@16",
+      "tree": {
+        "hex": "63",
+        "right": {
+          "hex": "6b"
+        }
+      }
+    },
     "contract_groups": {
-      "origin": "genesis@15",
+      "origin": "genesis@16",
       "tree": {
         "hex": "00",
         "right": {
@@ -6075,7 +6656,7 @@
       }
     },
     "contract_groups.groups.group": {
-      "origin": "fixture contract_groups_and_bound_keys@15",
+      "origin": "fixture contract_groups_and_bound_keys@16",
       "tree": {
         "hex": "02",
         "left": {
@@ -6090,7 +6671,7 @@
       }
     },
     "contract_groups.members.contract": {
-      "origin": "fixture contract_groups_and_bound_keys@15",
+      "origin": "fixture contract_groups_and_bound_keys@16",
       "tree": {
         "hex": "01",
         "left": {
@@ -6102,7 +6683,7 @@
       }
     },
     "contracts.contract": {
-      "origin": "fixture contracts_with_documents@15",
+      "origin": "fixture contracts_with_documents@16",
       "tree": {
         "hex": "01",
         "left": {
@@ -6114,7 +6695,7 @@
       }
     },
     "contracts.contract.other": {
-      "origin": "fixture moderated_contract@15",
+      "origin": "fixture moderated_contract@16",
       "tree": {
         "hex": "80",
         "left": {
@@ -6131,8 +6712,20 @@
         }
       }
     },
+    "contracts.contract.other.fee_shares": {
+      "origin": "fixture contract_with_fee_shares@16",
+      "tree": {
+        "hex": "4f",
+        "left": {
+          "hex": "48"
+        },
+        "right": {
+          "hex": "50"
+        }
+      }
+    },
     "contracts.contract.other.team_actions": {
-      "origin": "fixture contract_with_team_actions@15",
+      "origin": "fixture contract_with_team_actions@16",
       "tree": {
         "hex": "58",
         "left": {
@@ -6141,7 +6734,7 @@
       }
     },
     "contracts.contract.other.team_actions.active.team_action": {
-      "origin": "fixture contract_with_team_actions@15",
+      "origin": "fixture contract_with_team_actions@16",
       "tree": {
         "hex": "53",
         "left": {
@@ -6150,7 +6743,7 @@
       }
     },
     "contracts.contract.other.team_actions.closed.team_action": {
-      "origin": "fixture contract_with_team_actions@15",
+      "origin": "fixture contract_with_team_actions@16",
       "tree": {
         "hex": "53",
         "left": {
@@ -6159,7 +6752,7 @@
       }
     },
     "group_actions.contract.group": {
-      "origin": "fixture tokens_and_group_actions@15",
+      "origin": "fixture tokens_and_group_actions@16",
       "tree": {
         "hex": "4d",
         "left": {
@@ -6171,7 +6764,7 @@
       }
     },
     "group_actions.contract.group.active.action": {
-      "origin": "fixture tokens_and_group_actions@15",
+      "origin": "fixture tokens_and_group_actions@16",
       "tree": {
         "hex": "53",
         "left": {
@@ -6180,7 +6773,7 @@
       }
     },
     "group_actions.contract.group.closed.action": {
-      "origin": "fixture tokens_and_group_actions@15",
+      "origin": "fixture tokens_and_group_actions@16",
       "tree": {
         "hex": "53",
         "left": {
@@ -6189,7 +6782,7 @@
       }
     },
     "identities.identity": {
-      "origin": "fixture contract_groups_and_bound_keys@15",
+      "origin": "fixture contract_groups_and_bound_keys@16",
       "tree": {
         "hex": "80",
         "left": {
@@ -6214,7 +6807,7 @@
       "states": [
         {
           "state": "created",
-          "origin": "fixture identities@15",
+          "origin": "fixture identities@16",
           "tree": {
             "hex": "80",
             "left": {
@@ -6233,7 +6826,7 @@
         },
         {
           "state": "used_with_a_contract",
-          "origin": "fixture identities@15",
+          "origin": "fixture identities@16",
           "tree": {
             "hex": "80",
             "left": {
@@ -6255,7 +6848,7 @@
         },
         {
           "state": "budgeted_key_and_contract",
-          "origin": "fixture contract_groups_and_bound_keys@15",
+          "origin": "fixture contract_groups_and_bound_keys@16",
           "tree": {
             "hex": "80",
             "left": {
@@ -6281,7 +6874,7 @@
       ]
     },
     "identities.identity.contract_info.bound": {
-      "origin": "fixture contract_groups_and_bound_keys@15",
+      "origin": "fixture contract_groups_and_bound_keys@16",
       "tree": {
         "hex": "01",
         "left": {
@@ -6290,7 +6883,7 @@
       }
     },
     "identities.identity.key_references": {
-      "origin": "fixture identities@15",
+      "origin": "fixture identities@16",
       "tree": {
         "hex": "03",
         "left": {
@@ -6302,7 +6895,7 @@
       }
     },
     "identities.identity.key_references.authentication": {
-      "origin": "fixture identities@15",
+      "origin": "fixture identities@16",
       "tree": {
         "hex": "02",
         "left": {
@@ -6317,95 +6910,104 @@
       }
     },
     "misc": {
-      "origin": "genesis@15",
+      "origin": "genesis@16",
       "tree": {
         "hex": "45",
         "left": {
           "hex": "44"
         },
         "right": {
-          "hex": "54"
+          "hex": "54",
+          "right": {
+            "hex": "57"
+          }
         }
       }
     },
     "pools.epoch": {
-      "origin": "fixture current_epoch@15",
+      "origin": "fixture current_epoch@16",
       "tree": {
-        "hex": "6d",
+        "hex": "68",
         "left": {
-          "hex": "68",
+          "hex": "63",
           "left": {
-            "hex": "63"
+            "hex": "61"
           }
         },
         "right": {
-          "hex": "76",
+          "hex": "73",
           "left": {
-            "hex": "73",
+            "hex": "70",
             "left": {
-              "hex": "70"
-            },
-            "right": {
-              "hex": "74"
+              "hex": "6d"
             }
           },
           "right": {
-            "hex": "78"
+            "hex": "76",
+            "left": {
+              "hex": "74"
+            },
+            "right": {
+              "hex": "78"
+            }
           }
         }
       },
       "states": [
         {
           "state": "future",
-          "origin": "fixture current_epoch@15",
+          "origin": "fixture current_epoch@16",
           "tree": {
             "hex": "73"
           }
         },
         {
           "state": "running",
-          "origin": "fixture current_epoch@15",
+          "origin": "fixture current_epoch@16",
           "tree": {
-            "hex": "6d",
+            "hex": "68",
             "left": {
-              "hex": "68",
+              "hex": "63",
               "left": {
-                "hex": "63"
+                "hex": "61"
               }
             },
             "right": {
-              "hex": "76",
+              "hex": "73",
               "left": {
-                "hex": "73",
+                "hex": "70",
                 "left": {
-                  "hex": "70"
-                },
-                "right": {
-                  "hex": "74"
+                  "hex": "6d"
                 }
               },
               "right": {
-                "hex": "78"
+                "hex": "76",
+                "left": {
+                  "hex": "74"
+                },
+                "right": {
+                  "hex": "78"
+                }
               }
             }
           }
         },
         {
           "state": "paid",
-          "origin": "fixture paid_epoch@15",
+          "origin": "fixture paid_epoch@16",
           "tree": {
-            "hex": "74",
+            "hex": "68",
             "left": {
-              "hex": "66",
-              "left": {
-                "hex": "63"
-              },
+              "hex": "63",
               "right": {
-                "hex": "68"
+                "hex": "66"
               }
             },
             "right": {
               "hex": "76",
+              "left": {
+                "hex": "74"
+              },
               "right": {
                 "hex": "78"
               }
@@ -6415,14 +7017,11 @@
       ]
     },
     "prefunded_balances": {
-      "origin": "genesis@15",
+      "origin": "genesis@16",
       "tree": {
         "hex": "80",
         "left": {
-          "hex": "40",
-          "left": {
-            "hex": "20"
-          }
+          "hex": "40"
         },
         "right": {
           "hex": "c0"
@@ -6430,7 +7029,7 @@
       }
     },
     "root": {
-      "origin": "genesis@15",
+      "origin": "genesis@16",
       "tree": {
         "hex": "40",
         "left": {
@@ -6487,7 +7086,7 @@
       }
     },
     "saved_block_transactions": {
-      "origin": "genesis@15",
+      "origin": "genesis@16",
       "tree": {
         "hex": "65",
         "left": {
@@ -6499,7 +7098,7 @@
       }
     },
     "shielded_balances.main_pool": {
-      "origin": "genesis@15",
+      "origin": "genesis@16",
       "tree": {
         "hex": "80",
         "left": {
@@ -6517,7 +7116,7 @@
       }
     },
     "tokens": {
-      "origin": "genesis@15",
+      "origin": "genesis@16",
       "tree": {
         "hex": "80",
         "left": {
@@ -6526,10 +7125,7 @@
             "hex": "20"
           },
           "right": {
-            "hex": "5c",
-            "right": {
-              "hex": "60"
-            }
+            "hex": "5c"
           }
         },
         "right": {
@@ -6544,7 +7140,7 @@
       }
     },
     "tokens.distributions": {
-      "origin": "genesis@15",
+      "origin": "genesis@16",
       "tree": {
         "hex": "80",
         "left": {
@@ -6559,7 +7155,7 @@
       }
     },
     "tokens.distributions.perpetual.token": {
-      "origin": "fixture token_distributions_unclaimed@15",
+      "origin": "fixture token_distributions_unclaimed@16",
       "tree": {
         "hex": "c0",
         "left": {
@@ -6568,7 +7164,7 @@
       }
     },
     "tokens.distributions.timed": {
-      "origin": "genesis@15",
+      "origin": "genesis@16",
       "tree": {
         "hex": "80",
         "left": {
@@ -6580,7 +7176,7 @@
       }
     },
     "tokens.shielded_pools.token": {
-      "origin": "fixture token_shielded_pool@15",
+      "origin": "fixture token_shielded_pool@16",
       "tree": {
         "hex": "60",
         "left": {
@@ -6598,7 +7194,7 @@
       }
     },
     "versions": {
-      "origin": "genesis@15",
+      "origin": "genesis@16",
       "tree": {
         "hex": "01",
         "left": {
@@ -6607,19 +7203,22 @@
       }
     },
     "votes": {
-      "origin": "genesis@15",
+      "origin": "genesis@16",
       "tree": {
         "hex": "64",
         "left": {
           "hex": "63"
         },
         "right": {
-          "hex": "65"
+          "hex": "65",
+          "right": {
+            "hex": "73"
+          }
         }
       }
     },
     "votes.contested_resource": {
-      "origin": "genesis@15",
+      "origin": "genesis@16",
       "tree": {
         "hex": "70",
         "left": {
@@ -6628,7 +7227,7 @@
       }
     },
     "votes.contested_resource.active_polls.contract.document_type": {
-      "origin": "fixture contested_documents@15",
+      "origin": "fixture contested_documents@16",
       "tree": {
         "hex": "01",
         "left": {
@@ -6637,7 +7236,7 @@
       }
     },
     "votes.contested_resource.active_polls.contract.document_type.indexes.value.contender": {
-      "origin": "fixture contested_documents@15",
+      "origin": "fixture contested_documents@16",
       "tree": {
         "hex": "01",
         "left": {
@@ -6646,7 +7245,7 @@
       }
     },
     "votes.decisions": {
-      "origin": "genesis@15",
+      "origin": "genesis@16",
       "tree": {
         "hex": "70",
         "left": {
@@ -6655,7 +7254,7 @@
       }
     },
     "votes.decisions.active_polls.poll": {
-      "origin": "fixture yes_no_vote_polls@15",
+      "origin": "fixture yes_no_vote_polls@16",
       "tree": {
         "hex": "02",
         "left": {
@@ -6669,8 +7268,17 @@
         }
       }
     },
+    "votes.emergency_switches": {
+      "origin": "genesis@16",
+      "tree": {
+        "hex": "00",
+        "right": {
+          "hex": "01"
+        }
+      }
+    },
     "withdrawals": {
-      "origin": "genesis@15",
+      "origin": "genesis@16",
       "tree": {
         "hex": "02",
         "left": {

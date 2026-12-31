@@ -15,6 +15,8 @@
 use super::chained_query_e2e_tests::{removal_of, remove_post, with_moderated_posts};
 use super::index_only_e2e_tests::assert_live_root_hash;
 use crate::drive::contract::moderation::types::ContractDocumentRemovalEntry;
+use crate::drive::document::query::QueryDocumentsOutcomeV0Methods;
+use crate::error::proof::ProofError;
 use crate::error::query::QuerySyntaxError;
 use crate::error::Error;
 use crate::query::moderated_join::removals_path_query;
@@ -27,11 +29,17 @@ use crate::util::object_size_info::{DocumentAndContractInfo, OwnedDocumentInfo};
 use crate::util::storage_flags::StorageFlags;
 use crate::util::test_helpers::setup::setup_drive_with_initial_state_structure;
 use dpp::block::block_info::BlockInfo;
-use dpp::data_contract::accessors::v0::DataContractV0Getters;
+use dpp::data_contract::accessors::v0::{DataContractV0Getters, DataContractV0Setters};
+use dpp::data_contract::accessors::v1::DataContractV1Setters;
+use dpp::data_contract::conversion::value::v0::DataContractValueConversionMethodsV0;
 use dpp::data_contract::document_type::random_document::CreateRandomDocument;
-use dpp::document::{Document, DocumentV0Getters, DocumentV0Setters};
-use dpp::platform_value::{Identifier, Value};
+use dpp::data_contract::DataContractFactory;
+use dpp::data_contracts::SystemDataContract;
+use dpp::document::{Document, DocumentV0, DocumentV0Getters, DocumentV0Setters};
+use dpp::platform_value::string_encoding::Encoding;
+use dpp::platform_value::{platform_value, Identifier, Value};
 use dpp::prelude::DataContract;
+use dpp::system_data_contracts::load_system_data_contract;
 use dpp::tests::json_document::json_document_to_contract;
 use dpp::version::PlatformVersion;
 use std::collections::BTreeMap;
@@ -54,6 +62,11 @@ const OWNER_3: [u8; 32] = [0x33; 32];
 
 fn platform_version() -> &'static PlatformVersion {
     PlatformVersion::latest()
+}
+
+/// The last protocol version that holds every sub-query to the page's direction.
+fn before_own_directions() -> &'static PlatformVersion {
+    PlatformVersion::get(15).expect("protocol version 15")
 }
 
 /// A drive with the feed contract and the dashpay contract (whose
@@ -538,10 +551,10 @@ fn should_route_counts_by_complete_positions_including_overlapping_queries() {
 }
 
 #[test]
-fn should_reject_conflicting_document_directions_even_when_the_page_is_empty() {
+fn should_reject_conflicting_directions_before_version_16_even_when_the_page_is_empty() {
     let (drive, feed, dashpay) = setup();
     seed_feed(&drive, &feed, &dashpay);
-    let pv = platform_version();
+    let pv = before_own_directions();
     let mut lookup = bound(
         &feed,
         "repost",
@@ -597,7 +610,7 @@ fn should_reject_conflicting_document_directions_even_when_the_page_is_empty() {
                 assert!(result
                     .unwrap_err()
                     .to_string()
-                    .contains("must match the page's direction"));
+                    .contains("must be ascending"));
             }
         }
     }
@@ -1414,10 +1427,646 @@ fn should_check_count_and_document_descents_against_the_actual_bound_values() {
     assert_eq!(verified.sub_results, materialized.sub_results);
 }
 
+/// What a composite page's direction is before protocol version 16, for the page
+/// of a feed ordered newest first. The direction is the one its proof walks the page's outermost index
+/// level in, not the page's `orderBy`: with equality clauses only, that level is
+/// the last equality's, which is walked ascending, and a range clause (the cursor
+/// of the next page) makes it the range's own, walked as ordered. The merged proof
+/// is built in that direction, so changing it for a protocol version that serves
+/// composite queries breaks proofs between releases; this pins it, with what it
+/// means for a lookup and a sibling.
+#[test]
+fn should_walk_a_page_with_only_equalities_ascending_before_version_16() {
+    let (drive, feed, dashpay) = setup();
+    seed_feed(&drive, &feed, &dashpay);
+    let pv = before_own_directions();
+    let next_page = || timeline_page(&feed, "dash", 10);
+    let first_page = || {
+        let mut page = next_page();
+        page.internal_clauses.range_clause = None;
+        page
+    };
+    let order = |field: &str, ascending: bool| OrderClause {
+        field: field.into(),
+        ascending,
+    };
+    let lookup = |ascending: Option<bool>| {
+        let mut lookup = bound(
+            &feed,
+            "repost",
+            SubQueryKind::Documents,
+            BindingSource::Page,
+            "$id",
+            "postId",
+            Some(1),
+        );
+        lookup.order_by = ascending
+            .map(|ascending| order("postId", ascending))
+            .into_iter()
+            .collect();
+        lookup
+    };
+    // Owner 1's reposts, of which there is one: post B's.
+    let sibling = |ascending: bool| DriveSubQuery {
+        contract: &feed,
+        document_type: feed.document_type_for_name("repost").expect("repost"),
+        kind: SubQueryKind::Documents,
+        where_clauses: vec![WhereClause {
+            field: "$ownerId".into(),
+            operator: WhereOperator::Equal,
+            value: Value::Identifier(OWNER_1),
+        }],
+        order_by: vec![order("$ownerId", true), order("postId", ascending)],
+        limit: Some(5),
+        binding: None,
+    };
+    let verified = |query: &DriveDocumentQuery| {
+        let (proof, _) = drive.query_composite_documents_with_proof(query, pv)?;
+        let (_, result) = query.verify_composite_documents_proof(&proof, pv)?;
+        assert_eq!(
+            ids(&result.page_documents),
+            vec![POST_C, POST_B, POST_A],
+            "both pages are newest first"
+        );
+        Ok::<_, Error>(result)
+    };
+    let refusal = |query: DriveDocumentQuery| {
+        let Err(Error::Query(error)) = verified(&query) else {
+            panic!("the ordering is refused");
+        };
+        error.to_string()
+    };
+
+    for (page, ascending, reposted) in [(first_page(), true, POST_A), (next_page(), false, POST_B)]
+    {
+        assert_eq!(
+            page.construct_path_query(None, pv)
+                .expect("the page lowers")
+                .query
+                .query
+                .left_to_right,
+            ascending
+        );
+        // A lookup left unordered walks as one ordered in the direction, which
+        // decides the rows its limit keeps.
+        for order_by in [None, Some(ascending)] {
+            let result = verified(&page.clone().with_sub_queries(vec![lookup(order_by)]))
+                .expect("a lookup in the page's direction verifies");
+            assert_eq!(
+                post_ids_of(&result.sub_results[0], "postId"),
+                vec![reposted]
+            );
+        }
+        // The other direction is refused, naming the one to use.
+        let expected = if ascending {
+            "must be ascending"
+        } else {
+            "must be descending"
+        };
+        let message = refusal(
+            page.clone()
+                .with_sub_queries(vec![lookup(Some(!ascending))]),
+        );
+        assert!(message.contains(expected), "{message}");
+
+        // A sibling is held to its own outermost level too, so with equality
+        // clauses only it fits the first page alone, however it is ordered.
+        for sibling_ascending in [true, false] {
+            let query = page
+                .clone()
+                .with_sub_queries(vec![sibling(sibling_ascending)]);
+            if ascending {
+                let result = verified(&query).expect("the sibling verifies");
+                assert_eq!(post_ids_of(&result.sub_results[0], "postId"), vec![POST_B]);
+            } else {
+                let message = refusal(query);
+                assert!(message.contains(expected), "{message}");
+            }
+        }
+        // A range clause on its ordering property makes it follow its `orderBy`.
+        let mut ranged = sibling(ascending);
+        ranged.where_clauses.push(WhereClause {
+            field: "postId".into(),
+            operator: WhereOperator::GreaterThan,
+            value: Value::Identifier([0; 32]),
+        });
+        let result = verified(&page.with_sub_queries(vec![ranged]))
+            .expect("a sibling ranged on its ordering verifies");
+        assert_eq!(post_ids_of(&result.sub_results[0], "postId"), vec![POST_B]);
+    }
+}
+
+/// A proof and its verification, and the read without a proof when the types allow one: both
+/// must agree. An error is a refusal to answer: a proof that was made verifies.
+fn answer(
+    drive: &crate::drive::Drive,
+    query: &DriveDocumentQuery,
+    pv: &PlatformVersion,
+) -> Result<(Vec<Document>, Vec<SubQueryResult>), Error> {
+    let (proof, _) = drive.query_composite_documents_with_proof(query, pv)?;
+    let (_, verified) = query
+        .verify_composite_documents_proof(&proof, pv)
+        .expect("a proof that was made verifies");
+    match drive.query_composite_documents(query, None, None, pv) {
+        Ok(materialized) => {
+            let materialized = materialized.result;
+            assert_eq!(verified.page_documents, materialized.page_documents);
+            assert_eq!(verified.sub_results, materialized.sub_results);
+        }
+        // An indexOnly projection missing a property is served proved only.
+        Err(Error::Query(QuerySyntaxError::Unsupported(message))) => {
+            assert!(message.contains("indexOnly"), "{message}")
+        }
+        Err(error) => panic!("proved, but refused without a proof: {error}"),
+    }
+    Ok((verified.page_documents, verified.sub_results))
+}
+
+fn order(field: &str, ascending: bool) -> OrderClause {
+    OrderClause {
+        field: field.into(),
+        ascending,
+    }
+}
+
+/// From protocol version 16 the first page of a feed, which has equality clauses only, and the
+/// next one, which adds a range clause as its cursor, treat a sub-query alike: one that is
+/// ordered walks as ordered, and a lookup that is not follows the page's `orderBy`.
+#[test]
+fn should_walk_each_sub_query_its_own_way_on_every_page() {
+    let (drive, feed, dashpay) = setup();
+    seed_feed(&drive, &feed, &dashpay);
+    let pv = platform_version();
+    let page = |newest_first: bool, cursor: bool| {
+        let mut page = timeline_page(&feed, "dash", 10);
+        page.order_by["$createdAt"].ascending = !newest_first;
+        if !cursor {
+            page.internal_clauses.range_clause = None;
+        }
+        page
+    };
+    let lookup = |ascending: Option<bool>| {
+        let mut lookup = bound(
+            &feed,
+            "repost",
+            SubQueryKind::Documents,
+            BindingSource::Page,
+            "$id",
+            "postId",
+            Some(1),
+        );
+        lookup.order_by = ascending
+            .map(|ascending| order("postId", ascending))
+            .into_iter()
+            .collect();
+        lookup
+    };
+    // The posts owner 1 likes, all of whose clauses are equalities.
+    let sibling = |ascending: bool| DriveSubQuery {
+        contract: &feed,
+        document_type: feed.document_type_for_name("like").expect("like"),
+        kind: SubQueryKind::Documents,
+        where_clauses: vec![WhereClause {
+            field: "$ownerId".into(),
+            operator: WhereOperator::Equal,
+            value: Value::Identifier(OWNER_1),
+        }],
+        order_by: vec![order("postId", ascending)],
+        limit: Some(5),
+        binding: None,
+    };
+    let kept_by_the_limit = |ascending: bool| if ascending { POST_A } else { POST_B };
+
+    for newest_first in [true, false] {
+        for cursor in [false, true] {
+            for lookup_order in [None, Some(true), Some(false)] {
+                for sibling_order in [true, false] {
+                    let query = page(newest_first, cursor)
+                        .with_sub_queries(vec![lookup(lookup_order), sibling(sibling_order)]);
+                    let (page, results) =
+                        answer(&drive, &query, pv).expect("every ordering is served");
+                    let mut posts = vec![POST_A, POST_B, POST_C];
+                    if newest_first {
+                        posts.reverse();
+                    }
+                    assert_eq!(ids(&page), posts);
+                    assert_eq!(
+                        post_ids_of(&results[0], "postId"),
+                        vec![kept_by_the_limit(lookup_order.unwrap_or(!newest_first))],
+                        "newest first {newest_first}, cursor {cursor}, lookup {lookup_order:?}"
+                    );
+                    let mut liked = vec![POST_A, POST_B];
+                    if !sibling_order {
+                        liked.reverse();
+                    }
+                    assert_eq!(post_ids_of(&results[1], "postId"), liked);
+                }
+            }
+        }
+    }
+}
+
+/// An unordered lookup follows the page's `orderBy` also when an equality fixes the field it
+/// names, as it does under the `in` clause of the same one value.
+#[test]
+fn should_follow_an_order_by_on_a_field_an_equality_fixes() {
+    let (drive, feed, dashpay) = setup();
+    seed_feed(&drive, &feed, &dashpay);
+    let pv = platform_version();
+    for (field, value, single) in [
+        ("$id", Value::Identifier(POST_A), true),
+        ("$id", Value::Identifier(POST_A), false),
+        ("hashtag", Value::Text("dash".into()), true),
+    ] {
+        for (ascending, reposted) in [(true, POST_A), (false, POST_B)] {
+            let mut page = page_by_hashtag(&feed, "dash", Some(10));
+            page.internal_clauses = InternalClauses::extract_from_clauses(
+                vec![WhereClause {
+                    field: field.into(),
+                    operator: if single {
+                        WhereOperator::Equal
+                    } else {
+                        WhereOperator::In
+                    },
+                    value: if single {
+                        value.clone()
+                    } else {
+                        Value::Array(vec![value.clone()])
+                    },
+                }],
+                pv,
+            )
+            .expect("page clauses");
+            page.order_by.insert(field.into(), order(field, ascending));
+            // The posts owner 1 likes, A and B, and the first repost of them.
+            let query = page.with_sub_queries(vec![
+                DriveSubQuery {
+                    contract: &feed,
+                    document_type: feed.document_type_for_name("like").expect("like"),
+                    kind: SubQueryKind::Documents,
+                    where_clauses: vec![WhereClause {
+                        field: "$ownerId".into(),
+                        operator: WhereOperator::Equal,
+                        value: Value::Identifier(OWNER_1),
+                    }],
+                    order_by: vec![order("postId", true)],
+                    limit: Some(5),
+                    binding: None,
+                },
+                bound(
+                    &feed,
+                    "repost",
+                    SubQueryKind::Documents,
+                    BindingSource::SubQuery(0),
+                    "postId",
+                    "postId",
+                    Some(1),
+                ),
+            ]);
+            let (_, results) = answer(&drive, &query, pv).expect("served");
+            assert_eq!(
+                post_ids_of(&results[1], "postId"),
+                vec![reposted],
+                "{field}, single {single}, ascending {ascending}"
+            );
+        }
+    }
+}
+
+/// A client released before protocol version 16 still verifies a page with the counts and the
+/// joined documents of a feed: neither has a direction of its own, so the query the proof covers
+/// is the same under both rules.
+#[test]
+fn should_keep_the_merged_query_of_a_page_with_counts_and_joins() {
+    let (drive, feed, dashpay) = setup();
+    seed_feed(&drive, &feed, &dashpay);
+    for ranged in [true, false] {
+        let mut page = timeline_page(&feed, "dash", 10);
+        if !ranged {
+            page.internal_clauses.range_clause = None;
+        }
+        let sub_queries = feed_query(&feed, &dashpay, None).sub_queries;
+        let query = page.with_sub_queries(sub_queries[..=QUOTED_POSTS].to_vec());
+        let [before, from_16] = [before_own_directions(), platform_version()].map(|pv| {
+            let (page, _) = answer(&drive, &query, pv).expect("served");
+            let derived = query.derive_all(&page, |_| None).expect("derives");
+            let (page, sub_queries, removals) =
+                query.proof_path_queries(&derived, pv).expect("components");
+            DriveDocumentQuery::merged_path_query(&page, &sub_queries, &removals, pv)
+                .expect("merges")
+        });
+        assert_eq!(before, from_16);
+    }
+}
+
+/// The one refusal of an ordering left from protocol version 16: two lookups that read the same
+/// index path in opposite orders, refused before any data is read. In the same order they share
+/// it, whichever way the page walks.
+#[test]
+fn should_refuse_only_opposite_orders_on_one_index_path() {
+    let (drive, feed, dashpay) = setup();
+    seed_feed(&drive, &feed, &dashpay);
+    let pv = platform_version();
+    let profiles = |source: BindingSource, ascending: bool| {
+        let mut profiles = bound(
+            &dashpay,
+            "profile",
+            SubQueryKind::Documents,
+            source,
+            "$ownerId",
+            "$ownerId",
+            None,
+        );
+        profiles.order_by.push(order("$ownerId", ascending));
+        profiles
+    };
+    let query = |hashtag: &str, authors: bool, quoted_authors: bool| {
+        page_by_hashtag(&feed, hashtag, Some(10)).with_sub_queries(vec![
+            bound(
+                &feed,
+                "post",
+                SubQueryKind::Documents,
+                BindingSource::Page,
+                "quotedPostId",
+                "$id",
+                None,
+            ),
+            profiles(BindingSource::Page, authors),
+            profiles(BindingSource::SubQuery(0), quoted_authors),
+        ])
+    };
+    for ascending in [true, false] {
+        let (_, results) = answer(&drive, &query("dash", ascending, ascending), pv)
+            .expect("one order on the shared path is served");
+        let mut authors = vec![OWNER_1, OWNER_3];
+        if !ascending {
+            authors.reverse();
+        }
+        assert_eq!(owner_ids(results[1].documents()), authors);
+        assert_eq!(owner_ids(results[2].documents()), vec![OWNER_3]);
+
+        for hashtag in ["dash", "empty"] {
+            let query = query(hashtag, ascending, !ascending);
+            for result in [
+                drive
+                    .query_composite_documents(&query, None, None, pv)
+                    .map(|_| ()),
+                drive
+                    .query_composite_documents_with_proof(&query, pv)
+                    .map(|_| ()),
+                query.verify_composite_documents_proof(&[], pv).map(|_| ()),
+            ] {
+                let Err(Error::Query(error)) = result else {
+                    panic!("opposite orders are refused, got {result:?}");
+                };
+                assert!(error.to_string().contains("opposite orders"), "{error}");
+            }
+        }
+    }
+}
+
+/// Every pair of the sub-queries a feed asks for, in every order, on every kind of page: what is
+/// served holds the documents each lookup and sibling returns as a query of its own, proved and
+/// not, and nothing served before protocol version 16 is refused from it but opposite orders on
+/// one index path.
+#[test]
+fn should_answer_every_pair_of_sub_queries_as_each_would_be_alone() {
+    let (drive, feed, dashpay) = setup();
+    seed_feed(&drive, &feed, &dashpay);
+    let pv = platform_version();
+
+    let mut pages = Vec::new();
+    for ascending in [true, false] {
+        for cursor in [true, false] {
+            let mut page = timeline_page(&feed, "dash", 3);
+            page.order_by["$createdAt"].ascending = ascending;
+            if !cursor {
+                page.internal_clauses.range_clause = None;
+            }
+            pages.push(page);
+        }
+        let mut by_ids = page_by_hashtag(&feed, "dash", Some(3));
+        by_ids.internal_clauses = InternalClauses::extract_from_clauses(
+            vec![WhereClause {
+                field: "$id".into(),
+                operator: WhereOperator::In,
+                value: Value::Array(vec![
+                    Value::Identifier(POST_A),
+                    Value::Identifier(POST_B),
+                    Value::Identifier(POST_C),
+                ]),
+            }],
+            pv,
+        )
+        .expect("by-ids page");
+        by_ids
+            .order_by
+            .insert("$id".into(), order("$id", ascending));
+        pages.push(by_ids);
+    }
+
+    let equal = |field: &str, value: [u8; 32]| WhereClause {
+        field: field.into(),
+        operator: WhereOperator::Equal,
+        value: Value::Identifier(value),
+    };
+    let documents = SubQueryKind::Documents;
+    let sibling = |type_name: &str, where_clauses, order_by| DriveSubQuery {
+        contract: &feed,
+        document_type: feed.document_type_for_name(type_name).expect("type"),
+        kind: documents,
+        where_clauses,
+        order_by,
+        limit: Some(2),
+        binding: None,
+    };
+    let mut sub_queries = vec![
+        bound(
+            &feed,
+            "like",
+            SubQueryKind::Count,
+            BindingSource::Page,
+            "$id",
+            "postId",
+            None,
+        ),
+        bound(
+            &feed,
+            "post",
+            documents,
+            BindingSource::Page,
+            "quotedPostId",
+            "$id",
+            None,
+        ),
+    ];
+    for owner in [OWNER_1, OWNER_3] {
+        let mut reposts_by = bound(
+            &feed,
+            "repost",
+            SubQueryKind::Count,
+            BindingSource::Page,
+            "$id",
+            "postId",
+            None,
+        );
+        reposts_by.where_clauses.push(equal("$ownerId", owner));
+        sub_queries.push(reposts_by);
+    }
+    for ascending in [None, Some(true), Some(false)] {
+        for (contract, type_name, source_property, field, limit, fixed) in [
+            (&feed, "repost", "$id", "postId", Some(1), None),
+            (&feed, "repost", "$id", "postId", Some(3), None),
+            (&feed, "repost", "$id", "postId", None, Some(OWNER_1)),
+            (&dashpay, "profile", "$ownerId", "$ownerId", None, None),
+        ] {
+            let mut lookup = bound(
+                contract,
+                type_name,
+                documents,
+                BindingSource::Page,
+                source_property,
+                field,
+                limit,
+            );
+            lookup.where_clauses = fixed
+                .map(|owner| equal("$ownerId", owner))
+                .into_iter()
+                .collect();
+            lookup.order_by = ascending
+                .map(|ascending| order(field, ascending))
+                .into_iter()
+                .collect();
+            sub_queries.push(lookup);
+        }
+        let Some(ascending) = ascending else {
+            continue;
+        };
+        sub_queries.push(sibling("repost", vec![], vec![order("$id", ascending)]));
+        sub_queries.push(sibling(
+            "repost",
+            vec![equal("postId", POST_B)],
+            vec![order("$ownerId", ascending)],
+        ));
+    }
+
+    let (mut served, mut served_before) = (0, 0);
+    for page in &pages {
+        for first in &sub_queries {
+            for second in &sub_queries {
+                let query = page
+                    .clone()
+                    .with_sub_queries(vec![first.clone(), second.clone()]);
+                let before = answer(&drive, &query, before_own_directions());
+                let answered = match answer(&drive, &query, pv) {
+                    Ok(answered) => answered,
+                    Err(Error::Query(error)) => {
+                        // An unordered lookup follows the page's `orderBy` now, which can
+                        // set it against one ordered on the same path.
+                        assert!(
+                            before.is_err() || error.to_string().contains("opposite orders"),
+                            "refused only from version 16: {error}"
+                        );
+                        continue;
+                    }
+                    Err(error) => panic!("neither served nor refused: {error}"),
+                };
+                served += 1;
+                served_before += usize::from(before.is_ok());
+                for (sub_query, result) in [first, second].into_iter().zip(&answered.1) {
+                    if sub_query.kind == SubQueryKind::Count
+                        || sub_query
+                            .binding
+                            .as_ref()
+                            .is_some_and(|binding| binding.field == "$id")
+                    {
+                        continue;
+                    }
+                    let values = match &sub_query.binding {
+                        Some(binding) => query
+                            .derive_values(binding, &answered.0)
+                            .expect("the page's values"),
+                        None => vec![],
+                    };
+                    let alone = query
+                        .sub_query_document_query(sub_query, &values, pv)
+                        .expect("a documents query");
+                    if let Some(clause) = sub_query.order_by.first() {
+                        assert_eq!(&alone.order_by[&clause.field], clause);
+                    }
+                    let expected = drive
+                        .query_documents(alone, None, false, None, None)
+                        .expect("the query alone");
+                    assert_eq!(result.documents(), expected.documents());
+                }
+            }
+        }
+    }
+    assert!(
+        served_before > 100 && served > served_before,
+        "{served_before} pairs were served, and now {served}"
+    );
+}
+
+/// The exception to the rule above: the page of an indexOnly type whose equalities fix the
+/// index's prefix is rooted at the terminal level, so it follows the terminal's ordering.
+#[test]
+fn should_walk_an_index_only_page_with_only_equalities_as_its_terminal_is_ordered() {
+    let (drive, feed, dashpay) = setup();
+    seed_feed(&drive, &feed, &dashpay);
+    let pv = platform_version();
+    for (ascending, liked, reposted) in [
+        (true, vec![POST_A, POST_B], POST_A),
+        (false, vec![POST_B, POST_A], POST_B),
+    ] {
+        // The posts owner 1 likes, in the order of their ids, with one repost of them.
+        let mut page = page_by_hashtag(&feed, "dash", Some(10));
+        page.document_type = feed.document_type_for_name("like").expect("like");
+        page.internal_clauses = InternalClauses::extract_from_clauses(
+            vec![WhereClause {
+                field: "$ownerId".into(),
+                operator: WhereOperator::Equal,
+                value: Value::Identifier(OWNER_1),
+            }],
+            pv,
+        )
+        .expect("likes of an owner");
+        page.order_by.insert(
+            "postId".into(),
+            OrderClause {
+                field: "postId".into(),
+                ascending,
+            },
+        );
+        let query = page.with_sub_queries(vec![bound(
+            &feed,
+            "repost",
+            SubQueryKind::Documents,
+            BindingSource::Page,
+            "postId",
+            "postId",
+            Some(1),
+        )]);
+        let (proof, _) = drive
+            .query_composite_documents_with_proof(&query, pv)
+            .expect("proves");
+        let (_, result) = query
+            .verify_composite_documents_proof(&proof, pv)
+            .expect("verifies");
+        let page = SubQueryResult::Documents(result.page_documents);
+        assert_eq!(post_ids_of(&page, "postId"), liked);
+        assert_eq!(
+            post_ids_of(&result.sub_results[0], "postId"),
+            vec![reposted]
+        );
+    }
+}
+
 /// A minimal request never conflicts with the page's direction: a
 /// documents sub-query the caller left unordered on its bound field walks
 /// the page's way, so a descending page with default lookups merges and
-/// verifies, while an explicit ordering that disagrees is still refused.
+/// verifies, while an explicit ordering that disagrees is refused before
+/// protocol version 16.
 #[test]
 fn should_inherit_the_page_direction_for_unordered_lookups() {
     let (drive, feed, dashpay) = setup();
@@ -1592,8 +2241,9 @@ fn should_inherit_the_page_direction_for_unordered_lookups() {
     );
     assert_eq!(post_ids_of(&result.sub_results[1], "postId"), vec![POST_B]);
 
-    // An explicit ordering that disagrees with the page is still refused,
-    // on every entry point.
+    // Before protocol version 16 an explicit ordering that disagrees with
+    // the page is refused, on every entry point.
+    let pv = before_own_directions();
     let mut conflicting = limited_lookup.clone();
     conflicting.sub_queries[0].order_by.push(OrderClause {
         field: "postId".into(),
@@ -2509,5 +3159,916 @@ fn should_reject_a_proof_withholding_a_removal_record_of_a_moderated_document_jo
             matches!(refused, Err(Error::GroveDB(_))),
             "{case}: must be refused by grovedb, got {refused:?}"
         );
+    }
+}
+
+/// Composite proof verification enforces per-document encoded-size-proportional decode budgets
+/// (rejecting zero-width expansion bombs immediately while allowing legitimate large pages) and
+/// bounds retained clones produced when multiple overlapping joins reference the same documents.
+#[test]
+fn should_enforce_proportional_decode_and_clone_budgets_on_composite_joins() {
+    let pv14 = PlatformVersion::get(14).expect("PV14 exists");
+    let pv = platform_version();
+    let drive = setup_drive_with_initial_state_structure(None);
+
+    // Each PV14 zero-width `payload` document decodes 60 × 1024 = 61,440 array elements from a
+    // few hundred encoded bytes, exceeding its encoded-size-proportional decode budget.
+    let field_count = 60usize;
+    let mut payload_props = Vec::with_capacity(field_count);
+    let mut payload_doc_props = BTreeMap::new();
+    for i in 0..field_count {
+        let name = format!("f{i:02}");
+        payload_props.push((
+            Value::Text(name.clone()),
+            platform_value!({
+                "type": "array",
+                "maxItems": 1024,
+                "items": {
+                    "type": "array",
+                    "byteArray": true,
+                    "minItems": 0,
+                    "maxItems": 0,
+                },
+                "position": i as u32,
+            }),
+        ));
+        payload_doc_props.insert(name, Value::Array(vec![Value::Bytes(vec![]); 1024]));
+    }
+    let contract = DataContract::from_value(
+        platform_value!({
+            "$formatVersion": "1",
+            "id": Identifier::new([0x61; 32]),
+            "version": 1u32,
+            "ownerId": Identifier::new([0x62; 32]),
+            "config": {
+                "$formatVersion": "1",
+                "canBeDeleted": false,
+                "readonly": false,
+                "keepsHistory": false,
+                "documentsKeepHistoryContractDefault": false,
+                "documentsMutableContractDefault": false,
+                "documentsCanBeDeletedContractDefault": false,
+                "requiresIdentityEncryptionBoundedKey": Value::Null,
+                "requiresIdentityDecryptionBoundedKey": Value::Null,
+                "sizedIntegerTypes": true,
+            },
+            "documentSchemas": {
+                "payload": {
+                    "type": "object",
+                    "documentsMutable": false,
+                    "canBeDeleted": false,
+                    "properties": Value::Map(payload_props),
+                    "additionalProperties": false,
+                },
+                "card": {
+                    "type": "object",
+                    "documentsMutable": false,
+                    "canBeDeleted": false,
+                    "indices": [
+                        {
+                            "name": "byBucket",
+                            "properties": [
+                                { "bucket": "asc" },
+                                { "seq": "asc" }
+                            ]
+                        }
+                    ],
+                    "properties": {
+                        "bucket": { "type": "string", "minLength": 1, "maxLength": 16, "position": 0 },
+                        "seq": { "type": "integer", "minimum": 0, "maximum": 1000, "position": 1 },
+                        "left": {
+                            "type": "array",
+                            "byteArray": true,
+                            "minItems": 32,
+                            "maxItems": 32,
+                            "contentMediaType": "application/x.dash.dpp.identifier",
+                            "refersTo": {
+                                "type": "permanentDocument",
+                                "documentType": "payload"
+                            },
+                            "position": 2
+                        },
+                        "right": {
+                            "type": "array",
+                            "byteArray": true,
+                            "minItems": 32,
+                            "maxItems": 32,
+                            "contentMediaType": "application/x.dash.dpp.identifier",
+                            "refersTo": {
+                                "type": "permanentDocument",
+                                "documentType": "payload"
+                            },
+                            "position": 3
+                        }
+                    },
+                    "required": ["bucket", "seq", "left", "right"],
+                    "additionalProperties": false,
+                }
+            }
+        }),
+        true,
+        pv14,
+    )
+    .expect("PV14 composite overlap contract validates");
+
+    drive
+        .apply_contract(
+            &contract,
+            BlockInfo::default(),
+            true,
+            StorageFlags::optional_default_as_cow(),
+            None,
+            pv,
+        )
+        .expect("apply contract");
+
+    let owner = Identifier::new([0x63; 32]);
+    for i in 1u8..=3 {
+        let payload_id = Identifier::new([0x70 + i; 32]);
+        let payload = Document::V0(DocumentV0 {
+            id: payload_id,
+            owner_id: owner,
+            properties: payload_doc_props.clone(),
+            ..Default::default()
+        });
+        insert(&drive, &contract, "payload", &payload);
+
+        let card = Document::V0(DocumentV0 {
+            id: Identifier::new([0x80 + i; 32]),
+            owner_id: owner,
+            properties: BTreeMap::from([
+                ("bucket".to_string(), Value::Text("all".to_string())),
+                ("seq".to_string(), Value::U16(i as u16)),
+                (
+                    "left".to_string(),
+                    Value::Identifier(payload_id.to_buffer()),
+                ),
+                (
+                    "right".to_string(),
+                    Value::Identifier(payload_id.to_buffer()),
+                ),
+            ]),
+            ..Default::default()
+        });
+        insert(&drive, &contract, "card", &card);
+    }
+
+    let card_type = contract.document_type_for_name("card").expect("card type");
+    let payload_type = contract
+        .document_type_for_name("payload")
+        .expect("payload type");
+    let make_join = |source_field: &str| DriveSubQuery {
+        contract: &contract,
+        document_type: payload_type,
+        kind: SubQueryKind::Documents,
+        where_clauses: Vec::new(),
+        order_by: Default::default(),
+        limit: None,
+        binding: Some(SubQueryBinding {
+            source: BindingSource::Page,
+            source_property: source_field.to_string(),
+            field: "$id".to_string(),
+        }),
+    };
+    let make_query = |sub_queries| DriveDocumentQuery {
+        contract: &contract,
+        document_type: card_type,
+        internal_clauses: InternalClauses {
+            equal_clauses: BTreeMap::from([(
+                "bucket".to_string(),
+                WhereClause {
+                    field: "bucket".to_string(),
+                    operator: WhereOperator::Equal,
+                    value: Value::Text("all".to_string()),
+                },
+            )]),
+            ..Default::default()
+        },
+        offset: None,
+        limit: Some(3),
+        order_by: [(
+            "seq".to_string(),
+            OrderClause {
+                field: "seq".to_string(),
+                ascending: true,
+            },
+        )]
+        .into_iter()
+        .collect(),
+        start_at: None,
+        start_at_included: false,
+        block_time_ms: None,
+        resolved_time_ranges: Vec::new(),
+        sub_queries,
+    };
+
+    let expected_root = drive
+        .grove
+        .root_hash(None, &pv.drive.grove_version)
+        .value
+        .expect("root hash");
+
+    // Under encoded-size-proportional budgeting, even a single join referencing PV14 zero-width
+    // bomb payloads fails immediately at decode time with the reconstructed root hash so callers
+    // can authenticate it as an honest refusal.
+    let single_join_query = make_query(vec![make_join("left")]);
+    let (single_proof, _) = drive
+        .query_composite_documents_with_proof(&single_join_query, pv)
+        .expect("single-join proof generates");
+    let single_error = single_join_query
+        .verify_composite_documents_proof(&single_proof, pv)
+        .expect_err("zero-width bomb payload must exceed proportional decode budget");
+    assert!(
+        matches!(
+            single_error,
+            Error::Proof(ProofError::DecodedValueBudgetExceeded { root_hash, .. })
+                if root_hash == expected_root
+        ),
+        "expected ProofError::DecodedValueBudgetExceeded with matching root, got: {single_error:?}"
+    );
+
+    // Two overlapping joins referencing those same zero-width bomb payloads also fail with
+    // the reconstructed root hash.
+    let overlapping_query = make_query(vec![make_join("left"), make_join("right")]);
+    let (overlapping_proof, _) = drive
+        .query_composite_documents_with_proof(&overlapping_query, pv)
+        .expect("overlapping-join proof generates");
+    let error = overlapping_query
+        .verify_composite_documents_proof(&overlapping_proof, pv)
+        .expect_err("overlapping join over zero-width bomb payloads must fail");
+    assert!(
+        matches!(
+            error,
+            Error::Proof(ProofError::DecodedValueBudgetExceeded { root_hash, .. })
+                if root_hash == expected_root
+        ),
+        "expected ProofError::DecodedValueBudgetExceeded with matching root, got: {error:?}"
+    );
+
+    // Meanwhile, overlapping joins over legitimate non-zero-width u8 typed-array documents
+    // totaling > 262,144 retained values across page/sub-queries succeed cleanly.
+    let honest_contract = DataContract::from_value(
+        platform_value!({
+            "$formatVersion": "1",
+            "id": Identifier::new([0x64; 32]),
+            "version": 1u32,
+            "ownerId": Identifier::new([0x65; 32]),
+            "config": {
+                "$formatVersion": "1",
+                "canBeDeleted": false,
+                "readonly": false,
+                "keepsHistory": false,
+                "documentsKeepHistoryContractDefault": false,
+                "documentsMutableContractDefault": false,
+                "documentsCanBeDeletedContractDefault": false,
+                "requiresIdentityEncryptionBoundedKey": Value::Null,
+                "requiresIdentityDecryptionBoundedKey": Value::Null,
+                "sizedIntegerTypes": true,
+            },
+            "documentSchemas": {
+                "payload": {
+                    "type": "object",
+                    "documentsMutable": false,
+                    "canBeDeleted": false,
+                    "properties": {
+                        "a": { "type": "array", "maxItems": 1024, "items": { "type": "integer", "minimum": 0, "maximum": 255 }, "position": 0u32 },
+                        "b": { "type": "array", "maxItems": 1024, "items": { "type": "integer", "minimum": 0, "maximum": 255 }, "position": 1u32 },
+                        "c": { "type": "array", "maxItems": 1024, "items": { "type": "integer", "minimum": 0, "maximum": 255 }, "position": 2u32 },
+                    },
+                    "required": ["a", "b", "c"],
+                    "additionalProperties": false,
+                },
+                "card": {
+                    "type": "object",
+                    "documentsMutable": false,
+                    "canBeDeleted": false,
+                    "indices": [
+                        {
+                            "name": "byBucket",
+                            "properties": [
+                                { "bucket": "asc" },
+                                { "seq": "asc" }
+                            ]
+                        }
+                    ],
+                    "properties": {
+                        "bucket": { "type": "string", "minLength": 1, "maxLength": 16, "position": 0u32 },
+                        "seq": { "type": "integer", "minimum": 0, "maximum": 1000, "position": 1u32 },
+                        "left": {
+                            "type": "array",
+                            "byteArray": true,
+                            "minItems": 32,
+                            "maxItems": 32,
+                            "contentMediaType": "application/x.dash.dpp.identifier",
+                            "refersTo": {
+                                "type": "permanentDocument",
+                                "documentType": "payload"
+                            },
+                            "position": 2u32
+                        },
+                        "right": {
+                            "type": "array",
+                            "byteArray": true,
+                            "minItems": 32,
+                            "maxItems": 32,
+                            "contentMediaType": "application/x.dash.dpp.identifier",
+                            "refersTo": {
+                                "type": "permanentDocument",
+                                "documentType": "payload"
+                            },
+                            "position": 3u32
+                        },
+                        "third": {
+                            "type": "array",
+                            "byteArray": true,
+                            "minItems": 32,
+                            "maxItems": 32,
+                            "contentMediaType": "application/x.dash.dpp.identifier",
+                            "refersTo": {
+                                "type": "permanentDocument",
+                                "documentType": "payload"
+                            },
+                            "position": 4u32
+                        },
+                        "fourth": {
+                            "type": "array",
+                            "byteArray": true,
+                            "minItems": 32,
+                            "maxItems": 32,
+                            "contentMediaType": "application/x.dash.dpp.identifier",
+                            "refersTo": {
+                                "type": "permanentDocument",
+                                "documentType": "payload"
+                            },
+                            "position": 5u32
+                        },
+                        "fifth": {
+                            "type": "array",
+                            "byteArray": true,
+                            "minItems": 32,
+                            "maxItems": 32,
+                            "contentMediaType": "application/x.dash.dpp.identifier",
+                            "refersTo": {
+                                "type": "permanentDocument",
+                                "documentType": "payload"
+                            },
+                            "position": 6u32
+                        }
+                    },
+                    "required": ["bucket", "seq", "left", "right", "third", "fourth", "fifth"],
+                    "additionalProperties": false,
+                }
+            }
+        }),
+        true,
+        pv,
+    )
+    .expect("honest composite contract validates");
+    drive
+        .apply_contract(
+            &honest_contract,
+            BlockInfo::default(),
+            true,
+            StorageFlags::optional_default_as_cow(),
+            None,
+            pv,
+        )
+        .expect("apply honest contract");
+    let honest_props = BTreeMap::from([
+        ("a".to_string(), Value::Array(vec![Value::U8(1); 1024])),
+        ("b".to_string(), Value::Array(vec![Value::U8(2); 1024])),
+        ("c".to_string(), Value::Array(vec![Value::U8(3); 1024])),
+    ]);
+    // 50 payloads × 2 overlapping joins = 100 retained payload documents × 3,075 values = 307,500
+    // retained decoded values (> old 262,144 fixed cap), with 153,750 extra cloned values
+    // (<= MAX_COMPOSITE_CLONED_DECODED_VALUES = 524,288).
+    // 50 payloads × 5 overlapping joins produces 4 × 153,750 = 615,000 extra cloned values
+    // (> 524,288), which must be refused before cloning with the reconstructed root hash.
+    for i in 1u8..=50 {
+        let payload_id = Identifier::new([0xa0u8.wrapping_add(i); 32]);
+        let payload = Document::V0(DocumentV0 {
+            id: payload_id,
+            owner_id: owner,
+            properties: honest_props.clone(),
+            ..Default::default()
+        });
+        insert(&drive, &honest_contract, "payload", &payload);
+
+        let card = Document::V0(DocumentV0 {
+            id: Identifier::new([0xd0u8.wrapping_add(i); 32]),
+            owner_id: owner,
+            properties: BTreeMap::from([
+                ("bucket".to_string(), Value::Text("all".to_string())),
+                ("seq".to_string(), Value::U16(i as u16)),
+                (
+                    "left".to_string(),
+                    Value::Identifier(payload_id.to_buffer()),
+                ),
+                (
+                    "right".to_string(),
+                    Value::Identifier(payload_id.to_buffer()),
+                ),
+                (
+                    "third".to_string(),
+                    Value::Identifier(payload_id.to_buffer()),
+                ),
+                (
+                    "fourth".to_string(),
+                    Value::Identifier(payload_id.to_buffer()),
+                ),
+                (
+                    "fifth".to_string(),
+                    Value::Identifier(payload_id.to_buffer()),
+                ),
+            ]),
+            ..Default::default()
+        });
+        insert(&drive, &honest_contract, "card", &card);
+    }
+    let honest_card_type = honest_contract
+        .document_type_for_name("card")
+        .expect("honest card type");
+    let honest_payload_type = honest_contract
+        .document_type_for_name("payload")
+        .expect("honest payload type");
+    let make_honest_join = |source_field: &str| DriveSubQuery {
+        contract: &honest_contract,
+        document_type: honest_payload_type,
+        kind: SubQueryKind::Documents,
+        where_clauses: Vec::new(),
+        order_by: Default::default(),
+        limit: None,
+        binding: Some(SubQueryBinding {
+            source: BindingSource::Page,
+            source_property: source_field.to_string(),
+            field: "$id".to_string(),
+        }),
+    };
+    let make_honest_query = |sub_queries| DriveDocumentQuery {
+        contract: &honest_contract,
+        document_type: honest_card_type,
+        internal_clauses: InternalClauses {
+            equal_clauses: BTreeMap::from([(
+                "bucket".to_string(),
+                WhereClause {
+                    field: "bucket".to_string(),
+                    operator: WhereOperator::Equal,
+                    value: Value::Text("all".to_string()),
+                },
+            )]),
+            ..Default::default()
+        },
+        offset: None,
+        limit: Some(50),
+        order_by: [(
+            "seq".to_string(),
+            OrderClause {
+                field: "seq".to_string(),
+                ascending: true,
+            },
+        )]
+        .into_iter()
+        .collect(),
+        start_at: None,
+        start_at_included: false,
+        block_time_ms: None,
+        resolved_time_ranges: Vec::new(),
+        sub_queries,
+    };
+
+    let honest_overlapping_query =
+        make_honest_query(vec![make_honest_join("left"), make_honest_join("right")]);
+    let (honest_proof, _) = drive
+        .query_composite_documents_with_proof(&honest_overlapping_query, pv)
+        .expect("honest overlapping-join proof generates");
+    let (_, verified_honest) = honest_overlapping_query
+        .verify_composite_documents_proof(&honest_proof, pv)
+        .expect("honest overlapping joins exceeding 262k retained values must verify cleanly");
+    assert_eq!(verified_honest.page_documents.len(), 50);
+    assert_eq!(verified_honest.sub_results[0].documents().len(), 50);
+    assert_eq!(verified_honest.sub_results[1].documents().len(), 50);
+
+    let honest_root = drive
+        .grove
+        .root_hash(None, &pv.drive.grove_version)
+        .value
+        .expect("honest root hash");
+    let excessive_overlap_query = make_honest_query(vec![
+        make_honest_join("left"),
+        make_honest_join("right"),
+        make_honest_join("third"),
+        make_honest_join("fourth"),
+        make_honest_join("fifth"),
+    ]);
+    let (excessive_proof, _) = drive
+        .query_composite_documents_with_proof(&excessive_overlap_query, pv)
+        .expect("5-way overlapping-join proof generates");
+    let excessive_error = excessive_overlap_query
+        .verify_composite_documents_proof(&excessive_proof, pv)
+        .expect_err("5-way overlapping joins must exceed retained-clone budget");
+    assert!(
+        matches!(
+            excessive_error,
+            Error::Proof(ProofError::DecodedValueBudgetExceeded { root_hash, .. })
+                if root_hash == honest_root
+        ),
+        "expected ProofError::DecodedValueBudgetExceeded with matching root, got: {excessive_error:?}"
+    );
+}
+
+/// Two contracts with the search entries a page of cards refers to, one card for each, and the
+/// first contract updated to list neither its keyword nor its description. Returns the drive,
+/// the contract of the cards, the search contract and the two entries the cards refer to.
+fn setup_cards_of_search_entries(
+    entry_type: &str,
+    kind: &str,
+    pv: &'static PlatformVersion,
+) -> (
+    crate::drive::Drive,
+    DataContract,
+    DataContract,
+    Vec<Identifier>,
+) {
+    let drive = setup_drive_with_initial_state_structure(Some(pv));
+    let search = load_system_data_contract(SystemDataContract::KeywordSearch, pv)
+        .expect("load the keyword search contract");
+    let apply = |contract: &DataContract| {
+        drive
+            .apply_contract(
+                contract,
+                BlockInfo::default(),
+                true,
+                StorageFlags::optional_default_as_cow(),
+                None,
+                pv,
+            )
+            .expect("expected to apply the contract");
+    };
+    apply(&search);
+    let contract_of = |owner: [u8; 32], schemas: Value| {
+        DataContractFactory::new(pv.protocol_version)
+            .expect("the contract factory")
+            .create_with_value_config(Identifier::from(owner), 1, schemas, None, None)
+            .expect("the contract is built")
+            .data_contract_owned()
+    };
+    let note = platform_value!({
+        "note": {
+            "type": "object",
+            "properties": { "text": { "type": "string", "position": 0, "maxLength": 20 } },
+            "additionalProperties": false
+        }
+    });
+    let mut listed: Vec<DataContract> = [(OWNER_1, "alpha"), (OWNER_2, "bravo")]
+        .into_iter()
+        .map(|(owner, keyword)| {
+            let mut contract = contract_of(owner, note.clone());
+            contract.set_keywords(vec![keyword.to_string(), format!("{keyword}2")]);
+            contract.set_description(Some(format!("about {keyword}")));
+            apply(&contract);
+            contract
+        })
+        .collect();
+    let cards = contract_of(
+        OWNER_3,
+        platform_value!({
+            "card": {
+                "type": "object",
+                "indices": [
+                    { "name": "byTopic", "properties": [{ "topic": "asc" }] }
+                ],
+                "properties": {
+                    "topic": { "type": "string", "position": 0, "maxLength": 20 },
+                    "entryId": {
+                        "type": "array",
+                        "byteArray": true,
+                        "minItems": 32,
+                        "maxItems": 32,
+                        "contentMediaType": "application/x.dash.dpp.identifier",
+                        "position": 1,
+                        "refersTo": {
+                            "type": kind,
+                            "contractId": search.id().to_string(Encoding::Base58),
+                            "documentType": entry_type
+                        }
+                    }
+                },
+                "required": ["topic", "entryId"],
+                "additionalProperties": false
+            }
+        }),
+    );
+    apply(&cards);
+
+    let entries = |contract: &DataContract| {
+        let mut query = DriveDocumentQuery::all_items_query(
+            &search,
+            search.document_type_for_name(entry_type).expect("doctype"),
+            None,
+        );
+        query.internal_clauses.equal_clauses.insert(
+            "contractId".to_string(),
+            WhereClause {
+                field: "contractId".to_string(),
+                operator: WhereOperator::Equal,
+                value: Value::Identifier(contract.id().to_buffer()),
+            },
+        );
+        drive
+            .query_documents(query, None, false, None, Some(pv.protocol_version))
+            .expect("the entries are read")
+            .documents_owned()
+    };
+    let referred: Vec<Identifier> = listed
+        .iter()
+        .map(|contract| entries(contract).first().expect("an entry").id())
+        .collect();
+    for (seed, entry) in (1..).zip(&referred) {
+        let mut card = cards
+            .document_type_for_name("card")
+            .expect("doctype exists")
+            .random_document(Some(seed), pv)
+            .expect("random document");
+        card.set_properties(BTreeMap::from([
+            ("topic".to_string(), Value::Text("dash".to_string())),
+            ("entryId".to_string(), Value::Identifier(entry.to_buffer())),
+        ]));
+        drive
+            .add_document_for_contract(
+                DocumentAndContractInfo {
+                    owned_document_info: OwnedDocumentInfo {
+                        document_info: DocumentRefInfo((&card, None)),
+                        owner_id: None,
+                    },
+                    contract: &cards,
+                    document_type: cards.document_type_for_name("card").expect("doctype"),
+                },
+                false,
+                BlockInfo::default(),
+                true,
+                None,
+                pv,
+            )
+            .expect("insert the card");
+    }
+
+    // What the first contract still lists is not what its card refers to. Through protocol
+    // version 15 only a keyword another one replaces is deleted
+    let kept: Vec<String> = if pv.protocol_version < 16 {
+        vec!["other".to_string()]
+    } else {
+        vec![]
+    };
+    listed[0].set_keywords(kept);
+    listed[0].set_description(None);
+    listed[0].increment_version();
+    apply(&listed[0]);
+    assert!(!entries(&listed[0])
+        .iter()
+        .any(|entry| entry.id() == referred[0]));
+    (drive, cards, search, referred)
+}
+
+fn cards_with_their_entries<'a>(
+    cards: &'a DataContract,
+    search: &'a DataContract,
+    entry_type: &str,
+    pv: &PlatformVersion,
+) -> DriveDocumentQuery<'a> {
+    DriveDocumentQuery {
+        contract: cards,
+        document_type: cards.document_type_for_name("card").expect("card"),
+        internal_clauses: InternalClauses::extract_from_clauses(
+            vec![WhereClause {
+                field: "topic".to_string(),
+                operator: WhereOperator::Equal,
+                value: Value::Text("dash".to_string()),
+            }],
+            pv,
+        )
+        .expect("clauses extract"),
+        offset: None,
+        limit: Some(10),
+        order_by: Default::default(),
+        start_at: None,
+        start_at_included: false,
+        block_time_ms: None,
+        resolved_time_ranges: vec![],
+        sub_queries: vec![],
+    }
+    .with_sub_queries(vec![bound(
+        search,
+        entry_type,
+        SubQueryKind::Documents,
+        BindingSource::Page,
+        "entryId",
+        "$id",
+        None,
+    )])
+}
+
+/// A search entry leaves state when its contract stops listing it. From protocol version 16 a
+/// reference to one is a `deletableDocument` reference, so a page joined with the entries it
+/// refers to keeps every row and leaves the removed entry out, proven absent.
+#[test]
+fn should_leave_a_removed_search_entry_out_of_a_join() {
+    let pv = PlatformVersion::get(16).expect("protocol version 16");
+    for entry_type in ["contractKeywords", "shortDescription", "fullDescription"] {
+        let (drive, cards, search, referred) =
+            setup_cards_of_search_entries(entry_type, "deletableDocument", pv);
+        let query = cards_with_their_entries(&cards, &search, entry_type, pv);
+
+        let materialized = drive
+            .query_composite_documents(&query, None, None, pv)
+            .expect("the join answers without a proof")
+            .result;
+        let (proof, _) = drive
+            .query_composite_documents_with_proof(&query, pv)
+            .expect("the join is proved");
+        let (_root, verified) = query
+            .verify_composite_documents_proof(&proof, pv)
+            .expect("the proof verifies");
+
+        for result in [&materialized, &verified] {
+            assert_eq!(result.page_documents.len(), 2, "{entry_type}");
+            assert_eq!(
+                ids(result.sub_results[0].documents()),
+                vec![referred[1].to_buffer()],
+                "{entry_type}"
+            );
+            assert_eq!(
+                result.sub_result_missing_ids,
+                vec![vec![referred[0]]],
+                "{entry_type}"
+            );
+        }
+        assert_eq!(verified.sub_results, materialized.sub_results);
+    }
+}
+
+/// What the references of protocol version 15 come to: a dropped keyword leaves a
+/// `permanentDocument` reference pointing at nothing, and the join of the whole page fails.
+#[test]
+fn should_fail_the_join_of_a_dropped_keyword_before_version_16() {
+    let pv = PlatformVersion::get(15).expect("protocol version 15");
+    let (drive, cards, search, _) =
+        setup_cards_of_search_entries("contractKeywords", "permanentDocument", pv);
+    let query = cards_with_their_entries(&cards, &search, "contractKeywords", pv);
+
+    let refused = drive.query_composite_documents(&query, None, None, pv);
+    assert!(matches!(refused, Err(Error::Proof(_))), "got {refused:?}");
+    let (proof, _) = drive
+        .query_composite_documents_with_proof(&query, pv)
+        .expect("the proof itself generates");
+    assert!(query.verify_composite_documents_proof(&proof, pv).is_err());
+}
+
+/// A sub-query that returns the documents or the count at a key, and a lookup that reads the index
+/// below that key, cannot share a proof, which holds one selection under a key. From protocol
+/// version 16 they are refused, whichever way each walks, with and without a proof. Off that key
+/// both are answered.
+#[test]
+fn should_refuse_a_lookup_below_a_key_another_sub_query_returns() {
+    let pv = platform_version();
+    let drive = setup_drive_with_initial_state_structure(None);
+    let reference = platform_value!({
+        "type": "array", "byteArray": true, "minItems": 32, "maxItems": 32,
+        "contentMediaType": "application/x.dash.dpp.identifier", "position": 0
+    });
+    let schemas = platform_value!({
+        "post": {
+            "type": "object",
+            "properties": {"hashtag": {"type": "string", "maxLength": 20, "position": 0}},
+            "required": ["hashtag"],
+            "indices": [{"name": "byHashtag", "properties": [{"hashtag": "asc"}]}],
+            "additionalProperties": false
+        },
+        "note": {
+            "type": "object",
+            "properties": {"postId": reference},
+            "required": ["postId"],
+            "indices": [
+                {"name": "byPost", "properties": [{"postId": "asc"}], "unique": true},
+                {
+                    "name": "byPostAndOwner",
+                    "properties": [{"postId": "asc"}, {"$ownerId": "asc"}],
+                    "unique": true,
+                    "countable": "countable"
+                }
+            ],
+            "additionalProperties": false
+        }
+    });
+    let contract = DataContractFactory::new(pv.protocol_version)
+        .expect("factory")
+        .create_with_value_config(Identifier::from([7; 32]), 0, schemas, None, None)
+        .expect("contract")
+        .data_contract_owned();
+    drive
+        .apply_contract(
+            &contract,
+            BlockInfo::default(),
+            true,
+            StorageFlags::optional_default_as_cow(),
+            None,
+            pv,
+        )
+        .expect("apply contract");
+    for (id, owner, noted_by) in [(POST_A, OWNER_1, OWNER_3), (POST_B, OWNER_2, OWNER_2)] {
+        let mut post = build(&contract, "post", id[0].into());
+        post.set_id(id.into());
+        post.set_owner_id(owner.into());
+        post.set_properties(BTreeMap::from([(
+            "hashtag".to_string(),
+            Value::Text("dash".to_string()),
+        )]));
+        insert(&drive, &contract, "post", &post);
+        let mut note = build(&contract, "note", owner[0].into());
+        note.set_owner_id(noted_by.into());
+        note.set_properties(BTreeMap::from([(
+            "postId".to_string(),
+            Value::Identifier(id),
+        )]));
+        insert(&drive, &contract, "note", &note);
+    }
+
+    let lookup = |source_property: &str, field: &str, ascending: bool| {
+        let mut lookup = bound(
+            &contract,
+            "note",
+            SubQueryKind::Documents,
+            BindingSource::Page,
+            source_property,
+            field,
+            None,
+        );
+        lookup.order_by.push(order(field, ascending));
+        lookup
+    };
+    for ascending in [true, false] {
+        for below_ascending in [true, false] {
+            let of_the_posts = lookup("$id", "postId", ascending);
+            // The notes of owner 3 on each post: one, on post A. Owner 3 wrote no post, so the
+            // lookup below that key does not read theirs.
+            let mut counted = bound(
+                &contract,
+                "note",
+                SubQueryKind::Count,
+                BindingSource::Page,
+                "$id",
+                "postId",
+                None,
+            );
+            counted.where_clauses = vec![WhereClause {
+                field: "$ownerId".into(),
+                operator: WhereOperator::Equal,
+                value: Value::Identifier(OWNER_3),
+            }];
+            let below = |post: [u8; 32]| {
+                let mut below = lookup("$ownerId", "$ownerId", below_ascending);
+                below.where_clauses = vec![WhereClause {
+                    field: "postId".into(),
+                    operator: WhereOperator::Equal,
+                    value: Value::Identifier(post),
+                }];
+                below
+            };
+            for sub_queries in [
+                vec![of_the_posts.clone(), below(POST_B)],
+                vec![below(POST_B), of_the_posts.clone()],
+                vec![counted.clone(), below(POST_A)],
+                vec![below(POST_A), counted.clone()],
+            ] {
+                let query =
+                    page_by_hashtag(&contract, "dash", Some(10)).with_sub_queries(sub_queries);
+                for result in [
+                    drive
+                        .query_composite_documents(&query, None, None, pv)
+                        .map(|_| ()),
+                    drive
+                        .query_composite_documents_with_proof(&query, pv)
+                        .map(|_| ()),
+                ] {
+                    let Err(Error::Query(error)) = result else {
+                        panic!("the two are refused, got {result:?}");
+                    };
+                    assert!(error.to_string().contains("below a key"), "{error}");
+                }
+            }
+
+            let query = page_by_hashtag(&contract, "dash", Some(10))
+                .with_sub_queries(vec![of_the_posts, below(MISSING_POST)]);
+            let (_, results) = answer(&drive, &query, pv).expect("disjoint keys are served");
+            let mut posts = vec![POST_A, POST_B];
+            if !ascending {
+                posts.reverse();
+            }
+            assert_eq!(post_ids_of(&results[0], "postId"), posts);
+            assert!(results[1].documents().is_empty());
+            let query = page_by_hashtag(&contract, "dash", Some(10))
+                .with_sub_queries(vec![counted, below(MISSING_POST)]);
+            let (_, results) = answer(&drive, &query, pv).expect("disjoint keys are served");
+            assert_eq!(counts(&results[0]), BTreeMap::from([(POST_A, 1)]));
+        }
     }
 }

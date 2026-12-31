@@ -1,6 +1,7 @@
 mod v0;
 mod v1;
 mod v2;
+mod v3;
 
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
@@ -47,9 +48,10 @@ where
             0 => Self::create_owner_identity_v0(masternode, platform_version).map(Some),
             1 => Self::create_owner_identity_v1(masternode, platform_version).map(Some),
             2 => Self::create_owner_identity_v2(masternode, platform_version),
+            3 => Self::create_owner_identity_v3(masternode, platform_version),
             version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "create_owner_identity".to_string(),
-                known_versions: vec![0, 1, 2],
+                known_versions: vec![0, 1, 2, 3],
                 received: version,
             })),
         }
@@ -60,6 +62,7 @@ where
 mod tests {
     use crate::error::execution::ExecutionError;
     use crate::error::Error;
+    use crate::platform_types::masternode::payout_address::stored_payout_address;
     use crate::platform_types::platform::Platform;
     use crate::rpc::core::MockCoreRPCLike;
     use dpp::dashcore::hashes::Hash;
@@ -99,7 +102,7 @@ mod tests {
                 revocation_reason: 0,
                 owner_address,
                 voting_address: [0x23; 20],
-                payout_address,
+                payout_address: payout_address.map(stored_payout_address),
                 payouts,
                 pub_key_operator: vec![0x26; 48],
                 operator_payout_address: None,
@@ -115,7 +118,7 @@ mod tests {
 
     fn p2pkh_payout(key_hash: [u8; 20], reward: u16) -> DMNPayout {
         DMNPayout {
-            address: key_hash,
+            address: Some(stored_payout_address(key_hash)),
             script: ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array(key_hash)),
             reward,
         }
@@ -194,6 +197,40 @@ mod tests {
                     ),
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod payout_kind_gate {
+    use crate::platform_types::platform::Platform;
+    use crate::rpc::core::MockCoreRPCLike;
+    use dpp::dashcore_rpc::json::MasternodeListDiff;
+    use dpp::identity::accessors::IdentityGettersV0;
+    use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+    use dpp::identity::KeyType;
+    use dpp::version::PlatformVersion;
+
+    #[test]
+    fn should_hold_a_script_payout_as_a_key_hash_at_protocol_version_15_and_as_a_script_hash_from_16(
+    ) {
+        let mut list: MasternodeListDiff = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/supporting_files/core_v24_protx_list_diffs/before_v24/1-1000.json"
+        )))
+        .unwrap();
+        let mn = &mut list.added_mns[0];
+        mn.state.payout_address = Some("8uA68Hxz9UzvvuVegU7TiHXc6PoM394jvm".parse().unwrap());
+        for (version, expected) in [
+            (PlatformVersion::get(15).unwrap(), KeyType::ECDSA_HASH160),
+            (PlatformVersion::latest(), KeyType::BIP13_SCRIPT_HASH),
+        ] {
+            let identity = Platform::<MockCoreRPCLike>::create_owner_identity(mn, version)
+                .unwrap()
+                .unwrap();
+            let key = &identity.public_keys()[&0];
+            assert_eq!(key.key_type(), expected);
+            assert_eq!(key.data().as_slice(), [0xa1; 20]);
         }
     }
 }

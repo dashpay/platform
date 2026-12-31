@@ -33,4 +33,6 @@ Parameters:
 
 **Note**: When your contract is created, it will only exist locally. Use the [publish](/contracts/publish.md) method to register it.  
 
+**Note**: The contract is created for the client's protocol version: its `driveProtocolVersion` option, or the latest version the client knows. To publish to a network before protocol version 9, set a trusted `driveProtocolVersion` when you create the client, before you create the contract (see [publish](/contracts/publish.md)).
+
 Returns: Contract.

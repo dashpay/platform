@@ -183,6 +183,8 @@ Functional tests (networked; some cases may be skipped if offline):
 yarn workspace @dashevo/wasm-sdk test:functional
 ```
 
+Functional tests need the development build (`yarn workspace @dashevo/wasm-sdk build`), which adds the `mocks` feature for the test-only `generateTestIdentityKeys`. The release build leaves it out.
+
 ---
 
 ## API highlights
@@ -291,3 +293,318 @@ await sdk.tokenTransfer('contractId', 0, '1000', 'senderIdentityId', 'recipientI
 
 client.free();
 ```
+
+### Atomic batches
+
+`WasmSdk.buildBatch` takes one ordered array of `BatchItem` actions.
+The example requires a network that allows two items. A lower count limit
+causes a typed refusal before submission. The SDK never splits the actions.
+
+```js
+import { VerifiedBatchFinalState } from '@dashevo/wasm-sdk';
+
+const intent = await client.buildBatch({
+  ownerId, balance, identityKey, signer,
+  items: [
+    { type: 'documentReplace', document },
+    { type: 'token', transition },
+  ],
+});
+await intent.submit();
+const wait = await intent.wait();
+if (wait.result instanceof VerifiedBatchFinalState) {
+  for (const item of wait.result.items) console.log(item.itemIndex, item.kind.type, item.entries);
+  console.log(wait.result.batchEntries);
+}
+console.log(wait.metadata.height, wait.guarantee, wait.ownerBalance, wait.executionProved);
+console.log(wait.receipt?.blockHeight, wait.receipt?.code, wait.receipt?.gasUsed);
+```
+
+Use `0n` for an automatically assigned token nonce. A fee share action is an
+item too, `{ type: 'share', transition }` with a `ShareTransition`, numbered
+the same way (see [Fee shares](#fee-shares)). This binding supplies an
+identity signer and has no Orchard bundle signer or separate witness relay.
+The Rust SDK owns form selection, signing, nonce reservations and verification.
+Keep the intent for repeated waits, `submit()` retries with the same bytes,
+`resolveByHash()` and `reconcileNonces()`. Release it with `free()` when done.
+
+All four full-transition waits and `BatchIntent.wait()` return a
+`StateTransitionWaitResult`. Read the payload through `wait.result`, including
+`wait.result.items` for a merged batch. The optional `wait.ownerBalance` is in
+credits at `wait.metadata.height`. Check `wait.executionProved` for evidence
+from the state proof or a verified success receipt.
+
+A merged `VerifiedBatchFinalState` has guarantee `AffectedState` at `metadata.height`. Items stay in wire
+order. An entry can be present, absent, a commitment or an unknown variant.
+Handle `other` using its original tag or raw path, key or bytes. A singleton
+retains its ordinary proof under `result`. A `VerifiedTransactionReceipt`
+independently authenticates `blockHeight`, `code` and `gasUsed`. Merged execution is
+unresolved without it.
+From protocol version 16 every wait uses V1, which carries a receipt when the
+node can supply one. Strict `broadcastAndWait` and `waitForResponse` accept a
+result whose proof only authenticates the affected state (a merged snapshot, a
+balance transfer, an identity create or a document delete from protocol version
+16, among others) only with a verified receipt carrying code zero. A verified
+nonzero code proves a paid refusal. A V1 transition refusal without a receipt raises
+`ExecutionNotProved`, except that `broadcastAndWait` still settles the refusal
+of a batch, a contract create or update, an identity update, a key limits
+update, a contract moderation or a contract fee claim when a proved block shows
+it. `broadcastAndWait` returns a proved refusal as Platform's verdict only for
+those kinds and leaves any other kind's unconfirmed: an asset-lock or
+address-funded flow cannot account for its charge, and a transfer or withdrawal
+of an identity's credits is a payment to reconcile. A node
+that reports it could not build the proof is a node failure: the wait asks
+another node. Check the original transaction before resubmitting. Use `waitForAffectedState` or
+`broadcastAndWaitForAffectedState` to accept a verified snapshot alone.
+
+A refused write's `WasmSdkError` carries the verified receipt of the refusal
+as `refusalReceipt` when the SDK verified one: a quorum-signed block at
+`blockHeight` holds the exact transition sent, refused with the nonzero
+`code`, and `gasUsed` is the fee in credits that block's result records for
+it, what Platform charged for the refusal (storage, processing and archive
+fee, before storage refunds; any part of the processing fee the payer's
+balance could not cover is left out). The receipt settles nothing on its own:
+read `isResultUnconfirmed` first. When it is `true` the outcome is still
+unconfirmed, receipt or not, and the original operation has to be
+reconciled; when it is `false` the refusal is Platform's verdict. Kinds whose
+refusal stays unconfirmed get a receipt only when the wait's answer carried
+one. A batch intent's refusal keeps its receipt in `batchError.refusal`.
+`waitForResponse`, `waitForAffectedState` and `waitForRawStateTransition` after
+a separate broadcast settle a refusal exactly as `broadcastAndWait` does: any
+kind but those listed above reports it unconfirmed (`isResultUnconfirmed`
+`true`). They give the same error too: the refusal's own `kind` and `code`,
+`isResultUnconfirmed`, `refusalReceipt`, `refusalStateAroundBlock` and
+`isRetriable` (`false`) are those `broadcastAndWait` gives for the same answer.
+Only `message` differs: it names no broadcast, as the wait did not send.
+One case differs in `isResultUnconfirmed`. From protocol version 16 a strict
+wait (`waitForResponse`, or `waitForRawStateTransition` asking for proved
+execution) whose refusal no receipt proves ends with kind `ExecutionNotProved`
+and code -1 either way, and that error has `isResultUnconfirmed` `true` from
+`broadcastAndWait` but `false` from the wait after a separate broadcast. Treat
+`ExecutionNotProved` as an unknown outcome in both: reconcile the transition
+before sending another.
+
+When the SDK also verified the state of the refused transition's keys around
+the block that refused it, the error carries it as `refusalStateAroundBlock`
+beside `refusalReceipt`: `before` is what those keys held at the block before
+`refusalReceipt.blockHeight` and `after` what they held at that block, each in
+the shape of a wait's `stateBeforeBlock.verified` with its own block's
+`metadata`. The pair shows what the block changed in those keys, the other
+transitions of that block included; the cost of the refusal alone is
+`gasUsed`. It is `undefined` when the node sent no pair (the wait asked for no
+state before the block, the network runs a protocol version before 16, or the
+node did not prove it), which is an ordinary answer; a pair that does not
+verify fails the whole answer instead. Like the receipt, it settles nothing:
+read `isResultUnconfirmed` first. A batch intent's refusal carries its pair in
+`batchError.refusal.stateAroundBlock`, beside `batchError.refusal.receipt`.
+
+Both the local floor and a higher node reserve can produce a `BatchError`
+with kind `InsufficientBalance` and `required` and `found` credits. An app can
+provide the reserve once by funding the identity or sending credits. The
+unused portion stays available after success. For `Refused` or `MissingDetail`,
+inspect `error.refusal.receipt` and `provedIncludedPaid`. A node's consensus
+detail, message and item index are unverified hints.
+
+### The state before the block
+
+From protocol version 16 a wait also asks the node for a proof of the same keys
+at the block before the one that executed the transition. Every wait result
+carries the answer as `wait.stateBeforeBlock`, a `StateBeforeBlockVerification`:
+
+```js
+const wait = await client.broadcastAndWait(transition);
+const before = wait.stateBeforeBlock.verified;
+if (before) {
+  // Verified against the quorum signature of its own block, one below wait.metadata.height
+  console.log(before.metadata.height, before.metadata.timeMs);
+  console.log(before.result, before.ownerBalance); // the keys before the block, wait.result after it
+} else {
+  console.log(wait.stateBeforeBlock.type); // 'notInResponse' or 'notReadable'
+}
+```
+
+`type` is `verified`, `notInResponse` or `notReadable`. `before.result` uses the
+proof result classes of `wait.result`: a batch is read per item as a
+`VerifiedBatchFinalState`, a credit transfer as a `VerifiedBalanceTransfer`, a
+top-up or credit withdrawal as a `VerifiedPartialIdentity`, and other kinds as
+`VerifiedStateEntries`. `before.ownerBalance` is the owner's balance in that
+block for the kinds whose proof carries it, and undefined otherwise.
+
+A missing state before the block is normal: a node proves it only when the wait
+reached it before that block was finalized, and within its limits, so a wait
+that starts after the block, such as one for a transition sent earlier, does
+not have it. It comes only beside the transition's receipt in that block, so
+`wait.receipt` is set whenever `stateBeforeBlock.type` is not `notInResponse`. That is `notInResponse`, as is a
+network before protocol version 16. `notReadable` means the answer carries it
+but this SDK has no reader for it. A state before the block that the answer
+carries and that does not verify fails the whole wait, as a failing proof of
+the block itself does. Pass `{ proveStateBeforeBlock: false }` in the put
+settings to not ask for it. The typed methods (`documentCreate`, `tokenMint`,
+`identityTopUp` and the like) return their usual values and do not expose it.
+To read it, submit through `buildBatch`, `signIdentityTransition`, a raw
+transition or one of the full-transition waits above. The writes of
+[fee shares](#fee-shares) are the exception: they resolve to the wait's result.
+
+### Fee shares
+
+From protocol version 16 a contract may divide its owner fee pot into fee
+shares held by identities (`config.feeShares`). A holder claims what its shares
+earned, hands shares on, and sells them through an offer at a fixed price for
+each.
+
+```js
+const contract = await client.getDataContract(contractId);
+if (!contract) throw new Error('no such contract');
+const offer = await client.getContractFeeShareOffer({ contractId, sellerId });
+if (!offer) throw new Error('the seller has no offer');
+
+// The total is the buyer's own limit: the SDK reads no offer to fill it in.
+const bought = await client.contractPurchaseFeeShares({
+  contractId, buyerId, sellerId, shares: 50_000,
+  totalAgreedPrice: 50_000n * offer.pricePerShare,
+  identityKey, signer,
+});
+console.log(bought.result.buyerHolding, bought.executionProved, bought.receipt?.code);
+
+// Later, once the contract's actions paid fees. A holding that was just bought is owed
+// nothing yet, and a claim of nothing is refused, with a fee.
+const state = await client.getContractFeeShareHolding({ contractId, identityId: buyerId });
+const owed = state.owed(contract); // what a claim would pay, as a bigint
+if (owed > 0n) {
+  const claim = await client.contractClaimFees({ identity, contractId, pot: 'owner', signer });
+  if (claim.sharedOwnerPot) console.log(claim.sharedOwnerPot.payout, claim.sharedOwnerPot.holding);
+}
+
+await client.contractTransferFeeShares({
+  contractId, senderId: buyerId, recipientId, shares: 10_000, identityKey, signer,
+});
+await client.contractOfferFeeShares({
+  contractId, sellerId: buyerId, shares: 20_000, pricePerShare: 1_200n, identityKey, signer,
+});
+await client.contractWithdrawFeeShareOffer({ contractId, sellerId: buyerId, identityKey, signer });
+```
+
+- `contractTransferFeeShares`, `contractOfferFeeShares`,
+  `contractWithdrawFeeShareOffer` and `contractPurchaseFeeShares` resolve to a
+  `StateTransitionWaitResult` whose `result` is a
+  `VerifiedContractFeeShareTransfer`, `VerifiedContractFeeShareOffer` or
+  `VerifiedContractFeeSharePurchase`: the state the proof shows at
+  `metadata.height`. It is the affected state, not evidence that the write
+  executed. `executionProved` says whether it did, from the `receipt`.
+- No result names an amount: no proof gives what a claim paid or what a
+  purchase charged. A purchase charges the seller's price, which may be less
+  than `totalAgreedPrice`.
+- `contractClaimFees` resolves to one of two results, told apart by
+  `sharedOwnerPot`: a pot paid out whole, or the state of an owner pot the
+  contract shares, with `sharedOwnerPot.payout` (`'holding'`,
+  `'wholePotOrHolding'` or `'notEstablished'`) saying what the wait
+  established about the payout.
+- The Rust SDK asks the network for protocol version 16 and holds the item to
+  the protocol's rules before it takes a nonce, so a write that is refused
+  there was not sent (`ProtocolVersionNotActive`, or the consensus error with
+  its `code`). An error with `isResultUnconfirmed` set was sent, and nothing
+  proved what became of it: read the holding or the offer before sending
+  another.
+
+### Transaction and witness bytes
+
+`RawStateTransition` holds a `transaction` and an optional `witness` as
+`Uint8Array` values. Its `id()` returns the Rust-computed SHA-256 of the
+transaction bytes.
+
+`broadcastRawStateTransition(raw, settings?)` sends the stored bytes.
+`waitForRawStateTransition(raw, guarantee?, settings?)` and
+`broadcastRawStateTransitionAndWait(raw, guarantee?, settings?)` return the
+same verified result as the existing full-transition waits. They default to
+`ExecutionProved` and can accept `AffectedState` explicitly. Omit the witness
+for legacy transactions. `verifiedTransitionReceipt(raw, settings?)` checks
+inclusion and the result for the exact transaction bytes and can also use a
+transaction whose witness is unavailable. It returns `undefined` when the
+SDK has no verified receipt.
+
+Use `signIdentityTransition(transition, key, signer)` for a transition
+authorized by one identity key. For a credit transfer, request an affected-state
+proof explicitly. The fourth submit argument is optional.
+
+```js
+const intent = await client.signIdentityTransition(transition, key, signer);
+await persistAttempt(intent.firstAttempt);
+const wait = await intent.submitWithBeforeFallbackSend(
+  signer, persistAttempt, 'AffectedState', { waitTimeoutMs: 10_000 },
+);
+```
+
+Use the `'AffectedState'` proof guarantee to verify the resulting balances.
+If an execution-proof wait returns `ExecutionNotProved`, reconcile the
+retained attempt with `verifiedTransitionReceipt(intent.currentAttempt)`.
+That outcome is separate from a definite witness refusal.
+
+The callback receives the legacy pair if Rust needs to switch forms. Store
+that pair alongside the original and resolve the callback only after the
+write succeeds. A throw or rejection surfaces as a persistence error. The
+intent retains the same pair as `currentAttempt` and retries the callback
+on the next submission.
+For a batch, `await intent.attempts()` returns copies of all signed pairs
+retained by Rust. Use `await intent.submitWithBeforeFallbackSend(persistAttempt)`
+to persist the legacy fallback. A persistence failure has `isRetriable === true`.
+Retry the same method to persist the same attempt before it is sent.
+
+`WasmSdkError.isWitnessesForbidden` exposes the SDK's
+classification for raw sends. To let Rust handle a legacy retry for a
+transition with one identity signature, use `signIdentityTransition` and
+`submitWithBeforeFallbackSend`. Pass `0n` for `verifiedMaxWitnessBytes` only
+when the network's verified limit is zero.
+
+### Subscribing to state transitions
+
+From protocol version 16, `subscribeToEvents(filters, options?)` streams the committed state transitions that match any of 1 to 16 filters, block by block. It resolves once the first stream is open, to a `StateTransitionSubscription`:
+
+```js
+const subscription = await client.subscribeToEvents([
+  { type: 'documents', dataContractId, documentTypeName: 'note', actions: [{ action: 'create' }] },
+  { type: 'addresses', addresses: [platformAddress], role: 'sender' },
+], { fromBlockHeight: savedResumeHeight }); // a bigint, or leave it out for a live start
+
+try {
+  for (;;) {
+    const event = await subscription.next();
+    if (event === undefined) break; // closed
+    if (event.type === 'stateTransition') {
+      handle(event.blockHeight, event.stateTransitionHash, event.stateTransition, event.stateTransitionBytes);
+    } else if (event.type === 'checkpoint') {
+      save(subscription.resumeHeight); // event.blockHeight + 1
+    } // 'interrupted': read what you watch another way until 'resumed'
+  }
+} finally {
+  save(subscription.resumeHeight);
+  subscription.free();
+}
+```
+
+- `next()` resolves `undefined` once the subscription is closed, by `close()` or by freeing it, including a `next()` that was waiting. It rejects with a `WasmSdkError` when the subscription cannot continue, and every later call rejects too. Calls made while one waits settle in the order they were made.
+- `resumeHeight` (a bigint) is the height to pass as `fromBlockHeight` after a restart. It never goes down and stays readable after a close or an error, until the object is freed.
+- Filters and options are plain objects and are checked before anything is sent; their full TypeScript types are `StateTransitionFilter` and `SubscribeToEventsOptions`. Where clauses take the format `getDocuments` takes. Options left out keep the Rust SDK's defaults.
+- Only transitions that executed successfully are delivered. With proofs on (the default) each executed in the block the quorum signed at `blockHeight`; `matchedFilters` and `matchedBatchPositions` are the node's word, not proved. Delivery is at least once: key what you do by `blockHeight` and `stateTransitionHash`.
+- Until the network is proven to run protocol version 16, `subscribeToEvents` rejects with a `ProtocolVersionNotActive` error and opens no stream.
+
+### Giving up a DPNS name
+
+From protocol version 15 the identity holding a DPNS name can throw it away, one of two ways. `name` is the label (`alice`) or the full name (`alice.dash`); `identityKey` and `signer` are the same as for `dpnsRegisterName`.
+
+```js
+// Delete: the name is free again, anybody may register it.
+// Resolves to the id of the deleted domain document.
+const deletedId = await client.dpnsDeleteName({ name: 'a-name-i-no-longer-want.dash', identityKey, signer });
+
+// Tombstone: the name is deleted and nobody can register it again.
+// Resolves to the tombstone Document the network stored.
+const tombstone = await client.dpnsTombstoneName({ name: 'alice.dash', identity, identityKey, signer });
+
+await client.dpnsIsNameTombstoned('alice.dash'); // true
+await client.dpnsIsNameAvailable('alice');       // false: a tombstoned name is not available
+```
+
+- **A contested name can only be tombstoned.** A name whose normalized label is 3 to 19 characters of `a-z`, `0`, `1` and `-` is contested (`WasmSdk.dpnsIsContestedUsername(label)`): a masternode vote awards it, and the network refuses a delete of it. `dpnsDeleteName` rejects such a name before anything is broadcast.
+- **A tombstone can not be undone by anyone.** Neither its owner nor anybody else can delete a tombstone. The DPNS contract says only that a tombstoned name may later be brought back and redistributed through a direct or indirect will of the DAO.
+
+Before protocol version 15 both calls are refused, and no name is tombstoned: `dpnsIsNameTombstoned` answers false when its read succeeds. At any protocol version a read that fails rejects; it is never answered as false.

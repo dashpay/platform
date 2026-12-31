@@ -10,10 +10,11 @@
 # - deps - all deps, including wasm-bindgen-cli; built on top of either deps-base or deps-sccache
 # - build-planner - image used to prepare build plan for rs-drive-abci
 # - build-* - actual build process of given image
-# - drive-abci, dashmate-helper, test-suite, rs-dapi - final images
+# - drive-abci, dashmate-helper, platform-test-suite, rs-dapi - final images
 #
 # The following build arguments can be provided using --build-arg:
 # - CARGO_BUILD_PROFILE - set to `release` to build final binary, without debugging information
+# - CARGO_PROFILE_DEV_DEBUG - debug information level of `dev` builds; empty keeps the default of the profile
 # - NODE_ENV - node.js environment name to use to build the library
 # - ALPINE_VERSION - use different version of Alpine base image; requires also rust:apline...
 #   image to be available
@@ -262,12 +263,26 @@ RUN --mount=type=secret,id=AWS <<EOS
 
     echo "export SCCACHE_SERVER_PORT=$((RANDOM+1025))" >> /root/env
 
-    # Configure compilers to use sccache
-    echo "export CXX='sccache clang++'" >> /root/env
-    echo "export CC='sccache clang'" >> /root/env
-    echo "export RUSTC_WRAPPER=sccache" >> /root/env
     # Disable Rust incremental builds, not supported by sccache
     echo 'export CARGO_INCREMENTAL=0' >> /root/env
+    # Keep the server for the whole build step, however long the pauses between compilations
+    echo 'export SCCACHE_IDLE_TIMEOUT=0' >> /root/env
+
+    # Start the server once per build step, before the compilers run in parallel. Each compiler that finds no
+    # server starts its own, and any one of them fails the build when the cache answers with an error or too late.
+    # The default limit is 10 seconds, and a server that misses it exits. `--zero-stats` connects to a running
+    # server or starts one. When the cache stays unavailable, the compilers set in deps-base are used directly.
+    echo 'server_startup_timeout_ms = 20000' > /root/sccache.toml
+    echo 'export SCCACHE_CONF=/root/sccache.toml' >> /root/env
+    cat >> /root/env <<'EOF'
+if sccache --zero-stats || { sleep 5; sccache --zero-stats; } || { sleep 5; sccache --zero-stats; }; then
+    export CXX='sccache clang++'
+    export CC='sccache clang'
+    export RUSTC_WRAPPER=sccache
+else
+    echo "WARNING: sccache server did not start, building without the compiler cache" >&2
+fi
+EOF
 
     # for debugging, we display what we generated
     cat /root/env
@@ -369,6 +384,11 @@ RUN --mount=type=secret,id=AWS \
     --no-track \
     --no-confirm
 
+ARG CARGO_PROFILE_DEV_DEBUG
+RUN if [ -n "${CARGO_PROFILE_DEV_DEBUG}" ]; then \
+    echo "export CARGO_PROFILE_DEV_DEBUG=${CARGO_PROFILE_DEV_DEBUG}" >> /root/env; \
+    fi
+
 #
 # Rust build planner to speed up builds
 #
@@ -397,6 +417,7 @@ COPY --parents \
     packages/rs-drive-abci \
     packages/rs-dapi \
     packages/rs-dash-async \
+    packages/rs-orchard-prover \
     packages/rs-dash-event-bus \
     packages/dashpay-contract \
     packages/withdrawals-contract \
@@ -410,6 +431,7 @@ COPY --parents \
     packages/moderation-charters-contract \
     packages/decision-proposals-contract \
     packages/token-market-contract \
+    packages/key-exchange-contract \
     packages/data-contracts \
     packages/strategy-tests \
     packages/simple-signer \
@@ -431,7 +453,12 @@ COPY --parents \
     packages/rs-sdk-cxx \
     packages/rs-unified-sdk-ffi \
     packages/rs-unified-sdk-jni \
+    packages/rs-shielded-wallet-ffi \
     packages/check-features \
+    packages/rs-dpp-default-features-tests \
+    packages/rs-sdk-address-scan-tests \
+    packages/rs-test-suite \
+    packages/rs-platform-wallet-admission-tests \
     packages/dash-platform-balance-checker \
     packages/wasm-sdk \
     packages/rs-scripts \
@@ -516,6 +543,7 @@ COPY --parents \
     packages/rs-dash-platform-macros \
     packages/rs-dapi \
     packages/rs-dash-async \
+    packages/rs-orchard-prover \
     packages/rs-dash-event-bus \
     packages/rs-dpp \
     packages/rs-dpp-json-convertible-derive \
@@ -538,6 +566,7 @@ COPY --parents \
     packages/moderation-charters-contract \
     packages/decision-proposals-contract \
     packages/token-market-contract \
+    packages/key-exchange-contract \
     packages/withdrawals-contract \
     packages/masternode-reward-shares-contract \
     packages/dpns-contract \
@@ -564,7 +593,12 @@ COPY --parents \
     packages/rs-sdk-cxx \
     packages/rs-unified-sdk-ffi \
     packages/rs-unified-sdk-jni \
+    packages/rs-shielded-wallet-ffi \
     packages/check-features \
+    packages/rs-dpp-default-features-tests \
+    packages/rs-sdk-address-scan-tests \
+    packages/rs-test-suite \
+    packages/rs-platform-wallet-admission-tests \
     packages/dash-platform-balance-checker \
     packages/wasm-sdk \
     packages/rs-scripts \
@@ -674,7 +708,6 @@ RUN --mount=type=cache,sharing=shared,id=cargo_registry_index,target=${CARGO_HOM
     --recipe-path recipe.json \
     --profile "$CARGO_BUILD_PROFILE" \
     --package wasm-dpp \
-    --package wasm-sdk \
     --target wasm32-unknown-unknown \
     --locked && \
     if [[ -x /usr/bin/sccache ]]; then sccache --show-stats; fi
@@ -689,6 +722,7 @@ COPY --parents \
     packages/scripts \
     packages/rs-dapi \
     packages/rs-dash-async \
+    packages/rs-orchard-prover \
     packages/rs-dash-event-bus \
     packages/rs-dpp \
     packages/rs-dpp-json-convertible-derive \
@@ -702,8 +736,9 @@ COPY --parents \
     packages/rs-platform-wallet-ffi \
     packages/rs-unified-sdk-ffi \
     packages/rs-unified-sdk-jni \
+    packages/rs-shielded-wallet-ffi \
     packages/rs-json-schema-compatibility-validator \
-    # rs-sdk stack (needed to build wasm-sdk / evo-sdk for the test suite)
+    # rs-sdk stack
     packages/rs-context-provider \
     packages/rs-core-proof \
     packages/rs-dapi-client \
@@ -714,6 +749,7 @@ COPY --parents \
     packages/rs-sdk \
     packages/rs-sdk-trusted-context-provider \
     # Common
+    packages/simple-signer \
     packages/wasm-dpp \
     packages/wasm-dpp2 \
     packages/wasm-sdk \
@@ -727,6 +763,7 @@ COPY --parents \
     packages/moderation-charters-contract \
     packages/decision-proposals-contract \
     packages/token-market-contract \
+    packages/key-exchange-contract \
     packages/masternode-reward-shares-contract \
     packages/dpns-contract \
     packages/data-contracts \
@@ -757,13 +794,11 @@ RUN --mount=type=cache,sharing=shared,id=cargo_registry_index,target=${CARGO_HOM
     yarn install --inline-builds && \
     cp -R /platform/.yarn/unplugged /tmp/ && \
     export SKIP_GRPC_PROTO_BUILD=1 && \
-    # Build JS Dash SDK and dependencies
-    yarn run ultra -r --filter '+dash' --build && \
-    # Build Evo SDK (and wasm-sdk) — the platform test suite's proof verifier
-    yarn run ultra -r --filter '+@dashevo/evo-sdk' --build && \
+    # Build the packages dashmate depends on
+    yarn run ultra -r --filter '+@dashevo/wallet-lib' --build && \
     if [[ -x /usr/bin/sccache ]]; then sccache --show-stats; fi && \
-    # Remove target directory and rust packages to save space
-    rm -rf target packages/rs-*
+    # Remove target directory to save space
+    rm -rf target
 
 #
 # STAGE: FINAL DRIVE-ABCI IMAGE
@@ -836,8 +871,9 @@ FROM build-js AS build-dashmate-helper
 
 # Copy dashmate package
 COPY packages/dashmate packages/dashmate
+RUN node -e 'const fs = require("node:fs"); const file = "packages/dashmate/image-lock.json"; const lock = JSON.parse(fs.readFileSync(file)); lock.flavor = "helper"; fs.writeFileSync(file, JSON.stringify(lock, null, 2) + "\n");'
 
-# Install Test Suite specific dependencies using previous
+# Install dashmate dependencies using previous
 # node_modules directory to reuse built binaries
 RUN yarn workspaces focus --production dashmate
 
@@ -876,6 +912,7 @@ COPY --from=build-dashmate-helper /platform/packages/app-connect-contract packag
 COPY --from=build-dashmate-helper /platform/packages/moderation-charters-contract packages/moderation-charters-contract
 COPY --from=build-dashmate-helper /platform/packages/decision-proposals-contract packages/decision-proposals-contract
 COPY --from=build-dashmate-helper /platform/packages/token-market-contract packages/token-market-contract
+COPY --from=build-dashmate-helper /platform/packages/key-exchange-contract packages/key-exchange-contract
 COPY --from=build-dashmate-helper /platform/packages/withdrawals-contract packages/withdrawals-contract
 COPY --from=build-dashmate-helper /platform/packages/masternode-reward-shares-contract packages/masternode-reward-shares-contract
 COPY --from=build-dashmate-helper /platform/packages/dpns-contract packages/dpns-contract
@@ -888,37 +925,72 @@ ENV DASHMATE_HELPER=1
 ENTRYPOINT ["/platform/packages/dashmate/docker/entrypoint.sh"]
 
 #
-# STAGE: TEST SUITE BUILD
+# STAGE: BUILD PLATFORM TEST SUITE
 #
-FROM build-js AS build-test-suite
+FROM deps AS build-platform-test-suite
 
-COPY packages/platform-test-suite packages/platform-test-suite
-
-# Install Test Suite specific dependencies using previous
-# node_modules directory to reuse built binaries
-RUN yarn workspaces focus --production @dashevo/platform-test-suite
-
-#
-#  STAGE: FINAL TEST SUITE IMAGE
-#
-FROM node:22-alpine${ALPINE_VERSION} AS test-suite
-
-RUN apk add --no-cache bash
-
-LABEL maintainer="Dash Developers <dev@dash.org>"
-LABEL description="Dash Platform test suite"
+SHELL ["/bin/bash", "-o", "pipefail", "-e", "-c"]
 
 WORKDIR /platform
 
-COPY --from=build-test-suite /platform /platform
-COPY --from=build-test-suite /platform/packages/platform-test-suite/.env.example /platform/packages/platform-test-suite/.env
+COPY --from=build-planner --parents /platform/recipe.json /platform/.cargo /
 
-EXPOSE 2500 2501 2510
-USER node
-ENTRYPOINT ["/platform/packages/platform-test-suite/bin/test.sh"]
+# Build dependencies - this is the caching Docker layer!
+RUN --mount=type=cache,sharing=shared,id=cargo_registry_index,target=${CARGO_HOME}/registry/index \
+    --mount=type=cache,sharing=shared,id=cargo_registry_cache,target=${CARGO_HOME}/registry/cache \
+    --mount=type=cache,sharing=locked,id=cargo_git,target=${CARGO_HOME}/git/db \
+    --mount=type=secret,id=AWS \
+    --mount=type=secret,id=GITHUB_TOKEN \
+    trap 'rm -f "${HOME}/.gitconfig"' EXIT; \
+    if [ -s /run/secrets/GITHUB_TOKEN ]; then \
+    git config --global url."https://x-access-token:$(cat /run/secrets/GITHUB_TOKEN)@github.com/".insteadOf "https://github.com/"; \
+    fi && \
+    source /root/env && \
+    if  [[ "${CARGO_BUILD_PROFILE}" == "release" ]] ; then \
+    mv .cargo/config-release.toml .cargo/config.toml; \
+    fi && \
+    cargo chef cook \
+    --recipe-path recipe.json \
+    --profile "$CARGO_BUILD_PROFILE" \
+    --package platform-test-suite \
+    --locked && \
+    if [[ -x /usr/bin/sccache ]]; then sccache --show-stats; fi
 
-EXPOSE 2500 2501 2510
-USER node
+# The planner has the workspace sources, including every path dependency.
+COPY --from=build-planner /platform/ /platform/
+
+RUN --mount=type=cache,sharing=shared,id=cargo_registry_index,target=${CARGO_HOME}/registry/index \
+    --mount=type=cache,sharing=shared,id=cargo_registry_cache,target=${CARGO_HOME}/registry/cache \
+    --mount=type=cache,sharing=locked,id=cargo_git,target=${CARGO_HOME}/git/db \
+    --mount=type=secret,id=AWS \
+    source /root/env && \
+    if [[ "${CARGO_BUILD_PROFILE}" == "release" ]]; then \
+        mv .cargo/config-release.toml .cargo/config.toml; \
+        OUT_DIRECTORY=release; \
+    else \
+        OUT_DIRECTORY=debug; \
+    fi && \
+    # Regenerate the gRPC bindings after cargo-chef's dependency build.
+    touch packages/dapi-grpc/build.rs && \
+    cargo build --locked --profile "${CARGO_BUILD_PROFILE}" --package platform-test-suite --bin platform-test-suite && \
+    mkdir -p /artifacts && \
+    cp "target/${OUT_DIRECTORY}/platform-test-suite" /artifacts/ && \
+    rm -rf /platform
+
+#
+# STAGE: PLATFORM TEST SUITE RUNTIME
+#
+FROM alpine:${ALPINE_VERSION} AS platform-test-suite
+
+LABEL maintainer="Dash Developers <dev@dash.org>"
+LABEL description="Dash Platform end-to-end test runner"
+
+RUN apk add --no-cache ca-certificates libgcc libstdc++ libssl3 libcrypto3
+COPY --from=build-platform-test-suite /artifacts/platform-test-suite /usr/bin/platform-test-suite
+RUN ldd /usr/bin/platform-test-suite && /usr/bin/platform-test-suite --help
+
+WORKDIR /app
+ENTRYPOINT ["/usr/bin/platform-test-suite"]
 
 #
 # STAGE: BUILD RS-DAPI
@@ -973,6 +1045,7 @@ COPY --parents \
     packages/rs-drive-abci \
     packages/rs-dapi \
     packages/rs-dash-async \
+    packages/rs-orchard-prover \
     packages/rs-dash-event-bus \
     packages/dashpay-contract \
     packages/wallet-utils-contract \
@@ -983,6 +1056,7 @@ COPY --parents \
     packages/moderation-charters-contract \
     packages/decision-proposals-contract \
     packages/token-market-contract \
+    packages/key-exchange-contract \
     packages/withdrawals-contract \
     packages/masternode-reward-shares-contract \
     packages/dpns-contract \
@@ -1005,9 +1079,14 @@ COPY --parents \
     packages/rs-sdk-cxx \
     packages/rs-unified-sdk-ffi \
     packages/rs-unified-sdk-jni \
+    packages/rs-shielded-wallet-ffi \
     packages/rs-platform-wallet \
     packages/rs-platform-wallet-storage \
     packages/check-features \
+    packages/rs-dpp-default-features-tests \
+    packages/rs-sdk-address-scan-tests \
+    packages/rs-test-suite \
+    packages/rs-platform-wallet-admission-tests \
     packages/dash-platform-balance-checker \
     packages/wasm-sdk \
     packages/rs-scripts \

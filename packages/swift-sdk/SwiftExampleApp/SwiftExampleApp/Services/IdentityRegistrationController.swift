@@ -17,17 +17,21 @@ import SwiftDashSDK
 /// with the live `PersistentAssetLock` row (queried via `@Query` on
 /// `(walletId, identityIndex)`, driven by `statusRaw`); shielded-pool
 /// funding has no asset lock and is driven by `phase` + elapsed time
-/// since `lastSubmittedAt` (the Halo 2 proof is the long pole).
+/// since `lastSubmittedAt` (the Halo 2 proof is the long pole);
+/// Platform-address funding has one step, driven by `phase` alone.
 @MainActor
 final class IdentityRegistrationController: ObservableObject {
     /// How this registration is funded. Drives which step set the
     /// progress view renders: the asset-lock funding paths (Core /
-    /// Platform-Payment / resume) emit a `PersistentAssetLock` row and
+    /// resume) emit a `PersistentAssetLock` row and
     /// walk the build → IS/CL → register steps; the shielded-pool path
     /// (Type-20 IdentityCreateFromShieldedPool) has no asset lock — its
-    /// long pole is the Halo 2 proof — so it needs its own step set.
+    /// long pole is the Halo 2 proof — so it needs its own step set; a
+    /// registration paid from the wallet's Platform addresses has no asset
+    /// lock either and is one call, so it shows one step.
     enum FundingKind: Equatable {
         case assetLock
+        case platformAddresses
         case shieldedPool
     }
 
@@ -37,7 +41,8 @@ final class IdentityRegistrationController: ObservableObject {
         /// (the view only opens after a submit).
         case idle
         /// Step 1: pre-deriving + Keychain-persisting the identity
-        /// keys via `prePersistIdentityKeysForRegistration`. The
+        /// keys via `provisionNewIdentity` (a resume:
+        /// `prePersistIdentityKeysForRegistration`). The
         /// caller drives this transition before invoking `submit`.
         case preparingKeys
         /// Steps 2–4 inclusive: the FFI registration call is in
@@ -48,11 +53,13 @@ final class IdentityRegistrationController: ObservableObject {
         /// 32-byte identifier the caller should persist /
         /// navigate to.
         case completed(identityId: Data)
-        /// Failure terminal state. The message is shown inline in
-        /// `RegistrationProgressView`'s step 5; the row stays in
-        /// the coordinator's map until the user dismisses it
-        /// manually.
-        case failed(String)
+        /// Failure terminal state, presented by `PaymentFailure` from
+        /// Rust's payment class: its message is shown inline in
+        /// `RegistrationProgressView`'s step 5, and its action says
+        /// whether the slot may run again (a retry, or only the resume
+        /// of the held lock). The row stays in the coordinator's map
+        /// until the user dismisses it manually.
+        case failed(PaymentFailure)
         /// Unconfirmed terminal state (shielded Type-20 only). The
         /// transition may have reached a node (a node's refusal or
         /// verdict included), its result is not proved, and a direct
@@ -68,7 +75,22 @@ final class IdentityRegistrationController: ObservableObject {
         /// held (see `isActive`) and the entry must linger in Pending
         /// Registrations until the identity row appears via the next
         /// sync and the user dismisses it.
-        case unconfirmed(identityId: Data, message: String)
+        ///
+        /// `refused`: Rust marked it as Platform's refusal. The slot is held
+        /// all the same, and `unconfirmedGuidance(refused:)` says so.
+        case unconfirmed(identityId: Data, message: String, refused: Bool = false)
+
+        /// What the views say below an `.unconfirmed` result.
+        static func unconfirmedGuidance(refused: Bool) -> String {
+            if refused {
+                return "Nothing proves that the refused transition never reached the network, so the "
+                    + "slot stays held. Do NOT re-submit: a duplicate registration could burn funds."
+            }
+            return "The transition may have reached the network, but its result couldn't be confirmed. "
+                + "If it went through, the identity above will appear in the Identities tab after a "
+                + "later sync. Do NOT re-submit: the slot is held to prevent burning funds against a "
+                + "duplicate registration."
+        }
 
         /// Whether the controller is currently holding its slot
         /// against a fresh registration. Used by the Resumable
@@ -81,10 +103,11 @@ final class IdentityRegistrationController: ObservableObject {
         ///
         /// `.completed` is NOT active here: by the time the
         /// controller flips to `.completed` the persister has
-        /// (or is about to) write a `PersistentIdentity` row,
-        /// which the identity-slot anti-join already covers.
-        /// `.failed` is NOT active either: the user is expected
-        /// to retry, so the lock should resurface for selection.
+        /// (or is about to) write a `PersistentIdentity` row, and
+        /// Rust no longer lists the used lock as unfinished.
+        /// `.failed` is NOT active either: its lock resurfaces for
+        /// selection, and what may run on the slot again is decided by
+        /// `permitsSubmit` from the failure's payment class.
         /// `.unconfirmed` IS active: the identity may be live on
         /// chain, so the slot must stay held to block a re-submission
         /// that would burn funds against the registered-key-hash check.
@@ -95,6 +118,30 @@ final class IdentityRegistrationController: ObservableObject {
             case .idle, .completed, .failed:
                 return false
             }
+        }
+
+        /// Whether an operation that resumes `resuming` (`nil` for a
+        /// fresh registration) may start on this slot from this phase:
+        /// always from `.idle` / `.preparingKeys`, from `.failed` only as
+        /// its class allows (`PaymentFailure.permitsRestart`), never
+        /// otherwise.
+        func permitsSubmit(resuming: AssetLockBuiltOutPoint?) -> Bool {
+            switch self {
+            case .idle, .preparingKeys:
+                return true
+            case .failed(let failure):
+                return failure.permitsRestart(resuming: resuming)
+            case .inFlight, .completed, .unconfirmed:
+                return false
+            }
+        }
+
+        /// The failure that keeps an operation resuming `resuming` (`nil`
+        /// for a fresh registration) from starting on this slot, `nil` when
+        /// no failure does.
+        func holdAgainst(resuming: AssetLockBuiltOutPoint?) -> PaymentFailure? {
+            guard case .failed(let failure) = self, !permitsSubmit(resuming: resuming) else { return nil }
+            return failure
         }
     }
 
@@ -146,6 +193,10 @@ final class IdentityRegistrationController: ObservableObject {
     /// unchanged.
     let fundingKind: FundingKind
 
+    /// The asset lock the most recent `submit` call resumes, `nil` for a
+    /// fresh registration.
+    private(set) var resuming: AssetLockBuiltOutPoint?
+
     /// Timestamp of the most recent `submit` call. Used by the
     /// coordinator's TTL-based retention policy (`.completed` rows
     /// purge ~30s after the success transition).
@@ -169,6 +220,19 @@ final class IdentityRegistrationController: ObservableObject {
     /// off the same shape.
     private var task: Task<Void, Never>?
 
+    /// The refusal this registration ended with because earlier registration
+    /// locks are unfinished, `nil` for any other phase. Nothing was built at
+    /// its slot, which Rust has freed: the failure is `.notSent`, so it holds
+    /// no slot here either.
+    var refusalBesideUnfinishedLocks: UnfinishedLockRefusal? {
+        guard case .failed(let failure) = phase, !failure.unfinishedLocks.isEmpty else { return nil }
+        return UnfinishedLockRefusal(
+            payment: .registration,
+            walletId: walletId,
+            outPoints: failure.unfinishedLocks
+        )
+    }
+
     init(
         walletId: Data,
         identityIndex: UInt32,
@@ -181,7 +245,8 @@ final class IdentityRegistrationController: ObservableObject {
 
     /// Transition to `.preparingKeys`. Called by the caller before
     /// `submit` while it pre-derives the identity public keys via
-    /// `prePersistIdentityKeysForRegistration`.
+    /// `provisionNewIdentity` (a resume:
+    /// `prePersistIdentityKeysForRegistration`).
     func enterPreparingKeys() {
         phase = .preparingKeys
     }
@@ -196,10 +261,12 @@ final class IdentityRegistrationController: ObservableObject {
     ///   - `.unconfirmed`: the identity may already be live on
     ///     chain; re-submitting the same keys would fail the
     ///     registered-key-hash stateful check and burn the funds.
-    /// `.idle`, `.preparingKeys`, and `.failed` are allowed — the
-    /// coordinator drives the legitimate-restart flow through them
-    /// (callers must call `enterPreparingKeys()` before `submit()`,
-    /// `failed → preparingKeys → submit` is how a user retries).
+    ///   - `.failed` whose class does not allow this operation
+    ///     (`Phase.permitsSubmit`): any `.notSent` failure runs again,
+    ///     and a held lock only by resuming that lock (`resuming`).
+    /// `.idle` and `.preparingKeys` are allowed — the coordinator drives
+    /// the legitimate-restart flow through them (callers must call
+    /// `enterPreparingKeys()` before `submit()`).
     ///
     /// `body` performs the actual FFI call. It runs detached on a
     /// background priority and reports the identity id on success
@@ -210,13 +277,12 @@ final class IdentityRegistrationController: ObservableObject {
     /// was sent); every other error leaves `failureStage` nil (unattributed:
     /// the progress view uses its elapsed-time heuristic) rather than
     /// guessing a stage by elimination.
-    func submit(body: @escaping () async throws -> Data) {
-        switch phase {
-        case .idle, .preparingKeys, .failed:
-            break
-        case .inFlight, .completed, .unconfirmed:
-            return
-        }
+    func submit(
+        resuming: AssetLockBuiltOutPoint? = nil,
+        body: @escaping () async throws -> Data
+    ) {
+        guard phase.permitsSubmit(resuming: resuming) else { return }
+        self.resuming = resuming
         phase = .inFlight
         // Clear any stage attribution carried over from a previous failed
         // attempt before this one runs.
@@ -238,7 +304,9 @@ final class IdentityRegistrationController: ObservableObject {
                     self?.terminalAt = Date()
                     self?.phase = .unconfirmed(
                         identityId: unconfirmed.identityId,
-                        message: unconfirmed.message
+                        // Starts with Platform's refusal when Rust marked it as one.
+                        message: PlatformRefusalText.ownDescription(of: unconfirmed),
+                        refused: PlatformRefusalText.isPlatformRefusal(unconfirmed)
                     )
                 }
             } catch {
@@ -254,10 +322,11 @@ final class IdentityRegistrationController: ObservableObject {
                 } else {
                     stage = nil
                 }
+                let failure = PaymentFailure(error)
                 await MainActor.run {
                     self?.failureStage = stage
                     self?.terminalAt = Date()
-                    self?.phase = .failed(error.localizedDescription)
+                    self?.phase = .failed(failure)
                 }
             }
         }

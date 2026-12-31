@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use key_wallet::account::AccountType;
 use key_wallet::bip32::ExtendedPubKey;
-use rusqlite::{params, Connection, Transaction};
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
 use platform_wallet::changeset::{
     AccountRegistrationEntry, ProviderKeyAccountEntry, ProviderKeyExtendedPubKey,
@@ -84,7 +84,6 @@ fn decode_platform_payment_row(
 
 /// Every `platform_payment` registration for one wallet, decoded into
 /// `(account_index, xpub)`.
-#[cfg(any(test, feature = "__test-helpers"))]
 pub(crate) fn list_platform_payment_registrations(
     conn: &Connection,
     wallet_id: &WalletId,
@@ -109,8 +108,8 @@ pub(crate) fn list_platform_payment_registrations(
 
 /// Bulk variant of [`list_platform_payment_registrations`]: every
 /// wallet's `platform_payment` registrations in one scan, grouped by
-/// `wallet_id`. Used by `load()` to avoid a per-wallet registrations
-/// query.
+/// `wallet_id`.
+#[cfg(any(test, feature = "__test-helpers"))]
 pub(crate) fn all_platform_payment_registrations(
     conn: &Connection,
 ) -> Result<
@@ -190,6 +189,45 @@ pub fn apply_registrations(
         )?;
     }
     Ok(())
+}
+
+/// The registration stored for `account_type`, if any. As in the other readers,
+/// one whose blob names another account is an error.
+pub(crate) fn stored_registration(
+    conn: &Connection,
+    wallet_id: &WalletId,
+    account_type: &AccountType,
+) -> Result<Option<AccountRegistrationEntry>, WalletStorageError> {
+    let (user_identity_id, friend_identity_id) = account_dashpay_ids(account_type);
+    let key = params![
+        wallet_id.as_slice(),
+        account_type_db_label(account_type),
+        i64::from(account_index(account_type)),
+        i64::from(account_key_class(account_type)),
+        &user_identity_id[..],
+        &friend_identity_id[..],
+    ];
+    const ROW: &str = "FROM account_registrations \
+        WHERE wallet_id = ?1 AND account_type = ?2 AND account_index = ?3 \
+          AND key_class = ?4 AND user_identity_id = ?5 AND friend_identity_id = ?6";
+    // Gate the length in its own statement: SQLite evaluates every result
+    // column before a row is returned.
+    let Some(len) = conn
+        .prepare_cached(&format!("SELECT length(account_xpub_bytes) {ROW}"))?
+        .query_row(key, |row| row.get(0))
+        .optional()?
+    else {
+        return Ok(None);
+    };
+    blob::check_size(len)?;
+    let stored: Vec<u8> = conn
+        .prepare_cached(&format!("SELECT account_xpub_bytes {ROW}"))?
+        .query_row(key, |row| row.get(0))?;
+    let entry: AccountRegistrationEntry = blob::decode(&stored)?;
+    if entry.account_type != *account_type {
+        return Err(WalletStorageError::AccountRegistrationEntryMismatch);
+    }
+    Ok(Some(entry))
 }
 
 fn is_provider_key_material(account_type: &AccountType) -> bool {
@@ -635,8 +673,8 @@ fn reconcile_legacy_standard_rows(
 /// (`"standard_bip44"` / `"standard_bip32"`) so BIP44 and BIP32 standard
 /// accounts with the same index never collide on their shared PK columns.
 pub(crate) const ACCOUNT_TYPE_LABELS: &[&str] = &[
-    "standard_bip44",
-    "standard_bip32",
+    STANDARD_BIP44_LABEL,
+    STANDARD_BIP32_LABEL,
     "coinjoin",
     "identity_registration",
     "identity_topup",
@@ -652,6 +690,16 @@ pub(crate) const ACCOUNT_TYPE_LABELS: &[&str] = &[
     "dashpay_external",
     "platform_payment",
 ];
+
+/// Database label of the standard BIP44 account.
+pub(crate) const STANDARD_BIP44_LABEL: &str = "standard_bip44";
+
+/// Database label of the standard BIP32 account.
+pub(crate) const STANDARD_BIP32_LABEL: &str = "standard_bip32";
+
+/// Database label of `AccountType::DashpayExternalAccount`; SQL that
+/// singles out contact watch-only rows binds this instead of a literal.
+pub(crate) const DASHPAY_EXTERNAL_LABEL: &str = "dashpay_external";
 
 /// Stable database label for an `AccountType` variant (the `Debug` impl is not
 /// a stable format; this match is the contract). An added upstream variant
@@ -698,11 +746,11 @@ pub(crate) fn account_type_db_label(at: &key_wallet::account::AccountType) -> &'
         AccountType::Standard {
             standard_account_type: StandardAccountType::BIP44Account,
             ..
-        } => "standard_bip44",
+        } => STANDARD_BIP44_LABEL,
         AccountType::Standard {
             standard_account_type: StandardAccountType::BIP32Account,
             ..
-        } => "standard_bip32",
+        } => STANDARD_BIP32_LABEL,
         AccountType::CoinJoin { .. } => "coinjoin",
         AccountType::IdentityRegistration => "identity_registration",
         AccountType::IdentityTopUp { .. } => "identity_topup",
@@ -715,7 +763,7 @@ pub(crate) fn account_type_db_label(at: &key_wallet::account::AccountType) -> &'
         AccountType::ProviderOperatorKeys => "provider_operator",
         AccountType::ProviderPlatformKeys => "provider_platform",
         AccountType::DashpayReceivingFunds { .. } => "dashpay_receiving",
-        AccountType::DashpayExternalAccount { .. } => "dashpay_external",
+        AccountType::DashpayExternalAccount { .. } => DASHPAY_EXTERNAL_LABEL,
         AccountType::PlatformPayment { .. } => "platform_payment",
     }
 }
@@ -725,10 +773,10 @@ pub(crate) fn account_type_db_label(at: &key_wallet::account::AccountType) -> &'
 pub(crate) fn account_index(at: &key_wallet::account::AccountType) -> u32 {
     use key_wallet::account::AccountType;
     match at {
-        AccountType::Standard { index, .. } => *index,
-        AccountType::CoinJoin { index } => *index,
+        AccountType::Standard { index, .. } => index.get(),
+        AccountType::CoinJoin { index } => index.get(),
         AccountType::IdentityRegistration => 0,
-        AccountType::IdentityTopUp { registration_index } => *registration_index,
+        AccountType::IdentityTopUp { registration_index } => registration_index.get(),
         AccountType::IdentityTopUpNotBoundToIdentity => 0,
         AccountType::IdentityInvitation => 0,
         AccountType::AssetLockAddressTopUp => 0,
@@ -737,9 +785,9 @@ pub(crate) fn account_index(at: &key_wallet::account::AccountType) -> u32 {
         AccountType::ProviderOwnerKeys => 0,
         AccountType::ProviderOperatorKeys => 0,
         AccountType::ProviderPlatformKeys => 0,
-        AccountType::DashpayReceivingFunds { index, .. } => *index,
-        AccountType::DashpayExternalAccount { index, .. } => *index,
-        AccountType::PlatformPayment { account, .. } => *account,
+        AccountType::DashpayReceivingFunds { index, .. } => index.get(),
+        AccountType::DashpayExternalAccount { index, .. } => index.get(),
+        AccountType::PlatformPayment { account, .. } => account.get(),
     }
 }
 
@@ -756,7 +804,7 @@ pub(crate) fn account_index(at: &key_wallet::account::AccountType) -> u32 {
 pub(crate) fn account_key_class(at: &key_wallet::account::AccountType) -> u32 {
     use key_wallet::account::AccountType;
     match at {
-        AccountType::PlatformPayment { key_class, .. } => *key_class,
+        AccountType::PlatformPayment { key_class, .. } => key_class.get(),
         // No key-class axis: the column's sentinel default.
         AccountType::Standard { .. }
         | AccountType::CoinJoin { .. }
@@ -816,6 +864,7 @@ pub(crate) fn account_dashpay_ids(at: &key_wallet::account::AccountType) -> ([u8
 #[cfg(test)]
 mod tests {
     use super::*;
+    use key_wallet::bip32::ChildIndex;
     use std::collections::HashSet;
 
     /// Open an in-memory SQLite connection and run the full schema migration
@@ -858,8 +907,8 @@ mod tests {
         // Build a valid blob for PlatformPayment (account_index = 0).
         let entry = AccountRegistrationEntry {
             account_type: key_wallet::account::AccountType::PlatformPayment {
-                account: 0,
-                key_class: 0,
+                account: ChildIndex::ZERO,
+                key_class: ChildIndex::ZERO,
             },
             account_xpub: test_xpub(),
         };
@@ -899,8 +948,8 @@ mod tests {
         // Blob encodes PlatformPayment at account index 0.
         let entry = AccountRegistrationEntry {
             account_type: key_wallet::account::AccountType::PlatformPayment {
-                account: 0,
-                key_class: 0,
+                account: ChildIndex::ZERO,
+                key_class: ChildIndex::ZERO,
             },
             account_xpub: test_xpub(),
         };
@@ -924,8 +973,8 @@ mod tests {
     }
 
     /// The `platform_payment` readers (`all_platform_payment_registrations`,
-    /// the production `load()` oracle via `platform_addrs::load_all`, and its
-    /// per-wallet sibling `list_platform_payment_registrations`) must reject a
+    /// the bulk oracle via `platform_addrs::load_all`, and the per-wallet
+    /// `list_platform_payment_registrations` that `load()` uses) must reject a
     /// row whose typed `key_class` column disagrees with the blob's
     /// `PlatformPayment.key_class` — the exact discriminator the widened PK
     /// exists to protect — mirroring `load_state`'s full cross-check.
@@ -941,8 +990,8 @@ mod tests {
         // Blob encodes key_class = 0 ...
         let entry = AccountRegistrationEntry {
             account_type: key_wallet::account::AccountType::PlatformPayment {
-                account: 0,
-                key_class: 0,
+                account: ChildIndex::ZERO,
+                key_class: ChildIndex::ZERO,
             },
             account_xpub: test_xpub(),
         };
@@ -990,8 +1039,8 @@ mod tests {
         .unwrap();
         let entry = AccountRegistrationEntry {
             account_type: key_wallet::account::AccountType::PlatformPayment {
-                account: 3,
-                key_class: 0,
+                account: ChildIndex::new_const(3),
+                key_class: ChildIndex::ZERO,
             },
             account_xpub: test_xpub(),
         };
@@ -1010,7 +1059,7 @@ mod tests {
         assert_eq!(loaded.len(), 1);
         assert!(matches!(
             loaded[0].account_type,
-            key_wallet::account::AccountType::PlatformPayment { account: 3, .. }
+            key_wallet::account::AccountType::PlatformPayment { account, .. } if account == ChildIndex::new_const(3)
         ));
     }
 
@@ -1029,8 +1078,8 @@ mod tests {
         .unwrap();
         let entry = |key_class: u32| AccountRegistrationEntry {
             account_type: key_wallet::account::AccountType::PlatformPayment {
-                account: 0,
-                key_class,
+                account: ChildIndex::ZERO,
+                key_class: ChildIndex::new(key_class).expect("valid key class"),
             },
             account_xpub: test_xpub(),
         };
@@ -1046,7 +1095,9 @@ mod tests {
         let key_classes: HashSet<u32> = loaded
             .iter()
             .map(|e| match e.account_type {
-                key_wallet::account::AccountType::PlatformPayment { key_class, .. } => key_class,
+                key_wallet::account::AccountType::PlatformPayment { key_class, .. } => {
+                    key_class.get()
+                }
                 _ => unreachable!("only PlatformPayment was inserted"),
             })
             .collect();
@@ -1068,7 +1119,7 @@ mod tests {
         .unwrap();
         let entry = |friend: [u8; 32]| AccountRegistrationEntry {
             account_type: key_wallet::account::AccountType::DashpayReceivingFunds {
-                index: 0,
+                index: ChildIndex::ZERO,
                 user_identity_id: [0xAB; 32],
                 friend_identity_id: friend,
             },
@@ -1110,8 +1161,8 @@ mod tests {
         .unwrap();
         let entry = AccountRegistrationEntry {
             account_type: key_wallet::account::AccountType::PlatformPayment {
-                account: 2,
-                key_class: 1,
+                account: ChildIndex::new_const(2),
+                key_class: ChildIndex::new_const(1),
             },
             account_xpub: test_xpub(),
         };
@@ -1134,17 +1185,19 @@ mod tests {
         use key_wallet::account::{AccountType, StandardAccountType};
         let variants = vec![
             AccountType::Standard {
-                index: 0,
+                index: ChildIndex::ZERO,
                 standard_account_type: StandardAccountType::BIP44Account,
             },
             AccountType::Standard {
-                index: 0,
+                index: ChildIndex::ZERO,
                 standard_account_type: StandardAccountType::BIP32Account,
             },
-            AccountType::CoinJoin { index: 0 },
+            AccountType::CoinJoin {
+                index: ChildIndex::ZERO,
+            },
             AccountType::IdentityRegistration,
             AccountType::IdentityTopUp {
-                registration_index: 0,
+                registration_index: ChildIndex::ZERO,
             },
             AccountType::IdentityTopUpNotBoundToIdentity,
             AccountType::IdentityInvitation,
@@ -1155,18 +1208,18 @@ mod tests {
             AccountType::ProviderOperatorKeys,
             AccountType::ProviderPlatformKeys,
             AccountType::DashpayReceivingFunds {
-                index: 0,
+                index: ChildIndex::ZERO,
                 user_identity_id: [0u8; 32],
                 friend_identity_id: [0u8; 32],
             },
             AccountType::DashpayExternalAccount {
-                index: 0,
+                index: ChildIndex::ZERO,
                 user_identity_id: [0u8; 32],
                 friend_identity_id: [0u8; 32],
             },
             AccountType::PlatformPayment {
-                account: 0,
-                key_class: 0,
+                account: ChildIndex::ZERO,
+                key_class: ChildIndex::ZERO,
             },
         ];
         for v in &variants {
@@ -1330,7 +1383,7 @@ mod tests {
             StandardAccountType::BIP32Account,
         ] {
             let entry_type = AccountType::Standard {
-                index: 0,
+                index: ChildIndex::ZERO,
                 standard_account_type,
             };
             assert!(
@@ -1351,7 +1404,7 @@ mod tests {
     fn legacy_standard_label_equivalence_is_narrow() {
         use key_wallet::account::{AccountType, StandardAccountType};
         let bip44 = AccountType::Standard {
-            index: 0,
+            index: ChildIndex::ZERO,
             standard_account_type: StandardAccountType::BIP44Account,
         };
         assert!(

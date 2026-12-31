@@ -1,4 +1,35 @@
 {
+  "admin": {
+    "type": "object",
+    "documentsMutable": false,
+    "canBeDeleted": true,
+    "creationRestrictionMode": 1,
+    "indices": [
+      { "name": "byIdentity", "properties": [{ "identity": "asc" }], "unique": true }
+    ],
+    "properties": {
+      "identity": {
+        "type": "array",
+        "byteArray": true,
+        "minItems": 32,
+        "maxItems": 32,
+        "contentMediaType": "application/x.dash.dpp.identifier",
+        "refersTo": { "type": "identity" },
+        "position": 0,
+        "description": "The identity allowed to record test runs. Must exist."
+      },
+      "label": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 63,
+        "position": 1,
+        "description": "Who this admin is (a person, a CI job), for display."
+      }
+    },
+    "required": ["identity", "$createdAt"],
+    "additionalProperties": false,
+    "description": "The list of identities that may record test runs. Only the contract owner creates and deletes entries: creating one adds an admin, deleting it removes one. testRun.ownerRefersTo reads this list, so the owner lists itself to record runs."
+  },
   "app": {
     "type": "object",
     "documentsMutable": false,
@@ -201,23 +232,32 @@
     "type": "object",
     "documentsMutable": false,
     "canBeDeleted": false,
-    "creationRestrictionMode": 1,
+    "creationRestrictionMode": 0,
+    "ownerRefersTo": {
+      "type": "deletableDocument",
+      "documentType": "admin",
+      "findBy": { "identity": "." }
+    },
     "indices": [
       {
-        "name": "ownerAppTestNetworkCreated",
-        "properties": [{ "$ownerId": "asc" }, { "app": "asc" }, { "testId": "asc" }, { "network": "asc" }, { "$createdAt": "asc" }]
+        "name": "appTestNetworkCreated",
+        "properties": [{ "app": "asc" }, { "testId": "asc" }, { "network": "asc" }, { "$createdAt": "asc" }]
       },
       {
-        "name": "ownerAppTestResultCreated",
-        "properties": [{ "$ownerId": "asc" }, { "app": "asc" }, { "testId": "asc" }, { "result": "asc" }, { "$createdAt": "asc" }]
+        "name": "appTestResultCreated",
+        "properties": [{ "app": "asc" }, { "testId": "asc" }, { "result": "asc" }, { "$createdAt": "asc" }]
       },
       {
-        "name": "ownerAppTestCreated",
-        "properties": [{ "$ownerId": "asc" }, { "app": "asc" }, { "testId": "asc" }, { "$createdAt": "asc" }]
+        "name": "appTestCreated",
+        "properties": [{ "app": "asc" }, { "testId": "asc" }, { "$createdAt": "asc" }]
       },
       {
-        "name": "buildRefOwner",
-        "properties": [{ "buildRef": "asc" }, { "$ownerId": "asc" }]
+        "name": "buildRefCreated",
+        "properties": [{ "buildRef": "asc" }, { "$createdAt": "asc" }]
+      },
+      {
+        "name": "ownerCreated",
+        "properties": [{ "$ownerId": "asc" }, { "$createdAt": "asc" }]
       }
     ],
     "properties": {
@@ -279,10 +319,149 @@
         "maxLength": 512,
         "position": 8,
         "description": "Why the run was blocked/skipped."
+      },
+      "sessionId": {
+        "type": "array",
+        "byteArray": true,
+        "minItems": 32,
+        "maxItems": 32,
+        "contentMediaType": "application/x.dash.dpp.identifier",
+        "position": 9,
+        "description": "The testSession this run was recorded under. Absent for a run recorded outside a session. Not checked by the platform: a session can be deleted, a run cannot."
       }
     },
     "required": ["testId", "app", "result", "network", "buildRef", "$createdAt"],
     "additionalProperties": false,
-    "description": "An append-only record of one test execution for (app, testId). Immutable and non-deletable: an audit log. $createdAt is the run time. Owner-only creation in v1; relax creationRestrictionMode to 0 to let any identity submit runs."
+    "description": "An append-only record of one test execution for (app, testId). Immutable and non-deletable: an audit log. $createdAt is the run time. Only an identity the contract owner listed in an `admin` document may create one (ownerRefersTo), so $ownerId says which admin recorded the run."
+  },
+  "testSession": {
+    "type": "object",
+    "documentsMutable": true,
+    "canBeDeleted": true,
+    "creationRestrictionMode": 0,
+    "ownerRefersTo": {"type": "deletableDocument", "documentType": "admin", "findBy": {"identity": "."}},
+    "immutable": ["agent", "app", "network", "buildRef", "tier", "category", "testIds", "plannedCount"],
+    "propertyConstraints": {
+      "renewOnlyLiveLease": {
+        "anyOf": [
+          {"notEqual": ["status", {"const": "active"}]},
+          {"equal": ["$old.$revision", 0]},
+          {
+            "allOf": [
+              {"equal": ["$old.status", {"const": "active"}]},
+              {"lessThan": ["$updatedAt", {"add": ["$old.$updatedAt", {"multiply": ["$old.ttlMinutes", 60000]}]}]}
+            ]
+          }
+        ]
+      }
+    },
+    "indices": [
+      {"name": "statusUpdated", "properties": [{"status": "asc"}, {"$updatedAt": "asc"}]},
+      {"name": "ownerCreated", "properties": [{"$ownerId": "asc"}, {"$createdAt": "asc"}]}
+    ],
+    "properties": {
+      "agent": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 63,
+        "position": 0,
+        "description": "Who is testing: a person, an agent or a CI job. Several agents can share one identity, so $ownerId alone does not tell them apart."
+      },
+      "app": {
+        "type": "integer",
+        "minimum": 0,
+        "position": 1,
+        "description": "App under test (foreign key -> app.code)."
+      },
+      "network": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 3,
+        "position": 2,
+        "description": "Network the tests run against: 0=mainnet, 1=testnet, 2=devnet, 3=regtest."
+      },
+      "buildRef": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 63,
+        "position": 3,
+        "description": "Build under test, as testRun.buildRef."
+      },
+      "status": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 16,
+        "enum": ["active", "completed", "abandoned"],
+        "position": 4,
+        "description": "active while testing; completed or abandoned once the lease is given up."
+      },
+      "ttlMinutes": {
+        "type": "integer",
+        "minimum": 10,
+        "maximum": 480,
+        "position": 5,
+        "description": "Lease length. An active session holds its tests until $updatedAt + ttlMinutes; every replace of a live session renews it, and an expired one cannot be renewed."
+      },
+      "plannedCount": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 65535,
+        "position": 6,
+        "description": "Number of tests in scope when the session started."
+      },
+      "tier": {
+        "type": "integer",
+        "minimum": 0,
+        "position": 7,
+        "description": "Scope: only tests of this tier (foreign key -> tier.code). Absent: every tier."
+      },
+      "category": {
+        "type": "integer",
+        "minimum": 0,
+        "position": 8,
+        "description": "Scope: only tests of this category (foreign key -> category.code). Absent: every category."
+      },
+      "testIds": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 4096,
+        "position": 9,
+        "description": "Scope: exactly these tests, comma-separated testCase.testId values. Never set together with tier or category. Absent: the whole app, narrowed by tier and category."
+      },
+      "currentTestId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 32,
+        "position": 10,
+        "description": "The test being run now."
+      },
+      "device": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128,
+        "position": 11,
+        "description": "Device, simulator or host the tests run on."
+      },
+      "note": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 512,
+        "position": 12,
+        "description": "Free-form status or handoff note."
+      }
+    },
+    "required": [
+      "agent",
+      "app",
+      "network",
+      "buildRef",
+      "status",
+      "ttlMinutes",
+      "plannedCount",
+      "$createdAt",
+      "$updatedAt"
+    ],
+    "additionalProperties": false,
+    "description": "An advisory claim on part of an app's test plan. Active and unexpired sessions tell other agents which tests are taken. Only its owner can change or delete it, so a crashed agent's claim ends by expiry."
   }
 }

@@ -560,6 +560,7 @@ fn known_grpc_endpoint(path: &str) -> &'static str {
                 "getDataContract",
                 "getDataContractHistory",
                 "getDataContractsLatestVersions",
+                "getAssetLockOutpointInfo",
                 "getContractGroupInfo",
                 "getContractGroupMembers",
                 "getContractGroupsForContract",
@@ -570,6 +571,9 @@ fn known_grpc_endpoint(path: &str) -> &'static str {
                 "getContractTeamActionSigners",
                 "getContractModerationActionCounts",
                 "getContractFeePots",
+                "getContractFeeShareHolding",
+                "getContractFeeShareHolders",
+                "getContractFeeShareOffers",
                 "getDataContracts",
                 "getDataContractsByRange",
                 "getDocumentHistory",
@@ -590,6 +594,8 @@ fn known_grpc_endpoint(path: &str) -> &'static str {
                 "getVotePollsByEndDate",
                 "getYesNoVotePollState",
                 "getMasternodeYesNoVote",
+                "getEmergencySwitches",
+                "getEmergencySwitchFlips",
                 "getPrefundedSpecializedBalance",
                 "getTotalCreditsInPlatform",
                 "getPathElements",
@@ -611,6 +617,7 @@ fn known_grpc_endpoint(path: &str) -> &'static str {
                 "getGroupActionSigners",
                 "getAddressInfo",
                 "getAddressesInfos",
+                "getAddressesPublicKeys",
                 "getAddressesTrunkState",
                 "getAddressesBranchState",
                 "getRecentAddressBalanceChanges",
@@ -624,6 +631,7 @@ fn known_grpc_endpoint(path: &str) -> &'static str {
                 "getPrivateDocumentEntries",
                 "getOwnerTransactionsInBlock",
                 "getBlocks",
+                "subscribeToEvents",
             ]
         )
     })
@@ -949,15 +957,5 @@ mod tests {
             let path = format!("/org.dash.platform.dapi.v0.Platform{suffix:08}");
             assert_eq!(endpoint_label("HTTP", &path, None), "http_unknown");
         }
-    }
-
-    // -- MetricsLayer tests --
-
-    // Smoke test: verifies MetricsLayer can be constructed without panic
-    #[test]
-    fn metrics_layer_new() {
-        let layer = MetricsLayer::new();
-        // Just ensure it constructs without panic
-        let _ = layer;
     }
 }

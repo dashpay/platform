@@ -103,9 +103,13 @@ impl CommitV0 {
 
         //todo: maybe cache this to lower the chance of a hashing based attack (forcing the
         // same calculation each time)
-        let quorum_hash = &self.inner.quorum_hash[..]
-            .try_into()
-            .expect("invalid quorum hash length");
+        // Always 32 bytes in a commit built by `new_from_cleaned`, which block finalization uses
+        let Ok(quorum_hash) = self.inner.quorum_hash.as_slice().try_into() else {
+            return ValidationResult::new_with_error(AbciError::BadRequestDataSize(format!(
+                "commit quorum hash has {} bytes, expected 32",
+                self.inner.quorum_hash.len()
+            )));
+        };
 
         let hash = match self
             .inner
@@ -136,6 +140,7 @@ impl CommitV0 {
 mod test {
 
     use super::CommitV0;
+    use crate::abci::AbciError;
     use crate::platform_types::cleaned_abci_messages::cleaned_commit_info::v0::CleanedCommitInfo;
     use dpp::bls::PublicKey;
     use dpp::dashcore_rpc::{
@@ -232,6 +237,20 @@ mod test {
                 &pubkey
             )
             .is_valid());
+
+        // a quorum hash of another size is an error of the commit
+        let mut commit_with_short_quorum_hash = commit.clone();
+        commit_with_short_quorum_hash.inner.quorum_hash.pop();
+        assert!(matches!(
+            commit_with_short_quorum_hash
+                .verify_signature(
+                    &signature.clone().try_into().expect("expected 96 bytes"),
+                    &pubkey
+                )
+                .errors
+                .as_slice(),
+            [AbciError::BadRequestDataSize(_)]
+        ));
 
         // mutate data and ensure it is invalid
         let mut commit = commit;

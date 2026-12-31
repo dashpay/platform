@@ -12,19 +12,23 @@ use crate::execution::validation::state_transition::batch::action_validation::do
 use crate::execution::validation::state_transition::batch::action_validation::document::document_create_transition_action::state_v1::DocumentCreateTransitionActionStateValidationV1;
 use crate::execution::validation::state_transition::batch::action_validation::document::document_create_transition_action::state_v2::DocumentCreateTransitionActionStateValidationV2;
 use crate::execution::validation::state_transition::batch::action_validation::document::document_create_transition_action::state_v3::DocumentCreateTransitionActionStateValidationV3;
+use crate::execution::validation::state_transition::batch::action_validation::document::document_create_transition_action::state_v4::DocumentCreateTransitionActionStateValidationV4;
 use crate::execution::validation::state_transition::batch::action_validation::document::document_create_transition_action::advanced_structure_v0::DocumentCreateTransitionActionStructureValidationV0;
 use crate::execution::validation::state_transition::batch::action_validation::document::document_create_transition_action::advanced_structure_v1::DocumentCreateTransitionActionStructureValidationV1;
 use crate::execution::validation::state_transition::batch::action_validation::document::document_create_transition_action::advanced_structure_v2::DocumentCreateTransitionActionStructureValidationV2;
+use crate::execution::validation::state_transition::batch::action_validation::document::document_create_transition_action::advanced_structure_v3::DocumentCreateTransitionActionStructureValidationV3;
 use crate::execution::validation::state_transition::batch::action_validation::document::document_reference_validation::ConsumedLookupDocument;
 use crate::platform_types::platform::PlatformStateRef;
 
 mod advanced_structure_v0;
 mod advanced_structure_v1;
 mod advanced_structure_v2;
+mod advanced_structure_v3;
 mod state_v0;
 mod state_v1;
 mod state_v2;
 mod state_v3;
+mod state_v4;
 
 pub trait DocumentCreateTransitionActionValidation {
     fn validate_structure(
@@ -76,9 +80,12 @@ impl DocumentCreateTransitionActionValidation for DocumentCreateTransitionAction
             // V2 holds a decision proposal (protocol version 15) to the decision proposal fund,
             // a rule within the system limits and an end date one to four weeks away
             2 => self.validate_structure_v2(owner_id, block_info, network, platform_version),
+            // V3 refuses a create a document type's permissions could not permit, read-free
+            // (protocol version 16)
+            3 => self.validate_structure_v3(owner_id, block_info, network, platform_version),
             version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "DocumentCreateTransitionAction::validate_structure".to_string(),
-                known_versions: vec![0, 1, 2],
+                known_versions: vec![0, 1, 2, 3],
                 received: version,
             })),
         }
@@ -140,9 +147,19 @@ impl DocumentCreateTransitionActionValidation for DocumentCreateTransitionAction
                 transaction,
                 platform_version,
             ),
+            // V4 lets a document type's permissions decide a create first (protocol version 16)
+            4 => self.validate_state_v4(
+                platform,
+                owner_id,
+                block_info,
+                consumed_documents,
+                execution_context,
+                transaction,
+                platform_version,
+            ),
             version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "DocumentCreateTransitionAction::validate_state".to_string(),
-                known_versions: vec![0, 1, 2, 3],
+                known_versions: vec![0, 1, 2, 3, 4],
                 received: version,
             })),
         }

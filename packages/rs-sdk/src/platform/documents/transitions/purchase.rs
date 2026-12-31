@@ -1,4 +1,4 @@
-use crate::platform::transition::broadcast::BroadcastStateTransition;
+use crate::platform::transition::broadcast::TypedWaitResult;
 use crate::platform::transition::put_settings::PutSettings;
 use crate::platform::Identifier;
 use crate::{Error, Sdk};
@@ -13,7 +13,9 @@ use dpp::prelude::UserFeeIncrease;
 use dpp::state_transition::batch_transition::methods::v0::DocumentsBatchTransitionMethodsV0;
 use dpp::state_transition::batch_transition::methods::StateTransitionCreationOptions;
 use dpp::state_transition::batch_transition::BatchTransition;
-use dpp::state_transition::proof_result::StateTransitionProofResult;
+use dpp::state_transition::proof_result::{
+    StateTransitionProofGuarantee, StateTransitionProofResult,
+};
 use dpp::state_transition::StateTransition;
 use dpp::tokens::token_payment_info::TokenPaymentInfo;
 use dpp::version::PlatformVersion;
@@ -108,6 +110,7 @@ impl DocumentPurchaseTransitionBuilder {
             creator_id: None,
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         });
 
         Self::new(
@@ -228,43 +231,46 @@ impl DocumentPurchaseTransitionBuilder {
             creation_options.validate_base_carries_action_fee_agreement(platform_version)?;
         }
 
-        let identity_contract_nonce = sdk
-            .get_identity_contract_nonce(
-                self.purchaser_id,
-                self.data_contract.id(),
-                true,
-                self.settings,
-            )
-            .await?;
-
         let document_type = self
             .data_contract
             .document_type_for_name(&self.document_type_name)
             .map_err(|e| Error::Protocol(e.into()))?;
 
-        let state_transition = BatchTransition::new_document_purchase_transition_from_document(
-            self.document.clone(),
-            document_type,
-            self.purchaser_id,
-            self.price,
-            identity_public_key,
-            identity_contract_nonce,
-            self.user_fee_increase.unwrap_or_default(),
-            self.token_payment_info.clone(),
-            signer,
-            platform_version,
-            self.state_transition_creation_options,
-        )
-        .await?;
+        let (owner_id, contract_id) = (self.purchaser_id, self.data_contract.id());
+        sdk.sign_with_identity_contract_nonce(
+            owner_id,
+            contract_id,
+            self.settings,
+            |identity_contract_nonce| async move {
+                let state_transition =
+                    BatchTransition::new_document_purchase_transition_from_document(
+                        self.document.clone(),
+                        document_type,
+                        self.purchaser_id,
+                        self.price,
+                        identity_public_key,
+                        identity_contract_nonce,
+                        self.user_fee_increase.unwrap_or_default(),
+                        self.token_payment_info.clone(),
+                        signer,
+                        platform_version,
+                        self.state_transition_creation_options,
+                    )
+                    .await?;
 
-        Ok(state_transition)
+                Ok(state_transition)
+            },
+        )
+        .await
     }
 }
 
 /// Result types returned from document purchase operations.
 #[derive(Debug)]
 pub enum DocumentPurchaseResult {
-    /// Document purchased successfully, containing the document with new owner.
+    /// The document as the proof shows it, owned by the purchaser. Where the proof shows only
+    /// the state the purchase leaves (see [`Sdk::document_purchase`]), this is ownership at
+    /// the proof's block, not a receipt that this purchase executed or paid its price.
     Document(Document),
 }
 
@@ -274,6 +280,14 @@ impl Sdk {
     /// This method broadcasts a document purchase transition to buy a document
     /// at its set price and transfer ownership to the purchaser. The result
     /// contains the purchased document with updated ownership.
+    ///
+    /// The proof is taken with the guarantee it gives this write. On a document type
+    /// with permissions, or when the token cost is paid from a shielded pool, it shows
+    /// the purchaser owning the document at the proof's block, which a transfer to the
+    /// purchaser leaves too: it is not a receipt that this purchase executed or paid its
+    /// price, and no stronger proof exists for such a write. A caller that needs one
+    /// waits strictly (`BroadcastStateTransition::broadcast_and_wait`), which refuses
+    /// such a proof with `Error::ExecutionNotProved`.
     ///
     /// # Arguments
     ///
@@ -301,19 +315,45 @@ impl Sdk {
         signing_key: &IdentityPublicKey,
         signer: &S,
     ) -> Result<DocumentPurchaseResult, Error> {
+        self.document_purchase_with_wait_result(
+            purchase_document_transition_builder,
+            signing_key,
+            signer,
+        )
+        .await
+        .map(|waited| waited.value)
+    }
+
+    /// [`Sdk::document_purchase`] that returns its result with what the wait established: the
+    /// guarantee, the owner's balance, the metadata, the receipt and the state before the
+    /// transition's block.
+    pub async fn document_purchase_with_wait_result<S: Signer<IdentityPublicKey>>(
+        &self,
+        purchase_document_transition_builder: DocumentPurchaseTransitionBuilder,
+        signing_key: &IdentityPublicKey,
+        signer: &S,
+    ) -> Result<TypedWaitResult<DocumentPurchaseResult>, Error> {
         let platform_version = self.version();
 
         let put_settings = purchase_document_transition_builder.settings;
 
-        let state_transition = purchase_document_transition_builder
-            .sign(self, signing_key, signer, platform_version)
-            .await?;
-
-        let proof_result = state_transition
-            .broadcast_and_wait::<StateTransitionProofResult>(self, put_settings)
-            .await?;
-
-        match proof_result {
+        // The verifier tags the outcome with the guarantee the proof gives this write
+        // (`waitable::wait_for_document_and_owner_balance` explains the rule), and it is accepted
+        // as tagged
+        self.sign_and_wait::<StateTransitionProofResult, _, _>(
+            StateTransitionProofGuarantee::AffectedState,
+            put_settings,
+            || {
+                purchase_document_transition_builder.sign(
+                    self,
+                    signing_key,
+                    signer,
+                    platform_version,
+                )
+            },
+        )
+        .await?
+        .try_map(|proof_result| match proof_result {
             StateTransitionProofResult::VerifiedDocuments(documents) => {
                 if let Some((_, Some(document))) = documents.into_iter().next() {
                     Ok(DocumentPurchaseResult::Document(document))
@@ -335,6 +375,6 @@ impl Sdk {
                 vec![],
                 Default::default(),
             )),
-        }
+        })
     }
 }

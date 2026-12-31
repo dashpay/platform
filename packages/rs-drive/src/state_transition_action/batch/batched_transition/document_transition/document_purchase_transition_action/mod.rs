@@ -5,7 +5,7 @@ use dpp::data_contract::document_type::property_constraints::{
     AggregateRead, StoredSystemValues,
 };
 use crate::state_transition_action::batch::batched_transition::document_transition::property_constraint_reads::PropertyConstraintReads;
-use dpp::document::Document;
+use dpp::document::{Document, DocumentV0Setters};
 use dpp::fee::Credits;
 use std::collections::BTreeMap;
 
@@ -96,6 +96,26 @@ impl DocumentPurchaseTransitionActionAccessorsV0 for DocumentPurchaseTransitionA
                     values,
                 )
             }
+        }
+    }
+
+    fn stored_document(&self) -> Option<&Document> {
+        match self {
+            DocumentPurchaseTransitionAction::V0(v0) => v0.stored_document.as_deref(),
+        }
+    }
+
+    fn set_stored_document(&mut self, stored_document: Document) {
+        match self {
+            DocumentPurchaseTransitionAction::V0(v0) => {
+                v0.stored_document = Some(Box::new(stored_document))
+            }
+        }
+    }
+
+    fn set_editor_id(&mut self, editor_id: Option<Identifier>) {
+        match self {
+            DocumentPurchaseTransitionAction::V0(v0) => v0.document.set_editor_id(editor_id),
         }
     }
 }

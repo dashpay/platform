@@ -16,21 +16,16 @@
 //! the live root hash. A wrong ranking that verifies.
 //!
 //! **That defect is real, and no batch state transition can reach it.**
-//! `max_transitions_in_documents_batch` is 1 at every protocol version, so a
-//! batch state transition carries at most one document transition, and two
-//! transitions in the same block become two separate GroveDB batches
-//! (`execute_event` calls `apply_drive_operations` once per state transition).
-//! The cases that expose the defect are therefore `#[ignore]`d rather than
-//! deleted or weakened: they are the specification of one hazard raising that
-//! cap would have to fix — not of the whole shape, since a real multi-transition
-//! batch would also fold several writes to the same identity-contract nonce key
-//! into one batch. The cases that run pin what the system relies on today — the
-//! phantom is characterized as it actually is, the inverse shape fails loud,
-//! and the sequential controls drain correctly.
+//! Through protocol version 15 a batch admits only one item. From protocol
+//! version 16 the atomic executor applies each item separately, so the next
+//! conversion sees earlier writes through the transaction. The signed
+//! two-delete case runs through that path in ABCI's `ranked_group_drain`.
+//! The ignored cases here require a single shared Drive write to do the same.
 //!
-//! The cap is not the only guard of its kind. `update_contract_keywords` builds
-//! its own multi-document blind batch over one shared index group and is kept
-//! correct by a guard in its caller rather than by this cap; see
+//! Independently, `update_contract_keywords` builds
+//! its own multi-document batch over one shared index group. Up to protocol
+//! version 15 its deletes are blind, and it is kept correct by a guard in its
+//! caller. From version 16 its deletes know each other. See
 //! `clearing_every_keyword_leaves_an_empty_by_contract_id_group_behind` in that
 //! module for what that guard is worth.
 //!
@@ -177,6 +172,7 @@ fn delete_op<'a>(
 ) -> DriveOperation<'a> {
     DriveOperation::DocumentOperation(DocumentOperationType::DeleteDocument {
         document_id,
+        deleter_id: None,
         contract_info: DataContractInfo::BorrowedDataContract(contract),
         document_type_info: DocumentTypeInfo::DocumentTypeNameAsStr(doctype),
     })
@@ -656,12 +652,9 @@ fn a_batched_drain_leaves_a_phantom_group_that_verifies_and_proves() {
 /// aggregate and no documents behind it, on all three axes, with
 /// `verify_grovedb` clean and the proof reconstructing the live root hash.
 ///
-/// Unreachable today because `max_transitions_in_documents_batch` is 1, which
-/// keeps any two document operations out of a shared GroveDB batch. Raising
-/// that cap arms this; see the documentation on
-/// `SystemLimits::max_transitions_in_documents_batch`.
+/// Atomic batches apply the two deletes in separate calls.
 #[test]
-#[ignore = "documents a latent defect in shared write-path machinery that is unreachable while max_transitions_in_documents_batch is 1; un-ignore before raising that cap"]
+#[ignore = "shared Drive write with sibling operations; atomic batch items use separate writes"]
 fn deleting_a_groups_last_two_documents_in_one_batch_removes_the_group() {
     for axis in AXES {
         let (drive, contract, docs) = setup_g_two_h_one(axis);
@@ -690,10 +683,8 @@ fn deleting_a_groups_last_two_documents_in_one_batch_removes_the_group() {
 /// [`deleting_a_groups_last_two_documents_in_one_batch_removes_the_group`],
 /// with the two deletes in the opposite order — the group's emptiness is
 /// mis-observed either way, so the defect is not an artefact of one ordering.
-///
-/// Unreachable while `max_transitions_in_documents_batch` is 1.
 #[test]
-#[ignore = "documents a latent defect in shared write-path machinery that is unreachable while max_transitions_in_documents_batch is 1; un-ignore before raising that cap"]
+#[ignore = "shared Drive write with sibling operations; atomic batch items use separate writes"]
 fn reverse_ordered_batched_deletes_remove_the_group_too() {
     for axis in AXES {
         let (drive, contract, docs) = setup_g_two_h_one(axis);
@@ -721,10 +712,8 @@ fn reverse_ordered_batched_deletes_remove_the_group_too() {
 /// [`deleting_a_groups_last_two_documents_in_one_batch_removes_the_group`], on
 /// a Drive configured the way a shipped node is — so it cannot be dismissed as
 /// an artefact of the test harness's `batching_consistency_verification: true`.
-///
-/// Unreachable while `max_transitions_in_documents_batch` is 1.
 #[test]
-#[ignore = "documents a latent defect in shared write-path machinery that is unreachable while max_transitions_in_documents_batch is 1; un-ignore before raising that cap"]
+#[ignore = "shared Drive write with sibling operations; atomic batch items use separate writes"]
 fn batched_deletes_remove_the_group_under_the_shipped_batching_config() {
     for axis in AXES {
         let (drive, contract) = setup_restaurants_with_shipped_batching_config();
@@ -762,10 +751,8 @@ fn batched_deletes_remove_the_group_under_the_shipped_batching_config() {
 /// logical state can legitimately hash differently. That is still
 /// deterministic for nodes replaying identical history, so it is not itself a
 /// consensus hazard — but it makes the app hash the wrong instrument here.
-///
-/// Unreachable while `max_transitions_in_documents_batch` is 1.
 #[test]
-#[ignore = "documents a latent defect in shared write-path machinery that is unreachable while max_transitions_in_documents_batch is 1; un-ignore before raising that cap"]
+#[ignore = "shared Drive write with sibling operations; atomic batch items use separate writes"]
 fn batched_and_sequential_drains_agree_on_the_logical_state() {
     for axis in AXES {
         let (batched, batched_contract, batched_docs) = setup_g_two_h_one(axis);
@@ -845,10 +832,8 @@ fn update_document_singly(drive: &Drive, contract: &DataContract, axis: Axis, do
 /// phantom, so the defect is not specific to deletes — any operation that
 /// empties a group while a sibling operation in the same batch has not been
 /// observed reproduces it.
-///
-/// Unreachable while `max_transitions_in_documents_batch` is 1.
 #[test]
-#[ignore = "documents a latent defect in shared write-path machinery that is unreachable while max_transitions_in_documents_batch is 1; un-ignore before raising that cap"]
+#[ignore = "shared Drive write with sibling operations; atomic batch items use separate writes"]
 fn moving_a_groups_last_two_documents_to_another_group_in_one_batch_drains_it() {
     for axis in AXES {
         let (drive, contract, docs) = setup_g_two_h_one(axis);

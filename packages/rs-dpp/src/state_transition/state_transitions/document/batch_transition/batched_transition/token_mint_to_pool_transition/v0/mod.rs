@@ -2,8 +2,10 @@ pub mod v0_methods;
 
 use crate::balances::credits::TokenAmount;
 use crate::shielded::SerializedAction;
+use crate::shielded::SerializedActionSplitContent;
 use crate::state_transition::batch_transition::token_base_transition::TokenBaseTransition;
 use bincode::{Decode, DecodeUntrusted, Encode};
+use platform_serialization_derive::PlatformSplitContent;
 #[cfg(feature = "serde-conversion")]
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -20,6 +22,7 @@ pub use super::super::document_base_transition::IDENTIFIER_FIELDS;
     derive(Serialize, Deserialize),
     serde(rename_all = "camelCase")
 )]
+#[derive(PlatformSplitContent)]
 pub struct TokenMintToPoolTransitionV0 {
     /// Token base transition (nonce, contract, token position, token id).
     #[cfg_attr(feature = "serde-conversion", serde(flatten))]
@@ -27,16 +30,19 @@ pub struct TokenMintToPoolTransitionV0 {
     /// Tokens entering or leaving the pool. Equals the absolute value of the bundle's value balance.
     pub amount: TokenAmount,
     /// Orchard actions (spend-output pairs).
+    #[platform_split(into = "Vec<SerializedActionSplitContent>")]
     pub actions: Vec<SerializedAction>,
     /// Sinsemilla root of the token pool's note commitment tree (Orchard anchor).
     pub anchor: [u8; 32],
     /// Halo 2 proof bytes.
+    #[platform_split(witness)]
     pub proof: Vec<u8>,
     /// RedPallas binding signature.
     #[cfg_attr(
         all(feature = "serde-conversion", not(feature = "json-conversion")),
         serde(with = "crate::serialization::serde_bytes")
     )]
+    #[platform_split(witness)]
     pub binding_signature: [u8; 64],
     /// Optional public note. Only a group action proposer may set one.
     pub public_note: Option<String>,

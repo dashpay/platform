@@ -66,6 +66,18 @@
 //! without `--resume-txid` would broadcast a second asset lock and strand
 //! the first, so the resume path exists precisely to avoid that.
 //!
+//! # Keys the network accepts
+//!
+//! Before it spends anything, the tool learns the network's protocol version
+//! from a proof-verified answer and runs Platform's key structure check of that
+//! version on the generated keys. A registration whose keys the network
+//! refuses is charged to the asset lock, so the tool stops there instead. From
+//! protocol version 16 identities move to post-quantum keys (a secp256k1
+//! key is still accepted for now, as a master key too), so there the tool
+//! replaces the secp256k1 signing keys it generates with post-quantum ones, as
+//! a wallet registers them. The check also runs on `--resume-txid`, so a
+//! resumed lock is not spent on a refused registration either.
+//!
 //! # Endpoints
 //!
 //! It needs a Platform DAPI endpoint and a Dash Core RPC endpoint whose
@@ -75,8 +87,12 @@
 //! read from `CORE_RPC_PASSWORD` (falling back to `--core-rpc-password`)
 //! so it never appears in the process arguments.
 
-use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
+// The credentials file is shared with the other binaries, and this one uses a part of it.
+#[allow(dead_code)]
+#[path = "../creds.rs"]
+mod creds;
+
+use creds::{append_creds, read_creds_value};
 use std::process::ExitCode;
 use std::str::FromStr;
 use std::time::{Duration, Instant};
@@ -94,12 +110,13 @@ use dpp::dashcore::{
     Address, Network, OutPoint, PrivateKey, ScriptBuf, Transaction, TxIn, TxOut, Txid,
 };
 use dpp::dashcore_rpc::{Auth, Client, RpcApi};
-use dpp::identity::accessors::IdentityGettersV0;
+use dpp::identity::accessors::{IdentityGettersV0, IdentitySettersV0};
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
 use dpp::identity::{Identity, IdentityPublicKey, KeyType, Purpose, SecurityLevel};
 use dpp::platform_value::string_encoding::Encoding;
 use dpp::prelude::AssetLockProof;
+use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 use platform_version::version::PlatformVersion;
 use rand::rngs::StdRng;
 use rand::SeedableRng;
@@ -233,41 +250,6 @@ fn parse_dapi_addresses(arg: &str) -> Result<Vec<DapiAddress>, String> {
         );
     }
     Ok(addresses)
-}
-
-/// Append `KEY=value` lines to the mode-600 credentials file. Creates
-/// the file if absent; never truncates.
-fn append_creds(path: &str, lines: &[(String, String)]) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
-    let mut f = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .open(path)
-        .map_err(|e| format!("failed to open creds file {path}: {e}"))?;
-    // `.mode(0o600)` only applies to a freshly created inode. If the file
-    // already existed with looser permissions, tighten it to 0600 BEFORE
-    // writing any secret, so a pre-existing world-readable file cannot
-    // silently keep exposing the keys we are about to append.
-    f.set_permissions(std::fs::Permissions::from_mode(0o600))
-        .map_err(|e| format!("failed to enforce mode 600 on {path}: {e}"))?;
-    for (k, v) in lines {
-        writeln!(f, "{k}={v}").map_err(|e| format!("failed to write creds file: {e}"))?;
-    }
-    Ok(())
-}
-
-/// Read the last value for `key` from a `KEY=value` credentials file.
-/// Last-wins, matching how the file is sourced by a shell.
-fn read_creds_value(path: &str, key: &str) -> Result<Option<String>, String> {
-    let contents = std::fs::read_to_string(path)
-        .map_err(|e| format!("failed to read creds file {path}: {e}"))?;
-    let prefix = format!("{key}=");
-    Ok(contents
-        .lines()
-        .filter_map(|l| l.strip_prefix(&prefix))
-        .next_back()
-        .map(str::to_string))
 }
 
 /// Minimum asset-lock funding, in duffs, that an identity-create with
@@ -442,7 +424,7 @@ async fn run() -> Result<(), String> {
     // type the signer cannot use, so the identity we register is fully usable.
     let mut rng = StdRng::from_entropy();
     let mut attempts = 0usize;
-    let (identity, key_material): (Identity, Vec<(IdentityPublicKey, [u8; 32])>) = loop {
+    let (identity, key_material) = loop {
         attempts += 1;
         let generated: (Identity, Vec<(IdentityPublicKey, [u8; 32])>) =
             Identity::random_identity_with_main_keys_with_private_key(
@@ -457,7 +439,8 @@ async fn run() -> Result<(), String> {
             .values()
             .all(|pk| key_type_is_signable(pk.key_type()))
         {
-            break generated;
+            let (identity, keys) = generated;
+            break (identity, with_private_key_bytes(keys));
         }
         if attempts >= MAX_KEY_GEN_ATTEMPTS {
             return Err(format!(
@@ -468,13 +451,24 @@ async fn run() -> Result<(), String> {
         }
     };
 
+    // --- Check the keys against the network's rules, BEFORE any funds are locked ---
+    // A registration whose keys the network refuses is charged to the asset
+    // lock, on the fresh path and on a resume alike.
+    let network_platform_version = network_platform_version(&sdk)
+        .await
+        .map_err(|e| format!("{e}. Nothing was broadcast by this run."))?;
+    // From protocol version 16 identities move to post-quantum keys: the signing keys
+    // generated above are replaced there, one for one, by post-quantum keys.
+    let (identity, key_material) =
+        with_keys_the_network_accepts(identity, key_material, &mut rng, network_platform_version)
+            .map_err(|e| format!("{e}. Nothing was broadcast by this run."))?;
+    keys_network_accepts(&identity, network_platform_version)
+        .map_err(|e| format!("{e}. Nothing was broadcast by this run."))?;
+
     // Encode the identity key material for the credentials file.
     let mut identity_creds: Vec<(String, String)> = Vec::new();
     for (pk, secret) in &key_material {
-        let wif = PrivateKey::from_byte_array(secret, network)
-            .map(|k| k.to_wif())
-            .map_err(|e| format!("failed to encode identity key {} as WIF: {e}", pk.id()))?;
-        identity_creds.push((format!("IDENTITY_KEY_{}_WIF", pk.id()), wif));
+        identity_creds.push(identity_key_credential(pk, secret, network)?);
     }
     if let Some((critical_key, critical_secret)) = find_critical_auth_key(&identity, &key_material)
     {
@@ -514,10 +508,9 @@ async fn run() -> Result<(), String> {
     } else {
         // FRESH: generate a one-time key, build + Core-sign + broadcast the
         // asset lock, capturing all recovery credentials BEFORE broadcast.
-        let mut secp_rng = dpp::secp256k1::rand::rng();
-        let one_time_secret = dpp::secp256k1::SecretKey::new(&mut secp_rng);
+        let one_time_secret = dpp::dashcore::crypto::ecdsa::EcdsaSecretKey::generate();
         let one_time_private_key =
-            PrivateKey::from_byte_array(one_time_secret.as_secret_bytes(), network)
+            PrivateKey::from_byte_array(&one_time_secret.to_bytes(), network)
                 .map_err(|e| format!("failed to construct asset-lock private key: {e}"))?;
         let one_time_public_key = one_time_private_key.public_key();
         let one_time_key_hash = one_time_public_key.pubkey_hash();
@@ -678,6 +671,19 @@ async fn run() -> Result<(), String> {
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
 
+    // The wait's proved queries raise the SDK's verified protocol version, so
+    // an upgrade the network made meanwhile shows here: check the keys again
+    // before signing anything.
+    verified_platform_version(&sdk)
+        .and_then(|platform_version| keys_network_accepts(&identity, platform_version))
+        .map_err(|e| {
+            format!(
+                "{e}. The asset lock {txid} exists and its one-time key is saved in {}; no \
+                 registration was submitted.",
+                args.out_env
+            )
+        })?;
+
     let asset_lock_proof = AssetLockProof::Chain(ChainAssetLockProof {
         core_chain_locked_height,
         out_point: OutPoint { txid, vout: 0 },
@@ -690,7 +696,9 @@ async fn run() -> Result<(), String> {
 
     // --- Register the identity ---
     let mut signer = SimpleSigner::default();
-    signer.add_identity_public_keys(key_material.iter().cloned());
+    for (key, private_key) in &key_material {
+        signer.add_identity_public_key(key.clone(), private_key);
+    }
 
     let reg_started = Instant::now();
     let registered = identity
@@ -764,6 +772,151 @@ async fn run() -> Result<(), String> {
     println!("{identity_id_b58}");
 
     Ok(())
+}
+
+/// The rules of the network's protocol version, learned from a proof-verified
+/// answer (the current epoch, whose proof also raises the SDK's verified
+/// version). Refused when the query fails, when no verified answer shows the
+/// version, or when this build has no rules for it: the keys cannot be checked
+/// then.
+async fn network_platform_version(sdk: &Sdk) -> Result<&'static PlatformVersion, String> {
+    Epoch::fetch_current(sdk)
+        .await
+        .map_err(|e| format!("could not learn the network's protocol version: {e}"))?;
+    verified_platform_version(sdk)
+}
+
+/// The rules of the highest protocol version the SDK has seen in a
+/// proof-verified answer so far, without a new query.
+fn verified_platform_version(sdk: &Sdk) -> Result<&'static PlatformVersion, String> {
+    let info = sdk.protocol_version_info();
+    let verified = info.verified_version.ok_or_else(|| {
+        "the network's protocol version was not verified, so the identity keys cannot be checked"
+            .to_string()
+    })?;
+    PlatformVersion::get(verified).map_err(|_| {
+        format!(
+            "the network runs protocol version {verified}, newer than this tool knows (up to {}), \
+             so the identity keys cannot be checked",
+            info.maximum_supported_version
+        )
+    })
+}
+
+/// Runs Platform's key structure check of `platform_version` on `identity`'s
+/// keys, as an identity create would.
+fn keys_network_accepts(
+    identity: &Identity,
+    platform_version: &PlatformVersion,
+) -> Result<(), String> {
+    let keys: Vec<IdentityPublicKeyInCreation> = identity
+        .public_keys()
+        .values()
+        .map(IdentityPublicKeyInCreation::from)
+        .collect();
+    let result = IdentityPublicKeyInCreation::validate_identity_public_keys_structure(
+        &keys,
+        true,
+        platform_version,
+    )
+    .map_err(|e| format!("could not check the identity keys: {e}"))?;
+    match result.errors.first() {
+        None => Ok(()),
+        Some(error) => Err(format!(
+            "the network runs protocol version {}, which would refuse this identity's keys \
+             ({error})",
+            platform_version.protocol_version
+        )),
+    }
+}
+
+/// The keys of an identity, each with its private key.
+type IdentityKeys = Vec<(IdentityPublicKey, Vec<u8>)>;
+
+/// Generated keys, whose private keys are all 32 bytes, as [`IdentityKeys`].
+fn with_private_key_bytes(keys: Vec<(IdentityPublicKey, [u8; 32])>) -> IdentityKeys {
+    keys.into_iter()
+        .map(|(key, private_key)| (key, private_key.to_vec()))
+        .collect()
+}
+
+/// From protocol version 16, replaces each signing key of `identity` with a post-quantum key of
+/// the same id, purpose and security level: an ML_DSA_65_ECDSA_P384 key at MASTER, whose
+/// private key is 80 bytes, and an ML_DSA_65 key elsewhere, whose private key is its 32 byte
+/// seed. The version still takes secp256k1 signing keys, a master key included; the tool
+/// registers post-quantum ones, as the wallets do. A secp256k1 key for ENCRYPTION or DECRYPTION
+/// is kept: a signing key cannot serve those purposes, and the version admits it.
+/// Before protocol version 16 the keys are given back as they are.
+fn with_keys_the_network_accepts(
+    mut identity: Identity,
+    key_material: IdentityKeys,
+    rng: &mut StdRng,
+    platform_version: &PlatformVersion,
+) -> Result<(Identity, IdentityKeys), String> {
+    if !IdentityPublicKey::new_classical_keys_are_refused(platform_version) {
+        return Ok((identity, key_material));
+    }
+    let mut accepted = Vec::with_capacity(key_material.len());
+    for (key, secret) in key_material {
+        if matches!(key.purpose(), Purpose::ENCRYPTION | Purpose::DECRYPTION) {
+            accepted.push((key, secret));
+            continue;
+        }
+        let key_type = if key.security_level() == SecurityLevel::MASTER {
+            KeyType::ML_DSA_65_ECDSA_P384
+        } else {
+            KeyType::ML_DSA_65
+        };
+        let replacement = IdentityPublicKey::random_key_with_private_key_bytes(
+            key.id(),
+            rng,
+            key.purpose(),
+            key.security_level(),
+            key_type,
+            key.contract_bounds().cloned(),
+            platform_version,
+        )
+        .map_err(|e| format!("failed to generate an {key_type} key: {e}"))?;
+        accepted.push(replacement);
+    }
+    identity.set_public_keys(
+        accepted
+            .iter()
+            .map(|(key, _)| (key.id(), key.clone()))
+            .collect(),
+    );
+    Ok((identity, accepted))
+}
+
+/// The credentials file line of an identity key: `IDENTITY_KEY_<id>_SEED_HEX` for an
+/// ML_DSA_65 key, whose 32 bytes are a seed and no secp256k1 private key,
+/// `IDENTITY_KEY_<id>_PRIVATE_KEY_HEX` for an ML_DSA_65_ECDSA_P384 key, as `add-key` of
+/// `protocol-16-features` writes one, and `IDENTITY_KEY_<id>_WIF` for every other, as it was
+/// before there were post-quantum keys.
+fn identity_key_credential(
+    key: &IdentityPublicKey,
+    secret: &[u8],
+    network: Network,
+) -> Result<(String, String), String> {
+    let hex_suffix = match key.key_type() {
+        KeyType::ML_DSA_65 => Some("SEED_HEX"),
+        KeyType::ML_DSA_65_ECDSA_P384 => Some("PRIVATE_KEY_HEX"),
+        _ => None,
+    };
+    if let Some(suffix) = hex_suffix {
+        return Ok((
+            format!("IDENTITY_KEY_{}_{suffix}", key.id()),
+            hex::encode(secret),
+        ));
+    }
+    let not_a_wif = |e: String| format!("failed to encode identity key {} as WIF: {e}", key.id());
+    let secret: &[u8; 32] = secret
+        .try_into()
+        .map_err(|_| not_a_wif(format!("its private key is {} bytes", secret.len())))?;
+    let wif = PrivateKey::from_byte_array(secret, network)
+        .map(|k| k.to_wif())
+        .map_err(|e| not_a_wif(e.to_string()))?;
+    Ok((format!("IDENTITY_KEY_{}_WIF", key.id()), wif))
 }
 
 /// Build an unsigned asset-lock funding transaction: select faucet
@@ -861,7 +1014,7 @@ fn build_asset_lock_transaction(
 /// matching private key from the generated key material.
 fn find_critical_auth_key(
     identity: &Identity,
-    key_material: &[(IdentityPublicKey, [u8; 32])],
+    key_material: &[(IdentityPublicKey, Vec<u8>)],
 ) -> Option<(IdentityPublicKey, [u8; 32])> {
     let public_key = identity.get_first_public_key_matching(
         Purpose::AUTHENTICATION,
@@ -872,12 +1025,104 @@ fn find_critical_auth_key(
     key_material
         .iter()
         .find(|(pk, _)| pk.id() == public_key.id())
-        .map(|(pk, secret)| (pk.clone(), *secret))
+        .and_then(|(pk, secret)| Some((pk.clone(), secret.as_slice().try_into().ok()?)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn should_replace_classical_keys_with_keys_protocol_version_16_accepts() {
+        let version_15 = PlatformVersion::get(15).expect("expected protocol version 15");
+        let version_16 = PlatformVersion::get(16).expect("expected protocol version 16");
+        let mut rng = StdRng::seed_from_u64(16);
+        let (identity, key_material): (Identity, Vec<(IdentityPublicKey, [u8; 32])>) =
+            Identity::random_identity_with_main_keys_with_private_key(3, &mut rng, version_15)
+                .expect("expected an identity");
+        let key_material = with_private_key_bytes(key_material);
+        // The keys as generated, all secp256k1, are accepted at 15 and still at 16
+        assert!(keys_network_accepts(&identity, version_15).is_ok());
+        assert!(keys_network_accepts(&identity, version_16).is_ok());
+
+        // At 15 nothing changes
+        let (unchanged, unchanged_material) = with_keys_the_network_accepts(
+            identity.clone(),
+            key_material.clone(),
+            &mut rng,
+            version_15,
+        )
+        .expect("expected the keys back");
+        assert_eq!(unchanged, identity);
+        assert_eq!(unchanged_material, key_material);
+
+        // At 16 the master key is an ML_DSA_65_ECDSA_P384 key and every other an ML_DSA_65
+        // key, each of the same id, purpose and security level,
+        // the network accepts the identity, and the identity holds the keys the private
+        // keys are of
+        let (replaced, replaced_material) =
+            with_keys_the_network_accepts(identity.clone(), key_material, &mut rng, version_16)
+                .expect("expected replaced keys");
+        assert!(keys_network_accepts(&replaced, version_16).is_ok());
+        assert_eq!(replaced.public_keys().len(), identity.public_keys().len());
+        for (id, before) in identity.public_keys() {
+            let after = &replaced.public_keys()[id];
+            let key_type = if before.security_level() == SecurityLevel::MASTER {
+                KeyType::ML_DSA_65_ECDSA_P384
+            } else {
+                KeyType::ML_DSA_65
+            };
+            assert_eq!(after.key_type(), key_type);
+            assert_eq!(after.purpose(), before.purpose());
+            assert_eq!(after.security_level(), before.security_level());
+        }
+        for (key, secret) in &replaced_material {
+            assert_eq!(&replaced.public_keys()[&key.id()], key);
+            let public_key = key
+                .key_type()
+                .public_key_data_from_private_key_slice(secret, Network::Regtest)
+                .expect("expected the public key of the seed");
+            assert_eq!(key.data().as_slice(), public_key.as_slice());
+        }
+    }
+
+    #[test]
+    fn should_write_hex_for_a_post_quantum_key_and_a_wif_for_any_other() {
+        let version_16 = PlatformVersion::get(16).expect("expected protocol version 16");
+        let mut rng = StdRng::seed_from_u64(17);
+        for (key_type, suffix) in [
+            (KeyType::ECDSA_SECP256K1, "WIF"),
+            (KeyType::ECDSA_HASH160, "WIF"),
+            (KeyType::ML_DSA_65, "SEED_HEX"),
+            (KeyType::ML_DSA_65_ECDSA_P384, "PRIVATE_KEY_HEX"),
+        ] {
+            let (key, secret) = IdentityPublicKey::random_key_with_private_key_bytes(
+                7,
+                &mut rng,
+                Purpose::AUTHENTICATION,
+                SecurityLevel::CRITICAL,
+                key_type,
+                None,
+                version_16,
+            )
+            .expect("expected a key");
+            let (name, value) =
+                identity_key_credential(&key, &secret, Network::Regtest).expect("expected a line");
+            assert_eq!(name, format!("IDENTITY_KEY_7_{suffix}"));
+            if suffix == "WIF" {
+                assert_eq!(
+                    PrivateKey::from_wif(&value)
+                        .expect("expected a WIF")
+                        .inner
+                        .to_bytes()
+                        .as_slice(),
+                    secret.as_slice()
+                );
+            } else {
+                assert_eq!(value, hex::encode(secret));
+            }
+        }
+    }
 
     #[test]
     fn parse_network_accepts_known_and_rejects_unknown() {
@@ -910,6 +1155,39 @@ mod tests {
         assert!(key_type_is_signable(KeyType::ECDSA_HASH160));
         assert!(!key_type_is_signable(KeyType::BIP13_SCRIPT_HASH));
         assert!(!key_type_is_signable(KeyType::EDDSA_25519_HASH160));
+    }
+
+    /// The secp256k1 keys this tool generates pass the key structure check of
+    /// protocol version 15 and of the latest. A key set the latest refuses, here
+    /// one with an ECDSA_HASH160 key, is stopped before any funds are locked.
+    #[test]
+    fn generated_keys_are_checked_against_the_networks_rules() {
+        let version_15 = PlatformVersion::get(15).unwrap();
+        let mut rng = StdRng::seed_from_u64(7);
+        let (mut identity, _): (Identity, Vec<(IdentityPublicKey, [u8; 32])>) =
+            Identity::random_identity_with_main_keys_with_private_key(3, &mut rng, version_15)
+                .unwrap();
+        let latest = PlatformVersion::latest();
+        assert_eq!(keys_network_accepts(&identity, version_15), Ok(()));
+        assert_eq!(keys_network_accepts(&identity, latest), Ok(()));
+
+        let (hash_key, _) = IdentityPublicKey::random_key_with_known_attributes(
+            3,
+            &mut rng,
+            Purpose::AUTHENTICATION,
+            SecurityLevel::HIGH,
+            KeyType::ECDSA_HASH160,
+            None,
+            version_15,
+        )
+        .unwrap();
+        identity.add_public_key(hash_key);
+        assert_eq!(keys_network_accepts(&identity, version_15), Ok(()));
+        let error = keys_network_accepts(&identity, latest).unwrap_err();
+        assert!(
+            error.contains("would refuse this identity's keys"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -1025,6 +1303,7 @@ mod tests {
                 platform_version,
             )
             .expect("generate identity");
+        let key_material = with_private_key_bytes(key_material);
 
         let (pk, secret) = find_critical_auth_key(&identity, &key_material)
             .expect("a 3-key identity must expose a CRITICAL AUTHENTICATION ECDSA key");
@@ -1037,8 +1316,8 @@ mod tests {
         let expected = key_material
             .iter()
             .find(|(k, _)| k.id() == pk.id())
-            .map(|(_, s)| *s)
+            .map(|(_, s)| s.clone())
             .unwrap();
-        assert_eq!(secret, expected);
+        assert_eq!(secret.as_slice(), expected);
     }
 }

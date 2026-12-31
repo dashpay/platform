@@ -1,4 +1,5 @@
 import { ExtendedDocument } from '@dashevo/wasm-dpp';
+import { BatchNotSupportedError } from '../../../../../errors/BatchNotSupportedError';
 import { Platform } from '../../Platform';
 import broadcastStateTransition from '../../broadcastStateTransition';
 import { signStateTransition } from '../../signStateTransition';
@@ -22,6 +23,13 @@ export default async function broadcast(
   },
   identity: any,
 ): Promise<any> {
+  const count = (documents.create?.length ?? 0)
+    + (documents.replace?.length ?? 0)
+    + (documents.delete?.length ?? 0);
+  if (count > 1) {
+    throw new BatchNotSupportedError();
+  }
+
   this.logger.debug('[Document#broadcast] Broadcast documents', {
     create: documents.create?.length || 0,
     replace: documents.replace?.length || 0,

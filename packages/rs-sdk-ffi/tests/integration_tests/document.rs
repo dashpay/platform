@@ -144,6 +144,7 @@ fn test_document_search_with_order_by() {
             order_by_json: order_cstring.as_ptr(),
             limit: 0,
             start_at: 0,
+            start_after: std::ptr::null(),
         };
         let result = dash_sdk_document_search(handle, &params);
 

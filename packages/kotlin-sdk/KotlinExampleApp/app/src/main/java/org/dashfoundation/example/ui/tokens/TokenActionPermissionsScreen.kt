@@ -30,19 +30,24 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.dashfoundation.dashsdk.persistence.entities.DataContractEntity
+import org.dashfoundation.dashsdk.persistence.entities.IdentityEntity
+import org.dashfoundation.dashsdk.persistence.entities.TokenEntity
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.di.LocalAppState
 import org.dashfoundation.example.navigation.PendingGroupActions
 import org.dashfoundation.example.navigation.TokenAction
 import org.dashfoundation.example.services.tokens.GroupActionRuleEvaluator
+import org.dashfoundation.example.services.tokens.TokenActionKind
 import org.dashfoundation.example.services.tokens.TokenActionResolver
 import org.dashfoundation.example.services.tokens.TokenAmounts
 import org.dashfoundation.example.ui.components.AccessiblePicker
 import org.dashfoundation.example.ui.components.FormSection
+import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
 import org.dashfoundation.example.util.Base58
 import org.dashfoundation.example.util.LenientJson
 import org.dashfoundation.example.util.hexToBytes
@@ -57,12 +62,13 @@ import org.dashfoundation.example.util.toHex
  * render dimmed with the denial reason (this doubles as the
  * control-rule viewer over the rules JSON columns).
  *
- * The live balance refresh (`calculateTokenId` +
- * `getIdentityTokenBalances`) and the on-chain pause-flag reconciliation
- * (`getTokenStatuses`) run against the acting identity once the SDK is
- * connected (matching `TokenActionPermissionsView.swift`); they fall back
- * to the persisted balance / `isPaused` columns when the SDK is offline or
- * the queries fail.
+ * The balance shown is the stored one, which the wallet's token sync keeps
+ * up to date. The on-chain pause-flag reconciliation (`getTokenStatuses`)
+ * runs once the SDK is connected (matching
+ * `TokenActionPermissionsView.swift`); it falls back to the persisted
+ * `isPaused` column when the SDK is offline or the query fails. Platform's
+ * paused status is also written to the `isPaused` column, as the Swift view's
+ * `refreshTokenStatus` does.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -78,14 +84,16 @@ fun TokenActionPermissionsScreen(
     val tokenFlow = remember(tokenIdHex) {
         container.database.tokenDao().observeTokenById(tokenId)
     }
-    val token by tokenFlow.collectAsStateWithLifecycle(initialValue = null)
+    // Every emission, not only ones unequal by id: a rewritten row (paused
+    // flag, rules) must replace the one on screen.
+    val token by tokenFlow.collectEachAsStateWithLifecycle(initialValue = null)
 
     val contractFlow = remember(token?.contractId?.toHex()) {
         token?.contractId?.let { container.database.dataContractDao().observeById(it) }
     }
     val contract by (contractFlow
         ?: remember { kotlinx.coroutines.flow.flowOf<DataContractEntity?>(null) })
-        .collectAsStateWithLifecycle(initialValue = null)
+        .collectEachAsStateWithLifecycle(initialValue = null)
 
     // Identity candidates: wallet-owned on the contract's network
     // (falls back to any wallet-owned when the contract isn't loaded —
@@ -95,40 +103,47 @@ fun TokenActionPermissionsScreen(
         val dao = container.database.identityDao()
         networkRaw?.let { dao.observeWalletOwnedByNetwork(it) } ?: dao.observeWalletOwned()
     }
-    val identities by identitiesFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+    val identities by identitiesFlow.collectEachAsStateWithLifecycle(initialValue = emptyList())
 
     var pickedIdentityHex by rememberSaveable { mutableStateOf(pinnedIdentityIdHex) }
     val resolvedIdentity = identities.firstOrNull { it.identityId.toHex() == pickedIdentityHex }
         ?: identities.firstOrNull()
 
-    // Live balance + on-chain pause reconciliation for the acting identity.
-    // null balance = not yet fetched / unavailable; livePaused overrides the
-    // persisted `isPaused` column when the status query succeeds. Mirrors
-    // TokenActionPermissionsView.swift's `refreshLiveState`.
-    var liveBalance by remember { mutableStateOf<ULong?>(null) }
+    // The balance here and in Transfer and Burn is the stored one: read the
+    // balances now, so a change the token sync has not seen yet is stored.
+    val manager by container.walletManagerStore.activeManager.collectAsStateWithLifecycle()
+    LaunchedEffect(manager) { container.refreshIdentityTokens() }
+
+    // The acting identity's stored balance; null until one is stored. The token
+    // sync updates it while the screen is open.
+    val storedBalancesFlow = remember(resolvedIdentity?.identityId?.toHex()) {
+        resolvedIdentity?.let {
+            container.database.tokenDao().observeBalancesByIdentity(it.identityId)
+        } ?: kotlinx.coroutines.flow.flowOf(emptyList())
+    }
+    val storedBalances by storedBalancesFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+    // Matched by identity too: after a switch the rows of the previous one stay
+    // until the new query answers.
+    val storedBalance = storedBalances
+        .firstOrNull { row ->
+            resolvedIdentity?.identityId?.let { row.identityId.contentEquals(it) } == true &&
+                token?.id?.let { row.tokenRef.contentEquals(it) } == true
+        }
+        ?.balance?.value
+
+    // On-chain pause reconciliation: livePaused overrides the persisted
+    // `isPaused` column when the status query succeeds. Mirrors
+    // TokenActionPermissionsView.swift's `refreshTokenStatus`.
     var livePaused by remember { mutableStateOf<Boolean?>(null) }
-    LaunchedEffect(sdk, resolvedIdentity?.identityId?.toHex(), token?.contractId?.toHex(),
-        token?.position) {
-        liveBalance = null
+    LaunchedEffect(sdk, token?.contractId?.toHex(), token?.position) {
         livePaused = null
         val activeSdk = sdk ?: return@LaunchedEffect
-        val identity = resolvedIdentity ?: return@LaunchedEffect
         val currentToken = token ?: return@LaunchedEffect
         val canonicalId = runCatching {
             activeSdk.tokenQueries.calculateTokenId(
                 Base58.encode(currentToken.contractId), currentToken.position,
             )
         }.getOrNull() ?: return@LaunchedEffect
-        val identityBase58 = Base58.encode(identity.identityId)
-        // Balances: {"<identityBase58>": <u64 balance>}
-        runCatching {
-            activeSdk.tokenQueries.identityTokenBalances(identityBase58, listOf(canonicalId))
-        }.getOrNull()?.let { json ->
-            liveBalance = runCatching {
-                LenientJson.parseToJsonElement(json).jsonObject[canonicalId]
-                    ?.jsonPrimitive?.content?.toULongOrNull()
-            }.getOrNull()
-        }
         // Statuses: {"<canonicalId>": {"paused": bool}}
         runCatching { activeSdk.tokenQueries.statuses(listOf(canonicalId)) }
             .getOrNull()?.let { json ->
@@ -137,6 +152,22 @@ fun TokenActionPermissionsScreen(
                         ?.jsonObject?.get("paused")?.jsonPrimitive?.booleanOrNull
                 }.getOrNull()
             }
+        // Store Platform's answer, as `refreshTokenStatus` does in
+        // TokenActionPermissionsView.swift, so the token list, the token
+        // details and the Pause / Resume forms (which read the Room row)
+        // agree with this screen. A missing or malformed entry keeps the
+        // stored flag. Leaving the screen cancels this effect before the
+        // write, so a read that started before a pause cannot overwrite the
+        // pause form's own write.
+        livePaused?.let { paused ->
+            try {
+                container.database.tokenDao().updatePaused(currentToken.id, paused)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // The screen still shows `livePaused`; the next open retries.
+            }
+        }
     }
 
     Scaffold(
@@ -183,7 +214,7 @@ fun TokenActionPermissionsScreen(
                     ) { pickedIdentityHex = it.identityId.toHex() }
                 }
 
-                liveBalance?.let { bal ->
+                storedBalance?.let { bal ->
                     Text(
                         "Balance: " + TokenAmounts.format(bal, currentToken.decimals),
                         style = MaterialTheme.typography.bodyMedium,
@@ -240,62 +271,81 @@ fun TokenActionPermissionsScreen(
                         modifier = Modifier.padding(vertical = 8.dp),
                     )
                 } else {
-                    // Resolve against the live paused status when the status
-                    // query succeeded — the persisted `isPaused` column lags a
-                    // pause/resume broadcast, which would otherwise leave Resume
-                    // locked ("Token is not paused") on a token that is in fact
-                    // paused. The banner already uses `livePaused`; keep the row
-                    // gates consistent with it.
-                    val resolvedToken = remember(currentToken, livePaused) {
-                        livePaused?.let { currentToken.copy(isPaused = it) } ?: currentToken
-                    }
                     val claimStore = container.oncePerIdentityClaimStore
                     val oncePerIdentityClaimed by remember(
-                        resolvedToken.id, identity.identityId,
+                        currentToken.id.toHex(), identity.identityId.toHex(),
                     ) {
                         claimStore.observe(
-                            identity.networkRaw, resolvedToken.id, identity.identityId,
+                            identity.networkRaw, currentToken.id, identity.identityId,
                         )
                     }.collectAsStateWithLifecycle(initialValue = false)
-                    val rows = remember(
-                        resolvedToken, identity, contract, oncePerIdentityClaimed,
-                    ) {
-                        TokenActionResolver.resolve(
-                            resolvedToken, identity, contract, oncePerIdentityClaimed,
-                        ).filter { !it.permission.isHidden }
-                    }
-                    rows.forEach { row ->
-                        val allowed = row.permission.isAllowed
-                        ListItem(
-                            headlineContent = { Text(row.kind.title) },
-                            supportingContent = {
-                                Text(row.permission.deniedReason ?: row.kind.subtitle)
-                            },
-                            trailingContent = {
-                                if (!allowed) {
-                                    Text(
-                                        "locked",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                            },
-                            modifier = Modifier
-                                .alpha(if (allowed) 1f else 0.55f)
-                                .clickable(enabled = allowed) {
-                                    navController.navigate(
-                                        TokenAction(
-                                            actionId = row.kind.id,
-                                            tokenIdHex = tokenIdHex,
-                                            identityIdHex = identity.identityId.toHex(),
-                                        ),
-                                    )
-                                }
-                                .testTag("tokenActions.row.${row.kind.id}"),
+                    TokenActionRows(
+                        token = currentToken,
+                        livePaused = livePaused,
+                        identity = identity,
+                        contract = contract,
+                        oncePerIdentityClaimed = oncePerIdentityClaimed,
+                    ) { kind ->
+                        navController.navigate(
+                            TokenAction(
+                                actionId = kind.id,
+                                tokenIdHex = tokenIdHex,
+                                identityIdHex = identity.identityId.toHex(),
+                            ),
                         )
                     }
                 }
             }
         }
+    }
+}
+
+/**
+ * The action rows for [identity] on [token], resolved on every
+ * recomposition. [livePaused], Platform's answer to the token status query,
+ * overrides the stored `isPaused` column when present, so the Pause and
+ * Resume gates agree with the paused banner.
+ *
+ * The rows are deliberately not cached with `remember`: [TokenEntity],
+ * [IdentityEntity] and [DataContractEntity] compare equal by id alone, so a
+ * cache keyed on them keeps the first rows it computed when the paused
+ * status arrives or the stored row or contract changes (a resume left
+ * locked as "Token is not paused" on a paused token). Resolving reads a few
+ * small rule columns, so it is cheap.
+ */
+@Composable
+internal fun TokenActionRows(
+    token: TokenEntity,
+    livePaused: Boolean?,
+    identity: IdentityEntity,
+    contract: DataContractEntity?,
+    oncePerIdentityClaimed: Boolean,
+    onOpen: (TokenActionKind) -> Unit,
+) {
+    val resolvedToken = livePaused?.let { token.copy(isPaused = it) } ?: token
+    val rows = TokenActionResolver.resolve(
+        resolvedToken, identity, contract, oncePerIdentityClaimed,
+    ).filter { !it.permission.isHidden }
+    rows.forEach { row ->
+        val allowed = row.permission.isAllowed
+        ListItem(
+            headlineContent = { Text(row.kind.title) },
+            supportingContent = {
+                Text(row.permission.deniedReason ?: row.kind.subtitle)
+            },
+            trailingContent = {
+                if (!allowed) {
+                    Text(
+                        "locked",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            modifier = Modifier
+                .alpha(if (allowed) 1f else 0.55f)
+                .clickable(enabled = allowed) { onOpen(row.kind) }
+                .testTag("tokenActions.row.${row.kind.id}"),
+        )
     }
 }

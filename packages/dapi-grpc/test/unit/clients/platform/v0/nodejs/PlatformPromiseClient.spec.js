@@ -15,6 +15,7 @@ describe('PlatformPromiseClient', () => {
       getIdentity: this.sinon.stub().resolves(response),
       getIdentitiesContractKeys: this.sinon.stub().resolves(response),
       getDataContract: this.sinon.stub().resolves(response),
+      getAssetLockOutpointInfo: this.sinon.stub().resolves(response),
       getDocuments: this.sinon.stub().resolves(response),
       getEpochsInfo: this.sinon.stub().resolves(response),
       getProtocolVersionUpgradeVoteStatus: this.sinon.stub().resolves(response),
@@ -25,10 +26,14 @@ describe('PlatformPromiseClient', () => {
       getIdentityBalance: this.sinon.stub().resolves(response),
       getYesNoVotePollState: this.sinon.stub().resolves(response),
       getMasternodeYesNoVote: this.sinon.stub().resolves(response),
+      getEmergencySwitches: this.sinon.stub().resolves(response),
+      getEmergencySwitchFlips: this.sinon.stub().resolves(response),
+      getAddressesPublicKeys: this.sinon.stub().resolves(response),
       getPrivateDocumentEntries: this.sinon.stub().resolves(response),
       getRecentStateTransitionStatus: this.sinon.stub().resolves(response),
       getOwnerTransactionsInBlock: this.sinon.stub().resolves(response),
       getBlocks: this.sinon.stub().resolves(response),
+      subscribeToEvents: this.sinon.stub().returns(response),
     };
   });
 
@@ -107,6 +112,39 @@ describe('PlatformPromiseClient', () => {
       } catch (e) {
         expect(e.message).to.equal('metadata must be an object');
       }
+    });
+  });
+
+  describe('#getAssetLockOutpointInfo', () => {
+    it('should get asset lock outpoint info', async () => {
+      const result = await platformPromiseClient.getAssetLockOutpointInfo(request);
+
+      expect(result).to.equal(response);
+      expect(platformPromiseClient.client.getAssetLockOutpointInfo)
+        .to.be.calledOnceWith(request);
+    });
+
+    it('should keep the message conversion when the caller passes interceptors', async () => {
+      const passThrough = (options, nextCall) => nextCall(options);
+
+      await platformPromiseClient.getAssetLockOutpointInfo(
+        request,
+        {},
+        { interceptors: [passThrough], deadline: 5 },
+      );
+
+      const [, , callOptions] = platformPromiseClient.client.getAssetLockOutpointInfo
+        .firstCall.args;
+      expect(callOptions.deadline).to.equal(5);
+      expect(callOptions.interceptors).to.have.lengthOf(2);
+      expect(callOptions.interceptors[0]).to.equal(passThrough);
+      expect(callOptions.interceptors[1]).to.be.a('function');
+      expect(callOptions.interceptors[1]).to.not.equal(passThrough);
+    });
+
+    it('should throw an error when metadata is not an object', () => {
+      expect(() => platformPromiseClient.getAssetLockOutpointInfo({}, 'metadata'))
+        .to.throw('metadata must be an object');
     });
   });
 
@@ -220,6 +258,84 @@ describe('PlatformPromiseClient', () => {
     it('should throw an error when metadata is not an object', async () => {
       try {
         platformPromiseClient.getMasternodeYesNoVote({}, 'metadata');
+
+        expect.fail('Error was not thrown');
+      } catch (e) {
+        expect(e.message).to.equal('metadata must be an object');
+      }
+    });
+  });
+
+  describe('#getEmergencySwitches', () => {
+    it('should get emergency switches', async () => {
+      const result = await platformPromiseClient.getEmergencySwitches(request);
+
+      expect(result).to.equal(response);
+      expect(platformPromiseClient.client.getEmergencySwitches)
+        .to.be.calledOnceWith(request);
+    });
+
+    it('should throw an error when metadata is not an object', async () => {
+      try {
+        platformPromiseClient.getEmergencySwitches({}, 'metadata');
+
+        expect.fail('Error was not thrown');
+      } catch (e) {
+        expect(e.message).to.equal('metadata must be an object');
+      }
+    });
+  });
+
+  describe('#getEmergencySwitchFlips', () => {
+    it('should get emergency switch flips', async () => {
+      const result = await platformPromiseClient.getEmergencySwitchFlips(request);
+
+      expect(result).to.equal(response);
+      expect(platformPromiseClient.client.getEmergencySwitchFlips)
+        .to.be.calledOnceWith(request);
+    });
+
+    it('should throw an error when metadata is not an object', async () => {
+      try {
+        platformPromiseClient.getEmergencySwitchFlips({}, 'metadata');
+
+        expect.fail('Error was not thrown');
+      } catch (e) {
+        expect(e.message).to.equal('metadata must be an object');
+      }
+    });
+  });
+
+  describe('#getAddressesPublicKeys', () => {
+    it('should get the public keys addresses have stored', async () => {
+      const result = await platformPromiseClient.getAddressesPublicKeys(request);
+
+      expect(result).to.equal(response);
+      expect(platformPromiseClient.client.getAddressesPublicKeys)
+        .to.be.calledOnceWith(request);
+    });
+
+    it('should keep the message conversion when the caller passes interceptors', async () => {
+      const passThrough = (options, nextCall) => nextCall(options);
+
+      await platformPromiseClient.getAddressesPublicKeys(
+        request,
+        {},
+        { interceptors: [passThrough], deadline: 5 },
+      );
+
+      const [, , callOptions] = platformPromiseClient.client.getAddressesPublicKeys
+        .firstCall.args;
+      expect(callOptions.deadline).to.equal(5);
+      expect(callOptions.interceptors).to.have.lengthOf(2);
+      expect(callOptions.interceptors[0]).to.equal(passThrough);
+      expect(callOptions.interceptors[1]).to.be.a('function');
+      expect(callOptions.interceptors[1]).to.not.equal(passThrough);
+    });
+
+    it('should throw an error when metadata is not an object', async () => {
+      try {
+        platformPromiseClient.getAddressesPublicKeys({}, 'metadata');
 
         expect.fail('Error was not thrown');
       } catch (e) {
@@ -370,6 +486,43 @@ describe('PlatformPromiseClient', () => {
     it('should throw an error when metadata is not an object', async () => {
       try {
         platformPromiseClient.getRecentStateTransitionStatus({}, 'metadata');
+
+        expect.fail('Error was not thrown');
+      } catch (e) {
+        expect(e.message).to.equal('metadata must be an object');
+      }
+    });
+  });
+
+  describe('#subscribeToEvents', () => {
+    it('should return the stream of the service without waiting for it', () => {
+      const stream = platformPromiseClient.subscribeToEvents(request);
+
+      expect(stream).to.equal(response);
+      expect(platformPromiseClient.client.subscribeToEvents)
+        .to.be.calledOnceWith(request);
+    });
+
+    it('should keep the message conversion when the caller passes interceptors', () => {
+      const passThrough = (options, nextCall) => nextCall(options);
+
+      platformPromiseClient.subscribeToEvents(
+        request,
+        {},
+        { interceptors: [passThrough], deadline: 5 },
+      );
+
+      const [, , callOptions] = platformPromiseClient.client.subscribeToEvents
+        .firstCall.args;
+      expect(callOptions.deadline).to.equal(5);
+      expect(callOptions.interceptors).to.have.lengthOf(2);
+      expect(callOptions.interceptors[0]).to.equal(passThrough);
+      expect(callOptions.interceptors[1]).to.be.a('function');
+    });
+
+    it('should throw an error when metadata is not an object', () => {
+      try {
+        platformPromiseClient.subscribeToEvents({}, 'metadata');
 
         expect.fail('Error was not thrown');
       } catch (e) {

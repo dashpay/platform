@@ -10,7 +10,6 @@ use crate::impl_wasm_type_info;
 use crate::serialization;
 use crate::utils::{
     try_from_options, try_from_options_optional, try_to_fixed_bytes, try_to_u32, try_to_u64,
-    try_vec_to_fixed_bytes,
 };
 use crate::version::PlatformVersionLikeJs;
 use dpp::dashcore::Network;
@@ -217,14 +216,13 @@ impl IdentityPublicKeyWasm {
         private_key_bytes_input: Vec<u8>,
         network: NetworkLikeJs,
     ) -> WasmDppResult<bool> {
-        let private_key_bytes: [u8; 32] =
-            try_vec_to_fixed_bytes(private_key_bytes_input, "privateKey")?;
-
         let network: Network = network.try_into()?;
 
+        // dpp decides which size the key type's private key has: 32 bytes, or the 64 byte
+        // seed of an ML-KEM key.
         let is_valid = self
             .0
-            .validate_private_key_bytes(&private_key_bytes, network)?;
+            .validate_private_key_slice(&private_key_bytes_input, network)?;
 
         Ok(is_valid)
     }

@@ -1,4 +1,4 @@
-use crate::address_funds::AddressFundsFeeStrategyStep;
+use crate::address_funds::{validate_credited_address_types, AddressFundsFeeStrategyStep};
 use crate::consensus::basic::overflow_error::OverflowError;
 use crate::consensus::basic::state_transition::{
     FeeStrategyDuplicateError, FeeStrategyEmptyError, FeeStrategyIndexOutOfBoundsError,
@@ -243,6 +243,14 @@ impl StateTransitionStructureValidation for IdentityCreateFromAddressesTransitio
             );
         }
 
-        SimpleConsensusValidationResult::new()
+        // The change output may not be a P2PKH or a P2SH address from protocol version 16, types
+        // that may no longer receive credits. Added in place: `deprecated_output_address_types` is
+        // `None` in the tables of every earlier protocol version, where this refuses nothing and
+        // the result is what it was. The inputs may be of any type: an address of either type stays
+        // spendable.
+        validate_credited_address_types(
+            self.output.iter().map(|(address, _)| address),
+            platform_version,
+        )
     }
 }

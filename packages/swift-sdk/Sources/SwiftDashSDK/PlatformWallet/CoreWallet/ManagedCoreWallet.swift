@@ -6,15 +6,18 @@ import DashSDKFFI
 /// `accepted` means Dash Core accepted the transaction into its mempool or
 /// already knows it; it does not mean the transaction is mined or
 /// InstantSend-locked. `unknown` must not be retried automatically because the
-/// Core response may have been lost after acceptance.
+/// Core response may have been lost after acceptance. The `payment` of
+/// `rejected` and `unknown` is Rust's class of the result (`nil` when Rust
+/// gave none), for a screen to hold or release a form by, and for an error
+/// made from the outcome to carry; it is never derived here.
 public enum CoreTransactionBroadcastOutcome: Equatable, Sendable {
     case accepted(txid: String)
-    case rejected(txid: String, reason: String)
-    case unknown(txid: String, reason: String)
+    case rejected(txid: String, reason: String, payment: PlatformPaymentClass? = nil)
+    case unknown(txid: String, reason: String, payment: PlatformPaymentClass? = nil)
 
     public var txid: String {
         switch self {
-        case .accepted(let txid), .rejected(let txid, _), .unknown(let txid, _):
+        case .accepted(let txid), .rejected(let txid, _, _), .unknown(let txid, _, _):
             return txid
         }
     }
@@ -22,15 +25,16 @@ public enum CoreTransactionBroadcastOutcome: Equatable, Sendable {
     init(
         resultCode: PlatformWalletResultCode,
         txid: String,
-        reason: String
+        reason: String,
+        payment: PlatformPaymentClass? = nil
     ) throws {
         switch resultCode {
         case .success:
             self = .accepted(txid: txid)
         case .errorTransactionBroadcastRejected:
-            self = .rejected(txid: txid, reason: reason)
+            self = .rejected(txid: txid, reason: reason, payment: payment)
         case .errorTransactionBroadcastUnconfirmed:
-            self = .unknown(txid: txid, reason: reason)
+            self = .unknown(txid: txid, reason: reason, payment: payment)
         default:
             throw PlatformWalletError.unknown(
                 "Cannot create Core broadcast outcome from \(resultCode)"
@@ -57,9 +61,12 @@ public class ManagedCoreWallet {
 
     /// Core wallet balance breakdown (lock-free atomic reads).
     public struct CoreBalance {
-        /// Confirmed balance (in a block or InstantSend-locked).
+        /// Confirmed balance: coins in a block or InstantSend-locked, and the
+        /// wallet's own change in the mempool before it is either. A payment
+        /// does not spend that change yet, so this is not what a send can use:
+        /// see ``pooledSpendableBalance(accountType:accountIndex:)``.
         public let confirmed: UInt64
-        /// Unconfirmed balance (mempool-only, also spendable).
+        /// Unconfirmed balance (mempool-only). A payment does not spend it.
         public let unconfirmed: UInt64
         /// Immature balance (coinbase UTXOs not yet mature).
         public let immature: UInt64
@@ -97,6 +104,10 @@ public class ManagedCoreWallet {
     /// account the wallet has, CoinJoin included, so a wallet holding mixed
     /// coins is offered money the build then refuses.
     ///
+    /// Only final coins count: confirmed in a block or InstantSend-locked. A
+    /// coin still waiting for either, the wallet's own change included, is left
+    /// out until it is final, because a build does not spend it.
+    ///
     /// Reservations are not subtracted — an in-flight build's inputs still
     /// count here. That is transient; the account-set difference is not.
     ///
@@ -122,7 +133,8 @@ public class ManagedCoreWallet {
     /// as an amount fails: coin selection clears its available-versus-amount
     /// check and then cannot cover `amount + fee`. This prices the fee off the
     /// inputs that spending everything would take, so it needs no host-side
-    /// headroom guess on top.
+    /// headroom guess on top. Only final coins are priced in, as in
+    /// ``pooledSpendableBalance(accountType:accountIndex:)``.
     ///
     /// `feeRateSatPerKb` defaults to 0, meaning the same rate a builder starts
     /// from; pass the host's rate if it sets one on its builders, or the answer
@@ -312,32 +324,21 @@ public class ManagedCoreWallet {
     public func broadcastTransactionWithOutcome(
         _ tx: FinalizedCoreTransaction
     ) throws -> CoreTransactionBroadcastOutcome {
-        let transactionHandle = try tx.takeForBroadcast()
-        var txidPtr: UnsafeMutablePointer<CChar>? = nil
-        let result = PlatformWalletResult(core_wallet_broadcast_signed_transaction(
-            handle,
-            transactionHandle,
-            &txidPtr
-        ))
-
-        defer {
-            if let txidPtr {
-                core_wallet_free_address(txidPtr)
-            }
-        }
-
+        let (result, txid) = try broadcastSignedTransaction(tx)
         switch result.code {
         case .success, .errorTransactionBroadcastRejected,
              .errorTransactionBroadcastUnconfirmed:
-            guard let txidPtr else {
+            guard let txid else {
                 throw PlatformWalletError.nullPointer(
-                    "core_wallet_broadcast_signed_transaction returned a NULL txid pointer for \(result.code)"
+                    "core_wallet_broadcast_signed_transaction returned a NULL txid pointer for \(result.code)",
+                    payment: result.paymentClass ?? .handbackFailure
                 )
             }
             return try CoreTransactionBroadcastOutcome(
                 resultCode: result.code,
-                txid: String(cString: txidPtr),
-                reason: result.message ?? "<no detail from Rust>"
+                txid: txid,
+                reason: result.message ?? "<no detail from Rust>",
+                payment: result.paymentClass
             )
 
         default:
@@ -348,17 +349,47 @@ public class ManagedCoreWallet {
         }
     }
 
-    /// Compatibility wrapper preserving the former throwing API.
+    /// Compatibility wrapper preserving the former throwing API. A rejected
+    /// or unconfirmed broadcast throws the error the native result builds,
+    /// with Rust's payment class on it.
     @available(*, deprecated, message: "Use broadcastTransactionWithOutcome(_:) and handle accepted/rejected/unknown")
     public func broadcastTransaction(_ tx: FinalizedCoreTransaction) throws -> String {
-        switch try broadcastTransactionWithOutcome(tx) {
-        case .accepted(let txid):
-            return txid
-        case .rejected(_, let reason):
-            throw PlatformWalletError.transactionBroadcastRejected(reason)
-        case .unknown(_, let reason):
-            throw PlatformWalletError.transactionBroadcastUnconfirmed(reason)
+        let (result, txid) = try broadcastSignedTransaction(tx)
+        return try Self.broadcastTxid(result: result, txid: txid)
+    }
+
+    /// The txid of a successful broadcast, or the error its native result
+    /// builds (`throwIfError()`, which keeps the result's code, message and
+    /// payment class).
+    static func broadcastTxid(result: PlatformWalletResult, txid: String?) throws -> String {
+        try result.throwIfError()
+        guard let txid else {
+            throw PlatformWalletError.nullPointer(
+                "core_wallet_broadcast_signed_transaction returned a NULL txid pointer for \(result.code)",
+                payment: .handbackFailure
+            )
         }
+        return txid
+    }
+
+    /// Consume `tx` and broadcast it: the owning native result and a copy of
+    /// the txid it wrote (freed here), for both public broadcast APIs.
+    private func broadcastSignedTransaction(
+        _ tx: FinalizedCoreTransaction
+    ) throws -> (result: PlatformWalletResult, txid: String?) {
+        let transactionHandle = try tx.takeForBroadcast()
+        var txidPtr: UnsafeMutablePointer<CChar>? = nil
+        let result = PlatformWalletResult(core_wallet_broadcast_signed_transaction(
+            handle,
+            transactionHandle,
+            &txidPtr
+        ))
+        defer {
+            if let txidPtr {
+                core_wallet_free_address(txidPtr)
+            }
+        }
+        return (result, txidPtr.map { String(cString: $0) })
     }
 
     /// Broadcast the deferred (BIP70/BIP270) payment behind `token` and return
@@ -381,7 +412,8 @@ public class ManagedCoreWallet {
         try core_wallet_signed_payment_broadcast(handle, token, &txidPtr).check()
         guard let ptr = txidPtr else {
             throw PlatformWalletError.nullPointer(
-                "core_wallet_signed_payment_broadcast returned a NULL txid pointer"
+                "core_wallet_signed_payment_broadcast returned a NULL txid pointer",
+                payment: .handbackFailure
             )
         }
         defer { core_wallet_free_address(ptr) }

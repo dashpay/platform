@@ -1090,6 +1090,7 @@ mod storage_refund_clawback_tests {
                 block_address_balance_changes: Default::default(),
                 block_platform_state: (**platform_state).clone(),
                 proposer_results: None,
+                consensus_params_record: None,
             });
 
             // verify_sum_trees is on by default, so this fails if the credits do not balance

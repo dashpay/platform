@@ -9,7 +9,7 @@ use crate::prelude::IdentityPublicKey;
 #[cfg(feature = "state-transition-signing")]
 use crate::prelude::UserFeeIncrease;
 #[cfg(feature = "state-transition-signing")]
-use crate::state_transition::batch_transition::batched_transition::BatchedTransition;
+use crate::state_transition::batch_transition::batched_transition::{BatchedTransition, ShareTransition};
 use crate::state_transition::batch_transition::BatchTransitionV1;
 #[cfg(feature = "state-transition-signing")]
 use crate::state_transition::batch_transition::{TokenDirectPurchaseTransition, TokenSetPriceForDirectPurchaseTransition};
@@ -67,7 +67,7 @@ use crate::state_transition::batch_transition::token_set_price_for_direct_purcha
 #[cfg(feature = "state-transition-signing")]
 use crate::state_transition::batch_transition::token_transfer_transition::TokenTransferTransitionV0;
 #[cfg(feature = "state-transition-signing")]
-use crate::shielded::OrchardBundleParams;
+use crate::shielded::{OrchardBundleParams, TokenClaimToPoolBundle};
 #[cfg(feature = "state-transition-signing")]
 use crate::state_transition::batch_transition::token_shield_transition::TokenShieldTransitionV0;
 #[cfg(feature = "state-transition-signing")]
@@ -591,7 +591,7 @@ impl DocumentsBatchTransitionMethodsV1 for BatchTransitionV1 {
         token_contract_position: u16,
         distribution_type: TokenDistributionType,
         claim_up_to: Option<u64>,
-        bundle: OrchardBundleParams,
+        bundle: impl Into<TokenClaimToPoolBundle>,
         public_note: Option<String>,
         identity_public_key: &IdentityPublicKey,
         identity_contract_nonce: IdentityNonce,
@@ -600,6 +600,7 @@ impl DocumentsBatchTransitionMethodsV1 for BatchTransitionV1 {
         _platform_version: &PlatformVersion,
         options: Option<StateTransitionCreationOptions>,
     ) -> Result<StateTransition, ProtocolError> {
+        let TokenClaimToPoolBundle { bundle, amount } = bundle.into();
         let OrchardBundleParams {
             actions,
             anchor,
@@ -607,22 +608,25 @@ impl DocumentsBatchTransitionMethodsV1 for BatchTransitionV1 {
             binding_signature,
         } = bundle;
 
-        let transition = TokenClaimToPoolTransition::V0(TokenClaimToPoolTransitionV0 {
-            base: TokenBaseTransition::V0(TokenBaseTransitionV0 {
-                identity_contract_nonce,
-                token_contract_position,
-                data_contract_id,
-                token_id,
-                using_group_info: None,
-            }),
-            distribution_type,
-            claim_up_to,
-            actions,
-            anchor,
-            proof,
-            binding_signature,
-            public_note,
-        });
+        let transition = TokenClaimToPoolTransition::new(
+            TokenClaimToPoolTransitionV0 {
+                base: TokenBaseTransition::V0(TokenBaseTransitionV0 {
+                    identity_contract_nonce,
+                    token_contract_position,
+                    data_contract_id,
+                    token_id,
+                    using_group_info: None,
+                }),
+                distribution_type,
+                claim_up_to,
+                actions,
+                anchor,
+                proof,
+                binding_signature,
+                public_note,
+            },
+            amount,
+        );
 
         let documents_batch_transition: BatchTransition = BatchTransitionV1 {
             owner_id,
@@ -1456,6 +1460,46 @@ impl DocumentsBatchTransitionMethodsV1 for BatchTransitionV1 {
         let batch_transition: BatchTransition = BatchTransitionV1 {
             owner_id,
             transitions: vec![BatchedTransition::Token(direct_purchase_transition.into())],
+            user_fee_increase,
+            signature_public_key_id: 0,
+            signature: Default::default(),
+        }
+        .into();
+        let mut state_transition: StateTransition = batch_transition.into();
+        if let Some(options) = options {
+            state_transition
+                .sign_external_with_options(
+                    identity_public_key,
+                    signer,
+                    None::<GetDataContractSecurityLevelRequirementFn>,
+                    options.signing_options,
+                )
+                .await?;
+        } else {
+            state_transition
+                .sign_external(
+                    identity_public_key,
+                    signer,
+                    None::<GetDataContractSecurityLevelRequirementFn>,
+                )
+                .await?;
+        }
+        Ok(state_transition)
+    }
+
+    #[cfg(feature = "state-transition-signing")]
+    async fn new_share_transition<S: Signer<IdentityPublicKey>>(
+        share: ShareTransition,
+        owner_id: Identifier,
+        identity_public_key: &IdentityPublicKey,
+        user_fee_increase: UserFeeIncrease,
+        signer: &S,
+        _platform_version: &PlatformVersion,
+        options: Option<StateTransitionCreationOptions>,
+    ) -> Result<StateTransition, ProtocolError> {
+        let batch_transition: BatchTransition = BatchTransitionV1 {
+            owner_id,
+            transitions: vec![BatchedTransition::Share(share)],
             user_fee_increase,
             signature_public_key_id: 0,
             signature: Default::default(),

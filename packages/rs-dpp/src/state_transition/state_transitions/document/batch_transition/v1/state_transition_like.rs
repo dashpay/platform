@@ -9,10 +9,9 @@ use base64::prelude::BASE64_STANDARD;
 use base64::Engine;
 use platform_value::{BinaryData, Identifier};
 use crate::state_transition::batch_transition::batched_transition::BatchedTransition;
+use crate::state_transition::batch_transition::batched_transition::share_transition::ShareTransitionV0Methods;
 use crate::state_transition::batch_transition::batched_transition::token_transition::TokenTransitionV0Methods;
 use crate::state_transition::batch_transition::document_base_transition::v0::v0_methods::DocumentBaseTransitionV0Methods;
-use crate::state_transition::batch_transition::document_base_transition::v1::v1_methods::DocumentBaseTransitionV1Methods;
-use crate::tokens::token_payment_info::v1::v1_accessors::TokenPaymentInfoAccessorsV1;
 
 impl From<BatchTransitionV1> for StateTransition {
     fn from(value: BatchTransitionV1) -> Self {
@@ -30,7 +29,7 @@ impl StateTransitionLike for BatchTransitionV1 {
                 BatchedTransition::Document(document_transition) => {
                     Some(document_transition.base().id())
                 }
-                BatchedTransition::Token(_) => None,
+                BatchedTransition::Token(_) | BatchedTransition::Share(_) => None,
             })
             .collect()
     }
@@ -81,24 +80,20 @@ impl StateTransitionLike for BatchTransitionV1 {
                         token_transition.identity_contract_nonce()
                     )
                 }
+                BatchedTransition::Share(share_transition) => {
+                    format!(
+                        "{}-{}-{:x}",
+                        BASE64_STANDARD.encode(self.owner_id),
+                        BASE64_STANDARD.encode(share_transition.data_contract_id()),
+                        share_transition.identity_contract_nonce()
+                    )
+                }
             })
             .collect();
 
         identifiers.extend(self.transitions.iter().flat_map(|transition| {
-            let actions = match transition {
-                BatchedTransition::Token(token_transition) => {
-                    token_transition.shielded_pool_actions()
-                }
-                // A document whose token cost is paid out of the token's shielded pool spends
-                // pool notes exactly as an unshield does.
-                BatchedTransition::Document(document_transition) => document_transition
-                    .base()
-                    .token_payment_info_ref()
-                    .as_ref()
-                    .and_then(|info| info.shielded_payment())
-                    .map(|payment| payment.actions.as_slice()),
-            };
-            actions
+            transition
+                .shielded_actions()
                 .unwrap_or_default()
                 .iter()
                 .map(|action| hex::encode(action.nullifier))

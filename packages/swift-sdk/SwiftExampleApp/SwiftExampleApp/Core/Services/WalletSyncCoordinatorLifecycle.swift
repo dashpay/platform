@@ -25,6 +25,7 @@ func stopWalletSyncCoordinatorsBestEffort(
     stopShielded: @escaping () throws -> Void,
     stopDashPay: @escaping () throws -> Void,
     stopDpns: @escaping () throws -> Void,
+    stopTokens: @escaping () throws -> Void,
     onError: (String, Error) -> Void
 ) {
     runWalletSyncCoordinatorOperationsBestEffort(
@@ -33,6 +34,7 @@ func stopWalletSyncCoordinatorsBestEffort(
             ("shielded", stopShielded),
             ("DashPay", stopDashPay),
             ("DPNS", stopDpns),
+            ("token", stopTokens),
         ],
         onError: onError
     )
@@ -47,6 +49,7 @@ func ensureWalletSyncCoordinatorsRunningBestEffort(
     ensureShielded: @escaping () throws -> Void,
     ensureDashPay: @escaping () throws -> Void,
     ensureDpns: @escaping () throws -> Void,
+    ensureTokens: @escaping () throws -> Void,
     onError: (String, Error) -> Void
 ) {
     runWalletSyncCoordinatorOperationsBestEffort(
@@ -55,6 +58,7 @@ func ensureWalletSyncCoordinatorsRunningBestEffort(
             ("shielded", ensureShielded),
             ("DashPay", ensureDashPay),
             ("DPNS", ensureDpns),
+            ("token", ensureTokens),
         ],
         onError: onError
     )

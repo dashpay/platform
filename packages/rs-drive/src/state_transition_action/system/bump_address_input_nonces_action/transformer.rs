@@ -73,6 +73,7 @@ mod tests {
         let action = IdentityCreateFromAddressesTransitionAction::V0(
             IdentityCreateFromAddressesTransitionActionV0 {
                 inputs_with_remaining_balance: make_inputs(),
+                input_public_keys_to_store: BTreeMap::new(),
                 output: None,
                 fee_strategy: strategy,
                 public_keys: vec![],

@@ -6,7 +6,7 @@ pub mod v0;
 use crate::state_transition_action::shielded::shield::v0::ShieldTransitionActionV0;
 use crate::state_transition_action::shielded::ShieldedActionNote;
 use derive_more::From;
-use dpp::address_funds::{AddressFundsFeeStrategy, PlatformAddress};
+use dpp::address_funds::{AddressFundsFeeStrategy, AddressPublicKey, PlatformAddress};
 use dpp::fee::Credits;
 use dpp::prelude::{AddressNonce, UserFeeIncrease};
 use std::collections::BTreeMap;
@@ -19,6 +19,12 @@ pub enum ShieldTransitionAction {
 }
 
 impl ShieldTransitionAction {
+    /// The public keys to store for input addresses, by address
+    pub fn input_public_keys_to_store(&self) -> &BTreeMap<PlatformAddress, AddressPublicKey> {
+        match self {
+            ShieldTransitionAction::V0(transition) => &transition.input_public_keys_to_store,
+        }
+    }
     /// Get inputs with remaining balance
     pub fn inputs_with_remaining_balance(
         &self,
@@ -74,6 +80,7 @@ mod tests {
 
         let v0 = ShieldTransitionActionV0 {
             inputs_with_remaining_balance: inputs,
+            input_public_keys_to_store: BTreeMap::new(),
             shield_amount: 5000,
             notes: vec![make_note(), make_note()],
             fee_strategy: vec![AddressFundsFeeStrategyStep::DeductFromInput(0)],
@@ -137,6 +144,7 @@ mod tests {
     fn test_empty_notes() {
         let v0 = ShieldTransitionActionV0 {
             inputs_with_remaining_balance: BTreeMap::new(),
+            input_public_keys_to_store: BTreeMap::new(),
             shield_amount: 0,
             notes: vec![],
             fee_strategy: vec![],

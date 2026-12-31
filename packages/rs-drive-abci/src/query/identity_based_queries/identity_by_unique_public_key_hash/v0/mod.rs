@@ -13,6 +13,7 @@ use dpp::platform_value::Bytes20;
 use dpp::serialization::PlatformSerializable;
 use dpp::validation::ValidationResult;
 use dpp::version::PlatformVersion;
+use drive::drive::identity::key::selection::IdentityLookup;
 use drive::util::grove_operations::GroveDBToUse;
 
 impl<C> Platform<C> {
@@ -32,6 +33,11 @@ impl<C> Platform<C> {
                     "public key hash must be 20 bytes long".to_string()
                 )));
 
+        check_validation_result_with_data!(self.check_whole_identity_fits_one_answer(
+            &IdentityLookup::UniquePublicKeyHash(public_key_hash),
+            platform_version,
+        )?);
+
         let response = if prove {
             let proof = self.drive.prove_full_identity_by_unique_public_key_hash(
                 public_key_hash,
@@ -41,10 +47,19 @@ impl<C> Platform<C> {
 
             GetIdentityByPublicKeyHashResponseV0 {
                 result: Some(get_identity_by_public_key_hash_response_v0::Result::Proof(
-                    self.response_proof_v0(platform_state, proof, GroveDBToUse::Current)
-                        .map(|(_, proof)| proof)?,
+                    self.response_proof(
+                        platform_state,
+                        proof,
+                        GroveDBToUse::Current,
+                        platform_version,
+                    )
+                    .map(|(_, proof)| proof)?,
                 )),
-                metadata: Some(self.response_metadata_v0(platform_state, CheckpointUsed::Current)),
+                metadata: Some(self.response_metadata(
+                    platform_state,
+                    CheckpointUsed::Current,
+                    platform_version,
+                )?),
             }
         } else {
             let maybe_identity = self.drive.fetch_full_identity_by_unique_public_key_hash(
@@ -65,7 +80,11 @@ impl<C> Platform<C> {
                 .map_err(Error::Protocol)?;
 
             GetIdentityByPublicKeyHashResponseV0 {
-                metadata: Some(self.response_metadata_v0(platform_state, CheckpointUsed::Current)),
+                metadata: Some(self.response_metadata(
+                    platform_state,
+                    CheckpointUsed::Current,
+                    platform_version,
+                )?),
                 result: Some(
                     get_identity_by_public_key_hash_response_v0::Result::Identity(
                         serialized_identity,

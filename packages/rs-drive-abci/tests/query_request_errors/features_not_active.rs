@@ -6,10 +6,14 @@
 
 use super::offsets::{assert_no_node_bans, node_query};
 use super::*;
+use dapi_grpc::platform::v0::get_addresses_public_keys_request::GetAddressesPublicKeysRequestV0;
 use dapi_grpc::platform::v0::get_contract_document_removals_request::{
     get_contract_document_removals_request_v0, GetContractDocumentRemovalsRequestV0, Page,
 };
 use dapi_grpc::platform::v0::get_contract_fee_pots_request::GetContractFeePotsRequestV0;
+use dapi_grpc::platform::v0::get_contract_fee_share_holders_request::GetContractFeeShareHoldersRequestV0;
+use dapi_grpc::platform::v0::get_contract_fee_share_holding_request::GetContractFeeShareHoldingRequestV0;
+use dapi_grpc::platform::v0::get_contract_fee_share_offers_request::GetContractFeeShareOffersRequestV0;
 use dapi_grpc::platform::v0::get_contract_group_info_request::GetContractGroupInfoRequestV0;
 use dapi_grpc::platform::v0::get_contract_group_members_request::{
     get_contract_group_members_request_v0, ContractMembersQuery, DocumentTypeMembersQuery,
@@ -21,6 +25,8 @@ use dapi_grpc::platform::v0::get_contract_moderation_entries_request::GetContrac
 use dapi_grpc::platform::v0::get_contract_moderation_status_request::GetContractModerationStatusRequestV0;
 use dapi_grpc::platform::v0::get_contract_team_action_signers_request::GetContractTeamActionSignersRequestV0;
 use dapi_grpc::platform::v0::get_contract_team_actions_request::GetContractTeamActionsRequestV0;
+use dapi_grpc::platform::v0::get_emergency_switch_flips_request::GetEmergencySwitchFlipsRequestV0;
+use dapi_grpc::platform::v0::get_emergency_switches_request::GetEmergencySwitchesRequestV0;
 use dapi_grpc::platform::v0::get_identity_keys_remaining_budgets_request::GetIdentityKeysRemainingBudgetsRequestV0;
 use dapi_grpc::platform::v0::get_identity_keys_remaining_budgets_response::{
     get_identity_keys_remaining_budgets_response_v0, Version as KeysRemainingBudgetsVersion,
@@ -29,6 +35,7 @@ use dapi_grpc::platform::v0::get_masternode_yes_no_vote_request::GetMasternodeYe
 use dapi_grpc::platform::v0::get_private_document_entries_request::GetPrivateDocumentEntriesRequestV0;
 use dapi_grpc::platform::v0::get_yes_no_vote_poll_state_request::GetYesNoVotePollStateRequestV0;
 use dapi_grpc::platform::v0::ContractModerationList;
+use dpp::address_funds::PlatformAddress;
 use rs_dapi_client::CanRetry;
 
 node_query!(
@@ -388,6 +395,109 @@ async fn should_answer_every_query_added_in_5_1_without_a_retryable_status_at_pr
         );
         assert!(
             status.message().contains("not active"),
+            "{name} prove={prove}: refused for another reason: {}",
+            status.message()
+        );
+    }
+}
+
+/// What a protocol 15 node answers each method 5.2 added, with and without a proof: a status
+/// clients do not retry on another node, naming the read that is not active yet, or, for the
+/// flips of a switch, that protocol 15 has no such switch.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_answer_every_query_added_in_5_2_without_a_retryable_status_at_protocol_15() {
+    let fixture = QueryFixture::new_with_version(PlatformVersion::get(15).expect("protocol 15"));
+    let (contract_id, _) = fixture.store_contract();
+    let (mut client, server) = fixture.client();
+    let mut refusals = Vec::new();
+    for prove in [false, true] {
+        let switches = client
+            .get_emergency_switches(wire::GetEmergencySwitchesRequest::from(
+                GetEmergencySwitchesRequestV0 { prove },
+            ))
+            .await
+            .map(|_| ());
+        refusals.push(("emergency switches", prove, switches, "not active"));
+        let flips = client
+            .get_emergency_switch_flips(wire::GetEmergencySwitchFlipsRequest::from(
+                GetEmergencySwitchFlipsRequestV0 {
+                    switch_id: 0,
+                    start_at_pro_tx_hash: None,
+                    start_at_included: false,
+                    limit: Some(10),
+                    prove,
+                },
+            ))
+            .await
+            .map(|_| ());
+        refusals.push((
+            "emergency switch flips",
+            prove,
+            flips,
+            "is not an emergency switch at protocol version 15",
+        ));
+        let public_keys = client
+            .get_addresses_public_keys(wire::GetAddressesPublicKeysRequest::from(
+                GetAddressesPublicKeysRequestV0 {
+                    addresses: vec![PlatformAddress::P2pqkh([4; 32]).to_bytes()],
+                    prove,
+                },
+            ))
+            .await
+            .map(|_| ());
+        refusals.push(("addresses public keys", prove, public_keys, "not active"));
+        let holding = client
+            .get_contract_fee_share_holding(wire::GetContractFeeShareHoldingRequest::from(
+                GetContractFeeShareHoldingRequestV0 {
+                    contract_id: contract_id.to_vec(),
+                    identity_id: vec![5; 32],
+                    prove,
+                },
+            ))
+            .await
+            .map(|_| ());
+        refusals.push(("contract fee share holding", prove, holding, "not active"));
+        let holders = client
+            .get_contract_fee_share_holders(wire::GetContractFeeShareHoldersRequest::from(
+                GetContractFeeShareHoldersRequestV0 {
+                    contract_id: contract_id.to_vec(),
+                    start_after: None,
+                    limit: None,
+                    prove,
+                },
+            ))
+            .await
+            .map(|_| ());
+        refusals.push(("contract fee share holders", prove, holders, "not active"));
+        let offers = client
+            .get_contract_fee_share_offers(wire::GetContractFeeShareOffersRequest::from(
+                GetContractFeeShareOffersRequestV0 {
+                    contract_id: contract_id.to_vec(),
+                    start_after: None,
+                    limit: None,
+                    prove,
+                },
+            ))
+            .await
+            .map(|_| ());
+        refusals.push(("contract fee share offers", prove, offers, "not active"));
+    }
+    server.abort();
+    for (name, prove, result, reason) in refusals {
+        let status = result.expect_err(&format!("{name} prove={prove}: expected a refusal"));
+        assert_eq!(
+            status.code(),
+            Code::InvalidArgument,
+            "{name} prove={prove}: {}",
+            status.message()
+        );
+        assert!(
+            !status.can_retry(),
+            "{name} prove={prove}: retryable {}",
+            status.message()
+        );
+        assert!(
+            status.message().contains(reason),
             "{name} prove={prove}: refused for another reason: {}",
             status.message()
         );

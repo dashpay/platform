@@ -13,6 +13,7 @@ use dpp::identifier::Identifier;
 use dpp::serialization::PlatformSerializable;
 use dpp::validation::ValidationResult;
 use dpp::version::PlatformVersion;
+use drive::drive::identity::key::selection::IdentityLookup;
 use drive::util::grove_operations::GroveDBToUse;
 
 impl<C> Platform<C> {
@@ -29,6 +30,11 @@ impl<C> Platform<C> {
                 )
             }));
 
+        check_validation_result_with_data!(self.check_whole_identity_fits_one_answer(
+            &IdentityLookup::Id(identity_id.to_buffer()),
+            platform_version,
+        )?);
+
         let response = if prove {
             let proof = self.drive.prove_full_identity(
                 identity_id.into_buffer(),
@@ -38,10 +44,19 @@ impl<C> Platform<C> {
 
             GetIdentityResponseV0 {
                 result: Some(get_identity_response_v0::Result::Proof(
-                    self.response_proof_v0(platform_state, proof, GroveDBToUse::Current)
-                        .map(|(_, proof)| proof)?,
+                    self.response_proof(
+                        platform_state,
+                        proof,
+                        GroveDBToUse::Current,
+                        platform_version,
+                    )
+                    .map(|(_, proof)| proof)?,
                 )),
-                metadata: Some(self.response_metadata_v0(platform_state, CheckpointUsed::Current)),
+                metadata: Some(self.response_metadata(
+                    platform_state,
+                    CheckpointUsed::Current,
+                    platform_version,
+                )?),
             }
         } else {
             let maybe_identity = self.drive.fetch_full_identity(
@@ -62,7 +77,11 @@ impl<C> Platform<C> {
                 result: Some(get_identity_response_v0::Result::Identity(
                     serialized_identity,
                 )),
-                metadata: Some(self.response_metadata_v0(platform_state, CheckpointUsed::Current)),
+                metadata: Some(self.response_metadata(
+                    platform_state,
+                    CheckpointUsed::Current,
+                    platform_version,
+                )?),
             }
         };
 

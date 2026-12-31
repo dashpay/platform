@@ -334,6 +334,7 @@ impl_wasm_conversions_inner!(
     VotePoll,
     VotePoll,
     VotePollObjectJs,
-    VotePollJSONJs
+    VotePollJSONJs;
+    holds property values
 );
 impl_wasm_type_info!(VotePollWasm, VotePoll);

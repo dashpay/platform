@@ -9,7 +9,9 @@ pub mod v0;
 mod version;
 
 use crate::state_transition::shield_from_identity_transition::v0::ShieldFromIdentityTransitionV0;
-use crate::state_transition::shield_from_identity_transition::v0::ShieldFromIdentityTransitionV0Signable;
+use crate::state_transition::shield_from_identity_transition::v0::{
+    ShieldFromIdentityTransitionV0Signable, ShieldFromIdentityTransitionV0SplitContent,
+};
 use crate::state_transition::StateTransitionFieldTypes;
 
 pub type ShieldFromIdentityTransitionLatest = ShieldFromIdentityTransitionV0;
@@ -25,6 +27,7 @@ use derive_more::From;
 use fields::*;
 use platform_serialization_derive::{
     PlatformDeserializeTrusted, PlatformDeserializeUntrusted, PlatformSerialize, PlatformSignable,
+    PlatformSplitContent,
 };
 use platform_versioning::PlatformVersioned;
 #[cfg(feature = "serde-conversion")]
@@ -45,6 +48,7 @@ use serde::{Deserialize, Serialize};
     PlatformDeserializeUntrusted,
     PlatformSerialize,
     PlatformSignable,
+    PlatformSplitContent,
     PlatformVersioned,
     From,
     PartialEq,
@@ -66,6 +70,7 @@ use serde::{Deserialize, Serialize};
 )]
 pub enum ShieldFromIdentityTransition {
     #[cfg_attr(feature = "serde-conversion", serde(rename = "0"))]
+    #[platform_split(fields)]
     V0(ShieldFromIdentityTransitionV0),
 }
 

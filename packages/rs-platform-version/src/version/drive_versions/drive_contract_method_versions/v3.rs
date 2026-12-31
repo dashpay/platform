@@ -1,7 +1,7 @@
 use crate::version::drive_versions::drive_contract_method_versions::{
     DriveContractApplyMethodVersions, DriveContractCostsMethodVersions,
-    DriveContractFeePotMethodVersions, DriveContractGetMethodVersions,
-    DriveContractInsertMethodVersions, DriveContractMethodVersions,
+    DriveContractFeePotMethodVersions, DriveContractFeeShareMethodVersions,
+    DriveContractGetMethodVersions, DriveContractInsertMethodVersions, DriveContractMethodVersions,
     DriveContractModerationMethodVersions, DriveContractProveMethodVersions,
     DriveContractUpdateMethodVersions,
 };
@@ -43,6 +43,7 @@ pub const DRIVE_CONTRACT_METHOD_VERSIONS_V3: DriveContractMethodVersions =
         },
         costs: DriveContractCostsMethodVersions {
             add_estimation_costs_for_contract_insertion: 1, // <--- v12: count-tree-aware
+            estimated_contract_fetch_cost: None,
         },
         get: DriveContractGetMethodVersions {
             fetch_contract: 0,
@@ -50,6 +51,7 @@ pub const DRIVE_CONTRACT_METHOD_VERSIONS_V3: DriveContractMethodVersions =
             fetch_contract_version: 0,
             fetch_contracts: 0,
             fetch_contract_with_history: 0,
+            fetch_serialized_contract_history: 0,
             get_cached_contract_with_fetch_info: 0,
             get_contract_with_fetch_info: 0,
             get_contracts_with_fetch_info: 0,
@@ -97,5 +99,24 @@ pub const DRIVE_CONTRACT_METHOD_VERSIONS_V3: DriveContractMethodVersions =
             set_contract_last_fee_claim: 0,
             prove_contract_fee_pots: 0,
             add_estimation_costs_for_contract_fee_pot_update: 0,
+        },
+        fee_shares: DriveContractFeeShareMethodVersions {
+            insert_contract_fee_shares: None,
+            fetch_contract_fee_share_holding: None,
+            fetch_contract_fee_shares_paid_out: None,
+            add_estimation_costs_for_contract_fee_shares: None,
+            fetch_contract_fee_pot_credits: None,
+            set_contract_fee_share_holding: None,
+            remove_contract_fee_share_holding: None,
+            add_to_contract_fee_shares_paid_out: None,
+            prove_contract_fee_share_holding_state: None,
+            fetch_contract_fee_share_holders: None,
+            prove_contract_fee_share_holders: None,
+            fetch_contract_fee_share_offers: None,
+            prove_contract_fee_share_offers: None,
+            fetch_contract_fee_share_offer: None,
+            set_contract_fee_share_offer: None,
+            remove_contract_fee_share_offer: None,
+            add_estimation_costs_for_contract_fee_share_offers: None,
         },
     };

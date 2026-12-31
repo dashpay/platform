@@ -1,15 +1,18 @@
+use crate::state_transition_action::batch::batched_transition::document_transition::DocumentTransitionAction;
 use crate::state_transition_action::batch::batched_transition::BatchedTransitionAction;
 use crate::state_transition_action::batch::v0::BatchTransitionActionV0;
 use crate::state_transition_action::contract::moderators_pot_settlement::ModeratorsPotSettlement;
 use derive_more::From;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
+use dpp::data_contract::config::v3::DataContractConfigGettersV3;
 use dpp::data_contract::document_type::accessors::{DocumentTypeV0Getters, DocumentTypeV1Getters};
 use dpp::data_contract::document_type::DocumentTypeRef;
-use dpp::data_contract::DataContract;
+use dpp::data_contract::{DataContract, TokenContractPosition};
 use dpp::tokens::gas_fees_paid_by::GasFeesPaidBy;
 use crate::drive::contract_groups::types::ContractGroupMembershipsForContract;
 use dpp::fee::fee_result::FeeResult;
 use dpp::consensus::ConsensusError;
+use dpp::decision_proposal::is_multiple_choice_proposal;
 use dpp::balances::credits::MAX_CREDITS;
 use dpp::fee::Credits;
 use dpp::identity::SecurityLevel;
@@ -73,6 +76,23 @@ impl ResolvedGasSponsor {
     }
 }
 
+/// The action fee one document transition of a batch declares, before it is priced for the
+/// epoch: read off the transition and the contract the batch transformer fetched for it. The
+/// fields are named because two of them are identifiers and one decides who is waived the
+/// owner part: by position they could be exchanged without a compiler error.
+struct DeclaredDocumentActionFee {
+    /// The contract the document type belongs to, whose pots the fee goes to
+    contract_id: Identifier,
+    /// The owner of that contract
+    contract_owner_id: Identifier,
+    /// Whether the contract declares fee shares (`config.feeShares`)
+    contract_declares_fee_shares: bool,
+    /// How the fee is priced
+    pricing: ActionFeePricing,
+    /// The fee the transition agreed to, before the fee multiplier
+    fee: DocumentActionFee,
+}
+
 /// The action fee one document transition of a batch owes (protocol version 14): what its
 /// document type declares for the action, priced for the epoch the batch executes in.
 ///
@@ -82,18 +102,27 @@ impl ResolvedGasSponsor {
 pub struct ResolvedDocumentActionFee {
     /// The contract the document type belongs to, whose pots the fee goes to
     pub contract_id: Identifier,
-    /// The owner of that contract, who never pays into their own owner pot
+    /// The owner of that contract, who never pays into an owner pot that is all theirs
     pub contract_owner_id: Identifier,
+    /// Whether the contract declares fee shares (`config.feeShares`): its owner pot then
+    /// belongs to the holders of the shares, so the contract owner owes the owner part like
+    /// anyone else
+    pub contract_declares_fee_shares: bool,
     /// The credits charged
     pub fee: DocumentActionFee,
 }
 
 impl ResolvedDocumentActionFee {
     /// What `payer_id` owes for this fee. The owner part is dropped when the payer is the
-    /// contract owner: it would travel through the owner pot back to them and only cost
-    /// writes. The moderators part is always owed.
+    /// contract owner and the owner pot is all theirs: it would travel through the pot back
+    /// to them and only cost writes. On a contract that declares fee shares the pot belongs to
+    /// the holders of the shares, so the owner part is owed in full by whoever pays, the
+    /// contract owner included, as the signer or as the gas sponsor. The moderators part is
+    /// always owed.
+    ///
+    /// Fee validation, the balance it requires and execution all ask here, so they agree.
     pub fn owed_by(&self, payer_id: &Identifier) -> DocumentActionFee {
-        if *payer_id == self.contract_owner_id {
+        if *payer_id == self.contract_owner_id && !self.contract_declares_fee_shares {
             DocumentActionFee {
                 owner: 0,
                 moderators: self.fee.moderators,
@@ -182,10 +211,10 @@ pub fn action_fee_operations(
 /// paid for the storage, and a document's would otherwise go to its owner, who could delete it
 /// and keep what the sponsor paid.
 ///
-/// Deletes name no owner (their refunds go to the owners recorded on what they remove), history
-/// entries, which are never deleted, refund nobody, and the withdrawal and multi-document
-/// operations are never part of a batch. A document of a type with a `ttl` is stored without
-/// flags and refunds nobody.
+/// A history delete names the sponsor on its lifecycle record; refunds for the
+/// removed pointer and index entries still go to their recorded owners. An erase
+/// preserves those owners too. Withdrawal and multi-document operations are never
+/// part of a batch. A type with a `ttl` is stored without flags and refunds nobody.
 ///
 /// The estimate needs no owner, and an owner takes no more bytes than any other, so this
 /// changes no fee.
@@ -221,7 +250,11 @@ pub fn record_gas_sponsor_as_storage_owner(
             } => owned_document_info
                 .document_info
                 .set_storage_flags_owner(gas_sponsor),
-            DocumentOperationType::DeleteDocument { .. }
+            // Only delete operation generation 1 reads this owner, for the lifecycle record.
+            DocumentOperationType::DeleteDocument { deleter_id, .. } => {
+                *deleter_id = Some(gas_sponsor_id);
+            }
+            DocumentOperationType::EraseDocument { .. }
             | DocumentOperationType::ForceDeleteDocument { .. }
             | DocumentOperationType::ForceDeleteReadDocument { .. }
             | DocumentOperationType::DeleteIndexOnlyDocument { .. }
@@ -410,25 +443,78 @@ impl BatchTransitionAction {
     pub fn declared_action_fees(
         &self,
     ) -> Vec<(Identifier, Identifier, ActionFeePricing, DocumentActionFee)> {
+        self.declared_document_action_fees()
+            .map(|declared| {
+                (
+                    declared.contract_id,
+                    declared.contract_owner_id,
+                    declared.pricing,
+                    declared.fee,
+                )
+            })
+            .collect()
+    }
+
+    /// What [`Self::declared_action_fees`] gives, each with whether its contract declares fee
+    /// shares, which decides whether the contract owner owes the owner part.
+    ///
+    /// Every protocol version resolves its action fees through here. Before protocol version
+    /// 16 no contract can declare fee shares (only a version 3 config holds them, which
+    /// protocol version 16 introduces), so the flag is `false` for every contract there and a
+    /// fee is owed exactly as before.
+    fn declared_document_action_fees(
+        &self,
+    ) -> impl Iterator<Item = DeclaredDocumentActionFee> + '_ {
+        match self {
+            BatchTransitionAction::V0(v0) => {
+                v0.transitions
+                    .iter()
+                    .filter_map(|transition| match transition {
+                        BatchedTransitionAction::DocumentAction(document_action) => {
+                            let base = document_action.base();
+                            let declared = base.declared_action_fee_with_agreement()?;
+                            let contract = &base.data_contract_fetch_info_ref().contract;
+                            Some(DeclaredDocumentActionFee {
+                                contract_id: contract.id(),
+                                contract_owner_id: contract.owner_id(),
+                                contract_declares_fee_shares: contract
+                                    .config()
+                                    .fee_shares()
+                                    .is_some(),
+                                pricing: declared.pricing,
+                                fee: declared.agreed_fee(),
+                            })
+                        }
+                        _ => None,
+                    })
+            }
+        }
+    }
+
+    /// How many multiple choice proposals the batch creates (protocol version 15): each adds
+    /// the multiple choice proposal processing fee to what the batch pays.
+    ///
+    /// Read off the transitions as they are now, like the action fees: state validation
+    /// replaces a create that fails with a nonce bump, which creates nothing and owes
+    /// nothing.
+    pub fn multiple_choice_proposals_created(&self) -> u64 {
         match self {
             BatchTransitionAction::V0(v0) => v0
                 .transitions
                 .iter()
-                .filter_map(|transition| match transition {
-                    BatchedTransitionAction::DocumentAction(document_action) => {
+                .filter(|transition| match transition {
+                    BatchedTransitionAction::DocumentAction(
+                        document_action @ DocumentTransitionAction::CreateAction(_),
+                    ) => {
                         let base = document_action.base();
-                        let declared = base.declared_action_fee_with_agreement()?;
-                        let contract = &base.data_contract_fetch_info_ref().contract;
-                        Some((
-                            contract.id(),
-                            contract.owner_id(),
-                            declared.pricing,
-                            declared.agreed_fee(),
-                        ))
+                        is_multiple_choice_proposal(
+                            &base.data_contract_id(),
+                            base.document_type_name(),
+                        )
                     }
-                    _ => None,
+                    _ => false,
                 })
-                .collect(),
+                .count() as u64,
         }
     }
 
@@ -445,6 +531,25 @@ impl BatchTransitionAction {
                         let base = document_action.base();
                         base.agrees_to_a_moderators_discount()
                             .then(|| base.data_contract_id())
+                    }
+                    _ => None,
+                })
+                .collect(),
+        }
+    }
+
+    /// The tokens of other contracts that the owner's token balance pays the token costs of the
+    /// batch's document transitions in, as the contract issuing each and its position there.
+    /// Paying in one moves it to the owner of the document's contract, so from protocol version
+    /// 16 advanced structure validation holds the signing key to what a transfer of it asks.
+    pub fn external_token_payments(&self) -> BTreeSet<(Identifier, TokenContractPosition)> {
+        match self {
+            BatchTransitionAction::V0(v0) => v0
+                .transitions
+                .iter()
+                .filter_map(|transition| match transition {
+                    BatchedTransitionAction::DocumentAction(document_action) => {
+                        document_action.base().external_token_payment()
                     }
                     _ => None,
                 })
@@ -485,10 +590,9 @@ impl BatchTransitionAction {
     /// transformer ran, and a bump declares nothing, so a fee is only ever owed for an action
     /// that executes.
     pub fn resolved_action_fees(&self) -> Result<Vec<ResolvedDocumentActionFee>, ProtocolError> {
-        self.declared_action_fees()
-            .into_iter()
-            .map(|(contract_id, contract_owner_id, pricing, fee)| {
-                let fee_multiplier_permille = match pricing {
+        self.declared_document_action_fees()
+            .map(|declared| {
+                let fee_multiplier_permille = match declared.pricing {
                     ActionFeePricing::Fixed => FEE_MULTIPLIER_PERMILLE_BASE,
                     ActionFeePricing::FeeMultiplier => self
                         .action_fee_multiplier_permille()
@@ -499,9 +603,12 @@ impl BatchTransitionAction {
                         ))?,
                 };
                 Ok(ResolvedDocumentActionFee {
-                    contract_id,
-                    contract_owner_id,
-                    fee: fee.charged(pricing, fee_multiplier_permille)?,
+                    contract_id: declared.contract_id,
+                    contract_owner_id: declared.contract_owner_id,
+                    contract_declares_fee_shares: declared.contract_declares_fee_shares,
+                    fee: declared
+                        .fee
+                        .charged(declared.pricing, fee_multiplier_permille)?,
                 })
             })
             .collect()
@@ -606,7 +713,9 @@ impl BatchTransitionAction {
                         highest_security_level = document_security_level
                     }
                 }
-                BatchedTransitionAction::TokenAction(_) => {
+                // A fee share transition is signed for as a token transition is
+                BatchedTransitionAction::TokenAction(_)
+                | BatchedTransitionAction::ShareAction(_) => {
                     // lower enum representation means higher in security
                     if highest_security_level != SecurityLevel::MASTER {
                         highest_security_level = SecurityLevel::CRITICAL

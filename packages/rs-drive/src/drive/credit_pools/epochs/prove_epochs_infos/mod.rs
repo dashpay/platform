@@ -9,7 +9,16 @@ use grovedb::TransactionArg;
 use dpp::version::PlatformVersion;
 
 impl Drive {
-    /// Prove multiple epoch infos starting at a given epoch index
+    /// Proves a sequence of epoch infos.
+    ///
+    /// # Parameters
+    ///
+    /// `start_epoch_index` is inclusive. `count` limits epochs in the direction set by
+    /// `ascending`. The proof uses `transaction` and the active `platform_version`.
+    ///
+    /// # Returns
+    ///
+    /// The encoded proof, or an error for invalid bounds or a failed query.
     pub fn prove_epochs_infos(
         &self,
         start_epoch_index: u16,
@@ -33,7 +42,7 @@ impl Drive {
                 platform_version,
             ),
             version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
-                method: "prove_info".to_string(),
+                method: "prove_epochs_infos".to_string(),
                 known_versions: vec![0],
                 received: version,
             })),

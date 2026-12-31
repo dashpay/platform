@@ -223,6 +223,16 @@ impl ListElementReference {
         None
     }
 
+    /// How many elements the list holds on the referenced document whose
+    /// properties are `referenced_properties`: the elements
+    /// [`Self::listed_values`] reads to collect it. An absent list holds none.
+    pub fn listed_elements(&self, referenced_properties: &BTreeMap<String, Value>) -> usize {
+        match referenced_properties.get_optional_at_path(&self.in_list) {
+            Ok(Some(Value::Array(elements))) => elements.len(),
+            _ => 0,
+        }
+    }
+
     /// The identifiers the list holds on the referenced document whose
     /// properties are `referenced_properties`, collected once so each value
     /// checked against them is a set lookup rather than a scan of the list.

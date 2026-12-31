@@ -1,5 +1,6 @@
 use super::*;
 use platform_value::platform_value;
+use platform_value::string_encoding::Encoding;
 use platform_version::version::PLATFORM_VERSIONS;
 
 /// The paths the unit tests treat as string properties, `labels` an array of
@@ -2616,6 +2617,8 @@ fn should_read_the_system_values_the_rule_is_judged_with() {
         stored: None,
         changed_fields: None,
         referenced_documents: false,
+        actor_id: None,
+        decided_by_moderation: false,
     };
     for (index, property) in SystemProperty::ALL.into_iter().enumerate() {
         let expected = i128::try_from(index + 1).expect("small");
@@ -3054,6 +3057,268 @@ fn should_look_for_a_value_among_the_elements() {
     assert_eq!(
         per_unit.violation(&data(&[("bonus", Value::U64(0))]), &none),
         Some(PropertyConstraintViolation::DivisionByZero)
+    );
+}
+
+/// The values an element of a list may be held as: an identifier in every form a
+/// document may carry one, byte arrays of other lengths, strings that are base58,
+/// hex or neither, and values of other kinds.
+fn elements_of_every_form(identifier: [u8; 32]) -> Vec<Value> {
+    let base58 = Identifier::new(identifier).to_string(Encoding::Base58);
+    let hex_lower = hex::encode(identifier);
+    let bytes_as_list =
+        |bytes: &[u8]| Value::Array(bytes.iter().map(|byte| Value::U8(*byte)).collect());
+    let mut other = identifier;
+    other[31] ^= 1;
+    let mut elements = vec![
+        Value::Identifier(identifier),
+        Value::Identifier(other),
+        Value::Bytes32(identifier),
+        Value::Bytes32(other),
+        Value::Bytes(identifier.to_vec()),
+        Value::Bytes(other.to_vec()),
+        Value::Bytes(identifier[..31].to_vec()),
+        Value::Bytes([identifier.as_slice(), &[0]].concat()),
+        Value::Bytes(vec![]),
+        Value::Bytes20([7; 20]),
+        Value::Bytes36([7; 36]),
+        bytes_as_list(&identifier),
+        bytes_as_list(&other),
+        bytes_as_list(&identifier[..31]),
+        bytes_as_list(&[identifier.as_slice(), &[0]].concat()),
+        Value::Array(vec![]),
+        // The same bytes held as integers of other widths, and one that is no byte
+        Value::Array(
+            identifier
+                .iter()
+                .map(|byte| Value::U64(u64::from(*byte)))
+                .collect(),
+        ),
+        Value::Array(
+            identifier
+                .iter()
+                .map(|byte| Value::I128(i128::from(*byte)))
+                .collect(),
+        ),
+        Value::Array(
+            identifier
+                .iter()
+                .enumerate()
+                .map(|(index, byte)| match index {
+                    5 => Value::U16(256),
+                    _ => Value::U8(*byte),
+                })
+                .collect(),
+        ),
+        Value::Array(
+            identifier
+                .iter()
+                .enumerate()
+                .map(|(index, byte)| match index {
+                    5 => Value::Text("a".to_string()),
+                    _ => Value::U8(*byte),
+                })
+                .collect(),
+        ),
+        Value::Text(base58.clone()),
+        Value::Text(Identifier::new(other).to_string(Encoding::Base58)),
+        // Not the base58 form: a leading zero byte more, a character outside the
+        // alphabet, one character less, far too long, and not ASCII
+        Value::Text(format!("1{base58}")),
+        Value::Text(format!("{base58}0")),
+        Value::Text(base58[..base58.len() - 1].to_string()),
+        Value::Text(base58.repeat(3)),
+        Value::Text("0".repeat(100)),
+        Value::Text(format!("{base58}é")),
+        Value::Text(String::new()),
+        Value::Text(hex_lower.clone()),
+        Value::Text(hex_lower.to_uppercase()),
+        Value::Text(hex_lower[..62].to_string()),
+        Value::Text(format!("{}+f", &hex_lower[..62])),
+        Value::U8(7),
+        Value::I128(-1),
+        Value::Bool(true),
+        Value::Null,
+        Value::Map(vec![]),
+    ];
+    // Identifiers starting with zero bytes, which base58 writes as leading `1`s
+    for zeros in [1, 2, 31, 32] {
+        let mut leading = identifier;
+        leading[..zeros].fill(0);
+        elements.push(Value::Identifier(leading));
+        elements.push(Value::Text(
+            Identifier::new(leading).to_string(Encoding::Base58),
+        ));
+    }
+    elements
+}
+
+/// Looking for an identifier compares each element as it is held, and finds it in
+/// exactly the elements that read as that identifier (`Value::to_identifier`),
+/// whatever form they hold it in.
+#[test]
+fn should_find_an_identifier_in_the_elements_that_read_as_it() {
+    let mut identifiers = vec![[4u8; 32], [0u8; 32], [255u8; 32]];
+    for zeros in [1, 2, 31] {
+        let mut leading = [9u8; 32];
+        leading[..zeros].fill(0);
+        identifiers.push(leading);
+    }
+    let mut found = 0;
+    for looked_for in &identifiers {
+        let needle = IdentifierNeedle::new(looked_for);
+        for held in &identifiers {
+            for element in elements_of_every_form(*held) {
+                let expected = element.to_identifier().ok() == Some(Identifier::new(*looked_for));
+                assert_eq!(
+                    needle.is(&element),
+                    expected,
+                    "{looked_for:?} in {element:?}"
+                );
+                found += usize::from(expected);
+            }
+        }
+    }
+    assert!(
+        found > 20,
+        "the forms that hold the identifier are among those tried"
+    );
+}
+
+/// A string constant looked for among the values of a referenced document is read
+/// once for the list, and spells exactly the values it spells read anew for each
+/// (`spelled_by`).
+#[test]
+fn should_read_a_constant_once_as_it_reads_for_each_value() {
+    let identifier = [4u8; 32];
+    let base58 = Identifier::new(identifier).to_string(Encoding::Base58);
+    let hex_lower = hex::encode(identifier);
+    let constants = [
+        base58.clone(),
+        format!("1{base58}"),
+        base58[..base58.len() - 1].to_string(),
+        base58.repeat(3),
+        hex_lower.clone(),
+        hex_lower.to_uppercase(),
+        hex_lower[..62].to_string(),
+        hex_lower[..61].to_string(),
+        format!("{}+f", &hex_lower[..62]),
+        format!("{}é", &hex_lower[..62]),
+        hex::encode([7u8; 20]),
+        String::new(),
+        "sale".to_string(),
+        "0".repeat(100),
+        Identifier::new([0u8; 32]).to_string(Encoding::Base58),
+    ];
+    let mut spelled = 0;
+    for constant in &constants {
+        // One reading of the constant for every element, in two orders, so that an
+        // identifier and a byte array each come first once
+        for reversed in [false, true] {
+            let mut elements = elements_of_every_form(identifier);
+            elements.extend(elements_of_every_form([0u8; 32]));
+            elements.push(Value::Text(constant.clone()));
+            if reversed {
+                elements.reverse();
+            }
+            let read_once = SpelledConstant::new(constant);
+            for element in &elements {
+                let expected = spelled_by(element, constant);
+                assert_eq!(
+                    read_once.spells(element),
+                    expected,
+                    "{constant:?} for {element:?}"
+                );
+                spelled += usize::from(expected);
+            }
+        }
+    }
+    assert!(
+        spelled > 20,
+        "the values a constant spells are among those tried"
+    );
+}
+
+/// A `contains` over a list of a referenced document finds a string constant among
+/// identifiers and byte arrays as it spells them, and among strings as it is.
+#[test]
+fn should_find_a_constant_among_the_values_of_a_referenced_list() {
+    let member = [4u8; 32];
+    let contains = |constant: String| PropertyConstraint::Contains {
+        array: referenced_path("pollId", "members"),
+        needle: ContainsNeedle::TextConstant(constant),
+    };
+    // Built by hand: the values are held as consensus reads them from a stored document
+    let entry = |key: &str, value: Value| Value::Map(vec![(Value::Text(key.to_string()), value)]);
+    let data = |elements: Vec<Value>| {
+        entry(
+            "$referenced",
+            entry(
+                "pollId",
+                entry("$", entry("members", Value::Array(elements))),
+            ),
+        )
+    };
+    let system = DocumentSystemValues::default();
+    let base58 = Identifier::new(member).to_string(Encoding::Base58);
+    let others: Vec<Value> = (10u8..40)
+        .map(|byte| Value::Identifier([byte; 32]))
+        .collect();
+    let with = |element: Value| {
+        let mut elements = others.clone();
+        elements.push(element);
+        elements
+    };
+
+    assert_eq!(
+        contains(base58.clone()).holds(&data(with(Value::Identifier(member))), &system),
+        Ok(true)
+    );
+    assert_eq!(
+        contains(base58.clone()).holds(&data(others.clone()), &system),
+        Ok(false)
+    );
+    assert_eq!(
+        contains(hex::encode(member)).holds(&data(with(Value::Bytes32(member))), &system),
+        Ok(true)
+    );
+    assert_eq!(
+        contains(hex::encode(member).to_uppercase())
+            .holds(&data(with(Value::Bytes(member.to_vec()))), &system),
+        Ok(true)
+    );
+    // Base58 spells an identifier, not a byte array, and hex the other way round
+    assert_eq!(
+        contains(base58.clone()).holds(&data(with(Value::Bytes32(member))), &system),
+        Ok(false)
+    );
+    assert_eq!(
+        contains(hex::encode(member)).holds(&data(with(Value::Identifier(member))), &system),
+        Ok(false)
+    );
+    assert_eq!(
+        contains("sale".to_string()).holds(&data(with(Value::Text("sale".to_string()))), &system),
+        Ok(true)
+    );
+
+    // The document's own list holds strings: a constant is compared as it is
+    let own = PropertyConstraint::Contains {
+        array: "labels".to_string(),
+        needle: ContainsNeedle::TextConstant(base58.clone()),
+    };
+    assert_eq!(
+        own.holds(
+            &entry("labels", Value::Array(vec![Value::Identifier(member)])),
+            &system
+        ),
+        Ok(false)
+    );
+    assert_eq!(
+        own.holds(
+            &entry("labels", Value::Array(vec![Value::Text(base58)])),
+            &system
+        ),
+        Ok(true)
     );
 }
 
@@ -4275,7 +4540,21 @@ fn should_refuse_a_malformed_aggregate() {
         (
             platform_value!({ "countOf": ["listing", { "a": true }] }),
             "at lessThan[0].countOf[1].a must be a property path of the document, $ownerId, \
-             $id, an integer or a { \"const\": ... }",
+             $id, an integer, a { \"const\": ... } string or base58 identifier, or \
+             { \"in\": path } naming a typed array of the document",
+        ),
+        (
+            platform_value!({ "countOf": ["listing", { "a": { "in": 3 } }] }),
+            "must be a property path of the document",
+        ),
+        (
+            platform_value!({ "countOf": ["listing", { "a": { "in": "$ownerId" } }] }),
+            "at lessThan[0].countOf[1].a takes any element of \"$ownerId\", but an \"in\" names \
+             a typed array property of the document being written",
+        ),
+        (
+            platform_value!({ "countOf": ["listing", { "a": { "in": "$old.tags" } }] }),
+            "but an \"in\" names a typed array property of the document being written",
         ),
         (
             platform_value!({ "countOf": ["listing", { "a": { "const": 3 } }] }),
@@ -4824,4 +5103,227 @@ fn should_take_the_revision_and_stored_version_of_a_create_and_of_a_document() {
             .flatten(),
         Some(&Value::U64(7))
     );
+}
+
+/// A rule's identifier constant longer than any identifier's base 58 form is refused as one
+/// that is not an identifier, whether its characters are base 58 or not, without decoding it:
+/// every parse reads the rules, and a full decode of a constant of a million characters takes
+/// minutes, as base 58 decoding takes time quadratic in a text's length.
+#[test]
+fn should_refuse_a_long_identifier_constant_without_decoding_it() {
+    for constant in ["2".repeat(1_000_000), format!("{}0", "2".repeat(999_999))] {
+        expect_refusal(
+            platform_value!({ "rule": { "equal": ["$ownerId", { "const": constant }] } }),
+            "which is not a base58 identifier of 32 bytes",
+        );
+    }
+}
+
+// ── the actor ───────────────────────────────────────────────────────────
+
+/// From `parse_property_constraints` 2, `$actorId`, the identity signing the transition, is an
+/// identifier operand of a rule: compared by `equal`, `notEqual`, `in` and `notIn` with an
+/// identifier property, the owner or a constant, and read from the actor the system values
+/// give, which need not be the owner. It is no property of the document.
+#[test]
+fn should_judge_a_rule_reading_the_actor_with_the_actor_given() {
+    let (owner, owner58) = identifier(3);
+    let (actor, actor58) = identifier(4);
+    let (other, other58) = identifier(5);
+    let acting = |actor: Identifier| DocumentSystemValues {
+        actor_id: Some(actor),
+        ..DocumentSystemValues::owned_by(owner)
+    };
+    let owner_acts = parse_rule_value(platform_value!({ "equal": ["$actorId", "$ownerId"] }));
+    let buyer_acts = parse_rule_value(platform_value!({ "equal": ["buyerId", "$actorId"] }));
+    let other_does_not_act = parse_rule_value(platform_value!({
+        "notEqual": ["$actorId", { "const": other58.clone() }]
+    }));
+    let listed_acts = parse_rule_value(platform_value!({
+        "in": ["$actorId", [actor58.clone(), other58.clone()]]
+    }));
+    let unlisted_acts = parse_rule_value(platform_value!({
+        "notIn": ["$actorId", [owner58, other58]]
+    }));
+    let bought_by = |buyer: Identifier| data(&[("buyerId", Value::Identifier(buyer.to_buffer()))]);
+
+    assert_eq!(owner_acts.holds(&data(&[]), &acting(owner)), Ok(true));
+    assert_eq!(owner_acts.holds(&data(&[]), &acting(actor)), Ok(false));
+    assert_eq!(
+        buyer_acts.holds(&bought_by(actor), &acting(actor)),
+        Ok(true)
+    );
+    assert_eq!(
+        buyer_acts.holds(&bought_by(actor), &acting(owner)),
+        Ok(false)
+    );
+    assert_eq!(
+        other_does_not_act.holds(&data(&[]), &acting(actor)),
+        Ok(true)
+    );
+    assert_eq!(
+        other_does_not_act.holds(&data(&[]), &acting(other)),
+        Ok(false)
+    );
+    assert_eq!(listed_acts.holds(&data(&[]), &acting(actor)), Ok(true));
+    assert_eq!(listed_acts.holds(&data(&[]), &acting(owner)), Ok(false));
+    assert_eq!(unlisted_acts.holds(&data(&[]), &acting(actor)), Ok(true));
+    assert_eq!(unlisted_acts.holds(&data(&[]), &acting(owner)), Ok(false));
+    // A document holding a `$actorId` key is never read as the actor
+    let forged = data(&[(ACTOR_ID, Value::Identifier(owner.to_buffer()))]);
+    assert_eq!(owner_acts.holds(&forged, &acting(actor)), Ok(false));
+
+    for rule in [
+        &owner_acts,
+        &buyer_acts,
+        &other_does_not_act,
+        &listed_acts,
+        &unlisted_acts,
+    ] {
+        assert!(rule.reads_actor(), "{rule:?} reads the actor");
+    }
+    assert!(!parse_rule_value(platform_value!({ "equal": ["buyerId", "$ownerId"] })).reads_actor());
+    assert_eq!(
+        buyer_acts.property_reads(),
+        [
+            ("buyerId", PropertyRead::Identifier),
+            (ACTOR_ID, PropertyRead::Identifier)
+        ],
+        "the actor is listed among what the rule reads, which registration checks"
+    );
+}
+
+/// A rule reading the actor can break on every system change and moderator change of fields:
+/// each has an actor of its own, which the document was never judged with when it was last
+/// written. Consensus judges it on a transfer and a price update; a restore and a moderator's
+/// change, which moderation decides, give no actor and leave it unjudged.
+#[test]
+fn should_count_a_rule_reading_the_actor_as_read_by_every_system_and_moderator_change() {
+    let reads_actor = parse_rule_value(platform_value!({
+        "anyOf": [{ "equal": ["fee", 1] }, { "equal": ["$actorId", "buyerId"] }]
+    }));
+    let reads_buyer = parse_rule_value(platform_value!({
+        "anyOf": [{ "equal": ["fee", 1] }, { "equal": ["sellerId", "buyerId"] }]
+    }));
+    for change in [
+        SystemChange::Transfer,
+        SystemChange::PriceUpdate,
+        SystemChange::Restore,
+    ] {
+        assert!(reads_actor.reads_change(change), "{change:?}");
+        assert!(!reads_buyer.reads_change(change), "{change:?}");
+    }
+    let note = BTreeSet::from(["note".to_string()]);
+    assert!(reads_actor.reads_changed_fields(&note));
+    assert!(!reads_buyer.reads_changed_fields(&note));
+}
+
+/// `contains` finds the identity signing the write among an identifier array, as it finds an
+/// identifier property: only the members a document lists may sign it.
+#[test]
+fn should_find_the_actor_among_an_identifier_array() {
+    let (member, _) = identifier(3);
+    let (stranger, _) = identifier(4);
+    let signed_by_a_member =
+        parse_rule_value(platform_value!({ "contains": ["members", "$actorId"] }));
+    assert!(signed_by_a_member.reads_actor());
+    let members = data(&[(
+        "members",
+        Value::Array(vec![Value::Identifier(member.to_buffer())]),
+    )]);
+    let signed_by = |actor: Identifier| DocumentSystemValues {
+        actor_id: Some(actor),
+        ..DocumentSystemValues::owned_by(member)
+    };
+    assert_eq!(
+        signed_by_a_member.violation(&members, &signed_by(member)),
+        None
+    );
+    assert_eq!(
+        signed_by_a_member.violation(&members, &signed_by(stranger)),
+        Some(PropertyConstraintViolation::NotMet)
+    );
+}
+
+/// A create's signer is the document's owner, which a client knows before the block: the
+/// values of a create name it as the actor too, so a rule reading `$actorId` is judged, while
+/// `owned_by`, which names no actor, still skips it.
+#[test]
+fn should_judge_an_actor_rule_on_a_create_by_its_owner_as_the_actor() {
+    let (owner, _) = identifier(3);
+    let (buyer, _) = identifier(4);
+    let to_actor = parse_rule_value(platform_value!({ "equal": ["$actorId", "buyerId"] }));
+    let created = DocumentSystemValues::created_by(owner);
+    assert_eq!(created.owner_id, Some(owner));
+    assert_eq!(created.actor_id, Some(owner));
+    assert_eq!(
+        to_actor.violation(
+            &data(&[("buyerId", Value::Identifier(buyer.to_buffer()))]),
+            &created
+        ),
+        Some(PropertyConstraintViolation::NotMet)
+    );
+    assert_eq!(
+        to_actor.violation(
+            &data(&[("buyerId", Value::Identifier(owner.to_buffer()))]),
+            &created
+        ),
+        None
+    );
+    assert_eq!(
+        to_actor.violation(
+            &data(&[("buyerId", Value::Identifier(buyer.to_buffer()))]),
+            &DocumentSystemValues::owned_by(owner)
+        ),
+        None
+    );
+    // A create in a block names the same owner and actor, with the block's times and heights
+    let in_block = DocumentSystemValues::created_in_block(owner, &BlockInfo::default());
+    assert_eq!(
+        (in_block.owner_id, in_block.actor_id, in_block.stored),
+        (created.owner_id, created.actor_id, created.stored)
+    );
+}
+
+/// A client that does not know who signs skips a rule reading the actor, as it skips one
+/// reading any value it is not given; consensus gives the actor on every write but one
+/// moderation decides, so a rule reading it without one is otherwise a fault in the code
+/// building the write, never a rule to skip.
+#[test]
+fn should_skip_an_actor_rule_for_a_client_not_given_the_actor() {
+    let (owner, _) = identifier(3);
+    let (stranger, _) = identifier(4);
+    let owner_acts = parse_rule_value(platform_value!({ "equal": ["$actorId", "$ownerId"] }));
+    let client = DocumentSystemValues::owned_by(owner);
+    assert_eq!(owner_acts.violation(&data(&[]), &client), None);
+    assert!(!owner_acts.unread_actor(&client));
+    let stranger_acts = DocumentSystemValues {
+        actor_id: Some(stranger),
+        ..client.clone()
+    };
+    assert_eq!(
+        owner_acts.violation(&data(&[]), &stranger_acts),
+        Some(PropertyConstraintViolation::NotMet)
+    );
+
+    let consensus = DocumentSystemValues {
+        consensus: true,
+        ..client
+    };
+    assert!(owner_acts.unread_actor(&consensus));
+    assert!(!owner_acts.unread_actor(&DocumentSystemValues {
+        actor_id: Some(owner),
+        ..consensus.clone()
+    }));
+    let reads_no_actor = parse_rule_value(platform_value!({ "equal": ["buyerId", "$ownerId"] }));
+    assert!(!reads_no_actor.unread_actor(&consensus));
+
+    // A write moderation decides gives no actor on purpose: consensus does not judge the rule
+    // reading it, and finds no fault
+    let moderated = DocumentSystemValues {
+        decided_by_moderation: true,
+        ..consensus
+    };
+    assert!(!owner_acts.unread_actor(&moderated));
+    assert_eq!(owner_acts.violation(&data(&[]), &moderated), None);
 }

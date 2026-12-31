@@ -113,7 +113,8 @@ pub(crate) enum Access {
 ///
 /// For [`Access::ReadWrite`], enables `PRAGMA foreign_keys = ON` and
 /// reads it back, returning [`WalletStorageError::ForeignKeysNotEnforced`]
-/// if the result is not `1`. For [`Access::ReadOnly`], opens with
+/// if the result is not `1`, and syncs WAL checkpoints through to the drive
+/// (`checkpoint_fullfsync`). For [`Access::ReadOnly`], opens with
 /// `SQLITE_OPEN_READ_ONLY` and performs no pragma. URI-like filenames are
 /// rejected and `SQLITE_OPEN_URI` is omitted so a path can't smuggle query
 /// parameters (e.g. `?mode=rwc`) that defeat the read-only intent.
@@ -139,6 +140,18 @@ pub(crate) fn open_conn(path: &Path, access: Access) -> Result<Connection, Walle
     conn.set_limit(Limit::SQLITE_LIMIT_LENGTH, SQLITE_MAX_BLOB_BYTES)?;
     if access == Access::ReadWrite {
         enforce_foreign_keys(&conn)?;
+        // A checkpoint copies commits out of the WAL, and the last close then
+        // deletes it. On Apple platforms a plain `fsync` leaves the copy in
+        // the drive's cache, so a power loss there could take a pending
+        // operation that was synced through to the drive when it committed.
+        // `F_FULLFSYNC` for checkpoints alone costs ordinary commits nothing.
+        conn.pragma_update(None, "checkpoint_fullfsync", "ON")?;
+        let on: i64 = conn.pragma_query_value(None, "checkpoint_fullfsync", |r| r.get(0))?;
+        if on != 1 {
+            // Not refused: a wallet that cannot be opened is worse off than
+            // one whose checkpoints a power loss may undo.
+            tracing::warn!("checkpoint_fullfsync did not take; a power loss may undo a checkpoint");
+        }
     }
     Ok(conn)
 }
@@ -180,6 +193,42 @@ mod tests {
             .pragma_query_value(None, "foreign_keys", |r| r.get(0))
             .expect("read-back");
         assert_eq!(on, 1, "read-back must observe FK enforcement is on");
+    }
+
+    #[test]
+    fn should_sync_checkpoints_through_to_the_drive_on_a_read_write_open() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let conn = open_conn(&directory.path().join("wallet.db"), Access::ReadWrite)
+            .expect("read-write open");
+
+        let on: i64 = conn
+            .pragma_query_value(None, "checkpoint_fullfsync", |r| r.get(0))
+            .expect("read-back");
+
+        assert_eq!(on, 1);
+    }
+
+    /// `.cargo/config.toml` builds the bundled SQLite without its memory
+    /// statistics, because they put one process-wide mutex around every
+    /// allocation in every connection. Losing that setting changes no result,
+    /// so only this test notices.
+    #[test]
+    fn should_build_sqlite_without_its_process_wide_statistics_locks() {
+        let conn = Connection::open_in_memory().expect("in-memory open");
+
+        for option in ["DEFAULT_MEMSTATUS=0", "DISABLE_PAGECACHE_OVERFLOW_STATS"] {
+            let used: bool = conn
+                .query_row("SELECT sqlite_compileoption_used(?1)", [option], |r| {
+                    r.get(0)
+                })
+                .expect("compile option lookup");
+            assert!(
+                used,
+                "SQLite was built without {option}: `LIBSQLITE3_FLAGS` in the \
+                 workspace `.cargo/config.toml` sets it, so run cargo from inside \
+                 the repository and unset any `LIBSQLITE3_FLAGS` in the environment"
+            );
+        }
     }
 
     /// The bundled build can't produce a FK-less SQLite, so assert the

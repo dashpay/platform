@@ -3,7 +3,6 @@ use dpp::consensus::basic::contract_moderation::DocumentActionFeesWithoutModerat
 use dpp::dashcore::Network;
 use dpp::data_contract::associated_token::token_configuration::validate_token_configurations;
 use dpp::data_contract::config::v2::DataContractConfigGettersV2;
-use dpp::data_contract::document_type::action_fees::DocumentActionFees;
 use dpp::state_transition::data_contract_update_transition::accessors::DataContractUpdateTransitionAccessorsV0;
 use dpp::state_transition::data_contract_update_transition::DataContractUpdateTransition;
 use dpp::validation::SimpleConsensusValidationResult;
@@ -36,24 +35,22 @@ impl DataContractUpdateStateTransitionBasicStructureValidationV2 for DataContrac
             return Ok(v1_result);
         }
 
-        if let Some(moderation) = self.data_contract().config().moderation() {
-            let result = moderation.validate(
-                self.data_contract().document_schemas(),
-                network_type,
-                platform_version,
-            )?;
-            if !result.is_valid() {
-                return Ok(result);
-            }
+        // Read from the raw schemas of format versions 0 and 1 as it always was, and from the
+        // typed definitions of format version 3 with the same answer. A contract declaring no
+        // moderation passes.
+        let result = self
+            .data_contract()
+            .validate_moderation_declaration(network_type, platform_version)?;
+        if !result.is_valid() {
+            return Ok(result);
         }
 
         // Document action fees: a document type may only charge for the moderators when the
         // contract declares moderation, since the moderation team is who that pot is for.
         if self.data_contract().config().moderation().is_none() {
-            if let Some(document_type_name) =
-                DocumentActionFees::first_document_type_charging_moderators(
-                    self.data_contract().document_schemas(),
-                )
+            if let Some(document_type_name) = self
+                .data_contract()
+                .first_document_type_charging_moderators()
             {
                 return Ok(SimpleConsensusValidationResult::new_with_error(
                     DocumentActionFeesWithoutModerationError::new(document_type_name.clone())

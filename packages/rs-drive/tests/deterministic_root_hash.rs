@@ -315,8 +315,18 @@ mod tests {
             // document types beside its schemas, and is DashPay v3, which declares the checks of
             // its data triggers and adds the private `privateContactRequest` type, whose store
             // the insert creates, at chunk power 10 (605-byte stored entries under the 1 MiB
-            // chunk target of `SYSTEM_LIMITS_V5`).
-            _ => "adb6a2e6be5a67bb2730c27ca9a63cc4cacf485b634ec4a0ad998b0da508a7e2",
+            // chunk target of `SYSTEM_LIMITS_V5`), and a contact request's optional
+            // `encryptedShieldedAddress`.
+            15 => "16b4154171a9335540f24c1022765e1f24cd2f9720235c925825126dbf1e4ed8",
+            // From protocol version 16 a system contract is held as its typed definitions and
+            // stored as them alone (format version 3), with no schema and no compiled document
+            // type. Each integer property of a definition names the type it is stored as. The
+            // contract is DashPay v4, whose profile holds a post-quantum Platform address in a
+            // new property, with a rule for it and one for the address of the earlier types,
+            // and the private `privateContactRequestV2` type, whose 256 stores (one per bucket)
+            // the insert creates. Its `contactRequest` and `privateContactRequest` types are as
+            // DashPay v3 has them.
+            _ => "0c6d391d3831b20a477d9715706e2ada274f3582f877f1d5df4b3c1c1d723733",
         };
 
         assert_eq!(

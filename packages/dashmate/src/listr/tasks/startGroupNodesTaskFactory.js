@@ -1,7 +1,7 @@
 import { Listr } from 'listr2';
 import DashCoreLib from '@dashevo/dashcore-lib';
 import { NETWORK_LOCAL } from '../../constants.js';
-import isServiceBuildRequired from '../../util/isServiceBuildRequired.js';
+import selectGroupBuildConfigs from '../../util/selectGroupBuildConfigs.js';
 
 const { PrivateKey } = DashCoreLib;
 const WAIT_FOR_NODES_TIMEOUT = 60 * 5 * 1000;
@@ -42,21 +42,22 @@ export default function startGroupNodesTaskFactory(
   function startGroupNodesTask(configGroup) {
     let coreRpcClients = [];
 
-    const minerConfig = configGroup.find((config) => (
-      config.get('core.miner.enable')
-    ));
+    const minerConfig = configGroup.find((config) => config.get('core.miner.enable'));
     const isLocalMinerEnabled = () => (
       minerConfig && minerConfig.get('network') === NETWORK_LOCAL
     );
 
-    const platformBuildConfig = configGroup.find((config) => (
-      isServiceBuildRequired(config)
-    ));
+    const buildConfigs = selectGroupBuildConfigs(configGroup);
 
     return new Listr([
       {
-        enabled: () => platformBuildConfig,
-        task: () => buildServicesTask(platformBuildConfig),
+        // A caller that has already built the images - restart builds them
+        // before it stops anything - says so, and the build is not repeated
+        enabled: (ctx) => buildConfigs.length > 0 && !ctx.skipBuildServices,
+        task: () => new Listr(buildConfigs.map((config) => ({
+          title: `Build ${config.getName()} services`,
+          task: () => buildServicesTask(config),
+        }))),
       },
       {
         title: 'Starting nodes',
@@ -73,7 +74,7 @@ export default function startGroupNodesTaskFactory(
       },
       {
         title: 'Wait for Core peers to be connected',
-        enabled: isLocalMinerEnabled,
+        enabled: () => configGroup.length > 1 && isLocalMinerEnabled(),
         task: async () => {
           coreRpcClients = await Promise.all(configGroup.map(async (config) => (
             createRpcClient({
@@ -94,7 +95,7 @@ export default function startGroupNodesTaskFactory(
       },
       {
         title: 'Wait for Core nodes to have the same height',
-        enabled: isLocalMinerEnabled,
+        enabled: () => configGroup.length > 1 && isLocalMinerEnabled(),
         task: () => waitForNodesToHaveTheSameHeight(
           coreRpcClients,
           WAIT_FOR_NODES_TIMEOUT,

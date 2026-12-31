@@ -1,4 +1,4 @@
-use super::broadcast::{wait_after_broadcast, BroadcastStateTransition};
+use super::broadcast::TypedWaitResult;
 use super::validation::ensure_valid_state_transition_structure;
 use super::waitable::Waitable;
 use crate::platform::transition::put_settings::PutSettings;
@@ -17,6 +17,9 @@ use dpp::tokens::token_payment_info::TokenPaymentInfo;
 
 #[async_trait::async_trait]
 /// A trait for purchasing a document on Platform
+///
+/// The document's revision is sent as given: it must be the revision this purchase
+/// writes, the stored revision + 1. A fetched document carries the stored one.
 pub trait PurchaseDocument<S: Signer<IdentityPublicKey>>: Waitable {
     /// Tries to purchase a document on platform
     /// Setting settings to `None` sets default connection behavior
@@ -33,7 +36,14 @@ pub trait PurchaseDocument<S: Signer<IdentityPublicKey>>: Waitable {
         settings: Option<PutSettings>,
     ) -> Result<StateTransition, Error>;
 
-    /// Tries to purchase a document on platform and waits for the response
+    /// Tries to purchase a document on platform and waits for the response.
+    ///
+    /// On a document type with permissions the returned document is a verified state: the buyer
+    /// owns it at or after the purchase's revision. At that revision it is unlisted; a later
+    /// revision may be listed again. The owner's transfer to the buyer leaves the same state, so
+    /// it is not a receipt that this purchase executed or paid `price`. So it is when the token
+    /// cost is paid from a shielded pool. On any other type the proof shows the buyer owns the
+    /// document, which a transfer to the buyer leaves too.
     #[allow(clippy::too_many_arguments)]
     async fn purchase_document_and_wait_for_response(
         &self,
@@ -61,21 +71,21 @@ impl<S: Signer<IdentityPublicKey>> PurchaseDocument<S> for Document {
         signer: &S,
         settings: Option<PutSettings>,
     ) -> Result<StateTransition, Error> {
-        let transition = prepare_purchase_state_transition(
-            self,
-            price,
-            sdk,
-            document_type,
-            purchaser_id,
-            identity_public_key,
-            token_payment_info,
-            signer,
-            settings,
-        )
-        .await?;
-        transition.broadcast(sdk, settings).await?;
         // response is empty for a broadcast, result comes from the stream wait for state transition result
-        Ok(transition)
+        sdk.sign_and_broadcast(settings, || {
+            prepare_purchase_state_transition(
+                self,
+                price,
+                sdk,
+                &document_type,
+                purchaser_id,
+                identity_public_key.clone(),
+                token_payment_info.clone(),
+                signer,
+                settings,
+            )
+        })
+        .await
     }
 
     async fn purchase_document_and_wait_for_response(
@@ -89,8 +99,7 @@ impl<S: Signer<IdentityPublicKey>> PurchaseDocument<S> for Document {
         signer: &S,
         settings: Option<PutSettings>,
     ) -> Result<Document, Error> {
-        let state_transition = prepare_purchase_state_transition(
-            self,
+        self.purchase_document_and_wait_for_response_with_wait_result(
             price,
             sdk,
             document_type,
@@ -100,11 +109,59 @@ impl<S: Signer<IdentityPublicKey>> PurchaseDocument<S> for Document {
             signer,
             settings,
         )
-        .await?;
+        .await
+        .map(|waited| waited.value)
+    }
+}
 
-        let broadcast = state_transition.broadcast(sdk, settings).await;
-        wait_after_broadcast(broadcast, async move {
-            Self::wait_for_response(sdk, state_transition, settings).await
+/// The [`PurchaseDocument`] write that returns the purchased document with what its wait
+/// established.
+#[async_trait::async_trait]
+pub trait PurchaseDocumentWithWaitResult<S: Signer<IdentityPublicKey>>:
+    PurchaseDocument<S>
+{
+    /// [`PurchaseDocument::purchase_document_and_wait_for_response`] that returns the document with
+    /// the guarantee, the owner's balance, the metadata, the receipt and the state before the
+    /// transition's block.
+    #[allow(clippy::too_many_arguments)]
+    async fn purchase_document_and_wait_for_response_with_wait_result(
+        &self,
+        price: Credits,
+        sdk: &Sdk,
+        document_type: DocumentType,
+        purchaser_id: Identifier,
+        identity_public_key: IdentityPublicKey,
+        token_payment_info: Option<TokenPaymentInfo>,
+        signer: &S,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<Document>, Error>;
+}
+
+#[async_trait::async_trait]
+impl<S: Signer<IdentityPublicKey>> PurchaseDocumentWithWaitResult<S> for Document {
+    async fn purchase_document_and_wait_for_response_with_wait_result(
+        &self,
+        price: Credits,
+        sdk: &Sdk,
+        document_type: DocumentType,
+        purchaser_id: Identifier,
+        identity_public_key: IdentityPublicKey,
+        token_payment_info: Option<TokenPaymentInfo>,
+        signer: &S,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<Document>, Error> {
+        sdk.sign_and_wait_for_document(settings, || {
+            prepare_purchase_state_transition(
+                self,
+                price,
+                sdk,
+                &document_type,
+                purchaser_id,
+                identity_public_key.clone(),
+                token_payment_info.clone(),
+                signer,
+                settings,
+            )
         })
         .await
     }
@@ -116,7 +173,7 @@ async fn prepare_purchase_state_transition<S: Signer<IdentityPublicKey>>(
     document: &Document,
     price: Credits,
     sdk: &Sdk,
-    document_type: DocumentType,
+    document_type: &DocumentType,
     purchaser_id: Identifier,
     identity_public_key: IdentityPublicKey,
     token_payment_info: Option<TokenPaymentInfo>,
@@ -131,34 +188,33 @@ async fn prepare_purchase_state_transition<S: Signer<IdentityPublicKey>>(
         creation_options.validate_base_carries_action_fee_agreement(sdk.version())?;
     }
 
-    let new_identity_contract_nonce = sdk
-        .get_identity_contract_nonce(
-            purchaser_id,
-            document_type.data_contract_id(),
-            true,
-            settings,
-        )
-        .await?;
-
-    let settings = settings.unwrap_or_default();
-
-    let transition = BatchTransition::new_document_purchase_transition_from_document(
-        document.clone(),
-        document_type.as_ref(),
+    let contract_id = document_type.data_contract_id();
+    let put_settings = settings.unwrap_or_default();
+    let identity_public_key = &identity_public_key;
+    sdk.sign_with_identity_contract_nonce(
         purchaser_id,
-        price,
-        &identity_public_key,
-        new_identity_contract_nonce,
-        settings.user_fee_increase.unwrap_or_default(),
-        token_payment_info,
-        signer,
-        sdk.version(),
-        settings.state_transition_creation_options,
+        contract_id,
+        settings,
+        |new_identity_contract_nonce| async move {
+            let transition = BatchTransition::new_document_purchase_transition_from_document(
+                document.clone(),
+                document_type.as_ref(),
+                purchaser_id,
+                price,
+                identity_public_key,
+                new_identity_contract_nonce,
+                put_settings.user_fee_increase.unwrap_or_default(),
+                token_payment_info,
+                signer,
+                sdk.version(),
+                put_settings.state_transition_creation_options,
+            )
+            .await?;
+            ensure_valid_state_transition_structure(&transition, sdk.version())?;
+            Ok(transition)
+        },
     )
-    .await?;
-    ensure_valid_state_transition_structure(&transition, sdk.version())?;
-
-    Ok(transition)
+    .await
 }
 
 #[cfg(all(test, feature = "mocks"))]
@@ -183,7 +239,7 @@ mod submission_tests {
                 &fixture.document,
                 10,
                 &fixture.sdk,
-                fixture.document_type.clone(),
+                &fixture.document_type,
                 Identifier::new([9; 32]),
                 fixture.key.clone(),
                 None,
@@ -220,7 +276,7 @@ mod submission_tests {
             &fixture.document,
             10,
             &fixture.sdk,
-            fixture.document_type.clone(),
+            &fixture.document_type,
             Identifier::new([9; 32]),
             fixture.key.clone(),
             None,

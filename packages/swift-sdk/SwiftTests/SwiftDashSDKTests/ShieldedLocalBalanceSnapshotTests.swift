@@ -141,11 +141,12 @@ final class ShieldedLocalBalanceSnapshotTests: XCTestCase {
     private func row(
         _ account: UInt32,
         credits: UInt64 = 0,
+        reserved: UInt64 = 0,
         index: UInt64? = nil,
         source: ShieldedBalanceSourceFFI = SHIELDED_BALANCE_SOURCE_FFI_RESTORED
     ) -> ShieldedLocalAccountBalanceFFI {
         ShieldedLocalAccountBalanceFFI(
-            account_index: account, spendable_credits: credits,
+            account_index: account, spendable_credits: credits, reserved_credits: reserved,
             last_scanned_index: index ?? 0, has_last_scanned_index: index != nil,
             source: source)
     }
@@ -163,7 +164,8 @@ final class ShieldedLocalBalanceSnapshotTests: XCTestCase {
             row(0, source: SHIELDED_BALANCE_SOURCE_FFI_NO_HISTORY),
             row(1, index: 0),
             row(2, credits: UInt64.max),
-            row(9, credits: 400, index: 71, source: SHIELDED_BALANCE_SOURCE_FFI_SCANNED_THIS_SESSION)
+            row(9, credits: 400, reserved: 60, index: 71,
+                source: SHIELDED_BALANCE_SOURCE_FFI_SCANNED_THIS_SESSION)
         ])
         let manager = makeManager(fixture)
         let state = try await manager.localShieldedBalanceSnapshot(walletId: Self.walletId)
@@ -171,7 +173,8 @@ final class ShieldedLocalBalanceSnapshotTests: XCTestCase {
             0: ShieldedLocalAccountBalance(spendableCredits: 0, lastScannedIndex: nil, source: .noHistory),
             1: ShieldedLocalAccountBalance(spendableCredits: 0, lastScannedIndex: 0, source: .restored),
             2: ShieldedLocalAccountBalance(spendableCredits: UInt64.max, lastScannedIndex: nil, source: .restored),
-            9: ShieldedLocalAccountBalance(spendableCredits: 400, lastScannedIndex: 71, source: .scannedThisSession)
+            9: ShieldedLocalAccountBalance(
+                spendableCredits: 400, reservedCredits: 60, lastScannedIndex: 71, source: .scannedThisSession)
         ])))
         XCTAssertEqual(fixture.walletIds, [Self.walletId])
         XCTAssertEqual(fixture.offMain, [true])
@@ -548,7 +551,7 @@ final class ShieldedLocalBalanceSnapshotTests: XCTestCase {
     }
 
     func testShouldPreferDestructiveCancellationOverBindingChanged() async throws {
-        for operation in ["clear", "stop", "failed bind"] {
+        for operation in ["stop", "failed bind"] {
             let gate = DispatchSemaphore(value: 0)
             let fixture = NativeFixture(rows: [row(0, credits: 900)], gate: gate)
             let manager = makeManager(fixture)
@@ -557,8 +560,6 @@ final class ShieldedLocalBalanceSnapshotTests: XCTestCase {
             try await waitForRead(fixture)
             manager.withShieldedLocalBalanceBind {}
             switch operation {
-            case "clear":
-                manager.withShieldedLocalBalanceMutation {}
             case "stop":
                 manager.shieldedSyncGeneration.bump()
             default:
@@ -630,7 +631,7 @@ final class ShieldedLocalBalanceSnapshotTests: XCTestCase {
         // A synchronous mutation remains excluded until the bounded native
         // read completes. Invalid seed input stops before the real FFI call.
         XCTAssertThrowsError(try manager.createWallet(seed: Data(), network: .testnet)) { error in
-            guard case PlatformWalletError.invalidHandle(let message) = error else {
+            guard case PlatformWalletError.invalidHandle(let message, _) = error else {
                 return XCTFail("Unexpected admission error: \(error)")
             }
             XCTAssertTrue(message.contains("async native operation"))
@@ -664,7 +665,7 @@ final class ShieldedLocalBalanceSnapshotTests: XCTestCase {
         manager.shieldedLocalBalanceQueue.sync {}
         XCTAssertTrue(fixture.events.contains("free"))
         XCTAssertThrowsError(try manager.deleteWallet(walletId: Self.walletId)) { error in
-            guard case PlatformWalletError.invalidHandle(let message) = error else {
+            guard case PlatformWalletError.invalidHandle(let message, _) = error else {
                 return XCTFail("Expected deletion admission rejection, got \(error)")
             }
             XCTAssertTrue(message.contains("async native operation"))
@@ -673,7 +674,7 @@ final class ShieldedLocalBalanceSnapshotTests: XCTestCase {
         // After delivery, deletion reaches its ordinary persistence check.
         // This fixture has no persister, so it never enters native deletion.
         XCTAssertThrowsError(try manager.deleteWallet(walletId: Self.walletId)) { error in
-            guard case PlatformWalletError.invalidHandle(let message) = error else {
+            guard case PlatformWalletError.invalidHandle(let message, _) = error else {
                 return XCTFail("Unexpected deletion preflight result: \(error)")
             }
             XCTAssertTrue(message.contains("requires a persistence handler"))
@@ -726,36 +727,29 @@ final class ShieldedLocalBalanceSnapshotTests: XCTestCase {
         XCTAssertEqual(Array(fixture.events.prefix(3)), ["read:\(Handle.max)", "free", "teardown"])
     }
 
-    func testShouldDiscardQueuedSnapshotWhenNativeBindOrClearFails() async throws {
-        for operation in ["bind", "clear"] {
-            let gate = DispatchSemaphore(value: 0)
-            let fixture = NativeFixture(rows: [row(0, credits: 900)], gate: gate)
-            let manager = makeManager(fixture)
-            let syncGeneration = manager.shieldedSyncGeneration.current()
-            let localGeneration = manager.shieldedLocalBalanceGeneration.current()
-            let read = Task { try await manager.localShieldedBalanceSnapshot(walletId: Self.walletId) }
-            defer { gate.signal() }
-            try await waitForRead(fixture)
+    func testShouldDiscardQueuedSnapshotWhenNativeBindFails() async throws {
+        let gate = DispatchSemaphore(value: 0)
+        let fixture = NativeFixture(rows: [row(0, credits: 900)], gate: gate)
+        let manager = makeManager(fixture)
+        let syncGeneration = manager.shieldedSyncGeneration.current()
+        let localGeneration = manager.shieldedLocalBalanceGeneration.current()
+        let read = Task { try await manager.localShieldedBalanceSnapshot(walletId: Self.walletId) }
+        defer { gate.signal() }
+        try await waitForRead(fixture)
 
-            // Exercise the same synchronous boundaries as the public
-            // methods without passing a fake handle into Rust.
-            let failedMutation = {
-                throw PlatformWalletError.walletOperation("\(operation) could not certify the local ledger")
-            }
-            if operation == "bind" {
-                XCTAssertThrowsError(try manager.withShieldedLocalBalanceBind(failedMutation))
-            } else {
-                XCTAssertThrowsError(try manager.withShieldedLocalBalanceMutation(failedMutation))
-            }
-            XCTAssertNotEqual(manager.shieldedLocalBalanceGeneration.current(), localGeneration)
-            gate.signal()
-            do {
-                _ = try await read.value
-                XCTFail("Old ready snapshot was returned after failed \(operation)")
-            } catch is CancellationError {}
-            XCTAssertEqual(manager.shieldedSyncGeneration.current(), syncGeneration)
-            XCTAssertEqual(fixture.events.filter { $0 == "free" }.count, 1)
-            await manager.shutdown()
-        }
+        // Exercise the same synchronous boundary as the public method
+        // without passing a fake handle into Rust.
+        XCTAssertThrowsError(try manager.withShieldedLocalBalanceBind {
+            throw PlatformWalletError.walletOperation("bind could not certify the local ledger")
+        })
+        XCTAssertNotEqual(manager.shieldedLocalBalanceGeneration.current(), localGeneration)
+        gate.signal()
+        do {
+            _ = try await read.value
+            XCTFail("Old ready snapshot was returned after a failed bind")
+        } catch is CancellationError {}
+        XCTAssertEqual(manager.shieldedSyncGeneration.current(), syncGeneration)
+        XCTAssertEqual(fixture.events.filter { $0 == "free" }.count, 1)
+        await manager.shutdown()
     }
 }

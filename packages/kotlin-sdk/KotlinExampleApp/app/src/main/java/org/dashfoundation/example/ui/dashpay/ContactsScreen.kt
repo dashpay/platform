@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -42,6 +43,7 @@ import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.di.LocalAppState
 import org.dashfoundation.example.navigation.DashPayContactDetail
 import org.dashfoundation.example.navigation.DashPayHidden
+import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
 import org.dashfoundation.example.util.Base58
 import org.dashfoundation.example.util.hexToBytes
 import org.dashfoundation.example.util.toHex
@@ -54,7 +56,9 @@ import org.dashfoundation.example.util.toHex
  * cached names/avatars from Room
  * ([org.dashfoundation.dashsdk.persistence.dao.DashpayDao.observeContactProfiles])
  * joined with the device-local alias/DPNS-hint meta store, searchable, with
- * a "Hidden contacts" recovery link and pull-to-refresh.
+ * a "Hidden contacts" recovery link and pull-to-refresh, which reads the
+ * contact requests as the one on Requests does: a contact made through a key
+ * exchange comes only from there.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -69,9 +73,15 @@ fun ContactsScreen(identityIdHex: String, navController: NavHostController) {
     val metaStore = container.dashPayContactMetaStore
     val metaVersion by metaStore.version.collectAsStateWithLifecycle()
 
-    val rows by remember(idBytes) {
+    val identity by remember(idBytes) {
+        container.database.identityDao().observeByIdentityId(idBytes)
+    }.collectEachAsStateWithLifecycle(initialValue = null)
+    // Null until Room answered.
+    val storedRows by remember(idBytes) {
         container.database.dashpayDao().observeContactRequests(idBytes)
-    }.collectAsStateWithLifecycle(emptyList())
+    }.collectAsStateWithLifecycle(null)
+    val rows = storedRows.orEmpty()
+    val reads by container.contactRequestReads.state.collectAsStateWithLifecycle()
     val contactProfiles by remember(idBytes) {
         container.database.dashpayDao().observeContactProfiles(idBytes)
     }.collectAsStateWithLifecycle(emptyList())
@@ -116,16 +126,13 @@ fun ContactsScreen(identityIdHex: String, navController: NavHostController) {
         }
     }
 
-    val filtered = remember(established, searchText) {
-        val trimmed = searchText.trim()
-        if (trimmed.isEmpty()) {
-            established
-        } else {
-            established.filter { contact ->
-                contact.displayName.contains(trimmed, ignoreCase = true) ||
-                    contact.dpnsName?.contains(trimmed, ignoreCase = true) == true ||
-                    contact.contactId.toHex().startsWith(trimmed.lowercase())
-            }
+    val filtered = rememberSearchedContacts(established, searchText)
+
+    fun refresh() {
+        scope.launch {
+            isRefreshing = true
+            identity?.let { container.refreshContactRequests(it, manager) }
+            isRefreshing = false
         }
     }
 
@@ -143,13 +150,7 @@ fun ContactsScreen(identityIdHex: String, navController: NavHostController) {
     ) { padding ->
         PullToRefreshBox(
             isRefreshing = isRefreshing,
-            onRefresh = {
-                scope.launch {
-                    isRefreshing = true
-                    manager?.let { attachOrStartSync(it) }
-                    isRefreshing = false
-                }
-            },
+            onRefresh = { refresh() },
             modifier = Modifier.fillMaxSize().padding(padding),
         ) {
             LazyColumn(
@@ -157,14 +158,19 @@ fun ContactsScreen(identityIdHex: String, navController: NavHostController) {
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (filtered.isEmpty() && searchText.isEmpty() && !hasHiddenContacts) {
-                    item {
-                        DashPayEmptyRow(
-                            title = "No contacts yet",
-                            message = "Add your first contact to send Dash by username.",
-                        )
-                    }
-                } else {
+                val isListEmpty =
+                    storedRows != null && filtered.isEmpty() && searchText.isEmpty() && !hasHiddenContacts
+                contactRequestReadItems(
+                    state = identity?.let { reads.of(ContactRequestReads.Key.of(it)) },
+                    isListEmpty = isListEmpty,
+                    onRead = { refresh() },
+                ) {
+                    DashPayEmptyRow(
+                        title = "No contacts yet",
+                        message = "Add your first contact to send Dash by username.",
+                    )
+                }
+                if (!isListEmpty) {
                     item {
                         SearchField(
                             value = searchText,
@@ -172,17 +178,12 @@ fun ContactsScreen(identityIdHex: String, navController: NavHostController) {
                             onClear = { searchText = "" },
                         )
                     }
-                    items(filtered, key = { it.contactId.toHex() }) { contact ->
-                        ContactRow(
-                            contact = contact,
-                            onClick = {
-                                navController.navigate(
-                                    DashPayContactDetail(
-                                        identityIdHex = identityIdHex,
-                                        contactIdHex = contact.contactId.toHex(),
-                                    ),
-                                )
-                            },
+                    contactItems(filtered) { contact ->
+                        navController.navigate(
+                            DashPayContactDetail(
+                                identityIdHex = identityIdHex,
+                                contactIdHex = contact.contactId.toHex(),
+                            ),
                         )
                     }
                     if (hasHiddenContacts) {
@@ -202,18 +203,45 @@ fun ContactsScreen(identityIdHex: String, navController: NavHostController) {
     }
 }
 
-/** UI model for one established contact row. */
-data class EstablishedContact(
+/**
+ * UI model for one established contact row. Its equality must cover every
+ * field the row shows: the open list is drawn again only when it differs from
+ * the last one. The contact id alone is the row's key ([contactItems]).
+ */
+internal data class EstablishedContact(
     val contactId: ByteArray,
     val displayName: String,
     val avatarUrl: String?,
     val dpnsName: String?,
     val paymentChannelBroken: Boolean,
-) {
-    override fun equals(other: Any?): Boolean =
-        other is EstablishedContact && contactId.contentEquals(other.contactId)
+)
 
-    override fun hashCode(): Int = contactId.contentHashCode()
+/** The contacts of [established] that match [searchText] by name, DPNS name or start of the id; all when it is blank. */
+@Composable
+internal fun rememberSearchedContacts(
+    established: List<EstablishedContact>,
+    searchText: String,
+): List<EstablishedContact> = remember(established, searchText) {
+    val trimmed = searchText.trim()
+    if (trimmed.isEmpty()) {
+        established
+    } else {
+        established.filter { contact ->
+            contact.displayName.contains(trimmed, ignoreCase = true) ||
+                contact.dpnsName?.contains(trimmed, ignoreCase = true) == true ||
+                contact.contactId.toHex().startsWith(trimmed.lowercase())
+        }
+    }
+}
+
+/** One row per contact, kept by its id while what the row shows changes. */
+internal fun LazyListScope.contactItems(
+    contacts: List<EstablishedContact>,
+    onOpen: (EstablishedContact) -> Unit,
+) {
+    items(contacts, key = { it.contactId.toHex() }) { contact ->
+        ContactRow(contact = contact, onClick = { onOpen(contact) })
+    }
 }
 
 @Composable

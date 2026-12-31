@@ -80,6 +80,12 @@ data class PendingInputEntity(
      * not the link. Defaulted `false` so pre-migration rows read as
      * ordinary pending entries.
      *
+     * It holds a coin of [walletId] only. An older version let one wallet's
+     * sweep write it on another wallet's claim, also where that sweep released
+     * the input. Such a row cannot be told apart, and holding is the safe side.
+     * It comes free like any other: the wallet's own sweep releases the input,
+     * or the wallet hands the held coin over once more, as a rescan does.
+     *
      * Declares its default so the exported schema agrees with what
      * `MIGRATION_10_11` writes: SQLite requires one on a NOT NULL
      * `ADD COLUMN`, and Room compares defaults when validating a migrated
@@ -112,4 +118,23 @@ data class PendingInputEntity(
      * pre-migration rows read as unstamped.
      */
     val winnerMinedHeight: Int? = null,
-)
+) {
+    /**
+     * Whether this is a claim of a transaction the store no longer has, kept
+     * for [walletId]'s own sweep: another wallet's sweep deleted the row. The
+     * own sweep finds it by [spendingTxid] and holds or frees the coin. The
+     * wallet need not have recorded the transaction itself.
+     *
+     * An ordinary claim is always written with its spender's row, and goes with
+     * it, so a missing key can mean nothing else. Until that sweep the claim
+     * says nothing about its coin, which can be there beside it: it neither
+     * links nor spends it.
+     *
+     * It also goes when the wallet records a spender of the coin or follows a
+     * fork that takes the loser. A wallet loaded again no longer knows the
+     * loser and records the winner instead, and then a claim that stays says
+     * nothing. There is at most one per input, wallet and swept transaction, and
+     * the wallet's next record of a spender takes the ones on its input.
+     */
+    val isDetached: Boolean get() = !isSweptTombstone && spendingTransactionTxid == null
+}

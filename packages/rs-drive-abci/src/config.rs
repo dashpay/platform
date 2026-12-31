@@ -4,8 +4,6 @@ use crate::{abci::config::AbciConfig, error::Error};
 use bincode::{Decode, Encode};
 use dpp::dashcore::Network;
 use dpp::dashcore_rpc::json::QuorumType;
-use dpp::util::deserializer::ProtocolVersion;
-use dpp::version::INITIAL_PROTOCOL_VERSION;
 use drive::config::{DriveConfig, DEFAULT_EPOCH_TIME_LENGTH_S};
 use serde::{de::DeserializeOwned, Deserialize, Deserializer, Serialize};
 use std::fmt::Display;
@@ -231,10 +229,6 @@ struct PlatformConfigIntermediate {
     #[serde(flatten)]
     pub instant_lock: InstantLockConfig,
     pub block_spacing_ms: u64,
-    #[serde(default = "PlatformConfig::default_initial_protocol_version")]
-    // TODO: Is not using
-    #[allow(dead_code)]
-    pub initial_protocol_version: ProtocolVersion,
     pub db_path: PathBuf,
     #[serde(default)]
     pub rejections_path: Option<PathBuf>,
@@ -694,10 +688,6 @@ impl ExecutionConfig {
 }
 
 impl PlatformConfig {
-    fn default_initial_protocol_version() -> ProtocolVersion {
-        INITIAL_PROTOCOL_VERSION
-    }
-
     fn default_network() -> Network {
         Network::Mainnet
     }

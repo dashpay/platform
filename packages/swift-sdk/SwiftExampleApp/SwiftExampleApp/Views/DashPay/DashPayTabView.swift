@@ -30,6 +30,8 @@ struct DashPayTabView: View {
     /// Device-local contact metadata (alias / note / hide / DPNS
     /// hint) shared with every child view via the environment.
     @StateObject private var contactMeta = DashPayContactMetaStore()
+    /// The private payments of the identity the tab acts as.
+    @State private var receivedPrivately = ReceivedPaymentsRead()
 
     @State private var segment: DashPaySegment = .contacts
     @State private var showAddContact = false
@@ -58,6 +60,7 @@ struct DashPayTabView: View {
     // Own-profile state for the header card (wallet-cache read, same
     // pattern as IdentityDetailView's DashPay Profile section).
     @State private var ownProfile: DashPayProfile?
+    @ObservedObject private var profileSaveHolds = DashPayProfileSaveHolds.shared
     @State private var showProfileView = false
     @State private var showProfileEditor = false
     @State private var pendingEditorAfterProfileView = false
@@ -69,6 +72,11 @@ struct DashPayTabView: View {
     /// hadn't cached yet never gets nagged to register one.
     @State private var showRegisterName = false
     @State private var usernameResolvedIds: Set<Data> = []
+    /// What the wallet last said of the keys for contact requests each
+    /// identity lacks, by identity id.
+    @State private var dashPayKeysAnswers: [Data: DashPayKeysAnswers] = [:]
+    /// The kind of those keys being added now, by identity id.
+    @State private var dashPayKeysAdding: [Data: DashPayKeysKind] = [:]
     /// Surfaces a failed/declined "finish setup" unlock so the banner tap
     /// isn't a silent no-op (wrong seed, or a watch-only wallet with no
     /// Keychain mnemonic).
@@ -323,8 +331,13 @@ struct DashPayTabView: View {
                         DashPayProfileEditorView(
                             identityId: identity.identityId,
                             walletId: identity.wallet?.walletId,
+                            network: identity.network,
                             existing: ownProfile,
-                            onSaved: { saved in
+                            onSaved: { [savedFor = identity.identityId] saved in
+                                // A save that ends after the tab switched
+                                // identity must not show its profile as the
+                                // new identity's, nor seed that one's editor.
+                                guard activeIdentity?.identityId == savedFor else { return }
                                 ownProfile = saved
                             }
                         )
@@ -372,6 +385,11 @@ struct DashPayTabView: View {
         }
         .environmentObject(contactMeta)
         .onAppear { tabVisible = true; refreshSyncCadence() }
+        .onChange(of: profileSaveHolds.releases(for: activeIdentity?.identityId)) { _, _ in
+            // A profile save ended with its outcome known: the next edit
+            // starts from the profile as the wallet holds it now.
+            loadOwnProfileFromCache()
+        }
         .onDisappear { tabVisible = false; refreshSyncCadence() }
         .onChange(of: scenePhase) { _, phase in
             refreshSyncCadence()
@@ -402,9 +420,10 @@ struct DashPayTabView: View {
             // without waiting for the background loop's next tick.
             // The Rust manager dedupes — an in-flight pass makes
             // this a no-op sentinel return.
-            _ = try? await walletManager.dashPaySyncNow()
+            await runDashPaySync(walletManager)
             loadOwnProfileFromCache()
             await resolveUsernameIfNeeded(for: activeIdentity)
+            await resolveMissingKeys(for: activeIdentity)
         }
         .onChange(of: walletManager.dashPaySyncIsSyncing) { _, syncing in
             // Re-read the own-profile cache after every completed
@@ -456,6 +475,8 @@ struct DashPayTabView: View {
                 profileHeaderCard(identity: identity)
 
                 usernamePromptCard(identity: identity)
+
+                missingKeysCards(identity: identity)
 
                 dashPayBalanceRow(identity: identity)
 
@@ -745,6 +766,37 @@ struct DashPayTabView: View {
         }
     }
 
+    // MARK: - Keys for contact requests
+
+    /// Offers each kind of keys the identity lacks (`DashPayKeysAnswers.missing`),
+    /// one update at a time. Once one kind is added the wallet is asked for
+    /// both again.
+    @ViewBuilder
+    private func missingKeysCards(identity: PersistentIdentity) -> some View {
+        let answers = dashPayKeysAnswers[identity.identityId] ?? DashPayKeysAnswers()
+        let missing = answers.missing
+        if !missing.isEmpty {
+            DashPayKeysCardsArea {
+                ForEach(missing, id: \.self) { kind in
+                    DashPayKeysCard(
+                        kind: kind,
+                        sendsThroughKeyExchange: answers.sendsThroughKeyExchange,
+                        identity: identity,
+                        adding: $dashPayKeysAdding[identity.identityId],
+                        isCompact: missing.count > 1,
+                        onAdded: { [added = identity.identityId] in
+                            dashPayKeysAnswers[added]?.record(false, for: kind)
+                            let identity = eligibleIdentities.first { $0.identityId == added }
+                            Task { await resolveMissingKeys(for: identity) }
+                        }
+                    )
+                    // Another identity or kind starts without this one's error.
+                    .id("\(kind.identifierPrefix).\(identity.identityIdBase58)")
+                }
+            }
+        }
+    }
+
     // MARK: - DashPay balance
 
     /// Funds received from contacts — the sum of this identity's
@@ -760,18 +812,57 @@ struct DashPayTabView: View {
                 .filter { $0.typeTag == 12 && $0.userIdentityId == identity.identityId }
                 .reduce(0) { $0 + $1.confirmed + $1.unconfirmed }
         }()
-        return HStack {
-            Label("Received from contacts", systemImage: "arrow.down.left.circle")
-                .font(.caption)
-                .foregroundColor(.secondary)
-            Spacer()
-            Text(String(format: "%.8f DASH", Double(duffs) / 100_000_000))
-                .font(.caption)
-                .fontWeight(.medium)
+        return VStack(spacing: 6) {
+            HStack {
+                Label("Received from contacts", systemImage: "arrow.down.left.circle")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                Spacer()
+                Text(String(format: "%.8f DASH", Double(duffs) / 100_000_000))
+                    .font(.caption)
+                    .fontWeight(.medium)
+            }
+            .accessibilityIdentifier("dashpay.receivedBalance")
+            // Credits in the identity's own shielded account, never coins: they
+            // stand on their own and are not added to the line above.
+            if receivedPrivately.received != nil || receivedPrivately.isBusy {
+                HStack {
+                    Label("Received privately from contacts", systemImage: "lock.circle")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                    Spacer()
+                    Text(receivedPrivately.received.map(PrivatePaymentTexts.fromContacts) ?? "Not known yet")
+                        .font(.caption)
+                        .fontWeight(.medium)
+                }
+                .accessibilityIdentifier("dashpay.receivedPrivately")
+                if let busyText = receivedPrivately.busyText {
+                    Text(busyText)
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                        .accessibilityIdentifier("dashpay.receivedPrivately.busy")
+                }
+                if receivedPrivately.received?.leavesPaymentsOut == true {
+                    Text(PrivatePaymentTexts.unknownContact)
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                        .accessibilityIdentifier("dashpay.receivedPrivately.note")
+                    ReadRequestsButton(
+                        identity: identity, identifier: "dashpay.receivedPrivately.readRequests")
+                }
+            } else if receivedPrivately.failure != nil, let note = receivedPrivately.note,
+                      walletManager.isShieldedBound(walletId: identity.wallet?.walletId) {
+                // Before the wallet is bound there is nothing to read yet, which is
+                // no failure
+                Text(note)
+                    .font(.caption2)
+                    .foregroundColor(.red)
+                    .accessibilityIdentifier("dashpay.receivedPrivately.notRead")
+            }
         }
         .padding(.horizontal)
         .padding(.bottom, 6)
-        .accessibilityIdentifier("dashpay.receivedBalance")
+        .readsReceivedPayments(of: identity, into: $receivedPrivately)
     }
 
     private func headerDisplayName(
@@ -818,7 +909,10 @@ struct DashPayTabView: View {
                 publicMessage: persisted.publicMessage,
                 avatarUrl: persisted.avatarUrl,
                 avatarHash: persisted.avatarHash,
-                avatarFingerprint: persisted.avatarFingerprint
+                avatarFingerprint: persisted.avatarFingerprint,
+                corePaymentAddress: persisted.corePaymentAddress,
+                platformPaymentAddress: persisted.platformPaymentAddress,
+                shieldedAddress: persisted.shieldedAddress
             )
         }
     }
@@ -861,13 +955,33 @@ struct DashPayTabView: View {
         }
     }
 
+    /// Ask the wallet which keys for contact requests the identity lacks, for
+    /// `DashPayKeysCard`. A failed read leaves the last answer; the next visit
+    /// to the tab asks again.
+    private func resolveMissingKeys(for identity: PersistentIdentity?) async {
+        guard let identity, let walletId = identity.wallet?.walletId,
+              let wallet = walletManager.wallet(for: walletId) else { return }
+        let identityId = identity.identityId
+        let classicalMissing = try? await wallet.identityNeedsClassicalDashPayKeys(identityId: identityId)
+        let keyExchangeMissing = try? await wallet.identityNeedsKeyExchangeKeys(identityId: identityId)
+        // Only the card for the classical pair words it
+        let route = classicalMissing == true
+            ? try? await wallet.contactRequestRoute(identityId: identityId) : nil
+        // Together, so that no card shows with the text of a half answer
+        var answers = dashPayKeysAnswers[identityId] ?? DashPayKeysAnswers()
+        answers.record(classicalMissing, for: .classical)
+        answers.record(keyExchangeMissing, for: .keyExchange)
+        answers.record(route: route)
+        dashPayKeysAnswers[identityId] = answers
+    }
+
     /// Toolbar refresh — fires one sweep through the manager. The
     /// Rust side skips if a pass is already in flight (§6.4 single
     /// sync-in-progress signal), and the button is disabled while
     /// `dashPaySyncIsSyncing` anyway.
     private func refresh() {
         Task { @MainActor in
-            _ = try? await walletManager.dashPaySyncNow()
+            await runDashPaySync(walletManager)
         }
     }
 
@@ -932,90 +1046,5 @@ struct DashPayEmptyStateView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding()
-    }
-}
-
-/// Send a contact request from a DIP-15 auto-accept QR URI. The user pastes the
-/// `dash:?du=…&dapk=…` URI (from another user's "Add me" QR; a camera scan would
-/// produce the same string); the Rust side resolves the username, signs the
-/// proof, and broadcasts, so the QR owner auto-accepts.
-private struct AddViaQRSheet: View {
-    let identity: PersistentIdentity
-
-    @EnvironmentObject private var walletManager: PlatformWalletManager
-    @Environment(\.modelContext) private var modelContext
-    @Environment(\.dismiss) private var dismiss
-
-    @State private var uri = ""
-    @State private var isSending = false
-    @State private var errorMessage: String?
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    TextField("dash:?du=…&dapk=…", text: $uri, axis: .vertical)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .lineLimit(2...4)
-                        .accessibilityIdentifier("dashpay.qr.uriField")
-                } header: {
-                    Text("Paste an auto-accept QR URI")
-                } footer: {
-                    Text(
-                        "From another user's “Add me (DIP-15 QR)”. They auto-accept "
-                            + "your request for as long as their QR is valid."
-                    )
-                }
-                if let errorMessage {
-                    Text(errorMessage)
-                        .font(.caption)
-                        .foregroundColor(.red)
-                }
-            }
-            .navigationTitle("Add via QR")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    if isSending {
-                        ProgressView()
-                    } else {
-                        Button("Send") { send() }
-                            .disabled(uri.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                            .accessibilityIdentifier("dashpay.qr.send")
-                    }
-                }
-            }
-        }
-    }
-
-    private func send() {
-        let trimmed = uri.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        isSending = true
-        errorMessage = nil
-        Task { @MainActor in
-            defer { isSending = false }
-            do {
-                guard let walletId = identity.wallet?.walletId,
-                      let wallet = walletManager.wallet(for: walletId) else {
-                    errorMessage = "No wallet loaded for this identity."
-                    return
-                }
-                let signer = KeychainSigner(modelContainer: modelContext.container)
-                _ = try await wallet.sendContactRequestFromQR(
-                    senderIdentityId: identity.identityId,
-                    uri: trimmed,
-                    signer: signer
-                )
-                kickDashPaySync(walletManager)
-                dismiss()
-            } catch {
-                errorMessage = error.localizedDescription
-            }
-        }
     }
 }

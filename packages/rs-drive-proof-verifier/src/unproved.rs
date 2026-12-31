@@ -1,10 +1,16 @@
+use crate::types::contract_fee_shares::{
+    holders_from_response, holders_query_from_request, holding_state_from_response,
+    offers_from_response, offers_query_from_request, ContractFeeShareHolders,
+    ContractFeeShareHoldingState, ContractFeeShareOffers,
+};
 use crate::types::contract_groups::{
     contract_group_info_from_proto, members_page_from_response, members_query_from_request,
     memberships_from_response, ContractGroupInfo, ContractGroupMembersPage,
     ContractGroupMembershipsForContract,
 };
 use crate::types::contract_moderation::{
-    entries_from_response, fee_pots_from_response, list_from_request, lists_from_request,
+    entries_from_response, fee_pots_from_response, identifier_from_request, list_from_request,
+    lists_from_request,
     moderation_action_counts_from_response, reason_from_response, removals_from_response,
     removals_query_from_request, team_action_signers_from_response,
     team_action_status_from_request, team_actions_from_response, team_actions_query_from_request,
@@ -22,14 +28,19 @@ use crate::types::private_document_entries::{
     private_document_entries_from_response, PrivateDocumentEntries,
 };
 use crate::types::yes_no_vote_polls::{MasternodeYesNoVote, YesNoVotePollState};
-use crate::types::CurrentQuorumsInfo;
+use crate::types::{CurrentQuorumsInfo, FinalizedEpochInfos};
 use crate::Error;
 use dapi_grpc::platform::v0::ResponseMetadata;
 use dapi_grpc::platform::v0::{self as platform};
 use dapi_grpc::platform::v0::get_contract_moderation_action_counts_response::get_contract_moderation_action_counts_response_v0::Result as ModerationActionCountsResult;
+use dapi_grpc::platform::v0::get_finalized_epoch_infos_response::{
+    get_finalized_epoch_infos_response_v0::{FinalizedEpochInfo as EpochEntry, Result as EpochResult},
+    Version as EpochResponseVersion,
+};
 use dapi_grpc::tonic::async_trait;
 use dpp::block::block_info::BlockInfo;
-use dpp::block::epoch::Epoch;
+use dpp::block::epoch::{Epoch, EpochIndex, MAX_EPOCH};
+use dpp::block::finalized_epoch_info::{v0::FinalizedEpochInfoV0, v1::FinalizedEpochInfoV1, FinalizedEpochInfo};
 use dpp::bls::PublicKey as BlsPublicKey;
 use dpp::core_types::validator::v0::ValidatorV0;
 use dpp::core_types::validator_set::v0::ValidatorSetV0;
@@ -678,6 +689,147 @@ mod tests {
     }
 }
 
+impl FromUnproved<platform::GetFinalizedEpochInfosRequest> for FinalizedEpochInfos {
+    type Request = platform::GetFinalizedEpochInfosRequest;
+    type Response = platform::GetFinalizedEpochInfosResponse;
+
+    fn maybe_from_unproved_with_metadata<I: Into<Self::Request>, O: Into<Self::Response>>(
+        _request: I,
+        response: O,
+        _network: Network,
+        _platform_version: &PlatformVersion,
+    ) -> Result<(Option<Self>, ResponseMetadata), Error> {
+        let EpochResponseVersion::V0(response) =
+            response.into().version.ok_or(Error::EmptyVersion)?;
+        let metadata = response.metadata.ok_or(Error::EmptyResponseMetadata)?;
+        let entries = match response.result {
+            Some(EpochResult::Epochs(epochs)) => epochs.finalized_epoch_infos,
+            Some(EpochResult::Proof(_)) => {
+                return Err(Error::ResponseDecodeError {
+                    error: "expected unproved finalized epochs, got a proof".to_string(),
+                })
+            }
+            None => return Ok((None, metadata)),
+        };
+        let mut epochs = Self::default();
+        for entry in entries {
+            let index = EpochIndex::try_from(entry.number)
+                .ok()
+                .filter(|&index| index <= MAX_EPOCH)
+                .ok_or_else(|| Error::ResponseDecodeError {
+                    error: format!("{} is not an epoch index", entry.number),
+                })?;
+            if epochs
+                .insert(index, Some(finalized_epoch_from_proto(entry)?))
+                .is_some()
+            {
+                return Err(Error::ResponseDecodeError {
+                    error: format!("duplicate finalized epoch {index}"),
+                });
+            }
+        }
+        Ok((Some(epochs), metadata))
+    }
+}
+
+fn finalized_epoch_from_proto(entry: EpochEntry) -> Result<FinalizedEpochInfo, Error> {
+    let mut block_proposers = BTreeMap::new();
+    for proposer in entry.block_proposers {
+        let id = Identifier::from(parse_hash_32("proposer id", &proposer.proposer_id)?);
+        if block_proposers
+            .insert(id, u64::from(proposer.block_count))
+            .is_some()
+        {
+            return Err(Error::ResponseDecodeError {
+                error: "duplicate block proposer in finalized epoch".to_string(),
+            });
+        }
+    }
+    let permille = (entry.fee_multiplier * 1000.0).round();
+    if !(0.0..u64::MAX as f64).contains(&permille) {
+        return Err(Error::ResponseDecodeError {
+            error: format!(
+                "invalid finalized epoch fee multiplier {}",
+                entry.fee_multiplier
+            ),
+        });
+    }
+    let fee_multiplier_permille = permille as u64;
+
+    // The epoch's protocol version can predate its payout. Only V0 and older
+    // servers omit both totals. Either field identifies V1 even when zero.
+    if entry.total_distributed_archive_fees.is_none() && entry.total_created_archive_fees.is_none()
+    {
+        Ok(FinalizedEpochInfo::V0(FinalizedEpochInfoV0 {
+            first_block_time: entry.first_block_time,
+            first_block_height: entry.first_block_height,
+            total_blocks_in_epoch: entry.total_blocks_in_epoch,
+            first_core_block_height: entry.first_core_block_height,
+            next_epoch_start_core_block_height: entry.next_epoch_start_core_block_height,
+            total_processing_fees: entry.total_processing_fees,
+            total_distributed_storage_fees: entry.total_distributed_storage_fees,
+            total_created_storage_fees: entry.total_created_storage_fees,
+            core_block_rewards: entry.core_block_rewards,
+            block_proposers,
+            fee_multiplier_permille,
+            protocol_version: entry.protocol_version,
+        }))
+    } else {
+        Ok(FinalizedEpochInfo::V1(FinalizedEpochInfoV1 {
+            first_block_time: entry.first_block_time,
+            first_block_height: entry.first_block_height,
+            total_blocks_in_epoch: entry.total_blocks_in_epoch,
+            first_core_block_height: entry.first_core_block_height,
+            next_epoch_start_core_block_height: entry.next_epoch_start_core_block_height,
+            total_processing_fees: entry.total_processing_fees,
+            total_distributed_storage_fees: entry.total_distributed_storage_fees,
+            total_created_storage_fees: entry.total_created_storage_fees,
+            core_block_rewards: entry.core_block_rewards,
+            block_proposers,
+            fee_multiplier_permille,
+            protocol_version: entry.protocol_version,
+            total_distributed_archive_fees: entry
+                .total_distributed_archive_fees
+                .unwrap_or_default(),
+            total_created_archive_fees: entry.total_created_archive_fees.unwrap_or_default(),
+        }))
+    }
+}
+
+#[cfg(test)]
+mod finalized_epoch_tests {
+    use super::*;
+    use dpp::block::finalized_epoch_info::v1::getters::FinalizedEpochInfoGettersV1;
+
+    #[test]
+    fn should_recognize_v1_by_either_archive_field_even_when_zero() {
+        for (distributed, created, is_v1) in [
+            (None, None, false),
+            (Some(0), Some(0), true),
+            (Some(0), None, true),
+            (None, Some(0), true),
+            (Some(u64::MAX), None, true),
+            (None, Some(42), true),
+        ] {
+            let epoch = finalized_epoch_from_proto(EpochEntry {
+                total_distributed_archive_fees: distributed,
+                total_created_archive_fees: created,
+                ..Default::default()
+            })
+            .unwrap();
+            assert_eq!(matches!(epoch, FinalizedEpochInfo::V1(_)), is_v1);
+            assert_eq!(
+                epoch.total_distributed_archive_fees(),
+                distributed.unwrap_or_default()
+            );
+            assert_eq!(
+                epoch.total_created_archive_fees(),
+                created.unwrap_or_default()
+            );
+        }
+    }
+}
+
 impl FromUnproved<platform::GetDataContractsLatestVersionsRequest> for DataContractsLatestVersions {
     type Request = platform::GetDataContractsLatestVersionsRequest;
     type Response = platform::GetDataContractsLatestVersionsResponse;
@@ -1240,6 +1392,144 @@ impl FromUnproved<platform::GetContractFeePotsRequest> for ContractFeePots {
     }
 }
 
+impl FromUnproved<platform::GetContractFeeShareHoldingRequest> for ContractFeeShareHoldingState {
+    type Request = platform::GetContractFeeShareHoldingRequest;
+    type Response = platform::GetContractFeeShareHoldingResponse;
+
+    fn maybe_from_unproved_with_metadata<I: Into<Self::Request>, O: Into<Self::Response>>(
+        request: I,
+        response: O,
+        _network: Network,
+        _platform_version: &PlatformVersion,
+    ) -> Result<(Option<Self>, ResponseMetadata), Error>
+    where
+        Self: Sized,
+    {
+        use platform::get_contract_fee_share_holding_response::get_contract_fee_share_holding_response_v0::Result as V0Result;
+
+        let request: Self::Request = request.into();
+        let response: Self::Response = response.into();
+
+        // The response does not say which contract it is of: the request does.
+        let platform::get_contract_fee_share_holding_request::Version::V0(request_v0) =
+            request.version.ok_or(Error::EmptyVersion)?;
+        let contract_id = identifier_from_request(&request_v0.contract_id, "contract_id")?;
+
+        let platform::get_contract_fee_share_holding_response::Version::V0(v0) =
+            response.version.ok_or(Error::EmptyVersion)?;
+        let metadata = v0.metadata.ok_or(Error::EmptyResponseMetadata)?;
+
+        let state = match v0.result {
+            Some(V0Result::HoldingState(state)) => {
+                Some(holding_state_from_response(contract_id, state)?)
+            }
+            Some(V0Result::Proof(_)) => {
+                return Err(Error::ResponseDecodeError {
+                    error: "expected an unproved contract fee share holding, got a proof"
+                        .to_string(),
+                })
+            }
+            None => None,
+        };
+
+        Ok((state, metadata))
+    }
+}
+
+impl FromUnproved<platform::GetContractFeeShareHoldersRequest> for ContractFeeShareHolders {
+    type Request = platform::GetContractFeeShareHoldersRequest;
+    type Response = platform::GetContractFeeShareHoldersResponse;
+
+    fn maybe_from_unproved_with_metadata<I: Into<Self::Request>, O: Into<Self::Response>>(
+        request: I,
+        response: O,
+        _network: Network,
+        platform_version: &PlatformVersion,
+    ) -> Result<(Option<Self>, ResponseMetadata), Error>
+    where
+        Self: Sized,
+    {
+        use platform::get_contract_fee_share_holders_response::get_contract_fee_share_holders_response_v0::Result as V0Result;
+
+        let request: Self::Request = request.into();
+        let response: Self::Response = response.into();
+
+        // The request bounds what the response may hold, so it is read back here too, under
+        // the same rules the node applied.
+        let platform::get_contract_fee_share_holders_request::Version::V0(request_v0) =
+            request.version.ok_or(Error::EmptyVersion)?;
+        let query = holders_query_from_request(
+            request_v0.start_after.as_deref(),
+            request_v0.limit,
+            platform_version,
+        )?;
+
+        let platform::get_contract_fee_share_holders_response::Version::V0(v0) =
+            response.version.ok_or(Error::EmptyVersion)?;
+        let metadata = v0.metadata.ok_or(Error::EmptyResponseMetadata)?;
+
+        let holders = match v0.result {
+            Some(V0Result::Holders(holders)) => {
+                Some(holders_from_response(holders.holders, &query)?)
+            }
+            Some(V0Result::Proof(_)) => {
+                return Err(Error::ResponseDecodeError {
+                    error: "expected unproved contract fee share holders, got a proof".to_string(),
+                })
+            }
+            None => None,
+        };
+
+        Ok((holders, metadata))
+    }
+}
+
+impl FromUnproved<platform::GetContractFeeShareOffersRequest> for ContractFeeShareOffers {
+    type Request = platform::GetContractFeeShareOffersRequest;
+    type Response = platform::GetContractFeeShareOffersResponse;
+
+    fn maybe_from_unproved_with_metadata<I: Into<Self::Request>, O: Into<Self::Response>>(
+        request: I,
+        response: O,
+        _network: Network,
+        platform_version: &PlatformVersion,
+    ) -> Result<(Option<Self>, ResponseMetadata), Error>
+    where
+        Self: Sized,
+    {
+        use platform::get_contract_fee_share_offers_response::get_contract_fee_share_offers_response_v0::Result as V0Result;
+
+        let request: Self::Request = request.into();
+        let response: Self::Response = response.into();
+
+        // The request bounds what the response may hold, so it is read back here too, under
+        // the same rules the node applied.
+        let platform::get_contract_fee_share_offers_request::Version::V0(request_v0) =
+            request.version.ok_or(Error::EmptyVersion)?;
+        let query = offers_query_from_request(
+            request_v0.start_after.as_deref(),
+            request_v0.limit,
+            platform_version,
+        )?;
+
+        let platform::get_contract_fee_share_offers_response::Version::V0(v0) =
+            response.version.ok_or(Error::EmptyVersion)?;
+        let metadata = v0.metadata.ok_or(Error::EmptyResponseMetadata)?;
+
+        let offers = match v0.result {
+            Some(V0Result::Offers(offers)) => Some(offers_from_response(offers.offers, &query)?),
+            Some(V0Result::Proof(_)) => {
+                return Err(Error::ResponseDecodeError {
+                    error: "expected unproved contract fee share offers, got a proof".to_string(),
+                })
+            }
+            None => None,
+        };
+
+        Ok((offers, metadata))
+    }
+}
+
 impl FromUnproved<platform::GetPrivateDocumentEntriesRequest> for PrivateDocumentEntries {
     type Request = platform::GetPrivateDocumentEntriesRequest;
     type Response = platform::GetPrivateDocumentEntriesResponse;
@@ -1259,8 +1549,14 @@ impl FromUnproved<platform::GetPrivateDocumentEntriesRequest> for PrivateDocumen
         let response: Self::Response = response.into();
 
         // The request bounds the page the response may hold
-        let platform::get_private_document_entries_request::Version::V0(request_v0) =
-            request.version.ok_or(Error::EmptyVersion)?;
+        let start_position = match request.version.ok_or(Error::EmptyVersion)? {
+            platform::get_private_document_entries_request::Version::V0(request_v0) => {
+                request_v0.start_position
+            }
+            platform::get_private_document_entries_request::Version::V1(request_v1) => {
+                request_v1.start_position
+            }
+        };
 
         let platform::get_private_document_entries_response::Version::V0(v0) =
             response.version.ok_or(Error::EmptyVersion)?;
@@ -1268,7 +1564,7 @@ impl FromUnproved<platform::GetPrivateDocumentEntriesRequest> for PrivateDocumen
 
         let page = match v0.result {
             Some(V0Result::Entries(page)) => {
-                private_document_entries_from_response(page, request_v0.start_position)?
+                private_document_entries_from_response(page, start_position)?
             }
             Some(V0Result::Proof(_)) => {
                 return Err(Error::ResponseDecodeError {

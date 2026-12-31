@@ -13,6 +13,7 @@ use dpp::platform_value::{Bytes20, Bytes32};
 use dpp::serialization::PlatformSerializable;
 use dpp::validation::ValidationResult;
 use dpp::version::PlatformVersion;
+use drive::drive::identity::key::selection::IdentityLookup;
 use drive::util::grove_operations::GroveDBToUse;
 use crate::query::response_metadata::CheckpointUsed;
 
@@ -48,6 +49,14 @@ impl<C> Platform<C> {
             None
         };
 
+        check_validation_result_with_data!(self.check_whole_identity_fits_one_answer(
+            &IdentityLookup::NonUniquePublicKeyHash {
+                public_key_hash,
+                after: start_after,
+            },
+            platform_version,
+        )?);
+
         let response = if prove {
             let proof = self
                 .drive
@@ -61,11 +70,20 @@ impl<C> Platform<C> {
             GetIdentityByNonUniquePublicKeyHashResponseV1 {
                 result: Some(
                     get_identity_by_non_unique_public_key_hash_response_v1::Result::Proof(
-                        self.response_proof_v0(platform_state, proof, GroveDBToUse::Current)
-                            .map(|(_, proof)| proof)?,
+                        self.response_proof(
+                            platform_state,
+                            proof,
+                            GroveDBToUse::Current,
+                            platform_version,
+                        )
+                        .map(|(_, proof)| proof)?,
                     ),
                 ),
-                metadata: Some(self.response_metadata_v0(platform_state, CheckpointUsed::Current)),
+                metadata: Some(self.response_metadata(
+                    platform_state,
+                    CheckpointUsed::Current,
+                    platform_version,
+                )?),
             }
         } else {
             let maybe_identity = self
@@ -86,7 +104,11 @@ impl<C> Platform<C> {
                 .transpose()?;
 
             GetIdentityByNonUniquePublicKeyHashResponseV1 {
-                metadata: Some(self.response_metadata_v0(platform_state, CheckpointUsed::Current)),
+                metadata: Some(self.response_metadata(
+                    platform_state,
+                    CheckpointUsed::Current,
+                    platform_version,
+                )?),
                 result: Some(
                     get_identity_by_non_unique_public_key_hash_response_v1::Result::Identity(
                         IdentityResponse {

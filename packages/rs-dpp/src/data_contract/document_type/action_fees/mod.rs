@@ -11,9 +11,12 @@ use crate::balances::credits::{Credits, MAX_CREDITS};
 use crate::block::epoch::EpochIndex;
 use crate::data_contract::accessors::v0::DataContractV0Getters;
 use crate::data_contract::config::v2::DataContractConfigGettersV2;
+use crate::data_contract::config::v3::DataContractConfigGettersV3;
 use crate::data_contract::document_type::class_methods::{
     consensus_or_protocol_data_contract_error, consensus_or_protocol_value_error,
 };
+use crate::data_contract::document_type::definition::v0::abilities as definition;
+use crate::data_contract::document_type::definition::DocumentTypeDefinition;
 use crate::data_contract::document_type::property_names::ACTION_FEES;
 use crate::data_contract::errors::DataContractError;
 use crate::data_contract::DataContract;
@@ -103,7 +106,8 @@ impl ActionFeePricing {
 )]
 #[serde(rename_all = "camelCase")]
 pub enum ContractFeePot {
-    /// The pot the contract owner claims
+    /// The pot the contract owner claims, or, on a contract that declares fee shares
+    /// (`config.feeShares`), the pot the holders of the shares claim their holdings from
     Owner,
     /// The pot the contract's moderation team shares: equally for a declared team, by its
     /// proposal's reward split for a seated elected team
@@ -117,6 +121,10 @@ impl ContractFeePot {
     ///
     /// For an elected contract this is the interim's team, which may claim the moderators pot
     /// only until a charter is seated on the contract; the claim reads whether one is.
+    ///
+    /// The owner pot of a contract that declares fee shares is not paid to these: it belongs
+    /// to the holders of the shares, who are state and not named by the contract. Ask
+    /// [`Self::claims_fee_share_holding`] first.
     pub fn recipients(&self, contract: &DataContract) -> BTreeSet<Identifier> {
         let owner_id = contract.owner_id();
         match self {
@@ -127,6 +135,20 @@ impl ContractFeePot {
                 .map(|moderation| moderation.team(&owner_id))
                 .unwrap_or_default(),
         }
+    }
+
+    /// Whether a claim of this pot of `contract` is the claim of a holding of the contract's
+    /// fee shares: the owner pot of a contract that declares them (`config.feeShares`). That
+    /// pot belongs to the holders of the shares, each of whom claims what its own holding is
+    /// owed, so [`Self::recipients`] does not say who is paid out of it. The moderators pot of
+    /// such a contract is its moderation team's, as on any other contract.
+    ///
+    /// The claim's validation asks here. The proof of a claim of an owner pot does not: it is
+    /// of the same keys whatever the contract declares, since an update may add fee shares in
+    /// the block that pays the pot out, and a reader of the proof tells the two kinds of claim
+    /// apart by its contract and by whether the proved state holds fee shares.
+    pub fn claims_fee_share_holding(&self, contract: &DataContract) -> bool {
+        matches!(self, ContractFeePot::Owner) && contract.config().fee_shares().is_some()
     }
 
     /// The identities whose balances the proof of a claim of this pot of `contract` by
@@ -318,31 +340,13 @@ impl DocumentActionFees {
                     .get_optional_integer::<Credits>(key)
                     .map_err(consensus_or_protocol_value_error)?
                     .unwrap_or_default();
-                if amount > MAX_CREDITS {
-                    return Err(structure_error(format!(
-                        "document type \"{name}\": `{ACTION_FEES}.{action}.{key}` of {amount} \
-                         credits is over the maximum of {MAX_CREDITS}"
-                    )));
-                }
-                Ok(amount)
+                Self::part_within_the_maximum(amount, name, action, key)
             };
             let fee = DocumentActionFee {
                 owner: part("owner")?,
                 moderators: part("moderators")?,
             };
-            if fee.non_zero().is_none() {
-                return Err(structure_error(format!(
-                    "document type \"{name}\": `{ACTION_FEES}.{action}` charges nothing; leave the \
-                     action out instead"
-                )));
-            }
-            if fee.total().is_err() {
-                return Err(structure_error(format!(
-                    "document type \"{name}\": the two parts of `{ACTION_FEES}.{action}` add up to \
-                     more than the maximum of {MAX_CREDITS} credits"
-                )));
-            }
-            Ok(Some(fee))
+            Self::fee_charging_something(fee, name, action).map(Some)
         };
 
         let fees = DocumentActionFeesV0 {
@@ -354,13 +358,101 @@ impl DocumentActionFees {
             update_price: extract_fee("update_price")?,
             purchase: extract_fee("purchase")?,
         };
-        let fees: DocumentActionFees = fees.into();
-        if fees.all().next().is_none() {
+        Self::pricing_some_action(fees.into(), name).map(Some)
+    }
+
+    /// The `actionFees` a typed definition declares, held to the rules
+    /// [`Self::try_from_document_schema`] holds a schema's to, in the order it meets them: each
+    /// part of an action's fee within the maximum, the action charging something and its parts
+    /// adding up within the maximum, and some action priced.
+    pub(in crate::data_contract::document_type) fn try_from_definition(
+        action_fees: &definition::ActionFees,
+        name: &str,
+    ) -> Result<Self, ProtocolError> {
+        let pricing = match action_fees.pricing {
+            None => ActionFeePricing::default(),
+            Some(definition::ActionFeePricing::FeeMultiplier) => ActionFeePricing::FeeMultiplier,
+            Some(definition::ActionFeePricing::Fixed) => ActionFeePricing::Fixed,
+        };
+        let fee = |declared: &Option<definition::ActionFee>, action: &str| match declared {
+            None => Ok(None),
+            Some(declared) => {
+                let part = |amount: Option<Credits>, key: &str| {
+                    Self::part_within_the_maximum(amount.unwrap_or_default(), name, action, key)
+                };
+                let fee = DocumentActionFee {
+                    owner: part(declared.owner, "owner")?,
+                    moderators: part(declared.moderators, "moderators")?,
+                };
+                Self::fee_charging_something(fee, name, action).map(Some)
+            }
+        };
+        let fees = DocumentActionFeesV0 {
+            pricing,
+            create: fee(&action_fees.create, "create")?,
+            replace: fee(&action_fees.replace, "replace")?,
+            delete: fee(&action_fees.delete, "delete")?,
+            transfer: fee(&action_fees.transfer, "transfer")?,
+            update_price: fee(&action_fees.update_price, "update_price")?,
+            purchase: fee(&action_fees.purchase, "purchase")?,
+        };
+        Self::pricing_some_action(fees.into(), name)
+    }
+
+    /// One part of an action's fee, refused over the maximum number of credits.
+    fn part_within_the_maximum(
+        amount: Credits,
+        name: &str,
+        action: &str,
+        key: &str,
+    ) -> Result<Credits, ProtocolError> {
+        if amount > MAX_CREDITS {
+            return Err(consensus_or_protocol_data_contract_error(
+                DataContractError::InvalidContractStructure(format!(
+                    "document type \"{name}\": `{ACTION_FEES}.{action}.{key}` of {amount} \
+                         credits is over the maximum of {MAX_CREDITS}"
+                )),
+            ));
+        }
+        Ok(amount)
+    }
+
+    /// An action's fee, refused when it charges nothing or its parts add up past the maximum.
+    fn fee_charging_something(
+        fee: DocumentActionFee,
+        name: &str,
+        action: &str,
+    ) -> Result<DocumentActionFee, ProtocolError> {
+        let structure_error = |message: String| {
+            consensus_or_protocol_data_contract_error(DataContractError::InvalidContractStructure(
+                message,
+            ))
+        };
+        if fee.non_zero().is_none() {
             return Err(structure_error(format!(
-                "document type \"{name}\": `{ACTION_FEES}` prices no action"
+                "document type \"{name}\": `{ACTION_FEES}.{action}` charges nothing; leave the \
+                     action out instead"
             )));
         }
-        Ok(Some(fees))
+        if fee.total().is_err() {
+            return Err(structure_error(format!(
+                "document type \"{name}\": the two parts of `{ACTION_FEES}.{action}` add up to \
+                     more than the maximum of {MAX_CREDITS} credits"
+            )));
+        }
+        Ok(fee)
+    }
+
+    /// The fees of a document type, refused when they price no action.
+    fn pricing_some_action(fees: Self, name: &str) -> Result<Self, ProtocolError> {
+        if fees.all().next().is_none() {
+            return Err(consensus_or_protocol_data_contract_error(
+                DataContractError::InvalidContractStructure(format!(
+                    "document type \"{name}\": `{ACTION_FEES}` prices no action"
+                )),
+            ));
+        }
+        Ok(fees)
     }
 
     /// The name of the first document type, in name order, whose schema charges a moderators
@@ -375,6 +467,28 @@ impl DocumentActionFees {
                 matches!(
                     Self::try_from_document_schema(schema, name),
                     Ok(Some(fees)) if fees.charges_moderators_part()
+                )
+            })
+            .map(|(name, _)| name)
+    }
+
+    /// [`Self::first_document_type_charging_moderators`] for typed definitions: the name of the
+    /// first document type, in name order, whose definition charges a moderators part, its
+    /// `actionFees` read by the rules the schema's are read by (`Self::try_from_definition`).
+    /// A definition whose declaration those rules refuse is skipped, as a schema is.
+    pub fn first_document_type_defined_charging_moderators<'a>(
+        document_definitions: impl IntoIterator<Item = (&'a String, &'a DocumentTypeDefinition)>,
+    ) -> Option<&'a String> {
+        document_definitions
+            .into_iter()
+            .find(|(name, definition)| {
+                let DocumentTypeDefinition::V0(definition) = definition;
+                matches!(
+                    definition
+                        .action_fees
+                        .as_ref()
+                        .map(|action_fees| Self::try_from_definition(action_fees, name)),
+                    Some(Ok(fees)) if fees.charges_moderators_part()
                 )
             })
             .map(|(name, _)| name)
@@ -444,6 +558,8 @@ impl DocumentActionFees {
             DocumentTransitionActionType::UpdatePrice => self.document_price_update_action_fee(),
             DocumentTransitionActionType::Purchase => self.document_purchase_action_fee(),
             DocumentTransitionActionType::IgnoreWhileBumpingRevision => None,
+            // Erase has no action-fee declaration and is unreachable before its bounds activate.
+            DocumentTransitionActionType::Erase => None,
         }
     }
 
@@ -478,6 +594,46 @@ mod tests {
     use platform_value::{platform_value, Identifier, Value};
     use platform_version::version::PlatformVersion;
     use std::collections::BTreeMap;
+
+    /// Only the owner pot of a contract that declares fee shares is claimed as a holding: its
+    /// moderators pot, and both pots of a contract that declares none, are paid to the
+    /// recipients the contract names.
+    #[test]
+    fn should_tell_the_claim_of_a_fee_share_holding_from_the_payout_of_a_pot() {
+        use crate::data_contract::accessors::v0::DataContractV0Setters;
+        use crate::data_contract::config::fee_shares::v0::ContractFeeSharesV0;
+        use crate::data_contract::config::fee_shares::{
+            ContractFeeShareAllocation, ContractFeeShares,
+        };
+        use crate::tests::fixtures::get_data_contract_fixture;
+
+        let mut contract =
+            get_data_contract_fixture(None, 0, PlatformVersion::latest().protocol_version)
+                .data_contract_owned();
+        assert!(!ContractFeePot::Owner.claims_fee_share_holding(&contract));
+        assert!(!ContractFeePot::Moderators.claims_fee_share_holding(&contract));
+
+        let partner = Identifier::new([7; 32]);
+        contract.set_config(contract.config().clone().with_fee_shares(Some(
+            ContractFeeShares::V0(ContractFeeSharesV0 {
+                total: 10,
+                locked_until: None,
+                allocations: vec![ContractFeeShareAllocation {
+                    identity: partner,
+                    shares: 10,
+                    release: None,
+                }],
+            }),
+        )));
+        assert!(ContractFeePot::Owner.claims_fee_share_holding(&contract));
+        assert!(!ContractFeePot::Moderators.claims_fee_share_holding(&contract));
+        // The contract names its owner as the pot's recipient all the same: who holds the
+        // shares is state, which is why the claim asks first.
+        assert_eq!(
+            ContractFeePot::Owner.recipients(&contract),
+            BTreeSet::from([contract.owner_id()])
+        );
+    }
 
     /// A document type with one string property and the given `actionFees`.
     fn parse_with_action_fees(

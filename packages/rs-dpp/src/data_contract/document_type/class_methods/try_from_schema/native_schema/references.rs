@@ -6,7 +6,7 @@ use super::*;
 /// The prefix a `refersTo` reads a value from the referring document with: a `contractId`
 /// and a `documentType` written `"$self.<property>"` name the target through the document
 /// (protocol version 15).
-const REFERRING_DOCUMENT_PREFIX: &str = "$self.";
+pub(in super::super) const REFERRING_DOCUMENT_PREFIX: &str = "$self.";
 
 /// Whether `value` is written with the prefix that reads from the referring document.
 fn is_read_from_referring_document(value: &JsonValue) -> bool {
@@ -25,14 +25,53 @@ fn names_its_target(map: &JsonMap<String, JsonValue>) -> bool {
             .any(|key| map.get(*key).is_some_and(is_read_from_referring_document))
 }
 
-/// The keys of a `refersTo` declaration.
-const REFERS_TO_KEYS: [&str; 15] = [
+/// The kinds of document a `refersTo` naming its target through the referring document
+/// points at.
+const DYNAMIC_TARGET_KINDS: [&str; 2] = ["permanentDocument", "moderatedDocument"];
+
+/// The operands a slot's `when` reads as a string, and the two lists it looks into.
+const SLOT_CONDITION_STRINGS: [&str; 2] = ["$kind", "$property"];
+const SLOT_CONDITION_LISTS: [&str; 3] = [
+    "$moderatorAbilities.deleteKeepsFields",
+    "$moderatorAbilities.changeFields",
+    "$electedAbilities",
+];
+
+/// The settings of the referenced type a `present` or an `absent` tests.
+const SLOT_CONDITION_SETTINGS: [&str; 3] = [
+    "$moderatorAbilities.deleteWithin",
+    "$moderatorAbilities.deleteSettled",
+    "$moderatorAbilities.deleteSettled.approversPredateDocument",
+];
+
+/// The keys of a condition of a slot's `when`, each the one key of its object.
+const SLOT_CONDITION_KEYS: [&str; 12] = [
+    "equal",
+    "notEqual",
+    "in",
+    "notIn",
+    "contains",
+    "present",
+    "absent",
+    "not",
+    "anyOf",
+    "allOf",
+    "ifThen",
+    "ifThenElse",
+];
+
+/// The keys of a `refersTo` declaration under protocol version 15's rules: meta-schema v3's,
+/// and the one protocol version 15 adds.
+const REFERS_TO_KEYS: [&str; 15] =
+    concatenated(META_SCHEMA_V3_REFERS_TO_KEYS, ["documentTypeRequirements"]);
+
+/// The keys meta-schema v3 admits in a `refersTo` declaration.
+const META_SCHEMA_V3_REFERS_TO_KEYS: [&str; 14] = [
     "type",
     "anyOf",
     "allOf",
     "contractId",
     "documentType",
-    "documentTypeRequirements",
     "contractRequirements",
     "keyIdProperty",
     "identityProperty",
@@ -48,15 +87,31 @@ impl Checker<'_> {
     /// A `refersTo` declaration: its keys, their placement and the grammar of each.
     pub(super) fn refers_to(&self, value: &JsonValue) -> Checked {
         let map = self.object(value)?;
-        self.closed(map, &REFERS_TO_KEYS)?;
+        if self.admits_protocol_15_grammar() {
+            self.closed(map, &REFERS_TO_KEYS)?;
+        } else {
+            self.closed(map, &META_SCHEMA_V3_REFERS_TO_KEYS)?;
+        }
         let has = |key: &str| map.contains_key(key);
         if has("anyOf") || has("allOf") {
             self.property_count(map, None, Some(1))?;
         } else {
             self.required(map, &["type"])?;
         }
+        let reads_its_target = names_its_target(map);
         for (key, keyword) in map {
-            self.at(key, |c| c.refers_to_keyword(key, keyword))?;
+            self.at(key, |c| {
+                // Both kinds, which only a reference naming its target through the
+                // referring document lists (protocol version 15)
+                if key == "type"
+                    && reads_its_target
+                    && keyword.is_array()
+                    && c.admits_protocol_15_grammar()
+                {
+                    return c.reference_kind_list(keyword);
+                }
+                c.refers_to_keyword(key, keyword)
+            })?;
         }
         let target = map.get("type").and_then(JsonValue::as_str);
         if has("constraints") || has("consume") {
@@ -82,7 +137,10 @@ impl Checker<'_> {
         if names_its_target(map) {
             self.required(map, &["type", "contractId", "documentType"])?;
             self.member(map, "type", |c, target| {
-                c.one_of_strings(target, &["permanentDocument", "moderatedDocument"])
+                if target.is_array() {
+                    return Ok(());
+                }
+                c.one_of_strings(target, &DYNAMIC_TARGET_KINDS)
             })?;
             // Both are read from the referring document, or neither
             for key in ["contractId", "documentType"] {
@@ -143,6 +201,21 @@ impl Checker<'_> {
         Ok(())
     }
 
+    /// A `type` listing both kinds a reference naming its target through the referring
+    /// document points at.
+    fn reference_kind_list(&self, value: &JsonValue) -> Checked {
+        let kinds = self.array(value)?;
+        for (index, kind) in kinds.iter().enumerate() {
+            self.at(index, |c| c.one_of_strings(kind, &DYNAMIC_TARGET_KINDS))?;
+        }
+        self.item_count(
+            kinds,
+            Some(DYNAMIC_TARGET_KINDS.len()),
+            Some(DYNAMIC_TARGET_KINDS.len()),
+        )?;
+        self.unique(kinds)
+    }
+
     /// Refuses a declaration naming its target through the referring document where a
     /// reference names it in the schema: an operand of an expression, `ownerRefersTo` and
     /// `creatorRefersTo`.
@@ -186,7 +259,7 @@ impl Checker<'_> {
             ),
             "anyOf" | "allOf" => self.reference_operands(key, value),
             "contractId" => {
-                if is_read_from_referring_document(value) {
+                if is_read_from_referring_document(value) && self.admits_protocol_15_grammar() {
                     return self.read_from_referring_document(value);
                 }
                 if let Some(text) = value.as_str() {
@@ -213,7 +286,7 @@ impl Checker<'_> {
                 Err(self.fail("oneOfNotValid", format!("{value} is not a contract id")))
             }
             "documentType" => {
-                if is_read_from_referring_document(value) {
+                if is_read_from_referring_document(value) && self.admits_protocol_15_grammar() {
                     return self.read_from_referring_document(value);
                 }
                 self.string_of_length(value, 1, Some(64))?;
@@ -325,7 +398,7 @@ impl Checker<'_> {
     /// it uses are slots is the parser's to check.
     fn document_type_requirements(&self, value: &JsonValue) -> Checked {
         let map = self.object(value)?;
-        self.closed(map, &["properties", "require"])?;
+        self.closed(map, &["properties", "require", "when"])?;
         self.required(map, &["properties"])?;
         self.member(map, "properties", |c, properties| {
             let slots = c.object(properties)?;
@@ -343,7 +416,10 @@ impl Checker<'_> {
                 return c.word(require);
             }
             c.slot_combinator(require, true)
-        })
+        })?;
+        // A condition on the type as a whole: that it reads no property is the parser's
+        // to check
+        self.member(map, "when", |c, when| c.slot_condition(when))
     }
 
     /// One slot of `documentTypeRequirements.properties`.
@@ -351,7 +427,14 @@ impl Checker<'_> {
         let map = self.object(value)?;
         self.closed(
             map,
-            &["name", "type", "byteArray", "maxBytes", "distinctFrom"],
+            &[
+                "name",
+                "type",
+                "byteArray",
+                "maxBytes",
+                "distinctFrom",
+                "when",
+            ],
         )?;
         self.required(map, &["name", "type"])?;
         // `$any`, a property name, or `$self.<property>` for the name the referring
@@ -385,6 +468,92 @@ impl Checker<'_> {
                 c.at(index, |c| c.word(other))?;
             }
             Ok(())
+        })?;
+        self.member(map, "when", |c, when| c.slot_condition(when))
+    }
+
+    /// A slot's `when`, or a condition inside one: the shape of a `propertyConstraints`
+    /// condition over what the referenced document type says of a property. What each
+    /// comparison may pair, and how many conditions one `when` holds, is the parser's to
+    /// check.
+    fn slot_condition(&self, value: &JsonValue) -> Checked {
+        let map = self.object(value)?;
+        self.closed(map, &SLOT_CONDITION_KEYS)?;
+        self.property_count(map, Some(1), Some(1))?;
+        for (key, operand) in map {
+            self.at(key, |c| match key.as_str() {
+                "equal" | "notEqual" => c.tuple(operand, 2, 2, |c, _, item| {
+                    c.slot_condition_string(item, &SLOT_CONDITION_STRINGS)
+                }),
+                "in" | "notIn" => c.tuple(operand, 2, 2, |c, index, item| {
+                    if index == 0 {
+                        return c.one_of_strings(item, &SLOT_CONDITION_STRINGS);
+                    }
+                    let members = c.array(item)?;
+                    for (index, member) in members.iter().enumerate() {
+                        c.at(index, |c| {
+                            c.string_of_length(
+                                member,
+                                1,
+                                Some(c.max_requirement_condition_text_length),
+                            )
+                            .map(drop)
+                        })?;
+                    }
+                    c.item_count(members, Some(2), None)?;
+                    c.unique(members)
+                }),
+                "contains" => c.tuple(operand, 2, 2, |c, index, item| {
+                    if index == 0 {
+                        c.one_of_strings(item, &SLOT_CONDITION_LISTS)
+                    } else {
+                        c.slot_condition_string(item, &["$property"])
+                    }
+                }),
+                "anyOf" | "allOf" => {
+                    let items = c.array(operand)?;
+                    for (index, item) in items.iter().enumerate() {
+                        c.at(index, |c| {
+                            c.slot_condition(item)?;
+                            match item.as_object() {
+                                Some(item) => c.absent(item, key),
+                                None => Ok(()),
+                            }
+                        })?;
+                    }
+                    c.item_count(items, Some(2), None)?;
+                    c.unique(items)
+                }
+                "not" => {
+                    c.slot_condition(operand)?;
+                    match operand.as_object() {
+                        Some(negated) => {
+                            c.absent(negated, "not")?;
+                            c.absent(negated, "notIn")
+                        }
+                        None => Ok(()),
+                    }
+                }
+                "present" | "absent" => c.one_of_strings(operand, &SLOT_CONDITION_SETTINGS),
+                "ifThen" => c.tuple(operand, 2, 2, |c, _, item| c.slot_condition(item)),
+                "ifThenElse" => c.tuple(operand, 3, 3, |c, _, item| c.slot_condition(item)),
+                _ => Ok(()),
+            })?;
+        }
+        Ok(())
+    }
+
+    /// A string a slot's `when` compares: one of `operands`, or `{ "const": <string> }`.
+    fn slot_condition_string(&self, value: &JsonValue, operands: &[&str]) -> Checked {
+        if value.is_string() {
+            return self.one_of_strings(value, operands);
+        }
+        let constant = self.object(value)?;
+        self.closed(constant, &["const"])?;
+        self.required(constant, &["const"])?;
+        self.member(constant, "const", |c, text| {
+            c.string_of_length(text, 1, Some(c.max_requirement_condition_text_length))
+                .map(drop)
         })
     }
 
@@ -474,7 +643,9 @@ impl Checker<'_> {
         if value.is_object() {
             return self.within("anyOf", value, |c| c.find_by_function(value));
         }
-        let admitted = matches!(value.as_str(), Some("." | "$ownerId"))
+        let admitted = value
+            .as_str()
+            .is_some_and(|text| text == "." || self.is_writer_name(text))
             || self.short_string_admitted(value, is_path);
         if admitted {
             Ok(())
@@ -504,7 +675,9 @@ impl Checker<'_> {
                                     .is_some_and(|text| (1..=64).contains(&text.chars().count()))
                         }
                         _ => {
-                            matches!(param.as_str(), Some("." | "$ownerId"))
+                            param
+                                .as_str()
+                                .is_some_and(|text| text == "." || c.is_writer_name(text))
                                 || c.short_string_admitted(param, is_path)
                         }
                     };
@@ -525,7 +698,9 @@ impl Checker<'_> {
         if value.is_object() {
             return self.within("anyOf", value, |c| c.where_operator(value));
         }
-        if value.as_str() == Some("$ownerId") || self.short_string_admitted(value, is_path) {
+        if value.as_str().is_some_and(|text| self.is_writer_name(text))
+            || self.short_string_admitted(value, is_path)
+        {
             Ok(())
         } else {
             Err(self.no_branch(value))
@@ -558,8 +733,9 @@ impl Checker<'_> {
                             c.where_constant(operand, |c, constant| c.scalar(constant))
                         });
                     }
-                    if c.short_string_admitted(operand, |text| text == "$ownerId" || is_path(text))
-                    {
+                    if c.short_string_admitted(operand, |text| {
+                        c.is_writer_name(text) || is_path(text)
+                    }) {
                         Ok(())
                     } else {
                         Err(c.no_branch(operand))
@@ -595,7 +771,7 @@ impl Checker<'_> {
                 }
                 "contains" => {
                     let text = c.string_of_length(operand, 1, Some(256))?;
-                    if text == "$ownerId" || is_path(text) {
+                    if c.is_writer_name(text) || is_path(text) {
                         Ok(())
                     } else {
                         Err(c.pattern_error(operand, OWNER_OR_PATH_PATTERN))

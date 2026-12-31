@@ -80,7 +80,10 @@
 //! integer property over them, from the count and sum trees their indexes keep
 //! (`{ "countOf": ["listing", { "$ownerId": "$ownerId" }] }`), as the total will
 //! be once the write is done. A filter may match by the document's own id
-//! (`{ "countOf": ["vote", { "pollId": "$id" }] }`, the votes pointing at it).
+//! (`{ "countOf": ["vote", { "pollId": "$id" }] }`, the votes pointing at it),
+//! or, from protocol version 15, by any element of a typed array of the
+//! document (`{ "countOf": ["bannedTag", { "tag": { "in": "tags" } }] }`, the
+//! banned tags among the document's own).
 //! Consensus reads them before judging the rules
 //! ([`DocumentSystemValues::aggregates`]), and a total missing there is an
 //! error; a client, which reads none, does not judge a rule reading one.
@@ -101,11 +104,16 @@
 //! stored schema whenever the contract is loaded.
 
 mod aggregate;
+mod permission_condition;
 #[cfg(test)]
 mod tests;
+pub(in crate::data_contract::document_type) mod typed;
+
+pub(in crate::data_contract) use permission_condition::parse_permission_condition;
 
 use crate::block::block_info::BlockInfo;
 use crate::consensus::basic::document::PropertyConstraintViolation;
+use crate::data_contract::document_type::permissions::ACTOR_ID;
 use crate::data_contract::document_type::property::is_referenced_system_agreement_property;
 use crate::data_contract::document_type::property_names;
 use crate::data_contract::errors::DataContractError;
@@ -117,13 +125,14 @@ use crate::document::property_names::{
 };
 use crate::document::{Document, DocumentV0Getters, INITIAL_REVISION};
 use crate::prelude::{BlockHeight, CoreBlockHeight, Revision, TimestampMillis};
+use crate::ProtocolError;
 use bincode::{Decode, DecodeUntrusted, Encode};
 use platform_value::btreemap_extensions::BTreeValueMapPathHelper;
-use platform_value::string_encoding::Encoding;
 use platform_value::{Identifier, Value, ValueMapHelper};
 use platform_version::version::PlatformVersion;
 use serde::{Serialize, Serializer};
 use std::borrow::Cow;
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use std::ops::ControlFlow;
@@ -375,6 +384,77 @@ fn with_reserved_entry(
     Value::Map(entries)
 }
 
+/// The elements a `contains` looks among: those of the array at the dotted path
+/// `array` in `data`, none when `data` leaves it out or holds anything else
+/// there.
+fn contained_elements<'a>(data: &'a Value, array: &'a str) -> &'a [Value] {
+    match data.get_optional_value_at_path(array) {
+        Ok(Some(Value::Array(elements))) => elements.as_slice(),
+        _ => &[],
+    }
+}
+
+/// The list elements judging `condition` against `data` may look through
+/// ([`PropertyConstraint::list_elements_read`]), for a condition judged on its
+/// own: the `when` of an `immutable` entry or of a permission rule, and a
+/// type's `retractedWhen`. Versioned with the counts of the rules a write is
+/// judged against (`DocumentTypeV0Methods::property_constraint_list_reads`):
+/// 0 wherever no write is charged for them, at every protocol version before 16.
+///
+/// Every element of an array counts, however many it holds: a `retractedWhen` is
+/// judged before the schema of the document it reads is checked, so the array
+/// may hold more than a typed array may.
+pub fn condition_list_reads(
+    condition: &PropertyConstraint,
+    data: &Value,
+    platform_version: &PlatformVersion,
+) -> Result<u64, ProtocolError> {
+    match platform_version
+        .dpp
+        .contract_versions
+        .document_type_versions
+        .methods
+        .property_constraint_list_reads
+    {
+        None => Ok(0),
+        Some(0) => Ok(condition.list_elements_read(data, u64::MAX)),
+        Some(version) => Err(ProtocolError::UnknownVersionMismatch {
+            method: "condition_list_reads".to_string(),
+            known_versions: vec![0],
+            received: version,
+        }),
+    }
+}
+
+/// The most list elements judging `condition` may look through on a document
+/// that is stored or passed its schema check, whatever it holds: for every
+/// `contains`, the most elements a typed array may hold
+/// (`SystemLimits::max_typed_array_items`). What check tx reserves for a
+/// condition judged on state it does not read. Versioned with
+/// [`condition_list_reads`], and 0 wherever that is.
+pub fn most_condition_list_reads(
+    condition: &PropertyConstraint,
+    platform_version: &PlatformVersion,
+) -> Result<u64, ProtocolError> {
+    match platform_version
+        .dpp
+        .contract_versions
+        .document_type_versions
+        .methods
+        .property_constraint_list_reads
+    {
+        None => Ok(0),
+        Some(0) => Ok(condition.contains_count().saturating_mul(u64::from(
+            platform_version.system_limits.max_typed_array_items,
+        ))),
+        Some(version) => Err(ProtocolError::UnknownVersionMismatch {
+            method: "most_condition_list_reads".to_string(),
+            known_versions: vec![0],
+            received: version,
+        }),
+    }
+}
+
 /// Whether `text` spells `identifier` in base58, as a constant compared with an
 /// identifier is written: decoded in place, 32 bytes exactly.
 pub(crate) fn spells_identifier(text: &str, identifier: &[u8; 32]) -> bool {
@@ -410,6 +490,99 @@ fn spelled_by(value: &Value, constant: &str) -> bool {
         value => value
             .as_bytes_slice()
             .is_ok_and(|bytes| spells_bytes(constant, bytes)),
+    }
+}
+
+/// A string constant a `contains` looks for among the values of a referenced
+/// document, read once for the whole list: the identifier and the bytes the
+/// constant spells are each decoded the first time an element of that kind is
+/// met, and every element after it is compared with them.
+///
+/// [`Self::spells`] answers as [`spelled_by`] does for every value and every
+/// constant: [`spells_identifier`] holds exactly when the constant decodes
+/// from base58 to 32 bytes that are the identifier, and [`spells_bytes`]
+/// exactly when it decodes from hex, in either case, to the bytes.
+struct SpelledConstant<'a> {
+    text: &'a str,
+    identifier: OnceCell<Option<[u8; 32]>>,
+    bytes: OnceCell<Option<Vec<u8>>>,
+}
+
+impl<'a> SpelledConstant<'a> {
+    fn new(text: &'a str) -> Self {
+        SpelledConstant {
+            text,
+            identifier: OnceCell::new(),
+            bytes: OnceCell::new(),
+        }
+    }
+
+    /// Whether `value` is the one the constant spells ([`spelled_by`]).
+    fn spells(&self, value: &Value) -> bool {
+        match value {
+            Value::Text(text) => text == self.text,
+            Value::Identifier(identifier) => {
+                self.identifier
+                    .get_or_init(|| {
+                        let mut decoded = [0u8; 32];
+                        matches!(bs58::decode(self.text).onto(&mut decoded), Ok(32))
+                            .then_some(decoded)
+                    })
+                    .as_ref()
+                    == Some(identifier)
+            }
+            value => value.as_bytes_slice().is_ok_and(|bytes| {
+                self.bytes
+                    .get_or_init(|| hex::decode(self.text).ok())
+                    .as_deref()
+                    == Some(bytes)
+            }),
+        }
+    }
+}
+
+/// An identifier a `contains` looks for among an array's elements, compared
+/// with each element as the element is held, without building an identifier
+/// out of it.
+///
+/// [`Self::is`] answers as `element.to_identifier().ok() == Some(identifier)`
+/// does for every element. A string is an identifier's exactly when it is the
+/// identifier's base58 form: decoding gives one zero byte for each leading `1`
+/// and the shortest bytes of the number the other characters write, so no two
+/// strings decode to the same bytes, and encoding gives that one string back.
+/// The form is written once, the first time a string is met.
+struct IdentifierNeedle<'a> {
+    bytes: &'a [u8; 32],
+    base58: OnceCell<String>,
+}
+
+impl<'a> IdentifierNeedle<'a> {
+    fn new(bytes: &'a [u8; 32]) -> Self {
+        IdentifierNeedle {
+            bytes,
+            base58: OnceCell::new(),
+        }
+    }
+
+    /// Whether `element` holds the identifier.
+    fn is(&self, element: &Value) -> bool {
+        match element {
+            Value::Identifier(bytes) | Value::Bytes32(bytes) => bytes == self.bytes,
+            Value::Bytes(bytes) => bytes.as_slice() == self.bytes,
+            Value::Array(items) => {
+                items.len() == self.bytes.len()
+                    && items
+                        .iter()
+                        .zip(self.bytes)
+                        .all(|(item, byte)| item.to_integer::<u8>().ok() == Some(*byte))
+            }
+            Value::Text(text) => {
+                text == self
+                    .base58
+                    .get_or_init(|| bs58::encode(self.bytes).into_string())
+            }
+            _ => false,
+        }
     }
 }
 
@@ -671,11 +844,13 @@ impl SystemRead {
 /// The system values of the document version a rule is judged against: its
 /// owner, which `$ownerId` reads, the times and heights [`SystemProperty`]
 /// names and its revision, and what a rule reads beyond the document: the
-/// totals of other documents and the stored version the write replaces.
+/// totals of other documents, the stored version the write replaces and the
+/// identity signing the write, which `$actorId` reads.
 /// Consensus passes every one the document type records; a client passes
 /// those it knows. `$ownerId` equals no identifier when the owner is unknown,
 /// and [`PropertyConstraint::violation`] does not judge a rule reading a time,
-/// a height, a revision, an aggregate or a stored version it is not given.
+/// a height, a revision, an aggregate, a stored version or the actor it is not
+/// given.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct DocumentSystemValues {
     pub owner_id: Option<Identifier>,
@@ -695,11 +870,11 @@ pub struct DocumentSystemValues {
     /// no state: a rule reading a total is then not judged. Consensus reads
     /// every total the rules judging the write read ([`Self::consensus`]).
     pub aggregates: Option<BTreeMap<AggregateRead, i128>>,
-    /// Whether consensus judges the write, and so gives every total and the
-    /// stored version the rules judging it read: one missing is then a fault in
-    /// the code building the write, which the judging reports as an error
-    /// rather than skip the rule ([`PropertyConstraint::unread_aggregate`],
-    /// [`PropertyConstraint::unread_stored_version`]). `false` for a client,
+    /// Whether consensus judges the write, and so gives every total, the
+    /// stored version and the actor the rules judging it read: one missing is
+    /// then a fault in the code building the write, which the judging reports as
+    /// an error rather than skip the rule ([`PropertyConstraint::unread_aggregate`],
+    /// [`PropertyConstraint::unread_stored_version`], [`PropertyConstraint::unread_actor`]). `false` for a client,
     /// which skips a rule reading what it does not know, a property generated
     /// from state that the document leaves out among them
     /// (`DocumentTypeBasicMethods::validate_property_constraints`).
@@ -725,6 +900,18 @@ pub struct DocumentSystemValues {
     /// its verdict then. `None` for every other write, judged against every
     /// rule.
     pub changed_fields: Option<BTreeSet<String>>,
+    /// `$actorId`, the identity signing the write, which a rule parsed by
+    /// `parse_property_constraints` 2 may read. Consensus gives it on every write it judges but
+    /// one moderation decides ([`Self::decided_by_moderation`]); a client that does not know who
+    /// signs gives none, and a rule reading it is then not judged
+    /// ([`PropertyConstraint::violation`]).
+    pub actor_id: Option<Identifier>,
+    /// Whether moderation's own authority decides the write: a moderator's change of the fields
+    /// a document type keeps for its moderators, or a restore. Who may moderate is the
+    /// contract's moderation config's to say, not the type's rules', so no rule reading
+    /// `$actorId` is judged on such a write and `actor_id` is `None`. Every other rule is
+    /// judged as on any write.
+    pub decided_by_moderation: bool,
 }
 
 /// The stored version of the document a write replaces, as a rule reads it
@@ -864,10 +1051,10 @@ impl DocumentSystemValues {
     /// A document created by `owner_id` in the block `block_info` describes:
     /// its creation, last update and last transfer all at that block, as a
     /// create records every one its type requires, its first revision, which
-    /// a rule reads only on a type keeping one, and no stored version.
+    /// a rule reads only on a type keeping one, and no stored version. Its
+    /// owner signs the create, so is the actor a rule reads as `$actorId`.
     pub fn created_in_block(owner_id: Identifier, block_info: &BlockInfo) -> Self {
         DocumentSystemValues {
-            owner_id: Some(owner_id),
             created_at: Some(block_info.time_ms),
             updated_at: Some(block_info.time_ms),
             transferred_at: Some(block_info.time_ms),
@@ -877,12 +1064,21 @@ impl DocumentSystemValues {
             created_at_core_block_height: Some(block_info.core_height),
             updated_at_core_block_height: Some(block_info.core_height),
             transferred_at_core_block_height: Some(block_info.core_height),
+            ..Self::created_by(owner_id)
+        }
+    }
+
+    /// The create of a document owned by `owner_id` as far as it is known before its block:
+    /// a create is signed by the document's owner, so `owner_id` is both `$ownerId` and
+    /// `$actorId`, at the first revision and with no stored version. The times and heights are
+    /// the block's, so none is given; [`Self::owned_by`] names no actor.
+    pub fn created_by(owner_id: Identifier) -> Self {
+        DocumentSystemValues {
+            owner_id: Some(owner_id),
             revision: Some(INITIAL_REVISION),
-            aggregates: None,
-            consensus: false,
             stored: Some(StoredVersion::Absent),
-            changed_fields: None,
-            referenced_documents: false,
+            actor_id: Some(owner_id),
+            ..Default::default()
         }
     }
 
@@ -1043,7 +1239,7 @@ pub enum AggregateKind {
 pub enum AggregateBinding {
     /// The document's property at the dotted `path`; `kind` is how it
     /// compares, `None` for an integer. `EqualityKind::Bytes`, a byte array,
-    /// only under `parse_property_constraints` 1 (protocol version 15).
+    /// only from `parse_property_constraints` 1 (protocol version 15).
     Property {
         path: String,
         kind: Option<EqualityKind>,
@@ -1060,6 +1256,17 @@ pub enum AggregateBinding {
     /// `{ "const": ... }`: a string, or a base58 identifier where the key is
     /// an identifier.
     Constant(String),
+    /// `{ "in": path }`: any element of the document's typed array at the
+    /// dotted `path`, so that the total is over the documents whose key is one
+    /// of the list's distinct elements, and 0 for a list the document leaves
+    /// out or empties. `kind` is how an element compares, `None` for an
+    /// integer. Only from `parse_property_constraints` 1 (protocol version
+    /// 15), at most once in a filter, and never in a total of the declaring
+    /// type's own documents.
+    Elements {
+        path: String,
+        kind: Option<EqualityKind>,
+    },
 }
 
 /// A `countOf` or `sumOf` operand: the documents of the type
@@ -1104,6 +1311,16 @@ impl AggregateRead {
             .values()
             .any(|binding| *binding == AggregateBinding::Owner)
             || (self.of_own_type && self.filter.contains_key(OWNER_ID))
+    }
+
+    /// The typed array a key of the filter is matched by any element of
+    /// ([`AggregateBinding::Elements`]), by its dotted path: the read then
+    /// takes one total from state per distinct element of the list.
+    pub fn elements_path(&self) -> Option<&str> {
+        self.filter.values().find_map(|binding| match binding {
+            AggregateBinding::Elements { path, .. } => Some(path.as_str()),
+            _ => None,
+        })
     }
 
     /// The filter's keys when the total is over the type declaring the rule:
@@ -1368,17 +1585,34 @@ impl ConstraintExpression {
             // The properties of the document being written its filter reads
             ConstraintExpression::Aggregate(read) => {
                 for binding in read.filter.values() {
-                    if let AggregateBinding::Property { path, kind } = binding {
-                        let read = match kind {
-                            None => PropertyRead::Value,
-                            Some(EqualityKind::Text) => PropertyRead::Text,
-                            Some(EqualityKind::Identifier) => PropertyRead::Identifier,
-                            // Only from `parse_property_constraints` 1: before it the
-                            // parse reads a byte array here as an integer, which the
-                            // parsed type refuses
-                            Some(EqualityKind::Bytes) => PropertyRead::Bytes { extent: 0 },
-                        };
-                        visit(path, read)?;
+                    match binding {
+                        AggregateBinding::Property { path, kind } => {
+                            let read = match kind {
+                                None => PropertyRead::Value,
+                                Some(EqualityKind::Text) => PropertyRead::Text,
+                                Some(EqualityKind::Identifier) => PropertyRead::Identifier,
+                                // Only from `parse_property_constraints` 1: before it the
+                                // parse reads a byte array here as an integer, which the
+                                // parsed type refuses
+                                Some(EqualityKind::Bytes) => PropertyRead::Bytes { extent: 0 },
+                            };
+                            visit(path, read)?;
+                        }
+                        // Only from `parse_property_constraints` 1. A typed array of
+                        // byte arrays compares as nothing does, so its kind is `None`
+                        // and it is refused as an array without integer elements
+                        AggregateBinding::Elements { path, kind } => {
+                            let elements = match kind {
+                                Some(EqualityKind::Text) => ElementKind::Text,
+                                Some(EqualityKind::Identifier) => ElementKind::Identifier,
+                                None | Some(EqualityKind::Bytes) => ElementKind::Integer,
+                            };
+                            visit(path, PropertyRead::Elements(elements))?;
+                        }
+                        AggregateBinding::Owner
+                        | AggregateBinding::Id
+                        | AggregateBinding::Integer(_)
+                        | AggregateBinding::Constant(_) => {}
                     }
                 }
             }
@@ -1971,10 +2205,7 @@ impl PropertyConstraint {
                 (Some(bytes), Some(affix)) if position.holds_bytes(&bytes, &affix)
             )),
             PropertyConstraint::Contains { array, needle } => {
-                let elements = match data.get_optional_value_at_path(array) {
-                    Ok(Some(Value::Array(elements))) => elements.as_slice(),
-                    _ => &[],
-                };
+                let elements = contained_elements(data, array);
                 Ok(match needle {
                     ContainsNeedle::Integer(expression) => {
                         let value = expression.evaluate(data, system)?;
@@ -1983,13 +2214,17 @@ impl PropertyConstraint {
                         })
                     }
                     // Among the identifiers or byte arrays of a referenced
-                    // document as the constant spells them
+                    // document as the constant spells them, read once for the
+                    // list
                     ContainsNeedle::TextConstant(value) => {
-                        let referenced = array.starts_with(REFERENCED_DOCUMENT_PREFIX);
-                        elements.iter().any(|element| {
-                            element.as_text() == Some(value.as_str())
-                                || (referenced && spelled_by(element, value))
-                        })
+                        if array.starts_with(REFERENCED_DOCUMENT_PREFIX) {
+                            let constant = SpelledConstant::new(value);
+                            elements.iter().any(|element| constant.spells(element))
+                        } else {
+                            elements
+                                .iter()
+                                .any(|element| element.as_text() == Some(value.as_str()))
+                        }
                     }
                     ContainsNeedle::TextProperty(property) => {
                         property.value(data).is_some_and(|value| {
@@ -1998,14 +2233,16 @@ impl PropertyConstraint {
                                 .any(|element| element.as_text() == Some(value))
                         })
                     }
-                    ContainsNeedle::IdentifierConstant(value) => elements
-                        .iter()
-                        .any(|element| element.to_identifier().ok() == Some(*value)),
+                    // Each element is compared as it is held: none is copied,
+                    // collected or decoded
+                    ContainsNeedle::IdentifierConstant(value) => {
+                        let needle = IdentifierNeedle::new(value.as_bytes());
+                        elements.iter().any(|element| needle.is(element))
+                    }
                     ContainsNeedle::IdentifierProperty(path) => {
                         identifier_value(data, system, path).is_some_and(|value| {
-                            elements
-                                .iter()
-                                .any(|element| element.to_identifier().ok() == Some(value))
+                            let needle = IdentifierNeedle::new(value.as_bytes());
+                            elements.iter().any(|element| needle.is(element))
                         })
                     }
                 })
@@ -2049,10 +2286,13 @@ impl PropertyConstraint {
     /// Whether a write judging rules with `system` judges this one: a rule
     /// reading a referenced document only where `system` says the data holds
     /// the values it reads ([`DocumentSystemValues::referenced_documents`]), a
-    /// create or a replace once its references hold. Consensus reads no total
-    /// of a rule the write does not judge.
+    /// create or a replace once its references hold; a rule reading the actor
+    /// on every write but one moderation decides
+    /// ([`DocumentSystemValues::decided_by_moderation`]). Consensus reads no
+    /// total of a rule the write does not judge.
     pub fn is_judged_with(&self, system: &DocumentSystemValues) -> bool {
-        system.referenced_documents || !self.reads_referenced()
+        (system.referenced_documents || !self.reads_referenced())
+            && !(system.decided_by_moderation && self.reads_actor())
     }
 
     /// Why a document whose properties are `data` and whose system values are
@@ -2061,7 +2301,8 @@ impl PropertyConstraint {
     /// when the rule evaluates to false. A rule reading a system value
     /// `system` does not give is not judged: consensus gives every one the
     /// document type records, the only ones a rule may read, so only a client
-    /// that does not know one skips the rule. So is a rule reading the stored
+    /// that does not know one skips the rule. So is a rule reading the actor
+    /// `system` does not give, which consensus always gives. So is a rule reading the stored
     /// version when `system` does not say what it is
     /// ([`DocumentSystemValues::stored`]), and a rule reading an aggregate
     /// `system` does not give: consensus reads every one before judging the
@@ -2077,6 +2318,7 @@ impl PropertyConstraint {
     ) -> Option<PropertyConstraintViolation> {
         if !self.is_judged_with(system)
             || self.reads_system(&|read| system.read(read).is_none())
+            || (system.actor_id.is_none() && self.reads_actor())
             || (system.stored.is_none() && self.reads_stored())
             || self
                 .find_aggregate(&|read| {
@@ -2150,6 +2392,102 @@ impl PropertyConstraint {
         }
     }
 
+    /// The list elements judging the rule may look through for a document whose
+    /// properties are `data`: for every `contains` of the rule, the elements of
+    /// the array it looks in, as `data` holds it ([`Self::holds`] reads the same
+    /// array), one it leaves out holding none. Every `contains` counts, whether
+    /// or not the judging reaches it, so the count is the most it reads and is
+    /// known before the rule is judged: an `anyOf` that holds at its first
+    /// condition counts the `contains` of its others all the same.
+    ///
+    /// `data` is what the rule is judged against, with the stored version's
+    /// properties under [`STORED_DOCUMENT_KEY`] and the values of the documents
+    /// the type's references point at under [`REFERENCED_DOCUMENT_KEY`] where
+    /// the rule reads them, so a list of either counts as the document's own
+    /// does. What a document write is charged for
+    /// (`FeeDocumentValidationVersion::rule_list_credits_per_element`).
+    ///
+    /// An array counts at most `most_in_a_list` elements. Where a write is
+    /// charged before its schema is checked and the rule judged after it, that
+    /// is the most a typed array may hold
+    /// (`SystemLimits::max_typed_array_items`): a longer array is refused by the
+    /// check, so the rule never looks through it. Where the rule is judged
+    /// without that check before it, every element has to count (`u64::MAX`).
+    pub fn list_elements_read(&self, data: &Value, most_in_a_list: u64) -> u64 {
+        let mut elements = 0u64;
+        self.visit_contained_arrays(&mut |array| {
+            let in_the_list = contained_elements(data, array).len() as u64;
+            elements = elements.saturating_add(in_the_list.min(most_in_a_list));
+        });
+        elements
+    }
+
+    /// How many `contains` the rule holds, each of which may look through one
+    /// list ([`Self::list_elements_read`]): with the most elements an array may
+    /// hold, the most the rule may look through whatever the document.
+    pub fn contains_count(&self) -> u64 {
+        let mut count = 0u64;
+        self.visit_contained_arrays(&mut |_| count = count.saturating_add(1));
+        count
+    }
+
+    /// Whether the rule holds a `contains`, and so may look through a list
+    /// ([`Self::list_elements_read`]).
+    pub fn looks_through_a_list(&self) -> bool {
+        self.contains_count() > 0
+    }
+
+    /// Whether a `contains` of the rule looks through a list of a document a
+    /// reference of the type points at.
+    pub fn looks_through_a_referenced_list(&self) -> bool {
+        let mut referenced = false;
+        self.visit_contained_arrays(&mut |array| {
+            referenced |= array.starts_with(REFERENCED_DOCUMENT_PREFIX);
+        });
+        referenced
+    }
+
+    /// Visits the array each `contains` of the rule looks in, by its dotted
+    /// path, in declared order, a `contains` in a branch the judging may not
+    /// take included.
+    fn visit_contained_arrays<'a>(&'a self, visit: &mut dyn FnMut(&'a str)) {
+        match self {
+            PropertyConstraint::Contains { array, .. } => visit(array),
+            PropertyConstraint::AnyOf(conditions) | PropertyConstraint::AllOf(conditions) => {
+                for condition in conditions {
+                    condition.visit_contained_arrays(visit);
+                }
+            }
+            PropertyConstraint::Not(condition) | PropertyConstraint::NotIn(condition) => {
+                condition.visit_contained_arrays(visit)
+            }
+            PropertyConstraint::IfThen {
+                condition,
+                then,
+                otherwise,
+            } => {
+                condition.visit_contained_arrays(visit);
+                then.visit_contained_arrays(visit);
+                if let Some(otherwise) = otherwise {
+                    otherwise.visit_contained_arrays(visit);
+                }
+            }
+            // None of these looks through a list
+            PropertyConstraint::Compare { .. }
+            | PropertyConstraint::In { .. }
+            | PropertyConstraint::TextCompare { .. }
+            | PropertyConstraint::TextCompareProperties { .. }
+            | PropertyConstraint::TextIn { .. }
+            | PropertyConstraint::IdentifierCompare { .. }
+            | PropertyConstraint::IdentifierCompareProperties { .. }
+            | PropertyConstraint::IdentifierIn { .. }
+            | PropertyConstraint::TextAffix { .. }
+            | PropertyConstraint::BytesAffix { .. }
+            | PropertyConstraint::Present(_)
+            | PropertyConstraint::Absent(_) => {}
+        }
+    }
+
     /// The dotted paths of the properties the rule reads, in declared order, a
     /// path read twice listed twice.
     pub fn property_paths(&self) -> Vec<&str> {
@@ -2182,6 +2520,18 @@ impl PropertyConstraint {
             ControlFlow::Continue(())
         });
         reads
+    }
+
+    /// The properties of the document the rule reads, each with how it reads it, in declared
+    /// order: [`Self::own_property_reads`] without `$actorId` read as an identifier, which is
+    /// the identity signing the write ([`Self::reads_actor`]), not a value of the document.
+    /// What a client lists as the document fields a rule needs; registration checks the
+    /// operands as written, through [`Self::own_property_reads`].
+    pub fn document_property_reads(&self) -> Vec<(&str, PropertyRead)> {
+        self.own_property_reads()
+            .into_iter()
+            .filter(|(path, read)| !(*path == ACTOR_ID && *read == PropertyRead::Identifier))
+            .collect()
     }
 
     /// What the rule reads of the documents the type's references point at,
@@ -2217,6 +2567,25 @@ impl PropertyConstraint {
     pub fn reads_owner(&self) -> bool {
         self.compares_identifier(&is_owner_path)
             || self.find_aggregate(&AggregateRead::reads_owner).is_some()
+    }
+
+    /// Whether the rule compares `$actorId`, the identity signing the write, which only
+    /// `parse_property_constraints` 2 reads as an identifier: no document type registered
+    /// under an earlier generation holds a rule reading it.
+    pub fn reads_actor(&self) -> bool {
+        self.compares_identifier(&|path| path == ACTOR_ID)
+    }
+
+    /// Whether consensus judges the write ([`DocumentSystemValues::consensus`]) but `system`
+    /// does not give the actor while the rule reads it. Every write consensus judges gives the
+    /// identity signing it, but one moderation decides
+    /// ([`DocumentSystemValues::decided_by_moderation`]), whose rules reading the actor are not
+    /// judged, so one missing is a fault in the code building the write, not a rule to skip.
+    pub fn unread_actor(&self, system: &DocumentSystemValues) -> bool {
+        system.consensus
+            && !system.decided_by_moderation
+            && system.actor_id.is_none()
+            && self.reads_actor()
     }
 
     /// Whether the rule reads the stored version of the document the write
@@ -2290,10 +2659,15 @@ impl PropertyConstraint {
     /// Whether a write changing the top-level properties `fields` of a stored
     /// document, `$revision`, and nothing else a rule reads (a moderator's
     /// change of its fields) can break the rule: it reads one of `fields`,
-    /// directly or through `$old.`, `$revision` of either version, or a total,
-    /// which may have moved since the document was last written.
+    /// directly or through `$old.`, `$revision` of either version, a total,
+    /// which may have moved since the document was last written, or the actor,
+    /// who signs this write and not the one the document was judged on. A
+    /// moderator's change is decided by moderation, which gives no actor
+    /// ([`DocumentSystemValues::decided_by_moderation`]), so a rule reading it is
+    /// then not judged.
     pub fn reads_changed_fields(&self, fields: &BTreeSet<String>) -> bool {
-        self.find_aggregate(&|_| true).is_some()
+        self.reads_actor()
+            || self.find_aggregate(&|_| true).is_some()
             || self.reads_system(&|read| read.value == SystemValue::Revision)
             || self.reads_property(&|path| {
                 let path = either_version_path(path);
@@ -2439,8 +2813,15 @@ impl PropertyConstraint {
     /// restore, it reads a total. Such a write changes those and no property,
     /// so a rule reading none of them held when the document was last written
     /// and still does: one comparing properties with their stored values only
-    /// would compare each with itself.
+    /// would compare each with itself. A rule reading the actor can break on any
+    /// of them: the identity signing this write is not the one the document was
+    /// judged on. A restore is decided by moderation, which gives no actor
+    /// ([`DocumentSystemValues::decided_by_moderation`]), so such a rule is then
+    /// not judged.
     pub fn reads_change(&self, change: SystemChange) -> bool {
+        if self.reads_actor() {
+            return true;
+        }
         match change {
             SystemChange::Restore => self.find_aggregate(&|_| true).is_some(),
             SystemChange::Transfer | SystemChange::PriceUpdate => {
@@ -2965,7 +3346,69 @@ fn aggregate_binding_kind(
         .parse_property_constraints
     {
         None | Some(0) => Ok(kind.filter(|kind| *kind != EqualityKind::Bytes)),
-        Some(1) => Ok(kind),
+        Some(1) | Some(2) => Ok(kind),
+        Some(version) => Err(format!(
+            "is parsed under parse_property_constraints version {version}, which is not \
+             supported"
+        )),
+    }
+}
+
+/// Whether a `countOf` or `sumOf` filter may match a key by any element of a typed array of
+/// the document, `{ "in": path }` ([`AggregateBinding::Elements`]). Versioned on
+/// `parse_property_constraints`: from 1 (protocol version 15) only. Before it the object is
+/// no value a filter takes, and is refused as any other is.
+fn aggregate_elements_parsed(context: &ParseContext) -> Result<bool, String> {
+    match context
+        .platform_version
+        .dpp
+        .contract_versions
+        .document_type_versions
+        .schema
+        .parse_property_constraints
+    {
+        None | Some(0) => Ok(false),
+        Some(1) | Some(2) => Ok(true),
+        Some(version) => Err(format!(
+            "is parsed under parse_property_constraints version {version}, which is not \
+             supported"
+        )),
+    }
+}
+
+/// The refusal of a value no `countOf` or `sumOf` filter takes at `key`, naming what one
+/// takes under the `parse_property_constraints` version parsing it.
+fn aggregate_binding_error(at: &str, key: &str, context: &ParseContext) -> Result<String, String> {
+    Ok(if aggregate_elements_parsed(context)? {
+        format!(
+            "at {at}.{key} must be a property path of the document, $ownerId, $id, an integer, \
+             a {{ \"const\": ... }} string or base58 identifier, or {{ \"in\": path }} naming a \
+             typed array of the document"
+        )
+    } else {
+        format!(
+            "at {at}.{key} must be a property path of the document, $ownerId, $id, an integer \
+             or a {{ \"const\": ... }} string or base58 identifier"
+        )
+    })
+}
+
+/// Whether a condition reads `$actorId`, the identity signing the write, as an identifier
+/// operand. Versioned on `parse_property_constraints`: from 2 (protocol version 16) only.
+/// Before it the name is no system value: a condition naming it reads a property
+/// `$actorId`, which no document type has, and registration refuses it.
+pub(in crate::data_contract) fn actor_operand_parsed(
+    platform_version: &PlatformVersion,
+) -> Result<bool, String> {
+    match platform_version
+        .dpp
+        .contract_versions
+        .document_type_versions
+        .schema
+        .parse_property_constraints
+    {
+        None | Some(0) | Some(1) => Ok(false),
+        Some(2) => Ok(true),
         Some(version) => Err(format!(
             "is parsed under parse_property_constraints version {version}, which is not \
              supported"
@@ -2975,21 +3418,44 @@ fn aggregate_binding_kind(
 
 /// What the parse of one document type's rules knows of the type: its name,
 /// which tells an aggregate of the type's own documents from one of another
-/// type's, and `property_kind` ([`parse_property_constraints`]); and the
-/// platform version, whose `parse_property_constraints` selects the grammar's
+/// type's, and `property_kind` ([`parse_property_constraints`]); whether the
+/// grammar reads the actor ([`actor_operand_parsed`]); and the platform
+/// version, whose `parse_property_constraints` selects the grammar's
 /// versioned parts ([`aggregate_binding_kind`]).
 struct ParseContext<'a> {
     document_type_name: &'a str,
     property_kind: &'a dyn Fn(&str) -> Option<EqualityKind>,
+    reads_the_actor: bool,
     platform_version: &'a PlatformVersion,
 }
 
-impl ParseContext<'_> {
+impl<'a> ParseContext<'a> {
+    /// The context of a parse of the rules of the document type `document_type_name` under
+    /// `platform_version`; an error names a `parse_property_constraints` version the parse does
+    /// not support.
+    fn new(
+        document_type_name: &'a str,
+        property_kind: &'a dyn Fn(&str) -> Option<EqualityKind>,
+        platform_version: &'a PlatformVersion,
+    ) -> Result<Self, String> {
+        Ok(ParseContext {
+            document_type_name,
+            property_kind,
+            reads_the_actor: actor_operand_parsed(platform_version)?,
+            platform_version,
+        })
+    }
+
     /// How a bare path compares: `$ownerId` and `$old.$ownerId` as
-    /// identifiers, and a property, of either version, as `property_kind`
-    /// says of its path in the type.
+    /// identifiers; `$actorId` too where the grammar reads the actor, also
+    /// through `$old.`, which the reads checked at registration refuse, since no
+    /// stored version holds who signs a later write; and a property, of either
+    /// version, as `property_kind` says of its path in the type.
     fn kind_of(&self, path: &str) -> Option<EqualityKind> {
         if is_owner_path(path) {
+            return Some(EqualityKind::Identifier);
+        }
+        if self.reads_the_actor && either_version_path(path) == ACTOR_ID {
             return Some(EqualityKind::Identifier);
         }
         (self.property_kind)(either_version_path(path))
@@ -3104,11 +3570,8 @@ fn parse_named_rules(
         ));
     }
 
-    let context = ParseContext {
-        document_type_name,
-        property_kind,
-        platform_version,
-    };
+    let context = ParseContext::new(document_type_name, property_kind, platform_version)
+        .map_err(structure_error)?;
     let mut constraints = BTreeMap::new();
     for (name, rule) in rules {
         let Some(name) = name.as_text().filter(|name| is_rule_name(name)) else {
@@ -3141,11 +3604,7 @@ pub fn parse_property_constraint_condition(
     property_kind: &dyn Fn(&str) -> Option<EqualityKind>,
     platform_version: &PlatformVersion,
 ) -> Result<PropertyConstraint, String> {
-    let context = ParseContext {
-        document_type_name,
-        property_kind,
-        platform_version,
-    };
+    let context = ParseContext::new(document_type_name, property_kind, platform_version)?;
     parse_condition(condition, &mut String::new(), 0, &context)
 }
 
@@ -3259,7 +3718,7 @@ fn side_kinds(
 
 /// Whether `name` can name a rule: 1 to 64 letters, digits or underscores, as
 /// a property name.
-fn is_rule_name(name: &str) -> bool {
+pub(in crate::data_contract) fn is_rule_name(name: &str) -> bool {
     (1..=64).contains(&name.len())
         && name
             .bytes()
@@ -3802,7 +4261,7 @@ fn identifier_constant(value: &Value, at: &str) -> Result<Identifier, String> {
     let Some(text) = value.as_text() else {
         return Err(format!("at {at} must be an identifier, written base58"));
     };
-    Identifier::from_string(text, Encoding::Base58).map_err(|_| {
+    Identifier::from_base58_text(text).ok_or_else(|| {
         format!("at {at} holds \"{text}\", which is not a base58 identifier of 32 bytes")
     })
 }
@@ -4363,13 +4822,28 @@ fn parse_aggregate(
                     Some((CONST, Value::Text(constant))) => {
                         AggregateBinding::Constant(constant.clone())
                     }
-                    _ => {
-                        return Err(format!(
-                            "at {at}.{key} must be a property path of the document, $ownerId, \
-                             $id, an integer or a {{ \"const\": ... }} string or base58 \
-                             identifier"
-                        ))
+                    Some((IN, Value::Text(path))) if aggregate_elements_parsed(context)? => {
+                        if path.is_empty() || path.starts_with('$') {
+                            return Err(format!(
+                                "at {at}.{key} takes any element of \"{path}\", but an \"in\" \
+                                 names a typed array property of the document being written"
+                            ));
+                        }
+                        if bindings
+                            .values()
+                            .any(|bound| matches!(bound, AggregateBinding::Elements { .. }))
+                        {
+                            return Err(format!(
+                                "at {at} matches two keys by the elements of an array, but a \
+                                 total takes one \"in\""
+                            ));
+                        }
+                        AggregateBinding::Elements {
+                            kind: (context.property_kind)(path),
+                            path: path.clone(),
+                        }
                     }
+                    _ => return Err(aggregate_binding_error(at, key, context)?),
                 },
             };
             if bindings.insert(key.to_string(), binding).is_some() {
@@ -4475,6 +4949,9 @@ fn is_owner_path(path: &str) -> bool {
 fn identifier_value(data: &Value, system: &DocumentSystemValues, path: &str) -> Option<Identifier> {
     if path == OWNER_ID {
         return system.owner_id;
+    }
+    if path == ACTOR_ID {
+        return system.actor_id;
     }
     if path == STORED_OWNER_ID {
         return system.stored_owner_id();

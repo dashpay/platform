@@ -2,12 +2,17 @@ use crate::abci::handler::error::consensus::AbciResponseInfoGetter;
 use crate::abci::handler::error::HandlerError;
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
-use crate::metrics::{LABEL_ABCI_RESPONSE_CODE, LABEL_CHECK_TX_MODE, LABEL_STATE_TRANSITION_NAME};
+use crate::execution::check_tx::CheckTxInput;
+use crate::metrics::{
+    check_tx_proof_admission_refused, LABEL_ABCI_RESPONSE_CODE, LABEL_CHECK_TX_MODE,
+    LABEL_STATE_TRANSITION_NAME,
+};
 use crate::platform_types::platform::{Platform, PlatformRef};
 use crate::platform_types::platform_state::PlatformStateV0Methods;
 use crate::rpc::core::CoreRPCLike;
 use dpp::consensus::codes::ErrorWithCode;
 use dpp::fee::SignedCredits;
+use dpp::state_transition::split_form::RawStateTransition;
 use dpp::util::hash::hash_single;
 use metrics::Label;
 use tenderdash_abci::proto::abci as proto;
@@ -33,10 +38,18 @@ where
 
     let platform_version = platform_state.current_platform_version()?;
 
-    let proto::RequestCheckTx { tx, r#type } = request;
+    let proto::RequestCheckTx {
+        tx,
+        r#type,
+        witness,
+    } = request;
 
+    let raw = RawStateTransition {
+        transaction: tx,
+        witness: Some(witness),
+    };
     let validation_result = platform.check_tx(
-        tx.as_slice(),
+        CheckTxInput::Pair(&raw),
         r#type.try_into()?,
         &platform_ref,
         platform_version,
@@ -56,18 +69,17 @@ where
             let (code, info) = if let Some(consensus_error) = first_consensus_error {
                 (
                     consensus_error.code(),
-                    consensus_error.response_info_for_version(platform_version)?,
+                    consensus_error.response_info_with_item_index(
+                        check_tx_result.item_index,
+                        platform_version,
+                    )?,
                 )
             } else {
                 // If there are no execution errors the code will be 0
                 (0, "".to_string())
             };
 
-            let gas_wanted = check_tx_result
-                .fee_result
-                .as_ref()
-                .map(|fee_result| fee_result.total_base_fee())
-                .unwrap_or_default();
+            let gas_wanted = check_tx_result.gas_wanted;
 
             // Todo: IMPORTANT We need tenderdash to support multiple senders
             let first_unique_identifier = check_tx_result
@@ -148,21 +160,53 @@ where
             })
         })
         .or_else(|error| {
-            if matches!(
-                error,
-                Error::Execution(ExecutionError::CheckTxProofVerificationBusy)
-            ) {
-                return Err(error);
+            match &error {
+                Error::Execution(ExecutionError::CheckTxProofVerificationBusy) => {
+                    check_tx_proof_admission_refused("busy");
+                    if tracing::enabled!(tracing::Level::DEBUG) {
+                        let st_hash = hex::encode(hash_single(&raw.transaction));
+                        tracing::debug!(
+                            st_hash,
+                            check_tx_mode = r#type,
+                            reason = "busy",
+                            "Refused CheckTx proof admission ({}): busy",
+                            st_hash
+                        );
+                    }
+                    return Err(error);
+                }
+                Error::Execution(ExecutionError::CheckTxIdentityNonceCooldown {
+                    retry_after_secs,
+                    started,
+                    previously_verified,
+                }) => {
+                    check_tx_proof_admission_refused("cooldown");
+                    if tracing::enabled!(tracing::Level::DEBUG) {
+                        let st_hash = hex::encode(hash_single(&raw.transaction));
+                        tracing::debug!(
+                            st_hash,
+                            check_tx_mode = r#type,
+                            reason = "cooldown",
+                            retry_after_secs,
+                            started,
+                            previously_verified,
+                            "Refused CheckTx proof admission ({}): cooldown",
+                            st_hash
+                        );
+                    }
+                    return Err(error);
+                }
+                _ => {}
             }
 
             let handler_error = HandlerError::Internal(error.to_string());
 
             if tracing::enabled!(tracing::Level::ERROR) {
-                let st_hash = hex::encode(hash_single(&tx));
+                let st_hash = hex::encode(hash_single(&raw.transaction));
 
                 tracing::error!(
                     ?error,
-                    st = hex::encode(tx),
+                    st = hex::encode(&raw.transaction),
                     st_hash,
                     check_tx_mode = r#type,
                     "Failed to check state transition ({}): {}",
@@ -188,16 +232,34 @@ mod tests {
     use super::*;
     use crate::abci::app::error_into_status;
     use crate::execution::validation::state_transition::test_helpers::{
-        create_dummy_serialized_action, insert_anchor_into_state, set_pool_total_balance,
-        setup_platform,
+        create_dummy_serialized_action, dummy_transfer_fee, insert_anchor_into_state,
+        set_pool_total_balance, setup_platform,
     };
     use crate::rpc::core::MockCoreRPCLike;
-    use crate::test::helpers::setup::TestPlatformBuilder;
+    use crate::test::helpers::setup::{TempPlatform, TestPlatformBuilder};
+    use dpp::block::block_info::BlockInfo;
+    use dpp::dash_to_credits;
+    use dpp::data_contract::accessors::v0::DataContractV0Getters;
+    use dpp::document::{Document, DocumentV0};
+    use dpp::identity::accessors::IdentityGettersV0;
+    use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+    use dpp::identity::{Identity, IdentityPublicKey, IdentityV0, KeyType, Purpose, SecurityLevel};
+    use dpp::platform_value::Value;
     use dpp::serialization::PlatformSerializable;
+    use dpp::state_transition::batch_transition::methods::v0::DocumentsBatchTransitionMethodsV0;
+    use dpp::state_transition::batch_transition::BatchTransition;
+    use dpp::state_transition::shield_from_identity_transition::methods::ShieldFromIdentityTransitionMethodsV0;
+    use dpp::state_transition::shield_from_identity_transition::ShieldFromIdentityTransition;
     use dpp::state_transition::shielded_transfer_transition::v0::ShieldedTransferTransitionV0;
     use dpp::state_transition::shielded_transfer_transition::ShieldedTransferTransition;
     use dpp::state_transition::StateTransition;
+    use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
     use dpp::version::PlatformVersion;
+    use rand::rngs::StdRng;
+    use rand::SeedableRng;
+    use simple_signer::signer::SimpleSigner;
+    use std::collections::{BTreeMap, HashMap};
+    use std::sync::{Arc, Mutex};
     use tenderdash_abci::proto::tonic;
 
     /// Exercises the early-return path in `check_tx` where `r#type.try_into()?`
@@ -213,6 +275,7 @@ mod tests {
         let core_rpc = MockCoreRPCLike::new();
 
         let request = proto::RequestCheckTx {
+            witness: vec![],
             tx: vec![1, 2, 3],
             // Only 0 (New) and 1 (Recheck) are valid. 2 is rejected by TryFrom.
             r#type: 2,
@@ -244,6 +307,7 @@ mod tests {
 
         // Random garbage is guaranteed to fail state transition deserialization.
         let request = proto::RequestCheckTx {
+            witness: vec![],
             tx: vec![0xFF, 0xFE, 0xFD, 0xFC, 0xFB, 0xFA],
             r#type: 0,
         };
@@ -272,6 +336,7 @@ mod tests {
         let core_rpc = MockCoreRPCLike::new();
 
         let request = proto::RequestCheckTx {
+            witness: vec![],
             tx: vec![0x00, 0x01, 0x02, 0x03],
             r#type: 1, // Recheck
         };
@@ -294,6 +359,7 @@ mod tests {
         let core_rpc = MockCoreRPCLike::new();
 
         let request = proto::RequestCheckTx {
+            witness: vec![],
             tx: vec![],
             r#type: 0,
         };
@@ -312,8 +378,7 @@ mod tests {
         let anchor = [42; 32];
         insert_anchor_into_state(&platform, &anchor);
 
-        let fee = dpp::shielded::compute_minimum_shielded_fee(1, platform_version)
-            .expect("minimum shielded fee");
+        let fee = dummy_transfer_fee(1, platform_version);
         let transition = StateTransition::ShieldedTransfer(ShieldedTransferTransition::V0(
             ShieldedTransferTransitionV0 {
                 actions: vec![create_dummy_serialized_action()],
@@ -334,11 +399,408 @@ mod tests {
         let error = check_tx(
             &platform.platform,
             &MockCoreRPCLike::new(),
-            proto::RequestCheckTx { tx, r#type: 0 },
+            proto::RequestCheckTx {
+                tx,
+                r#type: 0,
+                witness: vec![],
+            },
         )
         .expect_err("handler must propagate retryable proof backpressure");
         let status = error_into_status(error);
 
         assert_eq!(status.code(), tonic::Code::ResourceExhausted);
+    }
+
+    fn build_dummy_shield_from_identity_tx(
+        platform: &mut TempPlatform<MockCoreRPCLike>,
+        platform_version: &PlatformVersion,
+    ) -> Vec<u8> {
+        let mut rng = StdRng::seed_from_u64(6991);
+        let mut signer = SimpleSigner::default();
+        let (auth_key, auth_priv) =
+            IdentityPublicKey::random_ecdsa_master_authentication_key_with_rng(
+                0,
+                &mut rng,
+                platform_version,
+            )
+            .expect("auth key");
+        let (transfer_key, transfer_priv) = IdentityPublicKey::random_key_with_known_attributes(
+            1,
+            &mut rng,
+            Purpose::TRANSFER,
+            SecurityLevel::CRITICAL,
+            KeyType::ECDSA_SECP256K1,
+            None,
+            platform_version,
+        )
+        .expect("transfer key");
+        signer.add_identity_public_key(auth_key.clone(), auth_priv);
+        signer.add_identity_public_key(transfer_key.clone(), transfer_priv);
+        let mut public_keys = BTreeMap::new();
+        public_keys.insert(auth_key.id(), auth_key);
+        public_keys.insert(transfer_key.id(), transfer_key);
+
+        let identity: Identity = IdentityV0 {
+            id: [91u8; 32].into(),
+            revision: 0,
+            balance: dash_to_credits!(1.0),
+            public_keys,
+        }
+        .into();
+
+        platform
+            .drive
+            .add_to_system_credits(identity.balance(), None, platform_version)
+            .expect("system credits");
+        platform
+            .drive
+            .add_new_identity(
+                identity.clone(),
+                false,
+                &BlockInfo::default(),
+                true,
+                None,
+                platform_version,
+            )
+            .expect("add identity");
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+        let transition = runtime
+            .block_on(
+                ShieldFromIdentityTransition::try_from_bundle_with_identity_signer(
+                    &identity,
+                    1_000,
+                    vec![create_dummy_serialized_action()],
+                    [42u8; 32],
+                    vec![7u8; 100],
+                    [0u8; 64],
+                    0,
+                    &signer,
+                    None,
+                    1,
+                    platform_version,
+                ),
+            )
+            .expect("signed shield from identity transition");
+        transition
+            .serialize_to_bytes()
+            .expect("serialize transition")
+    }
+
+    /// An `indexOnly` type stores no document to read by id, and up to protocol version 15 the
+    /// replace of one fails on that read. Clients tell this failure from a refusal by the code,
+    /// the missing consensus error and the message in `info`, so all three are pinned.
+    #[tokio::test]
+    async fn should_answer_a_replace_of_an_index_only_document_with_code_13_at_protocol_version_15()
+    {
+        let platform_version = PlatformVersion::get(15).expect("protocol version 15");
+        let platform = TestPlatformBuilder::new()
+            .with_initial_protocol_version(15)
+            .build_with_mock_rpc()
+            .set_genesis_state();
+        let mut rng = StdRng::seed_from_u64(1515);
+        let (key, private_key) =
+            IdentityPublicKey::random_ecdsa_critical_level_authentication_key_with_rng(
+                0,
+                &mut rng,
+                platform_version,
+            )
+            .expect("critical key");
+        let mut signer = SimpleSigner::default();
+        signer.add_identity_public_key(key.clone(), private_key);
+        let identity: Identity = IdentityV0 {
+            id: [92u8; 32].into(),
+            revision: 0,
+            balance: dash_to_credits!(1.0),
+            public_keys: BTreeMap::from([(key.id(), key.clone())]),
+        }
+        .into();
+        platform
+            .drive
+            .add_new_identity(
+                identity.clone(),
+                false,
+                &BlockInfo::default(),
+                true,
+                None,
+                platform_version,
+            )
+            .expect("add identity");
+
+        let contract = load_system_data_contract(SystemDataContract::AppConnect, platform_version)
+            .expect("app-connect contract");
+        let response = Document::V0(DocumentV0 {
+            id: [93u8; 32].into(),
+            owner_id: identity.id(),
+            properties: BTreeMap::from([
+                (
+                    "appEphemeralPubKeyHash".to_string(),
+                    Value::Bytes(vec![0x5A; 20]),
+                ),
+                (
+                    "walletEphemeralPubKey".to_string(),
+                    Value::Bytes(vec![0x7E; 33]),
+                ),
+                ("encryptedPayload".to_string(), Value::Bytes(vec![0xC7; 92])),
+            ]),
+            revision: Some(2),
+            ..Default::default()
+        });
+        let tx = BatchTransition::new_document_replacement_transition_from_document(
+            response,
+            contract
+                .document_type_for_name("loginKeyResponse")
+                .expect("loginKeyResponse type"),
+            &key,
+            1,
+            0,
+            None,
+            &signer,
+            platform_version,
+            None,
+        )
+        .await
+        .expect("replace transition")
+        .serialize_to_bytes()
+        .expect("serialize transition");
+
+        for check_tx_type in [0, 1] {
+            let response = check_tx(
+                &platform.platform,
+                &MockCoreRPCLike::new(),
+                proto::RequestCheckTx {
+                    tx: tx.clone(),
+                    r#type: check_tx_type,
+                    witness: vec![],
+                },
+            )
+            .expect("the failure is answered with a response");
+            assert_eq!(response.code, 13);
+            assert!(response.data.is_empty());
+            // CBOR of {"message": "storage: query: unsupported error: indexOnly documents cannot
+            // be fetched by id: there is no primary-key tree; query through one of the type's
+            // indexes"}
+            assert_eq!(
+                response.info,
+                "oWdtZXNzYWdleJVzdG9yYWdlOiBxdWVyeTogdW5zdXBwb3J0ZWQgZXJyb3I6IGluZGV4T25seSBkb2N1\
+                 bWVudHMgY2Fubm90IGJlIGZldGNoZWQgYnkgaWQ6IHRoZXJlIGlzIG5vIHByaW1hcnkta2V5IHRyZWU7\
+                 IHF1ZXJ5IHRocm91Z2ggb25lIG9mIHRoZSB0eXBlJ3MgaW5kZXhlcw=="
+            );
+        }
+    }
+
+    #[test]
+    fn should_return_a_cooldown_as_a_status_and_never_a_response_code() {
+        let platform_version = PlatformVersion::latest();
+        let mut platform = setup_platform();
+        let tx = build_dummy_shield_from_identity_tx(&mut platform, platform_version);
+        let core_rpc = MockCoreRPCLike::new();
+
+        let first = check_tx(
+            &platform.platform,
+            &core_rpc,
+            proto::RequestCheckTx {
+                tx: tx.clone(),
+                r#type: 0,
+                witness: vec![],
+            },
+        )
+        .expect("first check_tx produces consensus error response");
+        assert_eq!(first.code, 40902);
+
+        let error = check_tx(
+            &platform.platform,
+            &core_rpc,
+            proto::RequestCheckTx {
+                tx,
+                r#type: 0,
+                witness: vec![],
+            },
+        )
+        .expect_err(
+            "cooldown refusal must propagate as Err and never become a ResponseCheckTx code",
+        );
+        assert!(matches!(
+            error,
+            Error::Execution(ExecutionError::CheckTxIdentityNonceCooldown { .. })
+        ));
+
+        let status = error_into_status(error);
+        assert_eq!(status.code(), tonic::Code::ResourceExhausted);
+        assert!(
+            status.message().contains("retry_after_secs="),
+            "expected retry_after_secs in status message, got: {}",
+            status.message()
+        );
+        assert!(
+            !status.message().contains("proof"),
+            "status message must not contain 'proof', got: {}",
+            status.message()
+        );
+    }
+
+    #[test]
+    fn should_count_proof_admission_refusals_by_reason() {
+        #[derive(Default)]
+        struct TestCounterRecorder {
+            counts: Mutex<HashMap<(String, Vec<(String, String)>), u64>>,
+        }
+
+        struct TestCounter {
+            key: (String, Vec<(String, String)>),
+            recorder: Arc<TestCounterRecorder>,
+        }
+
+        impl metrics::CounterFn for TestCounter {
+            fn increment(&self, value: u64) {
+                let mut counts = self.recorder.counts.lock().expect("counts lock");
+                *counts.entry(self.key.clone()).or_insert(0) += value;
+            }
+
+            fn absolute(&self, value: u64) {
+                let mut counts = self.recorder.counts.lock().expect("counts lock");
+                counts.insert(self.key.clone(), value);
+            }
+        }
+
+        struct RecorderHandle(Arc<TestCounterRecorder>);
+
+        impl metrics::Recorder for RecorderHandle {
+            fn describe_counter(
+                &self,
+                _key: metrics::KeyName,
+                _unit: Option<metrics::Unit>,
+                _description: metrics::SharedString,
+            ) {
+            }
+
+            fn describe_gauge(
+                &self,
+                _key: metrics::KeyName,
+                _unit: Option<metrics::Unit>,
+                _description: metrics::SharedString,
+            ) {
+            }
+
+            fn describe_histogram(
+                &self,
+                _key: metrics::KeyName,
+                _unit: Option<metrics::Unit>,
+                _description: metrics::SharedString,
+            ) {
+            }
+
+            fn register_counter(
+                &self,
+                key: &metrics::Key,
+                _metadata: &metrics::Metadata<'_>,
+            ) -> metrics::Counter {
+                let labels = key
+                    .labels()
+                    .map(|label| (label.key().to_string(), label.value().to_string()))
+                    .collect();
+                metrics::Counter::from_arc(Arc::new(TestCounter {
+                    key: (key.name().to_string(), labels),
+                    recorder: Arc::clone(&self.0),
+                }))
+            }
+
+            fn register_gauge(
+                &self,
+                _key: &metrics::Key,
+                _metadata: &metrics::Metadata<'_>,
+            ) -> metrics::Gauge {
+                metrics::Gauge::noop()
+            }
+
+            fn register_histogram(
+                &self,
+                _key: &metrics::Key,
+                _metadata: &metrics::Metadata<'_>,
+            ) -> metrics::Histogram {
+                metrics::Histogram::noop()
+            }
+        }
+
+        let platform_version = PlatformVersion::latest();
+        let mut platform = setup_platform();
+        set_pool_total_balance(&platform, 1_000_000_000);
+        let anchor = [42; 32];
+        insert_anchor_into_state(&platform, &anchor);
+        let shield_tx = build_dummy_shield_from_identity_tx(&mut platform, platform_version);
+
+        let fee = dummy_transfer_fee(1, platform_version);
+        let transfer_tx = StateTransition::ShieldedTransfer(ShieldedTransferTransition::V0(
+            ShieldedTransferTransitionV0 {
+                actions: vec![create_dummy_serialized_action()],
+                value_balance: fee,
+                anchor,
+                proof: vec![0; 100],
+                binding_signature: [0; 64],
+            },
+        ))
+        .serialize_to_bytes()
+        .expect("serialize transfer");
+
+        let core_rpc = MockCoreRPCLike::new();
+        let state = Arc::new(TestCounterRecorder::default());
+        let recorder = RecorderHandle(Arc::clone(&state));
+
+        metrics::with_local_recorder(&recorder, || {
+            // Trigger busy refusal by occupying all proof verification capacity.
+            let held = platform
+                .check_tx_proof_verifier
+                .try_acquire(usize::MAX)
+                .expect("occupy capacity");
+            let _ = check_tx(
+                &platform.platform,
+                &core_rpc,
+                proto::RequestCheckTx {
+                    tx: transfer_tx,
+                    r#type: 0,
+                    witness: vec![],
+                },
+            )
+            .expect_err("busy refusal");
+            drop(held);
+
+            // Trigger cooldown refusal via repeated ShieldFromIdentity at the same nonce.
+            let first = check_tx(
+                &platform.platform,
+                &core_rpc,
+                proto::RequestCheckTx {
+                    tx: shield_tx.clone(),
+                    r#type: 0,
+                    witness: vec![],
+                },
+            )
+            .expect("first attempt produces consensus error");
+            assert_eq!(first.code, 40902);
+            let _ = check_tx(
+                &platform.platform,
+                &core_rpc,
+                proto::RequestCheckTx {
+                    tx: shield_tx,
+                    r#type: 0,
+                    witness: vec![],
+                },
+            )
+            .expect_err("cooldown refusal");
+        });
+
+        let counts = state.counts.lock().expect("counts lock");
+        let busy_key = (
+            "check_tx_proof_admission_refusals_total".to_string(),
+            vec![("reason".to_string(), "busy".to_string())],
+        );
+        let cooldown_key = (
+            "check_tx_proof_admission_refusals_total".to_string(),
+            vec![("reason".to_string(), "cooldown".to_string())],
+        );
+        assert_eq!(counts.get(&busy_key).copied(), Some(1));
+        assert_eq!(counts.get(&cooldown_key).copied(), Some(1));
     }
 }

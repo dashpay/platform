@@ -20,12 +20,16 @@ Evo SDK provides a high-level, strongly-typed interface for interacting with [Da
 - [Document references (`refersTo`)](#document-references-refersto)
 - [Building a document create transition by hand](#building-a-document-create-transition-by-hand)
 - [Action fees (`actionFeeAgreement`)](#action-fees-actionfeeagreement)
+- [Fee shares (`feeShares`)](#fee-shares-feeshares)
 - [Immutable properties (`immutable`)](#immutable-properties-immutable)
 - [Property constraints (`propertyConstraints`)](#property-constraints-propertyconstraints)
 - [How a document type is stored (`documentTypeLayout`)](#how-a-document-type-is-stored-documenttypelayout)
 - [What a document costs (`documentCreateCost`)](#what-a-document-costs-documentcreatecost)
 - [Chained queries (provable semi-join)](#chained-queries-provable-semi-join)
 - [Composite queries (a page plus its sub-queries)](#composite-queries-a-page-plus-its-sub-queries)
+- [Keys bound to a contract (`contractKeys`)](#keys-bound-to-a-contract-contractkeys)
+- [Giving up a DPNS name](#giving-up-a-dpns-name)
+- [Subscribing to state transitions](#subscribing-to-state-transitions)
 - [Contributing](#contributing)
 - [License](#license)
 
@@ -66,7 +70,7 @@ console.log('Current epoch:', epoch.index);
 | `checkpoint` | `QuorumProofState` | built-in | Where proofs start from: a ChainLocked block you checked independently. Only valid with `verified: true`. |
 | `continuation` | `QuorumProofContinuation` | — | Where a previous session got to, saved from `sdk.verifiedContinuation()`. Exclusive with `checkpoint`; only valid with `verified: true`. |
 | `quorumRelays` | `string[]` | public quorum service | 1 to 8 relay base URLs serving `/proofs` (`https`, or `http` on loopback only). Only valid with `verified: true`. |
-| `proofs` | `boolean` | `true` | Setting to `false` disables proof requests where supported, but unproved mode is limited — several query paths (e.g. document fetches) force proofs regardless, and some query builders reject the unproved path. Mainly intended for mock/offline replay. |
+| `proofs` | `boolean` | `true` | With `false`, a read whose answer is taken from a proof is refused before anything is sent, in most cases with a `Config` error, and that is most reads: contracts, documents, tokens, groups, votes, balances and more. What still works are the reads that need no proof (such as `system.status()`, `system.currentQuorumsInfo()`, `epoch.finalizedInfos()` and `identities.fetchUnproved()`) and a few that ask for one regardless of this setting (such as `identities.contractKeys()`). Mainly intended for mock/offline replay. |
 | `version` | `number` | — | Pins the platform protocol version. When unset, the SDK follows the network's protocol version. |
 | `logs` | `string` | — | Tracing/log filter for the underlying Wasm SDK. Accepts simple levels (`'info'`, `'debug'`, …) or a full `EnvFilter` string. |
 | `settings` | `{ connectTimeoutMs?, timeoutMs?, retries?, banFailedAddress? }` | — | DAPI client transport settings. |
@@ -120,7 +124,7 @@ Static helpers are also exported:
 
 - `await EvoSDK.setLogLevel(filter)` — configure the underlying Wasm SDK's tracing globally.
 - `await EvoSDK.getLatestVersionNumber()` — return the latest Platform protocol version supported by the bundled Wasm SDK.
-- `sdk.version()` — the protocol version this SDK currently uses. Unpinned SDKs seed at a per-network floor (13 on mainnet, testnet and local; 14 on devnets) and ratchet upward from verified response metadata. On mainnet and testnet the Wasm SDK persists the learned version in `localStorage` under `dash-sdk.protocol-version.<network>` and seeds the next SDK with it, so the first proved request of a later page load already runs at the network's version. Passing `version` pins the SDK and disables both the ratchet and the persistence.
+- `sdk.version()` — the protocol version this SDK currently uses. Unpinned SDKs start at protocol version 14 on every network and ratchet upward from verified response metadata. On mainnet and testnet the Wasm SDK saves the learned version in `localStorage` under `dash-sdk.protocol-version.<network>`. On the next page load a saved version replaces the default only if this build knows it and it is above the default. A restored version can still be behind the network after an upgrade, until the next verified response raises it. A network still on protocol version 13 (a local one on an older release) needs `version: 13`: the default is above it and is never lowered. Passing `version` pins the SDK and disables both the ratchet and the persistence.
 - Data contracts fetched through the SDK are cached in the trusted or verified context and, on mainnet and testnet, persisted in `localStorage` under `dash-sdk.contracts.<network>` (`dash-sdk.contracts.<network>.verified` for a verified SDK, so it never starts from contracts proved with trusted keys). The next SDK seeds its cache from that store, so the first proved document query of a later page load needs no contract round trip. A document stamped with a newer `$contractVersion` than the cached contract drops the entry and refetches the contract; `removeCachedContract` clears both the cache and the stored copy.
 - `await EvoSDK.maxRankedLimit()` — the hard ceiling on a [ranked / having-range](#ranked-queries) `limit`.
 - `await EvoSDK.rankedAverageScale()` — the fixed-point divisor for the `avg` axis of a ranked / having-range result.
@@ -132,24 +136,179 @@ The SDK organises its API into domain-specific facades, each accessible as a pro
 
 | Facade | Description |
 |--------|-------------|
-| [`sdk.addresses`](src/addresses/facade.ts) | Query balances, transfer credits, withdraw to L1 |
+| [`sdk.addresses`](src/addresses/facade.ts) | Query balances and stored public keys, transfer credits, withdraw to L1 |
 | [`sdk.identities`](src/identities/facade.ts) | Fetch, create, update, and top up identities |
+| [`sdk.batch`](src/batch/facade.ts) | Sign, submit and resolve one ordered list of document, token and fee share actions |
 | [`sdk.documents`](src/documents/facade.ts) | Query, create, replace, delete, and transfer documents; aggregate `count` / `sum` / `average` over indexed fields; `ranked` top-K and `having` range queries over ranked indexes |
-| [`sdk.contracts`](src/contracts/facade.ts) | Fetch, publish, and update data contracts |
+| [`sdk.contracts`](src/contracts/facade.ts) | Fetch, publish, and update data contracts; moderate them; read and claim their fee pots; read, transfer, sell and buy their [fee shares](#fee-shares-feeshares) |
 | [`sdk.tokens`](src/tokens/facade.ts) | Mint, burn, transfer, freeze tokens and query balances |
-| [`sdk.dpns`](src/dpns/facade.ts) | Register and resolve Dash Platform names |
+| [`sdk.dpns`](src/dpns/facade.ts) | Register and resolve Dash Platform names; delete or tombstone a name its owner gives up |
 | [`sdk.epoch`](src/epoch/facade.ts) | Query epoch information and evonode proposed blocks |
+| [`sdk.events`](src/events/facade.ts) | Subscribe to committed state transitions that match filters, as an async iterable |
 | [`sdk.protocol`](src/protocol/facade.ts) | Protocol version upgrade state and voting |
 | [`sdk.stateTransitions`](src/state-transitions/facade.ts) | Broadcast and wait for state transitions |
 | [`sdk.system`](src/system/facade.ts) | System status, quorum info, and total credits |
 | [`sdk.group`](src/group/facade.ts) | Group membership, actions, and contested resources |
 | [`sdk.voting`](src/voting/facade.ts) | Contested resource vote states and polls |
-| [`sdk.shielded`](src/shielded/facade.ts) | Query shielded pool state, encrypted notes, anchors, and nullifier status |
+| [`sdk.shielded`](src/shielded/facade.ts) | Query shielded pool state, encrypted notes, anchors, and nullifier status. `encryptedNotes(startIndex, count)` reads from a multiple of 2048 only: see its documentation |
 | [`sdk.encryptedFor`](src/encrypted-for/facade.ts) | Encrypt and decrypt the byte properties a document type declares `encryptedFor`, for any contract |
 | [`sdk.moderationCharters`](src/moderation-charters/facade.ts) | Read a contract's seated charter, its team, proposals and join requests; build join and resignation requests |
 | [`sdk.decisionProposals`](src/decision-proposals/facade.ts) | Build, edit, list and read decision proposals; read their polls and vote on them as a masternode |
+| [`sdk.decisionProposals.multipleChoice`](src/decision-proposals/multiple-choice-facade.ts) | Build, edit, list and read multiple choice proposals and their choices; read the vote among the choices and vote in it as a masternode |
 
-A `wallet` namespace is also exported with utilities for BIP39 mnemonic generation and validation, BIP44/DIP9/DIP13 key derivation (path helpers included), extended-key conversion (`xprvToXpub`, `deriveChildPublicKey`), key-pair generation and import (`generateKeyPair`, `keyPairFromWif`, `keyPairFromHex`), public-key-to-address conversion, address validation, message signing, and Dashpay contact-key derivation. See [`src/wallet/functions.ts`](src/wallet/functions.ts) for the full list.
+A `wallet` namespace is also exported with utilities for BIP39 mnemonic generation and validation, BIP44/DIP9/DIP13 key derivation (path helpers included), extended-key conversion (`xprvToXpub`, `deriveChildPublicKey`), key-pair generation and import (`generateKeyPair`, `keyPairFromWif`, `keyPairFromHex`), public-key-to-address conversion, address validation, message signing, Dashpay contact-key derivation, and post-quantum identity keys from a BIP39 seed or mnemonic (`deriveIdentityKey`, `newIdentityKeys` for the keys a new identity registers: four post-quantum keys, and its two key exchange keys where the network has the key exchange contract, and `identitySignerFromSeed`; `identities.checkCreateKeys` and `identities.findFromSeed` check those keys at the network's protocol version and find the identities a seed registered). See [`src/wallet/functions.ts`](src/wallet/functions.ts) for the full list.
+
+## Atomic batches
+
+`sdk.batch.builder(options)` returns a `BatchBuilder`. Pass each action as a tagged
+`BatchItem`, or pass the entire array to `sdk.batch.build(items, options)`.
+The active protocol limits the count. On a network capped at one, the following
+two-item example fails before submission and neither operation is sent separately.
+
+```ts
+import { VerifiedBatchFinalState } from '@dashevo/evo-sdk';
+
+const intent = await sdk.batch.builder({ ownerId, balance, identityKey, signer })
+  .add({ type: 'documentCreate', document })
+  .add({ type: 'token', transition })
+  .build();
+
+await intent.submit();
+const wait = await intent.wait();
+if (wait.result instanceof VerifiedBatchFinalState) {
+  for (const item of wait.result.items) console.log(item.itemIndex, item.kind.type, item.entries);
+  console.log(wait.result.batchEntries);
+}
+console.log(wait.metadata.height, wait.guarantee, wait.ownerBalance, wait.executionProved);
+console.log(wait.receipt?.blockHeight, wait.receipt?.code, wait.receipt?.gasUsed);
+```
+
+Use a document with its original entropy for a create. Supply a `TokenTransition`
+with nonce `0n` for automatic assignment. Rust reserves the nonce ranges and signs.
+Keep the intent across timeouts. Wait again, resubmit the same signed bytes or
+call `resolveByHash()` to look for a verified receipt. Call `reconcileNonces()` to
+settle reservations against proved state and `free()` when finished with the intent.
+
+All four full-transition waits and `BatchIntent.wait()` return a
+`StateTransitionWaitResult`. Read the payload through `wait.result`, including
+`wait.result.items` for a merged batch. The optional `wait.ownerBalance` is in
+credits at `wait.metadata.height`. Check `wait.executionProved` for evidence
+from the state proof or a verified success receipt.
+
+A merged `VerifiedBatchFinalState` gives the affected state at `metadata.height`. Each
+`BatchItemResult` has its wire index, kind and entries. Shared entries appear in
+`batchEntries`. A value may reflect a later item. Unknown kinds use `type: 'other'`
+with the original numeric tag where available. Unknown keys retain their raw path
+and key. A single item keeps its ordinary proof under `result`.
+
+The `AffectedState` guarantee remains the same with or without a receipt.
+Only a verified receipt establishes inclusion and the execution code at its
+own block height. An absent receipt leaves merged execution unresolved.
+Strict `broadcastAndWait` and `waitForResponse` accept a result whose proof
+only authenticates the affected state (a merged snapshot, a balance transfer,
+an identity create or a document delete from protocol version 16, among others)
+only with a verified receipt carrying code zero. A verified nonzero code proves
+a paid refusal. A V1 transition refusal without a receipt leaves execution
+unresolved and raises
+`ExecutionNotProved`, except that `broadcastAndWait` still settles the refusal
+of a batch, a contract create or update, an identity update, a key limits
+update, a contract moderation or a contract fee claim when a proved block shows
+it. `broadcastAndWait` returns a proved refusal as Platform's verdict only for
+those kinds and leaves any other kind's unconfirmed: an asset-lock or
+address-funded flow cannot account for its charge, and a transfer or withdrawal
+of an identity's credits is a payment to reconcile. A node
+that reports it could not build the proof is a node failure: the wait asks
+another node. Check the original transaction before resubmitting. Use `waitForAffectedState` or
+`broadcastAndWaitForAffectedState` to accept a verified snapshot alone. From
+protocol version 16 every wait, a batch intent's included, uses V1 and asks for
+a receipt; below it, every wait uses V0.
+
+A refused write's `WasmSdkError` carries the verified receipt of the refusal
+as `refusalReceipt` when the SDK verified one: a quorum-signed block at
+`blockHeight` holds the exact transition sent, refused with the nonzero
+`code`, and `gasUsed` is the fee in credits that block's result records for
+it, what Platform charged for the refusal (storage, processing and archive
+fee, before storage refunds; any part of the processing fee the payer's
+balance could not cover is left out). The receipt settles nothing on its own:
+read `isResultUnconfirmed` first. When it is `true` the outcome is still
+unconfirmed, receipt or not, and the original operation has to be
+reconciled; when it is `false` the refusal is Platform's verdict. Kinds whose
+refusal stays unconfirmed get a receipt only when the wait's answer carried
+one. A batch intent's refusal keeps its receipt in `batchError.refusal`.
+`waitForResponse`, `waitForAffectedState` and `waitForRawStateTransition` after
+a separate broadcast settle a refusal exactly as `broadcastAndWait` does: any
+kind but those listed above reports it unconfirmed (`isResultUnconfirmed`
+`true`). They give the same error too: the refusal's own `kind` and `code`,
+`isResultUnconfirmed`, `refusalReceipt`, `refusalStateAroundBlock` and
+`isRetriable` (`false`) are those `broadcastAndWait` gives for the same answer.
+Only `message` differs: it names no broadcast, as the wait did not send.
+One case differs in `isResultUnconfirmed`. From protocol version 16 a strict
+wait (`waitForResponse`, or `waitForRawStateTransition` asking for proved
+execution) whose refusal no receipt proves ends with kind `ExecutionNotProved`
+and code -1 either way, and that error has `isResultUnconfirmed` `true` from
+`broadcastAndWait` but `false` from the wait after a separate broadcast. Treat
+`ExecutionNotProved` as an unknown outcome in both: reconcile the transition
+before sending another.
+
+When the SDK also verified the state of the refused transition's keys around
+the block that refused it, the error carries it as `refusalStateAroundBlock`
+beside `refusalReceipt`: `before` is what those keys held at the block before
+`refusalReceipt.blockHeight` and `after` what they held at that block, each in
+the shape of a wait's `stateBeforeBlock.verified` with its own block's
+`metadata`. The pair shows what the block changed in those keys, the other
+transitions of that block included; the cost of the refusal alone is
+`gasUsed`. It is `undefined` when the node sent no pair (the wait asked for no
+state before the block, the network runs a protocol version before 16, or the
+node did not prove it), which is an ordinary answer; a pair that does not
+verify fails the whole answer instead. Like the receipt, it settles nothing:
+read `isResultUnconfirmed` first. A batch intent's refusal carries its pair in
+`batchError.refusal.stateAroundBlock`, beside `batchError.refusal.receipt`.
+
+A `BatchError` with kind `InsufficientBalance` gives `required` and `found` in
+credits. The local check covers the fee floor. The node may require a higher
+reserve at admission. If it reports a failing item, the error has kind
+`Refused` and exposes `required` and `found` alongside `refusal.itemIndex`.
+Fund the difference to preserve atomicity. An app can
+give each new user the reserve once by funding their identity or transferring
+credits. Success charges actual costs and leaves unused credits available.
+For a refusal, `error.refusal` carries a `consensusError` or `missingDetail`,
+an optional `itemIndex` and an optional receipt. Local preflight takes the index
+from the DPP error. Treat remote details and indices as hints. Only
+`provedIncludedPaid` indicates a proved paid refusal.
+
+## The state before the block
+
+From protocol version 16 a wait also asks the node for a proof of the same keys
+at the block before the one that executed the transition. Every
+`StateTransitionWaitResult` carries the answer as `stateBeforeBlock`:
+
+```ts
+const wait = await sdk.stateTransitions.broadcastAndWait(stateTransition);
+const before = wait.stateBeforeBlock.verified; // StateBeforeBlock | undefined
+if (before) {
+  // Block wait.metadata.height - 1, verified against its own quorum signature
+  console.log(before.metadata.height, before.metadata.timeMs);
+  console.log(before.result, before.ownerBalance); // the keys before the block, wait.result after it
+} else {
+  console.log(wait.stateBeforeBlock.type); // 'notInResponse' | 'notReadable'
+}
+```
+
+`before.result` uses the proof result classes of `wait.result` (a batch is read
+per item as a `VerifiedBatchFinalState`). `before.ownerBalance` is the owner's
+balance in that block for the kinds whose proof carries it. A missing state
+before the block (`notInResponse`) is normal: a node proves it only when the
+wait reached it before that block was finalized, and within its limits. It
+comes only beside the transition's receipt in that block, so `wait.receipt` is
+set whenever `stateBeforeBlock.type` is not `notInResponse`.
+`notReadable` means this SDK cannot read the one the node sent. One that the
+node sent and that does not verify fails the whole wait. Pass
+`{ proveStateBeforeBlock: false }` in the settings to not ask for it. The
+typed facade methods (`documents.create`, `tokens.mint` and the like) keep
+returning their values and do not expose it; use `sdk.batch`,
+`stateTransitions.signIdentityTransition` or the `stateTransitions` waits.
+The writes of [fee shares](#fee-shares-feeshares) are the exception: they
+resolve to the wait's result, with `result` typed as the state it is.
 
 ## Document queries that need protocol version 14
 
@@ -299,7 +458,7 @@ try {
 
 `getLatestVersions` is one of the queries that only protocol 14 nodes serve. Until the network has activated protocol 14, the SDK refuses it without sending it (`ProtocolVersionNotActive`), so no node is banned for an answer it cannot give. The refusal is retriable only when the SDK could not learn the network's version; see [Features from Protocol Version 14](../../book/src/sdk/protocol-version-gate.md).
 
-A seeded contract that the network has since updated is also caught without the check: the SDK drops a cached contract on the first document stamped with a newer `$contractVersion` (see the contract cache note above), and the next query fetches the current one.
+A seeded contract that the network has since updated is also caught without the check: the SDK drops a cached contract on the first document stamped with a newer `$contractVersion` (see the contract cache note above), and the next query fetches the current one. When such a document holds properties the cached contract does not know, the query fails instead, with an error named `StaleDataContract`: call `sdk.contracts.fetch(contractId)`, which replaces the cached contract, and repeat the query. No node is banned for it.
 
 ## Document references (`refersTo`)
 
@@ -379,10 +538,10 @@ try {
 
 ## Building a document create transition by hand
 
-`sdk.documents.create` fetches the nonce, builds, signs, broadcasts and returns the confirmed document, whose `id` is the one Platform stored. An app that needs the signed transition itself (to broadcast later, or to cache the signed bytes) builds it from the re-exported `wasm-dpp2` classes:
+`sdk.documents.create` fetches the nonce, builds, signs, broadcasts and returns the confirmed document, whose `id` is the one Platform stored. The SDK keeps the nonce it used last: after a transition built by hand, call `sdk.wasm.refreshIdentityNonce(ownerId)` before the next `sdk.documents` write. Otherwise that write is refused with 40204; the SDK signs it again and sends it once more when it can tell that the nonce was used elsewhere, which asks the signer twice, and returns the refusal when it cannot. An app that needs the signed transition itself (to broadcast later, or to cache the signed bytes) builds it from the re-exported `wasm-dpp2` classes:
 
 ```ts
-import { Document, DocumentCreateTransition, BatchTransition } from '@dashevo/evo-sdk';
+import { Document, DocumentCreateTransition, BatchedTransition, BatchTransition } from '@dashevo/evo-sdk';
 
 const document = new Document({ properties, documentTypeName, dataContractId, ownerId });
 // undefined unless the document enters a contest (a DPNS name, a moderation charter)
@@ -392,7 +551,8 @@ const transition = new DocumentCreateTransition({
   identityContractNonce: nonce,
   prefundedVotingBalance,
 });
-const batch = BatchTransition.fromBatchedTransitions([transition.toDocumentTransition()], ownerId, 0); // userFeeIncrease
+const item = new BatchedTransition(transition.toDocumentTransition());
+const batch = BatchTransition.fromBatchedTransitions([item], ownerId, 0); // userFeeIncrease
 const stateTransition = batch.toStateTransition();
 // sign, then sdk.stateTransitions.broadcast(stateTransition)
 ```
@@ -405,7 +565,7 @@ From protocol version 14 a create may state more, as headroom for contenders joi
 
 ## Action fees (`actionFeeAgreement`)
 
-From protocol version 14 a document type may charge a fee for an action (its `actionFees`: an `owner` part paid to the contract owner and a `moderators` part paid to its moderators). The contract is read when the transition executes, not when it was signed, so every transition on an action that charges a fee carries an action fee agreement naming the fee its signer saw. Without one Platform refuses the transition with error 40132, with other amounts 40133, and when the executing epoch's fee multiplier is above what the agreement tolerates 40134. Each refusal still spends the identity contract nonce, and charges no action fee.
+From protocol version 14 a document type may charge a fee for an action (its `actionFees`: an `owner` part paid to the contract owner and a `moderators` part paid to its moderators). The contract is read when the transition executes, not when it was signed, so every transition on an action that charges a fee carries an action fee agreement naming the fee its signer saw. Without one Platform refuses the transition with error 40132, with other amounts 40133, and when the executing epoch's fee multiplier is above what the agreement tolerates 40134. No refusal charges the action fee. A node refuses such a transition before a block, unpaid and with the identity contract nonce unspent; only a refusal in a block spends the nonce.
 
 `create`, `replace`, `delete`, `transfer`, `purchase` and `setPrice` take it as `actionFeeAgreement`, a `DocumentActionFeeAgreement`. `DocumentActionFeeAgreement.forDocumentTypeAction` builds it from a contract, or returns `undefined` when the document type charges nothing for the action. Pass it the contract you showed the user, never one fetched behind their back at signing time, so that a fee changed since is refused instead of paid. For the same reason `knownPermille` is the fee multiplier the fee you showed was priced with (the current epoch's is `(await sdk.epoch.current()).feeMultiplierPermille`), not one read at signing time:
 
@@ -425,6 +585,85 @@ await sdk.documents.create({ document, identityKey, signer, actionFeeAgreement }
 ```
 
 A fixed fee (`pricing: 'fixed'`) names no `feeMultiplier`, and a fee priced by the multiplier (any type without `pricing: 'fixed'`) must name one: getting that wrong is refused as 40133, and `forDocumentTypeAction` reads it off the contract. An agreement on an action that charges nothing is ignored. On a document type an elected contract moderates, `moderators` may name exactly the share of the declared part the contract's seated moderation charter takes (its `moderatorsShare`, in percent, rounded down to the credit); any other lower amount is refused (40139). A transition built by hand passes a `DocumentActionFeeAgreement` as `actionFeeAgreement` to `new DocumentCreateTransition(...)` and the other document transition constructors. The SDK refuses an agreement before it reserves a nonce when it runs a protocol version before 14.
+
+## Fee shares (`feeShares`)
+
+From protocol version 16 a contract may divide its owner fee pot into up to 1,000,000 fee shares held by identities (`config.feeShares`, declared when the contract is created or added once by an update). The `owner` parts of its action fees then belong to the holders in proportion to what they hold. A holder claims what its shares earned, hands shares on, and sells them through an offer at a fixed price for each. All of it is on `sdk.contracts`:
+
+```ts
+const contract = await sdk.contracts.fetch(contractId);
+if (!contract) throw new Error('no such contract');
+
+// What is for sale? A page of offers is in seller id order, not by price.
+const { offers } = await sdk.contracts.feeShareOffers({ contractId });
+const offer = await sdk.contracts.feeShareOffer({ contractId, sellerId });
+if (!offer) throw new Error('the seller has no offer');
+
+// Buy 50,000 shares. The total is the buyer's own limit: here, what the offer it read asks.
+const bought = await sdk.contracts.purchaseFeeShares({
+  contractId,
+  buyerId,
+  sellerId,
+  shares: 50_000,
+  totalAgreedPrice: 50_000n * offer.pricePerShare,
+  identityKey, // a CRITICAL authentication key of the buyer
+  signer,
+});
+bought.result.buyerHolding; // { shares: 50000, settledIndex: 12n, unclaimed: 0n }
+bought.executionProved;     // whether the receipt shows the purchase executed
+
+// Later, once the contract's actions paid fees: what is the holding owed, and claim it.
+// A holding that was just bought is owed nothing yet, and a claim of nothing is refused, with a fee.
+const state = await sdk.contracts.feeShareHolding({ contractId, identityId: buyerId });
+if (state.owed(contract) > 0n) {
+  const claim = await sdk.contracts.claimFees({
+    identity, contractId, pot: 'owner', signer,
+  });
+  if (claim.sharedOwnerPot) {
+    claim.sharedOwnerPot.payout;  // 'holding' | 'wholePotOrHolding' | 'notEstablished'
+    claim.sharedOwnerPot.holding; // settled, with nothing unclaimed, after a claim that paid it
+    claim.balances.get(buyerId);  // the claimant's balance, as a bigint
+  }
+}
+
+// Hand 10,000 shares on, offer 20,000 at 1,200 credits each, then withdraw the offer.
+await sdk.contracts.transferFeeShares({
+  contractId, senderId: buyerId, recipientId, shares: 10_000, identityKey, signer,
+});
+await sdk.contracts.offerFeeShares({
+  contractId, sellerId: buyerId, shares: 20_000, pricePerShare: 1_200n, identityKey, signer,
+});
+await sdk.contracts.withdrawFeeShareOffer({
+  contractId, sellerId: buyerId, identityKey, signer,
+});
+```
+
+What the results say, and what they do not:
+
+- **A write resolves to the wait's result**, the `StateTransitionWaitResult` the `stateTransitions` waits return, with `result` typed as the state it is: `VerifiedContractFeeShareTransfer`, `VerifiedContractFeeShareOffer` or `VerifiedContractFeeSharePurchase`. That state is the affected state at `metadata.height`, not evidence that the write executed: `executionProved` says whether it did, from the `receipt` of its transaction, and `stateBeforeBlock.verified`, when the node proved it, is the state its block started from.
+- **No result names an amount.** No proof gives what a claim paid or what a purchase charged. What a holding is owed before a claim is `state.owed(contract)`. A purchase charges the seller's price, which may be less than `totalAgreedPrice`.
+- **The total of a purchase is always the caller's number.** The SDK reads no offer to fill it in. Platform charges the seller's price when it comes to less and refuses the purchase, with a fee, when it comes to more.
+- **A claim is one of two results**, told apart by `result.sharedOwnerPot`: a pot paid out whole (a contract without fee shares, and the `moderators` pot), or the state of an owner pot the contract shares among its holders, with `sharedOwnerPot.payout` saying what the wait established about the payout. Which one it is follows from what the network held when it took the claim: a contract can gain its fee shares between the fetch and the claim's block.
+- **Amounts are `bigint`.** Credits are 64 bits; a holding's `settledIndex` and a pot's `paidOut` are 128 bits. In `toJSON()` of a state an amount is a number up to `Number.MAX_SAFE_INTEGER` and a decimal string above it, which `BigInt(value)` reads either way.
+
+Before anything is signed the SDK asks the network for protocol version 16 and holds the item to the protocol's own rules, so a write a node of an earlier release could not read, or one the rules refuse, takes no nonce and fails with nothing sent (`ProtocolVersionNotActive`, or the consensus error and its `code`). An error with `isResultUnconfirmed` set is different: the write was sent and nothing proved what became of it. Read the holding or the offer before sending another.
+
+Several fee share actions go into one [atomic batch](#atomic-batches) as items of the `share` kind, beside document and token items. A batch carrying one takes a CRITICAL key, and its result is the final state of the keys every item names:
+
+```ts
+import { ShareBaseTransition, ShareSetPriceTransition, ShareTransition } from '@dashevo/evo-sdk';
+
+// Nonce 0 asks the batch to number the item.
+const base = new ShareBaseTransition({ identityContractNonce: 0n, dataContractId: contractId });
+const setPrice = new ShareTransition(new ShareSetPriceTransition({
+  base,
+  offer: { shares: 20_000, pricePerShare: 1_200n }, // `null` withdraws the offer
+}));
+const intent = await sdk.batch.builder({ ownerId: buyerId, balance, identityKey, signer })
+  .add({ type: 'share', transition: setPrice })
+  .add({ type: 'token', transition: tokenTransition })
+  .build();
+```
 
 ## Encrypted properties (`encryptedFor`)
 
@@ -579,6 +818,64 @@ const answer = await sdk.decisionProposals.masternodeVote(proTxHash, proposal.id
 
 `sdk.voting.masternodeVote` also answers a yes/no poll as `sdk.voting.votePollsByEndDate` lists it, with `voteChoice: 'yes' | 'no' | 'abstain'`.
 
+### Multiple choice proposals
+
+A question with more than two answers is a `multipleChoiceProposal` document of the same contract, and each answer is a `choice` document. The choices contend in a masternode vote that the first choice opens, and the one with the most votes is kept. `sdk.decisionProposals.multipleChoice` builds both for `sdk.documents`, and reads and answers the vote by the proposal's id. A choice is named by its document id, in a vote and in the vote's state:
+
+```ts
+const multipleChoice = sdk.decisionProposals.multipleChoice;
+
+// Described by a document of an elected-moderation contract, at a url, or both.
+// The owner pays the processing fee on top of the fees; the create does not state it.
+const fee = await multipleChoice.processingFee(); // 0.2 Dash, in credits
+const draft = await multipleChoice.build({
+  ownerId: identity.id,
+  title: 'Which block size?',
+  descriptionDocument: { id: postId, contractId: forumContractId, documentType: 'post' },
+  url: 'https://forum.dash.org/t/block-size',
+  open: true, // anyone may enter choices; false leaves them to the owner
+});
+const proposal = await sdk.documents.create({ document: draft, identityKey, signer });
+
+// The title, url and description document can be edited for two hours; `open` never changes
+const edited = await multipleChoice.buildEdit(proposal, { title: 'Which block size, then?' });
+await sdk.documents.replace({ document: edited, identityKey, signer });
+
+// A choice pays the contest fund, which the create states itself
+const fund = await multipleChoice.choiceFund(proposal.id); // 0.1 Dash until the vote holds 250 choices
+const choiceDraft = await multipleChoice.buildChoice({
+  ownerId: identity.id,
+  proposalId: proposal.id,
+  title: 'Double it',
+  description: 'Twice the size it is today.',
+});
+const choice = await sdk.documents.create({ document: choiceDraft, identityKey, signer });
+
+// An identity's proposals; every proposal, newest first
+const mine = await multipleChoice.byOwner({ ownerId: identity.id });
+const latest = await multipleChoice.byCreatedAt({ limit: 10 });
+
+// The vote: every choice with its tally while it runs, its result once it ended
+const vote = await multipleChoice.voteState(proposal.id);
+for (const [choiceId, { choice: document, voteTally }] of vote.choices) {
+  console.log(choiceId, document?.properties.title, voteTally);
+}
+if (vote.result) console.log(vote.result.keptChoiceId?.toBase58());
+const kept = await multipleChoice.keptChoice(proposal.id);
+
+// A masternode answers with a choice's document id, 'abstain' or 'noneOfTheChoices'
+await multipleChoice.vote({
+  masternodeProTxHash: proTxHash,
+  proposalId: proposal.id,
+  voteChoice: { choiceId: choice.id },
+  votingKey,
+  signer: votingSigner,
+});
+const given = await multipleChoice.masternodeVote(proTxHash, proposal.id);
+```
+
+`multipleChoice.votePoll(proposal.id)` gives the vote as a vote poll for `sdk.voting` and the contested resource queries.
+
 ## Immutable properties (`immutable`)
 
 From protocol version 14 a mutable document type can freeze some of its top-level properties with the doctype-level `immutable` list, while the rest of the document stays replaceable. An entry naming a property freezes it at creation. An entry `{ property, when }` freezes it for any replace its condition holds for: the condition takes the grammar of a `propertyConstraints` rule, is judged on the document the replace writes (whose `$updatedAt` is the replace's block time), and reads the stored document through `$old.` paths.
@@ -684,6 +981,56 @@ if (broken) {
 
 Rules come back in name order, the order consensus checks them in; `contract.documentPropertyConstraints` maps every document type that declares rules to its list. The `PropertyConstraintCondition`, `PropertyConstraintExpression` and `PropertyConstraintEqualityOperand` types spell out the rule grammar, and `violation` is one of `NotMet`, `Overflow`, `DivisionByZero`, `NegativeExponent` or `NotAnInteger`, the reason consensus would report.
 
+From protocol version 16 a rule may read `$actorId`, the identity signing the write. The check judges it as the identity the SDK will sign as, given the signer named as its third argument: with `null` (a create), the document's owner, whatever is named; with the stored document (a replace), the named identity, or the owner of the document passed. With `undefined` it judges such a rule only when no other identity is named, since a create and a replace would be signed by different identities, so `undefined` as a result does not mean that every rule passed:
+
+```ts
+// An editor's replace of someone else's document
+const broken = contract.checkDocumentPropertyConstraints(edited, stored, editorIdentityId);
+```
+
+## Document permissions
+
+From protocol version 16 a document type may declare `permissions`: named rules granting document actions (`create`, `replace`, `delete`, `erase`, `transfer`, `update_price`, `purchase`) to subjects (`$contractOwner`, `$owner`, `$creator`, `$authenticated`, or `@<role>`, a shared role the contract declares in `config.roles`). A contract lists them, and its roles as declared:
+
+```ts
+contract.documentTypePermissions('page');
+// { rules: [{ name: 'editorsFixText', roles: ['@editor'], actions: ['replace'],
+//             fields: ['text'], when: { equal: ['$old.status', { const: 'published' }] } }, ...],
+//   roles: ['editor'] }
+// undefined for a type without permissions, whose owner-only defaults and shortcut keywords decide
+
+contract.config.roles;
+// { editor: { $formatVersion: '0', documentType: 'editor', findBy: { identityId: '$actorId' } } }
+```
+
+Whether an identity holds a role, or a `when` reading a total holds, is read from state, so only the platform decides an action and refuses one with code 40156 (`DocumentPermissionErrorCode.DocumentActionNotPermitted`). The error's `documentActionNotPermitted` says what was refused: `action`, `documentId`, `documentTypeName`, `actorId` (the identity that signed) and `reason`, which is `'FieldsNotGranted'` when rules grant the action but none covers every property written, whoever signs, and `'NotPermitted'` when no rule grants the action at all or none that covers what is written permits the signer. It is `undefined` while the result is unconfirmed, whatever a node reported. An identity the rules grant a replace of a document it does not own signs it with its own key, naming itself as `signerIdentityId`; the document keeps its owner, and the revision records the writer as `$editorId` (`document.editorId`). Delete, transfer and set price take the same option, and a transfer makes the recipient the owner; an erase names its signer as `identityId`. A successful write on such a type proves the state it leaves, not that this submission executed:
+
+```ts
+await sdk.documents.replace({ document: edited, identityKey: editorKey, signer: editorSigner, signerIdentityId: editorIdentityId });
+```
+
+### Who may do what on any document type
+
+`contract.documentTypeAccess(name, platformVersion?)` gives one read-only view for a type with or without `permissions`. On a type with them, `source` is `'permissions'` and the rules are the declared ones. On a type without them, `source` is `'shortcuts'` and the rules are what its keywords and the owner's implicit rights mean. An `ownerRefersTo` or `creatorRefersTo` in membership form becomes a role named for the keyword:
+
+```ts
+contract.documentTypeAccess('post');
+// { source: 'shortcuts',
+//   rules: [
+//     { name: 'memberOwnerEdits', roles: ['@ownerRefersTo'], actions: ['replace'], fields: ['*'],
+//       when: { equal: ['$actorId', '$old.$ownerId'] } },
+//     { name: 'membersCreate', roles: ['@ownerRefersTo'], actions: ['create'], fields: ['*'] },
+//     { name: 'ownerDeletes', roles: ['$owner'], actions: ['delete'] }],
+//   roles: [{ name: 'ownerRefersTo', standsFor: 'ownerRefersTo',
+//             declaration: { $formatVersion: '0', documentType: 'profile', findBy: { $ownerId: '$actorId' } } }],
+//   withoutRuleEquivalent: [],
+//   writerReads: [],
+//   moderatorAbilities: { delete: false, deleteKeepsRecord: false, deleteRefundsOwner: false,
+//                         deleteKeepsFields: [], changeFields: [] } }
+```
+
+`withoutRuleEquivalent` lists a keyword no rule says, with why: a role that would read a property of the document that can change, an expression mixing membership and commitment leaves, or a role registration would refuse. Such a keyword keeps deciding beside the rules shown. `writerReads` lists the data keywords that read the writer (`refersTo`, `consume`, `identityProperty`, `distinctFrom`, `encryptedFor.recipient`, `propertyConstraints`, and `ownerRefersTo` or `creatorRefersTo` in commitment form), which narrow creation but never widen it. `platformVersion` selects the role grammar; a version without document permissions derives no role. Like `documentTypePermissions`, this is discovery only.
+
 ## How a document type is stored (`documentTypeLayout`)
 
 `documentTypeLayout(contract, documentTypeName, platformVersion)` returns the GroveDB layout of a document type as Drive writes it: the document type tree, the documents by id and, for each index, the property and value trees down to where the index ends. Each layer carries the tree or element type Drive writes there (a count or sum tree, a ranked indexed tree, a reference, an indexOnly item), the wrapper a continuation tree gets under an aggregating value tree, the indexes that use it, and conditions such as the tree a unique index falls back to when a value is null. It runs locally with Drive's own rules, those of protocol version 14 on (an earlier version is refused), so it needs no connection:
@@ -705,7 +1052,9 @@ const { root } = documentTypeLayout(contract, 'review', new PlatformVersion(14))
 
 - `storage`: the bytes the insert writes and their fee, exact, under two scenarios: `newValues` (the first document with these index values creates their trees) and `knownValues` (a later document with the same values adds only its own entries);
 - `indexes`: per index, the bytes of the layers it shares with other indexes and of its own, so its cost on its own is `sharedBytes + ownBytes`;
-- `processing`: the signature and identity fetch (exact) and the work of the writes (estimated for `existingDocuments` stored documents);
+- `processing`: the signature and identity fetch (exact), from protocol version 16 the hash of the batch's signable bytes (`signedBytesHash`, exact), and the work of the writes (estimated for `existingDocuments` stored documents);
+- `archiveCredits`: the estimated archive fee for one signed legacy batch with one create, using the first contract nonce and key ID. Required token payments are modeled as payments from the identity's token balance. It is zero before protocol version 16 and undefined for unsupported signing key types when the fee is enabled;
+- `totalCredits`: storage, processing, any estimated archive fee, and action fees per storage scenario. Token costs and contest funds are listed separately;
 - `contractCharges`: the create's action fee, token cost and contest fund, when the type has them (a contested create is stored in the vote poll until the contest ends; that storage is not priced);
 - `refund`: what a delete refunds, in the same epoch and a year later;
 - `fields`: how the priced document was filled.
@@ -804,7 +1153,112 @@ const next = await sdk.documents.composite({
 });
 ```
 
-`limit` on the page is required (1–100) and bounds every derived clause (at most 100 values reach a sub-query). A sub-query may bind the page (`bind.source: 'page'`, the default) or an earlier `documents` sub-query by index (`bind.source: 1`), so quoted posts can in turn pull their authors' profiles. Every sub-query walks in the page's direction: leave a lookup's ordering out and it inherits that direction, while an ordering that disagrees with the page is refused. Sub-results come back in request order as `{ kind: 'documents', documents }` (a join in first-appearance order of the page's ids, a lookup or sibling in query order) or `{ kind: 'counts', counts }` (a `Map` keyed by the bound value's base58 identifier; a value with no entry counts zero). There is no cursor on this surface; paginate with a range clause on the page's ordering property. `sdk.documents.compositeWithProof(...)` returns the same result with the metadata and proof envelope attached.
+`limit` on the page is required (1–100) and bounds every derived clause (at most 100 values reach a sub-query). A sub-query may bind the page (`bind.source: 'page'`, the default) or an earlier `documents` sub-query by index (`bind.source: 1`), so quoted posts can in turn pull their authors' profiles. Sub-results come back in request order as `{ kind: 'documents', documents }` (a join in first-appearance order of the page's ids, a lookup or sibling in query order) or `{ kind: 'counts', counts }` (a `Map` keyed by the bound value's base58 identifier; a value with no entry counts zero). There is no cursor on this surface; paginate with a range clause on the page's ordering property. `sdk.documents.compositeWithProof(...)` returns the same result with the metadata and proof envelope attached.
+
+Each documents sub-query walks in its own order, on every page alike:
+
+- one with an `orderBy` is read as it is ordered, whatever the page's order;
+- a lookup that leaves its bound field unordered follows the page's `orderBy`. That decides what a `limit` keeps: under a page ordered newest first, the documents with the highest bound values;
+- a sibling is a query of its own, so its `orderBy` is all that counts.
+
+Two combinations are refused, and need separate requests:
+
+- two lookups that read the same index path in opposite orders, for example the profiles of the authors `asc` and those of the quoted authors `desc`. An unordered lookup counts with the order it takes from the page;
+- a lookup that reads an index below a key another sub-query returns the documents or the count of, for example one by `postId` and one by `$ownerId` with a fixed `postId`, both on indexes that start with `postId`.
+
+This holds from protocol version 16. On a network at version 14 or 15 every sub-query is held to the direction of the page's outermost index level instead, and refused when it is ordered the other way. That level is ascending for a page with equality clauses only, whatever its `orderBy`, unless the page's type is `indexOnly` and ordered by the index's terminal property, which it then follows. A page with an `in` or range clause walks as that clause's field is ordered.
+
+An app that has to give the same answers on both versions:
+
+- leaves its lookups unordered, and gives the first page a range clause too, for example `['$createdAt', '>', 0]`;
+- orders a sibling as the page is ordered, and gives it a range clause on the property it is ordered by.
+
+## Keys bound to a contract (`contractKeys`)
+
+`sdk.identities.contractKeys` reads, with a proof, the current key identities hold bound to a contract for each purpose. A key is bound either to the contract as a whole (`ContractBounds.SingleContract`) or to one of its document types (`ContractBounds.SingleContractDocumentType`), and one query reads one of the two. Name the document type to read the keys bound to it:
+
+```ts
+const purposes = [1, 2]; // ENCRYPTION, DECRYPTION
+
+// The keys bound to DashPay's `contactRequest` documents:
+const keys = await sdk.identities.contractKeys({
+  identityIds, contractId: dashpayContractId, documentTypeName: 'contactRequest', purposes,
+});
+
+// The keys bound to the contract as a whole; the ones above are not among them:
+await sdk.identities.contractKeys({ identityIds, contractId, purposes });
+```
+
+`contractKeysWithProof` takes the same query. An identity without a matching key is left out of the result.
+
+## Giving up a DPNS name
+
+From protocol version 15 the identity holding a DPNS name can throw it away, one of two ways:
+
+```ts
+// Delete: the name is free again, anybody may register it.
+// Resolves to the id of the deleted domain document.
+const deletedId = await sdk.dpns.deleteName({ name: 'a-name-i-no-longer-want.dash', identityKey, signer });
+
+// Tombstone: the name is deleted and nobody can register it again.
+// Resolves to the tombstone document the network stored.
+const tombstone = await sdk.dpns.tombstoneName({ name: 'alice.dash', identity, identityKey, signer });
+
+await sdk.dpns.isNameTombstoned('alice.dash'); // true
+await sdk.dpns.isNameAvailable('alice');       // false: a tombstoned name is not available
+```
+
+`name` is the label (`alice`) or the full name (`alice.dash`). In both calls the owner is refunded what is left of the name's storage fee; a tombstone also pays for its own storage.
+
+- **A contested name can only be tombstoned.** A name whose normalized label is 3 to 19 characters of `a-z`, `0`, `1` and `-` is contested (`sdk.dpns.isContestedUsername(label)`): a masternode vote awards it, and the network refuses a delete of it. `deleteName` rejects such a name before anything is broadcast.
+- **A tombstone can not be undone by anyone.** Neither its owner nor anybody else can delete a tombstone. The DPNS contract says only that a tombstoned name may later be brought back and redistributed through a direct or indirect will of the DAO. Ask the user to confirm before calling `tombstoneName`.
+
+Before protocol version 15 both calls are refused, and no name is tombstoned: `isNameTombstoned` answers false when its read succeeds. At any protocol version a read that fails rejects; it is never answered as false.
+
+## Subscribing to state transitions
+
+`sdk.events.subscribe(filters, options?)` streams the committed state transitions that match any of 1 to 16 filters, block by block, from protocol version 16. It returns an `EventSubscription`, an async iterable of `SubscriptionEvent`s told apart by `type`:
+
+```ts
+const saved = loadResumeHeight(); // a bigint, or undefined for a live start
+const subscription = sdk.events.subscribe([
+  {
+    type: 'documents',
+    dataContractId: dashpayContractId,
+    documentTypeName: 'contactRequest',
+    actions: [{ action: 'create', newDocumentWhere: [['toUserId', '==', myIdentityId]] }],
+  },
+  { type: 'addresses', addresses: [myPlatformAddress], role: 'recipient' },
+], { fromBlockHeight: saved });
+
+try {
+  for await (const event of subscription) {
+    switch (event.type) {
+      case 'stateTransition':
+        // Key what you do by (blockHeight, stateTransitionHash): delivery is at least once.
+        handle(event.blockHeight, event.stateTransitionHash, event.stateTransition);
+        break;
+      case 'checkpoint':
+        saveResumeHeight(subscription.resumeHeight); // blockHeight + 1
+        break;
+      case 'interrupted':
+        startPolling(); // read what you watch with proved queries until 'resumed'
+        break;
+      case 'resumed':
+        stopPolling();
+        break;
+    }
+  }
+} finally {
+  // Set once the subscription opened, even after an error ended it.
+  if (subscription.resumeHeight !== undefined) saveResumeHeight(subscription.resumeHeight);
+}
+```
+
+- A filter is told apart by `type`: `{ type: 'documents', dataContractId, documentTypeName?, batchOwnerId?, actions? }` or `{ type: 'addresses', addresses, role? }`. An action is `create`, `replace`, `delete`, `transfer`, `updatePrice` or `purchase`, optionally narrowed by `newDocumentWhere` and `originalDocumentWhere` (where clauses in the format `sdk.documents.query` takes), `ownerIds` (the transfer recipient or buyer) and `price` (`[operator, value]`). `role` is `any` (default), `sender` or `recipient`. Unknown keys and values are refused, and so are filters no node takes, such as 17 of them or an action with clauses in a filter without a `documentTypeName`: the loop throws an error of kind `InvalidArgument` before anything is sent. What only the contract can tell, such as an unknown document type, the node refuses.
+- `options` are `fromBlockHeight`, `sources` (streams read at once, 1 to 4), `idleTimeoutMs`, `maxBackoffMs` and `interruptedAfterFailures`. Each one left out keeps the Rust SDK's default; without `fromBlockHeight` the subscription starts after the newest block a proved read shows.
+- Only transitions that executed successfully are delivered. With proofs on (the default) each one executed in the block the quorum signed at `blockHeight`. `matchedFilters` and `matchedBatchPositions` are the node's word and not proved. `stateTransitionBytes` are the bytes `stateTransitionHash` is the hash of.
+- Leaving the loop, or `subscription.close()`, releases the streams; a `close()` while a read waits ends the loop without an error. An error that ends the subscription (a refused request, such as a network not yet proven at protocol version 16) is thrown by the loop.
 
 ## Contributing
 

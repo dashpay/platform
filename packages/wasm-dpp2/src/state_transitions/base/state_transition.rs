@@ -20,9 +20,6 @@ use dpp::state_transition::StateTransition::{
     MasternodeVote, ShieldFromIdentity,
 };
 use dpp::state_transition::batch_transition::BatchTransition;
-use dpp::state_transition::batch_transition::batched_transition::BatchedTransition;
-use dpp::state_transition::batch_transition::batched_transition::document_transition::DocumentTransitionV0Methods;
-use dpp::state_transition::batch_transition::batched_transition::token_transition::TokenTransitionV0Methods;
 use dpp::state_transition::batch_transition::methods::v0::DocumentsBatchTransitionMethodsV0;
 use dpp::state_transition::contract_fee_claim_transition::accessors::ContractFeeClaimTransitionAccessorsV0;
 use dpp::state_transition::contract_user_moderation_transition::accessors::ContractUserModerationTransitionAccessorsV0;
@@ -46,6 +43,7 @@ use dpp::state_transition::{
 use sha2::{Digest, Sha256};
 use wasm_bindgen::JsValue;
 use wasm_bindgen::prelude::wasm_bindgen;
+use zeroize::Zeroizing;
 
 #[derive(Clone)]
 #[wasm_bindgen(js_name = "StateTransition")]
@@ -98,6 +96,28 @@ impl StateTransitionWasm {
         self.0.set_signature(signature.clone());
         self.0.set_signature_public_key_id(signature_public_key);
 
+        Ok(self.0.serialize_to_bytes()?)
+    }
+
+    /// Signs the transition for `publicKey` with the private key's bytes, for every key type a
+    /// private key signs for: the 32 byte seed of an ML_DSA_44, ML_DSA_65, ML_DSA_65_HASH256 or
+    /// SLH_DSA_SHA2_128S key, which need not be a valid ECDSA private key as a `PrivateKey`
+    /// must, or the 32 byte private key of an ECDSA key (held compressed or uncompressed), the
+    /// 48 byte scalar of an ECDSA_P384 key, or the 80 bytes (an ML-DSA-65 seed, then a P-384
+    /// scalar) of an ML_DSA_65_ECDSA_P384 or ML_DSA_65_ECDSA_P384_HASH256 key. A
+    /// private key that is not the key's is refused, and so is a BLS key, which these bindings
+    /// do not sign. Returns the serialized signed transition, as `sign` does. The copy of the
+    /// private key passed in is wiped before this returns; the caller's array stays the
+    /// caller's to clear.
+    #[wasm_bindgen(js_name = "signWithPrivateKeyBytes")]
+    pub fn sign_with_private_key_bytes(
+        &mut self,
+        #[wasm_bindgen(js_name = "privateKey")] private_key: Vec<u8>,
+        #[wasm_bindgen(js_name = "publicKey")] public_key: &IdentityPublicKeyWasm,
+    ) -> WasmDppResult<Vec<u8>> {
+        let private_key = Zeroizing::new(private_key);
+        self.0
+            .sign(&public_key.clone().into(), &private_key, &MockBLS {})?;
         Ok(self.0.serialize_to_bytes()?)
     }
 
@@ -425,6 +445,7 @@ impl StateTransitionWasm {
         }
     }
 
+    /// For a batch, only a singleton has a scalar nonce. Read other nonces from its transitions.
     #[wasm_bindgen(getter = "identityContractNonce")]
     pub fn identity_contract_nonce(&self) -> Option<IdentityNonce> {
         use StateTransition::*;
@@ -433,17 +454,7 @@ impl StateTransitionWasm {
             DataContractUpdate(contract_update) => Some(contract_update.identity_contract_nonce()),
             ContractUserModeration(st) => Some(st.identity_contract_nonce()),
             ContractFeeClaim(st) => Some(st.identity_contract_nonce()),
-            Batch(batch) => match batch {
-                BatchTransition::V0(v0) => Some(v0.transitions.first()?.identity_contract_nonce()),
-                BatchTransition::V1(v1) => match v1.transitions.first()? {
-                    BatchedTransition::Document(doc_batch) => {
-                        Some(doc_batch.identity_contract_nonce())
-                    }
-                    BatchedTransition::Token(token_batch) => {
-                        Some(token_batch.identity_contract_nonce())
-                    }
-                },
-            },
+            Batch(batch) => batch.identity_contract_nonce(),
             StateTransition::IdentityCreate(_) => None,
             IdentityTopUp(_) => None,
             IdentityCreditWithdrawal(_) => None,
@@ -556,6 +567,11 @@ impl StateTransitionWasm {
 
                         DataContractInSerializationFormat::V2(v2)
                     }
+                    DataContractInSerializationFormat::V3(mut v3) => {
+                        v3.owner_id = owner_id;
+
+                        DataContractInSerializationFormat::V3(v3)
+                    }
                 };
 
                 contract_create.set_data_contract(new_contract);
@@ -578,6 +594,11 @@ impl StateTransitionWasm {
                         v2.base.owner_id = owner_id;
 
                         DataContractInSerializationFormat::V2(v2)
+                    }
+                    DataContractInSerializationFormat::V3(mut v3) => {
+                        v3.owner_id = owner_id;
+
+                        DataContractInSerializationFormat::V3(v3)
                     }
                 };
 
@@ -711,7 +732,7 @@ impl StateTransitionWasm {
                 }
             },
             Batch(mut batch) => {
-                batch.set_identity_contract_nonce(nonce);
+                batch.try_set_identity_contract_nonce(nonce)?;
 
                 batch.into()
             }
@@ -919,3 +940,102 @@ impl StateTransitionWasm {
 }
 
 impl_wasm_type_info!(StateTransitionWasm, StateTransition);
+
+#[cfg(test)]
+mod batch_nonce_tests {
+    use super::*;
+    use dpp::state_transition::batch_transition::BatchTransitionV1;
+    use dpp::state_transition::batch_transition::batched_transition::DocumentTransition;
+    use dpp::state_transition::batch_transition::batched_transition::document_transition::DocumentTransitionV0Methods;
+    use dpp::state_transition::batch_transition::document_delete_transition::v0::DocumentDeleteTransitionV0;
+
+    #[test]
+    fn should_only_expose_a_singleton_batch_nonce() {
+        let mut batch = BatchTransitionV1::default();
+        for nonce in 1..=2 {
+            let mut item = DocumentTransition::Delete(DocumentDeleteTransitionV0::default().into());
+            item.set_identity_contract_nonce(nonce);
+            batch.transitions.push(item.into());
+            let transition =
+                StateTransitionWasm::from(StateTransition::Batch(batch.clone().into()));
+            assert_eq!(
+                transition.identity_contract_nonce(),
+                (nonce == 1).then_some(1)
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod sign_with_private_key_bytes_tests {
+    use super::*;
+    use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+    use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
+    use dpp::identity::{IdentityPublicKey, Purpose, SecurityLevel};
+    use dpp::state_transition::identity_update_transition::v0::IdentityUpdateTransitionV0;
+    use dpp::util::ml_dsa_65;
+
+    fn identity_update() -> StateTransitionWasm {
+        StateTransition::from(IdentityUpdateTransitionV0 {
+            signature: Default::default(),
+            signature_public_key_id: 0,
+            identity_id: Identifier::from([3; 32]),
+            revision: 2,
+            nonce: 1,
+            add_public_keys: vec![],
+            disable_public_keys: vec![],
+            user_fee_increase: 0,
+        })
+        .into()
+    }
+
+    fn master_key(key_type: KeyType, data: Vec<u8>) -> IdentityPublicKey {
+        IdentityPublicKeyV0 {
+            id: 4,
+            purpose: Purpose::AUTHENTICATION,
+            security_level: SecurityLevel::MASTER,
+            contract_bounds: None,
+            key_type,
+            read_only: false,
+            data: data.into(),
+            disabled_at: None,
+        }
+        .into()
+    }
+
+    /// A seed that is no valid secp256k1 private key (all 0xFF is above the curve order)
+    /// crosses the binding and signs the transition with its ML_DSA_65 key: the returned bytes
+    /// carry a 3,309 byte signature over the transition's signable bytes and the key's id.
+    #[test]
+    fn should_sign_a_transition_with_a_post_quantum_seed() {
+        let seed = [0xFF; 32];
+        let key = master_key(KeyType::ML_DSA_65, ml_dsa_65::public_key_from_seed(&seed));
+        let mut transition = identity_update();
+        let signable = StateTransition::from(&transition)
+            .signable_bytes()
+            .expect("expected signable bytes");
+        let bytes = transition
+            .sign_with_private_key_bytes(seed.to_vec(), &key.clone().into())
+            .expect("expected the transition to be signed");
+
+        let signed = StateTransition::deserialize_from_bytes_untrusted(&bytes)
+            .expect("expected a transition");
+        assert_eq!(signed.signature_public_key_id(), Some(4));
+        let signature = signed.signature().expect("expected a signature");
+        assert_eq!(signature.len(), ml_dsa_65::SIGNATURE_SIZE);
+        ml_dsa_65::verify_data_signature(&signable, signature.as_slice(), key.data().as_slice())
+            .expect("expected the signature to verify");
+    }
+
+    /// A BLS key, which these bindings do not sign, gives an error and not a trap.
+    #[test]
+    fn should_refuse_a_bls_key_with_an_error() {
+        let key = master_key(KeyType::BLS12_381, vec![1; 48]);
+        let mut transition = identity_update();
+        assert!(
+            transition
+                .sign_with_private_key_bytes(vec![1; 32], &key.into())
+                .is_err()
+        );
+    }
+}

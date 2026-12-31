@@ -38,6 +38,11 @@ token-market-contract: &token-market-contract
   - packages/token-market-contract/schema/**
   - packages/token-market-contract/Cargo.toml
 
+key-exchange-contract: &key-exchange-contract
+  - packages/key-exchange-contract/src/**
+  - packages/key-exchange-contract/schema/**
+  - packages/key-exchange-contract/Cargo.toml
+
 dashpay-contract: &dashpay-contract
   - packages/dashpay-contract/src/**
   - packages/dashpay-contract/schema/**
@@ -75,10 +80,12 @@ data-contracts: &data-contracts
   - *moderation-charters-contract
   - *decision-proposals-contract
   - *token-market-contract
+  - *key-exchange-contract
 
 dpp: &dpp
   - packages/rs-dpp/**
   - packages/rs-dpp-json-convertible-derive/**
+  - packages/rs-orchard-prover/**
   - *data-contracts
   - *json-schema-compatibility-validator
   - packages/rs-platform-serialization/**
@@ -215,12 +222,35 @@ rs-unified-sdk-jni:
   - *platform_wallet_ffi
   - *sdk_ffi
 
+shielded-wallet-ffi:
+  - packages/rs-shielded-wallet-ffi/**
+  - *platform_wallet
+  - packages/rs-platform-wallet-storage/**
+
 wasm-drive-verify:
   - packages/wasm-drive-verify/**
   - *drive
 
+dpp-default-features-tests:
+  - packages/rs-dpp-default-features-tests/**
+  - *dpp
+
 check-features:
   - packages/check-features/**
+
+sdk-address-scan-tests:
+  - packages/rs-sdk-address-scan-tests/**
+  - *sdk
+
+platform-test-suite:
+  - packages/rs-test-suite/**
+  - *sdk
+
+platform-wallet-admission-tests:
+  - packages/rs-platform-wallet-admission-tests/**
+  - packages/rs-drive-abci/**
+  - *drive
+  - *platform_wallet
 
 dash-platform-balance-checker:
   - packages/dash-platform-balance-checker/**

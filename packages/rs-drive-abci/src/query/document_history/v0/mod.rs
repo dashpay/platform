@@ -29,7 +29,7 @@ impl<C> Platform<C> {
             document_id,
             limit,
             offset,
-            start_at_ms,
+            start_at_ms: start_after_ms,
             prove,
         }: GetDocumentHistoryRequestV0,
         platform_state: &PlatformState,
@@ -79,10 +79,14 @@ impl<C> Platform<C> {
             )));
         }
 
-        let maybe_contract_fetch_info = self
-            .drive
-            .fetch_contract(contract_id.to_buffer(), None, None, None, platform_version)
-            .unwrap()?;
+        // Through the contract cache, as `getDataContract` reads: a contract stored as its
+        // schemas is parsed, every pattern it holds compiled, each time it is read from state
+        let maybe_contract_fetch_info = self.drive.get_contract_with_fetch_info(
+            contract_id.to_buffer(),
+            true,
+            None,
+            platform_version,
+        )?;
         let contract_fetch_info = check_validation_result_with_data!(maybe_contract_fetch_info
             .ok_or_else(|| {
                 QueryError::NotFound(format!("data contract {} not found", contract_id))
@@ -104,12 +108,12 @@ impl<C> Platform<C> {
         }
 
         let response = if prove {
-            let proof = self.drive.prove_document_history(
+            let proof = self.drive.prove_document_history_after_time(
                 contract_id.to_buffer(),
                 document_type,
                 document_id.to_buffer(),
                 None,
-                start_at_ms,
+                start_after_ms,
                 limit,
                 offset,
                 platform_version,
@@ -117,18 +121,27 @@ impl<C> Platform<C> {
 
             GetDocumentHistoryResponseV0 {
                 result: Some(get_document_history_response_v0::Result::Proof(
-                    self.response_proof_v0(platform_state, proof, GroveDBToUse::Current)
-                        .map(|(_, proof)| proof)?,
+                    self.response_proof(
+                        platform_state,
+                        proof,
+                        GroveDBToUse::Current,
+                        platform_version,
+                    )
+                    .map(|(_, proof)| proof)?,
                 )),
-                metadata: Some(self.response_metadata_v0(platform_state, CheckpointUsed::Current)),
+                metadata: Some(self.response_metadata(
+                    platform_state,
+                    CheckpointUsed::Current,
+                    platform_version,
+                )?),
             }
         } else {
-            let documents = self.drive.fetch_document_history(
+            let documents = self.drive.fetch_document_history_after_time(
                 contract_id.to_buffer(),
                 document_type,
                 document_id.to_buffer(),
                 None,
-                start_at_ms,
+                start_after_ms,
                 limit,
                 offset,
                 platform_version,
@@ -150,7 +163,11 @@ impl<C> Platform<C> {
                 result: Some(get_document_history_response_v0::Result::DocumentHistory(
                     get_document_history_response_v0::DocumentHistory { document_entries },
                 )),
-                metadata: Some(self.response_metadata_v0(platform_state, CheckpointUsed::Current)),
+                metadata: Some(self.response_metadata(
+                    platform_state,
+                    CheckpointUsed::Current,
+                    platform_version,
+                )?),
             }
         };
 
@@ -231,7 +248,7 @@ mod tests {
 
     #[test]
     fn should_return_empty_document_history_page_without_error() {
-        let (platform, state, version) = setup_platform(None, Network::Testnet, None);
+        let (platform, state, version) = setup_platform(None, Network::Testnet, Some(14));
         let contract = json_document_to_contract(
             concat!(
                 env!("CARGO_MANIFEST_DIR"),

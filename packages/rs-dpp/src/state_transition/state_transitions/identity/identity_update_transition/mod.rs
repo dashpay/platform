@@ -158,6 +158,14 @@ mod test {
         assert_eq!(ids.len(), 1);
         let unique = t.unique_identifiers();
         assert_eq!(unique.len(), 1);
+        assert!(unique[0].contains("-rev-"));
+
+        let mut same_revision_different_nonce = t.clone();
+        same_revision_different_nonce.set_nonce(t.nonce() + 1);
+        assert_eq!(
+            t.unique_identifiers(),
+            same_revision_different_nonce.unique_identifiers()
+        );
     }
 
     #[test]
@@ -213,7 +221,7 @@ mod test {
     fn test_estimated_fee_sufficient() {
         let t = make_update();
         let fee = t
-            .calculate_min_required_fee(LATEST_PLATFORM_VERSION)
+            .calculate_min_required_fee_with_user_fee_increase(LATEST_PLATFORM_VERSION)
             .expect("fee calc should work");
         assert!(fee > 0);
         let result = t

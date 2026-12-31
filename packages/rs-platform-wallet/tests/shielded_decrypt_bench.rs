@@ -74,8 +74,7 @@ fn shielded_decrypt_bench() {
     println!("Note count:        {}", count);
     println!("Rayon threads:     {}", rayon::current_num_threads());
 
-    let key_set =
-        OrchardKeySet::from_seed(&SEED_BENCH, Network::Regtest, 0).expect("derive Orchard keys");
+    let key_set = OrchardKeySet::from_seed(&SEED_BENCH, Network::Regtest, 0).unwrap();
     let prepared_ivk =
         grovedb_commitment_tree::PreparedIncomingViewingKey::new(&key_set.incoming_viewing_key);
 

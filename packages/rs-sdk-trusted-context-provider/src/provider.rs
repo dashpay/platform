@@ -1,21 +1,22 @@
 use crate::error::{with_causes, TrustedContextProviderError};
 use crate::get_quorum_base_url;
-use crate::known_contracts::hold_unless_newer_held;
+use crate::local::LocalContextResolver;
 use crate::quorum_refresh::{
     contained, sleep, FetchedQuorums, QuorumRefreshes, QUORUM_LIST_REQUEST_TIMEOUT,
 };
-use crate::system_contracts::{
-    is_inactive_system_contract, platform_activation_height, system_data_contract,
-};
+use crate::system_contracts::is_inactive_system_contract;
 use crate::types::{PreviousQuorumsResponse, QuorumData, QuorumsResponse};
 
 use arc_swap::ArcSwap;
-use dash_context_provider::{ContextProvider, ContextProviderError, QuorumKeyFuture};
+use dash_context_provider::{
+    is_platform_quorum_type, platform_activation_height, ContextProvider, ContextProviderError,
+    QuorumKeyFuture, QuorumKeySource,
+};
 use dpp::bls::PublicKey;
-use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::prelude::{CoreBlockHeight, DataContract, Identifier};
 // QuorumHash is just [u8; 32]
 type QuorumHash = [u8; 32];
+use dpp::dashcore::sml::llmq_type::network::NetworkLLMQExt;
 use dpp::dashcore::Network;
 use dpp::data_contract::TokenConfiguration;
 use dpp::version::PlatformVersion;
@@ -26,7 +27,6 @@ use reqwest::Client;
 use serde::Deserialize;
 #[cfg(test)]
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::error::Error as StdError;
 #[cfg(all(
     not(target_arch = "wasm32"),
@@ -75,11 +75,9 @@ pub struct TrustedHttpContextProvider {
     /// Optional fallback provider for data contracts and token configurations
     fallback_provider: Option<Arc<dyn ContextProvider>>,
 
-    /// Known contracts cache - contracts that are pre-loaded and can be served immediately
-    known_contracts: Arc<Mutex<HashMap<Identifier, Arc<DataContract>>>>,
-
-    /// Known token configurations cache - token configs that are pre-loaded for proof verification
-    known_token_configurations: Arc<Mutex<HashMap<Identifier, TokenConfiguration>>>,
+    /// Known contracts, token configurations and system contracts, shared by
+    /// clones and by whoever holds [`Self::local_resolver`].
+    local: Arc<LocalContextResolver>,
 
     /// Whether to refetch quorums if not found in cache
     refetch_if_not_found: bool,
@@ -253,11 +251,30 @@ impl TrustedHttpContextProvider {
             last_current_quorums: Arc::new(ArcSwap::new(Arc::new(None))),
             last_previous_quorums: Arc::new(ArcSwap::new(Arc::new(None))),
             fallback_provider: None,
-            known_contracts: Arc::new(Mutex::new(HashMap::new())),
-            known_token_configurations: Arc::new(Mutex::new(HashMap::new())),
+            local: Arc::default(),
             refetch_if_not_found: true,
             quorum_refreshes: Arc::default(),
         })
+    }
+
+    /// Refuses a quorum of a type that does not sign Platform blocks on this provider's network.
+    /// The quorum service lists the Platform quorums by their hash alone, so the type a response
+    /// names is checked here. A devnet's nodes can be configured to sign with another type than
+    /// the default one, so on a devnet a different type is only logged.
+    fn refuse_other_quorum_type(&self, quorum_type: u32) -> Result<(), ContextProviderError> {
+        if is_platform_quorum_type(self.network, quorum_type) {
+            return Ok(());
+        }
+        let message = format!(
+            "quorum type {quorum_type} does not sign Platform blocks on {} (expected {:?})",
+            self.network,
+            self.network.platform_type()
+        );
+        if self.network == Network::Devnet {
+            debug!("{message}");
+            return Ok(());
+        }
+        Err(ContextProviderError::InvalidQuorum(message))
     }
 
     /// Set a fallback provider for data contracts and token configurations
@@ -283,8 +300,7 @@ impl TrustedHttpContextProvider {
     /// a higher version under the same id, which another operation promoted:
     /// an older contract restored from a saved cache does not replace it.
     pub fn add_known_contract(&self, contract: DataContract) {
-        let mut known = self.known_contracts.lock().unwrap();
-        hold_unless_newer_held(&mut known, Arc::new(contract));
+        self.local.add_known_contract(contract);
     }
 
     /// Put a data contract in the known contracts cache in place of whatever it
@@ -292,61 +308,47 @@ impl TrustedHttpContextProvider {
     /// that means it, such as one rolling back to a contract it bundles.
     /// [`Self::add_known_contract`] keeps a newer one instead.
     pub fn replace_known_contract(&self, contract: DataContract) {
-        let id = contract.id();
-        let mut known = self.known_contracts.lock().unwrap();
-        known.insert(id, Arc::new(contract));
+        self.local.replace_known_contract(contract);
     }
 
     /// Insert a contract only when its version is strictly newer, returning
     /// the retained entry. Equal versions preserve the existing body.
     pub fn add_known_contract_if_newer(&self, contract: DataContract) -> Arc<DataContract> {
-        let id = contract.id();
-        let mut known = self.known_contracts.lock().unwrap();
-        if let Some(existing) = known.get(&id) {
-            if existing.version() >= contract.version() {
-                return existing.clone();
-            }
-        }
-        let contract = Arc::new(contract);
-        known.insert(id, contract.clone());
-        contract
+        self.local.add_known_contract_if_newer(contract)
     }
 
     /// Get a data contract from the known contracts cache
     /// Returns None if the contract is not in the cache
     pub fn get_known_contract(&self, id: &Identifier) -> Option<Arc<DataContract>> {
-        let known = self.known_contracts.lock().unwrap();
-        known.get(id).cloned()
+        self.local.get_known_contract(id)
     }
 
     /// Remove a data contract from the known contracts cache
     /// Returns true if the contract was present and removed, false otherwise
     pub fn remove_known_contract(&self, id: &Identifier) -> bool {
-        let mut known = self.known_contracts.lock().unwrap();
-        known.remove(id).is_some()
+        self.local.remove_known_contract(id)
     }
 
     /// Add multiple data contracts to the known contracts cache, each as
     /// [`Self::add_known_contract`] adds one.
     pub fn add_known_contracts(&self, contracts: Vec<DataContract>) {
-        let mut known = self.known_contracts.lock().unwrap();
-        for contract in contracts {
-            hold_unless_newer_held(&mut known, Arc::new(contract));
-        }
+        self.local.add_known_contracts(contracts);
     }
 
     /// Add a token configuration to the known token configurations cache
     pub fn add_known_token_configuration(&self, token_id: Identifier, config: TokenConfiguration) {
-        let mut known = self.known_token_configurations.lock().unwrap();
-        known.insert(token_id, config);
+        self.local.add_known_token_configuration(token_id, config);
     }
 
     /// Add multiple token configurations to the known token configurations cache
     pub fn add_known_token_configurations(&self, configs: Vec<(Identifier, TokenConfiguration)>) {
-        let mut known = self.known_token_configurations.lock().unwrap();
-        for (token_id, config) in configs {
-            known.insert(token_id, config);
-        }
+        self.local.add_known_token_configurations(configs);
+    }
+
+    /// The contracts and token configurations this provider serves without a
+    /// network. The returned resolver shares this provider's caches.
+    pub fn local_resolver(&self) -> Arc<LocalContextResolver> {
+        Arc::clone(&self.local)
     }
 
     /// Update the quorum caches by fetching current and previous quorums.
@@ -785,80 +787,49 @@ impl TrustedHttpContextProvider {
         Ok(quorums)
     }
 
-    /// Find a quorum by type and hash
-    async fn find_quorum(
+    /// Fetch the quorum lists and look the quorum up in them, for the
+    /// blocking lookup. The current list is fetched first and a usable key in
+    /// it is used at once, so a slow previous list does not hold it up. As in
+    /// `fetch_missing_quorum_key`, the quorum is absent, which the SDK holds
+    /// against the node that alone names it, only when both lists arrived
+    /// without it: a list that failed, or holds a hash that cannot be read,
+    /// may hold the quorum, so the trusted source is at fault and no node is
+    /// banned.
+    async fn refetch_quorum_key(
         &self,
-        quorum_type: u32,
         quorum_hash: QuorumHash,
-    ) -> Result<QuorumData, TrustedContextProviderError> {
-        // Check current cache first
-        if let Ok(mut cache) = self.current_quorums_cache.lock() {
-            if let Some(quorum) = cache.get(&quorum_hash) {
-                debug!("Found quorum in current cache");
-                return Ok(quorum.clone());
-            }
+    ) -> Result<[u8; 48], ContextProviderError> {
+        let current = self
+            .fetch_current_quorums()
+            .await
+            .map(|response| response.data)
+            .map_err(|error| with_causes(&error));
+        let current_only = FetchedQuorums {
+            current,
+            previous: Ok(Vec::new()),
+        };
+        if let Ok(Some(key)) = self.listed_key(&current_only, &quorum_hash) {
+            return Ok(key);
         }
-
-        // Check previous cache
-        if let Ok(mut cache) = self.previous_quorums_cache.lock() {
-            if let Some(quorum) = cache.get(&quorum_hash) {
-                debug!("Found quorum in previous cache");
-                return Ok(quorum.clone());
-            }
+        let previous = self
+            .fetch_previous_quorums()
+            .await
+            .map(|response| response.data.quorums)
+            .map_err(|error| with_causes(&error));
+        let fetched = FetchedQuorums {
+            current: current_only.current,
+            previous,
+        };
+        match self.listed_key(&fetched, &quorum_hash)? {
+            Some(key) => Ok(key),
+            None => Err(match fetched.incomplete() {
+                Some(reason) => ContextProviderError::QuorumSourceUnavailable(reason),
+                None => ContextProviderError::InvalidQuorum(format!(
+                    "quorum {} is in neither freshly fetched quorum list",
+                    hex::encode(quorum_hash)
+                )),
+            }),
         }
-
-        // Check if we should refetch
-        if !self.refetch_if_not_found {
-            return Err(TrustedContextProviderError::QuorumNotFound {
-                quorum_type,
-                quorum_hash: hex::encode(quorum_hash),
-            });
-        }
-
-        // Fetch fresh data
-        info!(
-            "Quorum not in cache, fetching fresh data for hash: {}",
-            hex::encode(quorum_hash)
-        );
-
-        // Try current quorums first
-        debug!("Attempting to fetch current quorums");
-        if let Ok(current) = self.fetch_current_quorums().await {
-            for quorum in &current.data {
-                let hash_bytes: Option<[u8; 32]> = hex::decode(&quorum.quorum_hash)
-                    .ok()
-                    .and_then(|bytes| bytes.try_into().ok());
-
-                if let Some(hash_bytes) = hash_bytes {
-                    if hash_bytes == quorum_hash {
-                        return Ok(quorum.clone());
-                    }
-                }
-            }
-        } else {
-            debug!("Failed to fetch current quorums");
-        }
-
-        // Try previous quorums
-        debug!("Attempting to fetch previous quorums");
-        if let Ok(previous) = self.fetch_previous_quorums().await {
-            for quorum in &previous.data.quorums {
-                let hash_bytes: Option<[u8; 32]> = hex::decode(&quorum.quorum_hash)
-                    .ok()
-                    .and_then(|bytes| bytes.try_into().ok());
-
-                if let Some(hash_bytes) = hash_bytes {
-                    if hash_bytes == quorum_hash {
-                        return Ok(quorum.clone());
-                    }
-                }
-            }
-        }
-
-        Err(TrustedContextProviderError::QuorumNotFound {
-            quorum_type,
-            quorum_hash: hex::encode(quorum_hash),
-        })
     }
 
     /// Parse a BLS quorum public key from its hex representation.
@@ -903,6 +874,13 @@ impl TrustedHttpContextProvider {
 }
 
 impl ContextProvider for TrustedHttpContextProvider {
+    /// Quorum keys come only from its own service; the fallback provider
+    /// serves contracts and token configurations, which the revision does not
+    /// cover, so adding or replacing a known contract does not move it.
+    fn policy_revision(&self) -> Option<u64> {
+        Some(0)
+    }
+
     fn get_quorum_public_key(
         &self,
         quorum_type: u32,
@@ -914,6 +892,7 @@ impl ContextProvider for TrustedHttpContextProvider {
             quorum_type,
             hex::encode(quorum_hash)
         );
+        self.refuse_other_quorum_type(quorum_type)?;
 
         // Check current cache first
         if let Ok(mut cache) = self.current_quorums_cache.lock() {
@@ -957,8 +936,8 @@ impl ContextProvider for TrustedHttpContextProvider {
         );
 
         let this = self.clone();
-        let quorum =
-            dash_async::block_on(async move { this.find_quorum(quorum_type, quorum_hash).await })
+        let looked_up =
+            dash_async::block_on(async move { this.refetch_quorum_key(quorum_hash).await })
                 .map_err(|e| {
                     tracing::warn!(
                         quorum_type,
@@ -967,33 +946,34 @@ impl ContextProvider for TrustedHttpContextProvider {
                         "quorum refetch failed to execute: {}", e
                     );
                     e
-                })?
-                .map_err(|e| {
-                    tracing::warn!(
-                        quorum_type,
-                        quorum_hash = %hex::encode(quorum_hash),
-                        elapsed_ms = ?elapsed_ms(),
-                        "quorum refetch failed: {}", e
-                    );
-                    ContextProviderError::Generic(format!("Failed to find quorum: {}", e))
                 })?;
-
-        tracing::debug!(
-            quorum_type,
-            quorum_hash = %hex::encode(quorum_hash),
-            elapsed_ms = ?elapsed_ms(),
-            "quorum refetch succeeded"
-        );
-
-        Self::parse_quorum_public_key(&quorum.key)
+        match &looked_up {
+            Ok(_) => tracing::debug!(
+                quorum_type,
+                quorum_hash = %hex::encode(quorum_hash),
+                elapsed_ms = ?elapsed_ms(),
+                "quorum refetch succeeded"
+            ),
+            Err(error) => tracing::warn!(
+                quorum_type,
+                quorum_hash = %hex::encode(quorum_hash),
+                elapsed_ms = ?elapsed_ms(),
+                "quorum refetch failed: {}", error
+            ),
+        }
+        looked_up
     }
 
     fn fetch_quorum_public_key(
         &self,
-        _quorum_type: u32,
+        quorum_type: u32,
         quorum_hash: QuorumHash,
         _core_chain_locked_height: CoreBlockHeight,
     ) -> Option<QuorumKeyFuture> {
+        if let Err(error) = self.refuse_other_quorum_type(quorum_type) {
+            debug!("{error}");
+            return None;
+        }
         // With refetching on, `get_quorum_public_key` has already fetched on
         // this miss. It cannot on wasm32, where blocking is impossible.
         if self.refetch_if_not_found && !cfg!(target_arch = "wasm32") {
@@ -1011,19 +991,14 @@ impl ContextProvider for TrustedHttpContextProvider {
         id: &Identifier,
         platform_version: &PlatformVersion,
     ) -> Result<Option<Arc<DataContract>>, ContextProviderError> {
-        // A system contract not active yet is served under its id from no source
+        // A system contract not active yet is served under its id from no
+        // source, the fallback provider included.
         if is_inactive_system_contract(id, platform_version) {
             return Ok(None);
         }
 
-        // First check known contracts cache
-        let known = self.known_contracts.lock().unwrap();
-        if let Some(contract) = known.get(id) {
-            return Ok(Some(contract.clone()));
-        }
-        drop(known);
-
-        if let Some(contract) = system_data_contract(id, platform_version)? {
+        // Known contracts first, then the system contracts.
+        if let Some(contract) = self.local.data_contract(id, platform_version)? {
             return Ok(Some(contract));
         }
 
@@ -1039,8 +1014,7 @@ impl ContextProvider for TrustedHttpContextProvider {
     /// Keeps a held contract of a higher version: a registration that waited
     /// on a fetch must not replace one another operation promoted meanwhile.
     fn register_data_contract(&self, contract: Arc<DataContract>) {
-        let mut known = self.known_contracts.lock().unwrap();
-        hold_unless_newer_held(&mut known, contract);
+        self.local.add_known_data_contract(contract);
     }
 
     fn get_token_configuration(
@@ -1048,11 +1022,9 @@ impl ContextProvider for TrustedHttpContextProvider {
         token_id: &Identifier,
     ) -> Result<Option<TokenConfiguration>, ContextProviderError> {
         // First check known token configurations cache
-        let known = self.known_token_configurations.lock().unwrap();
-        if let Some(config) = known.get(token_id) {
-            return Ok(Some(config.clone()));
+        if let Some(config) = self.local.token_configuration(token_id) {
+            return Ok(Some(config));
         }
-        drop(known);
 
         // Delegate to fallback provider if available
         if let Some(ref provider) = self.fallback_provider {
@@ -1066,12 +1038,23 @@ impl ContextProvider for TrustedHttpContextProvider {
     fn get_platform_activation_height(&self) -> Result<CoreBlockHeight, ContextProviderError> {
         Ok(platform_activation_height(self.network))
     }
+
+    fn quorum_source(&self) -> Option<QuorumKeySource> {
+        Some(QuorumKeySource::Trusted)
+    }
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) mod tests {
+    /// The token marketplace starts with `TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION`, which no
+    /// protocol version of this release reaches: the mock version with the marketplace.
+    fn token_marketplace_version() -> &'static dpp::version::PlatformVersion {
+        &platform_version::version::mocks::v6_test::TEST_PLATFORM_V6
+    }
+
     use super::*;
     use crate::quorum_refresh::MIN_GAP;
+    use dash_context_provider::ContextProviderMode;
     use data_contracts::SystemDataContract;
     use dpp::bls::SecretKey;
     use std::io::{BufRead, BufReader, Write};
@@ -1263,6 +1246,9 @@ pub(crate) mod tests {
         stream.flush().expect("flush quorum response");
     }
 
+    /// The type of the quorums that sign Platform blocks on a local network.
+    const REGTEST_QUORUM_TYPE: u32 = 106;
+
     fn provider_for(base_url: String) -> TrustedHttpContextProvider {
         TrustedHttpContextProvider::new_with_url(
             Network::Regtest,
@@ -1271,6 +1257,59 @@ pub(crate) mod tests {
         )
         .expect("construct mock trusted context provider")
         .with_refetch_if_not_found(false)
+    }
+
+    #[tokio::test]
+    async fn should_give_no_key_to_a_quorum_type_that_signs_no_platform_blocks() {
+        let provider = |network: Network, base_url: String| {
+            let mut provider = provider_for(base_url);
+            provider.network = network;
+            provider
+        };
+        let endpoint = || {
+            spawn_http_responses(vec![
+                ("/quorums", 200, current_response(0x11, 0x41)),
+                ("/previous", 200, previous_response(0x12, 0x42)),
+            ])
+        };
+        for (network, platform, other) in [
+            (Network::Mainnet, 4, 1),
+            (Network::Testnet, 6, 4),
+            (Network::Regtest, REGTEST_QUORUM_TYPE, 6),
+        ] {
+            let (base_url, server) = endpoint();
+            let provider = provider(network, base_url);
+            provider.refresh_quorum_caches().await.unwrap();
+            server.join().unwrap();
+
+            assert_eq!(
+                provider
+                    .get_quorum_public_key(platform, [0x11; 32], 1)
+                    .unwrap(),
+                quorum_key(0x41)
+            );
+            assert!(matches!(
+                provider.get_quorum_public_key(other, [0x11; 32], 1),
+                Err(ContextProviderError::InvalidQuorum(message))
+                    if message.contains(&format!("quorum type {other} does not sign"))
+            ));
+            assert!(provider
+                .fetch_quorum_public_key(other, [0x33; 32], 1)
+                .is_none());
+            assert!(provider
+                .fetch_quorum_public_key(platform, [0x33; 32], 1)
+                .is_some());
+        }
+
+        // A devnet can be configured to sign with another type
+        let (base_url, server) = endpoint();
+        let provider = provider(Network::Devnet, base_url);
+        provider.refresh_quorum_caches().await.unwrap();
+        server.join().unwrap();
+        assert_eq!(
+            provider.get_quorum_public_key(1, [0x11; 32], 1).unwrap(),
+            quorum_key(0x41)
+        );
     }
 
     #[tokio::test]
@@ -1283,7 +1322,7 @@ pub(crate) mod tests {
 
         assert!(matches!(
             provider
-                .get_quorum_public_key(1, [0x11; 32], 1)
+                .get_quorum_public_key(REGTEST_QUORUM_TYPE, [0x11; 32], 1)
                 .expect_err("rotated quorum must be absent before refresh"),
             ContextProviderError::InvalidQuorum(_)
         ));
@@ -1293,13 +1332,13 @@ pub(crate) mod tests {
             .expect("both quorum endpoints must refresh");
         assert_eq!(
             provider
-                .get_quorum_public_key(1, [0x11; 32], 1)
+                .get_quorum_public_key(REGTEST_QUORUM_TYPE, [0x11; 32], 1)
                 .expect("current quorum must be cached"),
             quorum_key(0x41)
         );
         assert_eq!(
             provider
-                .get_quorum_public_key(1, [0x12; 32], 1)
+                .get_quorum_public_key(REGTEST_QUORUM_TYPE, [0x12; 32], 1)
                 .expect("previous quorum must be cached"),
             quorum_key(0x42)
         );
@@ -1321,13 +1360,13 @@ pub(crate) mod tests {
 
         assert_eq!(
             provider
-                .get_quorum_public_key(1, [0x51; 32], 1)
+                .get_quorum_public_key(REGTEST_QUORUM_TYPE, [0x51; 32], 1)
                 .expect("current quorum must be cached"),
             quorum_key(0x61)
         );
         assert_eq!(
             provider
-                .get_quorum_public_key(1, [0x52; 32], 1)
+                .get_quorum_public_key(REGTEST_QUORUM_TYPE, [0x52; 32], 1)
                 .expect("previous quorum must be cached"),
             quorum_key(0x62)
         );
@@ -1362,7 +1401,7 @@ pub(crate) mod tests {
         assert!(provider.refresh_quorum_caches().await.is_err());
         assert_eq!(
             provider
-                .get_quorum_public_key(1, [0x22; 32], 1)
+                .get_quorum_public_key(REGTEST_QUORUM_TYPE, [0x22; 32], 1)
                 .expect("previous quorum must be cached"),
             quorum_key(0x42)
         );
@@ -1377,7 +1416,7 @@ pub(crate) mod tests {
         assert!(provider.refresh_quorum_caches().await.is_err());
         assert_eq!(
             provider
-                .get_quorum_public_key(1, [0x33; 32], 1)
+                .get_quorum_public_key(REGTEST_QUORUM_TYPE, [0x33; 32], 1)
                 .expect("current quorum must be cached"),
             quorum_key(0x43)
         );
@@ -1404,13 +1443,13 @@ pub(crate) mod tests {
         assert!(provider.refresh_quorum_caches().await.is_err());
         assert_eq!(
             provider
-                .get_quorum_public_key(1, [0x44; 32], 1)
+                .get_quorum_public_key(REGTEST_QUORUM_TYPE, [0x44; 32], 1)
                 .expect("known cached quorum must remain usable"),
             quorum_key(0x54)
         );
         assert!(matches!(
             provider
-                .get_quorum_public_key(1, [0x45; 32], 1)
+                .get_quorum_public_key(REGTEST_QUORUM_TYPE, [0x45; 32], 1)
                 .expect_err("unknown quorum must remain rejected"),
             ContextProviderError::InvalidQuorum(_)
         ));
@@ -1438,7 +1477,7 @@ pub(crate) mod tests {
         assert!(provider.refresh_quorum_caches().await.is_err());
         assert!(matches!(
             provider
-                .get_quorum_public_key(1, [0x55; 32], 1)
+                .get_quorum_public_key(REGTEST_QUORUM_TYPE, [0x55; 32], 1)
                 .expect_err("unsuccessful response must not populate cache"),
             ContextProviderError::InvalidQuorum(_)
         ));
@@ -1475,7 +1514,7 @@ pub(crate) mod tests {
         assert!(provider.refresh_quorum_caches().await.is_err());
         assert_eq!(
             provider
-                .get_quorum_public_key(1, [0x56; 32], 1)
+                .get_quorum_public_key(REGTEST_QUORUM_TYPE, [0x56; 32], 1)
                 .expect("unsuccessful response must not overwrite cached quorum"),
             quorum_key(0x66)
         );
@@ -1505,7 +1544,7 @@ pub(crate) mod tests {
             .expect("successful empty responses are valid refreshes");
         assert_eq!(
             provider
-                .get_quorum_public_key(1, [0x57; 32], 1)
+                .get_quorum_public_key(REGTEST_QUORUM_TYPE, [0x57; 32], 1)
                 .expect("empty refresh must not clear cached quorum"),
             quorum_key(0x67)
         );
@@ -1519,7 +1558,7 @@ pub(crate) mod tests {
         quorum_hash: u8,
     ) -> Result<Option<[u8; 48]>, ContextProviderError> {
         provider
-            .fetch_quorum_public_key(6, [quorum_hash; 32], 1)
+            .fetch_quorum_public_key(REGTEST_QUORUM_TYPE, [quorum_hash; 32], 1)
             .expect("a provider that cannot refetch synchronously must fetch asynchronously")
             .await
     }
@@ -1611,7 +1650,9 @@ pub(crate) mod tests {
                         Some(quorum_key(0x41))
                     );
                     assert_eq!(
-                        provider.get_quorum_public_key(6, [0x11; 32], 1).unwrap(),
+                        provider
+                            .get_quorum_public_key(REGTEST_QUORUM_TYPE, [0x11; 32], 1)
+                            .unwrap(),
                         quorum_key(0x41)
                     );
                     server.join().expect("mock quorum server must finish");
@@ -1640,7 +1681,7 @@ pub(crate) mod tests {
             ),
             "an unusable source key must not be reported as fetched: {fetched:?}"
         );
-        let cached = provider.get_quorum_public_key(6, [0x11; 32], 1);
+        let cached = provider.get_quorum_public_key(REGTEST_QUORUM_TYPE, [0x11; 32], 1);
         assert!(
             matches!(
                 cached,
@@ -1674,7 +1715,7 @@ pub(crate) mod tests {
             ),
             "the identity point must not be reported as a fetched quorum key: {fetched:?}"
         );
-        let cached = provider.get_quorum_public_key(6, [0x11; 32], 1);
+        let cached = provider.get_quorum_public_key(REGTEST_QUORUM_TYPE, [0x11; 32], 1);
         assert!(
             matches!(
                 cached,
@@ -1715,7 +1756,9 @@ pub(crate) mod tests {
             Some(quorum_key(0x41))
         );
         assert_eq!(
-            provider.get_quorum_public_key(6, [0x11; 32], 1).unwrap(),
+            provider
+                .get_quorum_public_key(REGTEST_QUORUM_TYPE, [0x11; 32], 1)
+                .unwrap(),
             quorum_key(0x41)
         );
         server.join().expect("mock quorum server must finish");
@@ -1745,7 +1788,7 @@ pub(crate) mod tests {
         );
         assert_eq!(
             provider
-                .get_quorum_public_key(6, [0x11; 32], 1)
+                .get_quorum_public_key(REGTEST_QUORUM_TYPE, [0x11; 32], 1)
                 .expect("the repaired key must not be shadowed"),
             quorum_key(0x41)
         );
@@ -1771,7 +1814,7 @@ pub(crate) mod tests {
         );
         assert_eq!(
             provider
-                .get_quorum_public_key(6, [0x11; 32], 1)
+                .get_quorum_public_key(REGTEST_QUORUM_TYPE, [0x11; 32], 1)
                 .expect("the malformed current entry must not shadow the usable key"),
             quorum_key(0x41)
         );
@@ -1833,7 +1876,7 @@ pub(crate) mod tests {
         }
         assert_eq!(
             provider
-                .get_quorum_public_key(6, [0x11; 32], 1)
+                .get_quorum_public_key(REGTEST_QUORUM_TYPE, [0x11; 32], 1)
                 .expect("opposite-list repairs must not erase both usable entries"),
             quorum_key(0x41)
         );
@@ -1859,7 +1902,7 @@ pub(crate) mod tests {
         );
         assert_eq!(
             provider
-                .get_quorum_public_key(6, [0x11; 32], 1)
+                .get_quorum_public_key(REGTEST_QUORUM_TYPE, [0x11; 32], 1)
                 .expect("the fetched key must serve the second verification"),
             quorum_key(0x41)
         );
@@ -2076,6 +2119,155 @@ pub(crate) mod tests {
         server.join().expect("mock quorum server must finish");
     }
 
+    /// A provider that refetches the quorum lists, blocking, on a cache miss.
+    fn refetching_provider_for(base_url: String) -> TrustedHttpContextProvider {
+        TrustedHttpContextProvider::new_with_url(
+            Network::Regtest,
+            base_url,
+            NonZeroUsize::new(100).unwrap(),
+        )
+        .expect("construct mock trusted context provider")
+    }
+
+    /// A quorum service that answers 500 cannot show that a quorum is absent:
+    /// the blocking lookup must not report the quorum invalid, which bans the
+    /// node that named it, for the service's outage.
+    #[test]
+    fn should_not_blame_the_node_when_the_quorum_service_fails_a_refetch() {
+        for failing in [
+            vec![
+                ("/quorums", 500, "{}".to_string()),
+                ("/previous", 200, empty_previous_response()),
+            ],
+            vec![
+                ("/quorums", 200, empty_current_response()),
+                ("/previous", 500, "{}".to_string()),
+            ],
+            vec![
+                ("/quorums", 500, "{}".to_string()),
+                ("/previous", 500, "{}".to_string()),
+            ],
+        ] {
+            let (base_url, server) = spawn_http_responses(failing);
+            let provider = refetching_provider_for(base_url);
+
+            let looked_up = provider.get_quorum_public_key(REGTEST_QUORUM_TYPE, [0x99; 32], 1);
+            assert!(
+                matches!(looked_up, Err(ContextProviderError::QuorumSourceUnavailable(ref reason)) if reason.contains("500")),
+                "got {looked_up:?}"
+            );
+            server.join().expect("mock quorum server must finish");
+        }
+    }
+
+    /// An unreachable quorum service is the source's failure too, as a timeout
+    /// or a name that does not resolve would be.
+    #[test]
+    fn should_not_blame_the_node_when_the_quorum_service_is_unreachable() {
+        let provider = refetching_provider_for("http://127.0.0.1:1".to_string());
+
+        let looked_up = provider.get_quorum_public_key(REGTEST_QUORUM_TYPE, [0x99; 32], 1);
+        assert!(
+            matches!(
+                looked_up,
+                Err(ContextProviderError::QuorumSourceUnavailable(_))
+            ),
+            "got {looked_up:?}"
+        );
+    }
+
+    /// Only both lists arriving without the quorum show it does not exist,
+    /// and then the node that named it is at fault.
+    #[test]
+    fn should_report_a_quorum_invalid_when_both_refetched_lists_lack_it() {
+        let (base_url, server) = spawn_http_responses(vec![
+            ("/quorums", 200, current_response(0x11, 0x41)),
+            ("/previous", 200, previous_response(0x12, 0x42)),
+        ]);
+        let provider = refetching_provider_for(base_url);
+
+        let looked_up = provider.get_quorum_public_key(REGTEST_QUORUM_TYPE, [0x99; 32], 1);
+        assert!(
+            matches!(looked_up, Err(ContextProviderError::InvalidQuorum(_))),
+            "got {looked_up:?}"
+        );
+        server.join().expect("mock quorum server must finish");
+    }
+
+    /// A list holding a hash that cannot be read may hold the quorum, so an
+    /// unknown quorum is the source's failure, not the node's.
+    #[test]
+    fn should_not_blame_the_node_when_a_refetched_list_has_an_unreadable_hash() {
+        let unreadable = serde_json::json!({
+            "success": true,
+            "data": [{
+                "quorum_hash": "not hex",
+                "key": hex::encode(quorum_key(0x41)),
+                "height": 1,
+                "valid_members_count": 3
+            }]
+        })
+        .to_string();
+        let (base_url, server) = spawn_http_responses(vec![
+            ("/quorums", 200, unreadable),
+            ("/previous", 200, empty_previous_response()),
+        ]);
+        let provider = refetching_provider_for(base_url);
+
+        let looked_up = provider.get_quorum_public_key(REGTEST_QUORUM_TYPE, [0x99; 32], 1);
+        assert!(
+            matches!(
+                looked_up,
+                Err(ContextProviderError::QuorumSourceUnavailable(_))
+            ),
+            "got {looked_up:?}"
+        );
+        server.join().expect("mock quorum server must finish");
+    }
+
+    /// A key in the current list is used without fetching the previous list,
+    /// which a slow or failing service would hold up: the mock serves only
+    /// `/quorums` and fails a request for any other path.
+    #[test]
+    fn should_use_a_current_key_without_fetching_the_previous_list() {
+        let (base_url, server) =
+            spawn_http_responses(vec![("/quorums", 200, current_response(0x11, 0x41))]);
+        let provider = refetching_provider_for(base_url);
+
+        assert_eq!(
+            provider
+                .get_quorum_public_key(REGTEST_QUORUM_TYPE, [0x11; 32], 1)
+                .expect("the current list holds the key"),
+            quorum_key(0x41)
+        );
+        server.join().expect("mock quorum server must finish");
+    }
+
+    /// A key the arrived list holds is used though the other list failed, and
+    /// it is cached for the next lookup.
+    #[test]
+    fn should_use_a_refetched_key_beside_a_failed_list() {
+        let (base_url, server) = spawn_http_responses(vec![
+            ("/quorums", 500, "{}".to_string()),
+            ("/previous", 200, previous_response(0x22, 0x42)),
+        ]);
+        let provider = refetching_provider_for(base_url);
+
+        assert_eq!(
+            provider
+                .get_quorum_public_key(REGTEST_QUORUM_TYPE, [0x22; 32], 1)
+                .expect("the previous list holds the key"),
+            quorum_key(0x42)
+        );
+        server.join().expect("mock quorum server must finish");
+        assert_eq!(
+            provider
+                .get_quorum_public_key(REGTEST_QUORUM_TYPE, [0x22; 32], 1)
+                .expect("now cached"),
+            quorum_key(0x42)
+        );
+    }
+
     /// With synchronous refetching on, `get_quorum_public_key` has already
     /// fetched on the miss, so an asynchronous fetch would only repeat it.
     #[test]
@@ -2087,7 +2279,9 @@ pub(crate) mod tests {
         )
         .expect("construct trusted context provider");
 
-        assert!(provider.fetch_quorum_public_key(6, [0x11; 32], 1).is_none());
+        assert!(provider
+            .fetch_quorum_public_key(REGTEST_QUORUM_TYPE, [0x11; 32], 1)
+            .is_none());
     }
 
     #[test]
@@ -2261,6 +2455,61 @@ pub(crate) mod tests {
         }
     }
 
+    /// A trusted SDK's diagnostics read the source from its provider. One
+    /// that said nothing would be reported as custom, and one with a mode
+    /// would let a caller believe it could switch to SPV.
+    #[test]
+    fn should_report_its_trusted_source_and_refuse_a_mode_change() {
+        let provider = TrustedHttpContextProvider::new_with_url(
+            Network::Regtest,
+            "http://127.0.0.1:1".to_string(),
+            NonZeroUsize::new(1).expect("non-zero cache size"),
+        )
+        .expect("offline provider");
+
+        assert_eq!(provider.quorum_source(), Some(QuorumKeySource::Trusted));
+        assert!(matches!(
+            provider.set_quorum_mode(ContextProviderMode::Spv),
+            Err(ContextProviderError::Config(_))
+        ));
+        assert!(provider.spv_source_slot().is_none());
+    }
+
+    /// Clones, the detached copy a quorum refresh runs on, and the resolver
+    /// handed out by `local_resolver` must all see one contract cache: the SDK
+    /// registers contracts through one handle and verifies proofs through
+    /// another.
+    #[cfg(any(feature = "dpns-contract", feature = "all-system-contracts"))]
+    #[test]
+    fn should_share_one_contract_cache_across_clones_and_the_local_resolver() {
+        use dpp::data_contract::accessors::v0::{DataContractV0Getters, DataContractV0Setters};
+        use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
+
+        let provider = TrustedHttpContextProvider::new_with_url(
+            Network::Regtest,
+            "http://127.0.0.1:1".to_string(),
+            NonZeroUsize::new(1).expect("non-zero cache size"),
+        )
+        .expect("offline provider");
+        let mut contract =
+            load_system_data_contract(SystemDataContract::DPNS, PlatformVersion::latest())
+                .expect("DPNS contract");
+        contract.set_id(Identifier::new([0x5b; 32]));
+        let id = contract.id();
+
+        provider.local_resolver().add_known_contract(contract);
+
+        for handle in [provider.clone(), provider.detached()] {
+            assert!(handle.get_known_contract(&id).is_some());
+            assert!(handle
+                .get_data_contract(&id, PlatformVersion::latest())
+                .unwrap()
+                .is_some());
+        }
+        assert!(provider.remove_known_contract(&id));
+        assert!(provider.local_resolver().get_known_contract(&id).is_none());
+    }
+
     /// A one-type contract `id` at `version`.
     pub(crate) fn contract_at_version(id: [u8; 32], version: u32) -> DataContract {
         use dpp::data_contract::conversion::value::v0::DataContractValueConversionMethodsV0;
@@ -2295,6 +2544,8 @@ pub(crate) mod tests {
     /// the registration waited on its fetch.
     #[test]
     fn should_keep_a_newer_contract_over_a_registered_older_one() {
+        use dpp::data_contract::accessors::v0::DataContractV0Getters;
+
         let provider = TrustedHttpContextProvider::new_with_url(
             Network::Testnet,
             "https://127.0.0.1".to_string(),
@@ -2319,6 +2570,8 @@ pub(crate) mod tests {
     /// from a saved cache does not undo a promotion.
     #[test]
     fn should_keep_a_newer_contract_over_an_older_one_added_or_hydrated() {
+        use dpp::data_contract::accessors::v0::DataContractV0Getters;
+
         let id = Identifier::from([0x73; 32]);
         let held = |provider: &TrustedHttpContextProvider| {
             provider
@@ -2470,10 +2723,40 @@ pub(crate) mod tests {
         assert_eq!(contract.id(), id);
     }
 
+    /// The key exchange system contract is served only from its activation version on,
+    /// protocol version 16.
+    #[cfg(any(feature = "key-exchange-contract", feature = "all-system-contracts"))]
+    #[test]
+    fn should_serve_key_exchange_only_from_protocol_16() {
+        use dpp::data_contract::accessors::v0::DataContractV0Getters;
+        use dpp::system_data_contracts::SystemDataContract;
+        use dpp::version::PlatformVersion;
+
+        // A numeric loopback URL avoids DNS; contract lookups make no HTTP requests.
+        let provider = TrustedHttpContextProvider::new_with_url(
+            Network::Testnet,
+            "https://127.0.0.1".to_string(),
+            NonZeroUsize::new(100).unwrap(),
+        )
+        .unwrap();
+        let id = SystemDataContract::KeyExchange.id();
+
+        assert!(provider
+            .get_data_contract(&id, PlatformVersion::get(15).unwrap())
+            .expect("a pre-activation lookup must not error")
+            .is_none());
+
+        let contract = provider
+            .get_data_contract(&id, PlatformVersion::latest())
+            .expect("the lookup must succeed at protocol version 16")
+            .expect("the key exchange contract must be served at protocol version 16");
+        assert_eq!(contract.id(), id);
+    }
+
     /// The token market system contract is served only from its activation version on.
     #[cfg(any(feature = "token-market-contract", feature = "all-system-contracts"))]
     #[test]
-    fn should_serve_token_market_only_from_protocol_15() {
+    fn should_serve_token_market_only_from_protocol_17() {
         use dpp::data_contract::accessors::v0::DataContractV0Getters;
         use dpp::version::PlatformVersion;
 
@@ -2487,38 +2770,38 @@ pub(crate) mod tests {
         let id = SystemDataContract::TokenMarket.id();
 
         assert!(provider
-            .get_data_contract(&id, PlatformVersion::get(14).unwrap())
+            .get_data_contract(&id, PlatformVersion::get(15).unwrap())
             .expect("a pre-activation lookup must not error")
             .is_none());
 
         let contract = provider
-            .get_data_contract(&id, PlatformVersion::get(15).unwrap())
-            .expect("the lookup must succeed at protocol version 15")
-            .expect("the token market contract must be served at protocol version 15");
+            .get_data_contract(&id, token_marketplace_version())
+            .expect("the lookup must succeed at protocol version 17")
+            .expect("the token market contract must be served at protocol version 17");
         assert_eq!(contract.id(), id);
 
         // A copy preloaded into the known contracts is not served before activation either.
         provider.add_known_contract((*contract).clone());
         assert!(provider
-            .get_data_contract(&id, PlatformVersion::get(14).unwrap())
+            .get_data_contract(&id, PlatformVersion::get(15).unwrap())
             .expect("a pre-activation lookup must not error")
             .is_none());
         assert!(provider
-            .get_data_contract(&id, PlatformVersion::get(15).unwrap())
-            .expect("the lookup must succeed at protocol version 15")
+            .get_data_contract(&id, token_marketplace_version())
+            .expect("the lookup must succeed at protocol version 17")
             .is_some());
     }
 
     /// A build without the token market feature still refuses a contract preloaded under the
-    /// token market's id before protocol version 15, and serves it from 15.
+    /// token market's id before protocol version 17, and serves it from 17.
     #[test]
-    fn should_refuse_a_preloaded_token_market_id_before_protocol_15_in_any_build() {
+    fn should_refuse_a_preloaded_token_market_id_before_protocol_17_in_any_build() {
         use dpp::data_contract::config::DataContractConfig;
         use dpp::data_contract::v1::DataContractV1;
         use dpp::version::PlatformVersion;
         use std::collections::BTreeMap;
 
-        let platform_version = PlatformVersion::latest();
+        let platform_version = token_marketplace_version();
         let id = SystemDataContract::TokenMarket.id();
         let contract = DataContract::V1(DataContractV1 {
             id,
@@ -2549,12 +2832,164 @@ pub(crate) mod tests {
         .with_known_contracts(vec![contract]);
 
         assert!(provider
-            .get_data_contract(&id, PlatformVersion::get(14).unwrap())
+            .get_data_contract(&id, PlatformVersion::get(15).unwrap())
             .expect("a pre-activation lookup must not error")
             .is_none());
         assert!(provider
             .get_data_contract(&id, platform_version)
-            .expect("the lookup must succeed from protocol version 15")
+            .expect("the lookup must succeed from protocol version 17")
+            .is_some());
+    }
+
+    /// A fallback provider that serves an empty contract under any id it is
+    /// asked for.
+    struct ServesEveryContract;
+
+    impl ContextProvider for ServesEveryContract {
+        fn get_data_contract(
+            &self,
+            id: &Identifier,
+            platform_version: &PlatformVersion,
+        ) -> Result<Option<Arc<DataContract>>, ContextProviderError> {
+            use dpp::data_contract::config::DataContractConfig;
+            use dpp::data_contract::v1::DataContractV1;
+            use std::collections::BTreeMap;
+
+            Ok(Some(Arc::new(DataContract::V1(DataContractV1 {
+                id: *id,
+                version: 1,
+                owner_id: Identifier::from([2u8; 32]),
+                document_types: BTreeMap::new(),
+                config: DataContractConfig::default_for_version(platform_version)
+                    .expect("expected a default config"),
+                schema_defs: None,
+                created_at: None,
+                updated_at: None,
+                created_at_block_height: None,
+                updated_at_block_height: None,
+                created_at_epoch: None,
+                updated_at_epoch: None,
+                groups: BTreeMap::new(),
+                tokens: BTreeMap::new(),
+                keywords: vec![],
+                description: None,
+            }))))
+        }
+
+        fn get_token_configuration(
+            &self,
+            _token_id: &Identifier,
+        ) -> Result<Option<TokenConfiguration>, ContextProviderError> {
+            Ok(None)
+        }
+
+        fn get_quorum_public_key(
+            &self,
+            _quorum_type: u32,
+            _quorum_hash: [u8; 32],
+            _core_chain_locked_height: u32,
+        ) -> Result<[u8; 48], ContextProviderError> {
+            Err(ContextProviderError::Config(
+                "serves no quorums".to_string(),
+            ))
+        }
+
+        fn get_platform_activation_height(&self) -> Result<CoreBlockHeight, ContextProviderError> {
+            Ok(1)
+        }
+    }
+
+    /// The key exchange contract does not exist before protocol version 16, so no source
+    /// may serve one under its id there, in any build: not the provider's own known
+    /// contracts, already holding one, and not a fallback provider asked after them.
+    #[test]
+    fn should_refuse_a_key_exchange_contract_from_the_cache_or_the_fallback_before_protocol_16() {
+        use dpp::data_contract::accessors::v0::{DataContractV0Getters, DataContractV0Setters};
+        use dpp::version::PlatformVersion;
+
+        let id = SystemDataContract::KeyExchange.id();
+        let pv15 = PlatformVersion::get(15).unwrap();
+        let pv16 = &dpp::version::v16::PLATFORM_V16;
+        let mut preloaded = ServesEveryContract
+            .get_data_contract(&id, pv16)
+            .expect("the contract to preload")
+            .expect("the contract to preload")
+            .as_ref()
+            .clone();
+        preloaded.set_version(7);
+
+        // A numeric loopback URL avoids DNS; contract lookups make no HTTP requests.
+        let with_cache = TrustedHttpContextProvider::new_with_url(
+            Network::Testnet,
+            "https://127.0.0.1".to_string(),
+            NonZeroUsize::new(100).unwrap(),
+        )
+        .unwrap()
+        .with_known_contracts(vec![preloaded]);
+        assert!(with_cache
+            .get_data_contract(&id, pv15)
+            .expect("a pre-activation lookup must not error")
+            .is_none());
+        // From 16 the contract the cache holds is the one served
+        assert_eq!(
+            with_cache
+                .get_data_contract(&id, pv16)
+                .expect("the lookup must succeed from protocol version 16")
+                .map(|contract| contract.version()),
+            Some(7)
+        );
+
+        let with_fallback = TrustedHttpContextProvider::new_with_url(
+            Network::Testnet,
+            "https://127.0.0.1".to_string(),
+            NonZeroUsize::new(100).unwrap(),
+        )
+        .unwrap()
+        .with_fallback_provider(ServesEveryContract);
+        assert!(with_fallback
+            .get_data_contract(&id, pv15)
+            .expect("a pre-activation lookup must not error")
+            .is_none());
+        assert!(with_fallback
+            .get_data_contract(&id, pv16)
+            .expect("the lookup must succeed from protocol version 16")
+            .is_some());
+    }
+
+    /// The token market contract does not exist before protocol version 17,
+    /// so no source may serve one under its id there: a fallback provider
+    /// asked after the local contracts must not be able to supply it either.
+    #[test]
+    fn should_refuse_a_token_market_contract_from_the_fallback_before_protocol_17() {
+        use dpp::version::PlatformVersion;
+
+        // A numeric loopback URL avoids DNS; contract lookups make no HTTP requests.
+        let provider = TrustedHttpContextProvider::new_with_url(
+            Network::Testnet,
+            "https://127.0.0.1".to_string(),
+            NonZeroUsize::new(100).unwrap(),
+        )
+        .unwrap()
+        .with_fallback_provider(ServesEveryContract);
+        let pv15 = PlatformVersion::get(15).unwrap();
+
+        let app_contract = Identifier::new([0x5a; 32]);
+        assert!(
+            provider
+                .get_data_contract(&app_contract, pv15)
+                .expect("the fallback answers")
+                .is_some(),
+            "the fallback must be asked for a contract the provider does not hold"
+        );
+
+        let token_market = SystemDataContract::TokenMarket.id();
+        assert!(provider
+            .get_data_contract(&token_market, pv15)
+            .expect("a pre-activation lookup must not error")
+            .is_none());
+        assert!(provider
+            .get_data_contract(&token_market, token_marketplace_version())
+            .expect("the lookup must succeed from protocol version 17")
             .is_some());
     }
 

@@ -84,7 +84,9 @@ mod tests {
     const ROUND_1_BLOCK: [u8; 32] = [0xA1; 32];
 
     fn extensions(core_height: u32) -> Vec<ExtendVoteExtension> {
-        (&unsigned_withdrawal_transactions(core_height)).into()
+        (&unsigned_withdrawal_transactions(core_height))
+            .try_into()
+            .expect("expected asset unlock transactions")
     }
 
     #[test]

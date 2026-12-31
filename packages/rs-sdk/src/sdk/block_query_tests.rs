@@ -16,6 +16,7 @@ use dapi_grpc::platform::v0::{
 };
 use dash_context_provider::ContextProvider;
 use dash_context_provider::{ContextProviderError, QuorumKeyFuture};
+use dpp::dashcore::Network;
 use dpp::data_contract::TokenConfiguration;
 use dpp::prelude::{CoreBlockHeight, DataContract};
 use dpp::serialization::PlatformSerializable;
@@ -29,7 +30,7 @@ use drive_proof_verifier::block_proof::fixtures::{
 };
 use drive_proof_verifier::block_proof::BlockProofError;
 use rs_dapi_client::transport::TransportRequest;
-use rs_dapi_client::{Address, CanRetry, ExecutionResponse, RequestSettings};
+use rs_dapi_client::{Address, AddressList, CanRetry, ExecutionResponse, RequestSettings};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -237,18 +238,19 @@ async fn should_refuse_blocks_whose_contents_their_signed_header_does_not_commit
 }
 
 #[tokio::test]
-async fn should_refuse_a_block_signed_with_another_key_than_the_quorums() {
+async fn should_ban_a_node_for_a_block_with_a_bad_signature() {
     let query = BlocksQuery {
         start_height: HEIGHT,
         count: 1,
     };
-    let sdk = sdk_answering(
-        SdkBuilder::new_mock(),
+    let mut sdk = sdk_answering(
+        SdkBuilder::new_mock().with_network(Network::Regtest),
         &query,
         blocks_response(vec![block_answer(HEIGHT, &block_transactions())]),
         TestQuorum::with_another_key(),
     )
     .await;
+    seed_responders(&mut sdk, responders());
 
     let error = sdk
         .fetch_blocks_with_settings(query, no_retries())
@@ -259,6 +261,283 @@ async fn should_refuse_a_block_signed_with_another_key_than_the_quorums() {
         error,
         Error::Proof(drive_proof_verifier::Error::InvalidSignature { .. })
     ));
+    assert_health_ban(&sdk);
+}
+
+fn responders() -> AddressList {
+    let mut addresses = AddressList::new();
+    addresses.add("http://127.0.0.1:9000".parse().unwrap());
+    addresses.add("http://127.0.0.1:9001".parse().unwrap());
+    addresses
+}
+
+fn seed_responders(sdk: &mut Sdk, addresses: AddressList) {
+    let SdkInstance::Mock { address_list, .. } = &mut sdk.inner else {
+        panic!("mock SDK")
+    };
+    *address_list = addresses;
+}
+
+#[derive(Clone, Copy)]
+enum MissingKey {
+    Uncovered,
+    Covered,
+    Unlisted,
+}
+
+struct MissingQuorum {
+    miss: MissingKey,
+    retry: Option<AddressList>,
+    calls: AtomicUsize,
+}
+
+impl MissingQuorum {
+    fn new(miss: MissingKey) -> Self {
+        Self {
+            miss,
+            retry: None,
+            calls: AtomicUsize::new(0),
+        }
+    }
+}
+
+impl ContextProvider for MissingQuorum {
+    fn get_data_contract(
+        &self,
+        _: &Identifier,
+        _: &PlatformVersion,
+    ) -> Result<Option<Arc<DataContract>>, ContextProviderError> {
+        Ok(None)
+    }
+    fn get_token_configuration(
+        &self,
+        _: &Identifier,
+    ) -> Result<Option<TokenConfiguration>, ContextProviderError> {
+        Ok(None)
+    }
+    fn get_platform_activation_height(&self) -> Result<CoreBlockHeight, ContextProviderError> {
+        Ok(1)
+    }
+
+    fn get_quorum_public_key(
+        &self,
+        quorum_type: u32,
+        hash: [u8; 32],
+        height: u32,
+    ) -> Result<[u8; 48], ContextProviderError> {
+        assert_eq!(quorum_type, QUORUM_TYPE);
+        if let Some(addresses) = &self.retry {
+            if self.calls.fetch_add(1, Ordering::SeqCst) == 1 {
+                let ban = addresses
+                    .ban_info()
+                    .into_iter()
+                    .find(|info| {
+                        info.uri
+                            == "http://127.0.0.1:9000"
+                                .parse::<Address>()
+                                .unwrap()
+                                .to_string()
+                    })
+                    .unwrap();
+                assert!(ban.banned);
+                assert_eq!(ban.ban_count, 1);
+                assert!(
+                    ban.banned_until.unwrap() - chrono::Utc::now() <= chrono::Duration::seconds(2)
+                );
+                return Ok(quorum_public_key(hash));
+            }
+        }
+        Err(match self.miss {
+            MissingKey::Uncovered => ContextProviderError::QuorumHistoryNotCovered(height),
+            MissingKey::Covered => ContextProviderError::Generic("quorum not found".into()),
+            MissingKey::Unlisted => ContextProviderError::InvalidQuorum("unlisted".into()),
+        })
+    }
+
+    fn fetch_quorum_public_key(&self, _: u32, _: [u8; 32], _: u32) -> Option<QuorumKeyFuture> {
+        if matches!(self.miss, MissingKey::Unlisted) {
+            Some(Box::pin(async { Ok(None) }))
+        } else {
+            None
+        }
+    }
+}
+
+fn block_query() -> BlocksQuery {
+    BlocksQuery {
+        start_height: HEIGHT,
+        count: 1,
+    }
+}
+
+async fn missing_block_sdk(provider: MissingQuorum) -> Sdk {
+    sdk_answering(
+        SdkBuilder::new_mock().with_network(Network::Regtest),
+        &block_query(),
+        blocks_response(vec![block_answer(HEIGHT, &[])]),
+        provider,
+    )
+    .await
+}
+
+fn assert_unpenalized(sdk: &Sdk, error: Error, miss: MissingKey) {
+    assert!(
+        matches!(
+            (&error, miss),
+            (
+                Error::ContextProviderError(ContextProviderError::QuorumHistoryNotCovered(
+                    CORE_HEIGHT
+                )),
+                MissingKey::Uncovered
+            ) | (
+                Error::ContextProviderError(ContextProviderError::Generic(_)),
+                MissingKey::Covered
+            ) | (
+                Error::ContextProviderError(ContextProviderError::InvalidQuorum(_)),
+                MissingKey::Unlisted
+            )
+        ),
+        "{error:?}"
+    );
+    assert!(!error.can_retry());
+    let bans = sdk.address_ban_info();
+    assert!(!bans.is_empty());
+    assert!(bans.iter().all(|info| !info.banned && info.ban_count == 0));
+}
+
+#[tokio::test]
+async fn should_not_health_ban_a_node_for_a_block_whose_quorum_this_client_lacks() {
+    for miss in [
+        MissingKey::Uncovered,
+        MissingKey::Covered,
+        MissingKey::Unlisted,
+    ] {
+        let mut sdk = missing_block_sdk(MissingQuorum::new(miss)).await;
+        seed_responders(&mut sdk, responders());
+        let error = sdk
+            .fetch_blocks_with_settings(block_query(), no_retries())
+            .await
+            .unwrap_err();
+        assert_unpenalized(&sdk, error, miss);
+
+        let query = OwnerTransactionsInBlockQuery {
+            height: HEIGHT,
+            owner_id: ALICE,
+        };
+        let response = GetOwnerTransactionsInBlockResponse {
+            version: Some(get_owner_transactions_in_block_response::Version::V0(
+                owner_answer(HEIGHT, &block_transactions(), &[1]),
+            )),
+        };
+        let mut sdk = sdk_answering(
+            SdkBuilder::new_mock().with_network(Network::Regtest),
+            &query,
+            response,
+            MissingQuorum::new(miss),
+        )
+        .await;
+        seed_responders(&mut sdk, responders());
+        let error = sdk
+            .fetch_owner_transactions_in_block_with_settings(query, no_retries())
+            .await
+            .unwrap_err();
+        assert_unpenalized(&sdk, error, miss);
+    }
+}
+
+#[tokio::test]
+async fn should_exclude_a_node_briefly_and_retry_a_block_whose_quorum_this_client_lacks() {
+    for miss in [
+        MissingKey::Uncovered,
+        MissingKey::Covered,
+        MissingKey::Unlisted,
+    ] {
+        let addresses = responders();
+        let provider = MissingQuorum {
+            retry: Some(addresses.clone()),
+            ..MissingQuorum::new(miss)
+        };
+        let mut sdk = missing_block_sdk(provider).await;
+        seed_responders(&mut sdk, addresses);
+        let blocks = sdk
+            .fetch_blocks_with_settings(
+                block_query(),
+                RequestSettings {
+                    retries: Some(1),
+                    ban_failed_address: Some(true),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(blocks.0.len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn should_not_exclude_a_node_when_a_block_cannot_be_retried() {
+    for (single, ban, retries) in [(true, true, 1), (false, false, 1), (false, true, 0)] {
+        let mut sdk = missing_block_sdk(MissingQuorum::new(MissingKey::Uncovered)).await;
+        seed_responders(
+            &mut sdk,
+            if single {
+                "http://127.0.0.1:9000".parse().unwrap()
+            } else {
+                responders()
+            },
+        );
+        let error = sdk
+            .fetch_blocks_with_settings(
+                block_query(),
+                RequestSettings {
+                    retries: Some(retries),
+                    ban_failed_address: Some(ban),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap_err();
+        assert_unpenalized(&sdk, error, MissingKey::Uncovered);
+    }
+}
+
+#[tokio::test]
+async fn should_ban_a_node_for_a_block_signed_by_another_quorum_type() {
+    let mut block = block_answer(HEIGHT, &[]);
+    block.proof.as_mut().unwrap().quorum_type = 1;
+    let mut sdk = sdk_answering(
+        SdkBuilder::new_mock().with_network(Network::Regtest),
+        &block_query(),
+        blocks_response(vec![block]),
+        TestQuorum::new(),
+    )
+    .await;
+    seed_responders(&mut sdk, responders());
+    let error = sdk
+        .fetch_blocks_with_settings(block_query(), no_retries())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            error,
+            Error::Proof(drive_proof_verifier::Error::QuorumKeyUnavailable { quorum_type: 1, .. })
+        ),
+        "{error:?}"
+    );
+    assert_health_ban(&sdk);
+}
+
+fn assert_health_ban(sdk: &Sdk) {
+    let bans = sdk.address_ban_info();
+    let ban = bans.iter().find(|info| info.banned).unwrap();
+    assert_eq!(
+        ban.uri,
+        "http://127.0.0.1:9000"
+            .parse::<Address>()
+            .unwrap()
+            .to_string()
+    );
+    assert!(ban.banned_until.unwrap() - chrono::Utc::now() > chrono::Duration::seconds(30));
 }
 
 /// Caches no key until asked to fetch it, and counts the fetches.
@@ -356,7 +635,7 @@ async fn should_fetch_the_key_of_every_quorum_that_signed_a_page_of_blocks() {
 }
 
 #[tokio::test]
-async fn should_refuse_a_block_naming_a_quorum_the_trusted_source_does_not_list() {
+async fn should_refuse_an_unlisted_quorum_of_a_non_platform_type_on_mainnet() {
     let other_quorum = [5; 32];
     let query = BlocksQuery {
         start_height: HEIGHT,

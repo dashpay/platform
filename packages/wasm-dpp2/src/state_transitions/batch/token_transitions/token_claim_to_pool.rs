@@ -23,6 +23,8 @@ export interface TokenClaimToPoolTransitionOptions {
     base: TokenBaseTransition;
     distributionType?: TokenDistributionTypeLike;
     claimUpTo?: bigint;
+    /** Include the proved amount for format version 1. Omit for version 0. */
+    amount?: bigint;
     publicNote?: string;
     actions: SerializedOrchardAction[];
     anchor: Uint8Array;
@@ -43,6 +45,8 @@ extern "C" {
 struct TokenClaimToPoolTransitionSimpleFields {
     #[serde(default)]
     claim_up_to: Option<u64>,
+    #[serde(default)]
+    amount: Option<u64>,
     anchor: Vec<u8>,
     proof: Vec<u8>,
     binding_signature: Vec<u8>,
@@ -90,16 +94,19 @@ impl TokenClaimToPoolTransitionWasm {
             try_vec_to_fixed_bytes(fields.binding_signature, "bindingSignature")?;
 
         Ok(TokenClaimToPoolTransitionWasm(
-            TokenClaimToPoolTransition::V0(TokenClaimToPoolTransitionV0 {
-                base: base.into(),
-                distribution_type: distribution_type.into(),
-                claim_up_to: fields.claim_up_to,
-                public_note,
-                actions: actions.into_iter().map(Into::into).collect(),
-                anchor,
-                proof: fields.proof,
-                binding_signature,
-            }),
+            TokenClaimToPoolTransition::new(
+                TokenClaimToPoolTransitionV0 {
+                    base: base.into(),
+                    distribution_type: distribution_type.into(),
+                    claim_up_to: fields.claim_up_to,
+                    public_note,
+                    actions: actions.into_iter().map(Into::into).collect(),
+                    anchor,
+                    proof: fields.proof,
+                    binding_signature,
+                },
+                fields.amount,
+            ),
         ))
     }
 
@@ -122,6 +129,12 @@ impl TokenClaimToPoolTransitionWasm {
     #[wasm_bindgen(getter = "claimUpTo")]
     pub fn claim_up_to(&self) -> Option<u64> {
         self.0.claim_up_to()
+    }
+
+    /// The signed amount, or undefined for version 0.
+    #[wasm_bindgen(getter = "amount")]
+    pub fn amount(&self) -> Option<u64> {
+        self.0.amount()
     }
 
     #[wasm_bindgen(getter = "publicNote")]

@@ -17,6 +17,8 @@ use crate::{
     transport::TransportRequest, DapiClientError, DapiRequestExecutor, ExecutionError,
     ExecutionResponse, ExecutionResult, RequestSettings,
 };
+// Re-exported so `rs_dapi_client::mock::MockError` keeps working.
+pub use crate::MockError;
 use dapi_grpc::mock::Mockable;
 use dapi_grpc::tonic::async_trait;
 use hex::ToHex;
@@ -39,6 +41,7 @@ const EXECUTION_ERROR_PREFIX: &[u8] = b"execution-error-v1\0";
 pub struct MockDapiClient {
     expectations: Expectations,
     request_counts: Mutex<HashMap<Key, usize>>,
+    last_settings: Mutex<HashMap<Key, RequestSettings>>,
 }
 /// Result of executing a mock request
 pub type MockResult<T> = ExecutionResult<<T as TransportRequest>::Response, DapiClientError>;
@@ -57,6 +60,15 @@ impl MockDapiClient {
             .get(&Key::new(request))
             .copied()
             .unwrap_or_default()
+    }
+
+    /// Settings passed to the last execution of this exact request.
+    pub fn last_request_settings<R: Mockable>(&self, request: &R) -> Option<RequestSettings> {
+        self.last_settings
+            .lock()
+            .expect("request settings lock")
+            .get(&Key::new(request))
+            .copied()
     }
 
     /// Add a new expectation for a request
@@ -158,13 +170,17 @@ impl DapiRequestExecutor for MockDapiClient {
     async fn execute<R: TransportRequest>(
         &self,
         request: R,
-        _settings: RequestSettings,
+        settings: RequestSettings,
     ) -> MockResult<R>
     where
         R: Mockable,
         R::Response: Mockable,
     {
         let (key, response) = self.expectations.get::<R, MockResult<R>>(&request);
+        self.last_settings
+            .lock()
+            .expect("request settings lock")
+            .insert(key.clone(), settings);
         *self
             .request_counts
             .lock()
@@ -245,19 +261,6 @@ impl Display for Key {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         Display::fmt(&self.encode_hex::<String>(), f)
     }
-}
-
-#[derive(Debug, thiserror::Error, Clone)]
-#[cfg_attr(feature = "mocks", derive(serde::Serialize, serde::Deserialize))]
-/// Mock errors
-pub enum MockError {
-    #[error("mock expectation not found for request: {0}")]
-    /// Expectation not found
-    MockExpectationNotFound(String),
-
-    #[error("expectation already defined for request: {0}")]
-    /// Expectation already defined for request
-    MockExpectationConflict(String),
 }
 
 #[derive(Debug)]

@@ -143,8 +143,8 @@ extension PlatformWalletManager {
     /// Throws `PlatformWalletError.invalidParameter` with a user-facing
     /// message when the text can't be read (empty, unrecognized, a WIF for
     /// the other network, a corrupt node key) and
-    /// `.masternodeListUnavailable` before masternode sync completes. Runs
-    /// the FFI — which may round-trip to Platform — on a detached task.
+    /// `.masternodeListUnavailable` when SPV cannot supply a current list.
+    /// Runs the FFI, which may query Platform, on a detached task.
     public func locateMasternode(
         _ text: String,
         searchPlatform: Bool = false
@@ -209,6 +209,39 @@ extension PlatformWalletManager {
         }.value
     }
 
+    /// The proTxHash (32 WIRE-order bytes, as `MasternodeLocateMatch.proTxHash`)
+    /// of every masternode on the accepted local masternode list whose voting key
+    /// hash is `votingKeyId` (hash160 of the voting public key, 20 bytes).
+    ///
+    /// An empty result means no entry in the local list votes with this key.
+    /// Throws `.masternodeListUnavailable` if the list is unavailable or
+    /// fails SPV's freshness checks, including excessive lag behind the
+    /// header tip or an out-of-range tip time.
+    /// Throws `PlatformWalletError.invalidParameter` when the manager is not
+    /// configured or `votingKeyId` is not 20 bytes. Local; no network. The
+    /// native call waits on the SPV client's lock, so it runs on a detached
+    /// task.
+    public func masternodeProTxHashes(votingKeyId: Data) async throws -> [Data] {
+        guard votingKeyId.count == 20 else {
+            throw PlatformWalletError.invalidParameter("votingKeyId must be 20 bytes")
+        }
+        guard isConfigured, handle != NULL_HANDLE else {
+            throw PlatformWalletError.invalidParameter("Manager not configured")
+        }
+        let handle = self.handle
+        return try await Task.detached(priority: .userInitiated) { () -> [Data] in
+            try votingKeyId.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> [Data] in
+                try readIdentifierArray { array in
+                    platform_wallet_manager_masternodes_by_voting_key(
+                        handle,
+                        raw.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                        &array
+                    )
+                }
+            }
+        }.value
+    }
+
     /// Check `key` against the `role` key of masternode `proTxHash` (32
     /// WIRE-order bytes). The reference is the list entry (voting / operator
     /// / platform node) merged with the owning wallet's record (owner /
@@ -216,8 +249,12 @@ extension PlatformWalletManager {
     /// `.unverifiable` means the reference for that role isn't known — it is
     /// NOT a pass. Throws `.invalidParameter` when `key` isn't a key of the
     /// role's curve (or is a WIF for the other network) and `.notFound` when
-    /// neither the list nor any wallet knows the masternode. Local; no
-    /// network.
+    /// the accepted list, the loaded wallets and the tracked registry all
+    /// lack the masternode. Without a current list, voting / operator /
+    /// platform node are `.unverifiable` for every masternode, and a
+    /// masternode that neither a wallet nor the tracked registry knows
+    /// throws `.masternodeListUnavailable`.
+    /// Local; no network.
     public func verifyMasternodeKey(
         proTxHash: Data,
         role: MasternodeKeyRole,

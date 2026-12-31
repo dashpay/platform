@@ -1,5 +1,6 @@
 use crate::error::drive::DriveError;
 use crate::error::Error;
+use crate::state_transition_action::action_convert_to_operations::address_funds::store_input_public_keys_operations;
 use crate::state_transition_action::action_convert_to_operations::DriveHighLevelOperationConverter;
 use crate::state_transition_action::identity::identity_topup_from_addresses::IdentityTopUpFromAddressesTransitionAction;
 use crate::util::batch::drive_op_batch::AddressFundsOperationType;
@@ -25,6 +26,7 @@ impl DriveHighLevelOperationConverter for IdentityTopUpFromAddressesTransitionAc
                 let identity_id = self.identity_id();
                 let topup_amount = self.topup_amount();
                 let output = self.output();
+                let input_public_keys_to_store = self.input_public_keys_to_store().clone();
                 let inputs = self.inputs_with_remaining_balance_owned();
 
                 let mut drive_operations = vec![IdentityOperation(
@@ -44,6 +46,10 @@ impl DriveHighLevelOperationConverter for IdentityTopUpFromAddressesTransitionAc
                         },
                     ));
                 }
+
+                drive_operations.extend(store_input_public_keys_operations(
+                    input_public_keys_to_store,
+                ));
 
                 // Handle output address if present
                 if let Some((output_address, output_balance)) = output {
@@ -71,6 +77,9 @@ impl DriveHighLevelOperationConverter for IdentityTopUpFromAddressesTransitionAc
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state_transition_action::action_convert_to_operations::address_funds::test_helpers::{
+        key_to_store, stored_keys,
+    };
     use crate::state_transition_action::identity::identity_topup_from_addresses::v0::IdentityTopUpFromAddressesTransitionActionV0;
     use dpp::address_funds::PlatformAddress;
     use dpp::block::epoch::Epoch;
@@ -85,6 +94,7 @@ mod tests {
         IdentityTopUpFromAddressesTransitionAction::V0(
             IdentityTopUpFromAddressesTransitionActionV0 {
                 inputs_with_remaining_balance: inputs,
+                input_public_keys_to_store: BTreeMap::new(),
                 output: Some((PlatformAddress::P2pkh([0x33; 20]), 200)),
                 fee_strategy: vec![],
                 identity_id: Identifier::from([0xAA; 32]),
@@ -101,6 +111,7 @@ mod tests {
         IdentityTopUpFromAddressesTransitionAction::V0(
             IdentityTopUpFromAddressesTransitionActionV0 {
                 inputs_with_remaining_balance: inputs,
+                input_public_keys_to_store: BTreeMap::new(),
                 output: None,
                 fee_strategy: vec![],
                 identity_id: Identifier::from([0xAA; 32]),
@@ -169,5 +180,28 @@ mod tests {
                 "should not have AddBalanceToAddress when output is None"
             );
         }
+    }
+
+    /// The key an input witness asked to have stored becomes one operation that stores it; an
+    /// action that carries none stores none.
+    #[test]
+    fn should_store_the_public_key_an_input_witness_asked_for() {
+        let epoch = Epoch::new(0).unwrap();
+        let platform_version = PlatformVersion::latest();
+        let without = make_action_with_output()
+            .into_high_level_drive_operations(&epoch, platform_version)
+            .expect("expected operations");
+        assert_eq!(stored_keys(&without), vec![]);
+
+        let (address, public_key) = key_to_store();
+        let mut action = make_action_with_output();
+        let IdentityTopUpFromAddressesTransitionAction::V0(v0) = &mut action;
+        v0.input_public_keys_to_store
+            .insert(address, public_key.clone());
+        let with = action
+            .into_high_level_drive_operations(&epoch, platform_version)
+            .expect("expected operations");
+        assert_eq!(stored_keys(&with), vec![(address, public_key)]);
+        assert_eq!(with.len(), without.len() + 1);
     }
 }

@@ -4,7 +4,6 @@ use crate::error::*;
 use crate::handle::*;
 use crate::runtime::{run_on_big_stack_thread, runtime};
 use crate::{check_ptr, unwrap_option_or_return, unwrap_result_or_return};
-use platform_wallet::PlatformWalletError;
 use std::ffi::CString;
 use std::os::raw::c_char;
 use std::time::Duration;
@@ -109,8 +108,8 @@ fn resume_on_big_stack<T: Send>(f: impl FnOnce() -> T + Send) -> std::io::Result
 
 /// Pass-through that records the bound under `cfg(test)`.
 ///
-/// It stands **in the argument position** of the `resume_asset_lock` calls
-/// below rather than beside them, and that placement is the whole point: a
+/// It stands **in the argument position** of the `resume_asset_lock` call
+/// below rather than beside it, and that placement is the whole point: a
 /// recording statement next to the call still records the right value when
 /// the call itself is handed a different one, so the pin passes while the
 /// clamp is gone. Being the argument, what is recorded is what is consumed
@@ -162,6 +161,20 @@ fn parse_outpoint(txid: *const [u8; 32], vout: u32) -> dashcore::OutPoint {
 /// the already-tracked lock state; signing the consume transition is
 /// the next stage's responsibility (e.g.
 /// [`crate::platform_wallet_register_identity_with_funding_signer`]).
+///
+/// # Recorded recipients
+///
+/// This export hands back the proof and key path of any tracked lock, with
+/// no check of whom the lock was built to pay. A lock that records a
+/// recipient (`has_identity_recipient` / `has_shielded_recipient` /
+/// `has_platform_address_recipients` on the tracked-lock lists) must be
+/// consumed only for that recipient: the record is wallet policy, not
+/// something the signature enforces, and whoever holds the key can sign the
+/// lock to anyone. To top up an identity from a tracked lock, use
+/// [`crate::platform_wallet_resume_identity_top_up_to_recorded_recipient_signer`],
+/// which pays the identity the lock records and no other; to finish an
+/// external Platform-address funding,
+/// [`crate::platform_address_wallet_resume_fund_from_asset_lock_to_recorded_recipients_signer`].
 ///
 /// # Timeouts
 ///
@@ -219,6 +232,37 @@ pub unsafe extern "C" fn asset_lock_manager_resume(
     out_proof_len: *mut usize,
     out_derivation_path: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
+    // A panic must not unwind across this `extern "C"` frame: it can strike after the
+    // asset lock reached the wire, so it becomes the ambiguous funding result.
+    catch_funding_panic("asset-lock resume", || {
+        asset_lock_manager_resume_inner(
+            handle,
+            txid,
+            vout,
+            timeout_secs,
+            out_proof_bytes,
+            out_proof_len,
+            out_derivation_path,
+        )
+    })
+}
+
+/// Body of [`asset_lock_manager_resume`].
+///
+/// An ordinary Rust function, so a panic unwinds into [`catch_funding_panic`] instead of
+/// across the C ABI.
+///
+/// # Safety
+/// Identical contract to the export that calls it.
+unsafe fn asset_lock_manager_resume_inner(
+    handle: Handle,
+    txid: *const [u8; 32],
+    vout: u32,
+    timeout_secs: u64,
+    out_proof_bytes: *mut *mut u8,
+    out_proof_len: *mut usize,
+    out_derivation_path: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
     check_ptr!(txid);
     check_ptr!(out_proof_bytes);
     check_ptr!(out_proof_len);
@@ -228,8 +272,13 @@ pub unsafe extern "C" fn asset_lock_manager_resume(
     let timeout = resume_timeout(timeout_secs);
 
     let option = ASSET_LOCK_MANAGER_STORAGE.with_item(handle, |manager| {
-        // Big-stack polling, NOT bare `runtime().block_on`, for the same
-        // reason as `asset_lock_manager_catch_up_blocking` below.
+        // Big-stack polling, NOT bare `runtime().block_on`: hosts call this
+        // from dispatch/concurrency threads with ~512 KB of stack, and an
+        // unoptimized build of the `resume_asset_lock` poll chain needs
+        // ~600 KB (a release build ~120 KB), a SIGBUS in the stack guard.
+        // Same remedy as the Sync Now entry points. `run_on_big_stack_thread`
+        // rather than `block_on_worker` because the future borrows `manager`
+        // and `out_point`, so it is not `'static`.
         resume_on_big_stack(|| {
             runtime().block_on(manager.resume_asset_lock(&out_point, forwarded(timeout)))
         })
@@ -245,158 +294,23 @@ pub unsafe extern "C" fn asset_lock_manager_resume(
         }
     };
     let (proof, path) = unwrap_result_or_return!(result);
-    let bytes = unwrap_result_or_return!(dpp::bincode::encode_to_vec(
-        &proof,
-        dpp::bincode::config::standard()
-    ));
+    // The resumed lock stays tracked: a failure to hand the result back is
+    // `MaybeSent` and names no lock (the tracked asset-lock list offers it). Both fallible steps run before any out-parameter
+    // is written, so a failure leaves nothing for the host to free.
+    let bytes = match dpp::bincode::encode_to_vec(&proof, dpp::bincode::config::standard()) {
+        Ok(bytes) => bytes,
+        Err(e) => return super::lock_handoff_failure(handle, out_point, e.into()),
+    };
+    let path_c = match CString::new(path.to_string()) {
+        Ok(path_c) => path_c,
+        Err(e) => return super::lock_handoff_failure(handle, out_point, e.into()),
+    };
     let len = bytes.len();
     let boxed = bytes.into_boxed_slice();
     *out_proof_bytes = Box::into_raw(boxed) as *mut u8;
     *out_proof_len = len;
-    let path_c = unwrap_result_or_return!(CString::new(path.to_string()));
     *out_derivation_path = path_c.into_raw();
     PlatformWalletFFIResult::ok()
-}
-
-/// Fire-and-forget variant of [`asset_lock_manager_resume`] for the
-/// app-launch / app-foreground catch-up flow.
-///
-/// Calls `resume_asset_lock` internally and drops the returned
-/// `(proof, derivation_path)` tuple — the chain-lock cascade that
-/// `wait_for_proof` drives also queues an `AssetLockChangeSet` via
-/// `advance_asset_lock_status` that writes `statusRaw = 3 +
-/// proofBytes` back to SwiftData, which is the only payload the UI
-/// needs. There's no proof or path to plumb out, so the FFI surface
-/// stays free of out-params (and the matching free callbacks).
-///
-/// Returns `ok` on a successful proof resolution, an error on
-/// timeout / wait failure. The Swift caller is expected to schedule
-/// this on a background queue: the calling thread blocks for the
-/// duration of the wait while the resume is polled on a big-stack
-/// thread.
-///
-/// # Timeouts
-///
-/// Identical contract to [`asset_lock_manager_resume`], which this
-/// delegates to: `timeout_secs == 0` selects the recovery policy's
-/// default rather than an unbounded wait. That default is the 180s
-/// `UNCONFIRMED_BROADCAST_PROOF_TIMEOUT`, and it applies to every arm
-/// that waits for a proof — a `Built` re-broadcast whatever the
-/// broadcaster answered, a `Broadcast` row, the defensive proof-less
-/// `RecoveredFromChain` fallback. Pass a `timeout_secs` in
-/// `1..=31_536_000` (one year) for a different upper bound; larger
-/// values are clamped to one year, because the deadline arithmetic
-/// downstream panics on an unrepresentable instant and that panic
-/// aborts the host process from an `extern "C"` frame.
-///
-/// That policy is what makes this entry point safe to fan out at
-/// launch. The catch-up sweep starts one call per stuck lock; when
-/// zero meant "wait forever", a device that was offline (or an SPV
-/// session that never connected), and equally a lock whose outpoint a
-/// sibling transaction had already taken, turned each of those into a
-/// permanently parked worker thread. Every arm is bounded now: expiry
-/// simply ends the pass, leaving the row tracked and resumable, and
-/// the next sweep picks up a proof that landed in between straight
-/// from the record.
-#[no_mangle]
-pub unsafe extern "C" fn asset_lock_manager_catch_up_blocking(
-    handle: Handle,
-    txid: *const [u8; 32],
-    vout: u32,
-    timeout_secs: u64,
-) -> PlatformWalletFFIResult {
-    check_ptr!(txid);
-
-    let out_point = parse_outpoint(txid, vout);
-    let timeout = resume_timeout(timeout_secs);
-
-    tracing::info!(
-        outpoint = %out_point,
-        timeout_secs,
-        "asset_lock_manager_catch_up_blocking: entered"
-    );
-
-    let option = ASSET_LOCK_MANAGER_STORAGE.with_item(handle, |manager| {
-        // Big-stack polling, NOT bare `runtime().block_on`: hosts call this
-        // from dispatch/concurrency threads with ~512 KB of stack, and an
-        // unoptimized build of the `resume_asset_lock` poll chain needs
-        // ~600 KB (a release build ~120 KB), a SIGBUS in the stack guard on
-        // every launch that finds a Built/Broadcast lock. Same remedy as the
-        // Sync Now entry points. `run_on_big_stack_thread` rather than
-        // `block_on_worker` because the future borrows `manager` and
-        // `out_point`, so it is not `'static`.
-        resume_on_big_stack(|| {
-            runtime().block_on(manager.resume_asset_lock(&out_point, forwarded(timeout)))
-        })
-    });
-    let spawned = match option {
-        Some(r) => r,
-        None => {
-            tracing::warn!(
-                outpoint = %out_point,
-                "asset_lock_manager_catch_up_blocking: invalid manager handle"
-            );
-            return PlatformWalletFFIResult::err(
-                PlatformWalletFFIResultCode::ErrorInvalidHandle,
-                "Manager handle invalid".to_string(),
-            );
-        }
-    };
-    let result = match spawned {
-        Ok(result) => result,
-        Err(e) => {
-            tracing::warn!(
-                outpoint = %out_point,
-                error = %e,
-                "asset_lock_manager_catch_up_blocking: failed to spawn big-stack thread"
-            );
-            return PlatformWalletFFIResult::err(
-                PlatformWalletFFIResultCode::ErrorWalletOperation,
-                format!("failed to spawn big-stack thread for asset-lock catch-up: {e}"),
-            );
-        }
-    };
-    match result {
-        Ok(_) => {
-            tracing::info!(
-                outpoint = %out_point,
-                "asset_lock_manager_catch_up_blocking: resume_asset_lock succeeded"
-            );
-            PlatformWalletFFIResult::ok()
-        }
-        Err(e) => {
-            tracing::warn!(
-                outpoint = %out_point,
-                error = %e,
-                "asset_lock_manager_catch_up_blocking: resume_asset_lock failed"
-            );
-            match e {
-                // Double-spend verdicts route through the typed conversion
-                // so the host receives the real code. In practice that is
-                // always the provisional ErrorAssetLockInputContested
-                // (48), which bounds the wait but keeps the lock for a
-                // later retry: the resume never raises the terminal
-                // ErrorAssetLockInputConflict (47), which stays reserved
-                // for a finalized-ancestry proof the wallet cannot make.
-                // 47 is matched anyway so the reserved code would cross
-                // intact rather than flattening the day it ships.
-                // Flattening either to ErrorWalletOperation would leave
-                // the host with a spinner it can never resolve.
-                //
-                // The input-cap refusal (60) crosses typed for the same
-                // reason: a lock over the cap is never re-sent, so every
-                // catch-up of it ends here, and only the code tells the
-                // host why this row will not complete.
-                typed @ (PlatformWalletError::AssetLockInputConflict { .. }
-                | PlatformWalletError::AssetLockInputContested { .. }
-                | PlatformWalletError::AssetLockTooManyInputs { .. }) => typed.into(),
-                other => PlatformWalletFFIResult::err(
-                    PlatformWalletFFIResultCode::ErrorWalletOperation,
-                    format!("{}", other),
-                ),
-            }
-        }
-    }
 }
 
 /// Recover a tracked asset lock from a serialized transaction.
@@ -464,23 +378,19 @@ pub unsafe extern "C" fn asset_lock_manager_recover(
 #[cfg(test)]
 mod tests {
     use super::{
-        asset_lock_manager_catch_up_blocking, asset_lock_manager_resume, resume_timeout,
-        timeout_probe, validate_asset_lock_proof_size, MAX_ASSET_LOCK_PROOF_SIZE_BYTES,
-        MAX_TIMEOUT_SECS,
+        asset_lock_manager_resume, resume_timeout, timeout_probe, validate_asset_lock_proof_size,
+        MAX_ASSET_LOCK_PROOF_SIZE_BYTES, MAX_TIMEOUT_SECS,
     };
     use crate::error::PlatformWalletFFIResultCode;
     use crate::handle::{Handle, ASSET_LOCK_MANAGER_STORAGE};
     use crate::runtime::runtime;
-    use dashcore::{OutPoint, Transaction, TxIn, Txid};
-    use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
     use platform_wallet::test_support::{test_platform_wallet_manager, NoopTestPersister};
-    use platform_wallet::wallet::asset_lock::tracked::AssetLockStatus;
     use platform_wallet::PlatformWalletManager;
     use std::os::raw::c_char;
     use std::sync::Arc;
     use std::time::Duration;
 
-    /// The clamp both exported paths must apply.
+    /// The clamp the exported path must apply.
     fn one_year() -> Option<Duration> {
         Some(Duration::from_secs(MAX_TIMEOUT_SECS))
     }
@@ -540,25 +450,11 @@ mod tests {
         (result.code, timeout_probe::take())
     }
 
-    /// Drive [`asset_lock_manager_catch_up_blocking`], as above.
-    fn catch_up_extern_with(
-        handle: Handle,
-        timeout_secs: u64,
-    ) -> (PlatformWalletFFIResultCode, Vec<Option<Duration>>) {
-        let _ = timeout_probe::take();
-        let txid = [7u8; 32];
-
-        let result =
-            unsafe { asset_lock_manager_catch_up_blocking(handle, &txid, 0, timeout_secs) };
-
-        (result.code, timeout_probe::take())
-    }
-
     /// The clamp has to hold on the ABI itself, not just in the helper.
     ///
-    /// `asset_lock_manager_resume` is one of the two symbols a host can
-    /// actually reach, and the conversion helper is private: an entry point
-    /// that stops routing `timeout_secs` through it — or that grows a third
+    /// `asset_lock_manager_resume` is the symbol a host can actually reach,
+    /// and the conversion helper is private: an entry point that stops
+    /// routing `timeout_secs` through it — or that grows a
     /// conversion of its own, or hands the manager something else entirely —
     /// restores the host abort while every helper test stays green. So
     /// exercise the exported symbol with the sentinel hosts really pass
@@ -591,120 +487,24 @@ mod tests {
         ASSET_LOCK_MANAGER_STORAGE.remove(handle);
     }
 
-    /// Same contract on the launch catch-up symbol, which is the one the
-    /// hosts fan out at app start — and therefore the one that takes the
-    /// process down if its bound is unrepresentable.
-    #[test]
-    fn the_exported_catch_up_clamps_an_extreme_timeout() {
-        let (_manager, handle) = live_manager_handle();
-
-        let (code, recorded) = catch_up_extern_with(handle, u64::MAX);
-
-        assert_eq!(
-            code,
-            PlatformWalletFFIResultCode::ErrorWalletOperation,
-            "the catch-up maps every resume failure it does not pass through \
-             typed to this one code, so this proves the resume ran rather than \
-             the handle lookup missing"
-        );
-        assert_eq!(
-            recorded,
-            vec![one_year()],
-            "the exported catch-up must hand the manager `UInt64.max` clamped \
-             to one year"
-        );
-        let bound = recorded[0].expect("a non-zero request is bounded");
-        let _deadline = std::time::Instant::now() + bound;
-
-        ASSET_LOCK_MANAGER_STORAGE.remove(handle);
-    }
-
-    /// The launch catch-up must hand the host the typed input-cap refusal,
-    /// not the generic code every other resume failure flattens to: the
-    /// row is never re-sent, so this code is all the host learns about it.
-    /// The row is tracked the way a restored one is, over a transaction
-    /// with one input more than the cap. It carries no asset-lock payload:
-    /// the resume asks only DPP's input check, which reads the input count
-    /// and nothing else.
-    #[test]
-    fn should_keep_the_input_cap_refusal_typed_through_the_exported_catch_up() {
-        let (manager, handle) = live_manager_handle();
-        let asset_locks = runtime().block_on(async {
-            let wallet_id = manager.wallet_ids().await[0];
-            let wallet = manager
-                .get_wallet(&wallet_id)
-                .await
-                .expect("the manager just registered this wallet");
-            Arc::clone(wallet.asset_locks())
-        });
-        let transaction = Transaction {
-            version: 3,
-            lock_time: 0,
-            input: (0..101)
-                .map(|vout| TxIn {
-                    previous_output: OutPoint::new(Txid::from_byte_array([9u8; 32]), vout),
-                    ..TxIn::default()
-                })
-                .collect(),
-            output: Vec::new(),
-            special_transaction_payload: None,
-        };
-        let out_point = OutPoint::new(transaction.txid(), 0);
-        asset_locks.recover_asset_lock_blocking(
-            transaction,
-            1_000_000,
-            0,
-            AssetLockFundingType::IdentityRegistration,
-            0,
-            out_point,
-            None,
-        );
-
-        let result = unsafe {
-            asset_lock_manager_catch_up_blocking(
-                handle,
-                &out_point.txid.to_byte_array(),
-                out_point.vout,
-                1,
-            )
-        };
-
-        assert_eq!(
-            result.code,
-            PlatformWalletFFIResultCode::ErrorAssetLockTooManyInputs
-        );
-        let tracked = asset_locks.list_tracked_locks_blocking();
-        assert_eq!(tracked.len(), 1, "the refused row stays tracked");
-        assert_eq!(tracked[0].out_point, out_point);
-        assert_eq!(tracked[0].status, AssetLockStatus::Broadcast);
-
-        ASSET_LOCK_MANAGER_STORAGE.remove(handle);
-    }
-
-    /// Neither exported path may reshape the values a host legitimately
+    /// The exported path may not reshape the values a host legitimately
     /// passes: `0` still declines to specify a bound (and draws the recovery
-    /// policy's own default downstream), and the 300s the launch catch-up
-    /// asks for arrives intact.
+    /// policy's own default downstream), and an ordinary one arrives intact.
     #[test]
-    fn the_exported_paths_leave_ordinary_timeouts_alone() {
+    fn the_exported_resume_leaves_ordinary_timeouts_alone() {
         let (_manager, handle) = live_manager_handle();
 
         assert_eq!(resume_extern_with(handle, 0).1, vec![None]);
-        assert_eq!(catch_up_extern_with(handle, 0).1, vec![None]);
         assert_eq!(
             resume_extern_with(handle, 300).1,
             vec![Some(Duration::from_secs(300))]
         );
-        assert_eq!(
-            catch_up_extern_with(handle, 300).1,
-            vec![Some(Duration::from_secs(300))]
-        );
 
         ASSET_LOCK_MANAGER_STORAGE.remove(handle);
     }
 
-    /// `timeout_secs` is an unrestricted `u64` on both public resume entry
-    /// points. The wait paths it feeds build their deadline as
+    /// `timeout_secs` is an unrestricted `u64` on the public resume entry
+    /// point. The wait paths it feeds build their deadline as
     /// `Instant::now() + timeout`, which panics once that instant is not
     /// representable — and a panic in an `extern "C"` frame aborts the host
     /// process instead of returning a result code. A caller passing
@@ -728,8 +528,7 @@ mod tests {
         assert_eq!(resume_timeout(0), None);
     }
 
-    /// An ordinary request passes through untouched — the clamp must not
-    /// quietly reshape the 300s ceiling the launch catch-up asks for.
+    /// An ordinary request passes through untouched.
     #[test]
     fn an_ordinary_timeout_passes_through_unchanged() {
         assert_eq!(resume_timeout(300), Some(Duration::from_secs(300)));

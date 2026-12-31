@@ -3,15 +3,12 @@ use std::collections::BTreeMap;
 use crate::block::epoch::EpochIndex;
 use crate::data_contract::associated_token::token_configuration::TokenConfiguration;
 use crate::data_contract::config::DataContractConfig;
-use crate::data_contract::document_type::DocumentType;
+use crate::data_contract::document_type::{DocumentType, HeldSchemaDefs};
 use crate::data_contract::group::Group;
-use crate::data_contract::{
-    DefinitionName, DocumentName, GroupContractPosition, TokenContractPosition,
-};
+use crate::data_contract::{DocumentName, GroupContractPosition, TokenContractPosition};
 use crate::identity::TimestampMillis;
 use crate::prelude::BlockHeight;
 use platform_value::Identifier;
-use platform_value::Value;
 
 /// `DataContractV1` represents a data contract in a decentralized platform.
 ///
@@ -91,8 +88,12 @@ pub struct DataContractV1 {
     /// Internal configuration for the contract.
     pub config: DataContractConfig,
 
-    /// Shared subschemas to reuse across documents (see $defs)
-    pub schema_defs: Option<BTreeMap<DefinitionName, Value>>,
+    /// Shared subschemas to reuse across documents (see $defs), in the form the contract was
+    /// built from: JSON schemas, or the typed definitions of a contract built from definitions
+    /// (protocol version 16). Read them as schemas through
+    /// `DataContractSchemaMethodsV0::schema_defs`, which writes typed definitions back on
+    /// first use.
+    pub schema_defs: Option<HeldSchemaDefs>,
 
     /// The time in milliseconds that the contract was created.
     pub created_at: Option<TimestampMillis>,

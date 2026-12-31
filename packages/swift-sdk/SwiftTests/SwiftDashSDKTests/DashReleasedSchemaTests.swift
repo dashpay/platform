@@ -53,6 +53,57 @@ final class DashReleasedSchemaTests: XCTestCase {
         }
     }
 
+    /// The hashes compared above cannot see a default value or a delete rule.
+    /// The model each published store archived can, so a snapshot and its
+    /// runtime version are held to that as well.
+    @MainActor
+    func testShouldBuildPublishedVersionsWithTheModelTheirStoresArchived() throws {
+        try XCTSkipIf(
+            DashReleasedSchemaRegistry.fixtures.isEmpty,
+            "No App Store schema snapshots have been registered yet")
+        for fixture in DashReleasedSchemaRegistry.fixtures {
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let version = fixture.version.versionIdentifier
+            let registered = try XCTUnwrap(DashMigrationPlan.schemas.first {
+                $0.versionIdentifier == version
+            }, "A published version is missing from the runtime migration plan")
+            for (name, type) in [("snapshot", fixture.version), ("runtime", registered)] {
+                XCTAssertEqual(
+                    try DashSchemaFixtureSupport.archivedModelDifferences(
+                        building: type, in: directory, shipped: source(fixture)),
+                    [],
+                    "\(name) of published \(DashSchemaFixtureSupport.version(version)) no longer builds the model its store archived")
+            }
+        }
+    }
+
+    /// Every column and cell a published store holds is still there, with the
+    /// same value, after it migrates to the live schema.
+    @MainActor
+    func testShouldKeepEveryColumnOfPublishedStoresThroughMigration() throws {
+        try XCTSkipIf(
+            DashReleasedSchemaRegistry.fixtures.isEmpty,
+            "No App Store schema snapshots have been registered yet")
+        for fixture in DashReleasedSchemaRegistry.fixtures {
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let published = directory.appendingPathComponent("published.store")
+            let migrated = directory.appendingPathComponent("migrated.store")
+            try FileManager.default.copyItem(at: source(fixture), to: published)
+            try FileManager.default.copyItem(at: source(fixture), to: migrated)
+            try autoreleasepool { _ = try DashModelContainer.create(url: migrated) }
+            XCTAssertEqual(
+                try DashLegacySchemaBridge.identity(at: migrated).versions,
+                [DashSchemaFixtureSupport.version(DashModelContainer.schema.version)])
+            XCTAssertNoThrow(
+                try DashLegacyStoreSQLite.validatePreservation(from: published, to: migrated),
+                "published \(DashSchemaFixtureSupport.version(fixture.version.versionIdentifier))")
+        }
+    }
+
     @MainActor
     func testPublishedStoresMigrateAndRemainWritableThroughLiveTypes() throws {
         try XCTSkipIf(
@@ -69,6 +120,9 @@ final class DashReleasedSchemaTests: XCTestCase {
             let wallet = try XCTUnwrap(context.fetch(FetchDescriptor<PersistentWallet>()).first)
             XCTAssertEqual(wallet.walletId, Data(repeating: 0x31, count: 32))
             XCTAssertEqual(wallet.name, "fixture wallet")
+            XCTAssertNil(wallet.dashpayBackfillFloor)
+            XCTAssertNil(wallet.dashpayBackfillRewoundFrom)
+            XCTAssertNil(wallet.dashpayBackfillCovered)
             XCTAssertEqual(wallet.accounts.count, 1)
             XCTAssertEqual(wallet.accounts.first?.coreAddresses.first?.address, "yFixtureAddress")
             let txo = try XCTUnwrap(context.fetch(FetchDescriptor<PersistentTxo>()).first)
@@ -96,6 +150,64 @@ final class DashReleasedSchemaTests: XCTestCase {
             _ = try DashModelContainer.create(url: fresh)
             XCTAssertTrue(Set(try DashSchemaFixtureSupport.indexes(at: fresh))
                 .isSubset(of: Set(try DashSchemaFixtureSupport.indexes(at: url))))
+        }
+    }
+
+    private enum BaseV5Plan: SchemaMigrationPlan {
+        static var schemas: [any VersionedSchema.Type] { [DashSchemaV3.self, DashSchemaV4.self, DashSchemaV5.self] }
+        static var stages: [MigrationStage] {
+            [.lightweight(fromVersion: DashSchemaV3.self, toVersion: DashSchemaV4.self),
+             .lightweight(fromVersion: DashSchemaV4.self, toVersion: DashSchemaV5.self)]
+        }
+    }
+
+    /// V5 → V7 adds the per-wallet accounting entity: migrated rows start
+    /// without one and keep their stored amount, and a row written after the
+    /// migration survives a reopen and cascades with its transaction.
+    @MainActor
+    func testShouldMigrateV5ToPerWalletAccountingRows() throws {
+        let fixture = try XCTUnwrap(DashReleasedSchemaRegistry.fixtures.first {
+            $0.version.versionIdentifier == Schema.Version(3, 0, 0)
+        })
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("accounting.store")
+        try FileManager.default.copyItem(at: source(fixture), to: url)
+        try autoreleasepool {
+            let schema = Schema(versionedSchema: DashSchemaV5.self)
+            let container = try ModelContainer(for: schema, migrationPlan: BaseV5Plan.self,
+                configurations: [ModelConfiguration(schema: schema, url: url, cloudKitDatabase: .none)])
+            try container.mainContext.save()
+        }
+        XCTAssertEqual(try DashLegacySchemaBridge.identity(at: url).versions, ["5.0.0"])
+        let txid = Data(repeating: 0x32, count: 32)
+        let walletId = Data(repeating: 0x07, count: 32)
+        try autoreleasepool {
+            let container = try DashModelContainer.create(url: url)
+            let row = try XCTUnwrap(container.mainContext.fetch(FetchDescriptor<PersistentTransaction>())
+                .first { $0.txid == txid })
+            XCTAssertTrue(row.walletAccounting.isEmpty, "V5 rows carry no per-wallet accounting yet")
+            XCTAssertNil(row.accounting(for: walletId)?.netAmount, "Global V5 accounting is not wallet-scoped")
+            let accounting = PersistentTransactionAccounting(
+                walletId: walletId, txid: txid, netAmount: -1_234,
+                direction: CoreDirectionCode.outgoing, fee: 34, transaction: nil
+            )
+            container.mainContext.insert(accounting)
+            row.walletAccounting.append(accounting)
+            try container.mainContext.save()
+        }
+        try autoreleasepool {
+            let container = try DashModelContainer.create(url: url)
+            let row = try XCTUnwrap(container.mainContext.fetch(FetchDescriptor<PersistentTransaction>())
+                .first { $0.txid == txid })
+            XCTAssertEqual(row.accounting(for: walletId)?.netAmount, -1_234)
+            XCTAssertEqual(row.accounting(for: walletId)?.direction, CoreDirectionCode.outgoing)
+            XCTAssertEqual(row.accounting(for: walletId)?.fee, 34)
+            XCTAssertEqual(try DashLegacySchemaBridge.identity(at: url).versions, ["7.0.0"])
+            container.mainContext.delete(row)
+            try container.mainContext.save()
+            XCTAssertTrue(try container.mainContext.fetch(FetchDescriptor<PersistentTransactionAccounting>()).isEmpty)
         }
     }
 

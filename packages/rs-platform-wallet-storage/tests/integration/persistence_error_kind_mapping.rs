@@ -17,7 +17,6 @@ use std::path::PathBuf;
 use platform_wallet::changeset::{PersistenceError, PersistenceErrorKind};
 use platform_wallet_storage::sqlite::error::{AutoBackupOperation, WalletStorageError};
 use platform_wallet_storage::sqlite::util::safe_cast::SafeCastTarget;
-use platform_wallet_storage::InsecureAncestor;
 use rusqlite::ErrorCode;
 
 /// Classify a converted `PersistenceError` to its `PersistenceErrorKind`.
@@ -65,19 +64,6 @@ fn tc_code_004_b_transient_variants_map_to_transient_kind() {
             sqlite_failure(ErrorCode::SystemIoFailure, 10),
         ),
         ("OutOfMemory", sqlite_failure(ErrorCode::OutOfMemory, 7)),
-        (
-            "FlushRetryable",
-            WalletStorageError::FlushRetryable {
-                wallet_id: [0xAB; 32],
-                source: rusqlite::Error::SqliteFailure(
-                    rusqlite::ffi::Error {
-                        code: ErrorCode::DatabaseBusy,
-                        extended_code: 5,
-                    },
-                    Some("busy".into()),
-                ),
-            },
-        ),
     ];
 
     for (label, err) in transient_cases {
@@ -117,11 +103,14 @@ fn tc_code_004_b_constraint_variants_map_to_constraint_kind() {
     }
 }
 
-/// Identity-slot uniqueness is enforced in Rust rather than by a SQL
-/// constraint, so its variants have to claim the `Constraint` kind
-/// explicitly — they are caller-data violations like any FK breach.
+/// Identity-slot uniqueness and history invariants are enforced in Rust
+/// rather than by a SQL constraint, so their variants have to claim the
+/// `Constraint` kind explicitly — they are caller-data violations like any
+/// FK breach: an incoming record that contradicts stored history is a data
+/// fault, not a retryable or engine failure.
 #[test]
-fn tc_code_004_b_identity_index_variants_map_to_constraint_kind() {
+fn tc_code_004_b_rust_enforced_variants_map_to_constraint_kind() {
+    let txid = dashcore::Txid::from_byte_array([0x44; 32]);
     let cases: Vec<(&str, WalletStorageError)> = vec![
         (
             "IdentityIndexConflict",
@@ -137,6 +126,21 @@ fn tc_code_004_b_identity_index_variants_map_to_constraint_kind() {
             WalletStorageError::WalletlessIdentityIndex {
                 identity_id: [0xDD; 32],
                 identity_index: 2,
+            },
+        ),
+        (
+            "TransactionBodyConflict",
+            WalletStorageError::TransactionBodyConflict {
+                wallet_id: [0xAA; 32],
+                txid,
+            },
+        ),
+        (
+            "NetAmountOverflow",
+            WalletStorageError::NetAmountOverflow {
+                wallet_id: [0xAA; 32],
+                txid,
+                value: i128::from(i64::MIN) - 1,
             },
         ),
     ];
@@ -192,13 +196,6 @@ fn tc_code_004_b_fatal_variants_map_to_fatal_kind() {
             },
         ),
         (
-            "InsecureParentDir",
-            WalletStorageError::InsecureParentDir {
-                ancestor: std::path::PathBuf::from("/opt/dash"),
-                reason: InsecureAncestor::WritableWithoutSticky { mode: 0o777 },
-            },
-        ),
-        (
             "WalletNotFound",
             WalletStorageError::WalletNotFound {
                 wallet_id: [0xCD; 32],
@@ -231,6 +228,13 @@ fn tc_code_004_b_fatal_variants_map_to_fatal_kind() {
         (
             "BlobDecode",
             WalletStorageError::BlobDecode { reason: "len" },
+        ),
+        (
+            "UnknownWalletNetwork",
+            WalletStorageError::UnknownWalletNetwork {
+                wallet_id: [0xAA; 32],
+                label: "moonnet".into(),
+            },
         ),
         (
             "ForeignKeysNotEnforced",
@@ -327,27 +331,21 @@ fn tc_code_004_b_fatal_variants_map_to_fatal_kind() {
 /// payload.
 #[test]
 fn tc_code_004_b_source_preserves_inner_display_chain() {
-    let err = WalletStorageError::FlushRetryable {
-        wallet_id: [0xAB; 32],
-        source: rusqlite::Error::SqliteFailure(
-            rusqlite::ffi::Error {
-                code: ErrorCode::DatabaseBusy,
-                extended_code: 5,
-            },
-            Some("database is locked".into()),
-        ),
-    };
+    let err = WalletStorageError::Sqlite(rusqlite::Error::SqliteFailure(
+        rusqlite::ffi::Error {
+            code: ErrorCode::DatabaseBusy,
+            extended_code: 5,
+        },
+        Some("database is locked".into()),
+    ));
     let pe: PersistenceError = err.into();
     match pe {
         PersistenceError::Backend { kind, source } => {
             assert_eq!(kind, PersistenceErrorKind::Transient);
-            let outer = source.to_string();
-            assert!(outer.contains("FlushRetryable"), "marker missing: {outer}");
             assert!(
-                outer.contains("flush failed transiently"),
-                "body missing: {outer}"
+                source.to_string().contains("sqlite error"),
+                "marker missing: {source}"
             );
-            assert!(outer.contains("abab"), "wallet_id hex missing: {outer}");
 
             // Walk the typed source chain — that's the whole point of
             // boxing the typed error rather than stringifying it.

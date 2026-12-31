@@ -1077,7 +1077,7 @@ final class DocumentPropertyConstraintsTests: XCTestCase {
 
     private func noteContract() throws -> Data {
         let contract = try XCTUnwrap(Data(hexString: noteContractHex))
-        // `Data(hexString:)` ignores a trailing odd digit: pin the whole fixture
+        // Pin that the whole fixture decodes
         XCTAssertEqual(contract.count * 2, noteContractHex.count)
         return contract
     }

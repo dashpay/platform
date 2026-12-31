@@ -3,14 +3,14 @@ use crate::drive::contract::serialize_contract_for_storage;
 use crate::util::estimated_layers::EstimatedLayers;
 
 use crate::drive::document::primary_key_tree_type::DocumentTypePrimaryKeyTreeType;
-use crate::drive::document::private_document_store::insert_empty_private_document_store_operation;
+use crate::drive::document::private_document_store::insert_empty_private_document_store_operations;
 use crate::drive::document::ranked_index_tree_type::property_name_tree_type_and_ranked_axes_for_level;
 use crate::drive::{contract_documents_path, votes, Drive, RootTree};
 use crate::util::object_size_info::DriveKeyInfo::{Key, KeyRef};
 use crate::util::storage_flags::StorageFlags;
 
 use crate::error::Error;
-use crate::fees::op::LowLevelDriveOperation;
+use crate::fees::op::{LowLevelDriveOperation, LowLevelDriveOperationTreeTypeConverter};
 use dpp::block::block_info::BlockInfo;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::config::v0::DataContractConfigGettersV0;
@@ -271,7 +271,7 @@ impl Drive {
             // version 15, the first to parse one (`parse_private_document`), so every earlier
             // contract insert replays byte-identically.
             if let Some(private_document) = document_type.as_ref().private_document() {
-                batch_operations.push(insert_empty_private_document_store_operation(
+                batch_operations.extend(insert_empty_private_document_store_operations(
                     type_path,
                     private_document,
                     storage_flags.as_ref(),
@@ -353,6 +353,18 @@ impl Drive {
                         &mut batch_operations,
                         &platform_version.drive,
                     )?,
+                    // A type that keeps its sums in 128 bits. No type does before protocol version
+                    // 15 (`tree_type_for_sum_width`), so no earlier version reaches this arm.
+                    tree_type @ (TreeType::BigSumTree
+                    | TreeType::CountBigSumTree
+                    | TreeType::ProvableBigSumTree
+                    | TreeType::ProvableCountProvableBigSumTree) => {
+                        batch_operations.push(tree_type.empty_tree_operation_for_known_path_key(
+                            type_path.iter().map(|segment| segment.to_vec()).collect(),
+                            vec![0],
+                            storage_flags.as_ref(),
+                        )?)
+                    }
                     _ => self.batch_insert_empty_tree(
                         type_path,
                         key_info,
@@ -468,6 +480,28 @@ impl Drive {
                                 &mut batch_operations,
                                 &platform_version.drive,
                             )?,
+                        // The trees of a type that keeps its sums in 128 bits. No type does before
+                        // protocol version 15 (`tree_type_for_sum_width`), so no earlier version
+                        // reaches these arms.
+                        tree_type @ (TreeType::ProvableBigSumTree
+                        | TreeType::ProvableCountProvableBigSumTree) => batch_operations.push(
+                            tree_type.empty_tree_operation_for_known_path_key(
+                                type_path.iter().map(|segment| segment.to_vec()).collect(),
+                                index_bytes.to_vec(),
+                                storage_flags.as_ref(),
+                            )?,
+                        ),
+                        tree_type @ (TreeType::ProvableBigSumIndexedTree
+                        | TreeType::ProvableCountProvableBigSumIndexedTree) => batch_operations
+                            .push(
+                                LowLevelDriveOperation::for_known_path_key_empty_indexed_tree(
+                                    type_path.iter().map(|segment| segment.to_vec()).collect(),
+                                    index_bytes.to_vec(),
+                                    tree_type,
+                                    &ranked_axes,
+                                    storage_flags.as_ref(),
+                                )?,
+                            ),
                         // NormalTree, and defensively anything the resolver
                         // could grow later: a plain subtree.
                         _ => self.batch_insert_empty_tree(

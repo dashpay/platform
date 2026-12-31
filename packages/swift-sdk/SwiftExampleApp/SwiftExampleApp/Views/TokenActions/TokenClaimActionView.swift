@@ -189,7 +189,7 @@ struct TokenClaimActionView: View {
         isSubmitting = true
         submitGeneration &+= 1
         let gen = submitGeneration
-        let signer = KeychainSigner(modelContainer: modelContext.container)
+        let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
         let identityId = identity.identityId
         let contractId = token.contractId
         let note = publicNote.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -225,7 +225,7 @@ struct TokenClaimActionView: View {
                     if OncePerIdentityClaimRejection.isAlreadyClaimed(error) {
                         self.recordOncePerIdentityClaim()
                     }
-                    self.submitError = .init(message: error.localizedDescription)
+                    self.submitError = .init(message: PlatformRefusalText.describe(error))
                     self.isSubmitting = false
                 }
             }

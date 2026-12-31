@@ -111,4 +111,42 @@ describe('envoy template', () => {
     expect(envoyConfig).to.include('address: 127.0.0.1');
     expect(envoyConfig).to.include('port_value: 9901');
   });
+
+  it('should render grpc-web without an HTTP response compressor', () => {
+    const rendered = renderGatewayConfigs();
+    const doc = yaml.load(rendered['platform/gateway/envoy.yaml'], { schema: ENVOY_YAML_SCHEMA });
+    const filterNames = doc.filters[0].typed_config.http_filters.map(({ name }) => name);
+
+    expect(filterNames).to.deep.equal([
+      'envoy.filters.http.cors',
+      'envoy.filters.http.grpc_web',
+      'envoy.filters.http.ratelimit',
+      'envoy.filters.http.router',
+    ]);
+  });
+
+  it('should enable hybrid post-quantum key exchange with classical fallbacks for default TLS', () => {
+    const rendered = renderGatewayConfigs();
+    const doc = yaml.load(rendered['platform/gateway/envoy.yaml'], { schema: ENVOY_YAML_SCHEMA });
+    const listener = doc.static_resources.listeners.find(({ name }) => name === 'dapi_and_drive');
+    const curves = listener.filter_chains.transport_socket.typed_config
+      .common_tls_context.tls_params.ecdh_curves;
+
+    expect(curves).to.deep.equal(['X25519MLKEM768', 'X25519', 'P-256']);
+  });
+
+  it('should enable hybrid post-quantum key exchange with classical fallbacks for self-signed TLS', () => {
+    const rendered = renderGatewayConfigs((config) => {
+      config.set('platform.gateway.ssl.provider', 'self-signed');
+    });
+    const doc = yaml.load(rendered['platform/gateway/envoy.yaml'], { schema: ENVOY_YAML_SCHEMA });
+    const listener = doc.static_resources.listeners.find(({ name }) => name === 'dapi_and_drive');
+    const tlsChain = listener.filter_chains.find(
+      ({ filter_chain_match: match }) => match?.transport_protocol === 'tls',
+    );
+    const curves = tlsChain.transport_socket.typed_config
+      .common_tls_context.tls_params.ecdh_curves;
+
+    expect(curves).to.deep.equal(['X25519MLKEM768', 'X25519', 'P-256']);
+  });
 });

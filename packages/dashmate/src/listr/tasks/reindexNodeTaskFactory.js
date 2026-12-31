@@ -86,6 +86,10 @@ export default function reindexNodeTaskFactory(
       {
         title: 'Start Core in reindex mode',
         task: async () => {
+          if (config.options?.core?.local?.chain?.profile) {
+            const { pins } = await dockerCompose.prepareImages(config, { serviceNames: ['core'] });
+            await dockerCompose.guardLocalCore(config, pins);
+          }
           // Temporary (for the first run) set reindex=1 to dashd.conf
           const configPath = 'core/dash.conf';
           const templatePath = `${configPath}.dot`;
@@ -102,7 +106,7 @@ export default function reindexNodeTaskFactory(
           const isNodeRunning = await dockerCompose.isNodeRunning(config);
 
           if (isNodeRunning) {
-            return restartNodeTask(config);
+            return restartNodeTask(config, { skipPullMissingImages: true });
           }
 
           // start node in case nothing is running

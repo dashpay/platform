@@ -8,6 +8,7 @@ use crate::common;
 
 use std::sync::Arc;
 
+use platform_wallet::changeset::provider_key_account::provider_key_test_wallet;
 use platform_wallet::changeset::PlatformWalletPersistence;
 use platform_wallet_storage::{SqlitePersister, SqlitePersisterConfig};
 use static_assertions::assert_impl_all;
@@ -46,8 +47,9 @@ const READ_ONLY_PREPARE_ALLOWED: &[(&str, &str)] = &[
         "SELECT length(outpoint), outpoint, account_index, length(lifecycle_blob), lifecycle_blob, status",
     ),
     ("platform_addrs.rs", "SELECT account_index, address_index"),
-    // Grouped bulk readers driving `load()` — fixed scans over the whole
-    // table, not per-wallet fan-out.
+    // Grouped bulk readers of `platform_addrs::load_all` — fixed scans over
+    // the whole table, not per-wallet fan-out; the `P2pqkh` one also reads a
+    // single wallet for `load()`.
     (
         "platform_addrs.rs",
         "SELECT wallet_id, sync_height, sync_timestamp, last_known_recent_block",
@@ -55,6 +57,10 @@ const READ_ONLY_PREPARE_ALLOWED: &[(&str, &str)] = &[
     (
         "platform_addrs.rs",
         "SELECT wallet_id, account_index, address_index, length(address), address, balance, nonce",
+    ),
+    (
+        "platform_addrs.rs",
+        "SELECT wallet_id, account_index, key_class, key_type, address_index, length(address)",
     ),
     // Pre-read `length()` gates added by PR #3968 review — substrings updated
     // to reflect the new `length(<col>)` column in each SELECT.
@@ -71,18 +77,17 @@ const READ_ONLY_PREPARE_ALLOWED: &[(&str, &str)] = &[
         "core_state.rs",
         "SELECT length(outpoint), outpoint, value, length(script), script",
     ),
+    // load_state locked-outpoint reader: pre-read length() gate on outpoint.
+    (
+        "core_state.rs",
+        "SELECT length(outpoint), outpoint FROM core_locked_outpoints WHERE wallet_id",
+    ),
     ("core_state.rs", "SELECT DISTINCT script FROM core_utxos"),
     // Pool reader: verbatim used-set with owner columns, a one-shot read-only
     // scan per wallet.
     (
         "core_pool.rs",
         "SELECT script, account_type, account_index,",
-    ),
-    // Typed-pool reader: one-shot read-only scan of pre-derived platform-node
-    // keys per wallet, during `load()` rehydration.
-    (
-        "core_pool.rs",
-        "SELECT address_index, length(script), script, length(public_key), public_key",
     ),
     // Full-rehydration readers — one-shot SELECTs in `load_state`.
     (
@@ -253,4 +258,12 @@ fn tc_p4_011_client_start_state_base_shape() {
             "`ClientStartState` must not carry the reverted `{removed}` slot"
         );
     }
+}
+
+/// Downstream crates enabling `platform-wallet/test-utils` keep access to the
+/// shared provider-key test wallet fixture.
+#[test]
+fn should_export_provider_key_test_wallet_under_test_utils() {
+    let wallet = provider_key_test_wallet();
+    assert_ne!(wallet.wallet_id, [0; 32]);
 }

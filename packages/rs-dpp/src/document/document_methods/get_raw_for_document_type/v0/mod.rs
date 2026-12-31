@@ -145,6 +145,7 @@ mod tests {
             creator_id: Some(Identifier::new([0xCC; 32])),
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         }
     }
 
@@ -487,6 +488,7 @@ mod tests {
             creator_id: None,
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         }
     }
 

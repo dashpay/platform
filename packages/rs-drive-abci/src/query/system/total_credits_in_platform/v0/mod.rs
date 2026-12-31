@@ -14,17 +14,8 @@ use dpp::core_subsidy::epoch_core_reward_credits_for_distribution::epoch_core_re
 use dpp::core_subsidy::NetworkCoreSubsidy;
 use dpp::validation::ValidationResult;
 use dpp::version::PlatformVersion;
-use drive::drive::balances::{
-    total_credits_on_platform_path_query, TOTAL_SYSTEM_CREDITS_STORAGE_KEY,
-};
-use drive::drive::credit_pools::epochs::epoch_key_constants::KEY_START_BLOCK_CORE_HEIGHT;
-use drive::drive::credit_pools::epochs::epochs_root_tree_key_constants::KEY_UNPAID_EPOCH_INDEX;
-use drive::drive::credit_pools::epochs::paths::EpochProposers;
-use drive::drive::system::misc_path;
-use drive::drive::RootTree;
 use drive::error::proof::ProofError;
-use drive::grovedb::{PathQuery, Query, SizedQuery};
-use drive::util::grove_operations::{DirectQueryType, GroveDBToUse};
+use drive::util::grove_operations::GroveDBToUse;
 
 impl<C> Platform<C> {
     pub(super) fn query_total_credits_in_platform_v0(
@@ -34,70 +25,34 @@ impl<C> Platform<C> {
         platform_version: &PlatformVersion,
     ) -> Result<QueryValidationResult<GetTotalCreditsInPlatformResponseV0>, Error> {
         let response = if prove {
-            let mut total_credits_on_platform_path_query = total_credits_on_platform_path_query();
+            let unpaid_epoch =
+                Epoch::new(self.drive.get_unpaid_epoch_index(None, platform_version)?)?;
 
-            total_credits_on_platform_path_query.query.limit = None;
+            let proof = check_validation_result_with_data!(self
+                .drive
+                .prove_total_credits_in_platform(&unpaid_epoch, platform_version));
 
-            let unpaid_epoch = self.drive.get_unpaid_epoch_index(None, platform_version)?;
-
-            // we also need the path_query for the start_core_height of this unpaid epoch
-            let unpaid_epoch_index_path_query = PathQuery {
-                path: vec![vec![RootTree::Pools as u8]],
-                query: SizedQuery {
-                    query: Query::new_single_key(KEY_UNPAID_EPOCH_INDEX.to_vec()),
-                    limit: None,
-                    offset: None,
-                },
-            };
-
-            let epoch = Epoch::new(unpaid_epoch)?;
-
-            let start_core_height_query = PathQuery {
-                path: epoch.get_path_vec(),
-                query: SizedQuery {
-                    query: Query::new_single_key(KEY_START_BLOCK_CORE_HEIGHT.to_vec()),
-                    limit: None,
-                    offset: None,
-                },
-            };
-
-            let path_query = PathQuery::merge(
-                vec![
-                    &total_credits_on_platform_path_query,
-                    &unpaid_epoch_index_path_query,
-                    &start_core_height_query,
-                ],
-                &platform_version.drive.grove_version,
+            let (grovedb_used, proof) = self.response_proof(
+                platform_state,
+                proof,
+                GroveDBToUse::Current,
+                platform_version,
             )?;
-
-            let proof = check_validation_result_with_data!(self.drive.grove_get_proved_path_query(
-                &path_query,
-                None,
-                &mut vec![],
-                &platform_version.drive,
-            ));
-
-            let (grovedb_used, proof) =
-                self.response_proof_v0(platform_state, proof, GroveDBToUse::Current)?;
 
             GetTotalCreditsInPlatformResponseV0 {
                 result: Some(get_total_credits_in_platform_response_v0::Result::Proof(
                     proof,
                 )),
-                metadata: Some(self.response_metadata_v0(platform_state, grovedb_used)),
+                metadata: Some(self.response_metadata(
+                    platform_state,
+                    grovedb_used,
+                    platform_version,
+                )?),
             }
         } else {
-            let path_holding_total_credits = misc_path();
             let total_credits_in_platform = self
                 .drive
-                .grove_get_raw_value_u64_from_encoded_var_vec(
-                    (&path_holding_total_credits).into(),
-                    TOTAL_SYSTEM_CREDITS_STORAGE_KEY,
-                    DirectQueryType::StatefulDirectQuery,
-                    None,
-                    &mut vec![],
-                    &platform_version.drive,
-                )?
+                .fetch_total_system_credits(None, platform_version)?
                 .unwrap_or_default(); // 0  would mean we haven't initialized yet
 
             let unpaid_epoch_index = self.drive.get_unpaid_epoch_index(None, platform_version)?;
@@ -129,7 +84,11 @@ impl<C> Platform<C> {
                 result: Some(get_total_credits_in_platform_response_v0::Result::Credits(
                     total_credits_with_rewards,
                 )),
-                metadata: Some(self.response_metadata_v0(platform_state, CheckpointUsed::Current)),
+                metadata: Some(self.response_metadata(
+                    platform_state,
+                    CheckpointUsed::Current,
+                    platform_version,
+                )?),
             }
         };
 

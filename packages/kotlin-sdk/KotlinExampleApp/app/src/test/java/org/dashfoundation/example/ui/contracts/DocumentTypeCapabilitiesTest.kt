@@ -66,4 +66,35 @@ class DocumentTypeCapabilitiesTest {
         val config = buildJsonObject { put("documentsCanBeDeletedContractDefault", false) }
         assertTrue(documentTypeCapabilities(schema, config).canBeDeleted)
     }
+
+    @Test
+    fun canBeErasedIsOffUnlessTheSchemaSetsIt() {
+        // Erasure has no contract-config default: a type that does not say
+        // `canBeErased` cannot be erased, however deletable it is, so the
+        // Erase action must stay disabled for it.
+        val deletable = buildJsonObject {
+            put("documentsKeepHistory", true)
+            put("canBeDeleted", true)
+        }
+        assertFalse(documentTypeCapabilities(deletable, config = null).canBeErased)
+
+        val erasable = buildJsonObject {
+            put("documentsKeepHistory", true)
+            put("canBeDeleted", true)
+            put("canBeErased", true)
+        }
+        assertTrue(documentTypeCapabilities(erasable, config = null).canBeErased)
+    }
+
+    @Test
+    fun onlyDirectPurchaseAllowsTrading() {
+        assertFalse(refusesTrading(buildJsonObject { put("tradeMode", 1) }))
+        assertTrue(refusesTrading(buildJsonObject { put("tradeMode", 0) }))
+        assertTrue("absent is no trading", refusesTrading(buildJsonObject { put("transferable", 1) }))
+    }
+
+    @Test
+    fun tradingIsLeftToPlatformWhileTheTypeIsUnknown() {
+        assertFalse(refusesTrading(null))
+    }
 }

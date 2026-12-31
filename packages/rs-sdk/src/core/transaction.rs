@@ -15,9 +15,7 @@ use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProo
 use dpp::identity::state_transition::asset_lock_proof::InstantAssetLockProof;
 use dpp::prelude::AssetLockProof;
 
-use dapi_grpc::tonic::Code;
-use rs_dapi_client::transport::TransportError;
-use rs_dapi_client::{DapiClientError, DapiRequestExecutor, IntoInner, RequestSettings};
+use rs_dapi_client::{DapiRequestExecutor, IntoInner, RequestSettings};
 use std::time::Duration;
 use tokio::time::{sleep, timeout};
 
@@ -59,19 +57,6 @@ pub struct CoreTransactionPlacement {
     pub is_instant_locked: bool,
 }
 
-/// Whether an SDK error is a gRPC `NOT_FOUND` (the requested tx is unknown to
-/// the node), as opposed to a transient/transport failure. Used to distinguish
-/// "retry with a reversed txid" from "surface the error".
-fn error_is_not_found(err: &Error) -> bool {
-    match err {
-        Error::DapiClientError(DapiClientError::Transport(TransportError::Grpc(status))) => {
-            status.code() == Code::NotFound
-        }
-        Error::NoAvailableAddressesToRetry(inner) => error_is_not_found(inner),
-        _ => false,
-    }
-}
-
 /// DAPI fills `GetTransactionResponse.block_hash` by hex-decoding Core's
 /// display string, so the bytes arrive reversed relative to the hash's
 /// internal order.
@@ -86,6 +71,22 @@ fn decode_transaction(bytes: &[u8]) -> Result<Transaction, Error> {
     Transaction::consensus_decode(&mut &bytes[..]).map_err(|e| Error::CoreError(e.into()))
 }
 
+/// Decode the transaction of a `getTransaction` reply and refuse one whose id
+/// is not `txid`, the display-order hex the request named.
+///
+/// A reply is unauthenticated, so a node can answer with any transaction.
+fn decode_requested_transaction(bytes: &[u8], txid: &str) -> Result<Transaction, Error> {
+    let transaction = decode_transaction(bytes)?;
+    let returned = transaction.txid().to_string();
+    if !returned.eq_ignore_ascii_case(txid) {
+        return Err(Error::Generic(format!(
+            "invalid getTransaction response: the node returned transaction {returned}, which is \
+             not the requested one"
+        )));
+    }
+    Ok(transaction)
+}
+
 /// Decode the consensus-encoded block bytes of a `getBlock` reply.
 fn decode_block(bytes: &[u8]) -> Result<Block, Error> {
     Block::consensus_decode(&mut &bytes[..]).map_err(|e| Error::CoreError(e.into()))
@@ -98,8 +99,10 @@ impl Sdk {
     /// Returns `Ok(Some(..))` with the decoded transaction plus its
     /// confirmation/lock metadata; `Ok(None)` when the node does not know the tx
     /// (empty response or gRPC `NOT_FOUND`) so the caller can retry with the id
-    /// byte-reversed; and `Err` for a transient/transport failure that must not
-    /// be masked by a doomed reversed-id retry.
+    /// byte-reversed; and `Err` for a transient/transport failure, or a reply
+    /// holding another transaction, that must not be masked by a doomed
+    /// reversed-id retry. Only the transaction is bound to `txid`: the height
+    /// and lock flags stay the node's own claims.
     pub async fn get_transaction(
         &self,
         txid: &str,
@@ -112,7 +115,7 @@ impl Sdk {
         };
 
         Ok(Some(FetchedCoreTransaction {
-            transaction: decode_transaction(&response.transaction)?,
+            transaction: decode_requested_transaction(&response.transaction, txid)?,
             height: response.height,
             is_chain_locked: response.is_chain_locked,
             is_instant_locked: response.is_instant_locked,
@@ -136,7 +139,7 @@ impl Sdk {
         };
 
         Ok(Some(CoreTransactionPlacement {
-            transaction: decode_transaction(&response.transaction)?,
+            transaction: decode_requested_transaction(&response.transaction, txid)?,
             height: response.height,
             block_hash: block_hash_from_display_bytes(&response.block_hash),
             is_chain_locked: response.is_chain_locked,
@@ -170,7 +173,7 @@ impl Sdk {
             Ok(response) => response,
             Err(e) => {
                 let err: Error = e.into();
-                return if error_is_not_found(&err) {
+                return if err.is_not_found() {
                     Ok(None)
                 } else {
                     Err(err)
@@ -204,7 +207,7 @@ impl Sdk {
             Ok(response) => response,
             Err(e) => {
                 let err: Error = e.into();
-                return if error_is_not_found(&err) {
+                return if err.is_not_found() {
                     Ok(None)
                 } else {
                     Err(err)
@@ -455,6 +458,9 @@ impl Sdk {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::SdkBuilder;
+    use dpp::dashcore::consensus::serialize;
+    use dpp::dashcore::TxOut;
 
     /// DAPI's display-order bytes come back as the hash's internal order.
     #[test]
@@ -490,5 +496,86 @@ mod tests {
         let block = decode_block(&bytes).expect("a Core v24 block decodes");
         assert!(block.check_merkle_root());
         assert_eq!(block.txdata.len(), 2);
+    }
+
+    fn encoded_transaction(lock_time: u32) -> (String, Vec<u8>) {
+        let transaction = Transaction {
+            version: 2,
+            lock_time,
+            input: vec![],
+            output: vec![TxOut {
+                value: 1_000,
+                script_pubkey: Default::default(),
+            }],
+            special_transaction_payload: None,
+        };
+        (transaction.txid().to_string(), serialize(&transaction))
+    }
+
+    /// A mock SDK that answers a `getTransaction` for `requested` with `reply`.
+    async fn sdk_answering(requested: &str, reply: Vec<u8>) -> Sdk {
+        let mut sdk = SdkBuilder::new_mock().build().expect("mock sdk");
+        sdk.mock()
+            .expect_request(
+                &GetTransactionRequest {
+                    id: requested.to_string(),
+                },
+                GetTransactionResponse {
+                    transaction: reply,
+                    height: 7,
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("expect the request");
+        sdk
+    }
+
+    #[tokio::test]
+    async fn should_return_the_requested_transaction_whatever_the_case_of_its_id() {
+        let (txid, bytes) = encoded_transaction(1);
+        for requested in [txid.clone(), txid.to_uppercase()] {
+            let sdk = sdk_answering(&requested, bytes.clone()).await;
+
+            let fetched = sdk.get_transaction(&requested).await.unwrap().unwrap();
+            assert_eq!(fetched.transaction.txid().to_string(), txid);
+            assert_eq!(fetched.height, 7);
+
+            let placement = sdk
+                .get_transaction_placement(&requested, RequestSettings::default())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(placement.transaction.txid().to_string(), txid);
+        }
+    }
+
+    #[tokio::test]
+    async fn should_refuse_a_reply_holding_another_transaction() {
+        let (txid, _) = encoded_transaction(1);
+        let (other_txid, other_bytes) = encoded_transaction(2);
+        let sdk = sdk_answering(&txid, other_bytes).await;
+
+        let errors = [
+            sdk.get_transaction(&txid).await.map(|_| ()).unwrap_err(),
+            sdk.get_transaction_placement(&txid, RequestSettings::default())
+                .await
+                .map(|_| ())
+                .unwrap_err(),
+        ];
+        for error in errors {
+            assert!(!error.is_not_found(), "{error}");
+            assert!(
+                matches!(&error, Error::Generic(message) if message.contains(&other_txid)),
+                "{error:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn should_answer_none_for_an_empty_reply() {
+        let (txid, _) = encoded_transaction(1);
+        let sdk = sdk_answering(&txid, vec![]).await;
+        assert!(sdk.get_transaction(&txid).await.unwrap().is_none());
     }
 }

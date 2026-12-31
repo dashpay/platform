@@ -114,6 +114,95 @@ section that lists each edited generation, the protocol versions that select
 it, and the reason consensus cannot change there. Reviewers read that section
 first.
 
+### When a protocol version counts as shipped
+
+A protocol version is shipped once it is released as a stable version or
+activated on testnet or mainnet, whichever comes first. Alpha, beta and RC
+releases alone do not ship it. Until then, the generations that only the
+unreleased protocol version selects, and its version tables, may still be
+changed in place: a prerelease that contains the earlier behaviour is not by
+itself a reason for a new protocol number or a new `vN`. A generation that a
+shipped protocol version also selects is a shipped generation, and the rule
+above decides whether it may be edited in place.
+
+Check the actual release and activation status rather than assuming it.
+Changing an unreleased version in place does not make different development
+binaries compatible with each other.
+
+Why: a prerelease runs only on devnets and test setups that are reset, so
+freezing its behaviour would add protocol numbers and dead generations without
+protecting any chain history. Activation on a public network or a stable
+release is the point where nodes and clients start to depend on it.
+
+### A new input changes the signature, not the method count
+
+When the new generation of a method needs something its callers do not pass
+yet (the block, the signer, a mode), add the parameter to the method and
+update the callers. Do not add a second method beside it (`*_with_lifecycle`,
+`*_with_block`), a second operation variant beside the existing one
+(`DeleteDocumentWithLifecycle` next to `DeleteDocument`), or a wrapper that
+fabricates the missing value on the way in. One method per directory means
+one signature, the one the current generation needs.
+
+The shipped generation keeps its own signature. The dispatcher hands it the
+part of the new input it always had and drops the rest:
+
+```rust
+pub fn delete_document_for_contract_operations(
+    &self,
+    document_id: Identifier,
+    contract: &DataContract,
+    document_type: DocumentTypeRef,
+    block_info: &BlockInfo,          // was `block_time_ms: u64`
+    deleter_id: Option<Identifier>,  // new: whom the lifecycle record credits
+    previous_batch_operations: Option<&mut Vec<LowLevelDriveOperation>>,
+    estimated_costs_only_with_layer_info: &mut Option<EstimatedLayers>,
+    transaction: TransactionArg,
+    platform_version: &PlatformVersion,
+) -> Result<Vec<LowLevelDriveOperation>, Error> {
+    match platform_version.drive.methods.document.delete.delete_document_for_contract_operations {
+        // The shipped generation never knew a deleter; it reads the time off
+        // the block exactly as it read `block_time_ms` before.
+        0 => self.delete_document_for_contract_operations_v0(
+            document_id,
+            contract,
+            document_type,
+            previous_batch_operations,
+            estimated_costs_only_with_layer_info,
+            block_info.time_ms,
+            transaction,
+            platform_version,
+        ),
+        1 => self.delete_document_for_contract_operations_v1(
+            document_id,
+            contract,
+            document_type,
+            block_info,
+            deleter_id,
+            previous_batch_operations,
+            estimated_costs_only_with_layer_info,
+            transaction,
+            platform_version,
+        ),
+        version => Err(Error::Drive(DriveError::UnknownVersionMismatch { .. })),
+    }
+}
+```
+
+Why: a twin method is a second name for the same behaviour with the version
+decision split across two dispatchers, and callers that reach the old name
+silently get the old capability at the new protocol version, or a value
+somebody made up to satisfy the old signature. Changing the signature makes
+the compiler find every caller, and each one then states what it passes.
+
+How: change the dispatcher's signature, re-point the callers, and let
+generation 0 keep receiving what it received before. If a wrapper's new
+generation would only forward the new parameter to the method that has the
+behaviour, it is not a new generation: forward it from the wrapper's existing
+body and leave the wrapper's version slot alone. The one exception is a
+public client-facing API that must stay source-compatible across a release;
+there, the SDK's builder pattern absorbs the new input.
+
 ### Table versions follow protocol-version boundaries, not PRs
 
 Version-table constants (`DRIVE_ABCI_VALIDATION_VERSIONS_V10`,
@@ -123,9 +212,13 @@ version already introduced a new table version, a second feature landing in
 the same protocol version amends that table in place. Adding another table
 version would leave one referenced by no `PLATFORM_V*` at all.
 
-Leaf implementation modules are different: each feature still gets its own new
-`vN` implementation module under the method directory. The rule is about the
-tables.
+Leaf implementation modules follow the same boundary. A feature that changes a
+generation a released protocol version selects gets a new `vN` module under the
+method directory, unless the edit is inert there (see "Shipped generations are
+frozen unless the change cannot modify consensus" above). A generation that
+only the unreleased protocol version selects has never run on a chain, so a
+later feature in the same protocol version edits it in place: a new `vN` there
+would leave the previous one selected by no `PLATFORM_V*`, as with tables.
 
 ### Shared helpers get a versioned method, not a capability flag
 
@@ -242,6 +335,13 @@ match on the variant. The serde tag for versioned enums is `$formatVersion`
 with variants renamed to `"0"`, `"1"`; `$version` is reserved for the legacy
 protocol-version fields and must not be reused. New variants are appended.
 
+One type grows another way. The typed definition of a document type
+(`DocumentTypeDefinition`) is a grammar of some ninety types that hold one
+another, so a keyword added to it is appended to its group and is available
+from a protocol version, instead of being added in a `V1` copy of every type
+that holds it. Its generation enum is kept for a change of layout. See
+[The Typed Definition of a Document Type](../data-model/data-contracts.md#the-typed-definition-of-a-document-type).
+
 The full pattern, including the derive stack and the round-trip test template,
 is in `docs/json-value-conversion-canonical-pattern.md` and the
 [Serialization](../serialization/platform-serialization.md) chapters.
@@ -257,7 +357,7 @@ chapter walks the stages in order; this table is the placement guide.
 | Pure-data invariants | `rs-dpp` (`validate_basic_structure`, document type and contract self-validation) | The value itself and `PlatformVersion` | `BasicError` |
 | Basic structure | `drive-abci` `<transition>/basic_structure/vN/` | `Network` and `PlatformVersion` only | `BasicError` |
 | Signature and nonces | `drive-abci` processor traits | The signing identity, nonces | `SignatureError`, unpaid rejection |
-| Advanced structure without state | `drive-abci` `<transition>/advanced_structure/vN/` (`validate_advanced_structure`) | The transition, the fetched `PartialIdentity`, and `PlatformVersion`; no Drive reads | `ConsensusError`, paid |
+| Advanced structure without state | `drive-abci` `<transition>/advanced_structure/vN/` (`validate_advanced_structure`) | The transition, the fetched `PartialIdentity`, and `PlatformVersion`; no Drive reads | `ConsensusError`, paid, except a failed proof of possession the signer did not sign, refused unpaid (`IdentityUpdate` from protocol version 15) |
 | Advanced structure with state | `drive-abci` `batch/advanced_structure/vN/` and the per-action validators under `batch/action_validation/*/advanced_structure_vN/` (`validate_advanced_structure_from_state`) | The action produced by `transform_into_action`, including the contracts it fetched, plus block, network, and identity context; no further Drive reads in the validator | `ConsensusError`, paid |
 | State | `drive-abci` `<transition>/state/vN/` | Drive through `PlatformRef` and the transaction | `StateError`, paid |
 | Execution | `drive` operations | GroveDB | Internal `Error` only |
@@ -279,8 +379,8 @@ Rules that fall out of the table:
 - Preserve mempool coverage. `Batch` runs advanced structure with state during
   `check_tx`, while full state validation is skipped there
   (`validates_full_state_on_check_tx` defaults to `false`; masternode votes
-  are the one transition that opts in, because a block refuses them unpaid,
-  and they run advanced structure with state there too). Moving a
+  and identity credit transfers opt in, because a block refuses them unpaid,
+  and votes run advanced structure with state there too). Moving a
   contract-dependent structural check into state validation would remove that
   rejection from mempool admission.
 - Validation outcomes are `ConsensusValidationResult`, returned as `Ok`. A
@@ -288,6 +388,25 @@ Rules that fall out of the table:
   the transition is invalid. The block loop converts it into an internal-error
   result instead of halting, and `process_proposal` rejects any block that
   contains one.
+- Execution never turns its own failure into a refusal. A write that
+  validation admitted and Drive cannot apply is an internal error, and stays
+  one. Do not catch it, roll the block transaction back to a savepoint and
+  execute the transition again as a paid consensus error: that path needs its
+  own fee rules and its own copy of what a refused transition writes, and it
+  misses what validation covers for free (`check_tx`, a sponsored write). Put
+  the check in state validation, with a registration rule where that is what
+  makes the condition readable before the write, as the bounds on summed
+  properties do for `DocumentSumOverflowError`. The block transaction has
+  three rewind sites. Genesis re-proposals and proposer drops of ordinary
+  transitions use native savepoints. A multi-item batch uses nested GroveDB
+  undo scopes because each item must see earlier writes, and a later
+  validation refusal must undo that prefix atomically. Its fee rules belong
+  in a generation of `execute_event` so the executor does not duplicate them.
+  A paid refusal writes only the first item's nonce bump plus the fee
+  settlement. Check tx cannot cover cross-item refusals because it never
+  applies the preceding items. A failed Drive write remains an internal
+  error even after the journal restores the prefix.
+  `packages/rs-drive-abci/tests/savepoint_uses.rs` pins that list.
 - Validation lives once. `wasm-dpp2`, the SDKs, and the FFI layer never
   duplicate a length, range, or count check that `rs-dpp` enforces, even when
   the duplicate would give a friendlier early error. Two definitions of
@@ -299,6 +418,69 @@ Rules that fall out of the table:
   in its band and is appended to its enum. See
   [Consensus Errors](../error-handling/consensus-errors.md) and
   [Error Codes](../error-handling/error-codes.md).
+
+### Paid and unpaid refusals
+
+A refusal reaches a block in one of two forms:
+
+- **Unpaid**: errors and no action (`ConsensusValidationResult::new_with_errors`),
+  reported as `UnpaidConsensusError`. Nobody is charged and no nonce moves. A
+  proposer drops the transition and validators reject a block that holds it.
+- **Paid**: errors and an action that settles a fee
+  (`ConsensusValidationResult::new_with_data_and_errors`), reported as
+  `PaidConsensusError`. The transition stays in the block and its payer pays.
+  For a transition an identity signs, the action also uses its nonce: the
+  identity nonce (`BumpIdentityNonceAction`) or, for a `Batch` and other
+  transitions that carry one, the identity's nonce for the contract
+  (`BumpIdentityDataContractNonceAction`). An identity created from addresses
+  uses the nonces of its inputs (`BumpAddressInputNoncesAction`). A transition
+  funded by an asset lock has no nonce, and pays from the lock
+  (`PartiallyUseAssetLockAction`).
+
+The checks up to the balance pre-checks (is allowed, signature, emergency
+switches, witnesses, nonces, basic structure and the balance pre-checks) are
+unpaid whatever they read: until they pass, nothing shows that the payer
+signed the transition, has not sent it before and can pay for it. From
+advanced structure onwards a new refusal follows one line:
+
+- **Decided by the transition and its contract alone, whatever update the
+  contract gets: unpaid.** `check_tx` gives the same refusal, so no honest
+  proposer holds such a transition, and charging for it would pay a proposer
+  to add what `check_tx` refused. Make sure `check_tx` runs the check. The
+  refusal of a byte array the document serializer cannot read (batch
+  `advanced_structure` 2) is the model: no update changes the `type` or the
+  `byteArray` of a property.
+- **Depends on stored data that can change between a node's first check and
+  the block: paid.** An honest proposer can hold such a transition, so the
+  payer covers the reads it caused and its nonce moves on. The refusal of a
+  withdrawal over its identity's TRANSFER keys from protocol version 16
+  (withdrawal `transform_into_action` 2) is the model: Core can change a
+  payout key in the block that executes the withdrawal.
+
+"Its contract" is the data contract the transition names, as
+`transform_into_action` fetched it. It is stored data too: an update can add a
+required property (`requiredSince`), and a document create that `check_tx`
+admitted is then refused in the block. A refusal an update can bring about is
+on the paid side. Balances, keys, documents, tokens and totals always are.
+
+The line is for new refusals. An existing refusal keeps what it does, and
+these known ones sit on the other side of it:
+
+| Refusal | Reads | In a block |
+|---|---|---|
+| Most advanced structure failures that no change of stored data can bring about (the two advanced structure rows of the table above) | The transition, and its contract for a `Batch` | Paid |
+| A document that leaves out more generated text than `max_document_generated_bytes` (`DocumentGeneratedPropertiesTooLargeError`, protocol version 16) | The document and its contract | Paid |
+| A transition whose documents would be charged more than `max_state_transition_pattern_match_fee` for matching their texts against patterns (`DocumentPatternMatchFeeLimitExceededError`, protocol version 16) | The documents and their contracts | Paid |
+| A `MasternodeVote` refused at any stage | The vote poll, its fund, the voter | Unpaid: the voter does not pay for a vote, so `check_tx` runs its full state validation |
+| An `IdentityCreditTransfer` to a recipient that does not exist (`state` 0) | Whether the recipient exists | Unpaid |
+| A withdrawal above the floor of the Core-anchored limit while Platform holds too few credits (`LargeWithdrawalTotalCreditsTooLowError`, protocol version 16) | Platform's total credits | Unpaid; `check_tx` gives it too |
+| A withdrawal refused over its identity's TRANSFER keys through protocol version 15 (withdrawal `transform_into_action` 0 and 1) | The identity's keys | Unpaid |
+
+The table is what was known at protocol version 16. It is not an audit of
+every refusal, and it does not cover the transitions funded by an asset lock,
+by address inputs or from the shielded pool. Add a row when you find another.
+A new refusal on the other side of the line needs its reason in the code and
+a row here.
 
 ## Errors, panics, and arithmetic
 
@@ -361,6 +543,22 @@ carries a code, and is serialized to the client. A `ProtocolError`, `DriveError`
 or `ExecutionError` means the build is wrong, data is corrupt, or an API was
 misused. Never return a consensus error for an internal failure or an internal
 error for a user mistake; the block loop treats the two classes differently.
+
+### Error enums stay exhaustive
+
+Do not mark the workspace's own error enums `#[non_exhaustive]`. A `match`
+that decides something per variant (transient or not, an FFI error code, a
+user-facing message) lists every variant instead of ending in `_`. A new
+variant must break the build at each such `match`, so the author of the
+variant sees every caller in the compiler output and handles it in the same
+PR. With
+`#[non_exhaustive]`, callers outside the defining crate need a wildcard arm,
+and that arm silently absorbs every later variant: the code still compiles and
+the new failure takes whatever path the wildcard picked, typically a generic
+error or a test panic, without anyone being told. The workspace crates ship
+together, so the compile break costs nothing for a consumer outside the crate.
+A wildcard is correct only over enums from other repositories that are
+`#[non_exhaustive]` upstream (for example `rusqlite::ErrorCode`).
 
 ## Module layout and style
 
@@ -425,12 +623,28 @@ error for a user mistake; the block loop treats the two classes differently.
 - **Fixtures are shared.** `rs-dpp` exposes its fixtures under the
   `fixtures-and-mocks` feature; `rs-sdk` records test vectors from a devnet
   and replays them offline. Add to those rather than hand-rolling payloads.
+- **Wallet tests take their persister from `test_support`.** In
+  `rs-platform-wallet`, a test that needs a `PlatformWalletPersistence` uses
+  `NoopTestPersister`, `RecordingPersister` or `GatedPersister` from
+  `packages/rs-platform-wallet/src/test_support`, and adds a general switch
+  there when one is missing. A hand-written copy has to follow every change
+  to the trait and picks its own durability and capabilities, so a guard test
+  (`test_support/persister_doubles_guard.rs`) fails on a new one unless its
+  file is on the allowlist with a reason.
 - **Struct-literal churn is caught by `--all-targets`.** A new required field
   compiles clean under a lib-only `cargo check` and then fails in a test module
   in CI. After adding a field or changing a signature, run
   `cargo check --workspace --all-targets`.
 
 ## Client layers
+
+### Native ABI stability
+
+The SDK does not guarantee C ABI compatibility between releases. Exported
+functions, callback tables and `#[repr(C)]` struct layouts may change. Build and
+ship consumers with matching generated headers, language bindings and native
+libraries from the same SDK release or source revision. Mixing versions can
+corrupt memory.
 
 ### Proof verification is layered
 
@@ -467,6 +681,50 @@ view that iterated the gap limit, built the DIP-9 path, and pulled the mnemonic
 across the FFI twice to do what one `preview_identity_registration_keys` call
 now does.
 
+### An SDK bridges an FFI function only for a named caller
+
+The Swift and Kotlin SDKs follow one rule. Wrap an FFI function (one that
+`rs-sdk-ffi` or `rs-platform-wallet-ffi` exports over the C interface) only
+when something calls the wrapper. That caller is one of the example apps
+(`SwiftExampleApp`, `KotlinExampleApp`), another package in this repository
+such as `@dashevo/react-native-sdk`, which calls both SDKs, or an outside host
+wallet built on the SDK. Do not bridge a function because it might be needed
+later.
+
+Why: nobody runs a wrapper that has no caller, but it is still reviewed, and
+it still has to follow every change to its Rust function. A named caller keeps
+each SDK's public calls to the ones an app uses. The SDKs serve the React
+Native package and host wallets as well as their own example apps. So a caller
+outside the example apps counts, on both platforms alike.
+
+How: when a host's example app has no full screen for a capability (its
+`example_app` in `docs/sdk/sdk-parity-manifest.json` is anything but
+`supported`), name the caller in that host's `caller` field, `hosts.swift.caller`
+or `hosts.kotlin.caller`. For an outside host wallet, say what the wallet uses
+the call for. `scripts/check_sdk_parity_manifest.py` refuses a `caller` on a
+host whose SDK bridges nothing, and on one whose example app has the full
+screen. Calls bridged before this rule may have no `caller` yet. Their callers
+are filled in over time.
+
+No example app screen runs such a bridge, so automatic checks hold it to its
+Rust side where those checks exist. Swift calls the C header that cbindgen
+writes, so the Swift SDK build fails on a wrong signature. JNI binds an export
+by its name only when the app runs, so on Android a mismatch builds without
+error. Today, the binding check in `rs-unified-sdk-jni` holds every Kotlin
+`external fun` to its frozen `kotlin_abi.txt` entry (a changed descriptor under
+an existing name fails and requires a rename); it does not yet compare every
+Kotlin declaration with the Rust export of that name.
+
+### Native bindings are our own, never UniFFI's
+
+Do not use [UniFFI](https://mozilla.github.io/uniffi-rs/) in any crate or
+package, a small or separate library included. Swift calls a C interface whose
+header cbindgen writes (`rs-platform-wallet-ffi`, `rs-sdk-ffi`), and Kotlin calls
+JNI functions (`rs-unified-sdk-jni`). The reasons: one way to write bindings
+across the repository, no code generator and no JNA library to carry on Android,
+and our own say in what crosses the boundary and how a failure does.
+`rs-shielded-wallet-ffi` shows the two side by side for a small library.
+
 ## Commits, pull requests, and what to run before pushing
 
 - **Conventional Commits, with the repository's own scope list.** Types and
@@ -480,9 +738,12 @@ now does.
   Removing a public Swift symbol or an `extern "C"` function is ordinary
   `feat:` or `refactor:` work described in the PR body.
 - **Design documents are working artifacts.** A spec or plan written to drive
-  a change stays in the working tree and is never staged. Stage with explicit
-  paths. Facts worth keeping after merge go into a code comment, a test name,
-  or the PR description.
+  a change stays in the working tree and is never staged in this repository.
+  Stage with explicit paths. Facts worth keeping after merge go into a code
+  comment, a test name, the PR description, or a GitHub issue. When the work
+  ships, a spec with lasting value goes to the private `dashpay/design-specs`
+  repository under `platform/<topic>/`, private because specs hold cost
+  analysis, attack paths and review logs.
 - **Local gate before pushing.** The exhaustive pass is CI's job; the local
   pass is scoped to what changed:
 
@@ -549,6 +810,13 @@ now does.
 3. Return it through `ConsensusValidationResult`; never `Err`.
 4. Test the rejection through `process_raw_state_transitions`, and test that
    the previous protocol version still accepts the input.
+5. If the condition only shows when the write is applied, find what validation
+   can read to refuse it first. Never roll the write back and run the
+   transition again as a refusal.
+6. Decide whether the refusal is paid from
+   [Paid and unpaid refusals](#paid-and-unpaid-refusals), and assert
+   `PaidConsensusError` or `UnpaidConsensusError` in the block test. For an
+   unpaid one, also test that `check_tx` gives it.
 
 **Adding GroveDB structure**
 

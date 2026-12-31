@@ -133,6 +133,10 @@ interface DocumentDao {
     @Delete
     suspend fun deleteKeyword(keyword: KeywordEntity)
 
+    /** Drop a contract's keywords before a save writes its current ones. */
+    @Query("DELETE FROM keywords WHERE dataContractId = :contractId")
+    suspend fun deleteKeywordsOfContract(contractId: ByteArray)
+
     @Query("DELETE FROM keywords")
     suspend fun deleteAllKeywords()
 
@@ -190,9 +194,10 @@ interface DocumentDao {
      * Every wallet's rows claimed by one of [spendingTxids] — the ordinary
      * rows a loser staged (`spendingTxid == spendingTransactionTxid`) and
      * the tombstones an earlier sweep re-pointed at it (`spendingTxid`
-     * alone, the FK already detached). One bulk read per sweep batch, all
-     * wallets, because the hold is global: the first callback that sees a
-     * sweep tombstones every wallet's claim on the loser's inputs. Chunked
+     * alone, the FK already detached) and the claims an earlier sweep of
+     * another wallet detached. One bulk read per sweep batch, all
+     * wallets: the first callback that sees a sweep deletes the loser's row,
+     * which every wallet's claims hang on. Chunked
      * by the caller (`SWEEP_BIND_CHUNK`) so the arity stays under the
      * 999-variable ceiling API 29's framework SQLite still carries.
      */
@@ -224,20 +229,22 @@ interface DocumentDao {
         winnerMinedHeight: Int,
     )
 
+    /**
+     * Keep these claims past the deletion of their spender's row
+     * ([PendingInputEntity.isDetached]). A tombstone among them has no key
+     * already, and stays as it is. Chunked by the caller.
+     */
+    @Query("UPDATE pending_inputs SET spendingTransactionTxid = NULL WHERE id IN (:ids)")
+    suspend fun detachPendingInputs(ids: List<Long>)
+
     /** Rowid-keyed bulk delete; chunked by the caller. */
     @Query("DELETE FROM pending_inputs WHERE id IN (:ids)")
     suspend fun deletePendingInputsByIds(ids: List<Long>)
 
-    /**
-     * Delete every wallet's tombstones on [outpoints] — outputs of a
-     * transaction swept in this round, dead coins nobody may hold a claim
-     * on (holding one would wedge the parent's chainlocked reinstatement).
-     * Chunked by the caller.
-     */
-    @Query(
-        "DELETE FROM pending_inputs WHERE isSweptTombstone = 1 AND outpoint IN (:outpoints)",
-    )
-    suspend fun deleteSweptTombstonesByOutpoints(outpoints: List<ByteArray>)
+    /** Every pending-input row on any of [outpoints] — the reconcile's
+     *  flipped coins; chunked by the caller. */
+    @Query("DELETE FROM pending_inputs WHERE outpoint IN (:outpoints)")
+    suspend fun deletePendingInputsByOutpoints(outpoints: List<ByteArray>)
 
     /**
      * Delete [walletId]'s tombstones on [outpoints] — this wallet's

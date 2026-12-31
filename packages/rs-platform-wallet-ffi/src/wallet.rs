@@ -2,11 +2,14 @@
 
 use crate::error::*;
 use crate::handle::*;
+use crate::identity_keys_from_mnemonic::resolve_identity_key_seed;
 use crate::runtime::{block_on_worker, runtime};
 use crate::types::read_identifier;
 use crate::{check_ptr, unwrap_option_or_return, unwrap_result_or_return};
+use platform_wallet::IdentityKeySeedResolver;
+use rs_sdk_ffi::MnemonicResolverHandle;
 
-/// Read a managed identity's balance from Platform, update it and flush persistence.
+/// Read a managed identity's balance from Platform, update it and store it.
 ///
 /// # Safety
 /// `identity_id` points to 32 readable bytes, and `out_balance` is writable.
@@ -26,6 +29,59 @@ pub unsafe extern "C" fn platform_wallet_refresh_identity_balance(
     });
     let result = unwrap_option_or_return!(option);
     unsafe { *out_balance = unwrap_result_or_return!(result) };
+    PlatformWalletFFIResult::ok()
+}
+
+/// Fetch a managed identity from Platform with a proof and fold it into the
+/// wallet, as `IdentityWallet::refresh_identity` does: keys added or changed
+/// on another client are taken in, and a node behind the cache cannot roll
+/// back an update the cache already holds. The changed key rows are handed
+/// to the host's persister when it provides an identity-key callback. A
+/// reported store failure of those rows is returned
+/// (`PlatformWalletError::PersisterStore`) before the wallet's copy changes, so
+/// a retry still includes those keys. Success means the wallet applied the
+/// refresh without a reported store error; it does not guarantee that the host
+/// saved the rows.
+///
+/// `mnemonic_resolver_handle` lets the refresh read the wallet's seed, at most
+/// once and only when the identity holds a key no refresh has checked since the
+/// start. Each such key the seed derives at the identity's index and the key's
+/// id is handed to the persister again with the coordinates of that slot: a key
+/// added on another device with the same recovery phrase is usable from then on.
+/// A key it does not derive there gets none. With null, or a seed that cannot be
+/// read, the refresh succeeds and no key is checked. A store failure of these
+/// coordinates is returned too, after the wallet took the refresh in; the next
+/// refresh checks the keys again.
+///
+/// # Safety
+/// `identity_id` points to 32 readable bytes. `handle` must refer to a live
+/// platform wallet for the duration of this call. `mnemonic_resolver_handle`
+/// must be null or a valid, non-destroyed `*mut MnemonicResolverHandle` that
+/// outlives the call.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_refresh_identity(
+    handle: Handle,
+    identity_id: *const u8,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+) -> PlatformWalletFFIResult {
+    let id = unwrap_result_or_return!(unsafe { read_identifier(identity_id) });
+    // Wait outside the registry guard: the fetch and the persister round can be slow.
+    let option = PLATFORM_WALLET_STORAGE.with_item(handle, |wallet| {
+        (wallet.identity().clone(), wallet.wallet_id())
+    });
+    let (identity, wallet_id) = unwrap_option_or_return!(option);
+    let resolver_addr = mnemonic_resolver_handle as usize;
+    let result = block_on_worker(async move {
+        // SAFETY: called only when not null, and then pinned alive for this call.
+        let resolve = move || unsafe { resolve_identity_key_seed(resolver_addr, &wallet_id) };
+        let key_seed: Option<IdentityKeySeedResolver<'_>> = if resolver_addr == 0 {
+            None
+        } else {
+            Some(&resolve)
+        };
+        identity.refresh_identity(&id, key_seed).await
+    });
+    unwrap_result_or_return!(result);
     PlatformWalletFFIResult::ok()
 }
 
@@ -120,7 +176,8 @@ pub unsafe extern "C" fn platform_wallet_get_core(
     PlatformWalletFFIResult::ok()
 }
 
-/// Flush all queued changesets to the storage backend.
+/// Store the changesets the storage backend refused for now again. Once it has refused one of them
+/// for good, every call fails until the wallet is loaded again: that change is lost.
 #[no_mangle]
 pub unsafe extern "C" fn platform_wallet_flush_persist(handle: Handle) -> PlatformWalletFFIResult {
     let option = PLATFORM_WALLET_STORAGE.with_item(handle, |wallet| wallet.flush_persist());
@@ -130,6 +187,19 @@ pub unsafe extern "C" fn platform_wallet_flush_persist(handle: Handle) -> Platfo
 }
 
 /// Load persisted state and apply it to the in-memory wallet.
+///
+/// The stored platform address state replaces what the running wallet
+/// holds: each stored balance is written as it is stored, and the sync
+/// cursor becomes the stored one. Heights are not compared. The store is
+/// read under the lock the state is loaded under, so no balance sync can
+/// store a newer state between the read and the load; but a store that
+/// is itself older than the wallet (a write that failed) is loaded as it is, and can move a balance
+/// or the cursor back.
+///
+/// Does not wait for a platform address balance sync that is running,
+/// which can take as long as its network requests: it returns
+/// `ErrorWalletOperation` (6) at once, with a message that names the
+/// cause, having loaded nothing. The host calls again later.
 #[no_mangle]
 pub unsafe extern "C" fn platform_wallet_load_and_apply_persisted(
     handle: Handle,
@@ -138,7 +208,14 @@ pub unsafe extern "C" fn platform_wallet_load_and_apply_persisted(
         runtime().block_on(wallet.load_and_apply_persisted())
     });
     let result = unwrap_option_or_return!(option);
-    unwrap_result_or_return!(result);
+    if let Err(error) = result {
+        // The wallet's own errors keep their code and payment class; only
+        // what is not one of them is unclassified.
+        return match error.downcast::<platform_wallet::PlatformWalletError>() {
+            Ok(error) => (*error).into(),
+            Err(other) => other.into(),
+        };
+    }
     PlatformWalletFFIResult::ok()
 }
 
@@ -402,6 +479,7 @@ pub unsafe extern "C" fn platform_wallet_destroy(handle: Handle) -> PlatformWall
 mod destroy_tests {
     use super::*;
     use crate::core_wallet::signed_payment::SIGNED_PAYMENT_REGISTRY;
+    use key_wallet::bip32::ChildIndex;
     use key_wallet::wallet::managed_wallet_info::transaction_building::AccountTypePreference;
     use platform_wallet::test_support::test_platform_wallet_manager;
     use platform_wallet::SignedCoreTransaction;
@@ -459,7 +537,7 @@ mod destroy_tests {
                         dummy_tx(),
                         0,
                         vec![AccountTypePreference::BIP44
-                            .account_type(0)
+                            .account_type(ChildIndex::ZERO)
                             .expect("single account")],
                         0,
                         None,

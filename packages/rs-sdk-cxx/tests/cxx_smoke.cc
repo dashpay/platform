@@ -143,8 +143,10 @@ int main()
     check(client->contact_requests(id, static_cast<ContactDirection>(9), 0).status.kind == StatusKind::Internal,
           "unknown contact direction accepted");
 
-    // Writes. Identity registration and top-up sign before they send, so
-    // the WalletSigner is reached with the key and the asset-lock key_ref.
+    // Writes. Identity registration proves the network's protocol version and
+    // checks the keys before it signs anything, so against a closed port it
+    // stops there with no signer reached. Top-up signs before it sends, so the
+    // WalletSigner is reached with the asset-lock key_ref.
     int identity_key_calls = 0;
     int asset_lock_calls = 0;
     const auto signer = [&](bool throw_on_asset_lock) {
@@ -178,11 +180,14 @@ int main()
     const rust::Slice<const IdentityKey> key_slice(keys.data(), keys.size());
 
     const auto created = client->register_identity(key_slice, proof, 77, signer(true));
-    check(created.status.kind == StatusKind::Internal, "a throwing asset-lock signer was not a refusal");
+    check(created.status.kind == StatusKind::Unavailable, "registration went on without a proved protocol version");
+    check(asset_lock_calls == 0 && identity_key_calls == 0, "registration signed before its keys were checked");
+    const auto thrown = client->top_up_identity(id, proof, 77, signer(true));
+    check(thrown.status.kind == StatusKind::Internal, "a throwing asset-lock signer was not a refusal");
     const auto topped_up = client->top_up_identity(id, proof, 77, signer(false));
     check(topped_up.status.kind == StatusKind::Internal, "a refusing asset-lock signer was not a refusal");
     check(asset_lock_calls == 2, "the asset-lock signer was not reached");
-    check(identity_key_calls <= 1, "the identity key was signed more than once");
+    check(identity_key_calls == 0, "a top-up signed an identity key");
     proof.kind = static_cast<AssetLockProofKind>(5);
     check(client->register_identity(key_slice, proof, 77, signer(false)).status.kind == StatusKind::Internal,
           "unknown proof kind accepted");
@@ -200,6 +205,13 @@ int main()
         nullptr);
     check(unproved(client->send_contact_request(request, signer(false), std::move(contact_keys)).status),
           "send_contact_request");
+    request.shielded_address.push_back(1);
+    auto unasked_keys = std::make_unique<ContactKeys>(
+        [](uint32_t, const std::array<uint8_t, 33>&, std::array<uint8_t, 32>&) -> bool { return false; },
+        nullptr);
+    check(client->send_contact_request(request, signer(false), std::move(unasked_keys)).status.kind ==
+              StatusKind::Internal,
+          "a shielded address of the wrong length accepted");
 
     // No network.
     check(is_valid_username("alice") && !is_valid_username("-"), "is_valid_username");

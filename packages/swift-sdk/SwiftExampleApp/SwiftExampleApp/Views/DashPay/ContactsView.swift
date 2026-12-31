@@ -16,6 +16,7 @@ struct ContactsView: View {
 
     @EnvironmentObject var walletManager: PlatformWalletManager
     @EnvironmentObject var contactMeta: DashPayContactMetaStore
+    @ObservedObject private var reads = ContactRequestReads.shared
 
     /// Every contact-request row owned by this identity, both
     /// directions. Grouped into established pairs in `contacts`.
@@ -107,58 +108,58 @@ struct ContactsView: View {
         // it for the empty check, the header count, and the ForEach would
         // triple the cost on every keystroke.
         let rows = filtered(contacts)
-        // `SwiftUI.Group` — unqualified `Group` resolves to the
-        // Codable DPP type from SwiftDashSDK.
-        return SwiftUI.Group {
-            if rows.isEmpty && searchText.isEmpty && !hasHiddenContacts {
-                List {
+        let isEmpty = rows.isEmpty && searchText.isEmpty && !hasHiddenContacts
+        let readState = reads.state(of: identity.persistentModelID)
+        // One list whatever it holds, so that the refresh control stays while
+        // the refresh fills it
+        return List {
+            ContactRequestReadSection(state: readState, isListEmpty: isEmpty) {
+                Task { await refreshContactRequests(of: identity, walletManager: walletManager) }
+            }
+            if isEmpty {
+                if readState == .complete {
                     DashPayListEmptyRow(
                         icon: "person.2.slash",
                         title: "No contacts yet",
                         message: "Add your first contact to send Dash by username."
                     )
                 }
-                .listStyle(.insetGrouped)
             } else {
-                List {
-                    Section {
-                        searchField
-                        ForEach(rows) { contact in
-                            NavigationLink {
-                                ContactDetailView(
-                                    identity: identity,
-                                    contactId: contact.contactId
-                                )
-                            } label: {
-                                ContactListRow(contact: contact)
-                            }
-                            .accessibilityIdentifier(
-                                "dashpay.contact.\(contact.contactId.toBase58String())"
+                Section {
+                    searchField
+                    ForEach(rows) { contact in
+                        NavigationLink {
+                            ContactDetailView(
+                                identity: identity,
+                                contactId: contact.contactId
                             )
+                        } label: {
+                            ContactListRow(contact: contact)
                         }
-                    } header: {
-                        Text("Contacts (\(rows.count))")
+                        .accessibilityIdentifier(
+                            "dashpay.contact.\(contact.contactId.toBase58String())"
+                        )
                     }
+                } header: {
+                    Text("Contacts (\(rows.count))")
+                }
 
-                    if hasHiddenContacts {
-                        Section {
-                            NavigationLink(
-                                value: DashPayHiddenContactsRoute(
-                                    ownerIdentityId: identity.identityId
-                                )
-                            ) {
-                                Label("Hidden contacts", systemImage: "eye.slash")
-                            }
-                            .accessibilityIdentifier("dashpay.openHidden")
+                if hasHiddenContacts {
+                    Section {
+                        NavigationLink(
+                            value: DashPayHiddenContactsRoute(
+                                ownerIdentityId: identity.identityId
+                            )
+                        ) {
+                            Label("Hidden contacts", systemImage: "eye.slash")
                         }
+                        .accessibilityIdentifier("dashpay.openHidden")
                     }
                 }
-                .listStyle(.insetGrouped)
             }
         }
-        .refreshable {
-            await attachOrStartSync(walletManager)
-        }
+        .listStyle(.insetGrouped)
+        .refreshable { await refreshContactRequests(of: identity, walletManager: walletManager) }
     }
 
     private var searchField: some View {
@@ -203,15 +204,31 @@ struct ContactsView: View {
 /// Single sync-in-progress signal: a pull-to-refresh during an
 /// in-flight sync *attaches* to it (waits for `dashPaySyncIsSyncing`
 /// to clear) instead of double-firing; otherwise it starts one pass.
-/// Shared by ContactsView and ContactRequestsView.
+/// Shared by ContactsView and ContactRequestsView. How the pass ended says
+/// nothing about one identity: it counts a wallet as read when only some of its
+/// identities were (`ContactRequestReadCalls.syncPublicRequests`).
 @MainActor
 func attachOrStartSync(_ walletManager: PlatformWalletManager) async {
     if walletManager.dashPaySyncIsSyncing {
         for await syncing in walletManager.$dashPaySyncIsSyncing.values where !syncing {
             break
         }
-    } else {
-        _ = try? await walletManager.dashPaySyncNow()
+        return
+    }
+    await runDashPaySync(walletManager)
+}
+
+/// One DashPay sync, or nothing where one runs. Every screen asks the wallet again once the
+/// one that ran has ended: a quick one ends before `dashPaySyncIsSyncing`, which is polled,
+/// shows it. A caller does not wait for a pass that it did not start.
+@MainActor
+func runDashPaySync(_ walletManager: PlatformWalletManager) async {
+    let summary = try? await walletManager.dashPaySyncNow()
+    Task { @MainActor in
+        if summary?.syncUnixSeconds == 0 {
+            _ = try? await isSyncIdle { try walletManager.isDashPaySyncing() }
+        }
+        ContactRequestActivity.shared.noteSync()
     }
 }
 
@@ -223,41 +240,12 @@ func attachOrStartSync(_ walletManager: PlatformWalletManager) async {
 /// the Rust manager folds an in-flight pass into a no-op.
 @MainActor
 func kickDashPaySync(_ walletManager: PlatformWalletManager) {
-    Task { _ = try? await walletManager.dashPaySyncNow() }
-}
-
-/// The wallet's two holds on `identityId`'s pairs with `contactIds`, one
-/// read of each per contact: held for a private request, as a send decides
-/// it (`ManagedPlatformWallet.privatePairHeld`: a private request in flight,
-/// paid and not yet read back, or kept by the shielded store's journal), and
-/// held for a public request whose broadcast may have been delivered
-/// (`ManagedPlatformWallet.publicContactRequestUnconfirmed`), which a DashPay
-/// sync settles. While either holds a pair, Rust refuses another send or
-/// reply to it, so the views offer neither. Empty when the wallet does not
-/// manage the identity, as it then holds nothing for it. Nil when the wallet
-/// could not be read (no loaded wallet, or a read failed), which the views
-/// keep apart from "nothing held" (`PrivateRepliesPendingSnapshot`).
-@MainActor
-func contactRequestHolds(
-    wallet: ManagedPlatformWallet?,
-    identityId: Data,
-    contactIds: [Data]
-) -> ContactRequestHolds? {
-    guard !contactIds.isEmpty else { return ContactRequestHolds() }
-    guard let wallet else { return nil }
-    return contactRequestHolds(
-        contactIds: contactIds,
-        privatePairHeld: { try wallet.privatePairHeld(senderId: identityId, recipientId: $0) },
-        publicUnconfirmed: {
-            try wallet.publicContactRequestUnconfirmed(senderId: identityId, recipientId: $0)
-        }
-    )
+    Task { await runDashPaySync(walletManager) }
 }
 
 /// The wallet's readiness for `identityId`'s contact requests and, when it
 /// flags a failed restoration, why it failed; a nil readiness when it could
-/// not be read (`PrivateRepliesPendingSnapshot.recordReadiness` keeps the
-/// last one then).
+/// not be read.
 @MainActor
 func privateContactReadiness(
     wallet: ManagedPlatformWallet?,
@@ -272,20 +260,47 @@ func privateContactReadiness(
 }
 
 /// Read DashPay's private contact request store (protocol version 15) for
-/// `wallet`, returning what the refresh should tell the user, or nil.
+/// `wallet`, returning why some may be missing, or nil.
 /// Private requests reach the wallet only through this read, so it runs with
 /// every pull-to-refresh of the request list. A network before protocol
 /// version 15 does not serve the store yet, which is expected and quiet; any
 /// other failure, or requests read but not saved, is reported.
 @MainActor
-func syncPrivateContactRequests(_ wallet: ManagedPlatformWallet) async -> String? {
+func syncPrivateContactRequests(_ wallet: ManagedPlatformWallet) async -> ContactRequestReadIssue? {
+    defer { ContactRequestActivity.shared.noteSync() }
     do {
         let result = try await wallet.syncPrivateContactRequests()
         return PrivateContactRefreshNotice.notice(
-            unpersistedIdentityCount: result.unpersistedIdentityCount
-        )
+            unpersistedIdentityCount: result.unpersistedIdentityCount,
+            isComplete: result.complete
+        ).map(ContactRequestReadIssue.known)
     } catch {
-        return PrivateContactRefreshNotice.notice(for: error)
+        return ContactRequestReadIssue(error, reading: "Private requests")
+    }
+}
+
+/// The read of the requests through key exchanges, with this device's Keychain. Every
+/// screen asks the wallet again once it ended, whoever asked for it.
+@MainActor
+func readKeyExchangeContactRequests(_ wallet: ManagedPlatformWallet) async throws -> KeyExchangeContactRequestsResult {
+    defer { ContactRequestActivity.shared.noteSync() }
+    return try await wallet.syncKeyExchangeContactRequests(secretStore: KeyExchangeSecretStore())
+}
+
+/// Read the contact requests written through a key exchange (protocol version
+/// 16) for `wallet`, which tracks what it finds, so the lists show it from
+/// their stored rows. Returns why some may be missing, or nil.
+@MainActor
+func syncKeyExchangeContactRequests(_ wallet: ManagedPlatformWallet) async -> ContactRequestReadIssue? {
+    do {
+        let result = try await readKeyExchangeContactRequests(wallet)
+        return KeyExchangeContactRefreshNotice.notice(
+            of: result.disposition,
+            secureStoreLocked: result.wrappingKeyUnavailable,
+            unpersistedIdentityCount: result.unpersistedIdentityCount
+        ).map(ContactRequestReadIssue.known)
+    } catch {
+        return ContactRequestReadIssue(error)
     }
 }
 

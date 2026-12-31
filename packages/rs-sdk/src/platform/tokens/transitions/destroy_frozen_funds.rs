@@ -4,13 +4,15 @@
 //! removing them from circulation entirely.
 
 use crate::platform::tokens::builders::destroy::TokenDestroyFrozenFundsTransitionBuilder;
-use crate::platform::transition::broadcast::BroadcastStateTransition;
+use crate::platform::transition::broadcast::TypedWaitResult;
 use crate::{Error, Sdk};
 use dpp::data_contract::group::GroupSumPower;
 use dpp::document::Document;
 use dpp::identity::signer::Signer;
 use dpp::identity::IdentityPublicKey;
-use dpp::state_transition::proof_result::StateTransitionProofResult;
+use dpp::state_transition::proof_result::{
+    StateTransitionProofGuarantee, StateTransitionProofResult,
+};
 
 /// Result types returned from destroying frozen funds operations.
 ///
@@ -52,34 +54,55 @@ impl Sdk {
         signing_key: &IdentityPublicKey,
         signer: &S,
     ) -> Result<DestroyFrozenFundsResult, Error> {
+        self.token_destroy_frozen_funds_with_wait_result(
+            destroy_frozen_funds_transition_builder,
+            signing_key,
+            signer,
+        )
+        .await
+        .map(|waited| waited.value)
+    }
+
+    /// [`Sdk::token_destroy_frozen_funds`] that returns its result with what the wait established:
+    /// the guarantee, the owner's balance, the metadata, the receipt and the state before the
+    /// transition's block.
+    pub async fn token_destroy_frozen_funds_with_wait_result<S: Signer<IdentityPublicKey>>(
+        &self,
+        destroy_frozen_funds_transition_builder: TokenDestroyFrozenFundsTransitionBuilder,
+        signing_key: &IdentityPublicKey,
+        signer: &S,
+    ) -> Result<TypedWaitResult<DestroyFrozenFundsResult>, Error> {
         let platform_version = self.version();
 
         let put_settings = destroy_frozen_funds_transition_builder.settings;
 
-        let state_transition = destroy_frozen_funds_transition_builder
-            .sign(self, signing_key, signer, platform_version)
-            .await?;
-
-        let proof_result = state_transition
-            .broadcast_and_wait::<StateTransitionProofResult>(self, put_settings)
-            .await?;
-
-        match proof_result {
-            StateTransitionProofResult::VerifiedTokenActionWithDocument(doc) => {
-                // DestroyFrozenFunds always keeps history
-                Ok(DestroyFrozenFundsResult::HistoricalDocument(doc))
-            }
-            StateTransitionProofResult::VerifiedTokenGroupActionWithDocument(power, doc) => {
-                // Group action with history
-                Ok(DestroyFrozenFundsResult::GroupActionWithDocument(power, doc))
-            }
-            _ => Err(Error::DriveProofError(
-                drive::error::proof::ProofError::UnexpectedResultProof(
-                    "Expected VerifiedTokenActionWithDocument or VerifiedTokenGroupActionWithDocument for destroy frozen funds transition".to_string(),
-                ),
-                vec![],
-                Default::default(),
-            )),
-        }
+        self
+            .sign_and_wait::<StateTransitionProofResult, _, _>(
+                StateTransitionProofGuarantee::ExecutionProved,
+                put_settings,
+                || {
+                    destroy_frozen_funds_transition_builder
+                    .clone()
+                    .sign(self, signing_key, signer, platform_version)
+                },
+            )
+            .await?
+            .try_map(|proof_result| match proof_result {
+                StateTransitionProofResult::VerifiedTokenActionWithDocument(doc) => {
+                    // DestroyFrozenFunds always keeps history
+                    Ok(DestroyFrozenFundsResult::HistoricalDocument(doc))
+                }
+                StateTransitionProofResult::VerifiedTokenGroupActionWithDocument(power, doc) => {
+                    // Group action with history
+                    Ok(DestroyFrozenFundsResult::GroupActionWithDocument(power, doc))
+                }
+                _ => Err(Error::DriveProofError(
+                    drive::error::proof::ProofError::UnexpectedResultProof(
+                        "Expected VerifiedTokenActionWithDocument or VerifiedTokenGroupActionWithDocument for destroy frozen funds transition".to_string(),
+                    ),
+                    vec![],
+                    Default::default(),
+                )),
+            })
     }
 }

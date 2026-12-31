@@ -13,6 +13,8 @@ use dpp::fee::fee_result::FeeResult;
 pub enum NotExecutedReason {
     /// The proposer ran out of time
     ProposerRanOutOfTime,
+    /// The encoded sidecar would exceed the proposal budget.
+    WitnessBudgetExceeded,
 }
 
 /// State Transition Execution Result represents a result of the single state transition execution.
@@ -24,6 +26,8 @@ pub enum StateTransitionExecutionResult {
     PaidConsensusError {
         /// The consensus error that occurred
         error: ConsensusError,
+        /// Original wire position for an item refusal, absent for transition-wide errors.
+        item_index: Option<u32>,
         /// Actual fees charged
         actual_fees: FeeResult,
         /// Address balance changes applied by this paid-INVALID transition. Non-empty only for an
@@ -53,7 +57,6 @@ pub enum StateTransitionExecutionResult {
         address_balance_changes: BTreeMap<PlatformAddress, CreditOperation>,
     },
     /// State Transition was not executed at all.
-    /// The only current reason for this is that the proposer reached the maximum time limit
     NotExecuted(NotExecutedReason),
 }
 
@@ -235,6 +238,7 @@ mod tests {
 
         result
             .add(StateTransitionExecutionResult::PaidConsensusError {
+                item_index: None,
                 error: ConsensusError::DefaultError,
                 actual_fees: FeeResult::default(),
                 address_balance_changes: BTreeMap::from([(
@@ -260,6 +264,7 @@ mod tests {
 
         result
             .add(StateTransitionExecutionResult::PaidConsensusError {
+                item_index: None,
                 error: ConsensusError::DefaultError,
                 actual_fees: FeeResult::default(),
                 address_balance_changes: BTreeMap::new(),

@@ -23,7 +23,7 @@ use crate::state_transition::state_transitions::contract::stored_contract_format
 #[cfg(feature = "serde-conversion")]
 use crate::state_transition::state_transitions::contract::stored_contract_format::deserialize_transition_contract_format;
 use bincode::{Decode, DecodeUntrusted, Encode};
-use platform_version::{TryFromPlatformVersioned, TryIntoPlatformVersioned};
+use platform_version::TryFromPlatformVersioned;
 
 use crate::state_transition::StateTransition;
 use crate::version::PlatformVersion;
@@ -46,6 +46,9 @@ pub struct DataContractCreateTransitionV0 {
         feature = "serde-conversion",
         serde(deserialize_with = "deserialize_transition_contract_format")
     )]
+    // Its signed bytes decode the contract as the transition's own decoders do, refusing the
+    // stored format.
+    #[platform_signable(decode_as = "TransitionContractFormat")]
     pub data_contract: DataContractInSerializationFormat,
     pub identity_nonce: IdentityNonce,
     pub user_fee_increase: UserFeeIncrease,
@@ -112,7 +115,11 @@ impl TryFromPlatformVersioned<DataContract> for DataContractCreateTransitionV0 {
         platform_version: &PlatformVersion,
     ) -> Result<Self, Self::Error> {
         Ok(DataContractCreateTransitionV0 {
-            data_contract: value.try_into_platform_versioned(platform_version)?,
+            data_contract:
+                DataContractInSerializationFormat::try_from_data_contract_for_transition(
+                    &value,
+                    platform_version,
+                )?,
             identity_nonce: Default::default(),
             user_fee_increase: 0,
             signature_public_key_id: 0,
@@ -130,7 +137,11 @@ impl TryFromPlatformVersioned<CreatedDataContract> for DataContractCreateTransit
     ) -> Result<Self, Self::Error> {
         let (data_contract, identity_nonce) = value.data_contract_and_identity_nonce();
         Ok(DataContractCreateTransitionV0 {
-            data_contract: data_contract.try_into_platform_versioned(platform_version)?,
+            data_contract:
+                DataContractInSerializationFormat::try_from_data_contract_for_transition(
+                    &data_contract,
+                    platform_version,
+                )?,
             identity_nonce,
             user_fee_increase: 0,
             signature_public_key_id: 0,

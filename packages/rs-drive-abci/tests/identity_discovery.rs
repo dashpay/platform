@@ -212,7 +212,7 @@ fn lookup_of(response: &GetIdentityByNonUniquePublicKeyHashResponse) -> Lookup {
     match response.version {
         Some(Version::V0(_)) => V0,
         Some(Version::V1(_)) => V1,
-        None => panic!("response without a version"),
+        Some(Version::V2(_)) | None => panic!("response without a V0 or V1 version"),
     }
 }
 /// Verify `response` as the answer to the request of its own version, so every refusal
@@ -263,14 +263,14 @@ fn signed_proof(response: &mut GetIdentityByNonUniquePublicKeyHashResponse) -> &
             Some(V1Result::Proof(proof)) => proof,
             _ => panic!("proved V1"),
         },
-        None => panic!("version"),
+        Some(Version::V2(_)) | None => panic!("version"),
     }
 }
 fn metadata(response: &mut GetIdentityByNonUniquePublicKeyHashResponse) -> &mut ResponseMetadata {
     match &mut response.version {
         Some(Version::V0(v0)) => v0.metadata.as_mut().unwrap(),
         Some(Version::V1(v1)) => v1.metadata.as_mut().unwrap(),
-        None => panic!("version"),
+        Some(Version::V2(_)) | None => panic!("version"),
     }
 }
 fn two_proofs(

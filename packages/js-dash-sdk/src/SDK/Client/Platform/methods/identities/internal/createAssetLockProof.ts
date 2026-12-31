@@ -9,6 +9,8 @@ const { InstantLockTimeoutError, TxMetadataTimeoutError } = require('@dashevo/wa
  * @param {Platform} this
  * @param {Transaction} assetLockTransaction
  * @param {number} outputIndex - index of the funding output in the asset lock transaction
+ * @param {Account} [fundingAccount] - the wallet account that funded the asset lock; the
+ *  client's default account when not given
  * @return {AssetLockProof} - asset lock proof to be used in the state transition
  * that can be used to sign registration/top-up state transition
  */
@@ -16,11 +18,12 @@ export async function createAssetLockProof(
   this : Platform,
   assetLockTransaction: Transaction,
   outputIndex: number,
+  fundingAccount?: any,
 ): Promise<any> {
   const platform = this;
   await platform.initialize();
 
-  const account = await platform.client.getWalletAccount();
+  const account = fundingAccount || await platform.client.getWalletAccount();
   const { dpp } = platform;
 
   // Create poof that the transaction won't be double spend

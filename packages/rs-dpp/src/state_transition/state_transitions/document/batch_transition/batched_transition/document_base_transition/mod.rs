@@ -8,6 +8,7 @@ mod v1_methods;
 pub mod v2;
 mod v2_methods;
 
+use self::{v1::DocumentBaseTransitionV1SplitContent, v2::DocumentBaseTransitionV2SplitContent};
 #[cfg(any(feature = "value-conversion", feature = "json-conversion"))]
 use crate::data_contract::DataContract;
 #[cfg(all(
@@ -25,6 +26,7 @@ use crate::ProtocolError;
 use bincode::{Decode, DecodeUntrusted, Encode};
 use derive_more::{Display, From};
 pub use fields::*;
+use platform_serialization_derive::PlatformSplitContent;
 #[cfg(any(feature = "value-conversion", feature = "json-conversion"))]
 use platform_value::Value;
 #[cfg(feature = "serde-conversion")]
@@ -56,9 +58,12 @@ use std::collections::BTreeMap;
     derive(Serialize, Deserialize),
     serde(tag = "$baseFormatVersion")
 )]
+#[derive(PlatformSplitContent)]
+#[platform_split(embedded)]
 pub enum DocumentBaseTransition {
     #[display("V0({})", "_0")]
     #[cfg_attr(feature = "serde-conversion", serde(rename = "0"))]
+    #[platform_split(whole)]
     V0(DocumentBaseTransitionV0),
     #[display("V1({})", "_1")]
     #[cfg_attr(feature = "serde-conversion", serde(rename = "1"))]

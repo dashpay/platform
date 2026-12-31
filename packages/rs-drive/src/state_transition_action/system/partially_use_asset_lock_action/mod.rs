@@ -3,6 +3,7 @@ use dpp::address_funds::{AddressFundsFeeStrategy, PlatformAddress};
 use dpp::fee::Credits;
 use dpp::platform_value::{Bytes32, Bytes36};
 use dpp::prelude::{AddressNonce, UserFeeIncrease};
+use dpp::ProtocolError;
 use std::collections::BTreeMap;
 
 mod transformer;
@@ -15,6 +16,30 @@ pub use v0::{PartiallyUseAssetLockActionAccessorsV0, PartiallyUseAssetLockAction
 pub enum PartiallyUseAssetLockAction {
     /// v0
     V0(PartiallyUseAssetLockActionV0),
+}
+
+impl PartiallyUseAssetLockAction {
+    /// Reserve the archive fee before the penalty and return the amount covered.
+    /// A disabled fee leaves every field unchanged.
+    pub fn charge_archive_fee(&mut self, fee: Credits) -> Result<Credits, ProtocolError> {
+        if fee == 0 {
+            return Ok(0);
+        }
+        let Self::V0(action) = self;
+        // The constructor splits the original lock into the penalty and the remainder.
+        // Draw from the remainder first, then displace as much penalty as necessary.
+        let extra = fee.min(action.remaining_credit_value);
+        let used = action
+            .used_credits
+            .checked_add(extra)
+            .ok_or(ProtocolError::Overflow("asset lock charge"))?;
+        action.remaining_credit_value = action
+            .remaining_credit_value
+            .checked_sub(extra)
+            .ok_or(ProtocolError::Overflow("asset lock remainder"))?;
+        action.used_credits = used;
+        Ok(fee.min(used))
+    }
 }
 
 impl PartiallyUseAssetLockActionAccessorsV0 for PartiallyUseAssetLockAction {
@@ -87,6 +112,34 @@ impl PartiallyUseAssetLockActionAccessorsV0 for PartiallyUseAssetLockAction {
 mod tests {
     use super::*;
     use dpp::address_funds::fee_strategy::AddressFundsFeeStrategyStep;
+
+    #[test]
+    fn should_reserve_archive_before_penalty_without_exceeding_the_lock() {
+        for (fee, taken, used) in [
+            (0, 0, 3000),
+            (4000, 4000, 7000),
+            (9000, 9000, 10000),
+            (12000, 10000, 10000),
+        ] {
+            let mut action = PartiallyUseAssetLockAction::from(make_v0());
+            assert_eq!(action.charge_archive_fee(fee).unwrap(), taken);
+            assert_eq!(action.used_credits(), used);
+            assert_eq!(action.remaining_credit_value(), 10000 - used);
+        }
+    }
+
+    #[test]
+    fn should_leave_the_lock_untouched_on_charge_overflow() {
+        let mut value = make_v0();
+        value.used_credits = Credits::MAX;
+        let mut action = PartiallyUseAssetLockAction::from(value);
+        assert!(matches!(
+            action.charge_archive_fee(1),
+            Err(ProtocolError::Overflow(_))
+        ));
+        assert_eq!(action.used_credits(), Credits::MAX);
+        assert_eq!(action.remaining_credit_value(), 7000);
+    }
 
     fn make_v0() -> PartiallyUseAssetLockActionV0 {
         let mut inputs = BTreeMap::new();

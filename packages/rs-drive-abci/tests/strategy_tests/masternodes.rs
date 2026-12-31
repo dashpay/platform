@@ -6,6 +6,7 @@ use dpp::dashcore_rpc::dashcore_rpc_json::{DMNState, MasternodeListItem, Mastern
 use dpp::identity::hash::IdentityPublicKeyHashMethodsV0;
 use dpp::identity::IdentityPublicKey;
 use drive_abci::mimic::test_quorum::TestQuorumInfo;
+use drive_abci::platform_types::masternode::payout_address::stored_payout_address;
 use platform_version::version::PlatformVersion;
 use rand::prelude::{IteratorRandom, StdRng};
 use rand::Rng;
@@ -229,16 +230,7 @@ pub fn generate_test_masternodes(
     }
 
     for i in 0..masternode_count {
-        let private_key_operator_bytes = bls_signatures::PrivateKey::generate_dash(rng)
-            .expect("expected to generate a private key")
-            .to_bytes()
-            .to_vec();
-        let private_key_operator = BlsPrivateKey::from_be_bytes(
-            &private_key_operator_bytes
-                .try_into()
-                .expect("expected the secret key to be 32 bytes"),
-        )
-        .expect("Core fixture secret key must decode");
+        let private_key_operator = BlsPrivateKey::random(&mut *rng);
         let pub_key_operator = private_key_operator.public_key().to_bytes().to_vec();
         let pro_tx_hash = ProTxHash::from_byte_array(rng.gen::<[u8; 32]>());
         let masternode_list_item = MasternodeListItem {
@@ -257,7 +249,10 @@ pub fn generate_test_masternodes(
                 revocation_reason: 0,
                 owner_address: Some(rng.gen::<[u8; 20]>()),
                 voting_address: generate_voting_address(rng, add_voting_keys_to_signer),
-                payout_address: Some(generate_payout_address(rng, add_payout_keys_to_signer)),
+                payout_address: Some(stored_payout_address(generate_payout_address(
+                    rng,
+                    add_payout_keys_to_signer,
+                ))),
                 payouts: None,
                 pub_key_operator,
                 operator_payout_address: None,
@@ -373,16 +368,7 @@ pub fn generate_test_masternodes(
     }
 
     for i in 0..hpmn_count {
-        let private_key_operator_bytes = bls_signatures::PrivateKey::generate_dash(rng)
-            .expect("expected to generate a private key")
-            .to_bytes()
-            .to_vec();
-        let private_key_operator = BlsPrivateKey::from_be_bytes(
-            &private_key_operator_bytes
-                .try_into()
-                .expect("expected the secret key to be 32 bytes"),
-        )
-        .expect("Core fixture secret key must decode");
+        let private_key_operator = BlsPrivateKey::random(&mut *rng);
         let pub_key_operator = private_key_operator.public_key().to_bytes().to_vec();
         let masternode_list_item = MasternodeListItem {
             node_type: MasternodeType::Evo,
@@ -400,7 +386,10 @@ pub fn generate_test_masternodes(
                 revocation_reason: 0,
                 owner_address: Some(rng.gen::<[u8; 20]>()),
                 voting_address: generate_voting_address(rng, add_voting_keys_to_signer),
-                payout_address: Some(generate_payout_address(rng, add_payout_keys_to_signer)),
+                payout_address: Some(stored_payout_address(generate_payout_address(
+                    rng,
+                    add_payout_keys_to_signer,
+                ))),
                 payouts: None,
                 pub_key_operator,
                 operator_payout_address: None,
@@ -608,6 +597,24 @@ where
 pub struct MasternodeListItemWithUpdates {
     pub masternode: MasternodeListItem,
     pub updates: BTreeMap<u32, MasternodeListItem>,
+}
+
+/// Generate regular masternodes with scalar and sole-entry script payouts.
+pub fn script_payout_masternodes(
+    scalar: u16,
+    sole_entry: u16,
+    rng: &mut StdRng,
+) -> Vec<MasternodeListItemWithUpdates> {
+    let (mut nodes, _) =
+        generate_test_masternodes(scalar + sole_entry, 0, None, rng, &mut None, &mut None);
+    for (index, node) in nodes.iter_mut().enumerate() {
+        let owner = rng.gen();
+        node.masternode.set_script_payouts(owner, rng.gen());
+        if index >= usize::from(scalar) {
+            node.masternode.set_owner_payout_list(&[owner]);
+        }
+    }
+    nodes
 }
 
 impl MasternodeListItemWithUpdates {

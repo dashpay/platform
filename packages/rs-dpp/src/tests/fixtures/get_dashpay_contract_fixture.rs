@@ -5,6 +5,7 @@ use crate::{
 
 use crate::data_contract::created_data_contract::CreatedDataContract;
 use crate::prelude::IdentityNonce;
+use crate::tests::fixtures::created_for_protocol_version;
 use data_contracts::SystemDataContract;
 use platform_version::version::PlatformVersion;
 
@@ -23,7 +24,9 @@ pub fn get_dashpay_contract_fixture(
         .document_schemas;
     let owner_id = owner_id.unwrap_or_else(generate_random_identifier_struct);
 
-    factory
+    let created = factory
         .create_with_value_config(owner_id, identity_nonce, dashpay_schema.into(), None, None)
-        .expect("data in fixture should be correct")
+        .expect("data in fixture should be correct");
+    // From protocol version 16 a contract names the type of each integer property
+    created_for_protocol_version(created, protocol_version)
 }

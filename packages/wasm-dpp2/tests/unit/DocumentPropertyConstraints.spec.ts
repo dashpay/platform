@@ -155,6 +155,7 @@ describe('DataContract: propertyConstraints (v14)', () => {
           rule: referencingSchemas.vote.propertyConstraints.castBeforeTheEnd,
           reads: [],
           readsOwner: false,
+          readsActor: false,
           readsSystem: ['$createdAt'],
           readsStored: false,
           readsTotals: [],
@@ -165,6 +166,7 @@ describe('DataContract: propertyConstraints (v14)', () => {
           rule: referencingSchemas.vote.propertyConstraints.pollIsOpen,
           reads: [],
           readsOwner: false,
+          readsActor: false,
           readsSystem: [],
           readsStored: false,
           readsTotals: [],
@@ -200,6 +202,7 @@ describe('DataContract: propertyConstraints (v14)', () => {
             { path: 'closedAt', kind: 'presence' },
           ],
           readsOwner: false,
+          readsActor: false,
           readsSystem: [],
           readsStored: false,
           readsTotals: [],
@@ -213,6 +216,7 @@ describe('DataContract: propertyConstraints (v14)', () => {
             { path: 'price', kind: 'value' },
           ],
           readsOwner: false,
+          readsActor: false,
           readsSystem: [],
           readsStored: false,
           readsTotals: [],
@@ -226,6 +230,7 @@ describe('DataContract: propertyConstraints (v14)', () => {
             { path: 'fee', kind: 'value' },
           ],
           readsOwner: false,
+          readsActor: false,
           readsSystem: [],
           readsStored: false,
           readsTotals: [],
@@ -239,6 +244,7 @@ describe('DataContract: propertyConstraints (v14)', () => {
             { path: 'sellerId', kind: 'identifier' },
           ],
           readsOwner: true,
+          readsActor: false,
           readsSystem: [],
           readsStored: false,
           readsTotals: [],
@@ -249,6 +255,7 @@ describe('DataContract: propertyConstraints (v14)', () => {
           rule: schemas.offer.propertyConstraints.tieredFee,
           reads: [{ path: 'fee', kind: 'value' }],
           readsOwner: false,
+          readsActor: false,
           readsSystem: [],
           readsStored: false,
           readsTotals: [],
@@ -306,6 +313,7 @@ describe('DataContract: propertyConstraints (v14)', () => {
           rule: rules.tagsWithinLimit,
           reads: [{ path: 'tags', kind: 'count' }, { path: 'maxTags', kind: 'value' }],
           readsOwner: false,
+          readsActor: false,
           readsSystem: [],
           readsStored: false,
           readsTotals: [],
@@ -316,6 +324,7 @@ describe('DataContract: propertyConstraints (v14)', () => {
           rule: rules.titleBytes,
           reads: [{ path: 'title', kind: 'length' }],
           readsOwner: false,
+          readsActor: false,
           readsSystem: [],
           readsStored: false,
           readsTotals: [],
@@ -368,6 +377,7 @@ describe('DataContract: propertyConstraints (v14)', () => {
           rule: rules.endsAfterCreation,
           reads: [{ path: 'endsAt', kind: 'value' }],
           readsOwner: false,
+          readsActor: false,
           readsSystem: ['$createdAt'],
           readsStored: false,
           readsTotals: [],
@@ -378,6 +388,7 @@ describe('DataContract: propertyConstraints (v14)', () => {
           rule: rules.listedAfterHeight10,
           reads: [],
           readsOwner: false,
+          readsActor: false,
           readsSystem: ['$createdAtBlockHeight'],
           readsStored: false,
           readsTotals: [],
@@ -427,6 +438,7 @@ describe('DataContract: propertyConstraints (v14)', () => {
           rule: rules.notUsed,
           reads: [{ path: 'labels', kind: 'elements' }],
           readsOwner: false,
+          readsActor: false,
           readsSystem: [],
           readsStored: false,
           readsTotals: [],
@@ -632,6 +644,7 @@ describe('DataContract: propertyConstraints (v14)', () => {
           rule: rules.allListings,
           reads: [],
           readsOwner: false,
+          readsActor: false,
           readsSystem: [],
           readsStored: false,
           readsTotals: [{ kind: 'countOf', documentType: 'listing', filter: [] }],
@@ -642,6 +655,7 @@ describe('DataContract: propertyConstraints (v14)', () => {
           rule: rules.atMostTwoPerOwner,
           reads: [],
           readsOwner: true,
+          readsActor: false,
           readsSystem: [],
           readsStored: false,
           readsTotals: [{ kind: 'countOf', documentType: 'listing', filter: ['$ownerId'] }],
@@ -652,6 +666,7 @@ describe('DataContract: propertyConstraints (v14)', () => {
           rule: rules.categoryBudget,
           reads: [{ path: 'category', kind: 'value' }],
           readsOwner: false,
+          readsActor: false,
           readsSystem: [],
           readsStored: false,
           readsTotals: [{
@@ -696,6 +711,7 @@ describe('DataContract: propertyConstraints (v14)', () => {
           rule: rules.balanceBelowCap,
           reads: [{ path: 'balance', kind: 'value' }],
           readsOwner: false,
+          readsActor: false,
           readsSystem: [],
           readsStored: false,
           readsTotals: [],
@@ -706,6 +722,7 @@ describe('DataContract: propertyConstraints (v14)', () => {
           rule: rules.knownTier,
           reads: [{ path: 'tier', kind: 'value' }],
           readsOwner: false,
+          readsActor: false,
           readsSystem: [],
           readsStored: false,
           readsTotals: [],
@@ -780,6 +797,7 @@ describe('DataContract: propertyConstraints (v14)', () => {
           rule: rules.atMostThreeWrites,
           reads: [],
           readsOwner: false,
+          readsActor: false,
           readsSystem: ['$revision'],
           readsStored: false,
           readsTotals: [],
@@ -793,6 +811,7 @@ describe('DataContract: propertyConstraints (v14)', () => {
             { path: '$old.price', kind: 'value' },
           ],
           readsOwner: false,
+          readsActor: false,
           readsSystem: [],
           readsStored: true,
           readsTotals: [],
@@ -980,6 +999,138 @@ describe('DataContract: propertyConstraints (v14)', () => {
 
       expect(() => contract.checkDocumentPropertyConstraints(foreign, null)).to.throw(/another contract|not this one/);
       expect(() => contract.checkDocumentPropertyConstraints(unknownType, null)).to.throw(/not found/);
+    });
+  });
+
+  describe('rules reading $actorId (v16)', () => {
+    /**
+     * A `note` anyone may write, whose `pinnedBy` may only name the identity
+     * signing the write. Consensus judges the rule with the signer as
+     * `$actorId`; the pre-check judges it with the signer it is told of, and
+     * otherwise with the document's owner, who signs every create and, unless
+     * the type's permissions grant another identity the action, every replace.
+     */
+    const noteSchemas = {
+      note: {
+        type: 'object',
+        documentsMutable: true,
+        properties: {
+          text: { type: 'string', maxLength: 64, position: 0 },
+          pinnedBy: identifierProperty(1),
+        },
+        required: ['text'],
+        additionalProperties: false,
+        propertyConstraints: {
+          pinnedBySigner: {
+            anyOf: [{ absent: 'pinnedBy' }, { equal: ['pinnedBy', '$actorId'] }],
+          },
+        },
+        permissions: {
+          anyoneCreates: { roles: '$authenticated', actions: ['create'], fields: ['*'] },
+          anyoneEdits: { roles: '$authenticated', actions: ['replace'], fields: ['*'] },
+        },
+      },
+    };
+    const noteId = '4EfA9Jrvv3nnCFdSf7fad59851iiTRZ6Wcu6YVJ4iSeF';
+
+    function note(
+      contract: InstanceType<typeof wasm.DataContract>,
+      properties: Record<string, unknown>,
+      revision: number,
+      owner = ownerId,
+    ) {
+      return new wasm.Document({
+        id: noteId,
+        properties: { text: 'hello', ...properties },
+        documentTypeName: 'note',
+        dataContractId: contract.id,
+        ownerId: owner,
+        revision: BigInt(revision),
+      });
+    }
+
+    it('should report a read of the signer apart from the document reads', () => {
+      const contract = buildContract(noteSchemas, 16);
+      const [rule] = contract.documentTypePropertyConstraints('note');
+
+      // `$actorId` is no property of the document: it is the identity signing the write
+      expect(rule.reads.map(({ path }) => path)).to.not.include('$actorId');
+      expect(rule.reads).to.deep.include({ path: 'pinnedBy', kind: 'identifier' });
+      expect(rule.readsActor).to.equal(true);
+      expect(rule.readsOwner).to.equal(false);
+    });
+
+    it('should judge a create with its owner as the signer', () => {
+      const contract = buildContract(noteSchemas, 16);
+
+      expect(contract.checkDocumentPropertyConstraints(note(contract, { pinnedBy: ownerId }, 1), null))
+        .to.equal(undefined);
+      expect(contract.checkDocumentPropertyConstraints(note(contract, { pinnedBy: otherId }, 1), null))
+        .to.deep.include({ rule: 'pinnedBySigner', violation: 'NotMet' });
+    });
+
+    it('should judge a create with its owner even when told of another signer', () => {
+      const contract = buildContract(noteSchemas, 16);
+
+      // A create is signed as the document's owner whoever the options name, so the
+      // pre-check must not pass a create Platform refuses
+      expect(contract.checkDocumentPropertyConstraints(
+        note(contract, { pinnedBy: otherId }, 1),
+        null,
+        otherId,
+      )).to.deep.include({ rule: 'pinnedBySigner', violation: 'NotMet' });
+    });
+
+    it('should judge a replace told of no signer with the owner of the document sent', () => {
+      const contract = buildContract(noteSchemas, 16);
+      const stored = note(contract, {}, 1);
+
+      // The builders sign a replace as the owner the document sent names, not the
+      // stored one, when no other signer is named
+      expect(contract.checkDocumentPropertyConstraints(
+        note(contract, { pinnedBy: otherId }, 2, otherId),
+        stored,
+      )).to.equal(undefined);
+    });
+
+    it('should leave $actorId unjudged when the write and the signer it depends on are unknown', () => {
+      const contract = buildContract(noteSchemas, 16);
+
+      // Not told which write it is, a named signer other than the owner signs a replace
+      // but not a create, so the rule is not judged
+      expect(contract.checkDocumentPropertyConstraints(
+        note(contract, { pinnedBy: ownerId }, 2),
+        undefined,
+        otherId,
+      )).to.equal(undefined);
+      // Without another signer both writes are signed by the owner
+      expect(contract.checkDocumentPropertyConstraints(
+        note(contract, { pinnedBy: otherId }, 2),
+        undefined,
+      )).to.deep.include({ rule: 'pinnedBySigner', violation: 'NotMet' });
+    });
+
+    it('should judge a replace with the signer it is told of', () => {
+      const contract = buildContract(noteSchemas, 16);
+      const stored = note(contract, {}, 1);
+
+      // Another identity the permissions let edit pins the note to itself
+      expect(contract.checkDocumentPropertyConstraints(
+        note(contract, { pinnedBy: otherId }, 2),
+        stored,
+        otherId,
+      )).to.equal(undefined);
+      // and may not pin it to the owner
+      expect(contract.checkDocumentPropertyConstraints(
+        note(contract, { pinnedBy: ownerId }, 2),
+        stored,
+        otherId,
+      )).to.deep.include({ rule: 'pinnedBySigner', violation: 'NotMet' });
+      // Told of no signer, the owner signs, as the transition builders sign
+      expect(contract.checkDocumentPropertyConstraints(
+        note(contract, { pinnedBy: otherId }, 2),
+        stored,
+      )).to.deep.include({ rule: 'pinnedBySigner', violation: 'NotMet' });
     });
   });
 

@@ -1,5 +1,8 @@
 package org.dashfoundation.example.services.tokens
 
+import org.dashfoundation.dashsdk.persistence.tokens.ChangeControlRules
+import org.dashfoundation.dashsdk.persistence.tokens.TokenDistributionChangeRules
+import org.dashfoundation.dashsdk.persistence.tokens.AuthorizedActionTakers
 import org.dashfoundation.dashsdk.persistence.entities.TokenEntity
 
 /**

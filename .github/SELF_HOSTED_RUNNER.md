@@ -27,12 +27,16 @@ downloaded toolchains to exact URLs and SHA-256 hashes. It includes:
 
 | Toolchain | Contract |
 | --- | --- |
-| Native build | build-essential, clang/LLVM, Snappy, CMake, GMP, OpenSSL, pkg-config |
+| Native build | build-essential, clang/LLVM, GMP, Snappy, CMake, OpenSSL, pkg-config |
 | Rust | rustup plus the repository baseline; exact repo-selected toolchains may be installed user-locally |
 | Cargo helpers | llvm-cov **0.9.1**, nextest **0.9.144**, machete **0.9.2**, ndk **4.1.2** |
 | Protobuf / Java | protoc **32.0**, JDK **17** |
 | Android | API **35**, build-tools **35.0.0**, NDK **28.1.13356709**, pinned emulator/system image |
 | Other job tools | Git, GitHub CLI, jq, Python 3, gpg, zip/unzip |
+
+GMP remains in both image manifests because the pinned trusted publisher requires
+it. Rust no longer needs it after the legacy BLS crate removal; dropping it from
+the images requires updating the publisher contract first.
 
 The SDK is image-owned. The persistent Kotlin workflow uses the image's
 `ci-android-emulator` wrapper to create user-writable AVDs, boot with KVM, and stop
@@ -94,6 +98,9 @@ dependencies change, including runner updates required by GitHub's update policy
    temporary runners labelled for **this PR head, exact digest and job kind**.
    A host-side controller creates one-job non-root containers, with KVM only
    for Kotlin. Real application jobs must pass; skipped fork jobs do not count.
+   The first attempt of the Kotlin workflow runs its selector on the light pool,
+   where it does not wait, so it fails until the candidate is published. Re-run
+   its failed jobs after each push: a re-run waits on a GitHub-hosted runner.
 4. After merge, the publisher verifies the merged/current requirements and both
    real candidate jobs, then promotes **the same tested digest**, without a
    rebuild. Each base branch gets a platform-<branch> channel; main advances only
@@ -176,7 +183,13 @@ not a substitute for these release checks. Release attachment and Maven
 publication stay on separate GitHub-hosted jobs, keeping publishing credentials
 off the persistent build runner.
 
-Docker publication and Kotlin nightly jobs remain on ephemeral GitHub-hosted
-runners; the nightly job explicitly installs cargo-ndk 4.1.2. Any future self-hosted
-job that genuinely needs Docker must use separately isolated capacity; the
-persistent Rust/Kotlin runner must not regain the host Docker socket.
+The release's `linux/amd64` Docker images and the CI images of the Tests workflow
+build on `dash-x64-build`, the organization's pool of single-use VMs with their own
+Docker ([dash-ci-pool](https://github.com/dashpay/dash-ci-pool)). The repository
+variables `RELEASE_AMD64_RUNNER` (release images) and `CI_IMAGE_RUNNER` (CI images)
+override that label, for example with `ubuntu-24.04` while the pool is down. The
+`linux/arm64` images, the job that publishes the image tags, the tests that run the
+CI images and the Kotlin nightly jobs remain on ephemeral GitHub-hosted runners;
+the nightly job explicitly installs cargo-ndk 4.1.2. Any other self-hosted job that
+genuinely needs Docker must use separately isolated capacity too; the persistent
+Rust/Kotlin runner must not regain the host Docker socket.

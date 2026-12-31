@@ -1,0 +1,12 @@
+[package]
+name = "orchard-prover"
+version.workspace = true
+edition = "2021"
+rust-version.workspace = true
+authors = ["Dash Core Team"]
+license = "MIT"
+description = "Orchard proof creation, compiled optimized in dev and test builds too"
+
+[dependencies]
+orchard = { git = "https://github.com/dashpay/orchard.git", tag = "dashified-0.14.1", features = ["circuit"] }
+rand_core = "0.6"

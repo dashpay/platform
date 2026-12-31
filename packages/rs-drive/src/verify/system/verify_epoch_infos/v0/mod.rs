@@ -8,6 +8,7 @@ use crate::error::drive::DriveError;
 use crate::error::proof::ProofError;
 use crate::error::Error;
 use crate::query::{Query, QueryItem};
+use crate::util::common::epoch_queries::epoch_info_limit;
 use crate::verify::RootHash;
 use dpp::block::epoch::{EpochIndex, EPOCH_KEY_OFFSET};
 use dpp::block::extended_epoch_info::v0::ExtendedEpochInfoV0;
@@ -56,6 +57,8 @@ impl Drive {
                 current_epoch
             }
         });
+        // This read-only query has the same limit for every representable five-field count.
+        let limit = epoch_info_limit(count)?;
         let index_with_offset = start_epoch_index
             .checked_add(EPOCH_KEY_OFFSET)
             .ok_or(ProtocolError::Overflow("stored epoch index too high"))?;
@@ -81,7 +84,7 @@ impl Drive {
         let path_query = PathQuery::new(
             pools_vec_path(),
             // The multiplier must be equal to requested keys count
-            SizedQuery::new(query, Some(count * 5), None),
+            SizedQuery::new(query, Some(limit), None),
         );
 
         let (root_hash, elements) =
@@ -475,9 +478,11 @@ mod tests {
     }
 
     /// An ascending query starting at epoch `n` with `count = 2` proves whether
-    /// `n` is the newest started epoch: the pre-created empty tree at `n + 1`
-    /// consumes query limit without contributing elements, so a single-element
-    /// result is proof that `n + 1` has not started.
+    /// the next epoch, `n + 1`, has started: its pre-created empty tree consumes
+    /// query limit without contributing elements, so a single-element result is
+    /// proof that `n + 1` has not started. Where `n + 1` begins a new leading key
+    /// byte (`n % 256 == 255`), a one-byte pool key can sort between the two
+    /// epochs and take a row of the limit, so there it takes `count = 3`.
     ///
     /// The SDK's `ExtendedEpochInfo::fetch_current` relies on this to turn the
     /// unsigned current-epoch hint in response metadata into an authenticated

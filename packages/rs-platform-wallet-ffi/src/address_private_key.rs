@@ -367,9 +367,9 @@ mod tests {
         };
 
         let own =
-            first_receive_address_for_mnemonic(TEST_PLATFORM_WALLET_MNEMONIC, Network::Testnet)
+            first_receive_address_for_mnemonic(TEST_PLATFORM_WALLET_MNEMONIC, "", Network::Testnet)
                 .unwrap();
-        let foreign = first_receive_address_for_mnemonic(FRENCH, Network::Testnet).unwrap();
+        let foreign = first_receive_address_for_mnemonic(FRENCH, "", Network::Testnet).unwrap();
         assert_eq!(
             path(handle, &own.to_string()),
             Ok(Some("m/44'/1'/0'/0/0".to_owned()))

@@ -19,6 +19,7 @@ pub mod property_names {
     pub const TRANSFERRED_AT_CORE_BLOCK_HEIGHT: &str = "$transferredAtCoreBlockHeight";
     pub const MODERATED_AT: &str = "$moderatedAt";
     pub const MODERATED_BY: &str = "$moderatedBy";
+    pub const EDITOR_ID: &str = "$editorId";
 }
 
 pub const IDENTIFIER_FIELDS: [&str; 3] = [

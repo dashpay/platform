@@ -26,7 +26,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -50,6 +49,8 @@ import androidx.navigation.NavHostController
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import org.dashfoundation.dashsdk.Network
 import org.dashfoundation.dashsdk.persistence.entities.IdentityEntity
@@ -64,13 +65,22 @@ import org.dashfoundation.example.navigation.DashPayIgnored
 import org.dashfoundation.example.navigation.DashPayInvitations
 import org.dashfoundation.example.navigation.DashPayProfile
 import org.dashfoundation.example.navigation.DashPayRequests
+import org.dashfoundation.example.navigation.DashPaySendShieldedTip
 import org.dashfoundation.example.navigation.IdentitiesHome
 import org.dashfoundation.example.navigation.WalletsHome
 import org.dashfoundation.example.ui.components.AccessiblePicker
+import org.dashfoundation.example.ui.components.BackArrowUnlessTab
+import org.dashfoundation.example.ui.components.EmissionKey
 import org.dashfoundation.example.ui.components.EntityRow
 import org.dashfoundation.example.ui.components.ErrorAlertDialog
 import org.dashfoundation.example.ui.components.FormSection
+import org.dashfoundation.example.ui.components.GatedBottomSheet
 import org.dashfoundation.example.ui.components.LabeledContent
+import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
+import org.dashfoundation.example.ui.shielded.UNKNOWN_CONTACT_NOTE
+import org.dashfoundation.example.ui.shielded.fromContactsText
+import org.dashfoundation.example.ui.shielded.leavesPaymentsOut
+import org.dashfoundation.example.ui.shielded.rememberReceivedPayments
 import org.dashfoundation.example.util.Base58
 import org.dashfoundation.example.util.formatDuffs
 import org.dashfoundation.example.util.toHex
@@ -107,10 +117,10 @@ fun DashPayTabScreen(navController: NavHostController) {
 
     val allWalletOwned by remember(network) {
         container.database.identityDao().observeWalletOwnedByNetwork(network.ffiValue)
-    }.collectAsStateWithLifecycle(emptyList())
+    }.collectEachAsStateWithLifecycle(emptyList())
 
     val managerMatchesNetwork = manager?.network == network
-    val eligible = remember(allWalletOwned, walletsMap, managerMatchesNetwork) {
+    val eligible = remember(EmissionKey(allWalletOwned), walletsMap, managerMatchesNetwork) {
         if (managerMatchesNetwork) {
             eligibleDashPayIdentities(allWalletOwned, walletsMap.keys)
         } else {
@@ -149,6 +159,8 @@ fun DashPayTabScreen(navController: NavHostController) {
         }
     }
 
+    val privateRequests by container.contactRequestCoordinator.state.collectAsStateWithLifecycle()
+
     var isRefreshing by remember(network) { mutableStateOf(false) }
     var unlockError by remember { mutableStateOf<String?>(null) }
 
@@ -178,7 +190,7 @@ fun DashPayTabScreen(navController: NavHostController) {
         val activeManager = manager ?: return
         scope.launch {
             isRefreshing = true
-            runCatching { activeManager.dashPaySyncNow() }
+            runDashPaySync(activeManager)
             isRefreshing = false
         }
     }
@@ -187,6 +199,7 @@ fun DashPayTabScreen(navController: NavHostController) {
         topBar = {
             TopAppBar(
                 title = { Text("DashPay") },
+                navigationIcon = { BackArrowUnlessTab(navController) },
                 actions = {
                     IconButton(
                         onClick = {
@@ -307,10 +320,33 @@ fun DashPayTabScreen(navController: NavHostController) {
                             }
                         }
 
+                        // The screen a send or an accept is left for. The wallet is asked about
+                        // those that may be on their way, so that the line ends as they settle.
+                        rememberContactRequestAnswers(
+                            privateRequests.unsettledKeys(eligible.mapTo(mutableSetOf()) { it.identityId.toHex() }),
+                            manager,
+                        ) { key ->
+                            eligible.firstOrNull { it.identityId.toHex() == key.identityIdHex }?.walletId
+                                ?.let { manager?.wallet(forWalletId = it) }
+                        }
+                        ContactRequestNotices(
+                            notices = privateRequests.notices(eligible.mapTo(mutableSetOf()) { it.identityId.toHex() }),
+                            onDismiss = { container.contactRequestCoordinator.told(it) },
+                        )
+
+                        val activeManager = manager
+                        if (activeManager != null && managed != null) {
+                            MissingDashPayKeysCards(
+                                manager = activeManager,
+                                wallet = managed,
+                                identityId = identity.identityId,
+                                walletStorage = container.walletStorage,
+                            )
+                        }
+
                         BalanceRow(
                             manager = manager,
-                            walletId = identity.walletId,
-                            identityId = identity.identityId,
+                            identity = identity,
                         )
 
                         UnlockBanner(
@@ -339,6 +375,15 @@ fun DashPayTabScreen(navController: NavHostController) {
                                 onClick = { navController.navigate(DashPayAddContact(identityHex)) },
                                 modifier = Modifier.testTag("dashpay.addContact"),
                             )
+                            if (container.shieldedService.isAvailable) {
+                                EntityRow(
+                                    icon = Icons.AutoMirrored.Filled.Send,
+                                    title = "Send Shielded Tip",
+                                    subtitle = "Pay a username from the shielded pool",
+                                    onClick = { navController.navigate(DashPaySendShieldedTip(identityHex)) },
+                                    modifier = Modifier.testTag("dashpay.sendShieldedTip"),
+                                )
+                            }
                             EntityRow(
                                 icon = Icons.Default.Person,
                                 title = "Your Profile",
@@ -383,7 +428,7 @@ fun DashPayTabScreen(navController: NavHostController) {
             appUiState.pendingInviteUri.value = null
             showClaimSheet = false
         }
-        ModalBottomSheet(onDismissRequest = { if (!claimInFlight) closeClaimSheet() }) {
+        GatedBottomSheet(busy = { claimInFlight }, onDismiss = { closeClaimSheet() }) {
             ClaimInvitationSheet(
                 initialUri = claimSheetUri,
                 preferredWalletIdHex = selectionReady?.activeIdentity?.walletId?.toHex(),
@@ -462,7 +507,7 @@ internal fun rememberDashPayActiveIdentitySelection(
         val preference by preferenceFlow.collectAsStateWithLifecycle(
             initialValue = DashPayActiveIdentityPreference.Loading,
         )
-        remember(preference, eligible) {
+        remember(preference, EmissionKey(eligible)) {
             when (val currentPreference = preference) {
                 DashPayActiveIdentityPreference.Loading ->
                     DashPayActiveIdentitySelection.Loading
@@ -506,9 +551,11 @@ fun DashPayActiveIdentityPicker(
 @Composable
 private fun BalanceRow(
     manager: org.dashfoundation.dashsdk.wallet.PlatformWalletManager?,
-    walletId: ByteArray?,
-    identityId: ByteArray,
+    identity: IdentityEntity,
 ) {
+    val walletId = identity.walletId
+    val identityId = identity.identityId
+    val scope = rememberCoroutineScope()
     var receivedDuffs by remember(walletId, identityId) { mutableStateOf(0L) }
     // Re-read after each completed sweep so received funds appear without a
     // screen reopen (the balance is an in-memory Rust snapshot pull-refresh
@@ -525,12 +572,63 @@ private fun BalanceRow(
             0L
         }
     }
+    val container = LocalAppContainer.current
+    val syncPasses by remember {
+        container.shieldedService.state.map { it.syncCountSinceLaunch }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = 0)
+    val reads by container.contactRequestReads.state.collectAsStateWithLifecycle()
+    val requestsRead = reads.of(ContactRequestReads.Key.of(identity))
+    val isShieldedBound by container.shieldedService.isBound.collectAsStateWithLifecycle()
+    val received = rememberReceivedPayments(
+        manager.takeIf { container.shieldedService.isAvailable }, walletId, identityId.toHex(), syncPasses, isSyncing,
+        requestsRead, isShieldedBound,
+    )
     FormSection {
         LabeledContent(
             label = "Received from contacts",
             value = formatDuffs(receivedDuffs),
             modifier = Modifier.testTag("dashpay.receivedBalance"),
         )
+        // Credits in the identity's own shielded account, never coins: they
+        // stand on their own and are not added to the line above.
+        val payments = received.received
+        if (payments != null || received.isBusy) {
+            LabeledContent(
+                label = "Received privately from contacts",
+                value = payments?.let(::fromContactsText) ?: "Not known yet",
+                modifier = Modifier.testTag("dashpay.receivedPrivately"),
+            )
+            received.busyText?.let {
+                Text(
+                    it,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("dashpay.receivedPrivately.busy"),
+                )
+            }
+            if (payments?.leavesPaymentsOut == true) {
+                Text(
+                    UNKNOWN_CONTACT_NOTE,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("dashpay.receivedPrivately.note"),
+                )
+                ReadRequestsButton(
+                    requestsRead,
+                    onRead = { scope.launch { container.refreshContactRequests(identity, manager) } },
+                    testTag = "dashpay.receivedPrivately.readRequests",
+                )
+            }
+        }
+        // Before the wallet is bound there is nothing to read yet, which is no failure
+        received.note?.takeIf { received.failure != null && isShieldedBound }?.let {
+            Text(
+                it,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.testTag("dashpay.receivedPrivately.notRead"),
+            )
+        }
     }
 }
 

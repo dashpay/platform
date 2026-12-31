@@ -7,7 +7,9 @@ use dpp::identity::KeyCount;
 use dpp::validation::operations::ProtocolValidationOperation;
 use dpp::version::PlatformVersion;
 
+mod sha256_block_count;
 pub mod signature_verification_operation;
+pub use sha256_block_count::sha256_block_count;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RetrieveIdentityInfo {
@@ -77,6 +79,16 @@ pub enum ValidationOperation {
     RetrieveIdentity(RetrieveIdentityInfo),
     RetrievePrefundedSpecializedBalance,
     RetrieveAddressNonceAndBalance(u16),
+    /// Reading the public keys stored for this many platform addresses, to verify the
+    /// witnesses that leave their key out (protocol version 16).
+    RetrieveAddressPublicKeys(u16),
+    /// The threshold signature the validator quorum makes on a withdrawal's asset unlock
+    /// transaction (`fee_version.processing.perform_network_threshold_signing`). Every
+    /// withdrawal that goes on pays it once: the identity withdrawal and, from protocol version
+    /// 16, the address withdrawal add this operation in their `transform_into_action`, and
+    /// the shielded withdrawal pays the same number inside its flat fee
+    /// (`dpp::shielded::compute_shielded_withdrawal_fee`). A new kind of withdrawal must pay
+    /// it too.
     PerformNetworkThresholdSigning,
     SingleSha256(HashBlockCount),
     DoubleSha256(HashBlockCount),
@@ -265,6 +277,20 @@ impl ValidationOperation {
                         .fee_version
                         .processing
                         .fetch_key_with_type_nonce_and_balance_cost
+                        * *key_count as u64;
+
+                    fee_result.processing_fee = fee_result
+                        .processing_fee
+                        .checked_add(operation_cost)
+                        .ok_or(ExecutionError::Overflow(
+                            "execution processing fee overflow error",
+                        ))?;
+                }
+                ValidationOperation::RetrieveAddressPublicKeys(key_count) => {
+                    let operation_cost = platform_version
+                        .fee_version
+                        .processing
+                        .fetch_address_public_key_processing_cost
                         * *key_count as u64;
 
                     fee_result.processing_fee = fee_result

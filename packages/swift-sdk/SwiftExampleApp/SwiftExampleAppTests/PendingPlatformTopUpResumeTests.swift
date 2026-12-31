@@ -6,9 +6,9 @@ import SwiftDashSDK
 /// detail screen's "Pending Platform Top Ups" surface.
 ///
 /// This is the only surface in the app that can recover an orphaned
-/// TOP-UP asset lock. The identity-side
-/// `IdentitiesContentView.crossWalletResumableLocks` admits only
-/// funding types `0...2`, and `3` (IdentityInvitation) is a bearer
+/// lock that funds platform addresses or the shielded pool. The
+/// Identities tab lists the identity locks Rust names (funding types
+/// `0...2`), and `3` (IdentityInvitation) is a bearer
 /// voucher owned by the reclaim flow — so a lock at funding type `4`
 /// or `5` that this filter rejects is unreachable from anywhere in the
 /// app, and reads to the user as lost funds.
@@ -30,7 +30,6 @@ final class PendingPlatformTopUpResumeTests: XCTestCase {
     private struct FakeAssetLockRow: AssetLockResumeRow, Equatable {
         let walletId: Data
         let statusRaw: Int
-        var identityIndexRaw: Int32 = 0
         let fundingTypeRaw: Int
     }
 
@@ -83,19 +82,25 @@ final class PendingPlatformTopUpResumeTests: XCTestCase {
 
     // MARK: - status axis
 
-    /// Built (0) has not been broadcast; Consumed (4) is the terminal
-    /// tombstone `resume_asset_lock` rejects outright. Both stay out on
-    /// either funding type.
-    func testRejectsBuiltAndConsumedOnBothTopUpTypes() {
+    func testShouldOfferBuiltAddressTopUpsButHideConsumedLocks() {
         for fundingType in [4, 5] {
-            for status in [0, 4] {
-                XCTAssertFalse(
-                    PendingPlatformFundFromAssetLocksList.isResumableTopUp(
-                        row(status: status, fundingType: fundingType)
-                    ),
-                    "status \(status) on fundingType \(fundingType) must stay hidden"
-                )
-            }
+            XCTAssertEqual(
+                PendingPlatformFundFromAssetLocksList.isResumableTopUp(row(status: 0, fundingType: fundingType)),
+                fundingType == 4)
+            XCTAssertFalse(
+                PendingPlatformFundFromAssetLocksList.isResumableTopUp(row(status: 4, fundingType: fundingType)))
+        }
+    }
+
+    /// The row is stored before the lock is sent, so a payment to someone else
+    /// interrupted there is a Built (0) lock and must be offered: it appears on
+    /// no other screen.
+    func testShouldOfferABuiltAddressLockThroughTheWholeRowDecision() {
+        for (status, offered) in [(0, true), (1, true), (2, true), (3, true), (4, false), (5, true), (6, false), (7, false)] {
+            XCTAssertEqual(
+                PendingPlatformFundFromAssetLocksList.isOfferedForResume(
+                    fundingTypeRaw: 4, statusRaw: status, operationId: nil, markedOperationIds: []),
+                offered, "status \(status)")
         }
     }
 

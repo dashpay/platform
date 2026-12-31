@@ -12,12 +12,15 @@ use dapi_grpc::platform::v0::get_identity_balance_and_revision_request::GetIdent
 use dapi_grpc::platform::v0::get_identity_balance_request::GetIdentityBalanceRequestV0;
 use dapi_grpc::platform::v0::get_identity_by_non_unique_public_key_hash_request::{
     GetIdentityByNonUniquePublicKeyHashRequestV0, GetIdentityByNonUniquePublicKeyHashRequestV1,
+    GetIdentityByNonUniquePublicKeyHashRequestV2,
 };
 use dapi_grpc::platform::v0::get_identity_by_non_unique_public_key_hash_response::Version as NonUniqueResponseVersion;
-use dapi_grpc::platform::v0::get_identity_by_public_key_hash_request::GetIdentityByPublicKeyHashRequestV0;
+use dapi_grpc::platform::v0::get_identity_by_public_key_hash_request::{
+    GetIdentityByPublicKeyHashRequestV0, GetIdentityByPublicKeyHashRequestV1,
+};
 use dapi_grpc::platform::v0::get_identity_contract_nonce_request::GetIdentityContractNonceRequestV0;
 use dapi_grpc::platform::v0::get_identity_nonce_request::GetIdentityNonceRequestV0;
-use dapi_grpc::platform::v0::get_identity_request::GetIdentityRequestV0;
+use dapi_grpc::platform::v0::get_identity_request::{GetIdentityRequestV0, GetIdentityRequestV1};
 use dapi_grpc::platform::v0::{
     get_identities_balances_request, get_identity_balance_and_revision_request,
     get_identity_balance_request, get_identity_by_public_key_hash_request,
@@ -27,7 +30,9 @@ use dapi_grpc::platform::v0::{
     GetIdentityRequest, ResponseMetadata,
 };
 use dpp::prelude::Identity;
-use dpp::version::PlatformVersion;
+use dpp::version::drive_abci_versions::drive_abci_query_versions::DriveAbciQueryIdentityVersions;
+use dpp::version::{FeatureVersion, FeatureVersionBounds, PlatformVersion};
+use drive_proof_verifier::types::IdentityWithKeys;
 use rs_dapi_client::transport::TransportError;
 
 // Create enum [IdentityRequest] and [IdentityResponse] that will wrap all possible
@@ -41,6 +46,41 @@ delegate_enum! {
     (GetIdentityByNonUniquePublicKeyHash, proto::GetIdentityByNonUniquePublicKeyHashRequest, proto::GetIdentityByNonUniquePublicKeyHashResponse)
 }
 
+// An identity with the keys a request selected is read from the same requests and responses.
+crate::delegate_from_proof_variant! {
+    IdentityRequest,
+    IdentityResponse,
+    IdentityWithKeys,
+    (GetIdentity,proto::GetIdentityRequest,proto::GetIdentityResponse),
+    (GetIdentityByPublicKeyHash, proto::GetIdentityByPublicKeyHashRequest, proto::GetIdentityByPublicKeyHashResponse),
+    (GetIdentityByNonUniquePublicKeyHash, proto::GetIdentityByNonUniquePublicKeyHashRequest, proto::GetIdentityByNonUniquePublicKeyHashResponse)
+}
+
+/// The version of an identity request to send: the one the tables of the protocol version
+/// both this SDK and the network are proven to run select, and version 0 before any verified
+/// answer.
+///
+/// A newer request version is refused by the nodes of an older network, and a refusal bans
+/// the node for every method. So a newer version goes out only when both the stored version
+/// and a version the network has proven by a verified, signed answer select it. Seeded,
+/// pinned or persisted versions alone never do.
+fn identity_request_version(
+    settings: &crate::platform::QuerySettings<'_>,
+    bounds: fn(&DriveAbciQueryIdentityVersions) -> &FeatureVersionBounds,
+) -> Result<FeatureVersion, Error> {
+    let basis = settings.network_protocol_basis();
+    if basis == 0 {
+        return Ok(0);
+    }
+    Ok(bounds(
+        &PlatformVersion::get(basis)?
+            .drive_abci
+            .query
+            .identity_based_queries,
+    )
+    .default_current_version)
+}
+
 impl ProofResponseMetadata for IdentityResponse {
     fn response_metadata(&self) -> Result<&ResponseMetadata, drive_proof_verifier::Error> {
         match self {
@@ -50,6 +90,7 @@ impl ProofResponseMetadata for IdentityResponse {
             Self::GetIdentityByNonUniquePublicKeyHash(response) => match &response.version {
                 Some(NonUniqueResponseVersion::V0(v0)) => v0.metadata.as_ref(),
                 Some(NonUniqueResponseVersion::V1(v1)) => v1.metadata.as_ref(),
+                Some(NonUniqueResponseVersion::V2(v2)) => v2.metadata.as_ref(),
                 None => {
                     return Err(drive_proof_verifier::Error::ResponseDecodeError {
                         error: "result did not have a version".to_string(),
@@ -76,11 +117,25 @@ impl Query<IdentityRequest> for dpp::prelude::Identifier {
             ));
         }
         let id = self.to_vec();
-        Ok(IdentityRequest::GetIdentity(GetIdentityRequest {
-            version: Some(get_identity_request::Version::V0(GetIdentityRequestV0 {
+        // V1 is answered with a page of the identity's keys where V0 is answered with every
+        // key. A node below protocol 16 refuses V1, which gets it banned, so V1 goes out only
+        // on a network proven to serve it ([`identity_request_version`]).
+        let version = identity_request_version(settings, |queries| &queries.identity)?;
+        let version = match version {
+            0 => get_identity_request::Version::V0(GetIdentityRequestV0 { id, prove }),
+            1 => get_identity_request::Version::V1(GetIdentityRequestV1 {
                 id,
                 prove,
-            })),
+                keys: None,
+            }),
+            version => {
+                return Err(Error::Config(format!(
+                    "unknown getIdentity request version {version}"
+                )))
+            }
+        };
+        Ok(IdentityRequest::GetIdentity(GetIdentityRequest {
+            version: Some(version),
         }))
     }
 }
@@ -103,13 +158,32 @@ impl Query<IdentityRequest> for PublicKeyHash {
                 "unproved queries are not supported for this query; enable proofs".to_string(),
             ));
         }
-        let request: GetIdentityByPublicKeyHashRequest = GetIdentityByPublicKeyHashRequest {
-            version: Some(get_identity_by_public_key_hash_request::Version::V0(
+        let public_key_hash = self.0.to_vec();
+        let version = identity_request_version(settings, |queries| {
+            &queries.identity_by_unique_public_key_hash
+        })?;
+        let version = match version {
+            0 => get_identity_by_public_key_hash_request::Version::V0(
                 GetIdentityByPublicKeyHashRequestV0 {
                     prove,
-                    public_key_hash: self.0.to_vec(),
+                    public_key_hash,
                 },
-            )),
+            ),
+            1 => get_identity_by_public_key_hash_request::Version::V1(
+                GetIdentityByPublicKeyHashRequestV1 {
+                    prove,
+                    public_key_hash,
+                    keys: None,
+                },
+            ),
+            version => {
+                return Err(Error::Config(format!(
+                    "unknown getIdentityByPublicKeyHash request version {version}"
+                )))
+            }
+        };
+        let request: GetIdentityByPublicKeyHashRequest = GetIdentityByPublicKeyHashRequest {
+            version: Some(version),
         };
 
         Ok(request.into())
@@ -174,6 +248,15 @@ impl Query<IdentityRequest> for NonUniquePublicKeyHashQuery {
                     public_key_hash,
                     start_after,
                     prove,
+                },
+            ),
+            // V2 is answered with a page of the identity's keys, from protocol 16.
+            2 => proto::get_identity_by_non_unique_public_key_hash_request::Version::V2(
+                GetIdentityByNonUniquePublicKeyHashRequestV2 {
+                    public_key_hash,
+                    start_after,
+                    prove,
+                    keys: None,
                 },
             ),
             version => {
@@ -353,6 +436,13 @@ mod tests {
                 );
                 1
             }
+            Version::V2(v2) => {
+                assert_eq!(
+                    (v2.public_key_hash, v2.start_after, v2.prove, v2.keys),
+                    (vec![1; 20], Some(vec![2; 32]), true, None)
+                );
+                2
+            }
         }
     }
 
@@ -395,6 +485,31 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    /// The newest request version goes out exactly when both the stored version and the
+    /// version the network has proven select it: V2, which is answered with a page of keys,
+    /// from protocol 16, V1 from protocol 14, and V0 before any verified answer.
+    #[test]
+    fn should_send_the_nonunique_request_version_of_the_proven_network() {
+        for (stored, verified, expected) in [
+            (16, 16, 2),
+            (16, 17, 2),
+            (16, 15, 1),
+            (15, 16, 1),
+            (15, 15, 1),
+            (14, 16, 1),
+            (16, 14, 1),
+            (13, 16, 0),
+            (16, 13, 0),
+            (16, 0, 0),
+        ] {
+            assert_eq!(
+                encoded_version(stored, verified),
+                expected,
+                "stored {stored}, verified {verified}"
+            );
         }
     }
 

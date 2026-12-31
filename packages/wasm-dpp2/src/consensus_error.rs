@@ -1,7 +1,12 @@
 use crate::error::WasmDppResult;
+use crate::identifier::IdentifierWasm;
 use crate::impl_wasm_type_info;
 use dpp::consensus::ConsensusError;
 use dpp::consensus::codes::ErrorWithCode;
+use dpp::consensus::state::document::document_action_not_permitted_error::{
+    DocumentActionNotPermittedError, DocumentActionRefusal,
+};
+use dpp::consensus::state::state_error::StateError;
 use dpp::serialization::PlatformDeserializableUntrusted;
 use wasm_bindgen::prelude::wasm_bindgen;
 
@@ -137,6 +142,10 @@ pub enum DocumentReferenceErrorCodeWasm {
     /// `documentTypeRequirements`: its properties do not fill the slots the
     /// reference requires.
     ReferencedDocumentTypeRequirementNotMet = 40153,
+    /// The references of a document name more different contracts than one
+    /// write reads, 16 from protocol version 16. Each contract counts once,
+    /// however many references name it. Name fewer contracts in one document.
+    DocumentReferencesTooManyContracts = 40157,
     /// A create cannot reveal the preimage of a `refersTo` `findBy`
     /// function: a value a param reads is absent, or a variable-length
     /// value holds the one-byte separator that follows it in the preimage.
@@ -146,7 +155,7 @@ pub enum DocumentReferenceErrorCodeWasm {
 impl DocumentReferenceErrorCodeWasm {
     /// The reference-validation error a code names, or `None` when the code
     /// is not in the 40120-40125 range, 40131, 40135-40138, 40142-40146,
-    /// 40148-40150, 40153 or 10423.
+    /// 40148-40150, 40153, 40157 or 10423.
     fn from_code(code: u32) -> Option<Self> {
         match code {
             40120 => Some(Self::ReferencedEntityNotFound),
@@ -169,6 +178,7 @@ impl DocumentReferenceErrorCodeWasm {
             40149 => Some(Self::ReferencedDocumentPreceded),
             40150 => Some(Self::ReferencedDocumentTypePrivate),
             40153 => Some(Self::ReferencedDocumentTypeRequirementNotMet),
+            40157 => Some(Self::DocumentReferencesTooManyContracts),
             10423 => Some(Self::DocumentReferencePreimageInvalid),
             _ => None,
         }
@@ -346,9 +356,11 @@ impl DocumentPropertyConstraintErrorCodeWasm {
     }
 }
 
-/// Consensus error codes emitted by the `generatedFrom` check, which runs
-/// from protocol version 14 onward wherever a document is validated, on every
-/// create and replace included.
+/// Consensus error codes emitted by the `generatedFrom` checks: the check of a
+/// document's generated values, which runs from protocol version 14 onward
+/// wherever a document is validated, on every create and replace included, and
+/// from protocol version 16 the limit on what the platform generates into one
+/// document.
 ///
 /// Branch on an error's `code` against this instead of matching its message:
 ///
@@ -370,6 +382,11 @@ pub enum DocumentGeneratedFromErrorCodeWasm {
     /// function generates from its params, or is present while a param is
     /// absent.
     DocumentPropertyNotGenerated = 10424,
+    /// The `generatedFrom` properties a document leaves out take more text
+    /// than the platform writes into one document (protocol version 16+).
+    /// Shorten the source text, or send some of the generated values, which
+    /// are not counted, while the transition stays within its own size limit.
+    DocumentGeneratedPropertiesTooLarge = 10435,
 }
 
 impl DocumentGeneratedFromErrorCodeWasm {
@@ -377,6 +394,239 @@ impl DocumentGeneratedFromErrorCodeWasm {
     fn from_code(code: u32) -> Option<Self> {
         match code {
             10424 => Some(Self::DocumentPropertyNotGenerated),
+            10435 => Some(Self::DocumentGeneratedPropertiesTooLarge),
+            _ => None,
+        }
+    }
+}
+
+/// Consensus error codes emitted by a document type's `permissions` (protocol
+/// version 16+), which decide who may create, replace, delete, erase,
+/// transfer, reprice or buy its documents.
+///
+/// Branch on an error's `code` against this instead of matching its message:
+///
+/// ```js
+/// try {
+///   await sdk.documents.replace({ document, identityKey, signer });
+/// } catch (e) {
+///   if (e.code === DocumentPermissionErrorCode.DocumentActionNotPermitted) {
+///     // no rule of the type grants the signer this action on the document
+///     const { reason, action, actorId } = e.documentActionNotPermitted ?? {};
+///   }
+/// }
+/// ```
+///
+/// `documentActionNotPermitted` says which action of which document was refused, to whom and
+/// why (see [`DocumentActionNotPermittedWasm`]).
+///
+/// The code is there when the node refuses the transition as it is broadcast: no rule could
+/// permit it whatever the roles and totals, the transition never enters the mempool, and
+/// nothing is paid and no nonce spent. A batch whose signer can pay only through a gas
+/// sponsor is judged in full when it is broadcast, so a refusal found then comes back that
+/// way. The state can change while such a batch waits in the mempool, for example when its
+/// signer loses a role: a refusal that arises then is not reported to the broadcast, since the
+/// recheck only drops the batch, and the wait for its result gets none.
+///
+/// Any other refusal that needs the roles or totals a block reads is made in the block, paid
+/// with the nonce spent, and comes back while the document call waits for the result. The code
+/// is there too when the call settles the refusal with a verified receipt proving that the block
+/// refused this very transition with it. A delete or an erase reads that receipt from the wait's
+/// answer, or else looks it up in the block; every other document call only looks it up in the
+/// block. A call that finds none there ends as an unconfirmed result whose `code` is -1 and
+/// whose message carries the node's error: that message is what the node reported, not a proved
+/// refusal. The waits that accept an affected state (`waitForAffectedState` and
+/// `broadcastAndWaitForAffectedState`) pass the node's code on with or without a receipt.
+#[wasm_bindgen(js_name = "DocumentPermissionErrorCode")]
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum DocumentPermissionErrorCodeWasm {
+    /// The document type's `permissions` refuse the action: no rule granting
+    /// it covers every top-level property the create sets or the replace
+    /// changes, or none names the signer as a subject it holds with a `when`
+    /// that holds. A refusal at mempool admission is unpaid and spends no
+    /// nonce; a refusal processed in a block is paid and spends the nonce.
+    DocumentActionNotPermitted = 40156,
+}
+
+impl DocumentPermissionErrorCodeWasm {
+    /// The permissions error a code names, or `None` for any other code.
+    fn from_code(code: u32) -> Option<Self> {
+        match code {
+            40156 => Some(Self::DocumentActionNotPermitted),
+            _ => None,
+        }
+    }
+}
+
+/// Why a document type's `permissions` refuse an action.
+///
+/// `FieldsNotGranted`: rules grant the action, but none of them covers every top-level property
+/// the create sets or the replace changes, so no rule could permit it, whoever signs.
+/// `NotPermitted`: no rule grants the action at all, or none that covers what is written names
+/// the signer as a subject it holds with a `when` that holds. Only the type's rules
+/// (`DataContract.documentTypePermissions`) tell whether another signer could do it.
+#[wasm_bindgen(js_name = "DocumentActionRefusal")]
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum DocumentActionRefusalWasm {
+    FieldsNotGranted = "FieldsNotGranted",
+    NotPermitted = "NotPermitted",
+}
+
+impl From<DocumentActionRefusal> for DocumentActionRefusalWasm {
+    fn from(refusal: DocumentActionRefusal) -> Self {
+        match refusal {
+            DocumentActionRefusal::FieldsNotGranted => Self::FieldsNotGranted,
+            DocumentActionRefusal::NotPermitted => Self::NotPermitted,
+        }
+    }
+}
+
+/// What a permissions refusal (code 40156) says: which action of which document was refused,
+/// to whom, and why.
+#[wasm_bindgen(js_name = "DocumentActionNotPermitted")]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DocumentActionNotPermittedWasm(DocumentActionNotPermittedError);
+
+impl DocumentActionNotPermittedWasm {
+    /// The permissions refusal `error` is, or `None` for any other consensus error.
+    pub fn of(error: &ConsensusError) -> Option<Self> {
+        match error {
+            ConsensusError::StateError(StateError::DocumentActionNotPermittedError(refusal)) => {
+                Some(Self(refusal.clone()))
+            }
+            _ => None,
+        }
+    }
+}
+
+#[wasm_bindgen(js_class = DocumentActionNotPermitted)]
+impl DocumentActionNotPermittedWasm {
+    #[wasm_bindgen(getter = "documentId")]
+    pub fn document_id(&self) -> IdentifierWasm {
+        (*self.0.document_id()).into()
+    }
+
+    #[wasm_bindgen(getter = "documentTypeName")]
+    pub fn document_type_name(&self) -> String {
+        self.0.document_type_name().to_string()
+    }
+
+    /// The action refused, as a rule of `permissions` spells it.
+    #[wasm_bindgen(getter = "action", unchecked_return_type = "DocumentPermissionAction")]
+    pub fn action(&self) -> String {
+        self.0.action().to_string()
+    }
+
+    /// The identity that signed the transition.
+    #[wasm_bindgen(getter = "actorId")]
+    pub fn actor_id(&self) -> IdentifierWasm {
+        (*self.0.actor_id()).into()
+    }
+
+    #[wasm_bindgen(getter = "reason")]
+    pub fn reason(&self) -> DocumentActionRefusalWasm {
+        self.0.reason().into()
+    }
+}
+
+/// Structural errors in document and token batches.
+#[wasm_bindgen(js_name = "BatchErrorCode")]
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum BatchErrorCodeWasm {
+    /// Contract nonces must increase in wire order across documents and tokens.
+    NonIncreasingNonce = 10429,
+    /// At most one item can carry a shielded bundle.
+    MultipleShieldedBundles = 10430,
+    /// History erasure must be submitted alone.
+    DocumentErase = 10431,
+    /// A mint must name its recipient.
+    MintMissingRecipient = 10432,
+}
+
+/// Paid failures specific to claims into a token pool.
+#[wasm_bindgen(js_name = "TokenClaimToPoolErrorCode")]
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum TokenClaimToPoolErrorCodeWasm {
+    /// The distribution no longer pays the amount the claimant proved.
+    AmountMismatch = 40727,
+}
+
+/// Consensus error codes of a contract's fee shares declaration
+/// (`config.feeShares`), which exist from protocol version 16.
+///
+/// Branch on an error's `code` against this instead of matching its message.
+#[wasm_bindgen(js_name = "ContractFeeSharesErrorCode")]
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum ContractFeeSharesErrorCodeWasm {
+    /// The declaration breaks one of its rules: its total, the number of its
+    /// allocations, an identity named twice, an allocation without a share,
+    /// allocations that do not add up to the total, or a release rule whose
+    /// times are out of order. The message says which.
+    InvalidFeeShares = 10906,
+    /// The declaration allocates shares to an identity that does not exist.
+    /// Refused in a block, with a fee, when the contract is created or when
+    /// the update that adds the declaration is applied.
+    FeeShareIdentityNotFound = 41125,
+    /// A fee share transition names no shares, or more than a contract can
+    /// have. Refused without a fee.
+    InvalidFeeShareAmount = 10907,
+    /// A transfer of fee shares names its signer as the recipient. Refused
+    /// without a fee.
+    FeeShareTransferToOurself = 10908,
+    /// A fee share transition names a contract that declares no fee shares.
+    /// Refused with a fee.
+    FeeSharesNotDeclared = 41126,
+    /// A fee share transition moves more shares than its signer holds.
+    /// Refused with a fee.
+    FeeShareHoldingInsufficient = 41127,
+    /// A fee share transition moves shares before the time the contract
+    /// locks every share until. Refused with a fee.
+    FeeSharesLocked = 41128,
+    /// A fee share transition moves shares the release rule of the signer's
+    /// original allocation still locks. Refused with a fee.
+    FeeSharesNotReleased = 41129,
+    /// An offer of fee shares for sale names a price of no credits a share,
+    /// or costs as a whole more credits than there are. Refused without a
+    /// fee.
+    InvalidFeeSharePrice = 10909,
+    /// A purchase of fee shares agrees to a price no offer could ask for:
+    /// less than 1 credit a share, or more credits than there are. Refused
+    /// without a fee.
+    InvalidFeeShareAgreedPrice = 10910,
+    /// A purchase of fee shares names its signer as the seller. Refused
+    /// without a fee.
+    FeeSharePurchaseFromOurself = 10911,
+    /// A fee share transition names an offer that does not exist: a purchase
+    /// from an identity that offers nothing, or the withdrawal of an offer
+    /// the signer does not have. Refused with a fee, or by the mempool for a
+    /// purchase.
+    FeeShareOfferNotFound = 41130,
+    /// A purchase of fee shares asks for more shares than the seller
+    /// offers. Refused with a fee, or by the mempool.
+    FeeShareOfferInsufficient = 41131,
+    /// A purchase of fee shares agrees to less than the shares cost at the
+    /// seller's price. Refused with a fee, or by the mempool.
+    FeeSharePurchasePriceTooLow = 41132,
+}
+
+impl ContractFeeSharesErrorCodeWasm {
+    /// The fee shares error a code names, or `None` for any other code.
+    fn from_code(code: u32) -> Option<Self> {
+        match code {
+            10906 => Some(Self::InvalidFeeShares),
+            41125 => Some(Self::FeeShareIdentityNotFound),
+            10907 => Some(Self::InvalidFeeShareAmount),
+            10908 => Some(Self::FeeShareTransferToOurself),
+            41126 => Some(Self::FeeSharesNotDeclared),
+            41127 => Some(Self::FeeShareHoldingInsufficient),
+            41128 => Some(Self::FeeSharesLocked),
+            41129 => Some(Self::FeeSharesNotReleased),
+            10909 => Some(Self::InvalidFeeSharePrice),
+            10910 => Some(Self::InvalidFeeShareAgreedPrice),
+            10911 => Some(Self::FeeSharePurchaseFromOurself),
+            41130 => Some(Self::FeeShareOfferNotFound),
+            41131 => Some(Self::FeeShareOfferInsufficient),
+            41132 => Some(Self::FeeSharePurchasePriceTooLow),
             _ => None,
         }
     }
@@ -411,7 +661,7 @@ impl ConsensusErrorWasm {
 
     /// The reference-validation error this is, or `undefined` when it is
     /// not one of codes 40120-40125, 40131, 40135-40138, 40142-40146,
-    /// 40148-40150, 40153 and 10423.
+    /// 40148-40150, 40153, 40157 and 10423.
     #[wasm_bindgen(getter = "documentReferenceErrorCode")]
     pub fn document_reference_error_code(&self) -> Option<DocumentReferenceErrorCodeWasm> {
         DocumentReferenceErrorCodeWasm::from_code(self.0.code())
@@ -451,11 +701,58 @@ impl ConsensusErrorWasm {
         DocumentPropertyConstraintErrorCodeWasm::from_code(self.0.code())
     }
 
-    /// The generatedFrom error this is, or `undefined` when it is not code
-    /// 10424.
+    /// The generatedFrom error this is, or `undefined` when it is neither code
+    /// 10424 nor 10435.
     #[wasm_bindgen(getter = "documentGeneratedFromErrorCode")]
     pub fn document_generated_from_error_code(&self) -> Option<DocumentGeneratedFromErrorCodeWasm> {
         DocumentGeneratedFromErrorCodeWasm::from_code(self.0.code())
+    }
+
+    /// The batch structure error, or undefined for an unrelated consensus error.
+    #[wasm_bindgen(getter = "batchErrorCode")]
+    pub fn batch_error_code(&self) -> Option<BatchErrorCodeWasm> {
+        let code = self.0.code();
+        [
+            BatchErrorCodeWasm::NonIncreasingNonce,
+            BatchErrorCodeWasm::MultipleShieldedBundles,
+            BatchErrorCodeWasm::DocumentErase,
+            BatchErrorCodeWasm::MintMissingRecipient,
+        ]
+        .into_iter()
+        .find(|kind| *kind as u32 == code)
+    }
+
+    /// Zero-based wire index of the offending batch item, or `undefined` for other errors.
+    #[wasm_bindgen(getter = "batchItemIndex")]
+    pub fn batch_item_index(&self) -> Option<u16> {
+        self.0.batch_item_index()
+    }
+
+    /// The claim error, or undefined for an unrelated consensus error.
+    #[wasm_bindgen(getter = "tokenClaimToPoolErrorCode")]
+    pub fn token_claim_to_pool_error_code(&self) -> Option<TokenClaimToPoolErrorCodeWasm> {
+        let mismatch = TokenClaimToPoolErrorCodeWasm::AmountMismatch;
+        (self.0.code() == mismatch as u32).then_some(mismatch)
+    }
+
+    /// The fee shares error this is, or `undefined` when it is neither code
+    /// 10906 nor code 41125.
+    #[wasm_bindgen(getter = "contractFeeSharesErrorCode")]
+    pub fn contract_fee_shares_error_code(&self) -> Option<ContractFeeSharesErrorCodeWasm> {
+        ContractFeeSharesErrorCodeWasm::from_code(self.0.code())
+    }
+
+    /// The permissions error this is, or `undefined` when it is not code
+    /// 40156.
+    #[wasm_bindgen(getter = "documentPermissionErrorCode")]
+    pub fn document_permission_error_code(&self) -> Option<DocumentPermissionErrorCodeWasm> {
+        DocumentPermissionErrorCodeWasm::from_code(self.0.code())
+    }
+
+    /// What the permissions refusal says, or `undefined` when this is not code 40156.
+    #[wasm_bindgen(getter = "documentActionNotPermitted")]
+    pub fn document_action_not_permitted(&self) -> Option<DocumentActionNotPermittedWasm> {
+        DocumentActionNotPermittedWasm::of(&self.0)
     }
 }
 
@@ -471,7 +768,12 @@ impl_wasm_type_info!(ConsensusErrorWasm, ConsensusError);
 mod tests {
     use super::*;
     use dpp::consensus::basic::BasicError;
-    use dpp::consensus::basic::document::DocumentReferencePreimageInvalidError;
+    use dpp::consensus::basic::document::{
+        BatchDocumentEraseError, BatchMintMissingRecipientError,
+        DocumentReferencePreimageInvalidError, MultipleBatchShieldedBundlesError,
+        NonIncreasingBatchNonceError,
+    };
+    use dpp::consensus::state::document::document_references_too_many_contracts_error::DocumentReferencesTooManyContractsError;
     use dpp::consensus::state::document::referenced_contract_requirement_not_met_error::ReferencedContractRequirementNotMetError;
     use dpp::consensus::state::document::referenced_document_list_invalid_error::ReferencedDocumentListInvalidError;
     use dpp::consensus::state::document::referenced_document_lookup_invalid_error::ReferencedDocumentLookupInvalidError;
@@ -492,6 +794,7 @@ mod tests {
     use dpp::consensus::state::document::referenced_identity_key_requirement_not_met_error::ReferencedIdentityKeyRequirementNotMetError;
     use dpp::consensus::state::document::referenced_key_id_property_invalid_error::ReferencedKeyIdPropertyInvalidError;
     use dpp::consensus::state::state_error::StateError;
+    use dpp::consensus::state::token::TokenClaimToPoolAmountMismatchError;
     use dpp::data_contract::document_type::DocumentPropertyReferenceTarget;
     use dpp::prelude::Identifier;
 
@@ -529,6 +832,258 @@ mod tests {
         );
         // A neighbouring code is not claimed.
         assert_eq!(DocumentImmutabilityErrorCodeWasm::from_code(40127), None);
+    }
+
+    /// Every field of a permissions refusal reaches JS as a value, so an app does not read
+    /// them out of the message.
+    #[test]
+    fn should_give_every_field_of_a_permissions_refusal() {
+        let (document_id, actor_id) = (id(), Identifier::from([2u8; 32]));
+        for (reason, expected) in [
+            (
+                DocumentActionRefusal::FieldsNotGranted,
+                DocumentActionRefusalWasm::FieldsNotGranted,
+            ),
+            (
+                DocumentActionRefusal::NotPermitted,
+                DocumentActionRefusalWasm::NotPermitted,
+            ),
+        ] {
+            let error = ConsensusErrorWasm(
+                DocumentActionNotPermittedError::new(
+                    document_id,
+                    "page".to_string(),
+                    "update_price".to_string(),
+                    actor_id,
+                    reason,
+                )
+                .into(),
+            );
+            assert_eq!(
+                error.document_permission_error_code(),
+                Some(DocumentPermissionErrorCodeWasm::DocumentActionNotPermitted)
+            );
+            let refusal = error
+                .document_action_not_permitted()
+                .expect("a permissions refusal");
+            assert_eq!(Identifier::from(refusal.document_id()), document_id);
+            assert_eq!(refusal.document_type_name(), "page");
+            assert_eq!(refusal.action(), "update_price");
+            assert_eq!(Identifier::from(refusal.actor_id()), actor_id);
+            assert_eq!(refusal.reason(), expected);
+        }
+        assert_eq!(
+            ConsensusErrorWasm(ConsensusError::DefaultError).document_action_not_permitted(),
+            None
+        );
+    }
+
+    #[test]
+    fn should_mirror_batch_error_codes_and_item_indices() {
+        let errors: [(ConsensusError, BatchErrorCodeWasm, u16); 4] = [
+            (
+                NonIncreasingBatchNonceError::new(2).into(),
+                BatchErrorCodeWasm::NonIncreasingNonce,
+                2,
+            ),
+            (
+                MultipleBatchShieldedBundlesError::new(1).into(),
+                BatchErrorCodeWasm::MultipleShieldedBundles,
+                1,
+            ),
+            (
+                BatchDocumentEraseError::new(0).into(),
+                BatchErrorCodeWasm::DocumentErase,
+                0,
+            ),
+            (
+                BatchMintMissingRecipientError::new(3).into(),
+                BatchErrorCodeWasm::MintMissingRecipient,
+                3,
+            ),
+        ];
+        for (error, expected, index) in errors {
+            let error = ConsensusErrorWasm(error);
+            assert_eq!(error.batch_error_code(), Some(expected));
+            assert_eq!(error.batch_item_index(), Some(index));
+        }
+        let other = ConsensusErrorWasm(ConsensusError::DefaultError);
+        assert_eq!(other.batch_error_code(), None);
+        assert_eq!(other.batch_item_index(), None);
+    }
+
+    #[test]
+    fn should_mirror_the_claim_to_pool_amount_mismatch_code() {
+        let error = TokenClaimToPoolAmountMismatchError::new(id(), 444, 445);
+        assert_eq!(
+            ConsensusErrorWasm(error.into()).token_claim_to_pool_error_code(),
+            Some(TokenClaimToPoolErrorCodeWasm::AmountMismatch)
+        );
+    }
+
+    /// Both fee shares codes, built from the real DPP errors, and no neighbouring code.
+    #[test]
+    fn should_mirror_the_fee_shares_error_codes() {
+        use dpp::consensus::basic::contract_moderation::InvalidContractFeeSharesError;
+        use dpp::consensus::state::contract_moderation::ContractFeeShareIdentityNotFoundError;
+
+        let invalid: ConsensusError =
+            InvalidContractFeeSharesError::new("reason".to_string()).into();
+        assert_eq!(
+            ContractFeeSharesErrorCodeWasm::InvalidFeeShares as u32,
+            invalid.code()
+        );
+        assert_eq!(
+            ConsensusErrorWasm(invalid).contract_fee_shares_error_code(),
+            Some(ContractFeeSharesErrorCodeWasm::InvalidFeeShares)
+        );
+
+        let not_found: ConsensusError =
+            ContractFeeShareIdentityNotFoundError::new(id(), Identifier::from([2u8; 32])).into();
+        assert_eq!(
+            ContractFeeSharesErrorCodeWasm::FeeShareIdentityNotFound as u32,
+            not_found.code()
+        );
+        assert_eq!(
+            ConsensusErrorWasm(not_found).contract_fee_shares_error_code(),
+            Some(ContractFeeSharesErrorCodeWasm::FeeShareIdentityNotFound)
+        );
+
+        assert_eq!(ContractFeeSharesErrorCodeWasm::from_code(10905), None);
+        assert_eq!(ContractFeeSharesErrorCodeWasm::from_code(41124), None);
+        assert_eq!(ContractFeeSharesErrorCodeWasm::from_code(10912), None);
+        assert_eq!(ContractFeeSharesErrorCodeWasm::from_code(41133), None);
+    }
+
+    /// The codes of the sale of fee shares, built from the real DPP errors.
+    #[test]
+    fn should_mirror_the_fee_share_sale_error_codes() {
+        use dpp::consensus::basic::contract_moderation::{
+            FeeSharePurchaseFromOurselfError, InvalidFeeShareAgreedPriceError,
+            InvalidFeeSharePriceError,
+        };
+        use dpp::consensus::state::contract_moderation::{
+            FeeShareOfferInsufficientError, FeeShareOfferNotFoundError,
+            FeeSharePurchasePriceTooLowError,
+        };
+
+        let other = Identifier::from([2u8; 32]);
+        let cases: [(ConsensusError, ContractFeeSharesErrorCodeWasm, u32); 6] = [
+            (
+                InvalidFeeSharePriceError::new(id(), 5, 0, 9).into(),
+                ContractFeeSharesErrorCodeWasm::InvalidFeeSharePrice,
+                10909,
+            ),
+            (
+                InvalidFeeShareAgreedPriceError::new(id(), 5, 4, 9).into(),
+                ContractFeeSharesErrorCodeWasm::InvalidFeeShareAgreedPrice,
+                10910,
+            ),
+            (
+                FeeSharePurchaseFromOurselfError::new(id(), other).into(),
+                ContractFeeSharesErrorCodeWasm::FeeSharePurchaseFromOurself,
+                10911,
+            ),
+            (
+                FeeShareOfferNotFoundError::new(id(), other).into(),
+                ContractFeeSharesErrorCodeWasm::FeeShareOfferNotFound,
+                41130,
+            ),
+            (
+                FeeShareOfferInsufficientError::new(id(), other, 1, 2).into(),
+                ContractFeeSharesErrorCodeWasm::FeeShareOfferInsufficient,
+                41131,
+            ),
+            (
+                FeeSharePurchasePriceTooLowError::new(id(), other, 1, 2).into(),
+                ContractFeeSharesErrorCodeWasm::FeeSharePurchasePriceTooLow,
+                41132,
+            ),
+        ];
+        for (error, expected, code) in cases {
+            assert_eq!(error.code(), code);
+            assert_eq!(expected as u32, code);
+            assert_eq!(
+                ConsensusErrorWasm(error).contract_fee_shares_error_code(),
+                Some(expected)
+            );
+        }
+    }
+
+    /// The codes of a transfer of fee shares, built from the real DPP errors.
+    #[test]
+    fn should_mirror_the_fee_share_transfer_error_codes() {
+        use dpp::consensus::basic::contract_moderation::{
+            FeeShareTransferToOurselfError, InvalidFeeShareAmountError,
+        };
+        use dpp::consensus::state::contract_moderation::{
+            ContractFeeSharesLockedError, ContractFeeSharesNotDeclaredError,
+            FeeShareHoldingInsufficientError, FeeSharesNotReleasedError,
+        };
+
+        let other = Identifier::from([2u8; 32]);
+        let cases: [(ConsensusError, ContractFeeSharesErrorCodeWasm); 6] = [
+            (
+                InvalidFeeShareAmountError::new(id(), 0, 1_000_000).into(),
+                ContractFeeSharesErrorCodeWasm::InvalidFeeShareAmount,
+            ),
+            (
+                FeeShareTransferToOurselfError::new(id(), other).into(),
+                ContractFeeSharesErrorCodeWasm::FeeShareTransferToOurself,
+            ),
+            (
+                ContractFeeSharesNotDeclaredError::new(id()).into(),
+                ContractFeeSharesErrorCodeWasm::FeeSharesNotDeclared,
+            ),
+            (
+                FeeShareHoldingInsufficientError::new(id(), other, 1, 2).into(),
+                ContractFeeSharesErrorCodeWasm::FeeShareHoldingInsufficient,
+            ),
+            (
+                ContractFeeSharesLockedError::new(id(), 2, 1).into(),
+                ContractFeeSharesErrorCodeWasm::FeeSharesLocked,
+            ),
+            (
+                FeeSharesNotReleasedError::new(id(), other, 3, 2, 2).into(),
+                ContractFeeSharesErrorCodeWasm::FeeSharesNotReleased,
+            ),
+        ];
+        for (error, expected) in cases {
+            assert_eq!(expected as u32, error.code());
+            assert_eq!(
+                ConsensusErrorWasm(error).contract_fee_shares_error_code(),
+                Some(expected)
+            );
+        }
+    }
+
+    /// Built from the real DPP error, for the same reason as the test above.
+    #[test]
+    fn permission_error_code_mirrors_the_dpp_error() {
+        use dpp::consensus::state::document::document_action_not_permitted_error::{
+            DocumentActionNotPermittedError, DocumentActionRefusal,
+        };
+
+        let error: ConsensusError =
+            StateError::DocumentActionNotPermittedError(DocumentActionNotPermittedError::new(
+                id(),
+                "page".to_string(),
+                "replace".to_string(),
+                Identifier::from([2u8; 32]),
+                DocumentActionRefusal::NotPermitted,
+            ))
+            .into();
+
+        assert_eq!(
+            DocumentPermissionErrorCodeWasm::DocumentActionNotPermitted as u32,
+            error.code()
+        );
+        assert_eq!(
+            ConsensusErrorWasm(error).document_permission_error_code(),
+            Some(DocumentPermissionErrorCodeWasm::DocumentActionNotPermitted)
+        );
+        // A neighbouring code is not claimed.
+        assert_eq!(DocumentPermissionErrorCodeWasm::from_code(40154), None);
     }
 
     /// Built from the real DPP error, for the same reason as the test above.
@@ -660,7 +1215,9 @@ mod tests {
     #[test]
     fn should_mirror_the_dpp_generated_from_error_code() {
         use dpp::consensus::basic::BasicError;
-        use dpp::consensus::basic::document::DocumentPropertyNotGeneratedError;
+        use dpp::consensus::basic::document::{
+            DocumentGeneratedPropertiesTooLargeError, DocumentPropertyNotGeneratedError,
+        };
 
         let error: ConsensusError =
             BasicError::DocumentPropertyNotGeneratedError(DocumentPropertyNotGeneratedError::new(
@@ -685,6 +1242,23 @@ mod tests {
         );
         // A neighbouring code is not claimed.
         assert_eq!(DocumentGeneratedFromErrorCodeWasm::from_code(10423), None);
+
+        let too_large: ConsensusError = BasicError::DocumentGeneratedPropertiesTooLargeError(
+            DocumentGeneratedPropertiesTooLargeError::new(
+                "note".to_string(),
+                "lowerBody".to_string(),
+                65_535,
+            ),
+        )
+        .into();
+        assert_eq!(
+            DocumentGeneratedFromErrorCodeWasm::DocumentGeneratedPropertiesTooLarge as u32,
+            too_large.code()
+        );
+        assert_eq!(
+            ConsensusErrorWasm(too_large).document_generated_from_error_code(),
+            Some(DocumentGeneratedFromErrorCodeWasm::DocumentGeneratedPropertiesTooLarge)
+        );
     }
 
     /// The six reference-validation errors, paired with the JS enum variant
@@ -899,6 +1473,17 @@ mod tests {
                 ))
                 .into(),
                 DocumentReferenceErrorCodeWasm::ReferencedDocumentPreceded,
+            ),
+            (
+                StateError::DocumentReferencesTooManyContractsError(
+                    DocumentReferencesTooManyContractsError::new(
+                        "list".to_string(),
+                        "contracts[16]".to_string(),
+                        16,
+                    ),
+                )
+                .into(),
+                DocumentReferenceErrorCodeWasm::DocumentReferencesTooManyContracts,
             ),
             (
                 BasicError::DocumentReferencePreimageInvalidError(

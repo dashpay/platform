@@ -3,7 +3,7 @@
 use crate::error::*;
 use crate::handle::*;
 use crate::runtime::runtime;
-use crate::{check_ptr, unwrap_option_or_return, unwrap_result_or_return};
+use crate::{check_ptr, unwrap_option_or_return};
 use platform_wallet::PlatformWalletError;
 use std::os::raw::c_char;
 
@@ -14,6 +14,7 @@ pub(crate) fn classify_broadcast_result(
     match result {
         Ok(_) => (Some(local_txid), PlatformWalletFFIResult::ok()),
         Err(error @ PlatformWalletError::TransactionBroadcast(_))
+        | Err(error @ PlatformWalletError::TransactionSuperseded { .. })
         | Err(error @ PlatformWalletError::TransactionBroadcastUnconfirmed(_)) => {
             (Some(local_txid), error.into())
         }
@@ -68,9 +69,10 @@ pub unsafe extern "C" fn core_wallet_broadcast_signed_transaction(
         unwrap_option_or_return!(CORE_SIGNED_TRANSACTION_STORAGE.remove(transaction_handle));
     let Some(wallet) = CORE_WALLET_STORAGE.with_item(handle, Clone::clone) else {
         runtime().block_on(finalized.wallet.abandon_transaction(&finalized.transaction));
+        let message = "invalid core wallet handle";
         return PlatformWalletFFIResult::err(
             PlatformWalletFFIResultCode::ErrorInvalidHandle,
-            "invalid core wallet handle".to_string(),
+            message,
         );
     };
     // Same generation identity the registry-token path uses: reject a caller
@@ -80,7 +82,7 @@ pub unsafe extern "C" fn core_wallet_broadcast_signed_transaction(
         runtime().block_on(finalized.wallet.abandon_transaction(&finalized.transaction));
         return PlatformWalletFFIResult::err(
             PlatformWalletFFIResultCode::ErrorInvalidParameter,
-            "transaction was finalized by a different wallet generation".to_string(),
+            "transaction was finalized by a different wallet generation",
         );
     }
     let local_txid = finalized.transaction.transaction().txid();
@@ -108,8 +110,7 @@ pub unsafe extern "C" fn core_wallet_broadcast_signed_transaction(
         return PlatformWalletFFIResult::err(
             PlatformWalletFFIResultCode::NotFound,
             "wallet is no longer registered in the manager (removed or re-created); the \
-             transaction was NOT broadcast and its reservation was reconciled"
-                .to_string(),
+             transaction was NOT broadcast and its reservation was reconciled",
         );
     }
 
@@ -122,7 +123,19 @@ pub unsafe extern "C" fn core_wallet_broadcast_signed_transaction(
     let Some(txid) = txid else {
         return ffi_result;
     };
-    let c_str = unwrap_result_or_return!(std::ffi::CString::new(txid.to_string()));
+    // A txid that cannot be handed back never crosses unclassified: a failed
+    // dispatch keeps its own result (and class), a successful one carries the
+    // wallet's class for a payment whose result could not be handed back.
+    let c_str = match std::ffi::CString::new(txid.to_string()) {
+        Ok(c_str) => c_str,
+        Err(_) if ffi_result.code != PlatformWalletFFIResultCode::Success => return ffi_result,
+        Err(e) => {
+            return PlatformWalletFFIResult::handback_failure(
+                PlatformWalletFFIResultCode::ErrorUtf8Conversion,
+                format!("string contained an interior NUL byte: {e}"),
+            )
+        }
+    };
     *out_txid = c_str.into_raw();
     ffi_result
 }
@@ -243,6 +256,17 @@ mod outcome_tests {
             PlatformWalletFFIResultCode::ErrorTransactionBroadcastRejected
         );
 
+        let superseded = PlatformWalletError::TransactionSuperseded {
+            txid: txid(5),
+            by: txid(6),
+        };
+        let superseded = classify_broadcast_result(Err(superseded), txid(5));
+        assert_eq!(superseded.0, Some(txid(5)));
+        assert_eq!(
+            superseded.1.code,
+            PlatformWalletFFIResultCode::ErrorTransactionBroadcastRejected
+        );
+
         let unknown = classify_broadcast_result(
             Err(PlatformWalletError::TransactionBroadcastUnconfirmed(
                 "timeout".to_string(),
@@ -273,8 +297,8 @@ mod tests {
 
     use dashcore::{Address, Network};
     use key_wallet::account::account_type::StandardAccountType;
-    use key_wallet::wallet::managed_wallet_info::transaction_builder::TransactionBuilder;
     use key_wallet::wallet::managed_wallet_info::transaction_building::AccountTypePreference;
+    use platform_wallet::core_transaction_builder;
     use platform_wallet::test_support::{funded_spv_core_wallet, WalletSigner};
     use platform_wallet::{CoreWallet, SignedCoreTransaction};
 
@@ -286,7 +310,7 @@ mod tests {
     fn finalize(core: &TestCore, signer: &WalletSigner, tag: u8) -> SignedCoreTransaction {
         runtime()
             .block_on(core.finalize_transaction(
-                TransactionBuilder::new().add_output(
+                core_transaction_builder().add_output(
                     &Address::dummy(Network::Testnet, usize::from(tag)),
                     1_000_000,
                 ),
@@ -316,7 +340,7 @@ mod tests {
     /// transferred), so the input must be immediately reselectable.
     fn assert_released_for_rebuild(core: &TestCore, signer: &WalletSigner, tag: u8) {
         let rebuild = runtime().block_on(core.finalize_transaction(
-            TransactionBuilder::new().add_output(
+            core_transaction_builder().add_output(
                 &Address::dummy(Network::Testnet, usize::from(tag)),
                 1_000_000,
             ),

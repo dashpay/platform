@@ -70,6 +70,8 @@ pub struct FeeResult {
     /// 14). The pools pay it out over those epochs, where the rest of `storage_fee` goes to
     /// the perpetual storage distribution. Empty before protocol version 14.
     pub lifetime_storage_fees: LifetimeStorageFees,
+    /// Non-refundable charge for bytes in a block. Zero when archive fees are disabled.
+    pub archive_fee: Credits,
 }
 
 impl TryFrom<Vec<FeeResult>> for FeeResult {
@@ -201,6 +203,7 @@ impl FeeResult {
             fee_refunds: Default::default(),
             removed_bytes_from_system: 0,
             lifetime_storage_fees: Default::default(),
+            archive_fee: 0,
         }
     }
 
@@ -218,20 +221,47 @@ impl FeeResult {
         }
     }
 
-    /// Convenience method to get total fee
+    /// Total used for gas accounting. A zero archive fee preserves the historical saturated sum.
     pub fn total_base_fee(&self) -> Credits {
-        self.storage_fee.saturating_add(self.processing_fee)
+        self.storage_fee
+            .saturating_add(self.processing_fee)
+            .saturating_add(self.archive_fee)
     }
 
-    /// Convenience method to get required removed balance
-    pub fn into_balance_change(self, identity_id: Identifier) -> BalanceChangeForIdentity {
+    /// Total to debit or book, where saturation would lose credits.
+    pub fn checked_total_fee(&self) -> Result<Credits, ProtocolError> {
+        self.storage_fee
+            .checked_add(self.processing_fee)
+            .and_then(|base| base.checked_add(self.archive_fee))
+            .ok_or(ProtocolError::Overflow("fee overflow"))
+    }
+
+    /// Apply the payer's storage refunds to the debit. Storage and archive
+    /// charges must be covered before processing can be charged to debt.
+    pub fn into_balance_change(
+        self,
+        identity_id: Identifier,
+    ) -> Result<BalanceChangeForIdentity, ProtocolError> {
         let storage_credits_returned = self
             .fee_refunds
             .calculate_refunds_amount_for_identity(identity_id)
             .unwrap_or_default();
 
-        let base_required_removed_balance = self.storage_fee;
-        let base_desired_removed_balance = self.storage_fee + self.processing_fee;
+        let (base_required_removed_balance, base_desired_removed_balance) = if self.archive_fee == 0
+        {
+            // Replay preserves the original addition, including release overflow after a saturated bid.
+            (self.storage_fee, self.storage_fee + self.processing_fee)
+        } else {
+            // Only processing may become debt.
+            let required = self
+                .storage_fee
+                .checked_add(self.archive_fee)
+                .ok_or(ProtocolError::Overflow("storage and archive fee overflow"))?;
+            let desired = required
+                .checked_add(self.processing_fee)
+                .ok_or(ProtocolError::Overflow("fee overflow"))?;
+            (required, desired)
+        };
 
         let balance_change = match storage_credits_returned.cmp(&base_desired_removed_balance) {
             Ordering::Less => {
@@ -254,11 +284,11 @@ impl FeeResult {
             }
         };
 
-        BalanceChangeForIdentity {
+        Ok(BalanceChangeForIdentity {
             identity_id,
             fee_result: self,
             change: balance_change,
-        }
+        })
     }
 
     /// Creates a FeeResult instance with specified storage and processing fees
@@ -266,6 +296,7 @@ impl FeeResult {
         FeeResult {
             storage_fee,
             processing_fee,
+            archive_fee: 0,
             ..Default::default()
         }
     }
@@ -280,6 +311,10 @@ impl FeeResult {
             .processing_fee
             .checked_add(rhs.processing_fee)
             .ok_or(ProtocolError::Overflow("processing fee overflow error"))?;
+        self.archive_fee = self
+            .archive_fee
+            .checked_add(rhs.archive_fee)
+            .ok_or(ProtocolError::Overflow("archive fee overflow error"))?;
         self.fee_refunds.checked_add_assign(rhs.fee_refunds)?;
         self.removed_bytes_from_system = self
             .removed_bytes_from_system
@@ -329,7 +364,7 @@ mod tests {
     fn balance_change_for_identity_change_returns_correct_ref() {
         let id = make_id(1);
         let fee_result = FeeResult::default_with_fees(100, 50);
-        let bci = fee_result.into_balance_change(id);
+        let bci = fee_result.into_balance_change(id).unwrap();
         // No refunds, so it should be RemoveFromBalance
         match bci.change() {
             BalanceChange::RemoveFromBalance {
@@ -349,7 +384,7 @@ mod tests {
     fn other_refunds_empty_when_no_refunds() {
         let id = make_id(1);
         let fee_result = FeeResult::default_with_fees(100, 50);
-        let bci = fee_result.into_balance_change(id);
+        let bci = fee_result.into_balance_change(id).unwrap();
         let refunds = bci.other_refunds();
         assert!(refunds.is_empty());
     }
@@ -374,8 +409,9 @@ mod tests {
             fee_refunds: refunds,
             removed_bytes_from_system: 0,
             lifetime_storage_fees: Default::default(),
+            archive_fee: 0,
         };
-        let bci = fee_result.into_balance_change(id);
+        let bci = fee_result.into_balance_change(id).unwrap();
         let other = bci.other_refunds();
         assert_eq!(other.len(), 1);
         assert_eq!(*other.get(&other_id).unwrap(), 300);
@@ -391,9 +427,10 @@ mod tests {
             fee_refunds: FeeRefunds::default(),
             removed_bytes_from_system: 10,
             lifetime_storage_fees: Default::default(),
+            archive_fee: 0,
         };
         let id = make_id(1);
-        let bci = fee_result.clone().into_balance_change(id);
+        let bci = fee_result.clone().into_balance_change(id).unwrap();
         let recovered = bci.into_fee_result();
         assert_eq!(recovered.storage_fee, 42);
         assert_eq!(recovered.processing_fee, 58);
@@ -413,8 +450,9 @@ mod tests {
             fee_refunds: refunds,
             removed_bytes_from_system: 0,
             lifetime_storage_fees: Default::default(),
+            archive_fee: 0,
         };
-        let bci = fee_result.into_balance_change(id);
+        let bci = fee_result.into_balance_change(id).unwrap();
         match bci.change() {
             BalanceChange::AddToBalance(amount) => assert_eq!(*amount, 350),
             other => panic!("Expected AddToBalance, got {:?}", other),
@@ -427,8 +465,9 @@ mod tests {
             fee_refunds: refunds2,
             removed_bytes_from_system: 0,
             lifetime_storage_fees: Default::default(),
+            archive_fee: 0,
         };
-        let bci2 = fee_result2.into_balance_change(id);
+        let bci2 = fee_result2.into_balance_change(id).unwrap();
         let result: Result<FeeResult, FeeError> = bci2.fee_result_outcome(0);
         assert!(result.is_ok());
     }
@@ -437,7 +476,7 @@ mod tests {
     fn fee_result_outcome_remove_balance_sufficient_desired() {
         let id = make_id(1);
         let fee_result = FeeResult::default_with_fees(100, 50);
-        let bci = fee_result.into_balance_change(id);
+        let bci = fee_result.into_balance_change(id).unwrap();
         // User has enough for desired_removed_balance (150)
         let result: Result<FeeResult, FeeError> = bci.fee_result_outcome(200);
         let fr = result.unwrap();
@@ -449,7 +488,7 @@ mod tests {
     fn fee_result_outcome_remove_balance_sufficient_required_but_not_desired() {
         let id = make_id(1);
         let fee_result = FeeResult::default_with_fees(100, 50);
-        let bci = fee_result.into_balance_change(id);
+        let bci = fee_result.into_balance_change(id).unwrap();
         // User has 120: enough for required (100) but not desired (150)
         let result: Result<FeeResult, FeeError> = bci.fee_result_outcome(120);
         let fr = result.unwrap();
@@ -462,7 +501,7 @@ mod tests {
     fn fee_result_outcome_remove_balance_insufficient_returns_error() {
         let id = make_id(1);
         let fee_result = FeeResult::default_with_fees(100, 50);
-        let bci = fee_result.into_balance_change(id);
+        let bci = fee_result.into_balance_change(id).unwrap();
         // User has less than required (100)
         let result: Result<FeeResult, FeeError> = bci.fee_result_outcome(50);
         assert!(result.is_err());
@@ -485,8 +524,9 @@ mod tests {
             fee_refunds: refunds,
             removed_bytes_from_system: 0,
             lifetime_storage_fees: Default::default(),
+            archive_fee: 0,
         };
-        let bci = fee_result.into_balance_change(id);
+        let bci = fee_result.into_balance_change(id).unwrap();
         match bci.change() {
             BalanceChange::NoBalanceChange => {}
             other => panic!("Expected NoBalanceChange, got {:?}", other),
@@ -499,8 +539,9 @@ mod tests {
             fee_refunds: refunds2,
             removed_bytes_from_system: 0,
             lifetime_storage_fees: Default::default(),
+            archive_fee: 0,
         };
-        let bci2 = fee_result2.into_balance_change(id);
+        let bci2 = fee_result2.into_balance_change(id).unwrap();
         let result: Result<FeeResult, FeeError> = bci2.fee_result_outcome(0);
         assert!(result.is_ok());
     }
@@ -518,8 +559,9 @@ mod tests {
             fee_refunds: refunds,
             removed_bytes_from_system: 0,
             lifetime_storage_fees: Default::default(),
+            archive_fee: 0,
         };
-        let bci = fee_result.into_balance_change(id);
+        let bci = fee_result.into_balance_change(id).unwrap();
         match bci.change() {
             BalanceChange::RemoveFromBalance {
                 required_removed_balance,
@@ -544,8 +586,9 @@ mod tests {
             fee_refunds: refunds,
             removed_bytes_from_system: 0,
             lifetime_storage_fees: Default::default(),
+            archive_fee: 0,
         };
-        let bci = fee_result.into_balance_change(id);
+        let bci = fee_result.into_balance_change(id).unwrap();
         assert_eq!(bci.change(), &BalanceChange::NoBalanceChange);
     }
 
@@ -559,8 +602,9 @@ mod tests {
             fee_refunds: refunds,
             removed_bytes_from_system: 0,
             lifetime_storage_fees: Default::default(),
+            archive_fee: 0,
         };
-        let bci = fee_result.into_balance_change(id);
+        let bci = fee_result.into_balance_change(id).unwrap();
         match bci.change() {
             BalanceChange::AddToBalance(amount) => {
                 assert_eq!(*amount, 150); // 300 - 150
@@ -573,7 +617,7 @@ mod tests {
     fn into_balance_change_no_refunds_no_fees() {
         let id = make_id(1);
         let fee_result = FeeResult::default();
-        let bci = fee_result.into_balance_change(id);
+        let bci = fee_result.into_balance_change(id).unwrap();
         // 0 == 0, so NoBalanceChange? Actually 0.cmp(&0) is Equal
         assert_eq!(bci.change(), &BalanceChange::NoBalanceChange);
     }
@@ -582,7 +626,7 @@ mod tests {
     fn into_balance_change_no_refunds_with_fees() {
         let id = make_id(1);
         let fee_result = FeeResult::default_with_fees(200, 100);
-        let bci = fee_result.into_balance_change(id);
+        let bci = fee_result.into_balance_change(id).unwrap();
         match bci.change() {
             BalanceChange::RemoveFromBalance {
                 required_removed_balance,
@@ -642,5 +686,137 @@ mod tests {
         fr.apply_user_fee_increase(1);
         // 1% of 10000 = 100
         assert_eq!(fr.processing_fee, 10100);
+    }
+
+    #[test]
+    fn should_add_archive_fees_without_applying_the_processing_bid() {
+        let mut fees = FeeResult::default_with_fees(10, 100);
+        assert_eq!(fees.archive_fee, 0);
+        assert_eq!(FeeResult::new_from_processing_fee(100).archive_fee, 0);
+        fees.archive_fee = 20;
+        fees.checked_add_assign(FeeResult {
+            archive_fee: 5,
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(fees.archive_fee, 25);
+        fees.apply_user_fee_increase(u16::MAX);
+        assert_eq!(fees.processing_fee, 65_635);
+        assert_eq!(fees.archive_fee, 25);
+        assert_eq!(fees.total_base_fee(), 65_670);
+        assert_eq!(fees.checked_total_fee().unwrap(), 65_670);
+        assert!(matches!(
+            fees.checked_add_assign(FeeResult {
+                archive_fee: u64::MAX,
+                ..Default::default()
+            }),
+            Err(ProtocolError::Overflow("archive fee overflow error"))
+        ));
+    }
+
+    #[test]
+    fn should_saturate_gas_and_reject_an_overflowing_debit() {
+        for (storage_fee, processing_fee, archive_fee) in
+            [(u64::MAX, 1, 0), (u64::MAX, 0, 1), (1, u64::MAX - 1, 1)]
+        {
+            let fees = FeeResult {
+                storage_fee,
+                processing_fee,
+                archive_fee,
+                ..Default::default()
+            };
+            assert_eq!(fees.total_base_fee(), u64::MAX);
+            assert!(matches!(
+                fees.checked_total_fee(),
+                Err(ProtocolError::Overflow(_))
+            ));
+            if archive_fee != 0 {
+                assert!(matches!(
+                    fees.into_balance_change(make_id(1)),
+                    Err(ProtocolError::Overflow(_))
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn should_require_the_archive_fee_before_allowing_processing_debt() {
+        let id = make_id(1);
+        for (refund, expected) in [
+            (
+                0,
+                RemoveFromBalance {
+                    required_removed_balance: 120,
+                    desired_removed_balance: 170,
+                },
+            ),
+            (
+                110,
+                RemoveFromBalance {
+                    required_removed_balance: 10,
+                    desired_removed_balance: 60,
+                },
+            ),
+            (
+                130,
+                RemoveFromBalance {
+                    required_removed_balance: 0,
+                    desired_removed_balance: 40,
+                },
+            ),
+            (170, NoBalanceChange),
+            (180, AddToBalance(10)),
+        ] {
+            let fees = FeeResult {
+                storage_fee: 100,
+                processing_fee: 50,
+                archive_fee: 20,
+                fee_refunds: fee_refunds_for_identity(id, refund),
+                ..Default::default()
+            };
+            let balance = fees.into_balance_change(id).unwrap();
+            assert_eq!(balance.change(), &expected);
+            if refund == 0 {
+                assert!(balance.clone().fee_result_outcome::<FeeError>(119).is_err());
+                let paid = balance.fee_result_outcome::<FeeError>(120).unwrap();
+                assert_eq!((paid.archive_fee, paid.processing_fee), (20, 0));
+            }
+        }
+    }
+
+    #[test]
+    fn should_preserve_shipped_balance_changes_when_archive_fee_is_zero() {
+        // Frozen arithmetic, including the release build's wrapping addition.
+        fn shipped(storage: Credits, processing: Credits, refund: Credits) -> BalanceChange {
+            let desired = storage + processing;
+            match refund.cmp(&desired) {
+                Ordering::Less => RemoveFromBalance {
+                    required_removed_balance: storage.saturating_sub(refund),
+                    desired_removed_balance: desired - refund,
+                },
+                Ordering::Equal => NoBalanceChange,
+                Ordering::Greater => AddToBalance(refund - desired),
+            }
+        }
+        let id = make_id(1);
+        for (storage, processing) in [(0, 0), (100, 50), (0, u64::MAX), (100, u64::MAX / 2)] {
+            for refund in [0, 90, 99, 100, 120, 150, 180, u64::MAX] {
+                let mut fees = FeeResult::default_with_fees(storage, processing);
+                fees.fee_refunds = fee_refunds_for_identity(id, refund);
+                if processing == u64::MAX / 2 {
+                    fees.apply_user_fee_increase(u16::MAX);
+                    assert_eq!(fees.processing_fee, u64::MAX);
+                }
+                assert_eq!(
+                    fees.total_base_fee(),
+                    storage.saturating_add(fees.processing_fee)
+                );
+                if cfg!(debug_assertions) && storage.checked_add(fees.processing_fee).is_none() {
+                    continue;
+                }
+                let expected = shipped(storage, fees.processing_fee, refund);
+                assert_eq!(fees.into_balance_change(id).unwrap().change(), &expected);
+            }
+        }
     }
 }

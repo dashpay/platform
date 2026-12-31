@@ -17,8 +17,8 @@ The `tip` document type carries four properties (`recipient`, `amount`, `sentAt`
   "documentsSummable": "amount",
   "properties": {
     "recipient": { "type": "identifier", "position": 0 },
-    "amount":    { "type": "integer", "minimum": 1, "maximum": 4294967295, "position": 1 },
-    "sentAt":    { "type": "integer", "minimum": 0, "position": 2 },
+    "amount":    { "type": "u32", "minimum": 1, "maximum": 4294967295, "position": 1 },
+    "sentAt":    { "type": "u64", "minimum": 0, "position": 2 },
     "note":      { "type": "string", "maxLength": 280, "position": 3 }
   },
   "required": ["recipient", "amount", "sentAt"],
@@ -130,7 +130,7 @@ Proof-size numbers below come from the 100 000-row bench run on the `byRecipient
 | 5 | [`In` on `byRecipient`](#query-5--in-on-byrecipient) | `recipient IN ["recipient_000", "recipient_001"]` | O(k · log R) | 42.8 µs (k=2) / 1 720 µs (k=100) | **1 168 B** (k=2) / **12 064 B** (k=100) |
 | 6 | [`In` on `bySentAt` (RangeSummable)](#query-6--in-on-bysentat-rangesummable) | `sentAt IN [0, 1]` | O(k · log T) | 81.2 µs (k=2) / 2 008 µs (k=100) | **1 756 B** (k=2) / **9 784 B** (k=100) |
 | 7 | [Range Query (`AggregateSumOnRange`)](#query-7--range-query-aggregatesumonrange) | `sentAt > 50000` | O(log T) | 102.0 µs | **3 102 B** |
-| 8 | [Compound `==` + Range (`byRecipientTime`)](#query-8--compound-equal-plus-range-byrecipienttime) | `recipient == "recipient_050" AND sentAt > 50000` | O(log R + log T') | 91.3 µs | **2 657 B** |
+| 8 | [Compound `==` + Range (`byRecipientTime`)](#query-8--compound---range-byrecipienttime) | `recipient == "recipient_050" AND sentAt > 50000` | O(log R + log T') | 91.3 µs | **2 657 B** |
 | 9 | [Carrier-Aggregate (`In` + range)](#query-9--carrier-aggregate-in-plus-range) | `recipient IN [r000..r099] AND sentAt > 50000` (`group_by = [recipient]`) | O(k · log T') | 11 507.9 µs (k=100) | **169 064 B** (k=100) |
 
 **Timing methodology**: median of 5 iterations after one warmup, measured against the bench's 100 000-row fixture on a warmed rocksdb cache. The figures reflect the drive-layer `execute_document_sum_request` call (executor + grovedb proof generation, no network or tenderdash signature compose). Reproduce with `cargo bench -p drive --bench document_sum_worst_case -- --test`; grep `µs` from stderr.
@@ -1542,7 +1542,7 @@ sum_property = "amount"
 prove        = true
 ```
 
-This is the **carrier-aggregate sum** shape: an `In` clause on the index's prefix property combined with a range on its terminator, returning **one sum per resolved In-bucket** rather than a single aggregate across all matches. The `group_by = [recipient]` (not `[recipient, sentAt]`) routes through `SumMode::GroupByIn` — the routing table at [`mode_detection/v0/mod.rs`](https://github.com/dashpay/platform/blob/v4.0-dev/packages/rs-drive/src/query/drive_document_sum_query/mode_detection/v0/mod.rs) maps `(GroupByIn, In, range, prove) → RangeAggregateCarrierProof`, which is what the per-In-bucket aggregation needs. A `group_by = [recipient, sentAt]` (`GroupByCompound`) routes to `RangeDistinctProof` instead — per-`(in_key, range_key)` distinct walk, a different proof shape entirely. Sum analog of count's [Range-Countable group-by carrier-aggregate](./count-index-examples.md#range-countable-group-by-carrier-aggregate). The primitive landed in [grovedb PR #670](https://github.com/dashpay/grovedb/pull/670) (head `e98bab5f`); the verifier is [`GroveDb::verify_aggregate_sum_query_per_key`](https://github.com/dashpay/grovedb/blob/e98bab5f/grovedb/src/operations/proof/aggregate_sum/mod.rs).
+This is the **carrier-aggregate sum** shape: an `In` clause on the index's prefix property combined with a range on its terminator, returning **one sum per resolved In-bucket** rather than a single aggregate across all matches. The `group_by = [recipient]` (not `[recipient, sentAt]`) routes through `SumMode::GroupByIn` — the routing table at [`mode_detection/v0/mod.rs`](https://github.com/dashpay/platform/blob/v4.0-dev/packages/rs-drive/src/query/drive_document_sum_query/mode_detection/v0/mod.rs) maps `(GroupByIn, In, range, prove) → RangeAggregateCarrierProof`, which is what the per-In-bucket aggregation needs. A `group_by = [recipient, sentAt]` (`GroupByCompound`) routes to `RangeDistinctProof` instead — per-`(in_key, range_key)` distinct walk, a different proof shape entirely. Sum analog of count's [Range-Countable group-by carrier-aggregate](./count-index-group-by-examples.md#g7--carrier-in--range-grouped-by-brand). The primitive landed in [grovedb PR #670](https://github.com/dashpay/grovedb/pull/670) (head `e98bab5f`); the verifier is [`GroveDb::verify_aggregate_sum_query_per_key`](https://github.com/dashpay/grovedb/blob/e98bab5f/grovedb/src/operations/proof/aggregate_sum/mod.rs).
 
 **Path query** (carrier-style: outer Query enumerates the In branches, subquery descends through the terminator's `AggregateSumOnRange`):
 
@@ -2022,4 +2022,4 @@ The split is structurally the same as count's — single value-tree lookups for 
 
 The full SUM surface is wired end-to-end: primary-key total ([Query 1](#query-1--unfiltered-total-sum)), point-lookup, In-fan-out, `AggregateSumOnRange` on both top-level and compound indexes, and the carrier-aggregate primitive. All nine queries verify against the shared root hash `95aa7470…71b6`.
 
-A [Sum Index Group By Examples](./sum-index-group-by-examples.md) sibling chapter is queued mirroring the count `GROUP BY` chapter — the `byRecipient` index supports both per-recipient and group-by-recipient semantics, and the bench's `report_group_by_matrix` already publishes the full matrix (visible inline in `bench -- --test` output under `[matrix]`).
+There is no sum chapter that mirrors the [count `GROUP BY` chapter](./count-index-group-by-examples.md) yet. The `byRecipient` index supports both per-recipient and group-by-recipient semantics, and the bench's `report_group_by_matrix` already publishes the full matrix (visible inline in `bench -- --test` output under `[matrix]`).

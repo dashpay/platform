@@ -8,7 +8,7 @@ pub const DATA_CONTRACT_SCHEMA_URI_V1: &str =
 
 pub const PROPERTY_SCHEMA: &str = "$schema";
 
-const SYSTEM_GENERATED_FIELDS: [&str; 9] = [
+pub(in crate::data_contract::document_type) const SYSTEM_GENERATED_FIELDS: [&str; 9] = [
     "$createdAt",
     "$updatedAt",
     "$transferredAt",

@@ -66,8 +66,8 @@ use dpp::consensus::state::data_trigger::DataTriggerError::{
   DataTriggerConditionError, DataTriggerExecutionError, DataTriggerInvalidResultError,
 };
 use wasm_bindgen::{JsError, JsValue};
-use dpp::consensus::basic::data_contract::{ContestedUniqueIndexOnMutableDocumentTypeError, DataContractCompiledMaxSizeExceededError, ContestedUniqueIndexWithUniqueIndexError, DataContractInvalidRequiredFieldsUpdateError, DataContractTokenConfigurationUpdateError, DecimalsOverLimitError, DuplicateKeywordsError, GroupExceedsMaxMembersError, GroupHasTooFewMembersError, GroupMemberHasPowerOfZeroError, GroupMemberHasPowerOverLimitError, GroupNonUnilateralMemberPowerHasLessThanRequiredPowerError, GroupPositionDoesNotExistError, GroupRequiredPowerIsInvalidError, GroupTotalPowerLessThanRequiredError, InvalidDescriptionLengthError, InvalidDocumentTypeRequiredSecurityLevelError, InvalidKeywordCharacterError, InvalidKeywordLengthError, InvalidTokenBaseSupplyError, InvalidTokenDistributionFunctionDivideByZeroError, InvalidTokenDistributionFunctionIncoherenceError, InvalidTokenDistributionFunctionInvalidParameterError, InvalidTokenDistributionFunctionInvalidParameterTupleError, InvalidTokenLanguageCodeError, InvalidTokenNameCharacterError, InvalidTokenNameLengthError, MainGroupIsNotDefinedError, NewTokensDestinationIdentityOptionRequiredError, NonContiguousContractGroupPositionsError, NonContiguousContractTokenPositionsError, PreProgrammedDistributionAmountOverLimitError, NonTransferableTokenPaymentMustBurnError, NonTransferableTokenShieldedPoolError, NonTransferableTokenTradeableError, RedundantDocumentPaidForByTokenWithContractId, TokenPaymentByBurningOnlyAllowedOnInternalTokenError, TokenShieldedPoolIncompatibleRulesError, TooManyKeywordsError, UnknownDocumentActionTokenEffectError, UnknownDocumentCreationRestrictionModeError, UnknownGasFeesPaidByError, UnknownSecurityLevelError, UnknownStorageKeyRequirementsError, UnknownTradeModeError, UnknownTransferableTypeError};
-use dpp::consensus::basic::document::{ContestedDocumentsTemporarilyNotAllowedError, DocumentCreationNotAllowedError, DocumentFieldMaxSizeExceededError, DocumentPropertyConstraintViolatedError, DocumentPropertyMaxBytesExceededError, DocumentPropertyNotDistinctError, DocumentPropertyNotGeneratedError, DocumentReferencePreimageInvalidError, DocumentTypePrivateError, InvalidEncryptedPropertyShapeError, MaxDocumentsTransitionsExceededError, MissingPositionsInDocumentTypePropertiesError};
+use dpp::consensus::basic::data_contract::{ContestedUniqueIndexOnMutableDocumentTypeError, InvalidDocumentTypeDefinitionError, DataContractCompiledMaxSizeExceededError, DataContractExpandedDefinitionsSizeExceededError, DataContractMaxSerializedSizeExceededError, ContestedUniqueIndexWithUniqueIndexError, DataContractInvalidRequiredFieldsUpdateError, DataContractTokenConfigurationUpdateError, DecimalsOverLimitError, DuplicateKeywordsError, GroupExceedsMaxMembersError, GroupHasTooFewMembersError, GroupMemberHasPowerOfZeroError, GroupMemberHasPowerOverLimitError, GroupNonUnilateralMemberPowerHasLessThanRequiredPowerError, GroupPositionDoesNotExistError, GroupRequiredPowerIsInvalidError, GroupTotalPowerLessThanRequiredError, InvalidDescriptionLengthError, InvalidDocumentTypeRequiredSecurityLevelError, InvalidKeywordCharacterError, InvalidKeywordLengthError, InvalidTokenBaseSupplyError, InvalidTokenDistributionFunctionDivideByZeroError, InvalidTokenDistributionFunctionIncoherenceError, InvalidTokenDistributionFunctionInvalidParameterError, InvalidTokenDistributionFunctionInvalidParameterTupleError, InvalidTokenLanguageCodeError, InvalidTokenNameCharacterError, InvalidTokenNameLengthError, MainGroupIsNotDefinedError, NewTokensDestinationIdentityOptionRequiredError, NonContiguousContractGroupPositionsError, NonContiguousContractTokenPositionsError, PreProgrammedDistributionAmountOverLimitError, NonTransferableTokenPaymentMustBurnError, NonTransferableTokenShieldedPoolError, NonTransferableTokenTradeableError, RedundantDocumentPaidForByTokenWithContractId, TokenPaymentByBurningOnlyAllowedOnInternalTokenError, TokenShieldedPoolIncompatibleRulesError, TooManyKeywordsError, UnknownDocumentActionTokenEffectError, UnknownDocumentCreationRestrictionModeError, UnknownGasFeesPaidByError, UnknownSecurityLevelError, UnknownStorageKeyRequirementsError, UnknownTradeModeError, UnknownTransferableTypeError};
+use dpp::consensus::basic::document::{ContestedDocumentsTemporarilyNotAllowedError, DocumentCreationNotAllowedError, DocumentFieldMaxSizeExceededError, DocumentGeneratedPropertiesTooLargeError, DocumentPatternMatchFeeLimitExceededError, DocumentPropertyConstraintViolatedError, DocumentPropertyMaxBytesExceededError, DocumentPropertyNotDistinctError, DocumentPropertyNotGeneratedError, DocumentReferencePreimageInvalidError, DocumentTypePrivateError, InvalidEncryptedPropertyShapeError, MaxDocumentsTransitionsExceededError, MissingPositionsInDocumentTypePropertiesError};
 use dpp::consensus::basic::group::GroupActionNotAllowedOnTransitionError;
 use dpp::consensus::basic::identity::{DataContractBoundsNotPresentError, DisablingKeyIdAlsoBeingAddedInSameTransitionError, InvalidIdentityCreditWithdrawalTransitionAmountError, InvalidIdentityUpdateTransitionDisableKeysError, InvalidIdentityUpdateTransitionEmptyError, InvalidKeyPurposeForContractBoundsError, TooManyMasterPublicKeyError, WithdrawalOutputScriptNotAllowedWhenSigningWithOwnerKeyError};
 use dpp::consensus::basic::overflow_error::OverflowError;
@@ -83,12 +83,19 @@ use dpp::consensus::state::document::referenced_document_requirement_not_met_err
 use dpp::consensus::state::document::referenced_document_removed_error::ReferencedDocumentRemovedError;
 use dpp::consensus::state::document::referenced_document_type_moderated_error::ReferencedDocumentTypeModeratedError;
 use dpp::consensus::state::document::referenced_document_type_index_only_error::ReferencedDocumentTypeIndexOnlyError;
+use dpp::consensus::state::document::document_references_too_many_contracts_error::DocumentReferencesTooManyContractsError;
 use dpp::consensus::state::document::referenced_document_type_private_error::ReferencedDocumentTypePrivateError;
 use dpp::consensus::state::document::referenced_document_type_requirement_not_met_error::ReferencedDocumentTypeRequirementNotMetError;
 use dpp::consensus::state::document::document_type_not_private_error::DocumentTypeNotPrivateError;
+use dpp::consensus::state::document::document_sum_overflow_error::DocumentSumOverflowError;
+use dpp::consensus::state::document::private_document_bucket_not_found_error::PrivateDocumentBucketNotFoundError;
+use dpp::consensus::state::document::document_action_not_permitted_error::DocumentActionNotPermittedError;
 use dpp::consensus::state::document::private_document_entry_size_mismatch_error::PrivateDocumentEntrySizeMismatchError;
 use dpp::consensus::basic::document::{
-    DuplicatePrivateDocumentEntryError, InvalidPrivateDocumentEntryCountError,
+    BatchDocumentEraseError, BatchMintMissingRecipientError, MultipleBatchShieldedBundlesError,
+    NonIncreasingBatchNonceError,
+    DuplicatePrivateDocumentEntryError, DuplicatePrivateDocumentTargetError,
+    InvalidPrivateDocumentEntryCountError, InvalidPrivateDocumentTargetCountError,
     InvalidPrivateDocumentEntrySizeError,
 };
 use dpp::consensus::state::document::document_delete_constraint_violated_error::DocumentDeleteConstraintViolatedError;
@@ -111,7 +118,9 @@ use dpp::consensus::basic::contract_moderation::{
     ContractModerationReasonTooLongError, InvalidContractModerationDocumentFieldsError,
     InvalidContractModerationReasonDocumentsError, ContractModerationSelfTargetError,
     DocumentActionFeesWithoutModerationError,
-    InvalidContractModerationConfigError,
+    FeeSharePurchaseFromOurselfError, FeeShareTransferToOurselfError,
+    InvalidContractFeeSharesError, InvalidContractModerationConfigError,
+    InvalidFeeShareAgreedPriceError, InvalidFeeShareAmountError, InvalidFeeSharePriceError,
 };
 use dpp::consensus::basic::moderation_charter::{
     ModerationCharterMalformedFieldError, ModerationCharterRewardSplitNotOneHundredError,
@@ -128,7 +137,10 @@ use dpp::consensus::state::contract_moderation::{
     SettledDeletionNotRestorableError,
     ContractModerationNotEnabledError, ContractModerationTargetNotAllowedError,
     ContractModerationCounterpartyBarredError, ContractModerationTargetNotFoundError,
-    ContractModeratorIdentityNotFoundError,
+    ContractModeratorIdentityNotFoundError, ContractFeeShareIdentityNotFoundError,
+    ContractFeeSharesLockedError, ContractFeeSharesNotDeclaredError,
+    FeeShareHoldingInsufficientError, FeeSharesNotReleasedError,
+    FeeShareOfferInsufficientError, FeeShareOfferNotFoundError, FeeSharePurchasePriceTooLowError,
     ContractSuspensionNotInFutureError,
     ContractUserAlreadyBannedError, ContractUserBannedError, ContractUserNotBannedError,
     ContractUserNotSuspendedError, ContractUserNotWarnedError, ContractUserSuspendedError,
@@ -146,12 +158,18 @@ use dpp::consensus::state::group::{GroupActionAlreadyCompletedError, GroupAction
 use dpp::consensus::state::identity::identity_for_token_configuration_not_found_error::IdentityInTokenConfigurationNotFoundError;
 use dpp::consensus::state::identity::identity_public_key_already_exists_for_unique_contract_bounds_error::IdentityPublicKeyAlreadyExistsForUniqueContractBoundsError;
 use dpp::consensus::basic::identity::{
-    IdentityKeyLimitsUpdateEmptyError, IdentityPublicKeyLimitsNotAllowedError,
+    ClassicalIdentityPublicKeyNotAllowedError, IdentityKeyLimitsUpdateEmptyError,
+    IdentityPublicKeyLimitsNotAllowedError,
     IdentityPublicKeyLimitsNotAllowedInShieldedIdentityCreationError,
+    IdentityPublicKeyTypeNotAllowedForMasterError, IdentityPublicKeyTypeNotAllowedForPurposeError,
     InvalidIdentityPublicKeyBudgetError,
+    TemporaryIdentityPublicKeyBudgetError,
 };
 use dpp::consensus::signature::{
-    PublicKeyBudgetExhaustedError, PublicKeyExpiredError,
+    BasicECDSAP384Error, BasicMLDSA44Error, BasicMLDSAECDSAP384Error, BasicMLDSAError,
+    BasicSLHDSAError,
+    PublicKeyBudgetExhaustedError,
+    PublicKeyExpiredError,
     PublicKeyWithLimitsCannotSignDataContractTransitionError,
     PublicKeyWithLimitsCannotUpdateKeyLimitsError,
 };
@@ -166,7 +184,7 @@ use dpp::consensus::state::identity::no_transfer_key_for_core_withdrawal_availab
 use dpp::consensus::state::identity::RecipientIdentityDoesNotExistError;
 use dpp::consensus::state::prefunded_specialized_balances::prefunded_specialized_balance_insufficient_error::PrefundedSpecializedBalanceInsufficientError;
 use dpp::consensus::state::prefunded_specialized_balances::prefunded_specialized_balance_not_found_error::PrefundedSpecializedBalanceNotFoundError;
-use dpp::consensus::state::token::{IdentityDoesNotHaveEnoughTokenBalanceError, IdentityTokenAccountNotFrozenError, IdentityTokenAccountFrozenError, TokenIsPausedError, IdentityTokenAccountAlreadyFrozenError, UnauthorizedTokenActionError, TokenSettingMaxSupplyToLessThanCurrentSupplyError, TokenMintPastMaxSupplyError, NewTokensDestinationIdentityDoesNotExistError, NewAuthorizedActionTakerIdentityDoesNotExistError, NewAuthorizedActionTakerGroupDoesNotExistError, NewAuthorizedActionTakerMainGroupNotSetError, InvalidGroupPositionError, TokenAlreadyPausedError, TokenNotPausedError, InvalidTokenClaimPropertyMismatch, InvalidTokenClaimNoCurrentRewards, InvalidTokenClaimWrongClaimant, TokenTransferRecipientIdentityNotExistError, PreProgrammedDistributionTimestampInPastError, IdentityHasNotAgreedToPayRequiredTokenAmountError, RequiredTokenPaymentInfoNotSetError, IdentityTryingToPayWithWrongTokenError, TokenDirectPurchaseUserPriceTooLow, TokenAmountUnderMinimumSaleAmount, TokenNotForDirectSale, InvalidTokenPositionStateError, TokenOncePerIdentityDistributionAlreadyClaimedError, TokenShieldedPoolNotEnabledError, TokenShieldedPaymentAmountMismatchError, TokenShieldedPaymentNotRequiredError, TokenNotTransferableError, GasFeesPaidByNotAllowedError, InconsistentGasFeesPaidByInBatchError};
+use dpp::consensus::state::token::{TokenClaimToPoolAmountMismatchError, IdentityDoesNotHaveEnoughTokenBalanceError, IdentityTokenAccountNotFrozenError, IdentityTokenAccountFrozenError, TokenIsPausedError, IdentityTokenAccountAlreadyFrozenError, UnauthorizedTokenActionError, TokenSettingMaxSupplyToLessThanCurrentSupplyError, TokenMintPastMaxSupplyError, NewTokensDestinationIdentityDoesNotExistError, NewAuthorizedActionTakerIdentityDoesNotExistError, NewAuthorizedActionTakerGroupDoesNotExistError, NewAuthorizedActionTakerMainGroupNotSetError, InvalidGroupPositionError, TokenAlreadyPausedError, TokenNotPausedError, InvalidTokenClaimPropertyMismatch, InvalidTokenClaimNoCurrentRewards, InvalidTokenClaimWrongClaimant, TokenTransferRecipientIdentityNotExistError, PreProgrammedDistributionTimestampInPastError, IdentityHasNotAgreedToPayRequiredTokenAmountError, RequiredTokenPaymentInfoNotSetError, IdentityTryingToPayWithWrongTokenError, TokenDirectPurchaseUserPriceTooLow, TokenAmountUnderMinimumSaleAmount, TokenNotForDirectSale, InvalidTokenPositionStateError, TokenOncePerIdentityDistributionAlreadyClaimedError, TokenShieldedPoolNotEnabledError, TokenShieldedPaymentAmountMismatchError, TokenShieldedPaymentNotRequiredError, TokenNotTransferableError, GasFeesPaidByNotAllowedError, InconsistentGasFeesPaidByInBatchError};
 use dpp::consensus::state::address_funds::{AddressDoesNotExistError, AddressInvalidNonceError, AddressNotEnoughFundsError, AddressesNotEnoughFundsError};
 use dpp::consensus::state::document::referenced_document_type_deletable_error::ReferencedDocumentTypeDeletableError;
 use dpp::consensus::state::document::referenced_document_type_not_deletable_error::ReferencedDocumentTypeNotDeletableError;
@@ -176,6 +194,7 @@ use dpp::consensus::state::document::referenced_document_property_agreement_inva
 use dpp::consensus::state::document::referenced_document_property_mismatch_error::ReferencedDocumentPropertyMismatchError;
 use dpp::consensus::state::document::document_immutable_property_changed_error::DocumentImmutablePropertyChangedError;
 use dpp::consensus::state::identity::gas_sponsor_insufficient_balance_error::GasSponsorInsufficientBalanceError;
+use dpp::consensus::state::identity::temporary_identity_public_key_limit_exceeded_error::TemporaryIdentityPublicKeyLimitExceededError;
 use dpp::consensus::state::document::document_action_fee_agreement_mismatch_error::DocumentActionFeeAgreementMismatchError;
 use dpp::consensus::state::document::document_action_fee_moderators_share_mismatch_error::DocumentActionFeeModeratorsShareMismatchError;
 use dpp::consensus::state::document::document_expired_error::DocumentExpiredError;
@@ -188,7 +207,7 @@ use dpp::consensus::state::shielded::insufficient_shielded_fee_error::Insufficie
 use dpp::consensus::state::shielded::invalid_anchor_error::InvalidAnchorError;
 use dpp::consensus::state::shielded::invalid_shielded_proof_error::InvalidShieldedProofError;
 use dpp::consensus::state::shielded::nullifier_already_spent_error::NullifierAlreadySpentError;
-use dpp::consensus::basic::state_transition::{StateTransitionNotActiveError, TransitionOverMaxInputsError, TransitionOverMaxOutputsError, InputWitnessCountMismatchError, TransitionNoInputsError, TransitionNoOutputsError, FeeStrategyEmptyError, FeeStrategyDuplicateError, FeeStrategyIndexOutOfBoundsError, FeeStrategyTooManyStepsError, InputBelowMinimumError, OutputBelowMinimumError, InputOutputBalanceMismatchError, OutputsNotGreaterThanInputsError, WithdrawalBalanceMismatchError, InsufficientFundingAmountError, InputsNotLessThanOutputsError, OutputAddressAlsoInputError, InvalidRemainderOutputCountError, WithdrawalBelowMinAmountError, ShieldedNoActionsError, ShieldedTooManyActionsError, ShieldedEmptyProofError, ShieldedZeroAnchorError, ShieldedInvalidValueBalanceError, ShieldedEncryptedNoteSizeMismatchError, ShieldedImplicitFeeCapExceededError, ShieldedInvalidDenominationError};
+use dpp::consensus::basic::state_transition::{DeprecatedPlatformAddressTypeError, StateTransitionNotActiveError, TransitionOverMaxInputsError, TransitionOverMaxOutputsError, InputWitnessCountMismatchError, TransitionNoInputsError, TransitionNoOutputsError, FeeStrategyEmptyError, FeeStrategyDuplicateError, FeeStrategyIndexOutOfBoundsError, FeeStrategyTooManyStepsError, InputBelowMinimumError, OutputBelowMinimumError, InputOutputBalanceMismatchError, OutputsNotGreaterThanInputsError, WithdrawalBalanceMismatchError, InsufficientFundingAmountError, InputsNotLessThanOutputsError, OutputAddressAlsoInputError, InvalidRemainderOutputCountError, WithdrawalBelowMinAmountError, ShieldedNoActionsError, ShieldedTooManyActionsError, ShieldedEmptyProofError, ShieldedZeroAnchorError, ShieldedInvalidValueBalanceError, ShieldedEncryptedNoteSizeMismatchError, ShieldedImplicitFeeCapExceededError, ShieldedInvalidDenominationError};
 use dpp::consensus::state::document::referenced_contract_requirement_not_met_error::ReferencedContractRequirementNotMetError;
 use dpp::consensus::state::document::referenced_identity_key_requirement_not_met_error::ReferencedIdentityKeyRequirementNotMetError;
 use dpp::consensus::state::document::referenced_document_lookup_invalid_error::ReferencedDocumentLookupInvalidError;
@@ -203,6 +222,14 @@ use dpp::consensus::state::voting::vote_choice_not_allowed_for_vote_poll_error::
 use dpp::consensus::state::voting::vote_poll_not_found_error::VotePollNotFoundError;
 use dpp::consensus::state::voting::yes_no_vote_poll_not_available_for_voting_error::YesNoVotePollNotAvailableForVotingError;
 use dpp::consensus::state::decision_proposal::DecisionProposalEndDateOutOfRangeError;
+use dpp::consensus::state::emergency_switch::state_transition_refused_by_emergency_switch_error::StateTransitionRefusedByEmergencySwitchError;
+use dpp::consensus::state::emergency_switch::emergency_switch_does_not_exist_error::EmergencySwitchDoesNotExistError;
+use dpp::consensus::state::emergency_switch::emergency_switch_voter_not_evonode_error::EmergencySwitchVoterNotEvonodeError;
+use dpp::consensus::state::emergency_switch::emergency_switch_flip_unchanged_error::EmergencySwitchFlipUnchangedError;
+use dpp::consensus::state::emergency_switch::emergency_switch_flip_change_limit_reached_error::EmergencySwitchFlipChangeLimitReachedError;
+use dpp::consensus::state::emergency_switch::emergency_switch_flip_withdrawal_while_paused_error::EmergencySwitchFlipWithdrawalWhilePausedError;
+use dpp::consensus::state::emergency_switch::emergency_switch_already_off_error::EmergencySwitchAlreadyOffError;
+use dpp::consensus::state::withdrawal::large_withdrawal_total_credits_too_low_error::LargeWithdrawalTotalCreditsTooLowError;
 use dpp::consensus::basic::decision_proposal::{
     DecisionProposalFundMismatchError, InvalidDecisionProposalRuleError,
 };
@@ -538,6 +565,9 @@ pub fn from_state_error(state_error: &StateError) -> JsValue {
         StateError::TokenShieldedPaymentNotRequiredError(e) => {
             generic_consensus_error!(TokenShieldedPaymentNotRequiredError, e).into()
         }
+        StateError::TokenClaimToPoolAmountMismatchError(e) => {
+            generic_consensus_error!(TokenClaimToPoolAmountMismatchError, e).into()
+        }
         StateError::TokenNotTransferableError(e) => {
             generic_consensus_error!(TokenNotTransferableError, e).into()
         }
@@ -657,6 +687,9 @@ pub fn from_state_error(state_error: &StateError) -> JsValue {
         StateError::GasSponsorInsufficientBalanceError(e) => {
             generic_consensus_error!(GasSponsorInsufficientBalanceError, e).into()
         }
+        StateError::TemporaryIdentityPublicKeyLimitExceededError(e) => {
+            generic_consensus_error!(TemporaryIdentityPublicKeyLimitExceededError, e).into()
+        }
         StateError::ContractModerationNotEnabledError(e) => {
             generic_consensus_error!(ContractModerationNotEnabledError, e).into()
         }
@@ -689,6 +722,30 @@ pub fn from_state_error(state_error: &StateError) -> JsValue {
         }
         StateError::ContractModeratorIdentityNotFoundError(e) => {
             generic_consensus_error!(ContractModeratorIdentityNotFoundError, e).into()
+        }
+        StateError::ContractFeeShareIdentityNotFoundError(e) => {
+            generic_consensus_error!(ContractFeeShareIdentityNotFoundError, e).into()
+        }
+        StateError::ContractFeeSharesNotDeclaredError(e) => {
+            generic_consensus_error!(ContractFeeSharesNotDeclaredError, e).into()
+        }
+        StateError::FeeShareHoldingInsufficientError(e) => {
+            generic_consensus_error!(FeeShareHoldingInsufficientError, e).into()
+        }
+        StateError::ContractFeeSharesLockedError(e) => {
+            generic_consensus_error!(ContractFeeSharesLockedError, e).into()
+        }
+        StateError::FeeSharesNotReleasedError(e) => {
+            generic_consensus_error!(FeeSharesNotReleasedError, e).into()
+        }
+        StateError::FeeShareOfferNotFoundError(e) => {
+            generic_consensus_error!(FeeShareOfferNotFoundError, e).into()
+        }
+        StateError::FeeShareOfferInsufficientError(e) => {
+            generic_consensus_error!(FeeShareOfferInsufficientError, e).into()
+        }
+        StateError::FeeSharePurchasePriceTooLowError(e) => {
+            generic_consensus_error!(FeeSharePurchasePriceTooLowError, e).into()
         }
         StateError::ContractModerationCounterpartyBarredError(e) => {
             generic_consensus_error!(ContractModerationCounterpartyBarredError, e).into()
@@ -828,6 +885,9 @@ pub fn from_state_error(state_error: &StateError) -> JsValue {
         StateError::DecisionProposalEndDateOutOfRangeError(e) => {
             generic_consensus_error!(DecisionProposalEndDateOutOfRangeError, e).into()
         }
+        StateError::DocumentReferencesTooManyContractsError(e) => {
+            generic_consensus_error!(DocumentReferencesTooManyContractsError, e).into()
+        }
         StateError::ReferencedDocumentTypePrivateError(e) => {
             generic_consensus_error!(ReferencedDocumentTypePrivateError, e).into()
         }
@@ -839,6 +899,39 @@ pub fn from_state_error(state_error: &StateError) -> JsValue {
         }
         StateError::ReferencedDocumentTypeRequirementNotMetError(e) => {
             generic_consensus_error!(ReferencedDocumentTypeRequirementNotMetError, e).into()
+        }
+        StateError::DocumentSumOverflowError(e) => {
+            generic_consensus_error!(DocumentSumOverflowError, e).into()
+        }
+        StateError::DocumentActionNotPermittedError(e) => {
+            generic_consensus_error!(DocumentActionNotPermittedError, e).into()
+        }
+        StateError::StateTransitionRefusedByEmergencySwitchError(e) => {
+            generic_consensus_error!(StateTransitionRefusedByEmergencySwitchError, e).into()
+        }
+        StateError::EmergencySwitchDoesNotExistError(e) => {
+            generic_consensus_error!(EmergencySwitchDoesNotExistError, e).into()
+        }
+        StateError::EmergencySwitchVoterNotEvonodeError(e) => {
+            generic_consensus_error!(EmergencySwitchVoterNotEvonodeError, e).into()
+        }
+        StateError::EmergencySwitchFlipUnchangedError(e) => {
+            generic_consensus_error!(EmergencySwitchFlipUnchangedError, e).into()
+        }
+        StateError::EmergencySwitchFlipChangeLimitReachedError(e) => {
+            generic_consensus_error!(EmergencySwitchFlipChangeLimitReachedError, e).into()
+        }
+        StateError::EmergencySwitchFlipWithdrawalWhilePausedError(e) => {
+            generic_consensus_error!(EmergencySwitchFlipWithdrawalWhilePausedError, e).into()
+        }
+        StateError::EmergencySwitchAlreadyOffError(e) => {
+            generic_consensus_error!(EmergencySwitchAlreadyOffError, e).into()
+        }
+        StateError::LargeWithdrawalTotalCreditsTooLowError(e) => {
+            generic_consensus_error!(LargeWithdrawalTotalCreditsTooLowError, e).into()
+        }
+        StateError::PrivateDocumentBucketNotFoundError(e) => {
+            generic_consensus_error!(PrivateDocumentBucketNotFoundError, e).into()
         }
     }
 }
@@ -1441,6 +1534,24 @@ fn from_basic_error(basic_error: &BasicError) -> JsValue {
         BasicError::InvalidContractModerationDocumentFieldsError(e) => {
             generic_consensus_error!(InvalidContractModerationDocumentFieldsError, e).into()
         }
+        BasicError::InvalidContractFeeSharesError(e) => {
+            generic_consensus_error!(InvalidContractFeeSharesError, e).into()
+        }
+        BasicError::InvalidFeeShareAmountError(e) => {
+            generic_consensus_error!(InvalidFeeShareAmountError, e).into()
+        }
+        BasicError::FeeShareTransferToOurselfError(e) => {
+            generic_consensus_error!(FeeShareTransferToOurselfError, e).into()
+        }
+        BasicError::InvalidFeeSharePriceError(e) => {
+            generic_consensus_error!(InvalidFeeSharePriceError, e).into()
+        }
+        BasicError::InvalidFeeShareAgreedPriceError(e) => {
+            generic_consensus_error!(InvalidFeeShareAgreedPriceError, e).into()
+        }
+        BasicError::FeeSharePurchaseFromOurselfError(e) => {
+            generic_consensus_error!(FeeSharePurchaseFromOurselfError, e).into()
+        }
         BasicError::DocumentReferencePreimageInvalidError(e) => {
             generic_consensus_error!(DocumentReferencePreimageInvalidError, e).into()
         }
@@ -1476,6 +1587,57 @@ fn from_basic_error(basic_error: &BasicError) -> JsValue {
         }
         BasicError::DuplicatePrivateDocumentEntryError(e) => {
             generic_consensus_error!(DuplicatePrivateDocumentEntryError, e).into()
+        }
+        BasicError::IdentityPublicKeyTypeNotAllowedForPurposeError(e) => {
+            generic_consensus_error!(IdentityPublicKeyTypeNotAllowedForPurposeError, e).into()
+        }
+        BasicError::InvalidDocumentTypeDefinitionError(e) => {
+            generic_consensus_error!(InvalidDocumentTypeDefinitionError, e).into()
+        }
+        BasicError::DataContractMaxSerializedSizeExceededError(e) => {
+            generic_consensus_error!(DataContractMaxSerializedSizeExceededError, e).into()
+        }
+        BasicError::DataContractExpandedDefinitionsSizeExceededError(e) => {
+            generic_consensus_error!(DataContractExpandedDefinitionsSizeExceededError, e).into()
+        }
+        BasicError::DeprecatedPlatformAddressTypeError(e) => {
+            generic_consensus_error!(DeprecatedPlatformAddressTypeError, e).into()
+        }
+        BasicError::ClassicalIdentityPublicKeyNotAllowedError(e) => {
+            generic_consensus_error!(ClassicalIdentityPublicKeyNotAllowedError, e).into()
+        }
+        BasicError::TemporaryIdentityPublicKeyBudgetError(e) => {
+            generic_consensus_error!(TemporaryIdentityPublicKeyBudgetError, e).into()
+        }
+        BasicError::InvalidPrivateDocumentTargetCountError(e) => {
+            generic_consensus_error!(InvalidPrivateDocumentTargetCountError, e).into()
+        }
+        BasicError::DuplicatePrivateDocumentTargetError(e) => {
+            generic_consensus_error!(DuplicatePrivateDocumentTargetError, e).into()
+        }
+        BasicError::DocumentGeneratedPropertiesTooLargeError(e) => {
+            generic_consensus_error!(DocumentGeneratedPropertiesTooLargeError, e).into()
+        }
+        BasicError::DocumentPatternMatchFeeLimitExceededError(e) => {
+            generic_consensus_error!(DocumentPatternMatchFeeLimitExceededError, e).into()
+        }
+        BasicError::IdentityPublicKeyTypeNotAllowedForMasterError(e) => generic_consensus_error!(
+            IdentityPublicKeyTypeNotAllowedForMasterError,
+            e,
+            public_key_id -> u32
+        )
+        .into(),
+        BasicError::NonIncreasingBatchNonceError(e) => {
+            generic_consensus_error!(NonIncreasingBatchNonceError, e, item_index -> u16).into()
+        }
+        BasicError::MultipleBatchShieldedBundlesError(e) => {
+            generic_consensus_error!(MultipleBatchShieldedBundlesError, e, item_index -> u16).into()
+        }
+        BasicError::BatchDocumentEraseError(e) => {
+            generic_consensus_error!(BatchDocumentEraseError, e, item_index -> u16).into()
+        }
+        BasicError::BatchMintMissingRecipientError(e) => {
+            generic_consensus_error!(BatchMintMissingRecipientError, e, item_index -> u16).into()
         }
     }
 }
@@ -1531,6 +1693,17 @@ fn from_signature_error(signature_error: &SignatureError) -> JsValue {
         SignatureError::PublicKeyWithLimitsCannotSignDataContractTransitionError(e) => {
             generic_consensus_error!(PublicKeyWithLimitsCannotSignDataContractTransitionError, e)
                 .into()
+        }
+        SignatureError::BasicMLDSAError(e) => generic_consensus_error!(BasicMLDSAError, e).into(),
+        SignatureError::BasicSLHDSAError(e) => generic_consensus_error!(BasicSLHDSAError, e).into(),
+        SignatureError::BasicECDSAP384Error(e) => {
+            generic_consensus_error!(BasicECDSAP384Error, e).into()
+        }
+        SignatureError::BasicMLDSA44Error(e) => {
+            generic_consensus_error!(BasicMLDSA44Error, e).into()
+        }
+        SignatureError::BasicMLDSAECDSAP384Error(e) => {
+            generic_consensus_error!(BasicMLDSAECDSAP384Error, e).into()
         }
     }
 }

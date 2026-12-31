@@ -1,5 +1,6 @@
 package org.dashfoundation.example.ui.contracts
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -10,7 +11,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -18,13 +18,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -32,15 +30,16 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavHostController
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.launch
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.ui.components.ErrorAlertDialog
 import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.components.LabeledContent
 import org.dashfoundation.example.ui.components.SubmitButton
+import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
 import org.dashfoundation.example.util.hexToBytes
 import org.dashfoundation.example.util.toHex
 
@@ -56,21 +55,23 @@ import org.dashfoundation.example.util.toHex
  * additionally offers pasteboard / QR / quick-token sources; those routes
  * live elsewhere (`QuickBasicTokenScreen`) — this screen covers the manual
  * JSON path, which is the one that exercises the create bridge directly.
+ * [ContractRegistrationViewModel] sends the registration and holds Register
+ * off after one whose outcome is unknown.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RegisterContractSourceScreen(
     identityIdHex: String,
     navController: NavHostController,
+    registration: ContractRegistrationViewModel = viewModel(),
 ) {
     val container = LocalAppContainer.current
-    val scope = rememberCoroutineScope()
 
     val identityId = remember(identityIdHex) { identityIdHex.hexToBytes() }
     val identityFlow = remember(identityIdHex) {
         container.database.identityDao().observeByIdentityId(identityId)
     }
-    val identity by identityFlow.collectAsStateWithLifecycle(initialValue = null)
+    val identity by identityFlow.collectEachAsStateWithLifecycle(initialValue = null)
 
     val manager by container.walletManagerStore.activeManager.collectAsStateWithLifecycle()
     val walletsMap by (
@@ -85,21 +86,24 @@ fun RegisterContractSourceScreen(
     var description by rememberSaveable { mutableStateOf("") }
 
     var error by remember { mutableStateOf<String?>(null) }
-    var isSubmitting by remember { mutableStateOf(false) }
-    var createdContractIdHex by remember { mutableStateOf<String?>(null) }
 
     // At least one of documents (non-"{}") or tokens must carry content —
     // mirrors the Swift "at least one schema" guard.
     val hasDocuments = documentsJson.trim().let { it.isNotEmpty() && it != "{}" }
     val hasTokens = tokensJson.trim().isNotEmpty()
-    val canSubmit = wallet != null && (hasDocuments || hasTokens) && !isSubmitting
+    val canSubmit = wallet != null && (hasDocuments || hasTokens) && registration.canSubmit
+
+    BackHandler(enabled = registration.isSubmitting) { }
 
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text("Register Contract") },
                 navigationIcon = {
-                    IconButton(onClick = { navController.popBackStack() }) {
+                    IconButton(
+                        onClick = { navController.popBackStack() },
+                        enabled = !registration.isSubmitting,
+                    ) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 },
@@ -178,7 +182,7 @@ fun RegisterContractSourceScreen(
 
             SubmitButton(
                 text = "Register",
-                isLoading = isSubmitting,
+                isLoading = registration.isSubmitting,
                 enabled = canSubmit,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -190,48 +194,28 @@ fun RegisterContractSourceScreen(
                     error = "Wallet is not loaded for this identity."
                     return@SubmitButton
                 }
-                isSubmitting = true
-                scope.launch {
-                    try {
-                        val contractId = w.dataContracts.create(
-                            ownerIdentityId = identityId,
-                            documentsSchemaJson = documentsJson.trim().ifEmpty { "{}" },
-                            tokensSchemaJson = tokensJson.trim().ifEmpty { null },
-                            keywordsJson = keywordsAsJsonArray(keywords),
-                            description = description.trim().ifEmpty { null },
-                            signerHandle = activeManager.signerHandle,
-                        )
-                        createdContractIdHex = contractId.toHex()
-                    } catch (t: Throwable) {
-                        error = t.message ?: "Failed to register the contract."
-                    } finally {
-                        isSubmitting = false
-                    }
+                registration.submit {
+                    w.dataContracts.create(
+                        ownerIdentityId = identityId,
+                        documentsSchemaJson = documentsJson.trim().ifEmpty { "{}" },
+                        tokensSchemaJson = tokensJson.trim().ifEmpty { null },
+                        keywordsJson = keywordsAsJsonArray(keywords),
+                        description = description.trim().ifEmpty { null },
+                        signerHandle = activeManager.signerHandle,
+                    )
                 }
             }
+            if (registration.isHeld) ContractRegistrationHold("registerContract.unconfirmedHold")
         }
     }
 
-    createdContractIdHex?.let { idHex ->
-        AlertDialog(
-            onDismissRequest = {
-                createdContractIdHex = null
-                navController.popBackStack()
-            },
-            title = { Text("Contract Registered") },
-            text = {
-                Text(
-                    "Contract id:\n$idHex",
-                    modifier = Modifier.testTag("registerContract.successId"),
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    createdContractIdHex = null
-                    navController.popBackStack()
-                }) { Text("Done") }
-            },
-        )
+    ContractRegistrationOutcomeDialog(
+        outcome = registration.outcome,
+        registeredTitle = "Contract Registered",
+        tagPrefix = "registerContract",
+    ) { registered ->
+        registration.dismissOutcome()
+        if (registered) navController.popBackStack()
     }
 
     ErrorAlertDialog(message = error, onDismiss = { error = null })

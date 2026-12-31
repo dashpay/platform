@@ -6,21 +6,26 @@
 
 #![allow(clippy::missing_safety_doc)]
 
-use crate::support::{guard, take_pwffi_error, throw_sdk_exception};
-use jni::objects::{JByteArray, JClass, JString};
+use crate::support::{
+    guard, paid_jstring, read_jcstring, take_pwffi_error, throw_handback_failure,
+    throw_sdk_exception, JCStringError,
+};
+use crate::wait_result::{wanted_into, WaitResultOut};
+use jni::objects::{JByteArray, JClass, JObjectArray, JString};
 use jni::sys::{jboolean, jint, jlong, jlongArray, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 use platform_wallet_ffi::dpns_marketplace::{
     DpnsMarketplaceNameFFI, DpnsMarketplaceSyncSummaryFFI, DpnsNameHistoryEventFFI,
     DpnsNameStateRowFFI,
 };
+use platform_wallet_ffi::error::PlatformWalletFFIResultCode;
 use platform_wallet_ffi::handle::Handle;
 use rs_sdk_ffi::SignerHandle;
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
 use std::ptr;
 
-fn read_id32(env: &mut JNIEnv, arr: &JByteArray, field: &str) -> Option<[u8; 32]> {
+pub(crate) fn read_id32(env: &mut JNIEnv, arr: &JByteArray, field: &str) -> Option<[u8; 32]> {
     if arr.is_null() {
         throw_sdk_exception(env, 1, &format!("{field} must not be null"));
         return None;
@@ -46,16 +51,20 @@ fn read_optional_id32(
     read_id32(env, arr, field).map(Some).ok_or(())
 }
 
-fn read_cstring(env: &mut JNIEnv, value: &JString, field: &str) -> Option<CString> {
+pub(crate) fn read_cstring(env: &mut JNIEnv, value: &JString, field: &str) -> Option<CString> {
     if value.is_null() {
         throw_sdk_exception(env, 1, &format!("{field} must not be null"));
         return None;
     }
-    let value: String = env.get_string(value).ok()?.into();
-    match CString::new(value) {
+    match read_jcstring(env, value) {
         Ok(value) => Some(value),
-        Err(_) => {
+        Err(JCStringError::InteriorNul) => {
             throw_sdk_exception(env, 1, &format!("{field} must not contain NUL"));
+            None
+        }
+        Err(e) => {
+            let _ = env.exception_clear();
+            throw_sdk_exception(env, 1, &format!("{field} {e}"));
             None
         }
     }
@@ -88,7 +97,7 @@ fn json_string(value: &str) -> String {
     out
 }
 
-fn hex32(value: &[u8; 32]) -> String {
+pub(crate) fn hex32(value: &[u8; 32]) -> String {
     value.iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -100,7 +109,7 @@ unsafe fn cstr(value: *const c_char) -> String {
     }
 }
 
-fn new_jstring(env: &mut JNIEnv, value: String) -> jstring {
+pub(crate) fn new_jstring(env: &mut JNIEnv, value: String) -> jstring {
     env.new_string(value)
         .map(|value| value.into_raw())
         .unwrap_or(ptr::null_mut())
@@ -348,7 +357,11 @@ fn trade(
     name: &JString,
     amount_or_recipient: TradeArgument<'_>,
     signer_handle: jlong,
+    wait_result_out: &JObjectArray,
 ) -> jstring {
+    let Some(wanted) = wanted_into(env, wait_result_out) else {
+        return ptr::null_mut();
+    };
     let Some(identity_id) = read_id32(env, identity_id, "identityId") else {
         return ptr::null_mut();
     };
@@ -360,53 +373,72 @@ fn trade(
         return ptr::null_mut();
     }
     let mut out: *mut DpnsMarketplaceNameFFI = ptr::null_mut();
+    let mut evidence = WaitResultOut::wallet();
     let result = unsafe {
         match amount_or_recipient {
             TradeArgument::Price(price) => {
-                platform_wallet_ffi::platform_wallet_dpns_set_name_price(
+                platform_wallet_ffi::platform_wallet_dpns_set_name_price_with_wait_result(
                     wallet_handle as Handle,
                     identity_id.as_ptr(),
                     name.as_ptr(),
                     price,
                     signer_handle as *mut SignerHandle,
                     &mut out,
+                    evidence.slot(wanted),
                 )
             }
-            TradeArgument::Delist => platform_wallet_ffi::platform_wallet_dpns_delist_name(
-                wallet_handle as Handle,
-                identity_id.as_ptr(),
-                name.as_ptr(),
-                signer_handle as *mut SignerHandle,
-                &mut out,
-            ),
+            TradeArgument::Delist => {
+                platform_wallet_ffi::platform_wallet_dpns_delist_name_with_wait_result(
+                    wallet_handle as Handle,
+                    identity_id.as_ptr(),
+                    name.as_ptr(),
+                    signer_handle as *mut SignerHandle,
+                    &mut out,
+                    evidence.slot(wanted),
+                )
+            }
             TradeArgument::Transfer(recipient) => {
-                platform_wallet_ffi::platform_wallet_dpns_transfer_name(
+                platform_wallet_ffi::platform_wallet_dpns_transfer_name_with_wait_result(
                     wallet_handle as Handle,
                     identity_id.as_ptr(),
                     name.as_ptr(),
                     recipient.as_ptr(),
                     signer_handle as *mut SignerHandle,
                     &mut out,
+                    evidence.slot(wanted),
                 )
             }
             TradeArgument::Purchase(price) => {
-                platform_wallet_ffi::platform_wallet_dpns_purchase_name(
+                platform_wallet_ffi::platform_wallet_dpns_purchase_name_with_wait_result(
                     wallet_handle as Handle,
                     identity_id.as_ptr(),
                     name.as_ptr(),
                     price,
                     signer_handle as *mut SignerHandle,
                     &mut out,
+                    evidence.slot(wanted),
                 )
             }
         }
     };
-    if take_pwffi_error(env, result) || out.is_null() {
+    if take_pwffi_error(env, result) {
+        return ptr::null_mut();
+    }
+    if out.is_null() {
+        // The trade went through: a success with no name state is a
+        // handback failure, never a silent `null`.
+        throw_handback_failure(
+            env,
+            PlatformWalletFFIResultCode::ErrorNullPointer,
+            "the name trade succeeded but returned no name state",
+        );
         return ptr::null_mut();
     }
     let json = name_json(unsafe { &*out });
     unsafe { platform_wallet_ffi::dpns_marketplace_name_free(out) };
-    new_jstring(env, json)
+    let value = paid_jstring(env, &json);
+    evidence.deliver(env, wait_result_out);
+    value
 }
 
 enum TradeArgument<'a> {
@@ -416,6 +448,8 @@ enum TradeArgument<'a> {
     Purchase(u64),
 }
 
+/// Calls the `_with_wait_result` form: `waitResultOut` is null, or a
+/// `String?[1]` that receives the write's evidence JSON on success.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DpnsMarketplaceNative_setPrice(
     mut env: JNIEnv,
@@ -425,6 +459,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DpnsMarketplaceNative
     name: JString,
     price: jlong,
     signer: jlong,
+    wait_result_out: JObjectArray,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
         trade(
@@ -434,10 +469,13 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DpnsMarketplaceNative
             &name,
             TradeArgument::Price(price as u64),
             signer,
+            &wait_result_out,
         )
     })
 }
 
+/// Calls the `_with_wait_result` form: `waitResultOut` is null, or a
+/// `String?[1]` that receives the write's evidence JSON on success.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DpnsMarketplaceNative_delist(
     mut env: JNIEnv,
@@ -446,12 +484,23 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DpnsMarketplaceNative
     identity: JByteArray,
     name: JString,
     signer: jlong,
+    wait_result_out: JObjectArray,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
-        trade(env, wallet, &identity, &name, TradeArgument::Delist, signer)
+        trade(
+            env,
+            wallet,
+            &identity,
+            &name,
+            TradeArgument::Delist,
+            signer,
+            &wait_result_out,
+        )
     })
 }
 
+/// Calls the `_with_wait_result` form: `waitResultOut` is null, or a
+/// `String?[1]` that receives the write's evidence JSON on success.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DpnsMarketplaceNative_transfer(
     mut env: JNIEnv,
@@ -461,6 +510,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DpnsMarketplaceNative
     name: JString,
     recipient: JByteArray,
     signer: jlong,
+    wait_result_out: JObjectArray,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
         let Some(recipient) = read_id32(env, &recipient, "recipientId") else {
@@ -473,10 +523,13 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DpnsMarketplaceNative
             &name,
             TradeArgument::Transfer(&recipient),
             signer,
+            &wait_result_out,
         )
     })
 }
 
+/// Calls the `_with_wait_result` form: `waitResultOut` is null, or a
+/// `String?[1]` that receives the write's evidence JSON on success.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DpnsMarketplaceNative_purchase(
     mut env: JNIEnv,
@@ -486,6 +539,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DpnsMarketplaceNative
     name: JString,
     price: jlong,
     signer: jlong,
+    wait_result_out: JObjectArray,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
         trade(
@@ -495,6 +549,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DpnsMarketplaceNative
             &name,
             TradeArgument::Purchase(price as u64),
             signer,
+            &wait_result_out,
         )
     })
 }

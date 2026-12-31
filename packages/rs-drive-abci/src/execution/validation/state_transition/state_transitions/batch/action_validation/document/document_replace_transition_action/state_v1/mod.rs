@@ -4,8 +4,8 @@ use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::accessors::DocumentTypeV2Getters;
 use dpp::data_contract::document_type::methods::DocumentTypeV0Methods;
 use dpp::data_contract::document_type::property_constraints::{
-    data_with_stored_properties, DocumentSystemValues, PropertyConstraint, StoredDocument,
-    StoredSystemValues, StoredVersion,
+    condition_list_reads, data_with_stored_properties, DocumentSystemValues, PropertyConstraint,
+    StoredDocument, StoredSystemValues, StoredVersion,
 };
 use std::collections::BTreeMap;
 use dpp::identifier::Identifier;
@@ -20,15 +20,22 @@ use drive::state_transition_action::batch::batched_transition::document_transiti
 
 use crate::error::Error;
 use crate::execution::types::state_transition_execution_context::StateTransitionExecutionContext;
-use crate::execution::validation::state_transition::batch::action_validation::document::document_reference_validation::DocumentReferenceValidation;
+use crate::execution::validation::state_transition::batch::charge_list_reads;
+use crate::execution::validation::state_transition::batch::action_validation::document::document_reference_validation::{DocumentReferenceValidation, ReferencedContracts};
 use crate::execution::validation::state_transition::batch::action_validation::document::document_replace_transition_action::state_v0::DocumentReplaceTransitionActionStateValidationV0;
 use crate::platform_types::platform::PlatformStateRef;
 
 pub(in crate::execution::validation::state_transition::state_transitions::batch::action_validation) trait DocumentReplaceTransitionActionStateValidationV1
 {
+
+    /// The state validation of a replace signed by `signer_id` of a document owned by
+    /// `owner_id`: what judges the replace reads the owner as `$ownerId` and the signer as
+    /// `$actorId`, and the signer's contract nonce is checked.
+    #[allow(clippy::too_many_arguments)]
     fn validate_state_v1(
         &self,
         platform: &PlatformStateRef,
+        signer_id: Identifier,
         owner_id: Identifier,
         block_info: &BlockInfo,
         execution_context: &mut StateTransitionExecutionContext,
@@ -41,6 +48,7 @@ impl DocumentReplaceTransitionActionStateValidationV1 for DocumentReplaceTransit
     fn validate_state_v1(
         &self,
         platform: &PlatformStateRef,
+        signer_id: Identifier,
         owner_id: Identifier,
         block_info: &BlockInfo,
         execution_context: &mut StateTransitionExecutionContext,
@@ -49,6 +57,7 @@ impl DocumentReplaceTransitionActionStateValidationV1 for DocumentReplaceTransit
     ) -> Result<SimpleConsensusValidationResult, Error> {
         let validation_result = self.validate_state_v0(
             platform,
+            signer_id,
             owner_id,
             block_info,
             execution_context,
@@ -95,6 +104,11 @@ impl DocumentReplaceTransitionActionStateValidationV1 for DocumentReplaceTransit
         let document_type = contract_fetch_info
             .contract
             .document_type_for_name(document_type_name)?;
+        // The foreign contracts the replace reads for its references, here and in the reference
+        // validation below, which count together from protocol version 16. Edited in place:
+        // document reference validation 2, protocol version 16's, alone is handed it, and
+        // before it the check below refuses no write
+        let mut referenced_contracts = ReferencedContracts::new();
         let immutable_fields = document_type.immutable_fields();
         let conditions = document_type.immutable_field_conditions();
         if !immutable_fields.is_empty() || !conditions.is_empty() {
@@ -103,9 +117,20 @@ impl DocumentReplaceTransitionActionStateValidationV1 for DocumentReplaceTransit
             let mut judged: Option<(Value, DocumentSystemValues)> = None;
             for property in self.changed_data_fields() {
                 if let Some(condition) = conditions.get(property) {
+                    // The document's owner and the identity signing the replace, one identity
+                    // wherever the transformer refuses a replace by anyone else
                     let (data, system) = judged.get_or_insert_with(|| {
-                        self.condition_inputs(owner_id, self.stored_system_values())
+                        self.condition_inputs(owner_id, signer_id, self.stored_system_values())
                     });
+                    // Charged for the list elements the condition may look through, before
+                    // it is judged. In place, inert before protocol version 16, where the
+                    // count is 0
+                    charge_list_reads(
+                        condition_list_reads(condition, data, platform_version)
+                            .map_err(Error::Protocol)?,
+                        execution_context,
+                        platform_version,
+                    );
                     if !condition.holds(data, system).unwrap_or(true) {
                         continue;
                     }
@@ -114,15 +139,22 @@ impl DocumentReplaceTransitionActionStateValidationV1 for DocumentReplaceTransit
                 } else {
                     let cleared_a_dead_reference = match removed_identifier_fields.get(property) {
                         Some(referenced_id) => {
-                            self.base().deletable_document_reference_target_is_gone(
+                            let gone = self.base().deletable_document_reference_target_is_gone(
                                 property,
                                 *referenced_id,
+                                &mut referenced_contracts,
                                 platform,
                                 block_info,
                                 transaction,
                                 execution_context,
                                 platform_version,
-                            )?
+                            )?;
+                            if !gone.is_valid() {
+                                return Ok(SimpleConsensusValidationResult::new_with_errors(
+                                    gone.errors,
+                                ));
+                            }
+                            gone.into_data().map_err(Error::Protocol)?
                         }
                         None => false,
                     };
@@ -145,21 +177,30 @@ impl DocumentReplaceTransitionActionStateValidationV1 for DocumentReplaceTransit
         // updated in this block, for every time and height a `where` entry reads; and the
         // values the type's rules read of the documents its references point at are
         // collected from those documents, every such reference being checked on every replace
-        let system = self.condition_system_values(owner_id, None);
+        let system = self.condition_system_values(owner_id, signer_id, None);
         let mut referenced_documents = BTreeMap::new();
         let reference_result = self.base().validate_document_references(
             self.data(),
             owner_id,
+            // The actor, the identity signing the replace: read by document reference
+            // validation 2 (protocol version 16) alone, generations 0 and 1, which every
+            // earlier protocol version selecting this module runs, not being handed it
+            signer_id,
             self.creator_id(),
             &system,
             Some(self.changed_data_fields()),
             Some(self.stored_changed_values()),
+            // A replace opens and joins no contest. Read by document reference validation 1
+            // (protocol version 15) alone, which judges `chooseFirst` on a create only;
+            // generation 0, which protocol version 14 runs, is not handed it
+            false,
             platform,
             block_info,
             // A replace consumes nothing: a lookup that could is judged on a create only
             &mut Vec::new(),
             None,
             &mut referenced_documents,
+            &mut referenced_contracts,
             transaction,
             execution_context,
             platform_version,
@@ -178,16 +219,32 @@ impl DocumentReplaceTransitionActionStateValidationV1 for DocumentReplaceTransit
                 .values()
                 .filter(|rule| rule.reads_referenced()),
         );
+        let system = DocumentSystemValues {
+            aggregates: Some(self.property_constraint_aggregates().clone()),
+            consensus: true,
+            stored,
+            ..system
+        };
+        // The replace is charged for the list elements those rules may look through, in its
+        // own lists, the stored version's and those of the documents referenced, before any
+        // is judged. In place, inert before protocol version 16, where the count is 0
+        charge_list_reads(
+            document_type
+                .referencing_property_constraint_list_reads(
+                    self.data(),
+                    &referenced_documents,
+                    &system,
+                    platform_version,
+                )
+                .map_err(Error::Protocol)?,
+            execution_context,
+            platform_version,
+        );
         let result = document_type
             .validate_referencing_property_constraints(
                 self.data(),
                 referenced_documents,
-                DocumentSystemValues {
-                    aggregates: Some(self.property_constraint_aggregates().clone()),
-                    consensus: true,
-                    stored,
-                    ..system
-                },
+                system,
                 platform_version,
             )
             .map_err(Error::Protocol)?;
@@ -222,11 +279,13 @@ pub(in crate::execution::validation::state_transition::state_transitions::batch)
 
     /// The system values of the document the replace writes, as a
     /// `propertyConstraints` rule judges a replace: the stored creation and
-    /// transfer, this block as the update, its revision, `owner_id`, the writer,
-    /// and `stored`, the version it replaces as the rules judged read it.
+    /// transfer, this block as the update, its revision, `owner_id`, its owner,
+    /// `actor_id`, the identity signing the replace, and `stored`, the version
+    /// it replaces as the rules judged read it.
     fn condition_system_values(
         &self,
         owner_id: Identifier,
+        actor_id: Identifier,
         stored: Option<StoredVersion>,
     ) -> DocumentSystemValues;
 
@@ -239,6 +298,7 @@ pub(in crate::execution::validation::state_transition::state_transitions::batch)
     fn condition_inputs(
         &self,
         owner_id: Identifier,
+        actor_id: Identifier,
         stored_system: Option<&StoredSystemValues>,
     ) -> (Value, DocumentSystemValues);
 }
@@ -286,11 +346,12 @@ impl ReplaceConditionInputs for DocumentReplaceTransitionAction {
     fn condition_inputs(
         &self,
         owner_id: Identifier,
+        actor_id: Identifier,
         stored_system: Option<&StoredSystemValues>,
     ) -> (Value, DocumentSystemValues) {
         let data = Value::from(self.data().clone());
         let Some(stored_system) = stored_system else {
-            return (data, self.condition_system_values(owner_id, None));
+            return (data, self.condition_system_values(owner_id, actor_id, None));
         };
         // The stored properties go into the data, so the system values carry
         // the rest alone
@@ -298,6 +359,7 @@ impl ReplaceConditionInputs for DocumentReplaceTransitionAction {
             data_with_stored_properties(data, Value::from(self.stored_properties())),
             self.condition_system_values(
                 owner_id,
+                actor_id,
                 Some(StoredVersion::without_properties(stored_system.clone())),
             ),
         )
@@ -306,6 +368,7 @@ impl ReplaceConditionInputs for DocumentReplaceTransitionAction {
     fn condition_system_values(
         &self,
         owner_id: Identifier,
+        actor_id: Identifier,
         stored: Option<StoredVersion>,
     ) -> DocumentSystemValues {
         DocumentSystemValues {
@@ -325,6 +388,8 @@ impl ReplaceConditionInputs for DocumentReplaceTransitionAction {
             stored,
             changed_fields: None,
             referenced_documents: false,
+            actor_id: Some(actor_id),
+            decided_by_moderation: false,
         }
     }
 }

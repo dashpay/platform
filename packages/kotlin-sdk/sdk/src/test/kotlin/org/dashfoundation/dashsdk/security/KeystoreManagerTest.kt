@@ -8,9 +8,9 @@ import org.junit.Test
  * [KeystoreManager.isKeysBlobDecryptable] is a pure structural check (no
  * Android Keystore call), unlike the rest of [KeystoreManager] — the only
  * corner of this class runnable on the JVM tier. Pins the boundary
- * [WalletStorage.storeIfAbsent] relies on to decide "usable" vs. "needs a
- * re-derive": present-but-undecryptable legacy blobs must be treated as
- * absent, or a wallet stuck with one would never recover a working key.
+ * [WalletStorage.isPrivateKeyDecryptable] (the signer's cheap capability
+ * check) relies on: present-but-undecryptable legacy blobs must not count as
+ * signable, or a wallet stuck with one would never recover a working key.
  */
 class KeystoreManagerTest {
 

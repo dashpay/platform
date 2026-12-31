@@ -14,7 +14,6 @@ use dpp::data_contract::document_type::{
     PropertyReference, ReferenceHolder, WhereCondition, WhereContainsBound, WhereLiteralKind,
     WhereNotEqualBound, WhereOrderingBound, MAX_INDEX_SIZE,
 };
-use dpp::data_contract::schema::DataContractSchemaMethodsV0;
 use dpp::data_contract::DataContract;
 use dpp::document::property_names::{CREATOR_ID, ID, OWNER_ID};
 use dpp::errors::consensus::state::document::referenced_document_list_invalid_error::ReferencedDocumentListInvalidError;
@@ -897,7 +896,10 @@ fn validate_reference_target_declaration_v0(
                     reference_property,
                     kind,
                     referenced_document_type,
-                    referenced_contract.schema_defs(),
+                    // The referenced contract's `$defs` as it holds them: schemas for a
+                    // contract stored before protocol version 16, read as before, and typed
+                    // definitions for one stored from it, read with no schema written back
+                    referenced_contract.contract_definitions(),
                     records_creator_id,
                 )
                 .map_err(|error| Error::Protocol(error.into()))?;
@@ -1188,7 +1190,8 @@ fn validate_reference_target_declaration_v0(
         };
         if let Some(reason) = where_condition_literal_error(
             referenced_document_type,
-            referenced_contract.schema_defs(),
+            // As it holds them, as for the rules' reads above
+            referenced_contract.contract_definitions(),
             referenced_property,
             literal_kind,
             condition,
@@ -1201,6 +1204,14 @@ fn validate_reference_target_declaration_v0(
             WhereCondition::Constant(_)
             | WhereCondition::In(_)
             | WhereCondition::NotEqual(WhereNotEqualBound::Constant(_)) => {}
+            // Only `apply_property_reference` 2 parses the actor, which no table selecting this
+            // generation selects: it is never checked as the writer
+            WhereCondition::NotEqual(WhereNotEqualBound::Actor) => {
+                return Err(Error::Execution(ExecutionError::CorruptedCodeExecution(
+                    "the actor is read only by `apply_property_reference` 2, which no table \
+                     selecting this generation selects",
+                )));
+            }
             WhereCondition::NotEqual(WhereNotEqualBound::Writer) => {
                 if literal_kind != WhereLiteralKind::Identifier {
                     return Ok(invalid(

@@ -154,6 +154,38 @@ impl Drive {
         PathQuery::merge(vec![&revision_query, &all_keys_query], grove_version).map_err(Error::from)
     }
 
+    /// The query of an identity's revision, of its balance when `with_balance`, and of the keys
+    /// `key_ids` name: a fixed set of keys, whatever the identity holds, where
+    /// [`Self::full_identity_query`] and [`Self::identity_all_keys_query`] select every key.
+    pub fn identity_named_keys_query(
+        identity_id: &[u8; 32],
+        key_ids: &[KeyID],
+        with_balance: bool,
+        grove_version: &GroveVersion,
+    ) -> Result<PathQuery, Error> {
+        let keys_query = (!key_ids.is_empty()).then(|| {
+            IdentityKeysRequest::new_specific_keys_query_without_limit(
+                identity_id,
+                key_ids.to_vec(),
+            )
+            .into_path_query()
+        });
+        let balance_query = Self::identity_balance_query(identity_id);
+        let revision_query = Self::identity_revision_query(identity_id);
+        let mut queries = Vec::with_capacity(3);
+        if let Some(keys_query) = &keys_query {
+            queries.push(keys_query);
+        }
+        if with_balance {
+            queries.push(&balance_query);
+        }
+        queries.push(&revision_query);
+        match queries.as_slice() {
+            [only] => Ok((*only).clone()),
+            _ => PathQuery::merge(queries, grove_version).map_err(Error::from),
+        }
+    }
+
     /// The query getting all balances and revision
     pub fn balances_for_identity_ids_query(identity_ids: &[[u8; 32]]) -> PathQuery {
         let balance_path = balance_path_vec();

@@ -8,6 +8,8 @@ pub enum ProtocolValidationOperation {
     DocumentTypeSchemaIndexValidation(u64, bool),
     /// Compiling and serializing a contract to check its compiled size, of that many bytes
     /// (protocol version 15): charged per byte at the rate of a document type schema's size.
+    /// From protocol version 16 a contract stored as its typed definitions is measured, and
+    /// charged, on its stored bytes plus the bytes its compiled document types encode to.
     ContractCompiledSizeValidation(u64),
 }
 

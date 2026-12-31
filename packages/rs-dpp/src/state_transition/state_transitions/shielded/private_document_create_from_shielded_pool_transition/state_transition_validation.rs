@@ -12,6 +12,9 @@ impl StateTransitionStructureValidation for PrivateDocumentCreateFromShieldedPoo
             PrivateDocumentCreateFromShieldedPoolTransition::V0(v0) => {
                 v0.validate_structure(platform_version)
             }
+            PrivateDocumentCreateFromShieldedPoolTransition::V1(v1) => {
+                v1.validate_structure(platform_version)
+            }
         }
     }
 }

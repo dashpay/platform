@@ -18,21 +18,22 @@ use std::ffi::CString;
 use std::os::raw::c_char;
 use std::ptr;
 
-use platform_wallet::changeset::{DpnsNameSaleStatus, DpnsNameStateEntry};
+use platform_wallet::changeset::{DpnsNameSaleStatus, DpnsNameStateEntry, DpnsNameStateKey};
 
 /// C mirror of one [`DpnsNameStateEntry`]: a DPNS `domain` document
 /// tracked for a wallet identity, with its sale state.
 ///
 /// The three `*const c_char` fields are NUL-terminated UTF-8 owned by
-/// this struct for the duration of the persistence callback. Optional
-/// values travel as a `has_*` flag plus the value — never as a sentinel,
-/// so "not for sale" stays distinguishable from "listed at 0 credits"
-/// and "no `$updatedAt`" from "updated at the epoch".
+/// this struct for the duration of the persistence callback. The price
+/// and the counterparty travel as a `has_*` flag plus the value, so "not
+/// for sale" stays distinguishable from "listed at 0 credits". The three
+/// document timestamps have no flag: `0` stands for an absent one.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct DpnsNameStateFFI {
-    /// The DPNS `domain` document id — this row's key, stable across
-    /// transfers and purchases.
+    /// The DPNS `domain` document id, stable across transfers and
+    /// purchases. With `wallet_identity_id` it is this row's key: a name
+    /// traded between two of the host's identities has a row for each.
     pub document_id: [u8; 32],
     /// The wallet identity this row is tracked for. For `Owned` rows the
     /// document's `$ownerId`; for `Sold`/`Transferred` rows the previous
@@ -76,6 +77,29 @@ pub struct DpnsNameStateFFI {
 // [u8;32]@0, [u8;32]@32, bool@64, [u8;32]@65..97, 3 ptrs@104..128,
 // bool@128, u64@136, u8@144, 4 u64@152..184 → align 8 → size 184.
 const _: [u8; 184] = [0u8; std::mem::size_of::<DpnsNameStateFFI>()];
+
+/// Names one tracked row to remove. Only the row of `wallet_identity_id`
+/// goes; another identity's row of the same document stays.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DpnsNameStateKeyFFI {
+    /// The DPNS `domain` document id.
+    pub document_id: [u8; 32],
+    /// The wallet identity whose row is removed.
+    pub wallet_identity_id: [u8; 32],
+}
+
+// [u8;32]@0, [u8;32]@32 → align 1 → size 64.
+const _: [u8; 64] = [0u8; std::mem::size_of::<DpnsNameStateKeyFFI>()];
+
+impl From<&DpnsNameStateKey> for DpnsNameStateKeyFFI {
+    fn from((wallet_identity_id, document_id): &DpnsNameStateKey) -> Self {
+        Self {
+            document_id: document_id.to_buffer(),
+            wallet_identity_id: wallet_identity_id.to_buffer(),
+        }
+    }
+}
 
 /// Discriminant mapping for [`DpnsNameSaleStatus`], plus the
 /// counterparty it carries. Wildcard-free so adding a variant is a
@@ -256,6 +280,13 @@ mod tests {
         // Idempotent — the dispatcher frees on every path, including the
         // one where the callback returned an error.
         unsafe { free_dpns_name_state_entries(&mut ffi) };
+    }
+
+    #[test]
+    fn should_name_the_identity_and_the_document_of_a_removed_row() {
+        let removed = DpnsNameStateKeyFFI::from(&entry(DpnsNameSaleStatus::Owned, None).key());
+        assert_eq!(removed.document_id, [1u8; 32]);
+        assert_eq!(removed.wallet_identity_id, [2u8; 32]);
     }
 
     /// An empty changeset produces an empty Vec, and freeing it is a

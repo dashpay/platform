@@ -4,6 +4,7 @@
 use crate::common;
 
 use common::fresh_persister;
+use dpp::identity::core_script::CoreScript;
 use platform_wallet::changeset::{PersistenceCapabilities, PlatformWalletPersistence};
 use platform_wallet::masternode::{
     PlatformKeySnapshot, TrackedMasternode, TrackedMasternodeSnapshot,
@@ -18,7 +19,8 @@ fn tracked(byte: u8, label: Option<&str>) -> TrackedMasternode {
         snapshot: TrackedMasternodeSnapshot {
             platform: Some(PlatformKeySnapshot {
                 owner_key_hash: Some([byte; 20]),
-                payout_key_hash: Some([byte ^ 0xFF; 20]),
+                payout_script: Some(CoreScript::new_p2sh([byte ^ 0xFF; 20]).to_bytes()),
+                payout_key_hash: None,
                 operator_payout_key_hash: None,
                 owner_identity_balance: Some(1_000 + byte as u64),
             }),
@@ -79,7 +81,7 @@ fn whole_set_replace_and_network_scoping() {
         .load_tracked_masternodes(mainnet)
         .expect("load after reopen");
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].label.as_deref(), Some("renamed"));
+    assert_eq!(rows[0], tracked(1, Some("renamed")));
 }
 
 #[test]

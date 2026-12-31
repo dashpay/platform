@@ -89,10 +89,10 @@ data class DecisionProposal(
  * What a new decision proposal asks and the rule it is decided by, the input of
  * [DecisionProposalTransactions.create]. Kotlin mirror of the C
  * `DecisionProposalParamsFFI` and Swift's `DecisionProposalParams`. Nothing is checked
- * here: Platform refuses a title of more than 128 characters, a description of more than
- * 4096, a [passPercent] outside 50 to 80, a [minimumTurnoutPercent] above 50 and an
- * [endDateMs] less than a week or more than four weeks after the block that creates the
- * proposal.
+ * here: Rust refuses a title of more than 128 characters, a description of more than 4096, a
+ * [passPercent] outside 50 to 80 and a [minimumTurnoutPercent] above 50 before it signs, and
+ * Platform an [endDateMs] less than a week or more than four weeks after the block that creates
+ * the proposal.
  */
 data class DecisionProposalParams(
     /** The question, in one line. */
@@ -112,8 +112,9 @@ data class DecisionProposalParams(
 /**
  * New text for a stored decision proposal, the input of [DecisionProposalTransactions.edit].
  * A field left null keeps its value. Kotlin mirror of Swift's `DecisionProposalEdit`; rs-sdk
- * refuses an edit that changes nothing, and Platform refuses one more than a day after the
- * proposal was created.
+ * refuses an edit that changes nothing, the wallet one outside the limits of
+ * [DecisionProposalParams], before it signs, and Platform one more than a day after the proposal
+ * was created.
  */
 data class DecisionProposalEdit(
     /** The new title; null keeps it. */
@@ -363,15 +364,6 @@ data class YesNoVotePollState(
                 finalizationBlock = block(obj.obj("finalizationBlock")),
             )
         }
-
-        private fun block(obj: JsonObject): PlatformBlockInfo = with(DecisionProposalJson) {
-            PlatformBlockInfo(
-                height = obj.long("height"),
-                coreHeight = obj.long("coreHeight"),
-                timeMs = obj.long("timeMs"),
-                epoch = obj.int("epoch"),
-            )
-        }
     }
 }
 
@@ -393,6 +385,18 @@ internal object DecisionProposalJson {
 
     fun JsonObject.obj(name: String): JsonObject =
         this[name] as? JsonObject ?: throw malformed(name)
+
+    fun JsonObject.optionalObj(name: String): JsonObject? = when (val value = this[name]) {
+        null, JsonNull -> null
+        is JsonObject -> value
+        else -> throw malformed(name)
+    }
+
+    /** The objects of the array [name], in its order. */
+    fun JsonObject.objects(name: String): List<JsonObject> =
+        (this[name] as? JsonArray ?: throw malformed(name)).map { entry ->
+            entry as? JsonObject ?: throw malformed(name)
+        }
 
     fun JsonObject.string(name: String): String =
         (this[name] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: throw malformed(name)
@@ -419,6 +423,14 @@ internal object DecisionProposalJson {
     fun JsonObject.boolean(name: String): Boolean =
         (this[name] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull
             ?: throw malformed(name)
+
+    /** A block as every decision proposal read writes it. */
+    fun block(obj: JsonObject): PlatformBlockInfo = PlatformBlockInfo(
+        height = obj.long("height"),
+        coreHeight = obj.long("coreHeight"),
+        timeMs = obj.long("timeMs"),
+        epoch = obj.int("epoch"),
+    )
 
     private fun number(value: JsonElement?): Long? =
         (value as? JsonPrimitive)?.takeUnless { it.isString || it is JsonNull }?.longOrNull

@@ -1,7 +1,9 @@
 pub mod address;
+pub mod address_public_keys;
 pub mod chained_document;
 pub mod composite_document;
 pub mod contract_fee_pots;
+pub mod contract_fee_shares;
 pub mod contract_group;
 pub mod contract_moderation;
 pub mod data_contract;
@@ -12,6 +14,7 @@ pub mod group;
 pub mod identity;
 pub mod protocol;
 pub mod shielded;
+pub mod subscriptions;
 pub mod system;
 pub mod token;
 pub(crate) mod utils;
@@ -19,6 +22,7 @@ pub mod voting;
 
 // Re-export all query functions for easy access
 pub use address::PlatformAddressInfoWasm;
+pub use address_public_keys::PlatformAddressPublicKeyWasm;
 pub use contract_group::ContractGroupInfoWasm;
 pub use group::*;
 

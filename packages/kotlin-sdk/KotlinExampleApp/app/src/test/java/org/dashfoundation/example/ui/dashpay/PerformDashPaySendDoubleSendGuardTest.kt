@@ -7,6 +7,7 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.dashfoundation.example.util.PaymentMayHaveGoneThroughTest
 
 /**
  * Regression test for the DashPay payment dispose-mid-send double-send guard
@@ -14,9 +15,9 @@ import org.junit.Test
  *
  * The hazard: the JNI broadcast is uncancellable, so once `sendPayment`
  * returns the coin has left the wallet. If the coroutine is cancelled between
- * the broadcast and the durability bookkeeping (`onSent` →
- * `refreshDashPayPayments`), the app never records the payment and a retry
- * double-sends. The fake [PaymentSender] records the broadcast BEFORE
+ * the broadcast and the bookkeeping (`onSent` →
+ * `refreshDashPayPayments`), the app never says that the payment was sent and a
+ * retry double-sends. The fake [PaymentSender] records the broadcast BEFORE
  * suspending on a gate, modelling exactly "broadcast completed, bookkeeping
  * still pending" — then the test cancels the hosting Job before releasing it.
  *
@@ -46,6 +47,7 @@ class PerformDashPaySendDoubleSendGuardTest {
                 sender = sender,
                 onSuccessTxid = {},
                 onError = {},
+                onMayHaveGoneThrough = {},
                 onSent = { onSentCount++ },
                 settle = {},
                 onClose = {},
@@ -76,6 +78,7 @@ class PerformDashPaySendDoubleSendGuardTest {
             sender = { ByteArray(32) { 0x22 } },
             onSuccessTxid = {},
             onError = {},
+            onMayHaveGoneThrough = {},
             onSent = { onSentCount++ },
             settle = {},
             onClose = { closed = true },
@@ -85,5 +88,28 @@ class PerformDashPaySendDoubleSendGuardTest {
         assertEquals(1, onSentCount)
         assertTrue("sheet auto-closes after a successful send", closed)
         assertEquals("sending state is cleared exactly once", 1, doneCount)
+    }
+
+    /**
+     * A send whose failure carries Rust's prepared fallback (Generic,
+     * MAYBE_SENT) is reported as may have gone through, never as an
+     * ordinary error the sheet lets the user resend from.
+     */
+    @Test
+    fun preparedFallback_isHeldNotOfferedAgain() = runTest {
+        var held: Throwable? = null
+        var error: String? = null
+        performDashPaySend(
+            sender = { throw PaymentMayHaveGoneThroughTest.preparedFallback() },
+            onSuccessTxid = {},
+            onError = { error = it },
+            onMayHaveGoneThrough = { held = it },
+            onSent = {},
+            settle = {},
+            onClose = {},
+            onSendingDone = {},
+        )
+        assertTrue(held != null)
+        assertEquals(null, error)
     }
 }

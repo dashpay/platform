@@ -32,7 +32,7 @@
     }
   ],
   "properties": {
-    "price": { "type": "integer", "minimum": 0, "maximum": 1000000, "position": 0 },
+    "price": { "type": "u32", "minimum": 0, "maximum": 1000000, "position": 0 },
     "category": { "type": "string", "minLength": 1, "maxLength": 63, "position": 1 }
   },
   "required": ["price", "category"],

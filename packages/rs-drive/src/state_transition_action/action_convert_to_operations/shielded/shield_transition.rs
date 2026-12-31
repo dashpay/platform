@@ -1,6 +1,7 @@
 use super::{insert_notes, insert_nullifiers, update_balance};
 use crate::error::drive::DriveError;
 use crate::error::Error;
+use crate::state_transition_action::action_convert_to_operations::address_funds::store_input_public_keys_operations;
 use crate::state_transition_action::action_convert_to_operations::DriveHighLevelOperationConverter;
 use crate::state_transition_action::shielded::shield::ShieldTransitionAction;
 use crate::util::batch::drive_op_batch::AddressFundsOperationType;
@@ -35,6 +36,9 @@ impl DriveHighLevelOperationConverter for ShieldTransitionAction {
                             },
                         ));
                     }
+                    ops.extend(store_input_public_keys_operations(
+                        v0.input_public_keys_to_store,
+                    ));
 
                     // 2. Insert notes into CommitmentTree
                     insert_notes(&mut ops, &v0.notes);
@@ -70,6 +74,9 @@ impl DriveHighLevelOperationConverter for ShieldTransitionAction {
                             },
                         ));
                     }
+                    ops.extend(store_input_public_keys_operations(
+                        v0.input_public_keys_to_store,
+                    ));
 
                     // 2. Insert each nullifier (known to not exist after validation)
                     insert_nullifiers(&mut ops, &v0.notes);
@@ -104,6 +111,9 @@ impl DriveHighLevelOperationConverter for ShieldTransitionAction {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state_transition_action::action_convert_to_operations::address_funds::test_helpers::{
+        key_to_store, stored_keys,
+    };
     use crate::state_transition_action::shielded::shield::v0::ShieldTransitionActionV0;
     use crate::state_transition_action::shielded::ShieldedActionNote;
     use crate::util::batch::drive_op_batch::ShieldedPoolOperationType;
@@ -127,6 +137,7 @@ mod tests {
 
         ShieldTransitionAction::V0(ShieldTransitionActionV0 {
             inputs_with_remaining_balance: inputs,
+            input_public_keys_to_store: BTreeMap::new(),
             shield_amount: 3000,
             notes: vec![make_note()],
             fee_strategy: vec![],
@@ -233,6 +244,7 @@ mod tests {
 
         let action = ShieldTransitionAction::V0(ShieldTransitionActionV0 {
             inputs_with_remaining_balance: inputs,
+            input_public_keys_to_store: BTreeMap::new(),
             shield_amount: u64::MAX,
             notes: vec![],
             fee_strategy: vec![],
@@ -244,5 +256,28 @@ mod tests {
 
         let result = action.into_high_level_drive_operations(&epoch, platform_version);
         assert!(result.is_err());
+    }
+
+    /// The key an input witness asked to have stored becomes one operation that stores it; an
+    /// action that carries none stores none.
+    #[test]
+    fn should_store_the_public_key_an_input_witness_asked_for() {
+        let epoch = Epoch::new(0).unwrap();
+        let platform_version = PlatformVersion::latest();
+        let without = make_action()
+            .into_high_level_drive_operations(&epoch, platform_version)
+            .expect("expected operations");
+        assert_eq!(stored_keys(&without), vec![]);
+
+        let (address, public_key) = key_to_store();
+        let mut action = make_action();
+        let ShieldTransitionAction::V0(v0) = &mut action;
+        v0.input_public_keys_to_store
+            .insert(address, public_key.clone());
+        let with = action
+            .into_high_level_drive_operations(&epoch, platform_version)
+            .expect("expected operations");
+        assert_eq!(stored_keys(&with), vec![(address, public_key)]);
+        assert_eq!(with.len(), without.len() + 1);
     }
 }

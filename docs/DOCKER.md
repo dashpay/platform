@@ -69,7 +69,7 @@ GC Policy rule#0:
 
 For local development in Docker, sccache uses Docker cache mounts. Alternative solution can be to use memcached daemon for caching.
 
-Sccache is disabled by default.
+Sccache is disabled by default. When it is enabled but its cache storage cannot be reached, the build prints a warning and compiles without it.
 
 #### Enabling sccache
 

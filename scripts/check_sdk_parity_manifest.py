@@ -2,8 +2,10 @@
 """Validate and summarize the Kotlin/Swift executable parity manifest.
 
 The manifest is JSON (and therefore valid YAML) so this checker depends only on
-the Python standard library.  Run with ``--write-summary`` after an intentional
-manifest change; CI runs in check mode and rejects a stale generated summary.
+the Python standard library.  The rendered summary is not committed: CI
+validates the manifest and appends ``--print-summary`` output to the job
+summary, and ``--write-summary [PATH]`` renders it locally (the default path is
+git-ignored).
 """
 
 from __future__ import annotations
@@ -22,6 +24,15 @@ DEFAULT_SUMMARY = Path("packages/kotlin-sdk/PARITY_SUMMARY.md")
 HOSTS = ("swift", "kotlin")
 SURFACES = ("sdk", "example_app")
 STATUSES = ("supported", "partial", "unsupported", "not-applicable")
+# The SDK statuses under which a host has a bridge for a caller to call.
+BRIDGED_STATUSES = ("supported", "partial")
+# Every host entry carries these; ``reason`` is null when there is no gap.
+HOST_FIELDS = ("sdk", "example_app", "restart", "reason")
+# ``caller`` names who calls a bridge that the host's example app has no full
+# screen for (the caller rule in book/src/contributing/coding-conventions.md).
+# It is optional because the callers of rows written before it are filled in
+# over time; absent means none is recorded yet, so null is refused.
+OPTIONAL_HOST_FIELDS = ("caller",)
 RESTART_STATES = ("tested", "required", "not_applicable")
 VERIFICATION_KINDS = ("unit", "integration", "device", "manual")
 AUTOMATED_KINDS = ("unit", "integration", "device")
@@ -89,6 +100,37 @@ def _validate_command_target(
             "/kotlin-sdk/sdk/src/testDebug/" in normalized:
         if "./gradlew" not in command or ":sdk:test" not in command:
             errors.append(f"{field}: Kotlin SDK unit tests require the :sdk:test Gradle target")
+
+
+def _validate_caller(
+    caller: Any,
+    sdk_status: Any,
+    app_status: Any,
+    field: str,
+    errors: list[str],
+) -> None:
+    """Hold a host's ``caller`` to the hosts the caller rule asks it of.
+
+    A caller names who calls a bridge, so the host's SDK must bridge the
+    capability. It is recorded only where the example app has no full screen:
+    a ``supported`` example app is the caller already, while a ``partial`` one
+    may leave some of the capability's calls to another caller.
+    """
+    if not isinstance(caller, str) or not caller.strip():
+        errors.append(
+            f"{field}.caller: expected a non-empty string naming who calls the "
+            "bridge; leave the field out when no caller is recorded"
+        )
+    if sdk_status not in BRIDGED_STATUSES:
+        errors.append(
+            f"{field}.caller: sdk is {sdk_status!r}, so there is no bridge for a caller "
+            "to call; caller needs sdk supported or partial"
+        )
+    if app_status == "supported":
+        errors.append(
+            f"{field}.caller: example_app is 'supported', so the example app is the "
+            "caller; caller is for a host whose example app has no full screen"
+        )
 
 
 def _is_plain_int(value: Any) -> bool:
@@ -309,10 +351,12 @@ def validate_manifest(manifest: dict[str, Any], repo_root: Path) -> None:
             if not isinstance(value, dict):
                 errors.append(f"{h_prefix}: expected an object")
                 continue
-            if set(value) != {"sdk", "example_app", "restart", "reason"}:
-                errors.append(
-                    f"{h_prefix}: expected exactly sdk, example_app, restart, reason"
-                )
+            missing_fields = [field for field in HOST_FIELDS if field not in value]
+            if missing_fields:
+                errors.append(f"{h_prefix}: missing fields: {', '.join(missing_fields)}")
+            unknown_fields = sorted(set(value) - set(HOST_FIELDS) - set(OPTIONAL_HOST_FIELDS))
+            if unknown_fields:
+                errors.append(f"{h_prefix}: unknown fields: {', '.join(unknown_fields)}")
             sdk_status = value.get("sdk")
             app_status = value.get("example_app")
             restart = value.get("restart")
@@ -333,6 +377,8 @@ def validate_manifest(manifest: dict[str, Any], repo_root: Path) -> None:
                 errors.append(f"{h_prefix}.reason: fully supported/not-applicable host uses null")
             if app_status == "supported" and sdk_status != "supported":
                 errors.append(f"{h_prefix}: example app cannot be supported when SDK is not")
+            if "caller" in value:
+                _validate_caller(value["caller"], sdk_status, app_status, h_prefix, errors)
             if (sdk_status in ("supported", "partial") or app_status in ("supported", "partial")) \
                     and host not in verification_hosts:
                 errors.append(f"{h_prefix}: supported/partial implementation requires verification")
@@ -438,25 +484,24 @@ def render_summary(manifest: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def check_summary(summary_path: Path, expected: str) -> None:
-    try:
-        actual = summary_path.read_text(encoding="utf-8")
-    except FileNotFoundError as exc:
-        raise ManifestError(
-            f"generated summary is missing: {summary_path}; run with --write-summary"
-        ) from exc
-    if actual != expected:
-        raise ManifestError(
-            f"generated summary is stale: {summary_path}; run with --write-summary"
-        )
-
-
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo-root", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--manifest", type=Path, default=DEFAULT_MANIFEST)
-    parser.add_argument("--summary", type=Path, default=DEFAULT_SUMMARY)
-    parser.add_argument("--write-summary", action="store_true")
+    parser.add_argument(
+        "--print-summary",
+        action="store_true",
+        help="print the rendered Markdown summary to stdout (the status line goes to stderr)",
+    )
+    parser.add_argument(
+        "--write-summary",
+        nargs="?",
+        type=Path,
+        const=DEFAULT_SUMMARY,
+        default=None,
+        metavar="PATH",
+        help=f"write the rendered Markdown summary to PATH (default: {DEFAULT_SUMMARY})",
+    )
     return parser.parse_args(argv)
 
 
@@ -464,23 +509,27 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     repo_root = args.repo_root.resolve()
     manifest_path = args.manifest if args.manifest.is_absolute() else repo_root / args.manifest
-    summary_path = args.summary if args.summary.is_absolute() else repo_root / args.summary
     try:
         manifest = load_manifest(manifest_path)
         validate_manifest(manifest, repo_root)
-        expected = render_summary(manifest)
-        if args.write_summary:
+        summary = render_summary(manifest)
+        if args.write_summary is not None:
+            summary_path = (
+                args.write_summary
+                if args.write_summary.is_absolute()
+                else repo_root / args.write_summary
+            )
             summary_path.parent.mkdir(parents=True, exist_ok=True)
-            summary_path.write_text(expected, encoding="utf-8")
-        else:
-            check_summary(summary_path, expected)
+            summary_path.write_text(summary, encoding="utf-8")
     except (ManifestError, OSError) as exc:
         print(f"SDK parity manifest check failed:\n{exc}", file=sys.stderr)
         return 1
-    print(
-        f"SDK parity manifest OK: {len(manifest['capabilities'])} capabilities; "
-        f"summary {'written' if args.write_summary else 'current'}"
-    )
+    if args.print_summary:
+        sys.stdout.write(summary)
+    status = f"SDK parity manifest OK: {len(manifest['capabilities'])} capabilities"
+    if args.write_summary is not None:
+        status += f"; summary written to {summary_path}"
+    print(status, file=sys.stderr if args.print_summary else sys.stdout)
     return 0
 
 

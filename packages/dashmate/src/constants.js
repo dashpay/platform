@@ -14,6 +14,9 @@ export const NETWORKS = {
   NETWORK_MAINNET,
 };
 
+// Match Drive's desired protocol version for newly created chains.
+export const DEFAULT_INITIAL_PROTOCOL_VERSION = 16;
+
 export const PRESET_MAINNET = 'mainnet';
 export const PRESET_TESTNET = 'testnet';
 export const PRESET_LOCAL = 'local';
@@ -44,6 +47,10 @@ export const MIN_BLOCKS_BEFORE_DKG = 6;
 
 export const PACKAGE_ROOT_DIR = path.join(url.fileURLToPath(import.meta.url), '../..');
 export const TEMPLATES_DIR = path.join(PACKAGE_ROOT_DIR, 'templates');
+
+// The service files a command that changes Platform options only writes: all
+// but Core's, which read no Platform option.
+export const PLATFORM_ONLY_RENDER_SCOPE = { skipDirectories: ['core'] };
 
 const { version } = JSON.parse(fs.readFileSync(path.join(PACKAGE_ROOT_DIR, 'package.json'), 'utf8'));
 

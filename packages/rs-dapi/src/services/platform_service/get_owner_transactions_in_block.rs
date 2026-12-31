@@ -227,15 +227,13 @@ fn select_owned_transactions(
         let state_transition = base64_decode(tx).ok_or_else(|| {
             DapiError::Internal(format!("transaction {index} of the block is not base64"))
         })?;
-        let decoded = StateTransition::deserialize_from_bytes_untrusted_in_version(
-            &state_transition,
-            platform_version,
-        )
-        .map_err(|error| {
-            DapiError::Internal(format!(
-                "transaction {index} of the block does not decode: {error}"
-            ))
-        })?;
+        let decoded =
+            StateTransition::deserialize_committed_in_version(&state_transition, platform_version)
+                .map_err(|error| {
+                    DapiError::Internal(format!(
+                        "transaction {index} of the block does not decode: {error}"
+                    ))
+                })?;
         if decoded.owner_id() == Some(owner_id) {
             owned.push(OwnedTransaction {
                 index,
@@ -307,6 +305,7 @@ mod tests {
     use super::*;
     use crate::clients::tenderdash_client::{ResultBlock, ResultBlockResults};
     use crate::services::platform_service::MAX_CONCURRENT_GET_OWNER_TRANSACTIONS;
+    use crate::services::platform_service::block_proof::tenderdash_commit_json_at;
     use crate::services::platform_service::protobuf_request_errors::{
         AnsweringTenderdash, QUORUM_TYPE, StalledTenderdash,
     };
@@ -327,6 +326,8 @@ mod tests {
     use dpp::state_transition::identity_credit_transfer_transition::v0::IdentityCreditTransferTransitionV0;
     use dpp::state_transition::shielded_transfer_transition::ShieldedTransferTransition;
     use dpp::state_transition::shielded_transfer_transition::v0::ShieldedTransferTransitionV0;
+    use dpp::state_transition::split_form::RawStateTransition;
+    use dpp::version::FeatureVersionBounds;
     use sha2::{Digest, Sha256};
     use std::collections::BTreeMap;
     use std::time::Duration;
@@ -773,6 +774,80 @@ mod tests {
             ..Default::default()
         }));
         STANDARD.encode(transition.serialize_to_bytes().unwrap())
+    }
+
+    #[test]
+    fn should_return_committed_split_owner_transactions_with_and_without_proofs() {
+        let mut version = PlatformVersion::latest().clone();
+        version.consensus.segregated_witness_active = true;
+        let serialization = &mut version.dpp.state_transition_serialization_versions;
+        serialization.split_form = Some(FeatureVersionBounds {
+            min_version: 0,
+            max_version: 0,
+            default_current_version: 0,
+        });
+        let transfer_to_bob = StateTransition::IdentityCreditTransfer(
+            IdentityCreditTransferTransitionV0 {
+                identity_id: ALICE,
+                recipient_id: BOB,
+                amount: 2,
+                signature: vec![7; 65].into(),
+                ..Default::default()
+            }
+            .into(),
+        );
+        let raw = RawStateTransition::split(&transfer_to_bob, None, &version).unwrap();
+        let txs = [transfer(BOB, ALICE, 1), STANDARD.encode(&raw.transaction)];
+        assert!(matches!(
+            select_owned_transactions(&txs, ALICE, PlatformVersion::get(15).unwrap()),
+            Err(DapiError::Internal(_))
+        ));
+
+        let hashes = txs
+            .each_ref()
+            .map(|tx| transaction_hash(&STANDARD.decode(tx).unwrap()).to_vec());
+        let results = [
+            BlockTxResult::default(),
+            BlockTxResult {
+                gas_used: 42,
+                ..Default::default()
+            },
+        ];
+        let commit: ResultCommit = serde_json::from_value(tenderdash_commit_json_at(
+            12,
+            &hashes,
+            &results,
+            version.protocol_version,
+            "2024-07-29T15:00:00Z",
+        ))
+        .unwrap();
+        for prove in [false, true] {
+            let owned = select_owned_transactions(&txs, ALICE, &version).unwrap();
+            let response = build_response(
+                12,
+                &commit.signed_header.commit.block_id,
+                &txs,
+                owned,
+                &results,
+                prove.then(|| (commit.clone(), QUORUM_TYPE)),
+            )
+            .unwrap();
+            let Some(get_owner_transactions_in_block_response::Version::V0(answer)) =
+                response.version
+            else {
+                panic!("expected V0")
+            };
+            assert_eq!(answer.proof.is_some(), prove);
+            assert_eq!(answer.transactions.len(), 1);
+            let tx = &answer.transactions[0];
+            assert_eq!(tx.state_transition, raw.transaction);
+            assert_eq!(tx.hash, raw.id());
+            assert_eq!(tx.gas_used, 42);
+            assert_eq!(
+                tx.proof.as_ref().map(|proof| proof.index),
+                prove.then_some(1)
+            );
+        }
     }
 
     #[test]

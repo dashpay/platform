@@ -114,9 +114,9 @@ impl DocumentTypeV0 {
 
             common::validate_against_meta_schema_and_compile(
                 &root_schema,
+                &json_schema_validator,
                 document_type_schema_version,
                 "DocumentTypeV0::try_from_schema (document_type_schema)",
-                &json_schema_validator,
                 platform_version,
             )?;
         }

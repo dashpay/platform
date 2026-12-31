@@ -25,6 +25,24 @@ public final class EstablishedContact: @unchecked Sendable {
         return Data(buf)
     }
 
+    /// This identity's request to the contact, the latest one it sent.
+    /// `ContactRequest.cameThroughKeyExchange()` says whether it went through
+    /// a key exchange, and can so be followed by a rotation.
+    public func getOutgoingRequest() throws -> ContactRequest {
+        var requestHandle: Handle = NULL_HANDLE
+        try established_contact_get_outgoing_request(handle, &requestHandle).check()
+        return ContactRequest(handle: requestHandle)
+    }
+
+    /// The contact's request to this identity, the latest one the wallet took.
+    /// `ContactRequest.cameThroughKeyExchange()` says whether it came through
+    /// a key exchange.
+    public func getIncomingRequest() throws -> ContactRequest {
+        var requestHandle: Handle = NULL_HANDLE
+        try established_contact_get_incoming_request(handle, &requestHandle).check()
+        return ContactRequest(handle: requestHandle)
+    }
+
     /// Get the contact's alias.
     ///
     /// Returns `nil` when the contact has no alias set; the Rust side
@@ -85,5 +103,17 @@ public final class EstablishedContact: @unchecked Sendable {
         var hidden: Bool = false
         try established_contact_is_hidden(handle, &hidden).check()
         return hidden
+    }
+
+    /// The raw 43-byte shielded payment address the contact gave in their
+    /// contact request, or `nil` when they gave none the wallet takes. The
+    /// Rust wallet read and checked it; this only hands the bytes over.
+    public func getShieldedAddress() throws -> Data? {
+        var hasAddress = false
+        var buf = [UInt8](repeating: 0, count: 43)
+        try buf.withUnsafeMutableBufferPointer { bp in
+            try established_contact_get_shielded_address(handle, &hasAddress, bp.baseAddress!).check()
+        }
+        return hasAddress ? Data(buf) : nil
     }
 }
