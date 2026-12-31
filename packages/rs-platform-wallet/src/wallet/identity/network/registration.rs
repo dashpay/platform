@@ -9,6 +9,7 @@ use dashcore::OutPoint;
 use dpp::balances::credits::CREDITS_PER_DUFF;
 use dpp::fee::Credits;
 use dpp::identity::accessors::IdentityGettersV0;
+use dpp::identity::hash::IdentityPublicKeyHashMethodsV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::Identity;
 use dpp::identity::IdentityPublicKey;
@@ -21,6 +22,7 @@ use dpp::version::PlatformVersion;
 use key_wallet::bip32::DerivationPath;
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 
+use dash_sdk::platform::identity_keys::{look_up_identity_index, MasterKeyHash};
 use dash_sdk::platform::transition::broadcast::TypedWaitResult;
 use dash_sdk::platform::transition::put_settings::PutSettings;
 use dash_sdk::platform::transition::top_up_identity::TopUpIdentityWithWaitResult;
@@ -96,6 +98,43 @@ pub(crate) fn refuse_keys_without_a_master(
 }
 
 impl IdentityWallet {
+    /// Refuses to pay with a new lock for a registration of `keys` at `identity_index` when an
+    /// identity on Platform has their MASTER key. The wallet may not hold that identity: it was
+    /// removed from the device, another device registered it, or no scan has found it since the
+    /// wallet was restored. Platform registers a key once, so it would refuse the registration and
+    /// charge the lock, which is for no other slot.
+    ///
+    /// Without an answer the slot is not known to be free, and the lock is refused too.
+    async fn refuse_a_slot_registered_on_platform(
+        &self,
+        identity_index: u32,
+        keys: &BTreeMap<KeyID, IdentityPublicKey>,
+    ) -> WalletResult<()> {
+        let master_keys = keys
+            .values()
+            .filter(|key| key.security_level() == SecurityLevel::MASTER)
+            .map(|key| {
+                key.public_key_hash().map(|hash| MasterKeyHash {
+                    key_type: key.key_type(),
+                    hash,
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| PlatformWalletError::InvalidIdentityData(error.to_string()))?;
+        let lookup = look_up_identity_index(&self.core.sdk, &master_keys).await;
+        if let Some(registered) = lookup.found.first() {
+            return Err(PlatformWalletError::InvalidParameter(format!(
+                "identity slot {identity_index} of this wallet already has identity {} on \
+                 Platform: nothing was paid. Load that identity, or register at a free slot",
+                registered.identity.id()
+            )));
+        }
+        match lookup.unanswered.into_iter().next() {
+            None => Ok(()),
+            Some((_, error)) => Err(PlatformWalletError::Sdk(error)),
+        }
+    }
+
     /// Gets the asset lock that pays for a registration at `identity_index` proved: builds it, or
     /// resumes the one `funding` names. Nothing of the registration itself is signed or sent. The
     /// steps, in order, are those [`PlatformWallet::register_identity_with_funding`] documents.
@@ -183,6 +222,11 @@ impl IdentityWallet {
                         .await
                         .map_err(PlatformWalletError::before_dispatch)?,
                     );
+                // Only now: the look at the earlier locks takes an identity one of them registered
+                // at this slot into the wallet, and a refusal here would leave it out.
+                self.refuse_a_slot_registered_on_platform(identity_index, keys)
+                    .await
+                    .map_err(PlatformWalletError::before_dispatch)?;
                 // The record of the registration names the keys that were checked, and it is
                 // written before the keys are signed for.
                 let seed_verified = self

@@ -7,6 +7,7 @@ use std::pin::pin;
 use std::sync::Mutex;
 
 use dash_sdk::dapi_client::transport::BoxFuture;
+use dash_sdk::platform::types::identity::PublicKeyHash;
 use dashcore::{InstantLock, Transaction};
 use dpp::address_funds::AddressWitness;
 use dpp::asset_lock::reduced_asset_lock_value::AssetLockValue;
@@ -14,6 +15,7 @@ use dpp::consensus::state::identity::duplicated_identity_public_key_state_error:
 use dpp::consensus::state::state_error::StateError;
 use dpp::consensus::ConsensusError;
 use dpp::identity::accessors::IdentitySettersV0;
+use dpp::identity::hash::IdentityPublicKeyHashMethodsV0;
 use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
 use dpp::identity::state_transition::asset_lock_proof::InstantAssetLockProof;
 use dpp::identity::state_transition::OptionallyAssetLockProved;
@@ -175,6 +177,21 @@ impl Platform {
             .unwrap();
     }
 
+    /// `registered` is the identity with the MASTER key of `slot`, `None` that there is none.
+    async fn proves_at_slot(&self, slot: u32, registered: Option<Identity>) {
+        fixtures::answer_for_the_master_key(&self.0, &keys_at(slot), registered).await;
+    }
+
+    /// Reads of the identity with the MASTER key of `slot` fail from here on.
+    async fn stops_answering_for_slot(&self, slot: u32) {
+        let master = keys_at(slot)[&0].public_key_hash().unwrap();
+        self.0
+            .clone()
+            .mock()
+            .remove_fetch_expectation::<Identity, _>(PublicKeyHash(master))
+            .await;
+    }
+
     fn knows_core_up_to(&self, height: u32) {
         self.0
             .clone()
@@ -248,6 +265,9 @@ impl Fixture {
             out_point,
             keys: keys_at(SLOT),
         };
+        for slot in [SLOT, SLOT + 1] {
+            fixture.platform.proves_at_slot(slot, None).await;
+        }
         (fixture, manager)
     }
 
@@ -1375,10 +1395,10 @@ async fn should_take_no_invitation_back_at_a_slot_of_an_identity_or_of_a_registr
     assert_eq!(sent.payment_delivery(), PaymentDelivery::MaybeSent);
 }
 
-/// Platform registers the keys of a slot once. A new lock paid for at a slot that is taken would be
-/// charged for a refusal, and has no other slot to register at.
+/// Platform registers the keys of a slot once. A new lock paid for at the slot of an identity would
+/// be charged for a refusal, and has no other slot to register at.
 #[tokio::test(flavor = "multi_thread")]
-async fn should_pay_for_no_lock_at_a_slot_that_is_taken() {
+async fn should_pay_for_no_lock_at_the_slot_of_an_identity_of_the_wallet() {
     let refused_at_the_slot = async |fixture: &Fixture, taken: &str| {
         fixture.fund().await;
         let locks = fixture.tracked_locks().await;
@@ -1403,7 +1423,7 @@ async fn should_pay_for_no_lock_at_a_slot_that_is_taken() {
             .add_identity_unstored(identity, SLOT, held.wallet.wallet_id())
             .unwrap();
     }
-    refused_at_the_slot(&held, "by an identity").await;
+    refused_at_the_slot(&held, "held").await;
 
     // Only the look at the earlier lock takes its identity in, during the call itself.
     let taken_in = Fixture::new().await;
@@ -1411,27 +1431,81 @@ async fn should_pay_for_no_lock_at_a_slot_that_is_taken() {
         .platform
         .executes_registration(taken_in.out_point, taken_in.keys.clone())
         .await;
-    refused_at_the_slot(&taken_in, "by the identity of an earlier lock").await;
+    refused_at_the_slot(&taken_in, "taken in by the call").await;
     assert_eq!(
         taken_in.identity_at_the_slot().await,
         Some(taken_in.identity_id())
     );
+}
 
-    // The user agreed to pay beside it, and it still registers at its own slot or nowhere.
-    let unfinished = Fixture::new().await;
-    let named = unfinished
-        .register_from_a_new_lock_at(SLOT)
-        .await
-        .unwrap_err();
+/// The earlier lock may never pay, its rest being too small for one, and a host may register at one
+/// slot only. The user was told that both can pay.
+#[tokio::test(start_paused = true)]
+async fn should_pay_beside_an_unfinished_lock_of_the_same_slot_once_the_user_agreed() {
+    let fixture = Fixture::new().await;
+    fixture.fund().await;
+    let wallet = relaying_to(&fixture.wallet, &Arc::new(CountingSpvChannel::accepting()));
+    let signer = MismatchedStoredKeys::holding_every_key();
+    let register = || {
+        wallet.register_identity_with_funding(
+            a_new_lock(),
+            SLOT,
+            fixture.keys.clone(),
+            &signer,
+            &fixture.core_signer,
+            test_wallet_seed(),
+            None,
+        )
+    };
+    let named = register().await.unwrap_err();
     assert_matches!(named, PlatformWalletError::UnfinishedAssetLocks { out_points, .. }
-        if out_points == [unfinished.out_point]);
-    unfinished
-        .wallet
+        if out_points == [fixture.out_point]);
+    assert_eq!(fixture.tracked_locks().await, 1);
+
+    wallet
         .identity()
-        .acknowledge_unfinished_lock(&unfinished.out_point)
+        .acknowledge_unfinished_lock(&fixture.out_point)
         .await
         .unwrap();
-    refused_at_the_slot(&unfinished, "by an unfinished lock").await;
+    timeout(Duration::from_secs(60), register())
+        .await
+        .expect_err("it waits for the proof of its lock");
+
+    assert_eq!(fixture.tracked_locks().await, 2);
+}
+
+/// An identity removed from the device, or registered by another device with the same seed: only
+/// Platform knows that the slot is taken. Without its answer nothing is paid on a guess.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_pay_for_no_lock_at_a_slot_that_platform_does_not_prove_free() {
+    let fixture = Fixture::with_an_invitation().await;
+    fixture.fund().await;
+    let locks = fixture.tracked_locks().await;
+    let registered = fixtures::identity(Identifier::from([0xB3; 32]), keys_at(SLOT));
+    fixture
+        .platform
+        .proves_at_slot(SLOT, Some(registered.clone()))
+        .await;
+
+    let taken = fixture.register_from_a_new_lock_at(SLOT).await.unwrap_err();
+
+    assert_matches!(taken.dispatched_source(), PlatformWalletError::InvalidParameter(reason)
+        if reason.contains(&format!("identity {} on Platform", registered.id())), "{taken:?}");
+
+    fixture.platform.stops_answering_for_slot(SLOT).await;
+
+    let not_known = fixture.register_from_a_new_lock_at(SLOT).await.unwrap_err();
+
+    assert_matches!(
+        not_known.dispatched_source(),
+        PlatformWalletError::Sdk(_),
+        "{not_known:?}"
+    );
+    for refused in [taken, not_known] {
+        assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
+    }
+    assert_eq!(fixture.tracked_locks().await, locks);
+    assert!(fixture.recorded().is_empty());
 }
 
 /// Both read the lock before either has a record, and both would be signed for.

@@ -45,7 +45,7 @@ use crate::ASSET_LOCK_FUNDING_SOURCES;
 use super::funding_account::funding_account_type;
 use super::manager::AssetLockManager;
 use super::orchestration::verified_network_version;
-use super::registration_slot::refuse_a_new_lock_at_a_used_slot;
+use super::registration_slot::refuse_a_new_lock_at_the_slot_of_an_identity;
 use super::shielded_fee::{drain_lock_floor, shield_from_asset_lock_num_actions};
 use super::top_up_floor::min_top_up_duffs;
 use super::tracked::{AssetLockStatus, TrackedAssetLock};
@@ -1715,11 +1715,15 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             admission
                 .refuse_beside_a_lock_built_since(&info)
                 .map_err(PlatformWalletError::before_dispatch)?;
-            // Only here is the slot known to stay free until the lock is tracked: the first look
-            // of the rule may have taken in the identity an earlier lock registered at it.
+            // Only here does the slot stay as it is until the lock is tracked: the first look of
+            // the rule may have taken in the identity an earlier lock registered at it.
             if funding_type == AssetLockFundingType::IdentityRegistration {
-                refuse_a_new_lock_at_a_used_slot(&info, &self.core.wallet_id, identity_index.get())
-                    .map_err(PlatformWalletError::before_dispatch)?;
+                refuse_a_new_lock_at_the_slot_of_an_identity(
+                    &info,
+                    &self.core.wallet_id,
+                    identity_index.get(),
+                )
+                .map_err(PlatformWalletError::before_dispatch)?;
             }
         }
 
