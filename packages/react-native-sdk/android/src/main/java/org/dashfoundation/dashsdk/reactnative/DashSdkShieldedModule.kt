@@ -65,72 +65,143 @@ class DashSdkShieldedModule(reactContext: ReactApplicationContext) : NativeDashS
     // ── Spends from the pool ───────────────────────────────────────────
 
     /** `PlatformWalletManager.shieldedUnshield(walletId, toPlatformAddress, amount, account)`. */
-    override fun shieldedUnshield(managerId: String?, args: ReadableMap?, promise: Promise) = calls.run(promise) {
+    override fun shieldedUnshield(managerId: String?, args: ReadableMap?, promise: Promise) =
+        calls.run(promise) { shieldedUnshield(managerId, args, wantWaitResult = false) }
+
+    /**
+     * [shieldedUnshield] with `PlatformWalletManager.shieldedUnshieldWithWaitResult`: the
+     * `WalletWriteEvidenceResult` alone, as the plain form returns nothing.
+     */
+    override fun shieldedUnshieldWithWaitResult(managerId: String?, args: ReadableMap?, promise: Promise) =
+        calls.run(promise) { shieldedUnshield(managerId, args, wantWaitResult = true) }
+
+    private suspend fun ModuleCalls.shieldedUnshield(managerId: String?, args: ReadableMap?, wantWaitResult: Boolean): Any? {
         val given = argsOf(args)
         val walletId = given.hex("walletId", ByteLength.WALLET_ID)
         val account = given.count("account")
         val address = given.string("toPlatformAddress")
         val amount = given.decimal("amount")
-        manager(managerId).shieldedUnshield(
+        val manager = manager(managerId)
+        if (!wantWaitResult) {
+            manager.shieldedUnshield(walletId = walletId, toPlatformAddress = address, amount = amount, account = account)
+            return null
+        }
+        val evidence = manager.shieldedUnshieldWithWaitResult(
             walletId = walletId,
             toPlatformAddress = address,
             amount = amount,
             account = account,
         )
-        null
+        return map(BatchMarshal.walletWriteEvidence(evidence))
     }
 
     /**
      * `PlatformWalletManager.shieldedWithdraw(walletId, toCoreAddress, amount, coreFeePerByte, account)`;
      * an omitted fee rate is the SDK parameter's own default, `WithdrawalFees.defaultCoreFeePerByte`.
      */
-    override fun shieldedWithdraw(managerId: String?, args: ReadableMap?, promise: Promise) = calls.run(promise) {
+    override fun shieldedWithdraw(managerId: String?, args: ReadableMap?, promise: Promise) =
+        calls.run(promise) { shieldedWithdraw(managerId, args, wantWaitResult = false) }
+
+    /**
+     * [shieldedWithdraw] with `PlatformWalletManager.shieldedWithdrawWithWaitResult`: the
+     * `WalletWriteEvidenceResult` alone, as the plain form returns nothing.
+     */
+    override fun shieldedWithdrawWithWaitResult(managerId: String?, args: ReadableMap?, promise: Promise) =
+        calls.run(promise) { shieldedWithdraw(managerId, args, wantWaitResult = true) }
+
+    private suspend fun ModuleCalls.shieldedWithdraw(managerId: String?, args: ReadableMap?, wantWaitResult: Boolean): Any? {
         val given = argsOf(args)
         val walletId = given.hex("walletId", ByteLength.WALLET_ID)
         val account = given.count("account")
         val address = given.string("toCoreAddress")
         val amount = given.decimal("amount")
-        val feeRate = given.optCount("coreFeePerByte")
-        manager(managerId).shieldedWithdraw(
+        val feeRate = given.optCount("coreFeePerByte") ?: WithdrawalFees.defaultCoreFeePerByte
+        val manager = manager(managerId)
+        if (!wantWaitResult) {
+            manager.shieldedWithdraw(
+                walletId = walletId,
+                toCoreAddress = address,
+                amount = amount,
+                coreFeePerByte = feeRate,
+                account = account,
+            )
+            return null
+        }
+        val evidence = manager.shieldedWithdrawWithWaitResult(
             walletId = walletId,
             toCoreAddress = address,
             amount = amount,
-            coreFeePerByte = feeRate ?: WithdrawalFees.defaultCoreFeePerByte,
+            coreFeePerByte = feeRate,
             account = account,
         )
-        null
+        return map(BatchMarshal.walletWriteEvidence(evidence))
     }
 
     /** `PlatformWalletManager.shieldedIdentityTopUpFromPool(walletId, identityId, amount, account)`. */
     override fun shieldedIdentityTopUpFromPool(managerId: String?, args: ReadableMap?, promise: Promise) =
-        calls.run(promise) {
-            val given = argsOf(args)
-            val walletId = given.hex("walletId", ByteLength.WALLET_ID)
-            val account = given.count("account")
-            val identityId = given.hex("identityId", ByteLength.IDENTITY_ID)
-            val amount = given.decimal("amount")
-            manager(managerId).shieldedIdentityTopUpFromPool(
+        calls.run(promise) { shieldedIdentityTopUpFromPool(managerId, args, wantWaitResult = false) }
+
+    /**
+     * [shieldedIdentityTopUpFromPool] with `PlatformWalletManager.shieldedIdentityTopUpFromPoolWithWaitResult`:
+     * the `WalletWriteEvidenceResult` alone, as the plain form returns nothing.
+     */
+    override fun shieldedIdentityTopUpFromPoolWithWaitResult(managerId: String?, args: ReadableMap?, promise: Promise) =
+        calls.run(promise) { shieldedIdentityTopUpFromPool(managerId, args, wantWaitResult = true) }
+
+    private suspend fun ModuleCalls.shieldedIdentityTopUpFromPool(
+        managerId: String?,
+        args: ReadableMap?,
+        wantWaitResult: Boolean,
+    ): Any? {
+        val given = argsOf(args)
+        val walletId = given.hex("walletId", ByteLength.WALLET_ID)
+        val account = given.count("account")
+        val identityId = given.hex("identityId", ByteLength.IDENTITY_ID)
+        val amount = given.decimal("amount")
+        val manager = manager(managerId)
+        if (!wantWaitResult) {
+            manager.shieldedIdentityTopUpFromPool(
                 walletId = walletId,
                 identityId = identityId,
                 amount = amount,
                 account = account,
             )
-            null
+            return null
         }
+        val evidence = manager.shieldedIdentityTopUpFromPoolWithWaitResult(
+            walletId = walletId,
+            identityId = identityId,
+            amount = amount,
+            account = account,
+        )
+        return map(BatchMarshal.walletWriteEvidence(evidence))
+    }
 
     /** `PlatformWalletManager.shieldedIdentityCreateFromPool(walletId, identityIndex, keys, denomination, fallbackAddress, account)`. */
     override fun shieldedIdentityCreateFromPool(managerId: String?, args: ReadableMap?, promise: Promise) =
-        calls.run(promise) {
-            val given = argsOf(args)
-            val walletId = given.hex("walletId", ByteLength.WALLET_ID)
-            val account = given.count("account")
-            val identityIndex = given.count("identityIndex")
-            val keys = given.objects("keys").mapIndexed { index, key ->
-                ShieldedMarshal.identityPubkey(key, "args.keys[$index]")
-            }
-            val denomination = given.decimal("denomination")
-            val fallback = given.bytes("fallbackAddress")
-            val identityId = manager(managerId).shieldedIdentityCreateFromPool(
+        calls.run(promise) { shieldedIdentityCreateFromPool(managerId, args, wantWaitResult = false) }
+
+    /** [shieldedIdentityCreateFromPool] with `PlatformWalletManager.shieldedIdentityCreateFromPoolWithWaitResult`: `WalletWriteResult`. */
+    override fun shieldedIdentityCreateFromPoolWithWaitResult(managerId: String?, args: ReadableMap?, promise: Promise) =
+        calls.run(promise) { shieldedIdentityCreateFromPool(managerId, args, wantWaitResult = true) }
+
+    private suspend fun ModuleCalls.shieldedIdentityCreateFromPool(
+        managerId: String?,
+        args: ReadableMap?,
+        wantWaitResult: Boolean,
+    ): Any? {
+        val given = argsOf(args)
+        val walletId = given.hex("walletId", ByteLength.WALLET_ID)
+        val account = given.count("account")
+        val identityIndex = given.count("identityIndex")
+        val keys = given.objects("keys").mapIndexed { index, key ->
+            ShieldedMarshal.identityPubkey(key, "args.keys[$index]")
+        }
+        val denomination = given.decimal("denomination")
+        val fallback = given.bytes("fallbackAddress")
+        val manager = manager(managerId)
+        if (!wantWaitResult) {
+            val identityId = manager.shieldedIdentityCreateFromPool(
                 walletId = walletId,
                 identityIndex = identityIndex,
                 keys = keys,
@@ -138,8 +209,18 @@ class DashSdkShieldedModule(reactContext: ReactApplicationContext) : NativeDashS
                 fallbackAddress = fallback,
                 account = account,
             )
-            Marshal.hex(identityId)
+            return Marshal.hex(identityId)
         }
+        val written = manager.shieldedIdentityCreateFromPoolWithWaitResult(
+            walletId = walletId,
+            identityIndex = identityIndex,
+            keys = keys,
+            denomination = denomination,
+            fallbackAddress = fallback,
+            account = account,
+        )
+        return map(BatchMarshal.walletWriteResult(Marshal.hex(written.value), written.evidence))
+    }
 
     // ── Identity debit recovery ────────────────────────────────────────
 

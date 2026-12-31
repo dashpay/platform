@@ -11,13 +11,16 @@ import {
   receivedShieldedPayments,
   reviewShieldedTip,
   sendShieldedTip,
+  sendShieldedTipWithWaitResult,
   setShieldedSyncInterval,
   shieldedActivity,
   shieldedBalance,
   shieldedDefaultAddress,
   shieldedIdentityBalance,
   shieldedTransfer,
+  shieldedTransferWithWaitResult,
   shieldFromIdentity,
+  shieldFromIdentityWithWaitResult,
   shieldFromPlatformAddress,
   startShieldedSync,
   stopShieldedSync,
@@ -142,6 +145,33 @@ export function ShieldedScreen() {
     setReviewClears(clears => clears + 1);
     setTipExpectedRecipient('');
   }, [payer]);
+
+  // What the fields describe, for a call and its `...WithWaitResult` form.
+  const tipArgs = () =>
+    withoutOmitted<SendShieldedTipArgs>({
+      walletId,
+      source: tipSource,
+      username: tipUsername,
+      expectedRecipient: jsonArg(tipExpectedRecipient) as ShieldedTipRecipient,
+      contactIdentityId: optionalText(tipContactIdentityId),
+      amount: tipAmount,
+      memo: optionalText(tipMemo),
+    });
+  const transferArgs = () =>
+    withoutOmitted<ShieldedTransferArgs>({
+      walletId,
+      account: requiredNumberArg(transferAccount),
+      recipient: transferRecipient,
+      amount: transferAmount,
+      memo: optionalText(transferMemo),
+    });
+  const shieldFromIdentityArgs = () =>
+    withoutOmitted({
+      walletId,
+      shieldedAccount: requiredNumberArg(identityShieldedAccount),
+      identityId,
+      amount: identityAmount,
+    });
 
   return (
     <>
@@ -339,20 +369,7 @@ export function ShieldedScreen() {
         call="sendShieldedTip"
         note="Uses managerId and walletId, and identityId for the source identity. Reads the stored mnemonic. A maybeSent rejection may still execute: do not send it again. Wallet code 85 sent nothing."
         run={() =>
-          sendShieldedTip(
-            managerId,
-            withoutOmitted<SendShieldedTipArgs>({
-              walletId,
-              source: tipSource,
-              username: tipUsername,
-              expectedRecipient: jsonArg(
-                tipExpectedRecipient,
-              ) as ShieldedTipRecipient,
-              contactIdentityId: optionalText(tipContactIdentityId),
-              amount: tipAmount,
-              memo: optionalText(tipMemo),
-            }),
-          )
+          sendShieldedTip(managerId, tipArgs())
         }
       >
         <ChoiceField
@@ -402,6 +419,12 @@ export function ShieldedScreen() {
         />
       </Action>
 
+      <Action
+        call="sendShieldedTipWithWaitResult"
+        note="The same tip with the fields above, returning the evidence of its wait (one step, shielded_transfer). It is a tip of its own and pays again: press one of the two. A maybeSent rejection may still execute and keeps its notes reserved: never send it again."
+        run={() => sendShieldedTipWithWaitResult(managerId, tipArgs())}
+      />
+
       <Section
         title="Transfers and shielding"
         note="Amounts are credits as decimal strings: 10^11 credits are one DASH."
@@ -411,16 +434,7 @@ export function ShieldedScreen() {
         call="shieldedTransfer"
         note="Uses managerId and walletId. Reads the stored mnemonic."
         run={() =>
-          shieldedTransfer(
-            managerId,
-            withoutOmitted<ShieldedTransferArgs>({
-              walletId,
-              account: requiredNumberArg(transferAccount),
-              recipient: transferRecipient,
-              amount: transferAmount,
-              memo: optionalText(transferMemo),
-            }),
-          )
+          shieldedTransfer(managerId, transferArgs())
         }
       >
         <TextField
@@ -448,6 +462,12 @@ export function ShieldedScreen() {
           onChangeText={setTransferMemo}
         />
       </Action>
+
+      <Action
+        call="shieldedTransferWithWaitResult"
+        note="The same transfer with the fields above, returning the evidence of its wait (one step, shielded_transfer). It is a transfer of its own: press one of the two."
+        run={() => shieldedTransferWithWaitResult(managerId, transferArgs())}
+      />
 
       <Action
         call="shieldFromPlatformAddress"
@@ -488,15 +508,7 @@ export function ShieldedScreen() {
         call="shieldFromIdentity"
         note="Uses managerId, walletId and identityId (the identity debited)."
         run={() =>
-          shieldFromIdentity(
-            managerId,
-            withoutOmitted({
-              walletId,
-              shieldedAccount: requiredNumberArg(identityShieldedAccount),
-              identityId,
-              amount: identityAmount,
-            }),
-          )
+          shieldFromIdentity(managerId, shieldFromIdentityArgs())
         }
       >
         <TextField
@@ -512,6 +524,12 @@ export function ShieldedScreen() {
           onChangeText={setIdentityAmount}
         />
       </Action>
+
+      <Action
+        call="shieldFromIdentityWithWaitResult"
+        note="The same shield with the fields above, returning the identity's balance with the evidence of its wait (one step, shield_from_identity). It debits the identity again: press one of the two. One that may have been sent leaves a debit to reconcile (Identity debit recovery)."
+        run={() => shieldFromIdentityWithWaitResult(managerId, shieldFromIdentityArgs())}
+      />
     </>
   );
 }

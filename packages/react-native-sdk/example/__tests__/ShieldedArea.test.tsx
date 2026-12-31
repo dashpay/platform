@@ -468,6 +468,36 @@ describe('lists and fill-ins', () => {
     expect(inputValue('session-identityId-input')).toBe('cd'.repeat(32));
   });
 
+  test("should set the session's identity to one created from the pool with its evidence, the identity proved by a later read", async () => {
+    const written = {
+      value: 'cd'.repeat(32),
+      evidence: {
+        kind: 'available',
+        steps: [
+          {
+            step: 'identity_create_from_shielded_pool',
+            wait: { kind: 'absent', reason: { type: 'provedByLaterRead' } },
+          },
+        ],
+      },
+    };
+    nativeModule.shieldedIdentityCreateFromPoolWithWaitResult.mockResolvedValue(written);
+    await open('shieldedIdentityPool');
+    await type(
+      'shieldedIdentityCreateFromPool-keys-input',
+      '[{"keyId":0,"keyType":0,"purpose":0,"securityLevel":0,"publicKey":"02","readOnly":false}]',
+    );
+    await press('shieldedIdentityCreateFromPoolWithWaitResult-button');
+
+    // The same arguments as the plain create, from the fields they share.
+    expect(nativeCalls().shieldedIdentityCreateFromPool).toBeUndefined();
+    expect(nativeCalls().shieldedIdentityCreateFromPoolWithWaitResult[0][1]).toMatchObject({
+      keys: [{ keyId: 0, publicKey: '02', readOnly: false }],
+    });
+    expect(output('shieldedIdentityCreateFromPoolWithWaitResult')).toStrictEqual({ call: 1, ok: true, value: written });
+    expect(inputValue('session-identityId-input')).toBe('cd'.repeat(32));
+  });
+
   test('should show the seeding progress of its own call', async () => {
     const call = deferred<null>();
     nativeModule.seedShieldedPoolNotes.mockReturnValue(call.promise);

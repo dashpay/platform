@@ -20,6 +20,7 @@ import NativeDashSdk from './NativeDashSdk';
 import { call } from './internal/call';
 import { registerEmitter, subscribeAll } from './internal/events';
 import { stopSearches } from './internal/post-quantum-discovery';
+import type { WalletWriteEvidenceResult, WalletWriteResult } from './tokens';
 import type {
   ContactLists,
   AcceptedContactRequest,
@@ -567,6 +568,35 @@ export function sendShieldedTip(managerId: ManagerId, args: SendShieldedTipArgs)
 }
 
 /**
+ * {@link sendShieldedTip}, resolving with the evidence of the tip's wait (one
+ * step, `shielded_transfer`, always `waited`: a tip is a shielded transfer),
+ * or why the call handed out none. Resolving at all means the tip was sent.
+ * It refuses and fails as the plain form does: a rejection with
+ * `delivery: 'maybeSent'` (`shieldedSpendUnconfirmed`) may still execute and
+ * keeps its notes reserved until a shielded sync settles them, so never send
+ * the tip again; wallet code 85 (`shieldedTipPending`) sent nothing.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see {@link WalletWriteEvidenceResult}), and a rejection
+ * does not by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `PlatformWalletManager.sendShieldedTipWithWaitResult` (without a plan).
+ * Android: `PlatformWalletManager.sendShieldedTipWithWaitResult`.
+ */
+export function sendShieldedTipWithWaitResult(
+  managerId: ManagerId,
+  args: SendShieldedTipArgs,
+): Promise<WalletWriteEvidenceResult> {
+  return call(
+    () => NativeDashSdk.sendShieldedTipWithWaitResult(
+        managerId,
+        args,
+      ) as Promise<WalletWriteEvidenceResult>,
+  );
+}
+
+/**
  * Pays a shielded address from one of the wallet's shielded accounts. Reads
  * the stored mnemonic.
  * iOS: `shieldedTransfer(walletId:resolver:account:recipientRaw43:amount:memo:)`.
@@ -574,6 +604,34 @@ export function sendShieldedTip(managerId: ManagerId, args: SendShieldedTipArgs)
  */
 export function shieldedTransfer(managerId: ManagerId, args: ShieldedTransferArgs): Promise<void> {
   return call(() => NativeDashSdk.shieldedTransfer(managerId, args));
+}
+
+/**
+ * {@link shieldedTransfer}, resolving with the evidence of the transfer's
+ * wait (one step, `shielded_transfer`, always `waited`), or why the call
+ * handed out none. Resolving at all means the transfer was sent. A rejection
+ * with `delivery: 'maybeSent'` (`shieldedSpendUnconfirmed`) may still
+ * execute: do not send it again; its notes stay reserved until a shielded
+ * sync settles them.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see {@link WalletWriteEvidenceResult}), and a rejection
+ * does not by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `PlatformWalletManager.shieldedTransferWithWaitResult` (without a plan).
+ * Android: `PlatformWalletManager.shieldedTransferWithWaitResult` (without a plan).
+ */
+export function shieldedTransferWithWaitResult(
+  managerId: ManagerId,
+  args: ShieldedTransferArgs,
+): Promise<WalletWriteEvidenceResult> {
+  return call(
+    () => NativeDashSdk.shieldedTransferWithWaitResult(
+        managerId,
+        args,
+      ) as Promise<WalletWriteEvidenceResult>,
+  );
 }
 
 /**
@@ -602,6 +660,34 @@ export function shieldFromPlatformAddress(managerId: ManagerId, args: ShieldFrom
  */
 export function shieldFromIdentity(managerId: ManagerId, args: ShieldFromIdentityArgs): Promise<Credits> {
   return call(() => NativeDashSdk.shieldFromIdentity(managerId, args));
+}
+
+/**
+ * {@link shieldFromIdentity}, returning the identity's proven balance after
+ * the debit with the evidence of the shield's wait (one step,
+ * `shield_from_identity`, always `waited`). A shield spends no notes. A
+ * rejection with `delivery: 'maybeSent'` may still execute and leaves the
+ * identity's debit to reconcile, which a sync may not do: read
+ * {@link shieldedIdentityDebitRecoveryRecords} before shielding again.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see {@link WalletWriteEvidenceResult}), and a rejection
+ * does not by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `PlatformWalletManager.shieldedShieldFromIdentityWithWaitResult`.
+ * Android: `PlatformWalletManager.shieldedShieldFromIdentityWithWaitResult`.
+ */
+export function shieldFromIdentityWithWaitResult(
+  managerId: ManagerId,
+  args: ShieldFromIdentityArgs,
+): Promise<WalletWriteResult<Credits>> {
+  return call(
+    () => NativeDashSdk.shieldFromIdentityWithWaitResult(
+        managerId,
+        args,
+      ) as Promise<WalletWriteResult<Credits>>,
+  );
 }
 
 // ---------------------------------------------------------------------------
