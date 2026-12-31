@@ -1868,6 +1868,7 @@ async fn should_resume_no_lock_beside_an_unreadable_registration_until_the_host_
 
         manager
             .abandon_pending_operation(&wallet_id, named.id, true)
+            .await
             .unwrap();
 
         let sent = fixture.register(&signer).await.unwrap_err();

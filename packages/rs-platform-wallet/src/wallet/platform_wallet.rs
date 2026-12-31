@@ -27,6 +27,8 @@ use private_contact_requests_v2::RunningContactRequests;
 pub(crate) use private_contact_requests_v2::{ContactRequestSources, ContactRequestToSend};
 mod resync;
 #[cfg(feature = "shielded")]
+mod shield_from_identity;
+#[cfg(feature = "shielded")]
 mod shield_from_p2pqkh;
 #[cfg(feature = "shielded")]
 mod shielded_binds;

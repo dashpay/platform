@@ -1,5 +1,6 @@
 //! A spend of an identity's credits, sent as a pending operation: the composite a withdrawal to
-//! a Core address and a transfer to another identity share, and the write of its outcome.
+//! a Core address, a transfer to another identity and a shield into the shielded pool share, and
+//! the write of its outcome.
 
 use std::future::Future;
 
@@ -98,7 +99,7 @@ impl PlatformWallet {
                         self.identity().offer_nonce_to_next_transition(free);
                     }
                 }
-                Err(spend.failure(refusal))
+                Err(spend.refused_on_arrival(refusal))
             }
             // A refusal the wait reported is unconfirmed like any other failed wait: another
             // node may hold the spend.
