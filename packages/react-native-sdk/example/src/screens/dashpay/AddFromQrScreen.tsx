@@ -49,8 +49,11 @@ import {
   sentFromCodeMessage,
 } from './contactRequests';
 import { idInText } from './contactRequestRuns';
-import { thenAskShown } from './contactRequestWatch';
 import { useShieldedAddressChoice } from './useShieldedAddressChoice';
+
+/** What the older send says where it is not known whose code it is. */
+const READ_CODE_FIRST_MESSAGE =
+  'Nothing was sent. Press Read the code above first: it finds whose code this is.';
 
 /** What reading a code gave. */
 type CodeRead =
@@ -172,26 +175,25 @@ export function AddFromQrScreen() {
       />
       <Action
         call="sendContactRequestFromQr"
-        note={`Uses managerId, walletId and identityId (senderIdentityId). Sends an older request to the owner of the code. This request is public: anybody can see on chain which two identities it connects. ${OLDER_REQUEST_INTENT_NOTE} It is listed under Contacts and requests once the DashPay sync stores it.`}
+        note={`Uses managerId, walletId and identityId (senderIdentityId). Sends an older request to the owner of the code, once Read the code above found whose it is. This request is public: anybody can see on chain which two identities it connects. ${OLDER_REQUEST_INTENT_NOTE} It is listed under Contacts and requests once the DashPay sync stores it.`}
         noteOf={olderSendNote}
-        run={() => {
-          const send = () =>
-            sendContactRequestFromQr(
-              managerId,
-              walletId,
-              identityId,
-              uri,
-              olderIntent,
-              address.arg,
-            );
-          // Whose code it is, is known only once it was read above.
-          return read?.kind === 'read'
+        run={() =>
+          read?.kind === 'read'
             ? contactRequests.track(
                 { kind: 'older', pair: pairWith(read.ownerId) },
-                send,
+                () =>
+                  sendContactRequestFromQr(
+                    managerId,
+                    walletId,
+                    identityId,
+                    uri,
+                    olderIntent,
+                    address.arg,
+                  ),
               )
-            : thenAskShown(send);
-        }}
+            : // What runs to its owner, or waits, is not known before.
+              Promise.reject(new Error(READ_CODE_FIRST_MESSAGE))
+        }
       >
         <TextField
           testID="sendContactRequestFromQr-uri-input"

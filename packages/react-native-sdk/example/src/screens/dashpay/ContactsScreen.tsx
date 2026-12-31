@@ -57,7 +57,7 @@ import {
   OLDER_REQUEST_INTENT_NOTE,
 } from './contactRequestNotices';
 import { useContactRequestReads } from './contactRequestReads';
-import { contactRequests, endOfSend } from './contactRequests';
+import { contactRequests, endOfSend, untilDeleted } from './contactRequests';
 import type { RequestKind } from './contactRequests';
 import { thenAskShown } from './contactRequestWatch';
 import { walletRepliesPrivately } from './contactRequestRoutes';
@@ -276,11 +276,15 @@ export function ContactsScreen() {
       <Action
         call="syncKeyExchangeContactRequests"
         note="Uses managerId and walletId. Requests that came through a key exchange (protocol version 16), of every identity of the wallet; reads the key exchanges first. An identity created earlier needs the keys for key exchanges: Identities > Identity > Keys > Add or disable keys."
-        run={() => thenAskShown(() => syncKeyExchangeContactRequests(managerId, walletId))}
-        onSuccess={report => {
-          if (report?.disposition === 'complete') {
+        run={async () => {
+          const isSameWallet = untilDeleted(walletId);
+          const report = await thenAskShown(() =>
+            syncKeyExchangeContactRequests(managerId, walletId),
+          );
+          if (report?.disposition === 'complete' && isSameWallet()) {
             contactRequests.wereRead(managerId, walletId);
           }
+          return report;
         }}
       />
 

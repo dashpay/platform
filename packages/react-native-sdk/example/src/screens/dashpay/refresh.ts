@@ -236,7 +236,10 @@ export async function readRequestsThroughKeyExchanges(
 const PASS_POLL_MS = 500;
 const PASS_WAIT_MS = 60_000;
 
-/** How a pass ended, as far as the package tells: `notRun` where the call started none, or it was cut short. */
+/**
+ * How a pass ended, as far as the package tells: `notRun` where the call started none, or it
+ * was cut short, `failed` also where that cannot be read.
+ */
 type PassEnd = 'ran' | 'failed' | 'notRun';
 
 /** How the DashPay sync went that answered with `summary`. */
@@ -278,8 +281,9 @@ async function shieldedPass(managerId: string): Promise<PassEnd> {
 /**
  * Runs one pass of a sync that also recurs by itself: while a pass runs, `pass`
  * starts none and returns at once. So it waits for that one first, and tries once
- * more where another one began before its own could. `stillRuns`: one runs after all
- * that waiting. Never rejects.
+ * more where another one began before its own could. What its own pass came to counts
+ * first, whatever began after it. `stillRuns`: it did not run, and another one does after
+ * all that waiting. Never rejects.
  */
 async function runPass(
   isSyncing: () => Promise<boolean>,
@@ -296,12 +300,14 @@ async function runPass(
     }
     return true;
   };
+  const hasNotRun = (end: Outcome<PassEnd>) =>
+    'report' in end && end.report === 'notRun';
   await isFree();
-  let end: Outcome<PassEnd | 'stillRuns'> = await outcomeOfRead(pass);
-  if ('report' in end && end.report === 'notRun' && (await isFree())) {
+  let end = await outcomeOfRead(pass);
+  if (hasNotRun(end) && (await isFree())) {
     end = await outcomeOfRead(pass);
   }
-  return (await isFree()) || 'error' in end ? end : { report: 'stillRuns' };
+  return hasNotRun(end) && !(await isFree()) ? { report: 'stillRuns' } : end;
 }
 
 /**
@@ -324,7 +330,9 @@ export async function runSettlingShieldedPass(
       return 'The shielded sync is still running. What this contact waits for can only clear once it has ended.';
     case 'notRun':
       return 'The shielded sync did not run to its end. What this contact waits for can only clear once it has.';
-    default:
+    case 'failed':
+      return 'It could not be checked whether the shielded sync ended. Sync private requests to check again.';
+    case 'ran':
       return null;
   }
 }

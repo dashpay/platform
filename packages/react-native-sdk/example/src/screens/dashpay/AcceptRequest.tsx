@@ -36,6 +36,7 @@ import {
   pairKey,
   runningMessage,
   standingOf,
+  untilDeleted,
   useContactRequests,
 } from './contactRequests';
 import { useAsksWallet } from './contactRequestWatch';
@@ -93,12 +94,14 @@ export function AcceptRequest({ pair }: { pair: ContactPair }) {
     requestSync.clearFailure();
     contactRequests.forget(key);
     setIsChecking(true);
+    const isSameWallet = untilDeleted(pair.walletId);
     try {
       const route = await readContactRequestRoute(pair);
       const theirs =
         route.kind === 'failed' ? 'waiting' : await requestFrom(pair);
       await contactRequests.ask(pair);
-      if (!isMounted.current) {
+      // What a deleted wallet was asked says nothing of one restored in its place.
+      if (!isMounted.current || !isSameWallet()) {
         return;
       }
       if (theirs === 'answered') {
@@ -131,6 +134,9 @@ export function AcceptRequest({ pair }: { pair: ContactPair }) {
         setIsAsking(true);
       }
     } catch (failure) {
+      if (!isSameWallet()) {
+        return;
+      }
       setMessage({ text: nothingSent(errorText(failure)), tone: 'error' });
     } finally {
       if (isMounted.current) {

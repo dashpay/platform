@@ -11,6 +11,7 @@ import {
   dashPayContactRequests,
   dashPaySyncNow,
   inMemoryIdentityIds,
+  privateContactReadiness,
   syncContactRequestsReporting,
 } from '@dashevo/react-native-sdk';
 import type { StoredContactRequest } from '@dashevo/react-native-sdk';
@@ -281,6 +282,17 @@ function setRunning(wallet: string, by: 1 | -1): void {
   }));
 }
 
+/** Whether the wallet says now that a private request the identity paid for may be unresolved, also one of before this start. */
+const hasUnresolvedPayment = (
+  managerId: string,
+  walletId: string,
+  identityId: string,
+): Promise<boolean> =>
+  privateContactReadiness(managerId, walletId, identityId).then(
+    readiness => readiness?.unresolvedPrivatePayment === true,
+    () => false,
+  );
+
 export const contactRequestReads = {
   current: (): ContactRequestReadsState => state,
 
@@ -360,8 +372,9 @@ export const contactRequestReads = {
    * sync first, as it settles a public request awaiting its outcome, then both
    * private stores, then the stored rows. The public requests are read by
    * themselves every time: the DashPay sync does not say which identities it did
-   * not reach. Where a request of this app may still be on its way, which the list
-   * says, a shielded pass settles it (`settleRequests`). Goes on when the screen is left.
+   * not reach. Where a request may still be on its way, by what this app was told or by
+   * the wallet's readiness, a shielded pass settles it (`settleRequests`). Goes on when the
+   * screen is left.
    * Returns what each call ended with. Never rejects.
    */
   async refresh(
@@ -406,7 +419,10 @@ export const contactRequestReads = {
 
       const older = await readOlderPrivateRequests(managerId, walletId);
       calls.syncPrivateContactRequests = shownRead(older.outcome);
-      if (contactRequests.waitsForOne(walletId)) {
+      const waitsForOne =
+        contactRequests.waitsForOne(walletId) ||
+        (await hasUnresolvedPayment(managerId, walletId, identityId));
+      if (waitsForOne) {
         calls.syncShieldedNow = {
           failure: await runSettlingShieldedPass(managerId),
         };

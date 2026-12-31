@@ -27,6 +27,7 @@ import {
   contactRequests,
   pairKey,
   readsOf,
+  untilDeleted,
   useContactRequests,
 } from './contactRequests';
 import { askShown, useAsksWallet } from './contactRequestWatch';
@@ -255,6 +256,7 @@ export function useRequestSync(pair: ContactPair): {
     setSyncing(count => count + 1);
     setFailure(null);
     const before = contactRequests.current().ended[key];
+    const isSameWallet = untilDeleted(pair.walletId);
     const isPublic = (await unsettledRequest(pair)) === 'public';
     const left = await settleRequests(pair, isPublic);
     await askShown({ also: pair });
@@ -267,7 +269,7 @@ export function useRequestSync(pair: ContactPair): {
       .catch(() => undefined);
     if (isMounted.current) {
       setSyncing(count => count - 1);
-      setFailure(left);
+      setFailure(isSameWallet() ? left : null);
     }
   };
   return {

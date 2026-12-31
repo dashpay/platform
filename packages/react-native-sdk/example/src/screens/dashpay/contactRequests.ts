@@ -433,19 +433,26 @@ function begin(
   return ended => {
     count(calls, key);
     const { managerId, walletId } = call.pair;
-    update(current => ({
-      running: without(current.running, other => other === key),
+    update(current => {
+      // Only its own entry: another call may stand in its place by now.
+      const isOwn = current.running[key] === call;
       // What a deleted wallet sent is nothing to tell of one restored in its place.
-      ended:
-        ended !== undefined && isSameWallet()
-          ? { ...current.ended, [key]: ended }
-          : current.ended,
-      answers: outdated(current.answers, key),
-      reads:
-        ended?.end.kind === 'sent' || ended?.end.kind === 'alreadySent'
-          ? oneMoreRead(current, managerId, walletId)
-          : current.reads,
-    }));
+      const told = isOwn && isSameWallet() ? ended : undefined;
+      return {
+        running: isOwn
+          ? without(current.running, other => other === key)
+          : current.running,
+        ended:
+          told === undefined
+            ? current.ended
+            : { ...current.ended, [key]: told },
+        answers: outdated(current.answers, key),
+        reads:
+          told?.end.kind === 'sent' || told?.end.kind === 'alreadySent'
+            ? oneMoreRead(current, managerId, walletId)
+            : current.reads,
+      };
+    });
     endListeners.forEach(listener => listener());
   };
 }
@@ -654,9 +661,12 @@ export const contactRequests = {
     return question.answered;
   },
 
+  /** Whether a question about the pair is under way. */
+  isAsking: (pair: ContactPair): boolean => asking.has(pairKey(pair)),
+
   /**
-   * Whether a request of this wallet may still be on its way, as far as the wallet said, or
-   * the last call was told. It only says whether a refresh runs one more sync.
+   * Whether a request of this wallet may still be on its way, as far as the wallet said to a
+   * screen, or the last call was told. It only says whether a refresh runs one more sync.
    */
   waitsForOne(walletId: string): boolean {
     const ofIt = (entries: object) =>

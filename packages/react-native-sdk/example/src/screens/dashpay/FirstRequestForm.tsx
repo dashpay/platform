@@ -187,18 +187,22 @@ export function FirstRequestForm({
 
   /**
    * Looks whether the contact sent a request that waits, then goes on. Nothing
-   * goes out past that look: where it failed, or this screen was left, nothing
-   * is sent.
+   * goes out past that look: where it failed, this screen was left, or the wallet was
+   * deleted meanwhile, nothing is sent.
    */
   const afterLook = async (goOn: (theirsWaits: boolean) => void) => {
     setError(null);
     setIsLooking(true);
+    const isSameWallet = untilDeleted(walletId);
     try {
       const theirs = await requestFrom(pair);
-      if (isMounted.current) {
+      if (isMounted.current && isSameWallet()) {
         goOn(theirs === 'waiting');
       }
     } catch (failure) {
+      if (!isSameWallet()) {
+        return;
+      }
       setError(
         'It could not be read whether this contact sent you a request, so nothing was sent. Try ' +
           `again. ${errorText(failure)}`,

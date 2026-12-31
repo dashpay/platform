@@ -10,7 +10,7 @@
  *   that it ended (`thenAskShown`), and the time of the last DashPay pass is read every few
  *   seconds, for the recurring one and one that ran already when the app asked for its own.
  * - A restoration of the private payments that the wallet put off ends with no event at
- *   all: while a contact waits for one, the wallet is asked every time.
+ *   all: while a contact waits for one, the wallet is asked every few seconds too.
  */
 import { useEffect } from 'react';
 import {
@@ -28,6 +28,7 @@ const shown = new Map<symbol, ContactPair>();
 /** When the last DashPay pass ended, by manager, as last read. */
 const lastPasses = new Map<string, string>();
 let stopListening: (() => void) | null = null;
+let isReadingPasses = false;
 
 /**
  * Asks the wallet again about every contact that is shown, those of `managerId` alone
@@ -58,22 +59,34 @@ export async function thenAskShown<T>(call: () => Promise<T>): Promise<T> {
   }
 }
 
-async function poll(): Promise<void> {
-  const pairs = [...shown.values()];
-  pairs
-    .filter(
-      pair =>
-        standingOf(contactRequests.current(), pairKey(pair)).kind ===
-        'restoring',
-    )
-    .forEach(contactRequests.ask);
-  for (const managerId of new Set(pairs.map(pair => pair.managerId))) {
+/** Asks about `pair` where it waits for a restoration, unless a question about it is under way: the next poll is soon enough. */
+function pollRestoration(pair: ContactPair): void {
+  const { kind } = standingOf(contactRequests.current(), pairKey(pair));
+  if (kind === 'restoring' && !contactRequests.isAsking(pair)) {
+    contactRequests.ask(pair);
+  }
+}
+
+/** Looks whether a DashPay pass ended since the last look, unless that one is still under way. */
+async function pollPasses(managerIds: ReadonlySet<string>): Promise<void> {
+  if (isReadingPasses) {
+    return;
+  }
+  isReadingPasses = true;
+  for (const managerId of managerIds) {
     const last = await dashPayLastSyncUnixSeconds(managerId).catch(() => null);
     if (typeof last === 'string' && last !== lastPasses.get(managerId)) {
       lastPasses.set(managerId, last);
       askShown({ managerId });
     }
   }
+  isReadingPasses = false;
+}
+
+function poll(): void {
+  const pairs = [...shown.values()];
+  pairs.forEach(pollRestoration);
+  pollPasses(new Set(pairs.map(pair => pair.managerId)));
 }
 
 function listen(): () => void {

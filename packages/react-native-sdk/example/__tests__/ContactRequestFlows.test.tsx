@@ -1473,6 +1473,34 @@ describe('what a sync leaves', () => {
   });
 });
 
+describe('a refresh of the lists', () => {
+  test.each([
+    [true, 1],
+    [false, 0],
+  ])(
+    'should run the shielded sync by what the wallet says of unresolved payments (%s), also for one this app start knows nothing of',
+    async (unresolvedPrivatePayment, passes) => {
+      nativeModule.privateContactReadiness.mockResolvedValue({
+        privatePaymentsRestored: true,
+        privateStoreRead: true,
+        unresolvedPrivatePayment,
+        privatePaymentsRestoreFailed: false,
+      });
+      await open('dashpay-contact-list');
+      await press('contactRequests-refresh-button');
+      expect(contactRequests.current()).toMatchObject({
+        ended: {},
+        answers: {},
+      });
+      expect(nativeCalls().privateContactReadiness).toStrictEqual([
+        ['m', 'w', OURS],
+      ]);
+      expect(nativeCalls().syncShieldedNow ?? []).toHaveLength(passes);
+      expect(nativeCalls().syncKeyExchangeContactRequests).toHaveLength(1);
+    },
+  );
+});
+
 /** The wallet's answer changes with a sync, whoever started it. A page that is shown follows it with no tap. */
 describe('a page that is shown when a sync ends', () => {
   const shieldedPass = (managerId = 'm') =>
@@ -1625,6 +1653,57 @@ describe('a page that is shown when a sync ends', () => {
       nativeModule.dashPayLastSyncUnixSeconds.mockResolvedValue('9');
       await after(5_000);
       isOn();
+    });
+
+    test('should ask no more often where the wallet is slow to answer while it restores them', async () => {
+      nativeModule.privateContactReadiness.mockResolvedValue({
+        privatePaymentsRestored: false,
+        privateStoreRead: true,
+        unresolvedPrivatePayment: false,
+        privatePaymentsRestoreFailed: false,
+      });
+      isUnsettled();
+      await openAddContact();
+      expect(text('dashpay.addContact.pending')).toMatch(/^Setting up/);
+      const slow = deferred<unknown>();
+      nativeModule.latestContactRequests.mockReturnValueOnce(slow.promise);
+      const before = asked();
+      await after(20_000);
+      expect(asked()).toBe(before + 1);
+      const answer = {
+        sent: 'none',
+        received: 'none',
+        rotation: 'earlierUnsettled',
+      };
+      await settle(() => slow.resolve(answer));
+      expect(asked()).toBe(before + 1);
+      await after(5_000);
+      expect(asked()).toBe(before + 2);
+
+      // What an event says is asked once that question was answered.
+      const next = deferred<unknown>();
+      nativeModule.latestContactRequests.mockReturnValueOnce(next.promise);
+      await after(5_000);
+      await shieldedPass();
+      await shieldedPass();
+      expect(asked()).toBe(before + 3);
+      await settle(() => next.resolve(answer));
+      expect(asked()).toBe(before + 4);
+    });
+
+    test('should read the time of the last DashPay pass once at a time', async () => {
+      nativeModule.dashPayLastSyncUnixSeconds.mockReturnValueOnce(
+        new Promise(resolve => {
+          setTimeout(() => resolve('5'), 18_000);
+        }),
+      );
+      await open('dashpay-contact', { contactId: BOB });
+      await after(17_000);
+      expect(nativeCalls().dashPayLastSyncUnixSeconds).toHaveLength(1);
+      await after(10_000);
+      expect(nativeCalls().dashPayLastSyncUnixSeconds.length).toBeGreaterThan(
+        1,
+      );
     });
 
     test('should notice that the private payments were restored', async () => {
@@ -1794,6 +1873,18 @@ describe('the sync beside what is not settled', () => {
     );
   });
 
+  test('should say that it could not be checked whether the shielded one ended', async () => {
+    heldForRotation();
+    await openRotation();
+    nativeModule.lastShieldedSyncUnixSeconds.mockRejectedValue(
+      new Error('closed'),
+    );
+    await press('dashpay.detail.rotate.sync');
+    expect(text('dashpay.detail.rotate.message')).toContain(
+      '\nIt could not be checked whether the shielded sync ended. Sync private requests to check again.',
+    );
+  });
+
   describe('while a pass of the recurring sync runs', () => {
     beforeEach(() => {
       jest.useFakeTimers();
@@ -1849,6 +1940,7 @@ describe('the sync beside what is not settled', () => {
       heldForRotation();
       await openRotation();
       nativeModule.isShieldedSyncing.mockResolvedValue(true);
+      nativeModule.syncShieldedNow.mockResolvedValue(undefined);
       await press('dashpay.detail.rotate.sync');
       await after(120_000);
 
@@ -1857,6 +1949,23 @@ describe('the sync beside what is not settled', () => {
       expect(isOff('dashpay.detail.rotate')).toBe(true);
       expect(text('dashpay.detail.rotate.message')).toMatch(
         /still settling.*\nThe shielded sync is still running\./,
+      );
+    });
+
+    test('should count its own pass that ran, though another one began right after it', async () => {
+      heldForRotation();
+      await openRotation();
+      const ran = nativeModule.syncShieldedNow.getMockImplementation();
+      nativeModule.syncShieldedNow.mockImplementation(async () => {
+        await ran?.();
+        nativeModule.isShieldedSyncing.mockResolvedValue(true);
+      });
+      await press('dashpay.detail.rotate.sync');
+      await after(120_000);
+      expect(nativeCalls().syncShieldedNow).toHaveLength(1);
+      expect(text('dashpay.detail.rotate.message')).toContain('still settling');
+      expect(text('dashpay.detail.rotate.message')).not.toContain(
+        'The shielded sync',
       );
     });
 
@@ -2953,38 +3062,66 @@ describe('what a sync says beside what a contact waits for', () => {
   });
 });
 
-/** The app never reads whose a pasted link is, unless it was read as a contact code above. */
-describe('a request sent from a pasted link', () => {
-  const pasted = async () => {
-    await open('dashpay-add-from-qr');
-    await type('sendContactRequestFromQr-uri-input', CODE);
-    await press('sendContactRequestFromQr-button');
-  };
-
-  test('should have the wallet asked again about the contacts shown, as it may be one of them', async () => {
-    const link = deferred<unknown>();
-    nativeModule.sendContactRequestFromQr.mockReturnValueOnce(link.promise);
-    await pasted();
-    await openAddContact();
-    expect(isOff('dashpay.addContact.send')).toBe(false);
-    isUnsettled();
-    await settle(() => link.reject(rejection(18, 'maybeSent')));
-    expect(isOff('dashpay.addContact.send')).toBe(true);
-    expect(text('dashpay.addContact.pending')).toBe(EARLIER_UNSETTLED);
-  });
-
-  test('should be one at a time for the owner of a code that was read', async () => {
+/** The owner of a code is known once it was read. Before that no older request is sent from it. */
+describe('an older request from a contact code', () => {
+  const FIRST =
+    'Nothing was sent. Press Read the code above first: it finds whose code this is.';
+  const older = () => nativeCalls().sendContactRequestFromQr ?? [];
+  beforeEach(() => {
     ownsCode();
     nativeModule.contactRequestRoute.mockResolvedValue('classical');
-    nativeModule.sendContactRequestFromQr.mockReturnValue(
-      new Promise(() => {}),
-    );
+  });
+
+  test('should not be sent before the code was read, nor once it was changed since', async () => {
+    await open('dashpay-add-from-qr');
+    await type('sendContactRequestFromQr-uri-input', CODE);
+    const isRefused = async () => {
+      await press('sendContactRequestFromQr-button');
+      expect(output('sendContactRequestFromQr')).toMatchObject({
+        ok: false,
+        error: { message: FIRST },
+      });
+      expect(older()).toHaveLength(0);
+    };
+    await isRefused();
+    await press('dashpay.qr.read');
+    await type('dashpay.qr.code', 'dash:?du=carol&dapk=other');
+    await isRefused();
+    await type('dashpay.qr.code', CODE);
+    await isRefused();
+
+    await press('dashpay.qr.read');
+    await press('sendContactRequestFromQr-button');
+    expect(older()).toHaveLength(1);
+  });
+
+  test('should be one at a time for its owner, and turn off what sends to them elsewhere', async () => {
+    const link = deferred<unknown>();
+    nativeModule.sendContactRequestFromQr.mockReturnValue(link.promise);
     await readCode();
     await press('sendContactRequestFromQr-button');
     await press('sendContactRequestFromQr-button');
-    expect(nativeCalls().sendContactRequestFromQr).toHaveLength(1);
-    expect(text('dashpay.qr.running')).toBe(
-      'A request to this contact is being sent.',
+    expect(older()).toHaveLength(1);
+    const RUNS = 'A request to this contact is being sent.';
+    expect(text('dashpay.qr.running')).toBe(RUNS);
+
+    nativeModule.contactRequestRoute.mockResolvedValue('keyExchange');
+    await open('dashpay-add-contact');
+    await type('dashpay.addContact.idInput', BOB);
+    expect(text('dashpay.addContact.running')).toBe(RUNS);
+    isUnsettled();
+    await settle(() => link.resolve(undefined));
+    expect(text('dashpay.addContact.pending')).toBe(EARLIER_UNSETTLED);
+    expect(isOff('dashpay.addContact.send')).toBe(true);
+  });
+
+  test('should not be sent while the wallet says that an earlier one is not settled', async () => {
+    isUnsettled();
+    await readCode();
+    await press('sendContactRequestFromQr-button');
+    expect(older()).toHaveLength(0);
+    expect(text('sendContactRequestFromQr-output')).toContain(
+      EARLIER_UNSETTLED,
     );
   });
 });
@@ -3170,6 +3307,68 @@ describe('the same two identities in another wallet', () => {
     await openAddContact();
     expect(text('dashpay.addContact.pending')).toBe(EARLIER_UNSETTLED);
     expect(isOff('dashpay.addContact.send')).toBe(true);
+  });
+
+  /** Deletes the wallet while `read` is under way, then has that one answer. */
+  const deletedDuring = async (answer: () => void) => {
+    await open('wallet');
+    await press('deleteWallet-button');
+    await settle(answer);
+  };
+
+  test('should not say of a restored wallet that its requests were read by the button of the read', async () => {
+    const read = deferred<unknown>();
+    nativeModule.syncKeyExchangeContactRequests.mockReturnValueOnce(
+      read.promise,
+    );
+    await open('contacts');
+    await press('syncKeyExchangeContactRequests-button');
+    await deletedDuring(() => read.resolve(COMPLETE));
+    expect(contactRequests.current().reads).toStrictEqual({});
+
+    await open('contacts');
+    await press('syncKeyExchangeContactRequests-button');
+    expect(contactRequests.current().reads).toStrictEqual({ 'm\nw': 1 });
+  });
+
+  test('should say nothing to a restored wallet of why a sync of the deleted one failed', async () => {
+    isUnsettled();
+    await openAddContact();
+    const read = deferred<unknown>();
+    nativeModule.syncKeyExchangeContactRequests.mockReturnValueOnce(
+      read.promise,
+    );
+    await press('dashpay.addContact.syncPrivate');
+    await deletedDuring(() => read.reject(rejection(6, 'notSent')));
+    await open('dashpay-add-contact');
+    expect(text('dashpay.addContact.pending')).toBe(EARLIER_UNSETTLED);
+    expect(isShown('dashpay.addContact.error')).toBe(false);
+  });
+
+  test('should neither ask nor say anything of an accept by what the deleted wallet was asked', async () => {
+    const lists = deferred<unknown>();
+    await openRequest();
+    nativeModule.contactLists.mockReturnValueOnce(lists.promise);
+    await press('dashpay.request.accept');
+    await deletedDuring(() =>
+      lists.resolve({ incoming: [], outgoing: [], established: [BOB] }),
+    );
+    await openRequest();
+    expect(isShown('dashpay.request.message')).toBe(false);
+    expect(isShown('dashpay.request.keyExchange.accept')).toBe(false);
+  });
+
+  test('should send nothing, nor ask, by a look at the requests of the deleted wallet', async () => {
+    await openAddContact();
+    const lists = deferred<unknown>();
+    nativeModule.contactLists.mockReturnValueOnce(lists.promise);
+    await press('dashpay.addContact.send');
+    await deletedDuring(() =>
+      lists.resolve({ incoming: [BOB], outgoing: [], established: [] }),
+    );
+    await open('dashpay-add-contact');
+    expect(isShown('dashpay.addContact.collision.accept')).toBe(false);
+    expect(sends()).toHaveLength(0);
   });
 
   test('should tell a restored wallet nothing of a request of the deleted one that ended after that', async () => {

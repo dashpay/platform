@@ -223,6 +223,55 @@ describe('the controls', () => {
     expect(offers().rotation).toBe(true);
   });
 
+  test('should leave a later call for the contact running where an earlier one ends', async () => {
+    const running = (kind: RequestKind) => {
+      let finish: (value: string) => void = () => undefined;
+      const call = contactRequests.track(
+        { pair, kind, contactName: 'alice' },
+        () =>
+          new Promise<string>(resolve => {
+            finish = resolve;
+          }),
+        endOfSend,
+      );
+      return () => {
+        finish('sent');
+        return call;
+      };
+    };
+    const endFirst = running('first');
+    // Nothing in the app lets a second one begin meanwhile, which the end does not rely on.
+    contactRequests.reset();
+    const endReply = running('reply');
+    await endFirst();
+    expect(state().running[KEY].kind).toBe('reply');
+    expect([state().ended, state().reads]).toStrictEqual([{}, {}]);
+    await endReply();
+    expect(state().running).toStrictEqual({});
+    expect(state().ended[KEY].request.kind).toBe('reply');
+  });
+
+  test('should count no read for a request of a wallet that was deleted meanwhile', async () => {
+    let finish: (value: string) => void = () => undefined;
+    const call = contactRequests.track(
+      { pair, kind: 'first', contactName: 'alice' },
+      () =>
+        new Promise<string>(resolve => {
+          finish = resolve;
+        }),
+      endOfSend,
+    );
+    contactRequests.forgetWallet('w');
+    finish('sent');
+    await call;
+    const { running, ended, reads } = state();
+    expect({ running, ended, reads }).toStrictEqual({
+      running: {},
+      ended: {},
+      reads: {},
+    });
+  });
+
   test('should ask once more for what came while the wallet was asked', async () => {
     answers('nothingToFollow');
     await Promise.all([ask(), ask(), ask()]);
