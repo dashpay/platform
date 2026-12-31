@@ -1598,6 +1598,8 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///     - It covers every pre-check of a transition that carries an increase, whether an identity,
 ///       platform addresses or an asset lock pays. The batch already raised its own (note 35).
 ///       A transparent `Shield` has no such pre-check.
+///     - The registration fee inside the minimum of a contract create or update is not raised, as
+///       it is not when it is charged.
 ///     - The credits a transfer or a withdrawal moves are not raised. A minimum above the fee
 ///       that is charged, as that of a withdrawal is, now refuses payers who could pay the
 ///       raised fee but not hold the raised minimum.

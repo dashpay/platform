@@ -1,10 +1,12 @@
 use crate::consensus::state::identity::IdentityInsufficientBalanceError;
+use crate::fee::min_fee_with_user_fee_increase::min_fee_with_user_fee_increase;
 use crate::fee::Credits;
 use crate::state_transition::data_contract_update_transition::accessors::DataContractUpdateTransitionAccessorsV0;
 use crate::state_transition::data_contract_update_transition::DataContractUpdateTransition;
 use crate::state_transition::{
     validate_identity_balance_covers, StateTransitionEstimatedFeeValidation,
-    StateTransitionIdentityEstimatedFeeValidation, StateTransitionOwned,
+    StateTransitionHasUserFeeIncrease, StateTransitionIdentityEstimatedFeeValidation,
+    StateTransitionOwned,
 };
 use crate::validation::SimpleConsensusValidationResult;
 use crate::ProtocolError;
@@ -19,6 +21,26 @@ impl StateTransitionEstimatedFeeValidation for DataContractUpdateTransition {
             .fee_version
             .state_transition_min_fees
             .contract_update;
+
+        let registration_cost = self.data_contract().registration_cost(platform_version)?;
+
+        Ok(base_fee.saturating_add(registration_cost))
+    }
+
+    /// The registration cost is a fixed charge: settlement adds it after raising the metered
+    /// fee, so a fee increase raises the base fee alone.
+    fn calculate_min_required_fee_with_user_fee_increase(
+        &self,
+        platform_version: &PlatformVersion,
+    ) -> Result<Credits, ProtocolError> {
+        let base_fee = min_fee_with_user_fee_increase(
+            platform_version
+                .fee_version
+                .state_transition_min_fees
+                .contract_update,
+            self.user_fee_increase(),
+            platform_version,
+        )?;
 
         let registration_cost = self.data_contract().registration_cost(platform_version)?;
 

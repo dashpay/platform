@@ -38,6 +38,9 @@ pub trait StateTransitionEstimatedFeeValidation {
     /// ([`min_fee_with_user_fee_increase`]). The balance pre-checks ask for this, and so does a
     /// client that sets funds aside for a transition with a fee increase.
     ///
+    /// A fixed charge inside the minimum that settlement does not raise, the registration cost of
+    /// a data contract, is not raised here either.
+    ///
     /// The credits the transition moves, such as the amount of a transfer, come on top. So does
     /// what only a batch adds: its pre-check also asks for the compute fee of the shielded
     /// bundles it carries, for one.
