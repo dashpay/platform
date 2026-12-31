@@ -2,6 +2,7 @@ use crate::version::fee::state_transition_min_fees::v1::STATE_TRANSITION_MIN_FEE
 use bincode::{Decode, Encode};
 
 pub mod v1;
+pub mod v2;
 #[derive(Clone, Debug, Encode, Decode, Default, PartialEq, Eq)]
 pub struct StateTransitionMinFees {
     pub credit_transfer: u64,
