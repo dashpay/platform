@@ -345,17 +345,23 @@ extension PlatformWalletManager {
     /// call holds no result of a wait, and no more: never that nothing was
     /// sent, and not that any call waited for it.
     ///
-    /// It is paid from the shielded pool, so a waited step is a shielded
-    /// payment's wait. A returned result means the payment was submitted and
-    /// its wait came back. The proof in that wait shows the state the
-    /// payment affects (its notes spent), which alone does not prove that
-    /// this transition executed; a verified receipt of its success, when the
-    /// node sent one, does: the step's ``WaitEvidence/executionProved`` says
-    /// which. Once the wait came back, the wallet marks the payment's notes
-    /// spent; where the confirmed activity row did not reach the host, they
-    /// stay reserved for the next scan to settle. After a thrown
-    /// `.shieldedSpendUnconfirmed` the notes stay reserved until a shielded
-    /// sync settles them, and the write is not sent again.
+    /// It is paid from the shielded pool. A
+    /// ``WalletWriteStep/dashpayPrivateContactRequest`` step that holds a
+    /// wait means this call paid: the payment was submitted and its wait
+    /// came back. ``WalletWriteAbsentWait/earlierResultAdopted`` or no steps
+    /// mean that this call paid nothing. The proof in that wait shows the
+    /// state the payment affects (its notes spent), which alone does not
+    /// prove that this transition executed; a verified receipt of its
+    /// success, when the node sent one, does: the step's
+    /// ``WaitEvidence/executionProved`` says which. Once the wait came back,
+    /// the wallet marks the payment's notes spent. They stay reserved until
+    /// the next scan or shielded sync settles them in two cases: the
+    /// confirmed activity row did not reach the host, or that local
+    /// spent-state update failed. After a thrown `.shieldedSpendUnconfirmed`
+    /// the notes stay reserved until a shielded sync settles them. The app
+    /// must not start another write for it, but the wallet may rebroadcast
+    /// the same saved transition during a later shielded sync, so it can
+    /// still land later; that is not a second payment.
     public func sendPrivateContactRequestWithWaitResult(
         walletId: Data,
         resolver: MnemonicResolver,
@@ -490,17 +496,23 @@ extension PlatformWalletManager {
     /// proved read of this call returned, and no steps for one the wallet
     /// only tracked. No steps never mean that no reply was sent.
     ///
-    /// It is paid from the shielded pool, so a waited step is a shielded
-    /// payment's wait. A returned result means the payment was submitted and
-    /// its wait came back. The proof in that wait shows the state the
-    /// payment affects (its notes spent), which alone does not prove that
-    /// this transition executed; a verified receipt of its success, when the
-    /// node sent one, does: the step's ``WaitEvidence/executionProved`` says
-    /// which. Once the wait came back, the wallet marks the payment's notes
-    /// spent; where the confirmed activity row did not reach the host, they
-    /// stay reserved for the next scan to settle. After a thrown
-    /// `.shieldedSpendUnconfirmed` the notes stay reserved until a shielded
-    /// sync settles them, and the write is not sent again.
+    /// It is paid from the shielded pool. A
+    /// ``WalletWriteStep/dashpayPrivateContactRequest`` step that holds a
+    /// wait means this call paid: the payment was submitted and its wait
+    /// came back. ``WalletWriteAbsentWait/earlierResultAdopted`` or no steps
+    /// mean that this call paid nothing. The proof in that wait shows the
+    /// state the payment affects (its notes spent), which alone does not
+    /// prove that this transition executed; a verified receipt of its
+    /// success, when the node sent one, does: the step's
+    /// ``WaitEvidence/executionProved`` says which. Once the wait came back,
+    /// the wallet marks the payment's notes spent. They stay reserved until
+    /// the next scan or shielded sync settles them in two cases: the
+    /// confirmed activity row did not reach the host, or that local
+    /// spent-state update failed. After a thrown `.shieldedSpendUnconfirmed`
+    /// the notes stay reserved until a shielded sync settles them. The app
+    /// must not start another write for it, but the wallet may rebroadcast
+    /// the same saved transition during a later shielded sync, so it can
+    /// still land later; that is not a second payment.
     public func acceptPrivateContactRequestWithWaitResult(
         walletId: Data,
         resolver: MnemonicResolver,
@@ -621,17 +633,25 @@ extension PlatformWalletManager {
     /// tracked one before the call, has evidence with no steps: this call
     /// holds no result of a wait, which does not say that no reply was sent.
     ///
-    /// A private reply's step is a shielded payment's wait. A returned
-    /// result means the payment was submitted and its wait came back. The
-    /// proof in that wait shows the notes spent, which alone does not prove
-    /// that this transition executed; a verified receipt of its success,
-    /// when the node sent one, does: the step's
+    /// A private reply is paid from the shielded pool. A
+    /// ``WalletWriteStep/dashpayPrivateContactRequest`` step that holds a
+    /// wait means this call paid for a private reply: the payment was
+    /// submitted and its wait came back. A
+    /// ``WalletWriteStep/dashpayContactRequest`` step,
+    /// ``WalletWriteAbsentWait/earlierResultAdopted`` or no steps mean that
+    /// this call paid nothing from the shielded pool. The proof in that wait
+    /// shows the state the payment affects (its notes spent), which alone
+    /// does not prove that this transition executed; a verified receipt of
+    /// its success, when the node sent one, does: the step's
     /// ``WaitEvidence/executionProved`` says which. Once the wait came back,
-    /// the wallet marks the payment's notes spent; where the confirmed
-    /// activity row did not reach the host, they stay reserved for the next
-    /// scan to settle. After a thrown `.shieldedSpendUnconfirmed` the notes
-    /// stay reserved until a shielded sync settles them, and the write is
-    /// not sent again.
+    /// the wallet marks the payment's notes spent. They stay reserved until
+    /// the next scan or shielded sync settles them in two cases: the
+    /// confirmed activity row did not reach the host, or that local
+    /// spent-state update failed. After a thrown `.shieldedSpendUnconfirmed`
+    /// the notes stay reserved until a shielded sync settles them. The app
+    /// must not start another write for it, but the wallet may rebroadcast
+    /// the same saved transition during a later shielded sync, so it can
+    /// still land later; that is not a second payment.
     public func acceptContactRequestReplyingInKindWithWaitResult(
         walletId: Data,
         resolver: MnemonicResolver,

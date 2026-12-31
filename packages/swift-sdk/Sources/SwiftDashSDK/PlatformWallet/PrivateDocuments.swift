@@ -469,17 +469,22 @@ extension PlatformWalletManager {
     /// that payment established. A create that succeeds always paid and
     /// waited, so its steps are never empty.
     ///
-    /// It is paid from the shielded pool, so a waited step is a shielded
-    /// payment's wait. A returned result means the payment was submitted and
-    /// its wait came back. The proof in that wait shows the state the
-    /// payment affects (its notes spent), which alone does not prove that
-    /// this transition executed; a verified receipt of its success, when the
-    /// node sent one, does: the step's ``WaitEvidence/executionProved`` says
-    /// which. Once the wait came back, the wallet marks the payment's notes
-    /// spent; where the confirmed activity row did not reach the host, they
-    /// stay reserved for the next scan to settle. After a thrown
+    /// It is paid from the shielded pool. A
+    /// ``WalletWriteStep/privateDocumentCreate`` step that holds a wait
+    /// means this call paid: the payment was submitted and its wait came
+    /// back. The proof in that wait shows the state the payment affects (its
+    /// notes spent), which alone does not prove that this transition
+    /// executed; a verified receipt of its success, when the node sent one,
+    /// does: the step's ``WaitEvidence/executionProved`` says which. Once
+    /// the wait came back, the wallet marks the payment's notes spent. They
+    /// stay reserved until the next scan or shielded sync settles them in
+    /// two cases: the confirmed activity row did not reach the host, or that
+    /// local spent-state update failed. After a thrown
     /// `.shieldedSpendUnconfirmed` the notes stay reserved until a shielded
-    /// sync settles them, and the write is not sent again.
+    /// sync settles them. The app must not start another write for it, but
+    /// the wallet may rebroadcast the same saved transition during a later
+    /// shielded sync, so it can still land later; that is not a second
+    /// payment.
     public func createPrivateDocumentEntryWithWaitResult(
         walletId: Data,
         resolver: MnemonicResolver,

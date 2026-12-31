@@ -205,21 +205,26 @@ A DashPay write paid from the shielded pool has one step:
 `dashpayKeyExchangeContactRequest` for a request through a key exchange or its
 reply (with the key exchange, where the request starts one), `keyExchange` and
 `privateDocumentCreate`, the last two never missing from a write that
-succeeded. Its wait is a shielded payment's wait: a returned result means the
-payment was submitted and its wait came back. The proof in that wait shows the
-notes spent, which alone does not prove that this transition executed; a
-verified receipt of its success, when the node sent one, does
-(`executionProved`). Once the wait came back, the wallet marks the payment's
-notes spent; where the confirmed activity row did not reach the host, they stay
-reserved for the next scan to settle. After a thrown `.shieldedSpendUnconfirmed`
-the notes stay reserved until a shielded sync settles them, and the write is not
-sent again. A private send or reply that nothing was paid for because a
-public request answered it carries `dashpayContactRequest` with
-`.absent(.earlierResultAdopted)` where a proved read of this call returned
-that very request, kind included, and no steps where the wallet only tracked
-it. The accept that replies in kind names its reply's kind by its step:
-`dashpayPrivateContactRequest` for a private reply, `dashpayContactRequest`
-for a public one. None of these writes reports `.provedByLaterRead`.
+succeeded. A step under the write's own name that holds a wait means this call
+paid: the payment was submitted and its wait came back.
+`.absent(.earlierResultAdopted)` or no steps mean that this call paid nothing:
+a private send or reply that a public request answered carries
+`dashpayContactRequest` with `.absent(.earlierResultAdopted)` where a proved
+read of this call returned that very request, kind included, and has no steps
+where the wallet only tracked it. The accept that replies in kind names its
+reply's kind by its step: `dashpayPrivateContactRequest` for a private reply,
+paid, `dashpayContactRequest` for a public one, not paid from the pool. The
+proof in a paid step's wait shows the notes spent, which alone does not prove
+that this transition executed; a verified receipt of its success, when the node
+sent one, does (`executionProved`). Once the wait came back, the wallet marks
+the payment's notes spent. They stay reserved until the next scan or shielded
+sync settles them in two cases: the confirmed activity row did not reach the
+host, or that local spent-state update failed. After a thrown
+`.shieldedSpendUnconfirmed` the notes stay reserved until a shielded sync
+settles them. The app must not start another write for it, but the wallet may
+rebroadcast the same saved transition during a later shielded sync, so it can
+still land later; that is not a second payment. None of these writes reports
+`.provedByLaterRead`.
 
 A call that returns a value and no result of a write has evidence with no
 steps: an erase that submitted nothing, an app transition whose outcome is not
