@@ -1,5 +1,8 @@
 //! Scripted proved reads and record lookups for tests of pending operations.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
 use dash_sdk::dapi_client::transport::TransportError;
 use dash_sdk::dapi_client::{
     DapiClientError, DumpData, ExecutionError, ExecutionResponse, ExecutionResult,
@@ -32,6 +35,8 @@ pub(crate) struct ScriptedReads {
     attempt: Option<[u8; 32]>,
     /// The one transition the receipt is of, when the node holds none of the others.
     held: Option<[u8; 32]>,
+    /// Set once the node holds the receipt, when it does not from the start.
+    executed: Option<Arc<AtomicBool>>,
     outcome: Result<TransitionOutcome, NoOutcome>,
     /// Whether the network serves the lookup by hash.
     lookup_served: bool,
@@ -54,6 +59,7 @@ impl ScriptedReads {
             receipt: None,
             attempt: None,
             held: None,
+            executed: None,
             outcome: Ok(outcome),
             lookup_served: true,
         }
@@ -66,6 +72,7 @@ impl ScriptedReads {
             receipt: None,
             attempt: None,
             held: None,
+            executed: None,
             outcome: Err(NoOutcome::NotJudged),
             lookup_served: true,
         }
@@ -77,6 +84,7 @@ impl ScriptedReads {
             receipt: None,
             attempt: None,
             held: None,
+            executed: None,
             outcome: Err(NoOutcome::Failed("no available addresses to use")),
             lookup_served: true,
         }
@@ -92,6 +100,7 @@ impl ScriptedReads {
             }),
             attempt: None,
             held: None,
+            executed: None,
             outcome: Err(NoOutcome::Failed(
                 "what the transition consumes is not asked once a block decided",
             )),
@@ -108,6 +117,14 @@ impl ScriptedReads {
     /// The receipt is of the transition with `hash`. The node holds none of any other.
     pub(crate) fn of_only(mut self, hash: [u8; 32]) -> Self {
         self.held = Some(hash);
+        self
+    }
+
+    /// The node holds the receipt only once `executed` is set. What the transition became is left
+    /// to the handler of its kind until then.
+    pub(crate) fn once(mut self, executed: Arc<AtomicBool>) -> Self {
+        self.executed = Some(executed);
+        self.outcome = Err(NoOutcome::NotJudged);
         self
     }
 
@@ -133,9 +150,13 @@ impl OutcomeSource for ScriptedReads {
         if !self.lookup_served {
             return Err(lookup_refused(None));
         }
+        let executed = self
+            .executed
+            .as_ref()
+            .is_none_or(|executed| executed.load(Ordering::SeqCst));
         Ok(self
             .receipt
-            .filter(|_| self.held.is_none_or(|held| held == raw.id())))
+            .filter(|_| executed && self.held.is_none_or(|held| held == raw.id())))
     }
 
     async fn outcome(&self, _: &StateTransition) -> Result<TransitionOutcome, dash_sdk::Error> {

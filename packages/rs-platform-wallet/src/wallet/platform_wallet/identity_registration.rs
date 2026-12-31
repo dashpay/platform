@@ -46,7 +46,7 @@ use crate::outbox::admission::Admission;
 use crate::outbox::kind::{AssetLockIdentityCreate, OperationKind};
 use crate::outbox::policy::{ResumePolicy, MAX_ATTEMPTS};
 use crate::outbox::record::{
-    Attempt, DispatchState, IntentKey, OperationId, OperationState, OperationSummary,
+    Attempt, DispatchState, IntentKey, LandedBy, OperationId, OperationState, OperationSummary,
     PendingOperation, PAID_FAILURE_CODE_NOT_KNOWN,
 };
 use crate::outbox::resolve::{OutcomeSource, Resolution, WaitProof};
@@ -136,12 +136,11 @@ enum NeedsToPass {
 enum RegistrationOutcome {
     Executed {
         height: u64,
+        /// What showed it.
+        by: LandedBy,
     },
     /// It failed in a block, and its lock was charged.
-    FailedPaid {
-        height: u64,
-        code: u32,
-    },
+    FailedPaid { height: u64, code: u32 },
     /// It can no longer execute: something else used its lock.
     LockUsed,
 }
@@ -269,8 +268,13 @@ impl PlatformWallet {
     /// The identity comes with what the wait for the identity create established
     /// ([`WriteStep::IdentityCreate`]), or with the reason there is none. An earlier attempt had
     /// registered it, so this call sent nothing ([`AbsentWait::EarlierResultAdopted`]). Or this
-    /// call's wait returned no verified result, and proved reads made afterwards showed that the
-    /// registration executed ([`AbsentWait::ProvedByLaterRead`]).
+    /// call's wait returned no verified result, and proved reads made afterwards showed the
+    /// registration: a proved block that holds this call's own transition
+    /// ([`AbsentWait::ProvedByLaterRead`]), or only its effect, an identity at the lock's id that
+    /// holds a key this call signed ([`AbsentWait::EffectProvedByLaterRead`]). The second does not
+    /// tell this call's registration from another one the same lock paid for. A call that signed an
+    /// open registration again names the second for a proved block too: the block can hold an
+    /// attempt an earlier call sent.
     #[allow(clippy::too_many_arguments)]
     pub async fn register_identity_with_funding<S, AS>(
         &self,
@@ -630,6 +634,7 @@ impl PlatformWallet {
                 seed_verified,
             },
         };
+        let sent_every_attempt = matches!(record, RegistrationRecord::New(_));
         // `answer` is what the network said of the last attempt this call sent, which `sent` is the
         // hash of, if it sent one.
         let (operation, _turn, mut answer, mut sent) = match record {
@@ -712,7 +717,13 @@ impl PlatformWallet {
                 match self.judge_registration(source, operation, wait_proof).await {
                     Judged::Known(outcome) => {
                         return self
-                            .ended_registration(outcome, &create, signed, answer)
+                            .ended_registration(
+                                outcome,
+                                &create,
+                                signed,
+                                answer,
+                                sent_every_attempt,
+                            )
                             .await
                     }
                     Judged::NotKnown {
@@ -738,7 +749,7 @@ impl PlatformWallet {
             match self.judge_registration(source, operation, None).await {
                 Judged::Known(outcome) => {
                     return self
-                        .ended_registration(outcome, &create, signed, answer)
+                        .ended_registration(outcome, &create, signed, answer, sent_every_attempt)
                         .await
                 }
                 Judged::NotKnown {
@@ -788,7 +799,13 @@ impl PlatformWallet {
                         self.judge_registration(source, operation, None).await
                     {
                         return self
-                            .ended_registration(outcome, &create, signed, answer)
+                            .ended_registration(
+                                outcome,
+                                &create,
+                                signed,
+                                answer,
+                                sent_every_attempt,
+                            )
                             .await;
                     }
                     if answer.is_none() {
@@ -816,12 +833,12 @@ impl PlatformWallet {
             // Proved executed. One the wallet's state does not hold yet is executed all the same:
             // its record stays open and stores the identity later.
             Ok(
-                Resolution::Closed(OperationState::Landed { height, .. })
+                Resolution::Closed(OperationState::Landed { height, by })
                 | Resolution::NotApplied {
-                    outcome: OperationState::Landed { height, .. },
+                    outcome: OperationState::Landed { height, by },
                     ..
                 },
-            ) => Judged::Known(RegistrationOutcome::Executed { height }),
+            ) => Judged::Known(RegistrationOutcome::Executed { height, by }),
             Ok(
                 Resolution::Closed(OperationState::FailedPaid { height, code })
                 | Resolution::NotApplied {
@@ -868,18 +885,26 @@ impl PlatformWallet {
 
     /// What the call tells of the registration `create`, signed with the keys `signed`, that ended
     /// with `outcome`. `answer` is what the network said of the last attempt this call sent, if it
-    /// sent one.
+    /// sent one, and `sent_every_attempt` whether no earlier call sent one.
     async fn ended_registration(
         &self,
         outcome: RegistrationOutcome,
         create: &AssetLockIdentityCreate,
         signed: Vec<IdentityPublicKeyInCreation>,
         answer: Option<SpendAnswer>,
+        sent_every_attempt: bool,
     ) -> WalletResult<Written<RegisteredAtSlot>> {
         match outcome {
-            RegistrationOutcome::Executed { height } => {
+            RegistrationOutcome::Executed { height, by } => {
+                // A proved block holds one of the attempts, and the record does not say which. Only
+                // when this call sent them all is it one of its own.
+                let by = if sent_every_attempt {
+                    by
+                } else {
+                    LandedBy::Handler
+                };
                 let (proved, evidence) = match answer {
-                    Some(answer) => proved_by_the_wait(self.sdk(), answer).await,
+                    Some(answer) => proved_by_the_wait(self.sdk(), answer, by).await,
                     None => (None, nothing_sent()),
                 };
                 let value = self
@@ -1325,10 +1350,20 @@ fn adopted(registered: RegisteredAtSlot) -> Written<RegisteredAtSlot> {
 /// What `answer` tells of a registration this call sent and that is proved executed: the evidence of
 /// it, and the identity it created when the proof of the wait holds the whole of it. No other read
 /// has to succeed for that identity.
-async fn proved_by_the_wait(sdk: &Sdk, answer: SpendAnswer) -> (Option<Identity>, WriteEvidence) {
+///
+/// Where the wait returned no verified result, the evidence names why there is none by what
+/// showed the registration executed, `by`, as its record keeps it
+/// ([`AbsentWait::of_sent_and_landed`]): a proved block that holds the registration itself, or
+/// only its effect, an identity at the lock's id that holds a signed key, which another
+/// registration paid by the same lock would leave as well.
+async fn proved_by_the_wait(
+    sdk: &Sdk,
+    answer: SpendAnswer,
+    by: LandedBy,
+) -> (Option<Identity>, WriteEvidence) {
     let step = WriteStep::IdentityCreate;
     let SpendAnswer::Waited(Ok(WaitedResult { result, wait })) = answer else {
-        let evidence = WriteEvidence::absent(step, AbsentWait::ProvedByLaterRead);
+        let evidence = WriteEvidence::absent(step, AbsentWait::of_sent_and_landed(by));
         return (None, evidence);
     };
     let wait = wait.map(|()| result);

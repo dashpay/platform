@@ -588,14 +588,14 @@ impl IdentityWallet {
     /// and the step carries the reason instead of a wait:
     /// - [`AbsentWait::EarlierResultAdopted`] where this call's one submission was refused
     ///   outright: an earlier call's claim created the identity;
-    /// - [`AbsentWait::ProvedByLaterRead`] where the refusal came after a submission of this
-    ///   call whose result is not known (the islock proof before the ChainLock fallback, or a
-    ///   broadcast that got no answer): this call sent a claim, its wait returned no result,
-    ///   and the read then found the identity.
+    /// - [`AbsentWait::EffectProvedByLaterRead`] where the refusal came after a submission of
+    ///   this call whose result is not known (the islock proof before the ChainLock fallback,
+    ///   or a broadcast that got no answer): this call sent a claim, its wait returned no
+    ///   result, and the read then found the identity.
     ///
     /// Either read shows the effect and no more: an identity with those keys is at the
     /// invitation's id. It does not show which state transition created it, so in the second
-    /// case the identity may still be an earlier call's.
+    /// case the identity may still be an earlier call's, which is what that reason says.
     pub async fn claim_invitation<S>(
         &self,
         invitation: ParsedInvitation,
@@ -695,8 +695,11 @@ impl IdentityWallet {
                 (identity, WriteEvidence::waited(step, wait))
             }
             InvitationClaimed::Adopted(adopted) => {
+                // The read shows an identity with the submitted keys at the invitation's id,
+                // not which claim created it: this call's own, when one of its submissions may
+                // have landed, is not told from an earlier call's.
                 let reason = if adopted.own_submission_may_have_landed {
-                    AbsentWait::ProvedByLaterRead
+                    AbsentWait::EffectProvedByLaterRead
                 } else {
                     AbsentWait::EarlierResultAdopted
                 };

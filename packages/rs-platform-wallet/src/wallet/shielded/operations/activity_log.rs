@@ -104,7 +104,7 @@ pub(in crate::wallet::shielded) fn shielded_actions(
 /// Build a spend's Pending row and save it in memory only, first, so the scan deriver already
 /// sees its cmxs and never derives a second row for the same outputs. The host gets the row
 /// from [`queue_pending_row`] only once the spend's record is durable: a note spend through
-/// [`arm_spend_record`], a shield from an identity through its pending operation. A stop before
+/// [`arm_spend_record`], a shield of public credits through its pending operation. A stop before
 /// that leaves no Pending row on the host, and the in-memory one is failed by the sync pass when
 /// nothing holds its notes.
 pub(super) async fn stage_pending_activity<S: ShieldedStore>(

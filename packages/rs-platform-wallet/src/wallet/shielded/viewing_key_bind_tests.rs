@@ -402,23 +402,12 @@ mod zero_amount_tests {
         }
         refusals.push(
             wallet
-                .shielded_shield_from_account(&coordinator, 0, 0, 0, &address_signer, PanicProver)
-                .await
+                .begin_shield_from_account(0, 0, None, 0, [0; 36], None)
                 .map(drop),
         );
         refusals.push(
             wallet
-                .shielded_shield_from_account_to_recipient(
-                    &coordinator,
-                    0,
-                    0,
-                    &invalid_orchard,
-                    1,
-                    [0; 36],
-                    &address_signer,
-                    PanicProver,
-                )
-                .await
+                .begin_shield_from_account(0, 0, Some(&invalid_orchard), 1, [0; 36], None)
                 .map(drop),
         );
         refusals.push(

@@ -15,7 +15,7 @@
 import NativeDashSdkDashPay from './NativeDashSdkDashPay';
 import { call } from './internal/call';
 import type { IdentityKey } from './identities';
-import type { WalletWriteResult } from './tokens';
+import type { WalletWriteEvidenceResult, WalletWriteResult } from './tokens';
 import type {
   AcceptedContactRequest,
   ContactRequestIntent,
@@ -1124,6 +1124,65 @@ export function sendKeyExchangeContactRequest(
 }
 
 /**
+ * {@link sendKeyExchangeContactRequest}, returning the outcome it returns
+ * with the evidence of the send's wait. The request is one state transition,
+ * a private document create paid from the shielded pool that appends the
+ * request and, where the request starts one, its key exchange: one step, not
+ * two.
+ *
+ * - `sent`: one step, `dashpay_key_exchange_contact_request`, `waited`. This
+ *   call paid.
+ * - `alreadySent`: no steps. The wallet had sent the request, and this call
+ *   paid for nothing. This call holds no result of a wait, and no more: never
+ *   that nothing was sent.
+ *
+ * It never gives `earlierResultAdopted`: a request through a key exchange is
+ * never taken over from a read.
+ *
+ * Where this call paid, which its evidence shows as a step under the write's
+ * own name holding a wait, the payment was submitted and its wait came back:
+ * the wait proves the notes the payment spent, and `executionProved` says
+ * whether a verified receipt showed its transition executed. After that wait
+ * the wallet marks the notes spent; they stay reserved until a later shielded
+ * sync settles them only where the confirmed activity row did not reach the
+ * host or the local spent-state update failed.
+ *
+ * It rejects as the plain form does, with the same codes; read `delivery`
+ * first. A `notSent` rejection paid for nothing.
+ * A rejection with `delivery: 'maybeSent'` (`shieldedSpendUnconfirmed`,
+ * wallet code 18) means the payment may be on chain: do not start another
+ * write for it, as not seeing it after a shielded sync does not prove that
+ * it failed. The wallet saved the transition before broadcasting it and may
+ * broadcast the same saved bytes again during a later shielded sync while the
+ * spend is still eligible, so the write can still land later; that is not a
+ * second payment. Where no panic caused it, the wallet keeps the payment's
+ * notes reserved until a shielded sync settles it. On Android a panic in the
+ * native call rejects with `shieldedSpendUnconfirmed` and `maybeSent` too; the
+ * iOS library aborts on a panic.
+ *
+ * It pays, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see `WalletWriteEvidenceResult`), and a rejection
+ * does not by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `PlatformWalletManager.sendKeyExchangeContactRequestWithWaitResult(walletId:resolver:secretStore:account:senderIdentityId:recipientIdentityId:intent:accountLabel:)`.
+ * Android: `PlatformWalletManager.sendKeyExchangeContactRequestWithWaitResult(walletId, senderIdentityId, recipientIdentityId, intent, accountLabel, account, onPaying)`.
+ */
+export function sendKeyExchangeContactRequestWithWaitResult(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: SendKeyExchangeContactRequestArgs,
+): Promise<WalletWriteResult<KeyExchangeRequestOutcome>> {
+  return call(
+    () => NativeDashSdkDashPay.sendKeyExchangeContactRequestWithWaitResult(
+        managerId,
+        walletId,
+        args,
+      ) as Promise<WalletWriteResult<KeyExchangeRequestOutcome>>,
+  );
+}
+
+/**
  * Sends a first contact request through a key exchange to `recipientId`, the owner of
  * the scanned contact `code` that the user was asked about. It is
  * {@link sendKeyExchangeContactRequest} with `first`, paid, slow and rejecting as that
@@ -1160,12 +1219,73 @@ export function sendKeyExchangeContactRequestFromCode(
 }
 
 /**
+ * {@link sendKeyExchangeContactRequestFromCode}, returning what it returns
+ * (the outcome, and whether the request carries the proof that it came from
+ * the code, unchanged) with the evidence of the send's wait, as
+ * {@link sendKeyExchangeContactRequestWithWaitResult} gives it:
+ *
+ * - `outcome` `sent`: one step, `dashpay_key_exchange_contact_request`,
+ *   `waited`. This call paid.
+ * - `outcome` `alreadySent`: no steps. The wallet had sent the request, and
+ *   this call paid for nothing. This call holds no result of a wait, and no
+ *   more: never that nothing was sent.
+ *
+ * It never gives `earlierResultAdopted`.
+ *
+ * Where this call paid, which its evidence shows as a step under the write's
+ * own name holding a wait, the payment was submitted and its wait came back:
+ * the wait proves the notes the payment spent, and `executionProved` says
+ * whether a verified receipt showed its transition executed. After that wait
+ * the wallet marks the notes spent; they stay reserved until a later shielded
+ * sync settles them only where the confirmed activity row did not reach the
+ * host or the local spent-state update failed.
+ *
+ * It rejects as the plain form does, wallet code 86 (the name belongs to
+ * another identity by now; nothing was sent) among them; read `delivery`
+ * first.
+ * A rejection with `delivery: 'maybeSent'` (`shieldedSpendUnconfirmed`,
+ * wallet code 18) means the payment may be on chain: do not start another
+ * write for it, as not seeing it after a shielded sync does not prove that
+ * it failed. The wallet saved the transition before broadcasting it and may
+ * broadcast the same saved bytes again during a later shielded sync while the
+ * spend is still eligible, so the write can still land later; that is not a
+ * second payment. Where no panic caused it, the wallet keeps the payment's
+ * notes reserved until a shielded sync settles it. On Android a panic in the
+ * native call rejects with `shieldedSpendUnconfirmed` and `maybeSent` too; the
+ * iOS library aborts on a panic.
+ *
+ * It pays, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see `WalletWriteEvidenceResult`), and a rejection
+ * does not by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `PlatformWalletManager.sendKeyExchangeContactRequestWithWaitResult(walletId:resolver:secretStore:account:senderIdentityId:recipientIdentityId:contactCode:)`,
+ * then `hasContactCodeProof()` of the outcome's request.
+ * Android: `PlatformWalletManager.sendKeyExchangeContactRequestFromCodeWithWaitResult(walletId, senderIdentityId, recipientIdentityId, code, account, onPaying)`,
+ * then `hasContactCodeProof()` of the request it returned.
+ */
+export function sendKeyExchangeContactRequestFromCodeWithWaitResult(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: SendKeyExchangeContactRequestFromCodeArgs,
+): Promise<WalletWriteResult<KeyExchangeRequestFromCode>> {
+  return call(
+    () => NativeDashSdkDashPay.sendKeyExchangeContactRequestFromCodeWithWaitResult(
+        managerId,
+        walletId,
+        args,
+      ) as Promise<WalletWriteResult<KeyExchangeRequestFromCode>>,
+  );
+}
+
+/**
  * Accepts the incoming request from `senderIdentityId`, of any type, with a
  * request through a key exchange to them, paid from the shielded account
  * `account`. Call it only where {@link contactRequestRoute} answered
  * `keyExchange`. A request the wallet already sent to that identity is taken as
- * the reply and nothing is paid; Rust does not say which of the two it was, so
- * do not tell the user that a fee was paid. It takes as long as
+ * the reply and nothing is paid; this form does not say which of the two it
+ * was, so do not tell the user that a fee was paid from it
+ * ({@link acceptContactRequestThroughKeyExchangeWithWaitResult} says). It takes as long as
  * {@link sendKeyExchangeContactRequest} and rejects as that does for a `first`
  * request.
  *
@@ -1194,6 +1314,78 @@ export function acceptContactRequestThroughKeyExchange(
       senderIdentityId,
       account,
     ),
+  );
+}
+
+/**
+ * {@link acceptContactRequestThroughKeyExchange}, resolving with the
+ * evidence of the accept's wait, which tells what the plain form cannot:
+ * whether this call paid. The reply is one state transition, a private
+ * document create paid from the shielded pool:
+ *
+ * - a reply this call paid for: one step,
+ *   `dashpay_key_exchange_contact_request`, `waited`.
+ * - a request the wallet had sent to that identity, taken as the reply, that
+ *   is a public request which a proved read of this call returned: one step,
+ *   `dashpay_contact_request`, `absent` with `earlierResultAdopted`. Nothing
+ *   was paid.
+ *   Only the very request the read returned is reported so: the same sender,
+ *   recipient, account reference and kind. The read shows a `contactRequest`
+ *   document of the sender, to the recipient, with that account reference, on
+ *   Platform at the read's height; it does not show which transition created
+ *   it.
+ * - a request the wallet had sent to that identity, taken as the reply,
+ *   otherwise: no steps. Nothing was paid. This call holds no result of a
+ *   wait, and no more: never that nothing was sent.
+ *
+ * Tell the user that a fee was paid only for the `waited` step.
+ *
+ * Where this call paid, which its evidence shows as a step under the write's
+ * own name holding a wait, the payment was submitted and its wait came back:
+ * the wait proves the notes the payment spent, and `executionProved` says
+ * whether a verified receipt showed its transition executed. After that wait
+ * the wallet marks the notes spent; they stay reserved until a later shielded
+ * sync settles them only where the confirmed activity row did not reach the
+ * host or the local spent-state update failed.
+ *
+ * It rejects as the plain form does, the `bridge` error for a sender the
+ * wallet holds no incoming request from among them.
+ * A rejection with `delivery: 'maybeSent'` (`shieldedSpendUnconfirmed`,
+ * wallet code 18) means the payment may be on chain: do not start another
+ * write for it, as not seeing it after a shielded sync does not prove that
+ * it failed. The wallet saved the transition before broadcasting it and may
+ * broadcast the same saved bytes again during a later shielded sync while the
+ * spend is still eligible, so the write can still land later; that is not a
+ * second payment. Where no panic caused it, the wallet keeps the payment's
+ * notes reserved until a shielded sync settles it. On Android a panic in the
+ * native call rejects with `shieldedSpendUnconfirmed` and `maybeSent` too; the
+ * iOS library aborts on a panic.
+ *
+ * It pays, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see `WalletWriteEvidenceResult`), and a rejection
+ * does not by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `managedIdentity(identityId:).getIncomingContactRequest(senderId:)`, then
+ * `PlatformWalletManager.acceptContactRequestThroughKeyExchangeWithWaitResult(walletId:resolver:secretStore:account:request:)`.
+ * Android: `dashpay.incomingContactRequest(ourIdentityId, senderId)`, then
+ * `PlatformWalletManager.acceptContactRequestThroughKeyExchangeWithWaitResult(walletId, request, account, onPaying)`.
+ */
+export function acceptContactRequestThroughKeyExchangeWithWaitResult(
+  managerId: ManagerId,
+  walletId: WalletId,
+  ourIdentityId: IdentityId,
+  senderIdentityId: IdentityId,
+  account: number,
+): Promise<WalletWriteEvidenceResult> {
+  return call(
+    () => NativeDashSdkDashPay.acceptContactRequestThroughKeyExchangeWithWaitResult(
+        managerId,
+        walletId,
+        ourIdentityId,
+        senderIdentityId,
+        account,
+      ) as Promise<WalletWriteEvidenceResult>,
   );
 }
 
@@ -1303,6 +1495,76 @@ export function acceptPrivateContactRequest(
       account,
       shieldedAddress ?? null,
     ) as Promise<AcceptedContactRequest>,
+  );
+}
+
+/**
+ * {@link acceptPrivateContactRequest}, returning what it returns (why a reply
+ * this call sent carries no shielded address, unchanged) with the evidence of
+ * the reply's wait. The reply is one state transition, a private document
+ * create paid from the shielded pool:
+ *
+ * - a reply this call paid for: one step, `dashpay_private_contact_request`,
+ *   `waited`.
+ * - a reply that is a public request which a proved read of this call
+ *   returned, taken over: one step, `dashpay_contact_request`, `absent` with
+ *   `earlierResultAdopted`. Nothing was paid.
+ *   Only the very request the read returned is reported so: the same sender,
+ *   recipient, account reference and kind. The read shows a `contactRequest`
+ *   document of the sender, to the recipient, with that account reference, on
+ *   Platform at the read's height; it does not show which transition created
+ *   it.
+ * - a reply the wallet tracked already: no steps. Nothing was paid. This call
+ *   holds no result of a wait, and no more: never that nothing was sent.
+ *
+ * Where this call paid, which its evidence shows as a step under the write's
+ * own name holding a wait, the payment was submitted and its wait came back:
+ * the wait proves the notes the payment spent, and `executionProved` says
+ * whether a verified receipt showed its transition executed. After that wait
+ * the wallet marks the notes spent; they stay reserved until a later shielded
+ * sync settles them only where the confirmed activity row did not reach the
+ * host or the local spent-state update failed.
+ *
+ * It rejects as the plain form does, the `bridge` error for a sender the
+ * wallet holds no incoming request from among them.
+ * A rejection with `delivery: 'maybeSent'` (`shieldedSpendUnconfirmed`,
+ * wallet code 18) means the payment may be on chain: do not start another
+ * write for it, as not seeing it after a shielded sync does not prove that
+ * it failed. The wallet saved the transition before broadcasting it and may
+ * broadcast the same saved bytes again during a later shielded sync while the
+ * spend is still eligible, so the write can still land later; that is not a
+ * second payment. Where no panic caused it, the wallet keeps the payment's
+ * notes reserved until a shielded sync settles it. On Android a panic in the
+ * native call rejects with `shieldedSpendUnconfirmed` and `maybeSent` too; the
+ * iOS library aborts on a panic.
+ *
+ * It signs, pays, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see `WalletWriteEvidenceResult`), and a rejection
+ * does not by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `managedIdentity(identityId:).getIncomingContactRequest(senderId:)`, then
+ * `PlatformWalletManager.acceptPrivateContactRequestWithWaitResult(walletId:resolver:account:request:shieldedAddress:signer:)`.
+ * Android: `dashpay.incomingContactRequest(ourIdentityId, senderId)`, then
+ * `PlatformWalletManager.acceptPrivateContactRequestWithWaitResult(walletId, request, account, shieldedAddress)`.
+ */
+export function acceptPrivateContactRequestWithWaitResult(
+  managerId: ManagerId,
+  walletId: WalletId,
+  ourIdentityId: IdentityId,
+  senderIdentityId: IdentityId,
+  account: number,
+  shieldedAddress?: ShieldedAddressChoice,
+): Promise<WalletWriteResult<AcceptedContactRequest>> {
+  return call(
+    () => NativeDashSdkDashPay.acceptPrivateContactRequestWithWaitResult(
+        managerId,
+        walletId,
+        ourIdentityId,
+        senderIdentityId,
+        account,
+        shieldedAddress ?? null,
+      ) as Promise<WalletWriteResult<AcceptedContactRequest>>,
   );
 }
 

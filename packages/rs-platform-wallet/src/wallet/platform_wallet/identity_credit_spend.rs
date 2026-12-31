@@ -29,7 +29,9 @@ impl PlatformWallet {
     ///
     /// A spend succeeds once it is proved executed, by the receipt of its result wait or by
     /// proved reads; the proof of that wait decides nothing. The evidence it hands back
-    /// under [`CreditSpend::step`] is that of [`SpendAnswer::into_evidence`].
+    /// under [`CreditSpend::step`] is that of [`SpendAnswer::into_evidence`], which names what
+    /// showed the spend executed as its record keeps it: a proved block that holds its own
+    /// transition, or only its effect in proved state.
     pub(super) async fn spend_identity_credits_with<T, Signed>(
         &self,
         source: &impl OutcomeSource,
@@ -57,10 +59,10 @@ impl PlatformWallet {
             )
             .await?;
         let (answer, nonce_proved_unused) = match sent {
-            SentSpend::Executed(answer) => {
+            SentSpend::Executed { answer, by } => {
                 return Ok(Written {
                     value: (),
-                    evidence: answer.into_evidence(spend.step()),
+                    evidence: answer.into_evidence(spend.step(), by),
                 });
             }
             SentSpend::Open {

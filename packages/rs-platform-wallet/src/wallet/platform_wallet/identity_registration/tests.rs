@@ -4,7 +4,7 @@
 
 use std::collections::BTreeSet;
 use std::pin::pin;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use dash_sdk::dapi_client::transport::BoxFuture;
@@ -701,8 +701,12 @@ async fn should_return_the_identity_once_it_is_proved_and_store_it_with_its_used
 
     assert_eq!(registered.value.identity.id(), fixture.identity_id());
     assert_eq!(registered.value.identity_index, SLOT);
-    // The mock answers no result wait: reads made after it proved the registration.
-    assert_eq!(registered.evidence, no_wait(AbsentWait::ProvedByLaterRead));
+    // The mock answers no result wait, and no block is found to hold the registration: the
+    // read that proved it is of its effect, the identity at the lock's id with a signed key.
+    assert_eq!(
+        registered.evidence,
+        no_wait(AbsentWait::EffectProvedByLaterRead)
+    );
     assert_eq!(
         fixture.identity_at_the_slot().await,
         Some(fixture.identity_id())
@@ -2205,6 +2209,10 @@ async fn should_take_in_the_identity_of_a_refused_attempt_that_executed_after_th
         .unwrap();
 
     assert_eq!(registered.value.identity.id(), fixture.identity_id());
+    assert_eq!(
+        registered.evidence,
+        no_wait(AbsentWait::EarlierResultAdopted)
+    );
     assert!(signer.asked().is_empty());
     let landed = fixture.recorded().remove(0);
     assert_eq!(landed.id, sent.id);
@@ -2215,6 +2223,42 @@ async fn should_take_in_the_identity_of_a_refused_attempt_that_executed_after_th
             height: EXECUTED_AT,
             by: LandedBy::Hash
         }
+    );
+}
+
+/// The user resumes a refused registration, and the attempt of the earlier call executes while the
+/// next one is signed. The block that holds it is not proof of what this call sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_not_claim_a_block_that_holds_the_attempt_of_an_earlier_call() {
+    let fixture = Fixture::new().await;
+    let earlier = fixture.sent().await;
+    fixture.stall(earlier.id);
+    let executed = Arc::new(AtomicBool::new(false));
+    let reads = ScriptedReads::in_block(0, EXECUTED_AT)
+        .of_only(earlier.attempts[0].hash)
+        .once(Arc::clone(&executed));
+    let (platform, out_point) = (fixture.platform.clone(), fixture.out_point);
+    let keys = fixture.keys.clone();
+    let signer = SigningWhile::new(async move {
+        platform.executes_registration(out_point, keys).await;
+        executed.store(true, Ordering::SeqCst);
+    });
+
+    let registered = fixture.register_from(&reads, &signer, None).await.unwrap();
+
+    assert_eq!(registered.value.identity.id(), fixture.identity_id());
+    let landed = fixture.recorded().remove(0);
+    assert_eq!(landed.attempts.len(), 2);
+    assert_matches!(
+        landed.state,
+        OperationState::Landed {
+            by: LandedBy::Hash,
+            ..
+        }
+    );
+    assert_eq!(
+        registered.evidence,
+        no_wait(AbsentWait::EffectProvedByLaterRead)
     );
 }
 
@@ -2912,8 +2956,9 @@ async fn should_hand_back_what_the_wait_established_with_no_other_read() {
             result,
             wait: full_wait(()),
         }));
+        // A wait that returned a result is the evidence, whatever showed the landing.
         assert_eq!(
-            proved_by_the_wait(&sdk, waited).await,
+            proved_by_the_wait(&sdk, waited, LandedBy::Handler).await,
             (
                 Some(identity.clone()),
                 WriteEvidence::waited(WriteStep::IdentityCreate, full_wait(()))
@@ -2921,14 +2966,22 @@ async fn should_hand_back_what_the_wait_established_with_no_other_read() {
         );
     }
 
-    for answer in [
-        SpendAnswer::RefusedOnArrival(refusal_on_arrival()),
-        SpendAnswer::Waited(Err(refusal_of_the_wait())),
+    // Without one, the step names what showed the registration executed: a proved block
+    // that holds the registration itself, or only its effect in proved state.
+    for (by, reason) in [
+        (LandedBy::Hash, AbsentWait::ProvedByLaterRead),
+        (LandedBy::Handler, AbsentWait::EffectProvedByLaterRead),
     ] {
-        assert_eq!(
-            proved_by_the_wait(&sdk, answer).await,
-            (None, no_wait(AbsentWait::ProvedByLaterRead))
-        );
+        for answer in [
+            SpendAnswer::RefusedOnArrival(refusal_on_arrival()),
+            SpendAnswer::Waited(Err(refusal_of_the_wait())),
+        ] {
+            assert_eq!(
+                proved_by_the_wait(&sdk, answer, by).await,
+                (None, no_wait(reason)),
+                "{by:?}"
+            );
+        }
     }
 }
 

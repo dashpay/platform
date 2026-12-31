@@ -7,6 +7,7 @@ use std::future::{ready, Future};
 use dash_sdk::dash_platform_queries::transition::validation::ensure_valid_state_transition_structure;
 use dash_sdk::platform::transition::broadcast_request::checked_broadcast_request;
 use dash_sdk::platform::transition::put_settings::PutSettings;
+use dpp::consensus::codes::ErrorWithCode;
 use dpp::consensus::ConsensusError;
 use dpp::dashcore::Network;
 use dpp::fee::Credits;
@@ -28,7 +29,7 @@ use crate::outbox::crash_point::Stage;
 #[cfg(feature = "shielded")]
 use crate::outbox::kind::IdentityShield;
 use crate::outbox::kind::{IdentityCreditTransfer, IdentityWithdrawal, OperationKind};
-use crate::outbox::record::{IntentKey, OperationId};
+use crate::outbox::record::{IntentKey, LandedBy, OperationId};
 use crate::outbox::{Reservation, SentDelivery};
 use crate::wallet::PlatformWallet;
 use crate::write_evidence::{AbsentWait, WaitResult, WriteEvidence, WriteStep};
@@ -156,11 +157,9 @@ impl CreditSpend {
             // Like every shielded send a node refused: its host reads it as possibly sent, and
             // shows the refusal as the reason.
             #[cfg(feature = "shielded")]
-            CreditSpend::Shield(_) => PlatformWalletError::ShieldedSpendUnconfirmed {
-                operation: SHIELD_FROM_IDENTITY,
-                reason: format!("the node it was sent to refused it: {refusal}"),
-                refusal: refusal.consensus_error().cloned().map(Box::new),
-            },
+            CreditSpend::Shield(_) => {
+                PlatformWalletError::shielded_refused_on_arrival(SHIELD_FROM_IDENTITY, &refusal)
+            }
         }
     }
 
@@ -256,13 +255,18 @@ pub(crate) enum SpendAnswer {
 
 impl SpendAnswer {
     /// The evidence a spend proved executed hands back: what its result wait established when it
-    /// returned a verified result, and [`AbsentWait::ProvedByLaterRead`] when it returned none
-    /// (the wait failed, or the node that refused the transition on arrival was not waited on).
-    pub(crate) fn into_evidence(self, step: WriteStep) -> WriteEvidence {
+    /// returned a verified result, and the reason there is none when it returned none (the wait
+    /// failed, or the node that refused the transition on arrival was not waited on).
+    ///
+    /// `by` is what showed that the spend executed, as its pending operation records it, and
+    /// the reason follows it ([`AbsentWait::of_sent_and_landed`]): a proved block that holds
+    /// the spend's own transition gives [`AbsentWait::ProvedByLaterRead`], its effect
+    /// recognised in proved state gives [`AbsentWait::EffectProvedByLaterRead`].
+    pub(crate) fn into_evidence(self, step: WriteStep, by: LandedBy) -> WriteEvidence {
         match self {
             SpendAnswer::Waited(Ok(waited)) => WriteEvidence::waited(step, waited.wait),
             SpendAnswer::Waited(Err(_)) | SpendAnswer::RefusedOnArrival(_) => {
-                WriteEvidence::absent(step, AbsentWait::ProvedByLaterRead)
+                WriteEvidence::absent(step, AbsentWait::of_sent_and_landed(by))
             }
         }
     }
@@ -528,12 +532,14 @@ pub(crate) async fn result_unless_refused<Fut>(
 where
     Fut: Future<Output = Result<WaitedResult, dash_sdk::Error>>,
 {
-    match delivery {
-        SentDelivery::Admitted => {}
-        SentDelivery::MaybeDelivered(error) if refusal.is_some() => {
-            return SpendAnswer::RefusedOnArrival(error)
+    match (delivery, refusal) {
+        (SentDelivery::Admitted, _) => {}
+        (SentDelivery::MaybeDelivered(error), Some(refusal)) => {
+            tracing::warn!(%operation, code = refusal.code(), error = %refusal,
+                "the node a {noun} was sent to refused it; its result is not waited for");
+            return SpendAnswer::RefusedOnArrival(error);
         }
-        SentDelivery::MaybeDelivered(error) => {
+        (SentDelivery::MaybeDelivered(error), None) => {
             tracing::warn!(%operation, %error,
                 "the broadcast of a {noun} may have been delivered; waiting for its result");
         }

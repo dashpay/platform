@@ -20,6 +20,8 @@ pub(crate) mod identity_withdrawal;
 mod private_contact_requests_v2;
 #[cfg(feature = "shielded")]
 mod private_payments;
+#[cfg(feature = "shielded")]
+mod recorded_shield;
 mod recorded_spend;
 #[cfg(all(test, feature = "shielded"))]
 pub(crate) use private_contact_requests_v2::adopted_if_read;
@@ -28,6 +30,10 @@ use private_contact_requests_v2::RunningContactRequests;
 #[cfg(all(test, feature = "shielded"))]
 pub(crate) use private_contact_requests_v2::{ContactRequestSources, ContactRequestToSend};
 mod resync;
+#[cfg(feature = "shielded")]
+mod shield_from_addresses;
+#[cfg(feature = "shielded")]
+pub use shield_from_addresses::BegunAddressShield;
 #[cfg(feature = "shielded")]
 mod shield_from_identity;
 #[cfg(feature = "shielded")]
@@ -82,8 +88,6 @@ use super::persister::PrivatePaymentRestoreRetry;
 use super::persister::WalletPersister;
 #[cfg(feature = "shielded")]
 use super::platform_addresses::merge_platform_payment_candidate_addresses;
-#[cfg(feature = "shielded")]
-use super::platform_addresses::refuse_fee_above_limit;
 use super::platform_addresses::PlatformAddressWallet;
 #[cfg(feature = "shielded")]
 use super::platform_addresses::DEFAULT_P2PQKH_KEY_TYPE;

@@ -57,8 +57,9 @@ use std::ptr;
 /// pending-operations list does.
 ///
 /// On success `out_changeset` is empty when the result of the withdrawal
-/// brought no balances and other proved reads showed that it executed
-/// (`proved_by_later_read` in the evidence of the `_with_wait_result` form).
+/// brought no balances and a proved block that holds its own transition
+/// showed that it executed (`proved_by_later_read` in the evidence of the
+/// `_with_wait_result` form: nothing else shows this write executed).
 /// The wallet's own balances are then right, or become so with the next sync.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
