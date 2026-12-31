@@ -304,8 +304,9 @@ fn fill(
 
 /// Sets each `generatedFrom` text of `data` to what the transition builders make a create
 /// carry (`regenerate_generated_properties`), or removes it where a text it reads is absent,
-/// and records the sizes that gives in `fields`. A value the platform generates from its state
-/// keeps the sampled one: the builders leave it out and the platform stores it.
+/// and records the sizes that gives in `fields`. A value the platform generates from its state,
+/// which the builders leave out, stands in wherever the platform stores one: where the document
+/// holds the parameter it reads, whether or not `choices` named the field.
 fn generate_texts(
     document_type: DocumentTypeRef,
     data: &mut BTreeMap<String, Value>,
@@ -316,18 +317,24 @@ fn generate_texts(
     if generated_from_fields.is_empty() {
         return Ok(());
     }
-    let sampled = data.clone();
     document_type.regenerate_generated_properties(data, platform_version)?;
     for (path, generated_from) in generated_from_fields {
         if generated_from.function.reads_state() {
-            if let Some(value) = sampled.get_optional_at_path(path)? {
-                data.insert_at_path(path, value.clone())?;
+            let mut reads_all = true;
+            for param in generated_from.property_params() {
+                reads_all &= data.get_optional_at_path(param)?.is_some();
             }
-            continue;
+            let property = document_type.flattened_properties().get(path);
+            if let Some(property) = property.filter(|_| reads_all) {
+                // Of one size whatever the state holds: an integer
+                let stand_in = value_of(&property.property_type, 0, platform_version);
+                data.insert_at_path(path, stand_in)?;
+            }
         }
-        let text = data.get_optional_at_path(path)?.and_then(Value::as_text);
+        let value = data.get_optional_at_path(path)?;
+        let text = value.and_then(Value::as_text);
         if let Some(field) = fields.iter_mut().find(|field| field.path == *path) {
-            field.present = text.is_some();
+            field.present = value.is_some();
             if let (Some(length), Some(text)) = (&mut field.length, text) {
                 *length = u32::try_from(text.chars().count()).unwrap_or(u32::MAX);
             }
@@ -338,8 +345,8 @@ fn generate_texts(
 
 /// A document of `document_type` of the sizes `choices` name, owned by a
 /// placeholder identity, as a create stores it, with the fields it was
-/// filled with. A `generatedFrom` text is what its function gives for the
-/// sampled texts it reads, as a create sends it, whatever `choices` names for it.
+/// filled with. A `generatedFrom` property is what its function gives for the
+/// sampled values it reads, whatever `choices` names for it.
 pub fn sized_document(
     contract: &DataContract,
     document_type: DocumentTypeRef,

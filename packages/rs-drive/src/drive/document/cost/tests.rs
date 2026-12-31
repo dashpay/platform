@@ -699,6 +699,63 @@ fn should_price_a_generated_text_as_what_it_is_generated_to() {
     }
 }
 
+/// The platform stores a token's decimals beside every token id a document holds, so an
+/// estimate prices them exactly where the document holds the id, whatever was asked for the
+/// generated field itself.
+#[test]
+fn should_price_a_state_generated_value_where_its_parameter_is_present() {
+    let platform_version = PlatformVersion::latest();
+    let contract = contract_with(platform_value!({
+        "price": {
+            "type": "object",
+            "properties": {
+                "tokenId": {
+                    "type": "array",
+                    "byteArray": true,
+                    "minItems": 32,
+                    "maxItems": 32,
+                    "contentMediaType": "application/x.dash.dpp.identifier",
+                    "position": 0
+                },
+                "decimals": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 255,
+                    "generatedFrom": {
+                        "function": "sys.tokens.decimals",
+                        "params": ["tokenId"]
+                    },
+                    "position": 1
+                }
+            },
+            "additionalProperties": false
+        }
+    }));
+    let price = contract.document_type_for_name("price").expect("price");
+    let sized = |token_id, decimals| {
+        let choice = |present| FieldChoice {
+            present: Some(present),
+            ..Default::default()
+        };
+        let choices = BTreeMap::from([
+            ("tokenId".to_string(), choice(token_id)),
+            ("decimals".to_string(), choice(decimals)),
+        ]);
+        let (document, fields) =
+            sized_document(&contract, price, &choices, platform_version).expect("sized document");
+        let listed = fields
+            .iter()
+            .find(|field| field.path == "decimals")
+            .expect("the generated field")
+            .present;
+        (document.properties().contains_key("decimals"), listed)
+    };
+    for decimals in [false, true] {
+        assert_eq!(sized(true, decimals), (true, true));
+        assert_eq!(sized(false, decimals), (false, false));
+    }
+}
+
 #[test]
 fn should_refuse_an_archive_quote_for_an_unmodeled_default_batch_version() {
     let contract = contract_with(platform_value!({ "note": note_schema() }));
