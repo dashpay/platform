@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.dashfoundation.dashsdk.tokens.ShieldedAddressChoice
+import org.dashfoundation.dashsdk.wallet.LatestContactRequests
 
 /**
  * Owns the app's contact requests while they run: first requests, replies and
@@ -16,19 +17,33 @@ import org.dashfoundation.dashsdk.tokens.ShieldedAddressChoice
  * about another: a screen that is left or made anew meanwhile must neither stop
  * it, nor start a second one, nor lose how it ended. So they run on the
  * application scope, one at a time for each pair whatever its kind, and every
- * screen that offers a send, an accept, a rotation or [HeldRequestRetryButton]
- * reads [state] ([PrivateRepliesPendingSnapshot.during]). It holds no rule about
- * sending: whether a request may go out is the wallet's to say.
+ * screen that offers a send, an accept or a rotation reads [state]. That one runs
+ * is the only thing the app holds a contact for: whether a request is settled is
+ * the wallet's to say ([ContactStanding]). How the last one ended is kept as text
+ * alone.
+ * ← Swift `ContactRequestActivity`.
  */
 internal class ContactRequestCoordinator(private val scope: CoroutineScope) {
 
-    /** Tells this one, and with it this run of the app, from the one before ([KeepOpenRequests]). */
+    /** Tells this one, and with it this run of the app, from the one before ([KeepPublicRequests]). */
     val id: String = UUID.randomUUID().toString()
 
     /** The pair of one of this app's identities and a contact (lowercase hex ids). */
     data class Key(val identityIdHex: String, val contactIdHex: String)
 
     enum class Kind { FIRST, REPLY, ROTATION }
+
+    /** A screen that says why the sync it was asked for failed. */
+    enum class Place {
+        /** The form, and what it says of a scanned code. */
+        ADD_CONTACT,
+        REQUESTS,
+        CONTACT_PAGE,
+        ;
+
+        /** Whether it says how [request] ended: a rotation is told on the contact's page, and nothing else there. */
+        fun tellsOf(request: Request): Boolean = (this == CONTACT_PAGE) == (request.kind == Kind.ROTATION)
+    }
 
     /** How a request goes out. */
     enum class Way {
@@ -52,220 +67,227 @@ internal class ContactRequestCoordinator(private val scope: CoroutineScope) {
 
     /**
      * What was asked for. [contactName] is what a text calls the contact.
-     * [isRetry]: the user asked the wallet again about one that is held
-     * ([State.retryOf]). [accountLabel] went out with a first request; a reply
-     * carries none. [code]: the scanned contact code that a first request through a key
-     * exchange is sent from. It has a key in it, so it is neither logged nor kept over the
-     * end of the app.
+     * [accountLabel] went out with a first request; a reply carries none. [code]: the
+     * scanned contact code that a first request through a key exchange is sent from. It
+     * has a key in it, so it is neither logged nor kept over the end of the app.
      */
     data class Request(
         val kind: Kind,
         val contactName: String,
         val way: Way = Way.KEY_EXCHANGE,
-        val isRetry: Boolean = false,
         val accountLabel: String? = null,
         val code: String? = null,
         /** Of an older request that offers to be sent again: what the user chose for it. */
         val shieldedAddress: ShieldedAddressChoice = ShieldedAddressChoice.GIVE,
+        /** An older one sent again on purpose, to a contact that has one. */
+        val isAgain: Boolean = false,
     ) {
+        /**
+         * Whether it follows a request that the contact has. That the contact has a request
+         * says nothing of this one.
+         */
+        val isAnother: Boolean get() = isAgain || kind == Kind.ROTATION
+
         /** Without the [code]. */
         override fun toString(): String =
-            "Request(kind=$kind, contactName=$contactName, way=$way, isRetry=$isRetry, accountLabel=$accountLabel)"
+            "Request(kind=$kind, contactName=$contactName, way=$way, accountLabel=$accountLabel, isAgain=$isAgain)"
     }
 
     /**
-     * The last request of a pair that ended. [number] counts the ends, so that
-     * a read of the wallet's holds can be told from one made before it.
-     * [isTold]: the user has seen it. [waitsForSync]: it, or the one before it,
-     * was refused for an earlier request ([wasRefusedForAnEarlierOne]) while the
-     * wallet held nothing for the contact. Nothing says then when the earlier
-     * one is settled, so requests have to be synced first, as the refusal asks
-     * for. Where it was held, that hold says it. [followsDelivered]: the contact had
-     * a request through a key exchange before it. Whether that is the one it was refused for, the wallet says.
-     * [mayBeEarlier]: the contact has a request, which need not be this one.
+     * The last request of a pair that ended. [number] counts the ends. [isTold]: the user
+     * has seen it.
      */
     data class Ended(
         val request: Request,
         val end: ContactRequestEnd,
         val number: Int,
         val isTold: Boolean = false,
-        val waitsForSync: Boolean = false,
-        val followsDelivered: Boolean = false,
-        val mayBeEarlier: Boolean = false,
     ) {
         /**
-         * Whether a payment through a key exchange may have gone out while the
-         * wallet holds nothing for it, so that nothing will say when it is
-         * settled. The contact stays held here then. For an older request the
-         * wallet's next read decides alone, as it keeps that hold itself.
+         * Whether its text says that a request, this one or an earlier one, may be on its
+         * way. Once the wallet says that none is, another text takes its place ([settledBy]).
          */
-        val isUnsettled: Boolean
-            get() = request.way == Way.KEY_EXCHANGE && end is ContactRequestEnd.Failed &&
-                end.mayHaveBeenSent && !end.isHeld
+        val isUnsettled: Boolean get() = end is ContactRequestEnd.Failed && end.outcome.isUnsettled
+
+        /** Whether nothing was sent because the requests could not be read. */
+        val wasUnread: Boolean
+            get() = when (end) {
+                is ContactRequestEnd.NotSent -> end.route is ContactRequestRouteState.Failed
+                is ContactRequestEnd.Failed -> end.outcome == ContactRequestSubmissionOutcome.PrivateStoreNotRead
+                else -> false
+            }
 
         /**
-         * Whether the wallet sent nothing because an earlier private request to
-         * the contact is not settled. That one may be paid for, also where the
-         * wallet's holds do not name it, as after a restart.
+         * Whether a public request may have gone out that nothing knows of once the app is
+         * closed: the wallet holds the contact for one in memory only, where the two private
+         * kinds are held by what the wallet saved of their payment.
          */
-        val wasRefusedForAnEarlierOne: Boolean
-            get() = end is ContactRequestEnd.Failed && (
-                end.outcome == ContactRequestSubmissionOutcome.PrivateRequestPending ||
-                    end.outcome == ContactRequestSubmissionOutcome.KeyExchangePending
-                )
-
-        /** Whether it stopped before the send because the requests could not be read. */
-        val wasUnread: Boolean
-            get() = end is ContactRequestEnd.NotSent && end.route is ContactRequestRouteState.Failed
-
-        /** The contact has it after all ([landed]). Nothing is offered until the user has seen that. */
-        val saysLanded: Boolean get() = end == ContactRequestEnd.Landed && !isTold
+        internal val isPublicInDoubt: Boolean
+            get() = when (end) {
+                ContactRequestEnd.Interrupted -> true
+                is ContactRequestEnd.Failed ->
+                    end.outcome == ContactRequestSubmissionOutcome.PublicRequestUnconfirmed ||
+                        (request.way == Way.PUBLIC && end.mayHaveBeenSent)
+                else -> false
+            }
     }
 
     data class State(
         val running: Map<Key, Request> = emptyMap(),
         val ended: Map<Key, Ended> = emptyMap(),
+        /** Why the last sync that the user asked for beside a contact failed, on the screen that was asked. */
+        private val syncFailures: Map<Pair<Key, Place>, String> = emptyMap(),
         /** How many ended since the app started. */
         val ends: Int = 0,
-        /**
-         * The pairs whose first request or reply through a key exchange may have
-         * been paid for, until one ended as arrived. A later attempt that sent
-         * nothing says nothing about that payment, so it does not end this. An
-         * older request is not among them, as for [Ended.isUnsettled].
-         */
-        val unsettled: Map<Key, Request> = emptyMap(),
-        /**
-         * The first requests and replies of any kind that ended with nobody knowing whether
-         * they were sent ([ContactRequestEnd.isUnconfirmed]), until the contact has one or
-         * all requests were read since ([settleUnseen]). A later attempt that sent nothing
-         * does not end this. While the app runs, the wallet's holds and [unsettled] say what
-         * may be offered. This is for the one that comes back after it was closed
-         * ([KeepOpenRequests]).
-         */
-        val unconfirmed: Map<Key, Ended> = emptyMap(),
-        /**
-         * What was being prepared ([SavedLooks.cameBack]), or [open], when the app was
-         * closed. It may have gone out, and nobody saw it. Nothing is sent to the contact
-         * until all requests were read and the wallet can say ([settleUnseen]), to no
-         * contact of the identity where it was not known yet whom it was for
-         * ([UNKNOWN_CONTACT]).
-         */
-        val unseen: Map<Key, Request> = emptyMap(),
+        /** Counts the attempts as they begin and end, for a question to say when it was asked. */
+        val moment: Int = 0,
+        /** The [moment] at which the last attempt for a contact began or ended. */
+        private val moments: Map<Key, Int> = emptyMap(),
     ) {
         /**
-         * The first requests and replies of which it is not known now whether they went
-         * out. The rotations are the wallet's to keep.
+         * Whether an attempt for [key] began or ended after the moment [after]: what the
+         * wallet was asked then says nothing about it.
          */
-        val open: Map<Key, Request>
-            get() = unseen + unconfirmed.mapValues { it.value.request } +
-                running.filterValues { it.kind != Kind.ROTATION }
+        fun hasAttempt(key: Key, after: Int): Boolean = moments[key]?.let { it > after } == true
 
-        /** What keeps [key] waiting so. */
-        fun unseenFor(key: Key): Request? = unseen[key] ?: unseen[key.copy(contactIdHex = UNKNOWN_CONTACT)]
+        fun syncFailure(key: Key, place: Place): String? = syncFailures[key to place]
+
+        fun withSyncFailure(key: Key, place: Place, failure: String) =
+            copy(syncFailures = syncFailures + (key to place to failure))
+
+        /** Without why a sync failed, where [isOver] says so of the contact and the screen. */
+        fun withoutSyncFailures(isOver: (Key, Place) -> Boolean) =
+            copy(syncFailures = syncFailures.filterKeys { (key, place) -> !isOver(key, place) })
+
+        /** With one more attempt for [key] begun or ended. */
+        fun attempted(key: Key) = copy(moment = moment + 1, moments = moments + (key to moment + 1))
+
+        /** The contacts of [identityIds] with a text that a request may be on its way: the wallet is asked about them. */
+        fun unsettledKeys(identityIds: Set<String>): List<Key> =
+            ended.filter { (key, ended) -> key.identityIdHex in identityIds && ended.isUnsettled }.keys.toList()
 
         /**
-         * The pairs whose request may be with the contact, by what the wallet
-         * said last: whether it is, the wallet knows once it has read it
-         * ([settleLanded]). Not for a rotation, as a request was there before it.
+         * What [KeepPublicRequests] keeps over the end of the app. Not what the user was told
+         * already that it is not known.
          */
-        val waitsToLand: Set<Key>
-            get() = unsettled.keys + ended.filterValues {
-                it.request.kind != Kind.ROTATION && (it.wasRefusedForAnEarlierOne || it.waitsForSync)
-            }.keys - running.keys
-
-        /**
-         * The request that "Ask the wallet again" repeats for [key]: the one that this
-         * app sent and that may be paid for, with all that went out with it, whatever a
-         * form or a list shows now. Null where this app knows of none, as after a
-         * restart or for one that the wallet refused: that tap sent nothing, so there is
-         * nothing to ask about. Never a rotation, which pays each time, nor an older request.
-         */
-        fun retryOf(key: Key): Request? = unsettled[key]?.copy(isRetry = true)
-
-        /** The same for a first request or a reply that was refused so: none is offered until requests were synced. */
-        fun waitsForSync(key: Key): Boolean =
-            ended[key]?.let { it.request.kind != Kind.ROTATION && it.waitsForSync } == true
-
-        /**
-         * The contacts of [identityIdHex] the wallet's holds say nothing about
-         * now: a request to them runs, or ended after the holds were read
-         * ([readAfter], the [ends] at that read).
-         */
-        fun busyContacts(identityIdHex: String, readAfter: Int): Set<String> =
-            (running.keys + ended.filterValues { it.number > readAfter }.keys)
-                .filter { it.identityIdHex == identityIdHex }
-                .mapTo(mutableSetOf()) { it.contactIdHex }
+        val publicInDoubt: Map<Key, Request>
+            get() = ended.filterValues {
+                it.isPublicInDoubt && !(it.isTold && it.end == ContactRequestEnd.Interrupted)
+            }.mapValues { it.value.request } +
+                running.filterValues { it.way == Way.PUBLIC }
     }
 
     private val _state = MutableStateFlow(State())
     val state: StateFlow<State> = _state.asStateFlow()
 
     /**
-     * Start [run] for [key], unless a request of the pair runs already or may have
-     * gone out unseen ([State.unseen]). Whether a rotation can follow is the wallet's to
-     * say ([offersRotation]). Returns whether it started. [run] says how it ended.
+     * Start [run] for [key], unless a request of the pair runs already. Returns whether it
+     * started. [run] says how it ended.
      */
     fun start(key: Key, request: Request, run: suspend () -> ContactRequestEnd): Boolean {
         // Launch only after this caller's own compare-and-set took the slot,
         // so two taps can never both pay.
-        var hasWaitedForSync = false
-        var wasWithContact = false
         while (true) {
             val current = _state.value
             if (key in current.running) return false
-            if (request.kind != Kind.ROTATION && current.unseenFor(key) != null) return false
-            hasWaitedForSync = request.kind != Kind.ROTATION && current.waitsForSync(key)
-            wasWithContact = request.kind != Kind.ROTATION &&
-                current.ended[key]?.let {
-                    it.request.kind != Kind.ROTATION && it.request.way == Way.KEY_EXCHANGE && it.end.isDelivered
-                } == true
-            val started = current.copy(running = current.running + (key to request), ended = current.ended - key)
+            val started = current.copy(
+                running = current.running + (key to request),
+                ended = current.ended - key,
+            ).withoutSyncFailures { of, _ -> of == key }.attempted(key)
             if (_state.compareAndSet(current, started)) break
         }
         scope.launch {
             // [run] maps what the request threw. Anything it still throws says
             // nothing about whether it went out.
-            val result = runCatching { run() }.getOrElse {
+            val end = runCatching { run() }.getOrElse {
                 ContactRequestEnd.Failed(
                     outcome = ContactRequestSubmissionOutcome.MayHaveGoneThrough,
                     text = request.way.mayHaveGoneThroughMessage,
-                    isHeld = false,
                 )
-            }
-            // The user asks again only about a request that this wallet may have paid
-            // for. "Already sent" adds that nothing was paid, so what is found then is
-            // said as sent.
-            val end = if (request.isRetry && result == ContactRequestEnd.AlreadySent) {
-                ContactRequestEnd.Landed
-            } else {
-                result
             }
             _state.update {
-                val ended = Ended(request, end, number = it.ends + 1)
-                val waitsForSync = when {
-                    end.isDelivered || (end as? ContactRequestEnd.Failed)?.isHeld == true -> false
-                    // An attempt that sent nothing says nothing about the earlier one either.
-                    else -> ended.wasRefusedForAnEarlierOne || hasWaitedForSync
-                }
                 it.copy(
                     running = it.running - key,
-                    ended = it.ended + (key to ended.copy(waitsForSync = waitsForSync, followsDelivered = wasWithContact)),
-                    ends = ended.number,
-                    unsettled = when {
-                        end.isDelivered -> it.unsettled - key
-                        request.kind != Kind.ROTATION && request.way == Way.KEY_EXCHANGE &&
-                            end is ContactRequestEnd.Failed && end.mayHaveBeenSent -> it.unsettled + (key to request)
-                        else -> it.unsettled
-                    },
-                    unconfirmed = when {
-                        end.isDelivered -> it.unconfirmed - key
-                        request.kind != Kind.ROTATION && end.isUnconfirmed -> it.unconfirmed + (key to ended)
-                        else -> it.unconfirmed
-                    },
-                )
+                    ended = it.ended + (key to Ended(request, end, number = it.ends + 1)),
+                    ends = it.ends + 1,
+                ).attempted(key)
             }
         }
         return true
+    }
+
+    /**
+     * [request] to [key] was not even tried, as the wallet's answer ([standing]) says that an
+     * earlier one is not settled. Said as a refusal of the wallet is. What is told of that
+     * earlier one stays.
+     */
+    fun refuse(key: Key, request: Request, standing: ContactStanding.Unsettled) = _state.update {
+        if (key in it.running || it.ended[key]?.isUnsettled == true) return@update it
+        val end = if (standing.request == UnsettledContactRequest.PUBLIC) {
+            ContactRequestEnd.Failed(
+                ContactRequestSubmissionOutcome.PublicRequestUnconfirmed,
+                ContactRequestSubmissionOutcome.PUBLIC_REQUEST_UNCONFIRMED_MESSAGE,
+            )
+        } else {
+            ContactRequestEnd.Failed(
+                ContactRequestSubmissionOutcome.PrivateRequestPending,
+                ContactRequestSubmissionOutcome.EARLIER_REQUEST_SETTLING_MESSAGE,
+            )
+        }
+        // An attempt too: an answer from before it says nothing of what this was refused for.
+        // The screen that asked says it.
+        val ended = Ended(request, end, number = it.ends + 1, isTold = true)
+        it.copy(ended = it.ended + (key to ended), ends = ended.number).attempted(key)
+    }
+
+    /**
+     * The app was closed before it was known how [request], or a public one before it, ended
+     * ([ContactRequestEnd.Interrupted]). What this app saw itself has the last word.
+     */
+    fun interrupted(key: Key, request: Request) = _state.update {
+        if (key in it.running || key in it.ended) return@update it
+        it.copy(
+            ended = it.ended + (key to Ended(request, ContactRequestEnd.Interrupted, number = it.ends + 1)),
+            ends = it.ends + 1,
+        )
+    }
+
+    /**
+     * The wallet, asked at the moment [askedAt], answered [latest] about [key]. Where that
+     * says that nothing is on its way any more, no text may go on saying that something is:
+     * what became of the attempt takes its place, on every screen ([settledBy]). [latest] is
+     * null where all the wallet said is that ([ContactStanding.NothingPublicOnItsWay]).
+     * ← Swift `ContactRequestActivity.settle`.
+     */
+    fun settle(key: Key, latest: LatestContactRequests?, askedAt: Int) = _state.update { current ->
+        val ended = current.ended[key] ?: return@update current
+        if (current.hasAttempt(key, after = askedAt)) return@update current
+        val settled = ended.settledBy(latest)
+        when {
+            settled == ended -> current
+            settled == null -> current.copy(ended = current.ended - key)
+            else -> current.copy(ended = current.ended + (key to settled))
+                .withoutSyncFailures { of, _ -> of == key }
+        }
+    }
+
+    /**
+     * What came of a sync that the user asked for beside [key] at [place], and that started
+     * at the moment [startedAt]: why it failed, null when it did not. What that screen said of
+     * the last attempt is over after one that did not, but for what became of a request that
+     * may be on its way, and a request that the contact has, which its own line tells. An
+     * attempt since then has the last word. ← Swift `ContactRequestActivity.keepSync`.
+     */
+    fun syncEnded(key: Key, place: Place, failure: String?, startedAt: Int) = _state.update { current ->
+        if (current.hasAttempt(key, after = startedAt)) return@update current
+        if (failure != null) return@update current.withSyncFailure(key, place, failure)
+        val isOver = current.ended[key]?.let {
+            place.tellsOf(it.request) && !it.isUnsettled && it.end !is ContactRequestEnd.Settled && it.end != ContactRequestEnd.Interrupted &&
+                (it.request.kind == Kind.ROTATION || !it.end.isDelivered)
+        } == true
+        // It read all that the contact waits for, whichever screen a sync before it failed on.
+        current.copy(ended = if (isOver) current.ended - key else current.ended)
+            .withoutSyncFailures { of, _ -> of == key }
     }
 
     /** The user has seen how the last request of [key] ended. */
@@ -284,66 +306,30 @@ internal class ContactRequestCoordinator(private val scope: CoroutineScope) {
     }
 
     /**
-     * The wallet has a request to each of [keys] that went through a key
-     * exchange, so one that may have been sent was ([State.waitsToLand]). Said as
-     * any request that was sent that way, also where an older one was refused for
-     * it, or as one that the contact had already where the user knew that
-     * ([Ended.followsDelivered]).
+     * The requests of [identityIdHex] could be read by a read that started at the moment
+     * [readAt], or how [contactIdHex] alone is reached. So what the user has seen of one that
+     * stopped because that could not be read is over, and so is why a sync failed.
      */
-    fun landed(keys: Collection<Key>) = _state.update { current ->
-        keys.filter { it in current.waitsToLand }.fold(current) { state, key ->
-            val last = state.ended[key]
-            val request = state.unsettled[key] ?: last?.request ?: return@fold state
-            val end = if (key !in state.unsettled && last?.followsDelivered == true) {
-                // The user was told of that one, and this attempt only found it.
-                last.copy(end = ContactRequestEnd.AlreadySent, waitsForSync = false)
-            } else {
-                Ended(
-                    request.copy(way = Way.KEY_EXCHANGE, isRetry = false),
-                    ContactRequestEnd.Landed,
-                    last?.number ?: 0,
-                )
-            }
-            state.copy(
-                unsettled = state.unsettled - key,
-                unconfirmed = state.unconfirmed - key,
-                ended = state.ended + (key to end),
-            )
-        }
-    }
-
-    /** [request] to [key] may have gone out with nobody to see it ([State.unseen]). */
-    fun mayHaveSent(key: Key, request: Request) = _state.update { it.copy(unseen = it.unseen + (key to request)) }
-
-    /**
-     * The wallet could say of the unseen request of [key] whether the contact has it
-     * ([hasLanded]), or an earlier one ([Ended.mayBeEarlier]).
-     */
-    fun unseenSettled(key: Key, hasLanded: Boolean, mayBeEarlier: Boolean = false) = _state.update { current ->
-        val request = current.unseen[key] ?: return@update current
-        val number = current.ended[key]?.number ?: 0
-        val landed = Ended(request, ContactRequestEnd.Landed, number, mayBeEarlier = mayBeEarlier)
-        current.copy(
-            unseen = current.unseen - key,
-            ended = if (hasLanded) current.ended + (key to landed) else current.ended,
+    fun forgetFailedReads(
+        identityIdHex: String,
+        contactIdHex: String? = null,
+        readAt: Int = Int.MAX_VALUE,
+    ) = _state.update { current ->
+        fun isRead(key: Key) = key.identityIdHex == identityIdHex && !current.hasAttempt(key, after = readAt)
+        val read = current.copy(
+            ended = current.ended.filterNot { (key, ended) ->
+                isRead(key) && (contactIdHex == null || key.contactIdHex == contactIdHex) &&
+                    ended.isTold && ended.wasUnread
+            },
         )
+        if (contactIdHex == null) read.withoutSyncFailures { key, _ -> isRead(key) } else read
     }
 
-    /** The same of [ended], one of the [State.unconfirmed]. This app saw it end, so its screens say the rest. */
-    fun confirmed(key: Key, ended: Ended) = _state.update { current ->
-        if (current.unconfirmed[key] == ended) current.copy(unconfirmed = current.unconfirmed - key) else current
-    }
-
-    /**
-     * The requests of [identityIdHex] could be read, or how [contactIdHex] alone is
-     * reached. So what the user has seen of one that stopped because that could not
-     * be read is over.
-     */
-    fun forgetFailedReads(identityIdHex: String, contactIdHex: String? = null) = _state.update { current ->
+    /** All requests of [identityIdHex] were read since the app was opened again: the lists show whether one arrived. */
+    fun forgetInterrupted(identityIdHex: String) = _state.update { current ->
         current.copy(
             ended = current.ended.filterNot { (key, ended) ->
-                key.identityIdHex == identityIdHex && (contactIdHex == null || key.contactIdHex == contactIdHex) &&
-                    ended.isTold && ended.wasUnread && !ended.waitsForSync
+                key.identityIdHex == identityIdHex && ended.end == ContactRequestEnd.Interrupted
             },
         )
     }
@@ -351,28 +337,42 @@ internal class ContactRequestCoordinator(private val scope: CoroutineScope) {
     /**
      * Another wallet manager took over. What the one before refused or could not read
      * is over where the user has seen it; of a rotation the contact's page says it, which
-     * is read anew. All that the contact has, or that may be paid for, stays: the new
-     * manager knows less of it, and only a read of its requests ends it. So does a request
-     * that still runs.
+     * is read anew. What the contact has, or may have been sent, is still told, and so is a
+     * request that still runs. The new manager's wallet holds nothing for a public one that
+     * may be on its way, so its answer says nothing of that one ([Ended.isPublicInDoubt]).
+     * That is told anew.
      */
-    fun forgetRefusals() = _state.update { current ->
+    fun walletReplaced() = _state.update { current ->
         current.copy(
-            ended = current.ended.filterNot { (_, ended) ->
-                (ended.isTold || ended.request.kind == Kind.ROTATION) && !ended.end.isWithContact && !ended.waitsForSync
+            ended = current.ended.mapValues { (_, ended) ->
+                if (ended.isPublicInDoubt && ended.end != ContactRequestEnd.Interrupted) {
+                    // The one in doubt is public, also where a private one was refused for it.
+                    ended.copy(
+                        request = ended.request.copy(way = Way.PUBLIC),
+                        end = ContactRequestEnd.Interrupted,
+                        isTold = false,
+                    )
+                } else {
+                    ended
+                }
+            }.filterNot { (_, ended) ->
+                (ended.isTold || ended.request.kind == Kind.ROTATION) && !ended.end.isWithContact
             },
-        )
+        ).withoutSyncFailures { _, _ -> true }
     }
 
-    /**
-     * Forget how the requests of [keys] ended, as the wallet's requests were
-     * read since. One that is unsettled stays: that read says nothing about it.
-     * So does that one landed, until the user has seen it.
-     */
-    fun forget(keys: Collection<Key>) = _state.update { current ->
-        current.copy(
-            ended = current.ended.filterNot { (key, ended) ->
-                key in keys && !ended.isUnsettled && !ended.saysLanded
-            },
-        )
+    /** [place] was left, which showed why a sync beside a contact of [identityIdHex] failed. Another screen's stays. */
+    fun forgetSyncFailures(identityIdHex: String, place: Place) = _state.update { current ->
+        current.withoutSyncFailures { key, of -> of == place && key.identityIdHex == identityIdHex }
     }
+
+    /** The contact's page was left: what it said of the last rotation is over. One that still runs says it to the next. */
+    fun leftContactPage(key: Key) = _state.update { current ->
+        val isRotation = current.ended[key]?.request?.kind == Kind.ROTATION
+        current.copy(ended = if (isRotation) current.ended - key else current.ended)
+            .withoutSyncFailures { of, place -> of == key && place == Place.CONTACT_PAGE }
+    }
+
+    /** Forget how the requests of [keys] ended: another attempt starts, or it was said where it had to be. */
+    fun forget(keys: Collection<Key>) = _state.update { it.copy(ended = it.ended - keys.toSet()) }
 }

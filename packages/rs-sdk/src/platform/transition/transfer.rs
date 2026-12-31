@@ -1,8 +1,10 @@
+use std::sync::Arc;
+
 use dapi_grpc::platform::v0::ResponseMetadata;
 use dpp::identifier::Identifier;
 use dpp::identity::accessors::IdentityGettersV0;
 
-use crate::platform::transition::broadcast::{BroadcastStateTransition, TypedWaitResult};
+use crate::platform::transition::broadcast::TypedWaitResult;
 use crate::platform::transition::put_settings::PutSettings;
 use crate::platform::transition::validation::ensure_valid_state_transition_structure;
 use crate::{Error, Sdk};
@@ -134,11 +136,12 @@ impl TransferToIdentityWithWaitResult for Identity {
     ) -> Result<TypedWaitResult<(u64, u64)>, Error> {
         let user_fee_increase = settings.and_then(|settings| settings.user_fee_increase);
         let version = sdk.version();
+        // Shared, as each signing takes a signer of its own.
+        let signer = &Arc::new(signer);
         let waited: TypedWaitResult<(PartialIdentity, PartialIdentity)> =
             if witness_limit(None, version) > 0 {
-                let signer = &signer;
-                let mut intent = sdk
-                    .sign_with_identity_nonce(self.id(), settings, |nonce| async move {
+                let sign = || {
+                    sdk.sign_with_identity_nonce(self.id(), settings, |nonce| async move {
                         let (unsigned, key) = IdentityCreditTransferTransition::prepare_transfer(
                             self,
                             to_identity_id,
@@ -151,21 +154,25 @@ impl TransferToIdentityWithWaitResult for Identity {
                         )?;
                         IdentityTransitionIntent::sign(unsigned, key, signer, None, version).await
                     })
-                    .await?;
-                intent
-                    .submit_with_before_fallback_send(
-                        sdk,
-                        signer,
-                        StateTransitionProofGuarantee::AffectedState,
-                        settings,
-                        |_| async { Ok(()) },
-                    )
-                    .await?
-                    .into_typed()
-                    .map_err(Error::into_unconfirmed)?
+                };
+                // The intent is this call's own: nobody else holds its bytes.
+                let submit = |mut intent: Box<IdentityTransitionIntent>| async move {
+                    let waited = intent
+                        .submit_with_before_fallback_send(
+                            sdk,
+                            signer,
+                            StateTransitionProofGuarantee::AffectedState,
+                            settings,
+                            |_| async { Ok(()) },
+                        )
+                        .await
+                        .and_then(|waited| waited.into_typed().map_err(Error::into_unconfirmed));
+                    (intent, waited)
+                };
+                sdk.sign_and_send(settings, sign, submit).await?
             } else {
-                let state_transition = sdk
-                    .sign_with_identity_nonce(
+                let sign = || {
+                    sdk.sign_with_identity_nonce(
                         self.id(),
                         settings,
                         |new_identity_nonce| async move {
@@ -175,7 +182,7 @@ impl TransferToIdentityWithWaitResult for Identity {
                                     to_identity_id,
                                     amount,
                                     user_fee_increase.unwrap_or_default(),
-                                    signer,
+                                    Arc::clone(signer),
                                     signing_transfer_key_to_use,
                                     new_identity_nonce,
                                     sdk.version(),
@@ -189,10 +196,9 @@ impl TransferToIdentityWithWaitResult for Identity {
                             Ok(state_transition)
                         },
                     )
-                    .await?;
+                };
 
-                state_transition
-                    .broadcast_and_wait_for_affected_state_with_wait_result(sdk, settings)
+                sdk.sign_and_wait(StateTransitionProofGuarantee::AffectedState, settings, sign)
                     .await?
             };
 

@@ -18,6 +18,7 @@ import { Action } from '../../components/Action';
 import { ChoiceField, Section, TextField } from '../../components/fields';
 import { NETWORKS } from '../../networks';
 import { useSession } from '../../session';
+import { thenAskShown } from './contactRequestWatch';
 
 const ADDRESS_KINDS = ['core', 'platform', 'shielded'] as const;
 
@@ -133,7 +134,7 @@ export function ProfilesScreen() {
       <Action
         call="dashPaySyncNow"
         note="Uses managerId. Resolves when the pass ends."
-        run={() => dashPaySyncNow(managerId)}
+        run={() => thenAskShown(() => dashPaySyncNow(managerId))}
       />
     </>
   );

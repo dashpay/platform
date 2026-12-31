@@ -48,15 +48,20 @@ class NoShieldedAddressTest {
             IncomingRequestRow(
                 item = RequestRowItem(ByteArray(32), "bob", avatarUrl = null, createdAtMillis = 0),
                 isFromCode = false,
-                isInFlight = false,
-                runningMessage = null,
-                errorMessage = null,
+                state = IncomingRequestState(
+                    offersAnswer = true,
+                    isBusy = false,
+                    running = null,
+                    message = null,
+                    isError = false,
+                    sync = null,
+                ),
+                isSyncing = false,
                 noShieldedAddress = isOn,
                 onNoShieldedAddressChange = { isOn = it },
                 onAccept = {},
                 onIgnore = {},
-                retryAnswer = null,
-                onRetryHeld = null,
+                onSync = {},
             )
         }
         val box = compose.onNodeWithTag("dashpay.request.noShieldedAddress")

@@ -190,7 +190,7 @@ fun DashPayTabScreen(navController: NavHostController) {
         val activeManager = manager ?: return
         scope.launch {
             isRefreshing = true
-            runCatching { activeManager.dashPaySyncNow() }
+            runDashPaySync(activeManager)
             isRefreshing = false
         }
     }
@@ -320,7 +320,15 @@ fun DashPayTabScreen(navController: NavHostController) {
                             }
                         }
 
-                        // The screen a send or an accept is left for.
+                        // The screen a send or an accept is left for. The wallet is asked about
+                        // those that may be on their way, so that the line ends as they settle.
+                        rememberContactRequestAnswers(
+                            privateRequests.unsettledKeys(eligible.mapTo(mutableSetOf()) { it.identityId.toHex() }),
+                            manager,
+                        ) { key ->
+                            eligible.firstOrNull { it.identityId.toHex() == key.identityIdHex }?.walletId
+                                ?.let { manager?.wallet(forWalletId = it) }
+                        }
                         ContactRequestNotices(
                             notices = privateRequests.notices(eligible.mapTo(mutableSetOf()) { it.identityId.toHex() }),
                             onDismiss = { container.contactRequestCoordinator.told(it) },

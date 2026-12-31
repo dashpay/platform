@@ -1,8 +1,6 @@
 //! Shield credits from an identity balance straight into the Orchard pool.
 
-use super::broadcast::{
-    shield_from_identity_requirement, BroadcastStateTransition, TypedWaitResult,
-};
+use super::broadcast::{shield_from_identity_requirement, TypedWaitResult};
 use super::put_settings::PutSettings;
 use super::validation::ensure_valid_state_transition_structure;
 use crate::platform::transition::waitable::Waitable;
@@ -12,7 +10,9 @@ use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::signer::Signer;
 use dpp::identity::{Identity, IdentityPublicKey};
 use dpp::shielded::OrchardBundleParams;
-use dpp::state_transition::proof_result::StateTransitionProofResult;
+use dpp::state_transition::proof_result::{
+    StateTransitionProofGuarantee, StateTransitionProofResult,
+};
 use dpp::state_transition::shield_from_identity_transition::methods::ShieldFromIdentityTransitionMethodsV0;
 use dpp::state_transition::shield_from_identity_transition::ShieldFromIdentityTransition;
 
@@ -107,15 +107,15 @@ impl ShieldFromIdentityWithWaitResult for Identity {
             .and_then(|settings| settings.user_fee_increase)
             .unwrap_or_default();
 
-        let OrchardBundleParams {
-            actions,
-            anchor,
-            proof,
-            binding_signature,
-        } = bundle;
-
-        let state_transition = sdk
-            .sign_with_identity_nonce(self.id(), settings, |new_identity_nonce| async move {
+        let bundle = &bundle;
+        let sign = || {
+            sdk.sign_with_identity_nonce(self.id(), settings, |new_identity_nonce| async move {
+                let OrchardBundleParams {
+                    actions,
+                    anchor,
+                    proof,
+                    binding_signature,
+                } = bundle.clone();
                 let state_transition =
                     ShieldFromIdentityTransition::try_from_bundle_with_identity_signer(
                         self,
@@ -134,11 +134,13 @@ impl ShieldFromIdentityWithWaitResult for Identity {
                 ensure_valid_state_transition_structure(&state_transition, sdk.version())?;
                 Ok(state_transition)
             })
-            .await?;
+        };
 
-        let waited = state_transition
-            .broadcast_and_wait_for_affected_state_with_wait_result::<StateTransitionProofResult>(
-                sdk, settings,
+        let waited = sdk
+            .sign_and_wait::<StateTransitionProofResult, _, _>(
+                StateTransitionProofGuarantee::AffectedState,
+                settings,
+                sign,
             )
             .await?;
         waited.try_map(|st_result| match st_result {
@@ -158,8 +160,10 @@ impl ShieldFromIdentityWithWaitResult for Identity {
                 Ok(balance)
             }
             other => Err(Error::InvalidProvedResponse(format!(
-                "identity balance proof was expected for {:?}, but received {:?}",
-                state_transition, other
+                "identity balance proof was expected for the shield from identity {}, but \
+                 received {:?}",
+                self.id(),
+                other
             ))),
         })
     }

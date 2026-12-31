@@ -53,7 +53,7 @@ use drive_proof_verifier::types::{
     TokenShieldedNullifiersQuery, TokenShieldedPoolQuery,
 };
 use futures::future::try_join_all;
-use inputs::{NonceInput, PoolSpend, ShieldedPool, TransitionInputs};
+use inputs::{voter_identity_nonce, NonceInput, PoolSpend, ShieldedPool, TransitionInputs};
 use judge::{anchor_deadline, judge_nonces, judge_shielded, AnchorRead, InputRead, InputsVerdict};
 use rs_dapi_client::transport::sleep;
 use std::collections::{BTreeMap, BTreeSet};
@@ -650,6 +650,84 @@ async fn read_anchor_deadline<R: PoolReads + ?Sized>(
     ))
 }
 
+/// The one identity nonce a transition takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct SignedNonce {
+    pub identity_id: Identifier,
+    /// The contract, when the nonce is the identity's on that contract.
+    pub contract_id: Option<Identifier>,
+    pub nonce: IdentityNonce,
+    /// Whether a batch takes it, whose rule for a used nonce depends on the protocol version.
+    in_batch: bool,
+}
+
+impl SignedNonce {
+    /// The nonce `transition` was signed with, when it takes exactly one and that is an
+    /// identity's. For a masternode vote it is the voter identity's, as the SDK signs it
+    /// ([`voter_identity_nonce`]). `None` for a batch of several items: only a batch the caller
+    /// builds and keeps holds more than one.
+    pub(super) fn of(transition: &StateTransition) -> Option<Self> {
+        let nonces = match transition {
+            StateTransition::MasternodeVote(vote) => vec![voter_identity_nonce(vote)],
+            _ => match TransitionInputs::of(transition) {
+                Ok(TransitionInputs::Nonces(nonces)) => nonces,
+                _ => return None,
+            },
+        };
+        let (identity_id, contract_id, nonce) = match *nonces.as_slice() {
+            [NonceInput::Identity { identity_id, nonce }] => (identity_id, None, nonce),
+            [NonceInput::IdentityContract {
+                identity_id,
+                contract_id,
+                nonce,
+            }] => (identity_id, Some(contract_id), nonce),
+            _ => return None,
+        };
+        Some(Self {
+            identity_id,
+            contract_id,
+            nonce,
+            in_batch: matches!(transition, StateTransition::Batch(_)),
+        })
+    }
+
+    /// Whether `error` refuses this very nonce because it was used already, or is too old ever
+    /// to be ([`says_nonce_taken`]).
+    pub(super) fn is_refused_as_taken(&self, error: &ConsensusError) -> bool {
+        says_nonce_taken(error)
+            && matches!(
+                error,
+                ConsensusError::StateError(StateError::InvalidIdentityNonceError(refused))
+                    if *refused.identity_id() == self.identity_id
+                        && *refused.setting_identity_contract_nonce() == self.nonce
+            )
+    }
+
+    /// The height of a proved read that shows the nonce taken, so that no transition holding it
+    /// can execute after it. `None` while it is free.
+    pub(super) async fn proved_taken_at(&self, sdk: &Sdk) -> Result<Option<u64>, Error> {
+        if !sdk.prove() {
+            return Err(Error::Config(
+                "a proved nonce needs an SDK that verifies proofs".to_string(),
+            ));
+        }
+        let (identity_id, nonce) = (self.identity_id, self.nonce);
+        let input = match self.contract_id {
+            None => NonceInput::Identity { identity_id, nonce },
+            Some(contract_id) => NonceInput::IdentityContract {
+                identity_id,
+                contract_id,
+                nonce,
+            },
+        };
+        let reads = sdk.read_nonces(&[input], self.in_batch).await?;
+        Ok(match reads.verdict {
+            InputsVerdict::ConsumedUnattributed { consumed_by } => Some(consumed_by),
+            _ => None,
+        })
+    }
+}
+
 /// Whether an identity or identity-contract nonce can no longer be used: the network refuses it
 /// as already present, at the tip or in the past, or as too far in the past to fill. The
 /// network's own merge rule decides, with the stored value the nonce validator reads. A nonce
@@ -689,7 +767,13 @@ pub(crate) fn batch_nonce_taken(
 }
 
 fn permanently_unavailable(errors: &[ConsensusError]) -> bool {
-    errors.iter().any(|error| match error {
+    errors.iter().any(says_nonce_taken)
+}
+
+/// Whether `error` says that a nonce was used already, or is too old ever to be: no later
+/// block accepts it. One too far ahead may still be accepted.
+fn says_nonce_taken(error: &ConsensusError) -> bool {
+    match error {
         ConsensusError::StateError(StateError::InvalidIdentityNonceError(error)) => matches!(
             error.error(),
             MergeIdentityNonceResult::NonceAlreadyPresentAtTip
@@ -697,7 +781,7 @@ fn permanently_unavailable(errors: &[ConsensusError]) -> bool {
                 | MergeIdentityNonceResult::NonceTooFarInPast
         ),
         _ => false,
-    })
+    }
 }
 
 #[cfg(test)]

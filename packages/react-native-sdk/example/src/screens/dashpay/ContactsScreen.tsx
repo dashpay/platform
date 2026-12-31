@@ -4,10 +4,10 @@
  * and reserving a contact's payment address. The session's identityId is
  * our own identity in every call: the sender, the one accepting, the payer.
  *
- * The two calls that pay for a request through a key exchange are recorded in
- * `contactRequests`, as those of the other screens are: while one runs for a
- * contact, or may be paid for, no other request to that contact or accept of
- * theirs is called from here, and the output says so.
+ * Every call that sends to a contact, or answers one, is recorded in `contactRequests`, as
+ * those of the other screens are: while one runs for a contact no other is made, and the
+ * output says so. Else the wallet decides again on each, and only its answer that an earlier
+ * request is not settled is said here in its place.
  *
  * An accept that is paid from the shielded balance asks first
  * (`useAcceptQuestion`): one through a key exchange always, and
@@ -62,8 +62,9 @@ import {
   OLDER_REQUEST_INTENT_NOTE,
 } from './contactRequestNotices';
 import { useContactRequestReads } from './contactRequestReads';
-import { contactRequests, endOfSend } from './contactRequests';
+import { contactRequests, endOfSend, untilDeleted } from './contactRequests';
 import type { RequestKind } from './contactRequests';
+import { thenAskShown } from './contactRequestWatch';
 import { walletRepliesPrivately } from './contactRequestRoutes';
 import { contactNameInText } from './contactRequestRuns';
 import { useShieldedAddressChoice } from './useShieldedAddressChoice';
@@ -129,15 +130,15 @@ export function ContactsScreen() {
   const paidRequest = (
     contactId: string,
     kind: RequestKind,
-    account: string,
-    accountLabel?: string,
   ) => ({
     pair: pairWith(contactId),
     kind,
     contactName: contactNameInText(reads, pairWith(contactId)),
-    account: requiredNumberArg(account),
-    accountLabel,
-    isRetry: false,
+  });
+
+  const olderCall = (contactId: string) => ({
+    kind: 'older' as const,
+    pair: pairWith(contactId),
   });
 
   const [privateContactIdentityId, setPrivateContactIdentityId] = useState('');
@@ -157,7 +158,7 @@ export function ContactsScreen() {
         note={`Uses managerId, walletId and identityId (senderId). This request is public: anybody can see on chain which two identities it connects. ${OLDER_REQUEST_INTENT_NOTE} Both identities need the classical DashPay keys. One created at protocol version 16 has none until it adds them: Identities > Identity > Keys > Add or disable keys.`}
         noteOf={olderSendNote}
         run={() =>
-          contactRequests.unlessBusy(pairWith(requestRecipientId), () =>
+          contactRequests.track(olderCall(requestRecipientId), () =>
             sendContactRequest(managerId, walletId, publicRequestArgs()),
           )
         }
@@ -196,7 +197,7 @@ export function ContactsScreen() {
         note="The same public request with the fields above, returning the result as value beside the evidence of its wait (one step, dashpay_contact_request). A request this call found on Platform has it absent with earlierResultAdopted; one the wallet tracked as sent already has no steps, which never says that nothing was sent. Press one of the two. A maybeSent rejection may have published it: sync contact requests before sending again."
         noteOf={(written: WalletWriteResult<ContactRequestResult> | undefined) => olderSendNote(written?.value)}
         run={() =>
-          contactRequests.unlessBusy(pairWith(requestRecipientId), () =>
+          contactRequests.track(olderCall(requestRecipientId), () =>
             sendContactRequestWithWaitResult(managerId, walletId, publicRequestArgs()),
           )
         }
@@ -208,7 +209,7 @@ export function ContactsScreen() {
         note={`Uses managerId, walletId and identityId (senderId). Paid from the shielded account. ${OLDER_REQUEST_INTENT_NOTE}`}
         noteOf={olderSendNote}
         run={() =>
-          contactRequests.unlessBusy(pairWith(privateRecipientId), () =>
+          contactRequests.track(olderCall(privateRecipientId), () =>
             sendPrivateContactRequest(
               managerId,
               walletId,
@@ -262,20 +263,22 @@ export function ContactsScreen() {
       <Action
         call="syncContactRequests"
         note="Uses managerId and walletId. Public requests of every identity of the wallet."
-        run={() => syncContactRequests(managerId, walletId)}
+        run={() => thenAskShown(() => syncContactRequests(managerId, walletId))}
       />
 
       <Action
         call="syncContactRequestsReporting"
         note="Uses managerId and walletId. The same read, which says which identities it did not cover. It resolves also when Platform answered for none (reachedNone)."
-        run={() => syncContactRequestsReporting(managerId, walletId)}
+        run={() => thenAskShown(() => syncContactRequestsReporting(managerId, walletId))}
       />
 
       <Action
         call="syncPrivateContactRequests"
         note="Uses managerId and walletId. Private requests of every identity of the wallet."
         run={() =>
-          syncPrivateContactRequests(managerId, walletId, numberArg(maxPages))
+          thenAskShown(() =>
+            syncPrivateContactRequests(managerId, walletId, numberArg(maxPages)),
+          )
         }
       >
         <TextField
@@ -289,11 +292,15 @@ export function ContactsScreen() {
       <Action
         call="syncKeyExchangeContactRequests"
         note="Uses managerId and walletId. Requests that came through a key exchange (protocol version 16), of every identity of the wallet; reads the key exchanges first. An identity created earlier needs the keys for key exchanges: Identities > Identity > Keys > Add or disable keys."
-        run={() => syncKeyExchangeContactRequests(managerId, walletId)}
-        onSuccess={report => {
-          if (report?.disposition === 'complete') {
+        run={async () => {
+          const isSameWallet = untilDeleted(walletId);
+          const report = await thenAskShown(() =>
+            syncKeyExchangeContactRequests(managerId, walletId),
+          );
+          if (report?.disposition === 'complete' && isSameWallet()) {
             contactRequests.wereRead(managerId, walletId);
           }
+          return report;
         }}
       />
 
@@ -328,12 +335,7 @@ export function ContactsScreen() {
         note="Uses managerId, walletId and identityId (senderId). Paid from the shielded account; takes a minute or two and goes on when this screen is left. first finds a request already sent through a key exchange and pays nothing then; every rotation can pay, a repeated one included."
         run={() =>
           contactRequests.track(
-            paidRequest(
-              exchangeRecipientId,
-              exchangeIntent,
-              exchangeAccount,
-              optionalText(exchangeAccountLabel),
-            ),
+            paidRequest(exchangeRecipientId, exchangeIntent),
             () =>
               sendKeyExchangeContactRequest(
                 managerId,
@@ -390,7 +392,7 @@ export function ContactsScreen() {
             async () => true,
           );
           return contactRequests.track(
-            paidRequest(exchangeSenderId, 'reply', exchangeAcceptAccount),
+            paidRequest(exchangeSenderId, 'reply'),
             () =>
               acceptContactRequestThroughKeyExchange(
                 managerId,
@@ -459,7 +461,7 @@ export function ContactsScreen() {
           const hasAgreed = await accept.ask(pair, () =>
             walletRepliesPrivately(pair),
           );
-          return contactRequests.unlessBusy(pair, () =>
+          return contactRequests.track(olderCall(acceptSenderIdentityId), () =>
             hasAgreed
               ? acceptContactRequest(
                   managerId,
@@ -501,7 +503,7 @@ export function ContactsScreen() {
         note="Uses managerId, walletId and identityId (ourIdentityId). Replies with a public contactRequest document, for a document fee, and never pays from the shielded balance: code 68, with nothing sent, for a request that came privately."
         noteOf={olderAcceptNote}
         run={() =>
-          contactRequests.unlessBusy(pairWith(publicSenderId), () =>
+          contactRequests.track(olderCall(publicSenderId), () =>
             acceptPublicContactRequest(
               managerId,
               walletId,
@@ -527,7 +529,7 @@ export function ContactsScreen() {
         note="The same public accept with the fields above, returning the result as value beside the evidence of its reply's wait (one step, dashpay_contact_request). A reply this call found on Platform has it absent with earlierResultAdopted; one the wallet tracked already has no steps, which never says that no reply was sent. Press one of the two. A maybeSent rejection may have published the reply: sync contact requests before accepting again."
         noteOf={(written: WalletWriteResult<AcceptedContactRequest> | undefined) => olderAcceptNote(written?.value)}
         run={() =>
-          contactRequests.unlessBusy(pairWith(publicSenderId), () =>
+          contactRequests.track(olderCall(publicSenderId), () =>
             acceptPublicContactRequestWithWaitResult(
               managerId,
               walletId,

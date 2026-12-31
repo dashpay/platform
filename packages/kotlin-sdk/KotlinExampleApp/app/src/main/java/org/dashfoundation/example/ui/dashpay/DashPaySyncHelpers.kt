@@ -9,13 +9,13 @@ import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.tokens.ContactRequestRef
 import org.dashfoundation.dashsdk.tokens.Dashpay
 import org.dashfoundation.dashsdk.tokens.ShieldedAddressChoice
+import org.dashfoundation.dashsdk.wallet.DashPaySyncSummary
 import org.dashfoundation.dashsdk.wallet.LatestContactRequest
 import org.dashfoundation.dashsdk.wallet.LatestContactRequests
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
 import org.dashfoundation.dashsdk.wallet.PlatformWalletManager
 import org.dashfoundation.dashsdk.wallet.acceptContactRequestThroughKeyExchange
 import org.dashfoundation.dashsdk.wallet.latestContactRequests
-import org.dashfoundation.example.util.toHex
 
 /**
  * Shared DashPay sync helpers — port of the free functions in
@@ -33,9 +33,18 @@ suspend fun attachOrStartSync(manager: PlatformWalletManager) {
     if (manager.dashPaySyncIsSyncing.value) {
         manager.dashPaySyncIsSyncing.first { !it }
     } else {
-        runCatching { manager.dashPaySyncNow() }
+        runDashPaySync(manager)
     }
 }
+
+/**
+ * One DashPay sync, or nothing where one runs. Every screen asks the wallet again after it
+ * ([ContactRequestSyncs]): a quick one ends before
+ * [PlatformWalletManager.dashPaySyncIsSyncing], which is polled, shows it. Null where it
+ * failed. ← Swift `runDashPaySync`.
+ */
+internal suspend fun runDashPaySync(manager: PlatformWalletManager): DashPaySyncSummary? =
+    ContactRequestSyncs.counting { runCatching { manager.dashPaySyncNow() }.getOrNull() }
 
 /**
  * Fire-and-forget kick of a sweep pass after a local mutation (send /
@@ -43,43 +52,7 @@ suspend fun attachOrStartSync(manager: PlatformWalletManager) {
  * folds an in-flight pass into a no-op. ← Swift `kickDashPaySync`.
  */
 fun kickDashPaySync(scope: CoroutineScope, manager: PlatformWalletManager) {
-    scope.launch { runCatching { manager.dashPaySyncNow() } }
-}
-
-/**
- * The wallet's holds on [ourIdentityId]'s pairs with [contactIds], as
- * hex ids, one read of each per contact: held for a private request, as a
- * send decides it (`Dashpay.privateRepliesPending`: a private request in
- * flight, paid and not yet read back, or kept by the shielded store's
- * journal), whether that is one through a key exchange
- * (`Dashpay.keyExchangeRequestsPending`), and held for a public request whose broadcast may have been
- * delivered (`Dashpay.publicContactRequestsUnconfirmed`), which a DashPay
- * sync settles. While either holds a pair, Rust refuses another send or
- * reply to it, so the screens offer neither. Empty when the identity is not
- * managed, as the wallet then holds nothing for it. Null when the wallet
- * could not be read (no wallet, or a read failed), which the screens keep
- * apart from "nothing held" ([PrivateRepliesPendingSnapshot]).
- * ← Swift `contactRequestHolds(wallet:identityId:contactIds:)` (`ContactsView.swift`).
- */
-suspend fun contactRequestHolds(
-    wallet: ManagedPlatformWallet?,
-    ourIdentityId: ByteArray,
-    contactIds: List<ByteArray>,
-): ContactRequestHolds? {
-    if (contactIds.isEmpty()) return ContactRequestHolds()
-    if (wallet == null) return null
-    return contactRequestHolds(
-        readPrivatelyHeld = {
-            wallet.dashpay.privateRepliesPending(ourIdentityId, contactIds).map { it.toHex() }.toSet()
-        },
-        readThroughKeyExchange = {
-            wallet.dashpay.keyExchangeRequestsPending(ourIdentityId, contactIds).map { it.toHex() }.toSet()
-        },
-        readPublicUnconfirmed = {
-            wallet.dashpay.publicContactRequestsUnconfirmed(ourIdentityId, contactIds)
-                .map { it.toHex() }.toSet()
-        },
-    )
+    scope.launch { runDashPaySync(manager) }
 }
 
 /**
@@ -107,42 +80,8 @@ suspend fun latestContactRequests(
     }
 }
 
-/**
- * Whether [ourIdentityId]'s latest request to [contactId] went through a key
- * exchange ([latestContactRequests]). False where there is none, null when it
- * could not be read.
- * ← Swift `sentThroughKeyExchange` (`ContactsView.swift`).
- */
-suspend fun sentThroughKeyExchange(
-    manager: PlatformWalletManager?,
-    wallet: ManagedPlatformWallet?,
-    ourIdentityId: ByteArray,
-    contactId: ByteArray,
-): Boolean? = latestContactRequests(manager, wallet, ourIdentityId, contactId)
-    ?.isSentThroughKeyExchange
-
 /** Whether the identity's latest request to the contact went through a key exchange. Only such a one can be followed. */
 internal val LatestContactRequests.isSentThroughKeyExchange: Boolean get() = sent == LatestContactRequest.KEY_EXCHANGE
-
-/**
- * Whether [contactId] is a contact of [ourIdentityId], or has a request from it, of
- * any type, as the wallet knows it now. Null when it could not say.
- */
-internal suspend fun isInOurLists(
-    wallet: ManagedPlatformWallet?,
-    ourIdentityId: ByteArray,
-    contactId: ByteArray,
-): Boolean? {
-    if (wallet == null) return null
-    return try {
-        val lists = wallet.dashpay.contacts(ourIdentityId)
-        (lists.outgoing + lists.established).any { it.contentEquals(contactId) }
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Exception) {
-        null
-    }
-}
 
 /** The wallet's readiness for an identity's contact requests and, when it flags a failed restoration, why. */
 data class PrivateContactReadinessRead(
@@ -153,8 +92,7 @@ data class PrivateContactReadinessRead(
 /**
  * The wallet's readiness for [ourIdentityId]'s contact requests and, when it
  * flags a failed restoration, why it failed; null when the readiness could
- * not be read ([PrivateRepliesPendingSnapshot.withReadiness] keeps the last
- * one then).
+ * not be read ([PrivatePaymentsStanding.after] keeps the last one then).
  * ← Swift `privateContactReadiness(wallet:identityId:)` (`ContactsView.swift`).
  */
 suspend fun privateContactReadiness(
@@ -193,7 +131,9 @@ internal suspend fun syncPrivateContactRequests(
     wallet: ManagedPlatformWallet,
     manager: PlatformWalletManager,
 ): UnreadContactRequests? = try {
-    val result = wallet.dashpay.syncPrivateContactRequests(manager.mnemonicResolverHandle)
+    val result = ContactRequestSyncs.counting {
+        wallet.dashpay.syncPrivateContactRequests(manager.mnemonicResolverHandle)
+    }
     PrivateContactRefreshNotice.notice(result.unpersistedIdentityCount, isComplete = result.complete)
         ?.let(::UnreadContactRequests)
 } catch (e: CancellationException) {
@@ -201,6 +141,16 @@ internal suspend fun syncPrivateContactRequests(
 } catch (e: Exception) {
     PrivateContactRefreshNotice.unread(e)
 }
+
+/**
+ * The read of the requests through key exchanges. Every screen asks the wallet again once it
+ * ended, whoever asked for it. ← Swift `readKeyExchangeContactRequests`.
+ */
+internal suspend fun readKeyExchangeContactRequests(
+    wallet: ManagedPlatformWallet,
+    manager: PlatformWalletManager,
+): Dashpay.KeyExchangeContactSyncResult =
+    ContactRequestSyncs.counting { manager.syncKeyExchangeContactRequests(wallet.walletId) }
 
 /**
  * Read the contact requests written through a key exchange (protocol version
@@ -212,7 +162,7 @@ internal suspend fun syncKeyExchangeContactRequests(
     wallet: ManagedPlatformWallet,
     manager: PlatformWalletManager,
 ): UnreadContactRequests? = try {
-    KeyExchangeContactRefreshNotice.notice(manager.syncKeyExchangeContactRequests(wallet.walletId))
+    KeyExchangeContactRefreshNotice.notice(readKeyExchangeContactRequests(wallet, manager))
         ?.let(::UnreadContactRequests)
 } catch (e: CancellationException) {
     throw e
@@ -234,20 +184,6 @@ internal suspend fun syncPublicContactRequests(wallet: ManagedPlatformWallet): L
     // No read ran.
     listOfNotNull(KeyExchangeContactRefreshNotice.unread(e))
 }
-
-/**
- * Read both private stores, the older one and the one of requests through a
- * key exchange, as another sync ends a pending request of each. Returns what
- * the refresh should tell the user, or null.
- * ← Swift `syncAllPrivateContactRequests` (`ContactsView.swift`).
- */
-suspend fun syncAllPrivateContactRequests(
-    wallet: ManagedPlatformWallet,
-    manager: PlatformWalletManager,
-): String? = listOfNotNull(
-    syncPrivateContactRequests(wallet, manager),
-    syncKeyExchangeContactRequests(wallet, manager),
-).map { it.notice }.distinct().joinToString("\n").ifEmpty { null }
 
 /**
  * Accept [request] the way [accept] says. Ask Rust for the route first

@@ -27,7 +27,7 @@ import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { usePalette } from '../theme';
 import { homeOf, screenOf } from './registry';
 import { TABS } from './tabs';
-import { ScreenView } from './ScreenView';
+import { ScreenView, ShownContext } from './ScreenView';
 import type { ScreenParams, TabKey } from './types';
 import { IdText } from '../components/identified';
 
@@ -254,11 +254,13 @@ export function Navigator({
               contentContainerStyle={styles.content}
               keyboardShouldPersistTaps="handled"
             >
-              <TabHome
-                tab={tab}
-                header={homeHeaders[tab]}
-                footer={homeFooters[tab]}
-              />
+              <ShownContext.Provider value={shown && stack.length === 0}>
+                <TabHome
+                  tab={tab}
+                  header={homeHeaders[tab]}
+                  footer={homeFooters[tab]}
+                />
+              </ShownContext.Provider>
             </ScrollView>
             {stack.map((entry, index) => {
               const { Component } = entryOf(entry.key);

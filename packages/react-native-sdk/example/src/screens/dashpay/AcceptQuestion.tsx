@@ -63,7 +63,15 @@ export function useAcceptQuestion(testID: string): {
   } | null>(null);
   /** Gives up the press that is looked up or asked about, null when there is none. */
   const giveUp = useRef<(() => void) | null>(null);
-  useEffect(() => () => giveUp.current?.(), []);
+  /** The last press, null once the screen was left. */
+  const lastPress = useRef<symbol | null>(null);
+  useEffect(
+    () => () => {
+      lastPress.current = null;
+      giveUp.current?.();
+    },
+    [],
+  );
 
   const settle = (pair: ContactPair, isPaid: () => Promise<boolean>) =>
     new Promise<boolean>((resolve, reject) => {
@@ -99,8 +107,14 @@ export function useAcceptQuestion(testID: string): {
     ask: (pair, isPaid) => {
       // Also where this press is refused: the one before can be about another contact.
       giveUp.current?.();
-      // Nobody is asked about an accept that would be refused.
-      return contactRequests.unlessBusy(pair, () => settle(pair, isPaid));
+      const press = Symbol(pair.contactId);
+      lastPress.current = press;
+      // Nobody is asked about an accept that would be refused. The wallet may be asked first.
+      return contactRequests.unlessBusy(pair, () =>
+        lastPress.current === press
+          ? settle(pair, isPaid)
+          : Promise.reject(new Error(GIVEN_UP_MESSAGE)),
+      );
     },
     question:
       shown === null ? null : (

@@ -1,5 +1,5 @@
 use crate::platform::document_history::fetch_document_history_with_lifecycle;
-use crate::platform::transition::broadcast::{BroadcastStateTransition, TypedWaitResult};
+use crate::platform::transition::broadcast::TypedWaitResult;
 use crate::platform::transition::put_settings::PutSettings;
 use crate::platform::{DocumentHistoryQuery, Identifier};
 use crate::{Error, Sdk};
@@ -12,7 +12,9 @@ use dpp::prelude::UserFeeIncrease;
 use dpp::state_transition::batch_transition::methods::v0::DocumentsBatchTransitionMethodsV0;
 use dpp::state_transition::batch_transition::methods::StateTransitionCreationOptions;
 use dpp::state_transition::batch_transition::BatchTransition;
-use dpp::state_transition::proof_result::StateTransitionProofResult;
+use dpp::state_transition::proof_result::{
+    StateTransitionProofGuarantee, StateTransitionProofResult,
+};
 use dpp::state_transition::StateTransition;
 use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
@@ -314,17 +316,13 @@ impl Sdk {
         let platform_version = self.version();
         let put_settings = erase_document_transition_builder.settings;
 
-        let state_transition = erase_document_transition_builder
-            .sign(self, signing_key, signer, platform_version)
-            .await?;
-
-        state_transition
-            .broadcast_and_wait_for_affected_state_with_wait_result::<StateTransitionProofResult>(
-                self,
-                put_settings,
-            )
-            .await?
-            .try_map(erase_observation)
+        self.sign_and_wait::<StateTransitionProofResult, _, _>(
+            StateTransitionProofGuarantee::AffectedState,
+            put_settings,
+            || erase_document_transition_builder.sign(self, signing_key, signer, platform_version),
+        )
+        .await?
+        .try_map(erase_observation)
     }
 
     /// Reads where a document stands in its lifecycle right now.

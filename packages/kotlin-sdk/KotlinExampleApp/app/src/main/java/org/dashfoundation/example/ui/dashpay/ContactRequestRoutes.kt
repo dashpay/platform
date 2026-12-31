@@ -42,9 +42,9 @@ internal sealed interface ContactRequestRouteState {
     data class Failed(val message: String, val afterTap: String = message) : Read
 }
 
-/** This as the answer to a tap that asked to send, with [say] applied to its text. */
-internal fun ContactRequestRouteState.Read.afterTap(say: (String) -> String = { it }): ContactRequestRouteState.Read =
-    if (this is ContactRequestRouteState.Failed) ContactRequestRouteState.Failed(say(afterTap)) else this
+/** This as the answer to a tap that asked to send. */
+internal fun ContactRequestRouteState.Read.afterTap(): ContactRequestRouteState.Read =
+    if (this is ContactRequestRouteState.Failed) ContactRequestRouteState.Failed(afterTap) else this
 
 /**
  * The keys the identity has to add before a request can go out, which the
@@ -203,7 +203,7 @@ internal suspend fun readContactRequestRoute(
 ): ContactRequestRouteState.Read = ContactRequestRouteReader.read(
     sync = {
         try {
-            ContactRequestRouteReader.unfinished(manager.syncKeyExchangeContactRequests(wallet.walletId))
+            ContactRequestRouteReader.unfinished(readKeyExchangeContactRequests(wallet, manager))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

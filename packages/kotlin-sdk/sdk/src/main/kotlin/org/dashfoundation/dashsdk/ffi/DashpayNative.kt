@@ -480,9 +480,15 @@ internal object DashpayNative {
      * Needs the `shielded` native feature. Takes [intent] and returns its
      * longs as [TokensNative.sendContactRequestV2] does.
      * ← Swift `PlatformWalletManager.sendPrivateContactRequest`.
+     *
+     * Calls `platform_wallet_manager_send_private_contact_request_with_wait_result`:
+     * [waitResultOut] is null for no evidence, or a one-element array that receives the write's
+     * evidence JSON on success (`rs-unified-sdk-jni/src/wait_result.rs`). Renamed from
+     * `sendPrivateContactRequest` when the evidence slot was added, so a stale native library fails with
+     * `UnsatisfiedLinkError` instead of receiving mismatched arguments.
      */
     @Suppress("LongParameterList")
-    external fun sendPrivateContactRequest(
+    external fun sendPrivateContactRequestV2(
         managerHandle: Long,
         walletId: ByteArray,
         resolverHandle: Long,
@@ -494,18 +500,25 @@ internal object DashpayNative {
         accountLabel: String?,
         autoAcceptProof: ByteArray?,
         signerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): LongArray?
 
     /**
      * Accept the incoming contact request [requestHandle] with a private
      * reply, paid from [account]'s shielded notes. Handles as for
-     * [sendPrivateContactRequest], and the wallet derives the Orchard
+     * [sendPrivateContactRequestV2], and the wallet derives the Orchard
      * address the reply carries the same way. Returns its longs as
      * [TokensNative.acceptContactRequestV2] does.
      * ← Swift `PlatformWalletManager.acceptPrivateContactRequest`.
+     *
+     * Calls `platform_wallet_manager_accept_private_contact_request_with_wait_result`:
+     * [waitResultOut] is null for no evidence, or a one-element array that receives the write's
+     * evidence JSON on success (`rs-unified-sdk-jni/src/wait_result.rs`). Renamed from
+     * `acceptPrivateContactRequest` when the evidence slot was added, so a stale native library fails with
+     * `UnsatisfiedLinkError` instead of receiving mismatched arguments.
      */
     @Suppress("LongParameterList")
-    external fun acceptPrivateContactRequest(
+    external fun acceptPrivateContactRequestV2(
         managerHandle: Long,
         walletId: ByteArray,
         resolverHandle: Long,
@@ -513,6 +526,7 @@ internal object DashpayNative {
         requestHandle: Long,
         leaveOutShieldedAddress: Boolean,
         signerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): LongArray?
 
     /**
@@ -577,8 +591,10 @@ internal object DashpayNative {
      * Accept the incoming contact request [requestHandle] replying the way
      * it came: privately, paid from [account]'s shielded notes, when it came
      * privately and no reply exists yet; otherwise with a document, or by
-     * adopting the reply already sent. The wallet decides. Arguments and
-     * result as for [acceptPrivateContactRequest].
+     * adopting the reply already sent. The wallet decides. Arguments, but the
+     * evidence slot, and result as for [acceptPrivateContactRequestV2]. Calls
+     * the plain C form: Kotlin bridges an evidence form only where
+     * SwiftExampleApp calls the Swift method, and it does not call this one.
      * ← Swift `PlatformWalletManager.acceptContactRequestReplyingInKind`.
      */
     @Suppress("LongParameterList")

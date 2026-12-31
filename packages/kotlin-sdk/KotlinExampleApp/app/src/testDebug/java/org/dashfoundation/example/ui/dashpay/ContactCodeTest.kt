@@ -116,15 +116,20 @@ class ContactCodeTest {
         IncomingRequestRow(
             item = row(1, "bob"),
             isFromCode = isFromCode,
-            isInFlight = false,
-            runningMessage = null,
-            errorMessage = null,
+            state = IncomingRequestState(
+                offersAnswer = true,
+                isBusy = false,
+                running = null,
+                message = null,
+                isError = false,
+                sync = null,
+            ),
+            isSyncing = false,
             noShieldedAddress = false,
             onNoShieldedAddressChange = {},
             onAccept = {},
             onIgnore = {},
-            retryAnswer = null,
-            onRetryHeld = null,
+            onSync = {},
         )
     }
 

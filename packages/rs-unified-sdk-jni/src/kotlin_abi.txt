@@ -73,7 +73,7 @@ CreditsNative.transferCreditsToAddresses(Long, ByteArray, ByteArray, Long): Long
 CreditsNative.transferCreditsToAddressesTyped(Long, ByteArray, ByteArray, Long, Array<String>): Long
 CreditsNative.withdrawCredits(Long, ByteArray, Long, String, Long, Boolean): String
 DashpayNative.acceptContactRequestReplyingInKind(Long, ByteArray, Long, Int, Long, Boolean, Long): LongArray
-DashpayNative.acceptPrivateContactRequest(Long, ByteArray, Long, Int, Long, Boolean, Long): LongArray
+DashpayNative.acceptPrivateContactRequestV2(Long, ByteArray, Long, Int, Long, Boolean, Long, Array<String>): LongArray
 DashpayNative.buildAutoAcceptQr(Long, ByteArray, String, Long): String
 DashpayNative.claimInvitationV2(Long, String, Int, ByteArray, Long, Long, Array<String>): IdentityRegistrationNativeResult
 DashpayNative.contactCodeKind(String): Int
@@ -110,7 +110,7 @@ DashpayNative.reservePaymentAddress(Long, ByteArray, ByteArray, Long): String
 DashpayNative.resolveDpnsName(Long, String): ByteArray
 DashpayNative.searchDpnsNames(Long, String, Int): String
 DashpayNative.sendContactRequestFromQrV2(Long, ByteArray, String, Int, Boolean, Long, Long, Array<String>): LongArray
-DashpayNative.sendPrivateContactRequest(Long, ByteArray, Long, Int, ByteArray, ByteArray, Int, Boolean, String, ByteArray, Long): LongArray
+DashpayNative.sendPrivateContactRequestV2(Long, ByteArray, Long, Int, ByteArray, ByteArray, Int, Boolean, String, ByteArray, Long, Array<String>): LongArray
 DashpayNative.setContactInfoV2(Long, ByteArray, ByteArray, String, String, Boolean, Long, Long, Array<String>): Int
 DashpayNative.showContactCode(Long, ByteArray, String, Long): ByteArray
 DashpayNative.storeDashPayPaymentsAgain(Long, ByteArray): Unit
@@ -231,15 +231,15 @@ IdentityTokenSyncNative.stateForIdentity(Long, ByteArray): ByteArray
 IdentityTokenSyncNative.unregisterIdentity(Long, ByteArray): Unit
 IdentityTokenSyncNative.updateWatchedTokens(Long, ByteArray, ByteArray): Unit
 IdentityWithdrawalsNative.identityWithdrawals(Long, ByteArray): ByteArray
-KeyExchangesNative.acceptContactRequest(Long, ByteArray, Long, Long, Int, Long): Long
+KeyExchangesNative.acceptContactRequestV2(Long, ByteArray, Long, Long, Int, Long, Array<String>): Long
 KeyExchangesNative.contactRequestRoute(Long, ByteArray, ByteArray): Int
 KeyExchangesNative.createSecretStore(NativeKeyExchangeSecretStoreBridge): Long
 KeyExchangesNative.destroySecretStore(Long): Unit
 KeyExchangesNative.forgetWrappingKey(Long): Unit
 KeyExchangesNative.latestContactRequests(Long, ByteArray, ByteArray, ByteArray): LongArray
 KeyExchangesNative.managedIdentityContactRequestPending(Long, ByteArray): Boolean
-KeyExchangesNative.sendContactRequest(Long, ByteArray, Long, Long, Int, ByteArray, ByteArray, Int, String): LongArray
-KeyExchangesNative.sendContactRequestFromCode(Long, ByteArray, Long, Long, Int, ByteArray, ByteArray, String): LongArray
+KeyExchangesNative.sendContactRequestFromCodeV2(Long, ByteArray, Long, Long, Int, ByteArray, ByteArray, String, Array<String>): LongArray
+KeyExchangesNative.sendContactRequestV2(Long, ByteArray, Long, Long, Int, ByteArray, ByteArray, Int, String, Array<String>): LongArray
 KeyExchangesNative.syncContactRequests(Long, Long, Long): LongArray
 KeyWalletNative.firstReceiveAddressFromMnemonic(String, Int): String
 KeyWalletNative.identityAuthenticationPath(Int, Int, Int): String
@@ -321,7 +321,7 @@ PlatformBlocksNative.getStateTransitionStatusByHash(Long, String): String
 PlatformInfoNative.finalizedEpochInfos(Long, String, Int, Boolean): String
 PlatformInfoNative.platformStatus(Long): String
 PlatformInfoNative.protocolVersionInfo(Long): String
-PrivateDocumentCreateNative.createEntry(Long, ByteArray, Long, Int, ByteArray, String, ByteArray, ByteArray, Long, Int, String): ByteArray
+PrivateDocumentCreateNative.createEntryV2(Long, ByteArray, Long, Int, ByteArray, String, ByteArray, ByteArray, Long, Int, String, Array<String>): ByteArray
 PrivateDocumentCreateNative.createFee(Long, ByteArray, String, Int): Long
 PrivateDocumentCreateNative.recipientKeys(Long, ByteArray): LongArray
 PrivateDocumentsNative.readPrivateDocumentEntries(Long, Long, ByteArray, String, Long, Long, Boolean, ByteArray, ByteArray, Int): String

@@ -6,9 +6,6 @@ struct SendTransactionView: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject var walletManager: PlatformWalletManager
     @EnvironmentObject var platformState: AppState
-    /// Only to tell open recovery lists that an identity shield may have
-    /// saved a debit record.
-    @EnvironmentObject var shieldedService: ShieldedService
     let wallet: PersistentWallet
 
     @StateObject private var viewModel: SendViewModel
@@ -690,12 +687,6 @@ struct SendTransactionView: View {
             )
             // A spend moved credits Rust holds for the P2PQKH addresses.
             refreshPostQuantumRecords()
-            // The wallet saves an identity debit before it
-            // broadcasts; open Shielded Activity lists for
-            // this wallet re-read the records.
-            if viewModel.identityDebitMayHaveBeenSaved {
-                shieldedService.noteRecoveryRecordsChanged(walletId: wallet.walletId)
-            }
         }
     }
 
@@ -892,7 +883,7 @@ struct SendTransactionView: View {
     /// What a shielded send from this screen can spend: account 0's
     /// spendable credits as Rust pushes them, because the send spends from
     /// account 0. Read per wallet from `walletManager.shieldedBalances`
-    /// rather than the single-mirror `shieldedService.shieldedBalance`, so
+    /// rather than the single-mirror `ShieldedService.shieldedBalance`, so
     /// it is correct for a non-`firstWallet` wallet. Not known yet counts
     /// as 0, so the shielded source is not offered.
     private var shieldedBalance: UInt64 {
@@ -1219,13 +1210,6 @@ private struct SendResultAlerts: ViewModifier {
                 Button("Done") { onDone() }
             } message: {
                 if let msg = viewModel.successMessage {
-                    Text(msg)
-                }
-            }
-            .alert("Submitted", isPresented: .constant(viewModel.submittedMessage != nil)) {
-                Button("Done") { onDone() }
-            } message: {
-                if let msg = viewModel.submittedMessage {
                     Text(msg)
                 }
             }
