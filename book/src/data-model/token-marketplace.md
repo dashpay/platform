@@ -57,7 +57,7 @@ when the token is created, so the trade mode is the only half of the rule an upd
 
 Open orders are documents of the token market system contract
 (`AE6yYq65VdfGCg2MSyV9vV7cWGiFWjbwBuy7THesDh4e`), registered at genesis from protocol version 19
-and inserted by the upgrade to 18. It has two document types, `ask` (a listing) and `bid` (an
+and inserted by the upgrade to 19. It has two document types, `ask` (a listing) and `bid` (an
 offer), each with three indexes:
 
 | Index | Properties | Serves |

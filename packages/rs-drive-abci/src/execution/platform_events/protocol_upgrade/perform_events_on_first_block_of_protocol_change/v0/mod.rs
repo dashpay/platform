@@ -6181,7 +6181,7 @@ mod tests {
 
         // And that state is the one of 16: every system contract that version registers is
         // in state, the decision proposals contract of 15 among them, held as its definitions.
-        // The token market contract comes with the token marketplace, in 18
+        // The token market contract comes with the token marketplace, in 19
         let mut registered = Vec::new();
         for system_contract in SystemDataContract::ALL {
             // The one slot no contract was ever registered under, and the token market
