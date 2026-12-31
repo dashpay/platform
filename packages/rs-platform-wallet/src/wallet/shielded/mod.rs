@@ -53,6 +53,7 @@ pub(crate) mod token_pool_identity;
 pub(crate) mod token_pool_identity_spend;
 #[cfg(test)]
 mod token_pool_pass_tests;
+pub mod transfer_hold;
 mod tree_check;
 #[cfg(test)]
 mod tree_check_tests;
@@ -111,5 +112,6 @@ pub use store::{
 };
 pub use sync::{ShieldedSyncSummary, SyncNotesResult};
 pub use token_pool::{ShieldedTokenPoolBalance, ShieldedTokenPoolWatch};
+pub use transfer_hold::{ShieldedTransferHold, UnresolvedShieldedTransfer};
 
 pub(super) const CAUGHT_UP_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(30);

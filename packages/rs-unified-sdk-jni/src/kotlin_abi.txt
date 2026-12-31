@@ -166,6 +166,8 @@ FundingNative.parseShieldedTipAmount(String): Long
 FundingNative.prepareShieldedIdentityAddress(Long, ByteArray, Long, ByteArray): ByteArray
 FundingNative.proverIsReady(): Boolean
 FundingNative.receivedShieldedPayments(Long, ByteArray, ByteArray): ByteArray
+FundingNative.releaseShieldedTransferHold(Long, ByteArray, Int, ByteArray, Boolean): Unit
+FundingNative.releaseUnreadableShieldedTransferHold(Long, ByteArray, Boolean): Unit
 FundingNative.reviewShieldedTip(Long, ByteArray, ByteArray, Int, String, ByteArray): ByteArray
 FundingNative.sendShieldedTip(Long, ByteArray, Long, ByteArray, Int, String, ByteArray, ByteArray, ByteArray, Long, String, Boolean): String
 FundingNative.sendShieldedTipWithPlan(Long, ByteArray, Long, ByteArray, Int, String, ByteArray, ByteArray, ByteArray, Long, String, ByteArray): Unit
@@ -187,6 +189,7 @@ FundingNative.shieldedShieldFromIdentity(Long, ByteArray, Int, ByteArray, Long, 
 FundingNative.shieldedShieldFromIdentityToRecipient(Long, ByteArray, Int, ByteArray, ByteArray, Long, String, Long): Long
 FundingNative.shieldedShieldToRecipient(Long, ByteArray, Int, Int, ByteArray, Long, String, Long): Unit
 FundingNative.shieldedTransfer(Long, ByteArray, Long, Int, ByteArray, Long, String, Boolean): String
+FundingNative.shieldedTransferHold(Long, ByteArray): ShieldedTransferHoldData
 FundingNative.shieldedTransferWithPlan(Long, ByteArray, Long, Int, ByteArray, Long, String, ByteArray, Boolean): String
 FundingNative.shieldedUnshield(Long, ByteArray, Long, Int, String, Long, Boolean): String
 FundingNative.shieldedUnshieldWithPlan(Long, ByteArray, Long, Int, String, Long, ByteArray): Unit

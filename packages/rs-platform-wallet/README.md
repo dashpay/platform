@@ -194,6 +194,40 @@ The contracts are on the types they bind. These rules span more than one type:
   more: never that nothing was sent, and not that any call waited for the
   request. A batch hands out the evidence of its one wait in its own form
   (`StateTransitionWaitResult`).
+- **A shielded transfer of unknown outcome holds its wallet.** A shielded
+  transfer saves its recovery record before its first broadcast, and the record
+  stays until a proof settles it: a scan reads the transfer's own action, a scan
+  reads another transaction spending one of its notes, its anchor is proven
+  pruned, or it never left the wallet. While the record is on file the wallet
+  refuses another shielded transfer, whoever it pays, and refuses a payment
+  into the pool (from Platform addresses, an identity or a Core asset lock)
+  that pays the address the open transfer pays. Both fail with
+  `ShieldedTransferUnresolved`, before anything is selected, built or sent. A
+  payment into the pool for an address of the wallet itself, and a resume of an
+  asset lock whose own row names the recipient, go through. A saved spend that does not
+  read back holds the wallet as a transfer that pays anyone. The hold is read
+  from the saved records and has no state of its own, so a restart restores it;
+  a host reads it with `PlatformWallet::shielded_transfer_hold` and keeps no
+  copy. Shielded tips keep their own rule, by recipient.
+- **Two things end that hold.** The wallet's proof does, by itself: the record
+  goes when the transfer is seen executed or is proven unable to execute. So
+  does the user's release (`release_shielded_transfer_hold`), which takes the
+  user's acknowledgement that the transfer may have executed or may still, and
+  cancels nothing: the record and the reservations of its notes stay until the
+  proof arrives, no sync sends the transfer again, and its history row reads
+  unknown until then. A saved spend that does not read back has no proof to
+  wait for, so only `release_unreadable_shielded_transfer_hold` ends its hold.
+  Nothing else ends it: not a balance, not a restart, not the wallet's removal.
+- **Removing a wallet keeps its open shielded transfers.** A removal does not
+  cancel a transfer that may have been sent, so its record stays in the shielded
+  store under the wallet's id, with the reservations of the notes it spends;
+  so does one that may be such a transfer and does not read back, until the user
+  releases it. Every other shielded record of the wallet goes. A wallet added again under
+  that id is held by it. Its first bind is not refused for the paying account,
+  which it may not know yet; once that account is bound, a sync settles the
+  transfer as any other. While the account is not registered, a sync pass,
+  which runs with no wallet registered too, drops the record once its anchor
+  is proven pruned: the transfer can then never execute.
 - **Shut down before releasing callbacks.** Await
   `PlatformWalletManager::shutdown` and check `all_clean()`. Dropping the
   manager requests cancellation and does not wait. After a timeout, call it

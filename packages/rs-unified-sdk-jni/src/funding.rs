@@ -1108,6 +1108,153 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
     })
 }
 
+/// What holds a wallet's shielded transfers, freeing the C allocation before JVM
+/// object creation. The wallet owns the rule; this only carries its answer.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shieldedTransferHold(
+    mut env: JNIEnv,
+    _class: JClass,
+    manager_handle: jlong,
+    wallet_id: JByteArray,
+) -> jni::sys::jobject {
+    guard(&mut env, ptr::null_mut(), |env| {
+        let Some(wid) = read_id32(env, &wallet_id, "walletId") else {
+            return ptr::null_mut();
+        };
+        let mut transfers = ptr::null_mut();
+        let mut count = 0;
+        let mut unreadable = false;
+        let result = unsafe {
+            platform_wallet_ffi::platform_wallet_manager_shielded_transfer_hold(
+                manager_handle as Handle,
+                wid.as_ptr(),
+                &mut transfers,
+                &mut count,
+                &mut unreadable,
+            )
+        };
+        let owned = if transfers.is_null() {
+            Vec::new()
+        } else {
+            let owned = unsafe { std::slice::from_raw_parts(transfers, count).to_vec() };
+            unsafe {
+                platform_wallet_ffi::platform_wallet_shielded_transfer_hold_free(transfers, count);
+            }
+            owned
+        };
+        if take_pwffi_error(env, result) {
+            return ptr::null_mut();
+        }
+        let Ok(length) = jint::try_from(owned.len()) else {
+            throw_sdk_exception(env, 1, "Too many unresolved shielded transfers");
+            return ptr::null_mut();
+        };
+        let class = "org/dashfoundation/dashsdk/ffi/ShieldedUnresolvedTransferData";
+        let Ok(array) = env.new_object_array(length, class, JObject::null()) else {
+            return ptr::null_mut();
+        };
+        for (index, transfer) in owned.into_iter().enumerate() {
+            let result: jni::errors::Result<()> = env.with_local_frame(8, |env| {
+                let activity = JObject::from(env.byte_array_from_slice(&transfer.activity_id)?);
+                let recipient = if transfer.has_recipient {
+                    JObject::from(env.byte_array_from_slice(&transfer.recipient)?)
+                } else {
+                    JObject::null()
+                };
+                let row = env.new_object(
+                    class,
+                    "(I[B[BZJZJZJI)V",
+                    &[
+                        JValue::Int(transfer.account_index as jint),
+                        JValue::Object(&activity),
+                        JValue::Object(&recipient),
+                        JValue::Bool(transfer.has_amount as jboolean),
+                        JValue::Long(transfer.amount as jlong),
+                        JValue::Bool(transfer.has_fee as jboolean),
+                        JValue::Long(transfer.fee as jlong),
+                        JValue::Bool(transfer.has_started_at_ms as jboolean),
+                        JValue::Long(transfer.started_at_ms as jlong),
+                        JValue::Int(transfer.rebroadcasts as jint),
+                    ],
+                )?;
+                env.set_object_array_element(&array, index as jint, row)
+            });
+            if result.is_err() {
+                return ptr::null_mut();
+            }
+        }
+        let hold = env.new_object(
+            "org/dashfoundation/dashsdk/ffi/ShieldedTransferHoldData",
+            "(Z[Lorg/dashfoundation/dashsdk/ffi/ShieldedUnresolvedTransferData;)V",
+            &[
+                JValue::Bool(unreadable as jboolean),
+                JValue::Object(&JObject::from(array)),
+            ],
+        );
+        match hold {
+            Ok(hold) => hold.into_raw(),
+            Err(_) => ptr::null_mut(),
+        }
+    })
+}
+
+/// The user's release of one shielded transfer's hold. The acknowledgement is
+/// forwarded without a default; the wallet owns the rule and what a release does.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_releaseShieldedTransferHold(
+    mut env: JNIEnv,
+    _class: JClass,
+    manager_handle: jlong,
+    wallet_id: JByteArray,
+    account_index: jint,
+    activity_id: JByteArray,
+    acknowledge_possible_execution: jboolean,
+) {
+    guard(&mut env, (), |env| {
+        let Some(wid) = read_id32(env, &wallet_id, "walletId") else {
+            return;
+        };
+        let Some(activity) = read_id32(env, &activity_id, "activityId") else {
+            return;
+        };
+        let result = unsafe {
+            platform_wallet_ffi::platform_wallet_manager_release_shielded_transfer_hold(
+                manager_handle as Handle,
+                wid.as_ptr(),
+                account_index as u32,
+                activity.as_ptr(),
+                acknowledge_possible_execution != 0,
+            )
+        };
+        take_pwffi_error(env, result);
+    })
+}
+
+/// The user's release of the hold of saved spends that do not read back. The
+/// acknowledgement is forwarded without a default.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_releaseUnreadableShieldedTransferHold(
+    mut env: JNIEnv,
+    _class: JClass,
+    manager_handle: jlong,
+    wallet_id: JByteArray,
+    acknowledge_possible_execution: jboolean,
+) {
+    guard(&mut env, (), |env| {
+        let Some(wid) = read_id32(env, &wallet_id, "walletId") else {
+            return;
+        };
+        let result = unsafe {
+            platform_wallet_ffi::platform_wallet_manager_release_unreadable_shielded_transfer_hold(
+                manager_handle as Handle,
+                wid.as_ptr(),
+                acknowledge_possible_execution != 0,
+            )
+        };
+        take_pwffi_error(env, result);
+    })
+}
+
 /// Explicit acknowledgement is forwarded without a default; the wallet owns
 /// validation, durable archival and serialization against new identity debits.
 #[no_mangle]

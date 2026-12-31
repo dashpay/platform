@@ -1,6 +1,7 @@
 use super::*;
 use crate::test_support::prelude::*;
 use dpp::state_transition::shielded_transfer_transition::v0::ShieldedTransferTransitionV0;
+use dpp::state_transition::unshield_transition::{v0::UnshieldTransitionV0, UnshieldTransition};
 
 fn temp_tree_path(tag: &str) -> std::path::PathBuf {
     let nanos = std::time::SystemTime::now()
@@ -1040,8 +1041,19 @@ fn purge_clears_durable_redrive_rows_but_tree_reset_does_not() {
     let path = temp_tree_path("purge_redrive");
     let id_a = SubwalletId::new([0xA1; 32], 0);
     let id_b = SubwalletId::new([0xB2; 32], 0);
+    // An unshield: the one kind of spend a purge keeps is a shielded transfer.
+    let st_bytes = StateTransition::Unshield(UnshieldTransition::V0(UnshieldTransitionV0 {
+        output_address: PlatformAddress::P2pkh([1; 20]),
+        actions: Vec::new(),
+        unshielding_amount: 1,
+        anchor: [0x22; 32],
+        proof: Vec::new(),
+        binding_signature: [0; 64],
+    }))
+    .serialize_to_bytes()
+    .unwrap();
     let redrive = |activity: u8, nf: u8| {
-        fixtures::redrive([activity; 32], [0x22; 32], vec![[nf; 32]], vec![0xCD; 32])
+        fixtures::redrive([activity; 32], [0x22; 32], vec![[nf; 32]], st_bytes.clone())
     };
 
     {

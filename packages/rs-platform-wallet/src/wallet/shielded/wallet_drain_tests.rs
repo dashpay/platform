@@ -17,6 +17,7 @@ use dpp::state_transition::StateTransition;
 use dpp::tests::fixtures::{
     instant_asset_lock_is_lock_fixture, instant_asset_lock_proof_transaction_fixture,
 };
+use grovedb_commitment_tree::PaymentAddress;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Mutex,
@@ -64,6 +65,8 @@ use super::{
     fund_from_asset_lock::{MOCK_SHIELD_BROADCAST, MOCK_SHIELD_REFUSED_AS_CONSUMED},
     keys::AccountViewingKeys,
     prover::CachedOrchardProver,
+    store::ShieldedStore,
+    tip_payment_tests::transfer_paying,
     viewing_key_bind_tests::CapturingPersistence,
     NetworkShieldedCoordinator, SubwalletId,
 };
@@ -2944,4 +2947,125 @@ async fn should_resume_a_drain_as_before_when_its_lock_is_not_proved_used() {
             )
             .await;
     }
+}
+
+/// Save, in `coordinator`'s store, the record of a shielded transfer from `wallet`'s account 0
+/// to `recipient` whose outcome is not known.
+async fn arm_unresolved_transfer_to(
+    wallet: &PlatformWallet,
+    coordinator: &NetworkShieldedCoordinator,
+    recipient: OrchardAddress,
+) {
+    let payer = wallet.shielded().keys.read().await.as_ref().unwrap()[&0].clone();
+    let paid = PaymentAddress::from_raw_address_bytes(&recipient.to_raw_bytes()).unwrap();
+    coordinator
+        .store()
+        .write()
+        .await
+        .arm_redrive(
+            SubwalletId::new(wallet.wallet_id(), 0),
+            transfer_paying(&payer, paid),
+        )
+        .unwrap();
+}
+
+fn third_party_recipient() -> OrchardAddress {
+    OrchardAddress::from(
+        fixtures::orchard_keys(&[0x43; 32], 0)
+            .viewing_keys()
+            .default_address,
+    )
+}
+
+#[tokio::test]
+async fn should_refuse_a_fresh_shield_lock_for_the_recipient_of_an_unresolved_transfer() {
+    let (mut lock, keys) = drain_lock_fixture();
+    lock.operation_id = None;
+    let recipient = third_party_recipient();
+    let (wallet, _persistence, coordinator, _dir, signer) =
+        signed_wallet_fixture(&lock, keys).await;
+    let coordinator = Arc::new(coordinator);
+    arm_unresolved_transfer_to(&wallet, &coordinator, recipient).await;
+    let prover: &'static super::prover::CachedOrchardProver = &super::prover::CachedOrchardProver;
+    let seen = Mutex::new(Vec::new());
+    let observer = |out_point: OutPoint| seen.lock().unwrap().push(out_point);
+
+    let error = wallet
+        .shielded_fund_from_asset_lock(
+            &coordinator,
+            AssetLockFunding::FromWalletBalance {
+                amount_duffs: 5_000_000,
+                account_index: 0,
+                max_fee_duffs: None,
+            },
+            vec![(recipient, None)],
+            &signer,
+            prover,
+            None,
+            0,
+            None,
+            None,
+            Some(&observer),
+        )
+        .await
+        .unwrap_err();
+
+    assert_matches!(error, PlatformWalletError::ShieldedTransferUnresolved);
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    assert_eq!(error.held_asset_lock(), None);
+    // Refused before any Core lock was built.
+    assert!(seen.into_inner().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn should_resume_a_shield_lock_recorded_for_the_recipient_of_an_unresolved_transfer() {
+    let (fixture_lock, keys) = drain_lock_fixture();
+    let recipient = third_party_recipient();
+    let (wallet, persistence, coordinator, _dir, signer) =
+        signed_wallet_fixture(&fixture_lock, keys).await;
+    let lock = track_shield(
+        &wallet,
+        &persistence,
+        &fixture_lock,
+        recipient,
+        50_000_000,
+        AssetLockStatus::ChainLocked,
+        None,
+    )
+    .await;
+    let coordinator = Arc::new(coordinator);
+    arm_unresolved_transfer_to(&wallet, &coordinator, recipient).await;
+    let prover: &'static super::prover::CachedOrchardProver = &super::prover::CachedOrchardProver;
+    wallet
+        .shielded()
+        .fail_proof
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+
+    let error = wallet
+        .shielded_fund_from_asset_lock(
+            &coordinator,
+            AssetLockFunding::FromExistingAssetLock {
+                out_point: lock.out_point,
+                consume_invitation_voucher: false,
+            },
+            vec![(recipient, None)],
+            &signer,
+            prover,
+            None,
+            0,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
+
+    // The lock's own row names this recipient, so the resume finishes that payment: it is not
+    // held, and goes on to its proof.
+    assert!(
+        error
+            .to_string()
+            .contains("simulated Orchard proving failure"),
+        "the resume went on to prove: {error}"
+    );
 }

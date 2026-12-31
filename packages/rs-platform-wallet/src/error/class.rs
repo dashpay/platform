@@ -256,6 +256,7 @@ impl PlatformWalletError {
             | Self::PrivateContactRequestPending(_)
             | Self::ShieldedIdentityDebitPending { .. }
             | Self::ShieldedTipPending
+            | Self::ShieldedTransferUnresolved
             | Self::ShieldedRecoveryCorrupted { .. }
             | Self::ShieldedRecoveryKeysRequired { .. }
             | Self::TokenShieldedPoolSpendPending { .. }
