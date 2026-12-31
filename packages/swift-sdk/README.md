@@ -86,9 +86,10 @@ parameters. Besides what the plain call returns, it returns what Rust verified
 about the wait: the proof's guarantee, the owner's balance, the block, the
 receipt and, from protocol version 16, the state before the block.
 
-- The `SDK` writes that wait: the twin returns `TypedWaitResult` (the value and
-  its one wait, `WaitEvidence`), or the `WaitEvidence` alone when the plain
-  call returns nothing.
+- The `SDK` writes that wait: the twin returns `TypedWaitResult` (the value and,
+  beside it, its one wait's `WaitEvidence` or the reason there is none), or
+  that evidence or reason alone when the plain call returns nothing, as for
+  the votes and `documentDeleteWithWaitResult`.
 - These writes of `ManagedPlatformWallet`: the identity credit writes
   (registration, top-up, credit transfer, withdrawal); the identity update and
   the raise of a key's limits; the document writes (create, replace, delete by
@@ -257,6 +258,17 @@ case .failure(let reason):
     print("succeeded, no readable evidence:", reason)
 }
 ```
+
+Every twin, of the `SDK` and of the wallet, gives its evidence the same way:
+`.success` with what Rust verified, or `.failure` with the reason there is
+none (`WaitEvidenceError`, which the wallet's results name
+`WalletWriteEvidenceError`). `.notWritten` means the call succeeded and wrote
+no evidence, a bug on the Rust side that Rust logs; `.unreadable` means this
+SDK could not read what it wrote, and says what did not read. Neither is
+thrown, and neither takes the write back: the value is there either way, as
+the identity a registration from Platform addresses created
+(`createIdentityFromAddressesWithWaitResult`), so a missing evidence is no
+reason to send the write again.
 
 A returned result means the write succeeded, whether or not its evidence
 could be read. A thrown error does not by itself mean that nothing was sent,

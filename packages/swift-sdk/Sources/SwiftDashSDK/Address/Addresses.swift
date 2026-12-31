@@ -671,6 +671,12 @@ public class Addresses: @unchecked Sendable {
 
     /// ``transferFunds(inputs:outputs:feeFromInputIndex:)`` with the evidence
     /// of its wait: what Rust verified beside the updated address balances.
+    ///
+    /// - Returns: The plain method's value and, beside it, the evidence of
+    ///   its wait (`.success`) or the reason there is none: `.notWritten`
+    ///   when the call wrote none, `.unreadable` when this SDK could not read
+    ///   it. The value is there in every case: the write succeeded.
+    /// - Throws: What the plain method throws.
     public func transferFundsWithWaitResult(
         inputs: [AddressTransferInput],
         outputs: [AddressTransferOutput],
@@ -744,7 +750,7 @@ public class Addresses: @unchecked Sendable {
         }
 
         guard let dataPtr = result.data else {
-            return (PlatformAddressInfosResult(infos: [:]), try waitEvidence.read(waitEvidenceJSON))
+            return (PlatformAddressInfosResult(infos: [:]), waitEvidence.read(waitEvidenceJSON))
         }
 
         // Parse DashSDKAddressInfoMap
@@ -777,7 +783,7 @@ public class Addresses: @unchecked Sendable {
         // Free the FFI map
         dash_sdk_address_info_map_free(mapPtr)
 
-        return (PlatformAddressInfosResult(infos: infos), try waitEvidence.read(waitEvidenceJSON))
+        return (PlatformAddressInfosResult(infos: infos), waitEvidence.read(waitEvidenceJSON))
     }
 
     /// Pooling strategy for withdrawals
@@ -878,6 +884,12 @@ public class Addresses: @unchecked Sendable {
 
     /// ``withdrawFunds(inputs:coreAddress:coreFeePerByte:pooling:feeFromInputIndex:changeOutput:)``
     /// with the evidence of its wait: what Rust verified beside the updated address balances.
+    ///
+    /// - Returns: The plain method's value and, beside it, the evidence of
+    ///   its wait (`.success`) or the reason there is none: `.notWritten`
+    ///   when the call wrote none, `.unreadable` when this SDK could not read
+    ///   it. The value is there in every case: the write succeeded.
+    /// - Throws: What the plain method throws.
     public func withdrawFundsWithWaitResult(
         inputs: [AddressTransferInput],
         coreAddress: String,
@@ -965,7 +977,7 @@ public class Addresses: @unchecked Sendable {
         }
 
         guard let dataPtr = result.data else {
-            return (PlatformAddressInfosResult(infos: [:]), try waitEvidence.read(waitEvidenceJSON))
+            return (PlatformAddressInfosResult(infos: [:]), waitEvidence.read(waitEvidenceJSON))
         }
 
         // Parse DashSDKAddressInfoMap (same as transfer)
@@ -998,7 +1010,7 @@ public class Addresses: @unchecked Sendable {
         // Free the FFI map
         dash_sdk_address_info_map_free(mapPtr)
 
-        return (PlatformAddressInfosResult(infos: infos), try waitEvidence.read(waitEvidenceJSON))
+        return (PlatformAddressInfosResult(infos: infos), waitEvidence.read(waitEvidenceJSON))
     }
 
     /// Asset lock proof type
@@ -1057,6 +1069,12 @@ public class Addresses: @unchecked Sendable {
 
     /// ``topUpAddressFromAssetLock(proofType:instantLockData:transactionData:outputIndex:coreChainLockedHeight:outPoint:assetLockPrivateKey:outputs:feeFromInputIndex:)``
     /// with the evidence of its wait: what Rust verified beside the updated address balances.
+    ///
+    /// - Returns: The plain method's value and, beside it, the evidence of
+    ///   its wait (`.success`) or the reason there is none: `.notWritten`
+    ///   when the call wrote none, `.unreadable` when this SDK could not read
+    ///   it. The value is there in every case: the write succeeded.
+    /// - Throws: What the plain method throws.
     public func topUpAddressFromAssetLockWithWaitResult(
         proofType: AssetLockProofType,
         instantLockData: Data?,
@@ -1167,7 +1185,7 @@ public class Addresses: @unchecked Sendable {
         }
 
         guard let dataPtr = result.data else {
-            return (PlatformAddressInfosResult(infos: [:]), try waitEvidence.read(waitEvidenceJSON))
+            return (PlatformAddressInfosResult(infos: [:]), waitEvidence.read(waitEvidenceJSON))
         }
 
         // Parse DashSDKAddressInfoMap (same as transfer)
@@ -1200,7 +1218,7 @@ public class Addresses: @unchecked Sendable {
         // Free the FFI map
         dash_sdk_address_info_map_free(mapPtr)
 
-        return (PlatformAddressInfosResult(infos: infos), try waitEvidence.read(waitEvidenceJSON))
+        return (PlatformAddressInfosResult(infos: infos), waitEvidence.read(waitEvidenceJSON))
     }
 
     // MARK: - Convenience Methods
@@ -1268,6 +1286,12 @@ public class Addresses: @unchecked Sendable {
 
     /// ``topUpIdentityFromAddresses(identityId:inputs:)`` with the evidence of
     /// its wait: what Rust verified beside the identity and address balances.
+    ///
+    /// - Returns: The plain method's value and, beside it, the evidence of
+    ///   its wait (`.success`) or the reason there is none: `.notWritten`
+    ///   when the call wrote none, `.unreadable` when this SDK could not read
+    ///   it. The value is there in every case: the write succeeded.
+    /// - Throws: What the plain method throws.
     @MainActor
     public func topUpIdentityFromAddressesWithWaitResult(
         identityId: String,
@@ -1384,7 +1408,7 @@ public class Addresses: @unchecked Sendable {
 
         return (
             (ffiResult.identity_balance, PlatformAddressInfosResult(infos: infos)),
-            try waitEvidence.read(waitEvidenceJSON)
+            waitEvidence.read(waitEvidenceJSON)
         )
     }
 
@@ -1412,6 +1436,12 @@ public class Addresses: @unchecked Sendable {
 
     /// ``transferCreditsToAddresses(identityId:outputs:identityPrivateKey:publicKeyId:)``
     /// with the evidence of its wait: what Rust verified beside the identity and address balances.
+    ///
+    /// - Returns: The plain method's value and, beside it, the evidence of
+    ///   its wait (`.success`) or the reason there is none: `.notWritten`
+    ///   when the call wrote none, `.unreadable` when this SDK could not read
+    ///   it. The value is there in every case: the write succeeded.
+    /// - Throws: What the plain method throws.
     @MainActor
     public func transferCreditsToAddressesWithWaitResult(
         identityId: String,
@@ -1557,7 +1587,7 @@ public class Addresses: @unchecked Sendable {
 
         return (
             (ffiResult.identity_balance, PlatformAddressInfosResult(infos: infos)),
-            try waitEvidence.read(waitEvidenceJSON)
+            waitEvidence.read(waitEvidenceJSON)
         )
     }
 
@@ -1593,6 +1623,12 @@ public class Addresses: @unchecked Sendable {
     /// block (`.verifiedEntries`), not a whole identity. The caller frees the
     /// returned identity handle with `dash_sdk_identity_destroy`, as for the
     /// plain method.
+    ///
+    /// - Returns: The plain method's value and, beside it, the evidence of
+    ///   its wait (`.success`) or the reason there is none: `.notWritten`
+    ///   when the call wrote none, `.unreadable` when this SDK could not read
+    ///   it. The value is there in every case: the write succeeded.
+    /// - Throws: What the plain method throws.
     @MainActor
     public func createIdentityFromAddressesWithWaitResult(
         identityId: String,
@@ -1755,16 +1791,11 @@ public class Addresses: @unchecked Sendable {
         // Free the result (but keep the identity handle - caller must free it)
         dash_sdk_identity_create_from_addresses_result_free(resultPtr)
 
-        // The caller owns the identity handle only once this returns, so an
-        // evidence that cannot be read destroys it here rather than leak it.
-        let evidence: Evidence
-        do {
-            evidence = try waitEvidence.read(waitEvidenceJSON)
-        } catch {
-            dash_sdk_identity_destroy(identityHandlePtr)
-            throw error
-        }
-
-        return ((identityHandlePtr, PlatformAddressInfosResult(infos: infos)), evidence)
+        // Reading the evidence cannot fail, so the created identity's handle
+        // always reaches the caller, who owns it from here.
+        return (
+            (identityHandlePtr, PlatformAddressInfosResult(infos: infos)),
+            waitEvidence.read(waitEvidenceJSON)
+        )
     }
 }
