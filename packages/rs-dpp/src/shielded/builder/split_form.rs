@@ -71,9 +71,10 @@ impl UnprovenBundle {
         let action_count = unproven.actions().len();
         let signing_keys = signing_keys.to_vec();
         let prove = move |proving_key: &ProvingKey| {
-            let proven = unproven.create_proof(proving_key, OsRng).map_err(|e| {
-                ProtocolError::ShieldedBuildError(format!("failed to create proof: {:?}", e))
-            })?;
+            let proven =
+                orchard_prover::create_proof(unproven, proving_key, &mut OsRng).map_err(|e| {
+                    ProtocolError::ShieldedBuildError(format!("failed to create proof: {:?}", e))
+                })?;
             let sign = move |sighash: [u8; 32]| {
                 proven
                     .clone()

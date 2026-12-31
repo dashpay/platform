@@ -825,7 +825,7 @@ mod tests {
             let (unauthorized, _) = builder.build::<i64>(&mut rng).unwrap().unwrap();
             let bundle_commitment: [u8; 32] = unauthorized.commitment().into();
             let sighash = shield_sighash(&bundle_commitment, &[input_address], platform_version);
-            let proven = unauthorized.create_proof(pk, &mut rng).unwrap();
+            let proven = orchard_prover::create_proof(unauthorized, pk, &mut rng).unwrap();
             let bundle = proven.apply_signatures(rng, sighash, &[]).unwrap();
 
             // --- Extract serialized fields from the authorized bundle ---
@@ -1022,7 +1022,7 @@ mod tests {
             let (unauthorized, _) = builder.build::<i64>(&mut rng).unwrap().unwrap();
             let bundle_commitment: [u8; 32] = unauthorized.commitment().into();
             let sighash = shield_sighash(&bundle_commitment, &[input_address], platform_version);
-            let proven = unauthorized.create_proof(pk, &mut rng).unwrap();
+            let proven = orchard_prover::create_proof(unauthorized, pk, &mut rng).unwrap();
             let bundle = proven.apply_signatures(rng, sighash, &[]).unwrap();
 
             let (actions, _flags, value_balance, anchor_bytes, proof_bytes, binding_sig) =
@@ -1138,7 +1138,7 @@ mod tests {
             let (unauthorized, _) = builder.build::<i64>(&mut rng).unwrap().unwrap();
             let bundle_commitment: [u8; 32] = unauthorized.commitment().into();
             let sighash = shield_sighash(&bundle_commitment, &[input_address], platform_version);
-            let proven = unauthorized.create_proof(pk, &mut rng).unwrap();
+            let proven = orchard_prover::create_proof(unauthorized, pk, &mut rng).unwrap();
             let bundle = proven.apply_signatures(rng, sighash, &[]).unwrap();
 
             let (actions, _flags, value_balance, anchor_bytes, proof_bytes, binding_sig) =
@@ -1250,7 +1250,7 @@ mod tests {
             let (unauthorized, _) = builder.build::<i64>(&mut rng).unwrap().unwrap();
             let bundle_commitment: [u8; 32] = unauthorized.commitment().into();
             let sighash = shield_sighash(&bundle_commitment, &[input_address], platform_version);
-            let proven = unauthorized.create_proof(pk, &mut rng).unwrap();
+            let proven = orchard_prover::create_proof(unauthorized, pk, &mut rng).unwrap();
             let bundle = proven.apply_signatures(rng, sighash, &[]).unwrap();
 
             // --- Extract serialized fields from the authorized bundle ---
@@ -1498,8 +1498,7 @@ mod tests {
                 .expect("nonempty bundle");
             let commitment: [u8; 32] = unauthorized.commitment().into();
             let sighash = compute_platform_sighash(&commitment, extra_sighash_data);
-            let bundle = unauthorized
-                .create_proof(get_proving_key(), &mut rng)
+            let bundle = orchard_prover::create_proof(unauthorized, get_proving_key(), &mut rng)
                 .expect("proof")
                 .apply_signatures(rng, sighash, &[])
                 .expect("binding signature");
@@ -1556,8 +1555,7 @@ mod tests {
                 .expect("nonempty");
             let commitment: [u8; 32] = unsigned.commitment().into();
             let sighash = compute_platform_sighash(&commitment, &[]);
-            let bundle = unsigned
-                .create_proof(get_proving_key(), &mut rng)
+            let bundle = orchard_prover::create_proof(unsigned, get_proving_key(), &mut rng)
                 .expect("proof")
                 .apply_signatures(rng, sighash, &[SpendAuthorizingKey::from(&sk)])
                 .expect("spend signatures");
@@ -2155,7 +2153,7 @@ mod tests {
             let (unauthorized, _) = builder.build::<i64>(&mut rng).unwrap().unwrap();
             let bundle_commitment: [u8; 32] = unauthorized.commitment().into();
             let sighash = shield_sighash(&bundle_commitment, &[input_address], platform_version);
-            let proven = unauthorized.create_proof(pk, &mut rng).unwrap();
+            let proven = orchard_prover::create_proof(unauthorized, pk, &mut rng).unwrap();
             let bundle = proven.apply_signatures(rng, sighash, &[]).unwrap();
 
             let (actions, _flags, value_balance, anchor_bytes, proof_bytes, binding_sig) =
@@ -2338,7 +2336,7 @@ mod tests {
             let (unauthorized, _) = builder.build::<i64>(&mut rng).unwrap().unwrap();
             let bundle_commitment: [u8; 32] = unauthorized.commitment().into();
             let sighash = shield_sighash(&bundle_commitment, &[addr_a, addr_b], platform_version);
-            let proven = unauthorized.create_proof(pk, &mut rng).unwrap();
+            let proven = orchard_prover::create_proof(unauthorized, pk, &mut rng).unwrap();
             let bundle = proven.apply_signatures(rng, sighash, &[]).unwrap();
             let (actions, _flags, value_balance, anchor_bytes, proof_bytes, binding_sig) =
                 serialize_authorized_bundle_with_flags(&bundle);
@@ -2479,7 +2477,7 @@ mod tests {
             let (unauthorized, _) = builder.build::<i64>(&mut rng).unwrap().unwrap();
             let commitment: [u8; 32] = unauthorized.commitment().into();
             let sighash = shield_sighash(&commitment, &[funding_address()], pv);
-            let proven = unauthorized.create_proof(pk, &mut rng).unwrap();
+            let proven = orchard_prover::create_proof(unauthorized, pk, &mut rng).unwrap();
             let bundle = proven.apply_signatures(rng, sighash, &[]).unwrap();
 
             let (actions, _flags, value_balance, anchor, proof, binding_sig) =

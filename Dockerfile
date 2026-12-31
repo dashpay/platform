@@ -417,6 +417,7 @@ COPY --parents \
     packages/rs-drive-abci \
     packages/rs-dapi \
     packages/rs-dash-async \
+    packages/rs-orchard-prover \
     packages/rs-dash-event-bus \
     packages/dashpay-contract \
     packages/withdrawals-contract \
@@ -542,6 +543,7 @@ COPY --parents \
     packages/rs-dash-platform-macros \
     packages/rs-dapi \
     packages/rs-dash-async \
+    packages/rs-orchard-prover \
     packages/rs-dash-event-bus \
     packages/rs-dpp \
     packages/rs-dpp-json-convertible-derive \
@@ -720,6 +722,7 @@ COPY --parents \
     packages/scripts \
     packages/rs-dapi \
     packages/rs-dash-async \
+    packages/rs-orchard-prover \
     packages/rs-dash-event-bus \
     packages/rs-dpp \
     packages/rs-dpp-json-convertible-derive \
@@ -1042,6 +1045,7 @@ COPY --parents \
     packages/rs-drive-abci \
     packages/rs-dapi \
     packages/rs-dash-async \
+    packages/rs-orchard-prover \
     packages/rs-dash-event-bus \
     packages/dashpay-contract \
     packages/wallet-utils-contract \

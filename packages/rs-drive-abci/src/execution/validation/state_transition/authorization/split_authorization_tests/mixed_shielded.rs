@@ -367,9 +367,8 @@ fn with_bundle(mut transition: StateTransition, fixture: BundleFixture) -> State
     }
     .unwrap()
     .unwrap()
-    .0
-    .create_proof(get_proving_key(), &mut rng)
-    .unwrap();
+    .0;
+    let proved = orchard_prover::create_proof(proved, get_proving_key(), &mut rng).unwrap();
     let mut sign_bundle = |hash| {
         let mut fields = serialize_authorized_bundle(
             &proved

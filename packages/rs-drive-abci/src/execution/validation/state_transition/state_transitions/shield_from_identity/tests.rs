@@ -169,7 +169,7 @@ mod tests {
             shield_from_identity_extra_sighash_data(&identity.id().to_buffer(), platform_version)
                 .expect("shield from identity sighash data");
         let sighash = compute_platform_sighash(&bundle_commitment, &extra_sighash_data);
-        let proven = unauthorized.create_proof(pk, &mut rng).unwrap();
+        let proven = orchard_prover::create_proof(unauthorized, pk, &mut rng).unwrap();
         let bundle = proven.apply_signatures(rng, sighash, &[]).unwrap();
 
         let (actions, _flags, value_balance, anchor, proof, binding_signature) =

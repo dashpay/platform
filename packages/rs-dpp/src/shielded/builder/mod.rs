@@ -486,8 +486,7 @@ where
     let bundle_commitment: [u8; 32] = unauthorized.commitment().into();
     let sighash = compute_platform_sighash(&bundle_commitment, &extra_sighash_data);
 
-    let proven = unauthorized
-        .create_proof(prover.proving_key(), &mut rng)
+    let proven = orchard_prover::create_proof(unauthorized, prover.proving_key(), &mut rng)
         .map_err(|e| {
             ProtocolError::ShieldedBuildError(format!("failed to create proof: {:?}", e))
         })?;
