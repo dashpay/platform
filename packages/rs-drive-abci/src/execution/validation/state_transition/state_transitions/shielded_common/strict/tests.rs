@@ -49,8 +49,7 @@ fn prove(count: u8) -> Fixture {
     }
     let (unsigned, _) = builder.build::<i64>(&mut rng).unwrap().unwrap();
     let sighash = [count; 32];
-    let signed = unsigned
-        .create_proof(get_proving_key(), &mut rng)
+    let signed = orchard_prover::create_proof(unsigned, get_proving_key(), &mut rng)
         .unwrap()
         .apply_signatures(rng, sighash, &[])
         .unwrap();

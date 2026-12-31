@@ -4512,11 +4512,11 @@ extension ManagedPlatformWallet {
     /// keys submitted), nothing was waited for and the step carries the
     /// reason instead: ``WalletWriteAbsentWait/earlierResultAdopted`` where
     /// this call's one submission was refused outright, and
-    /// ``WalletWriteAbsentWait/provedByLaterRead`` where the refusal came
-    /// after a submission of this call whose result is not known. Either
-    /// read shows that such an identity exists, and not which state
-    /// transition created it. Whether the second case gets a reason of its
-    /// own is open (#8218).
+    /// ``WalletWriteAbsentWait/effectProvedByLaterRead`` where the refusal
+    /// came after a submission of this call whose result is not known.
+    /// Either read shows that such an identity exists, and not which state
+    /// transition created it. A claim never carries
+    /// ``WalletWriteAbsentWait/provedByLaterRead``.
     public func claimInvitationWithWaitResult(
         uri: String,
         identityIndex: UInt32,
@@ -5170,8 +5170,10 @@ extension ManagedPlatformWallet {
     /// this wallet's live state.
     ///
     /// Convenient for UI layers that track identities by ID and don't
-    /// hold a live `ManagedIdentity` handle. Returns `nil` when the
-    /// identity has no cached profile; throws `.notFound`, with a
+    /// hold a live `ManagedIdentity` handle. A loaded wallet holds the
+    /// profile it stored last, before any sync. Returns `nil` when the
+    /// identity has no cached profile, which until a sync has read it does
+    /// not say that it has none; throws `.notFound`, with a
     /// message naming the identity, when the wallet doesn't hold it.
     ///
     /// Sync, lock-free — call `syncDashPayProfiles()` first when you
@@ -5759,8 +5761,10 @@ extension ManagedPlatformWallet {
     /// Its one step, ``WalletWriteStep/identityCreditTransfer``, holds what
     /// the wait established, or ``WalletWriteAbsentWait/provedByLaterRead``
     /// when the wait returned no verified result (it failed, or the node
-    /// refused the transition on arrival) and proved reads then showed that
-    /// the transfer executed.
+    /// refused the transition on arrival) and a proved block then held this
+    /// call's own transition with result code 0. Only that block shows that
+    /// the transfer executed, so the step never carries
+    /// ``WalletWriteAbsentWait/effectProvedByLaterRead``.
     public func transferCreditsWithWaitResult(
         fromIdentityId: Identifier,
         toIdentityId: Identifier,
@@ -6060,10 +6064,16 @@ extension ManagedPlatformWallet {
     /// withdrawal succeeded. Refuses, fails and succeeds exactly as the plain
     /// call does, pending operation included.
     ///
-    /// Its one step, ``WalletWriteStep/identityCreditWithdrawal``, holds what
-    /// the wait established, or ``WalletWriteAbsentWait/provedByLaterRead``
-    /// when the wait returned no verified result and proved reads then showed
-    /// that the withdrawal executed.
+    /// Its one step, ``WalletWriteStep/identityCreditWithdrawal``, holds
+    /// what the wait established. Where the wait returned no verified result
+    /// and proved reads then showed that the withdrawal executed, it carries
+    /// no wait and one of two reasons, by what those reads showed:
+    /// ``WalletWriteAbsentWait/provedByLaterRead`` where a proved block
+    /// holds this call's own transition with result code 0, and
+    /// ``WalletWriteAbsentWait/effectProvedByLaterRead`` where the nonce it
+    /// signed is used and Platform stores a withdrawal document with its
+    /// amount and script. The second does not tell this call's withdrawal
+    /// from another that leaves the same document.
     public func withdrawCreditsWithWaitResult(
         identityId: Identifier,
         amount: UInt64,
@@ -8589,8 +8599,24 @@ extension ManagedPlatformWallet {
     }
 
     /// ``registerIdentityWithFunding(amountDuffs:accountIndex:identityIndex:identityPubkeys:signer:)``
-    /// with the evidence of its waits (``WalletWriteEvidence``) beside the new
-    /// identity. Refuses, fails and succeeds exactly as the plain call does.
+    /// with the evidence of its waits (``WalletWriteEvidence``) beside the
+    /// new identity. Refuses, fails and succeeds exactly as the plain call
+    /// does.
+    ///
+    /// Its step, ``WalletWriteStep/identityCreate``, holds what the wait for
+    /// the identity create established. Where this call's wait returned no
+    /// verified result and proved reads then showed the registration, it
+    /// carries no wait and one of two reasons, by what those reads showed:
+    /// ``WalletWriteAbsentWait/provedByLaterRead`` where a proved block
+    /// holds this call's own transition with result code 0, and
+    /// ``WalletWriteAbsentWait/effectProvedByLaterRead`` where the reads
+    /// found only its effect, an identity at the lock's id that holds a key
+    /// this call signed. The second does not tell this call's registration
+    /// from another one the same lock paid for. This call builds a new lock,
+    /// so it never takes over an earlier attempt's registration and never
+    /// carries ``WalletWriteAbsentWait/earlierResultAdopted``: only a resume
+    /// of a lock does
+    /// (``resumeIdentityWithAssetLockWithWaitResult(outPointTxid:outPointVout:identityIndex:identityPubkeys:signer:consumeInvitationVoucher:)``).
     public func registerIdentityWithFundingWithWaitResult(
         amountDuffs: UInt64,
         accountIndex: UInt32,
@@ -8729,7 +8755,9 @@ extension ManagedPlatformWallet {
     /// registered identity. When an earlier registration paid by this lock was
     /// sent and executed, that is the identity it registered, and nothing is
     /// signed. While its outcome is not known, this throws
-    /// `PlatformWalletError.pendingOperationInProgress`. While another
+    /// `PlatformWalletError.pendingOperationInProgress`, unless nothing else
+    /// moves that registration: then it is signed again, at its own slot and
+    /// with its own keys, and its identity is returned. While another
     /// registration of the wallet is running and was not sent yet, it throws
     /// `.invalidParameter` with the lock kept.
     ///
@@ -8775,10 +8803,22 @@ extension ManagedPlatformWallet {
     }
 
     /// ``resumeIdentityWithAssetLock(outPointTxid:outPointVout:identityIndex:identityPubkeys:signer:consumeInvitationVoucher:)``
-    /// with the evidence of its waits (``WalletWriteEvidence``) beside the new
-    /// identity: a resume that took over the result of an earlier call says so
-    /// (``WalletWriteAbsentWait/earlierResultAdopted``). Refuses, fails and
-    /// succeeds exactly as the plain call does.
+    /// with the evidence of its waits (``WalletWriteEvidence``) beside the
+    /// new identity. Refuses, fails and succeeds exactly as the plain call
+    /// does.
+    ///
+    /// Its step, ``WalletWriteStep/identityCreate``, holds what the wait for
+    /// the identity create established, or the reason there is none:
+    /// ``WalletWriteAbsentWait/earlierResultAdopted`` where an earlier
+    /// attempt had registered the identity and this call sent nothing; and,
+    /// where this call's wait returned no verified result and proved reads
+    /// then showed the registration,
+    /// ``WalletWriteAbsentWait/provedByLaterRead`` where a proved block
+    /// holds this call's own transition with result code 0, and
+    /// ``WalletWriteAbsentWait/effectProvedByLaterRead`` where the reads
+    /// found only its effect, an identity at the lock's id that holds a key
+    /// this call signed. The second does not tell this call's registration
+    /// from another one the same lock paid for.
     public func resumeIdentityWithAssetLockWithWaitResult(
         outPointTxid: Data,
         outPointVout: UInt32,
@@ -9352,9 +9392,15 @@ extension ManagedPlatformWallet {
 
     /// ``resumeTopUpToRecordedRecipient(outPointTxid:outPointVout:)`` with the
     /// evidence of its waits (``WalletWriteEvidence``) beside the paid
-    /// identity and its balance: a resume that took over the result of an
-    /// earlier call says so (``WalletWriteAbsentWait/earlierResultAdopted``).
-    /// Refuses, fails and succeeds exactly as the plain call does.
+    /// identity and its balance. Refuses, fails and succeeds exactly as the
+    /// plain call does.
+    ///
+    /// Its one step, ``WalletWriteStep/identityTopUp``, holds what the wait
+    /// for the top-up established. A resume takes over no earlier result: a
+    /// lock that is already consumed is refused with
+    /// `PlatformWalletError.assetLockAlreadyConsumed` and hands out no
+    /// evidence, so the step never carries
+    /// ``WalletWriteAbsentWait/earlierResultAdopted``.
     public func resumeTopUpToRecordedRecipientWithWaitResult(
         outPointTxid: Data,
         outPointVout: UInt32

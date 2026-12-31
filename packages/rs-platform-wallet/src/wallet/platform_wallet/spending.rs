@@ -38,6 +38,11 @@ impl PlatformWallet {
     /// lock for its binding check, so a caller must hold neither: a removal queued in between would
     /// deadlock it.
     ///
+    /// Refused with [`PlatformWalletError::ShieldedTransferUnresolved`], before the seed is used
+    /// or anything is selected, built or sent, while an earlier shielded transfer from this wallet
+    /// has no known outcome or another one is being sent
+    /// ([`shielded_transfer_hold`](Self::shielded_transfer_hold)).
+    ///
     /// [`PlatformWalletError::RefusedBeforeDispatch`]: match the diagnostic
     #[allow(clippy::too_many_arguments)]
     pub async fn shielded_transfer_to<P: dpp::shielded::builder::OrchardProver>(
@@ -255,6 +260,12 @@ impl PlatformWallet {
         expected_plan: Option<&[u8; 32]>,
     ) -> WalletResult<Written<[u8; 32]>> {
         let _admission = self.admit_shielded_spend(coordinator).await?;
+        // The amount is looked at first: a zero transfer does not wait for the store, and is
+        // not told that another transfer holds the wallet.
+        ensure_positive_amount(amount).map_err(PlatformWalletError::before_dispatch)?;
+        let _in_flight = self
+            .admit_shielded_transfer(coordinator, recipient_raw_43)
+            .await?;
         let keyset = self.derive_spend_keyset(seed, account).await?;
         self.shielded_transfer_once_claimed(
             coordinator,
@@ -299,6 +310,12 @@ impl PlatformWallet {
         prover: P,
     ) -> WalletResult<Written<[u8; 32]>> {
         let _admission = self.admit_shielded_spend(coordinator).await?;
+        // The amount is looked at first: a zero transfer does not wait for the store, and is
+        // not told that another transfer holds the wallet.
+        ensure_positive_amount(amount).map_err(PlatformWalletError::before_dispatch)?;
+        let _in_flight = self
+            .admit_shielded_transfer(coordinator, recipient_raw_43)
+            .await?;
         self.check_spend_keyset(keyset, account).await?;
         self.shielded_transfer_once_claimed(
             coordinator,
@@ -717,12 +734,75 @@ impl PlatformWallet {
         let _config = self.shielded().config.lock().await;
         self.ensure_shielded_bound_on(coordinator)?;
         let keyset = self.derive_spend_keyset(seed, account).await?;
+        self.token_transfer_admitted(
+            coordinator,
+            &keyset,
+            account,
+            data_contract_id,
+            token_contract_position,
+            recipient,
+            amount,
+            prover,
+        )
+        .await
+    }
+
+    /// [`shielded_token_transfer`](Self::shielded_token_transfer) with the spend authority
+    /// supplied as `account`'s full `OrchardKeySet` instead of the wallet seed, checked before
+    /// anything is parsed, built, reserved or sent, as in
+    /// [`shielded_transfer_to_with_keyset`](Self::shielded_transfer_to_with_keyset).
+    ///
+    /// The call takes the wallet generation's lifecycle gate and the shielded configuration lock
+    /// itself and holds both until it returns, so a caller must hold neither.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn shielded_token_transfer_with_keyset<P: OrchardProver>(
+        &self,
+        coordinator: &Arc<NetworkShieldedCoordinator>,
+        keyset: &OrchardKeySet,
+        account: u32,
+        data_contract_id: &Identifier,
+        token_contract_position: TokenContractPosition,
+        recipient: &OrchardAddress,
+        amount: TokenAmount,
+        prover: P,
+    ) -> WalletResult<Written<ShieldedTokenSpendOutcome>> {
+        let _lifecycle = self.admit_current_generation().await?;
+        let _config = self.shielded().config.lock().await;
+        self.ensure_shielded_bound_on(coordinator)?;
+        self.check_spend_keyset(keyset, account).await?;
+        self.token_transfer_admitted(
+            coordinator,
+            keyset,
+            account,
+            data_contract_id,
+            token_contract_position,
+            recipient,
+            amount,
+            prover,
+        )
+        .await
+    }
+
+    /// The token transfer of `account`'s notes with `keyset`, already checked, while the caller
+    /// holds the spend's admission and the shielded configuration lock.
+    #[allow(clippy::too_many_arguments)]
+    async fn token_transfer_admitted<P: OrchardProver>(
+        &self,
+        coordinator: &Arc<NetworkShieldedCoordinator>,
+        keyset: &OrchardKeySet,
+        account: u32,
+        data_contract_id: &Identifier,
+        token_contract_position: TokenContractPosition,
+        recipient: &OrchardAddress,
+        amount: TokenAmount,
+        prover: P,
+    ) -> WalletResult<Written<ShieldedTokenSpendOutcome>> {
         token_pool_spend(
             &self.core().sdk,
             coordinator.store(),
             Some(self.persister()),
             self.wallet_id(),
-            &keyset,
+            keyset,
             account,
             *data_contract_id,
             token_contract_position,

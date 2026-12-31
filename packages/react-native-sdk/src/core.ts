@@ -317,9 +317,12 @@ export function searchNames(
 // ---------------------------------------------------------------------------
 
 /**
- * The cached profile of one of the wallet's own identities, or `null` when it
- * has none. A local read. The DashPay sync fills and refreshes the cache, and
- * it does not run by itself: see {@link startDashPaySync}.
+ * The cached profile of one of the wallet's own identities, or `null` when none
+ * is cached. A local read. {@link loadWallets} brings back the last known
+ * profile, and the DashPay sync fills and refreshes the cache; it does not run
+ * by itself: see {@link startDashPaySync}. Until a sync has read it, `null` does
+ * not say that the identity has no profile: {@link fetchProfile} asks Platform,
+ * and says what its own `null` means.
  * iOS: `ManagedPlatformWallet.getDashPayProfile(identityId:)`, which rejects for
  * an identity the wallet does not hold. Android: `dashpay.getProfile(identityId)`,
  * which resolves `null` for it.
@@ -334,8 +337,8 @@ export function getOwnProfile(
 
 /**
  * The cached profile of a contact of `ownerIdentityId`, or `null` when none
- * is cached. A local read; the DashPay sync ({@link startDashPaySync}) fills
- * the cache.
+ * is cached. A local read; {@link loadWallets} brings back the last known
+ * profile, and the DashPay sync ({@link startDashPaySync}) refreshes it.
  * iOS: `ManagedPlatformWallet.getContactProfile(ownerIdentityId:contactIdentityId:)`.
  * Android: `dashpay.getContactProfile(ownerIdentityId, contactIdentityId)`.
  */
@@ -598,7 +601,10 @@ export function sendShieldedTipWithWaitResult(
 
 /**
  * Pays a shielded address from one of the wallet's shielded accounts. Reads
- * the stored mnemonic.
+ * the stored mnemonic. Refused with wallet code 133
+ * (`SHIELDED_TRANSFER_UNRESOLVED_ERROR_CODE`) and nothing sent while an
+ * earlier shielded transfer from the wallet is not settled:
+ * {@link shieldedTransferHold} lists what holds the wallet.
  * iOS: `shieldedTransfer(walletId:resolver:account:recipientRaw43:amount:memo:)`.
  * Android: `shieldedTransfer(walletId, recipientRaw43, amount, account, memo)`.
  */
@@ -665,7 +671,12 @@ export function shieldFromIdentity(managerId: ManagerId, args: ShieldFromIdentit
 /**
  * {@link shieldFromIdentity}, returning the identity's proven balance after
  * the debit with the evidence of the shield's wait (one step,
- * `shield_from_identity`, always `waited`). A shield spends no notes. A
+ * `shield_from_identity`). It is `waited`, or, when the wait returned no
+ * verified result, `absent` with what proved reads then showed:
+ * `provedByLaterRead` where a proved block holds this call's own shield, with
+ * result code 0, and `effectProvedByLaterRead` where the nonce it signed is
+ * used and the pool records the nullifiers of its bundle as spent, which shows
+ * the effect and not which transition caused it. A shield spends no notes. A
  * rejection with `delivery: 'maybeSent'` may still execute and leaves the
  * identity's debit to reconcile, which a sync may not do: read
  * {@link shieldedIdentityDebitRecoveryRecords} before shielding again.

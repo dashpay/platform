@@ -466,14 +466,12 @@ export interface PostQuantumDiscovery {
    * after a complete search, and on a network without the address type, where
    * no credit can be at such an address. While it is false, and after a
    * rejection, tell the user that the balance may be missing credits. It
-   * speaks only for the key type searched and those the wallet already holds
-   * addresses of.
+   * speaks for every key type a post-quantum address may use.
    */
   showsEveryCredit: boolean;
   /**
    * Whether every address was found and looked at (`end` is `complete`), of
-   * the key type searched and those the wallet already holds addresses of.
-   * When false, search again later.
+   * every key type. When false, search again later.
    */
   isComplete: boolean;
 }
@@ -1126,10 +1124,10 @@ export function derivePostQuantumAddresses(
  * wallet. Do not loop over it, or over {@link derivePostQuantumAddresses} and
  * a sync.
  *
- * A search covers the key type it is asked for and every one the wallet
- * already holds addresses of; a restored wallet holds only the default one. A
- * host that hands out addresses of another key type calls this for that one
- * too.
+ * A search covers every key type a post-quantum address may use, not only
+ * `options.keyType`. Once per wallet Rust looks at the first addresses of the
+ * key types the wallet does not hold, which reads the mnemonic, and keeps a
+ * key type that was used.
  *
  * Only {@link PostQuantumDiscovery.isComplete} says that every address was
  * found, and {@link PostQuantumDiscovery.showsEveryCredit} whether the

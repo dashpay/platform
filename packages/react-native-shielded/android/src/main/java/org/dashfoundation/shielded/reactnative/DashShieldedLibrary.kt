@@ -60,6 +60,22 @@ internal object DashShieldedLibrary {
         mnemonicSeed: String,
     ): Array<String?>
 
+    @JvmStatic external fun transferHold(host: Long, alias: String): Array<String?>
+
+    @JvmStatic external fun releaseTransferHold(
+        host: Long,
+        alias: String,
+        account: Long,
+        txid: String,
+        acknowledgePossibleExecution: Boolean,
+    ): Array<String?>
+
+    @JvmStatic external fun releaseUnreadableTransferHold(
+        host: Long,
+        alias: String,
+        acknowledgePossibleExecution: Boolean,
+    ): Array<String?>
+
     @JvmStatic external fun unshield(
         host: Long,
         alias: String,

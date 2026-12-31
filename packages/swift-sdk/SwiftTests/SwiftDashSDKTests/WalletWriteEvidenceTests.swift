@@ -61,6 +61,7 @@ final class WalletWriteEvidenceTests: XCTestCase {
 
     private static let adopted = #"{"type": "earlier_result_adopted", "tag": 0}"#
     private static let readLater = #"{"type": "proved_by_later_read", "tag": 1}"#
+    private static let effectReadLater = #"{"type": "effect_proved_by_later_read", "tag": 2}"#
 
     private static func evidenceJSON(_ steps: String...) -> String {
         evidenceJSON(steps)
@@ -87,8 +88,9 @@ final class WalletWriteEvidenceTests: XCTestCase {
     }
 
     /// A credit transfer and a withdrawal whose wait returned no verified
-    /// result, proved afterwards to have executed, and a create that took
-    /// over an earlier call's result.
+    /// result, proved afterwards by a block that holds their transition, an
+    /// identity create from the pool whose effect a later read proved, and a
+    /// create that took over an earlier call's result.
     func testShouldReadEachReasonAStepHasNoWait() throws {
         XCTAssertEqual(
             try WalletWriteEvidence.decode(json: Self.evidenceJSON(Self.absentStep("identity_create", Self.adopted))),
@@ -108,6 +110,32 @@ final class WalletWriteEvidenceTests: XCTestCase {
             WalletWriteStepEvidence(step: .identityCreditTransfer, wait: .absent(.provedByLaterRead)),
         ]))
         XCTAssertNil(transfer.waitEvidence(for: .identityCreditTransfer), "the step succeeded with no wait")
+
+        let created = try WalletWriteEvidence.decode(json: Self.evidenceJSON(
+            Self.absentStep("identity_create_from_shielded_pool", Self.effectReadLater)))
+        XCTAssertEqual(created, WalletWriteEvidence(steps: [
+            WalletWriteStepEvidence(step: .identityCreateFromShieldedPool, wait: .absent(.effectProvedByLaterRead)),
+        ]))
+        XCTAssertNil(created.waitEvidence(for: .identityCreateFromShieldedPool), "the step succeeded with no wait")
+    }
+
+    /// Every reason Rust's `AbsentWait` writes, by its `name` and `tag`
+    /// (`rs-platform-wallet/src/write_evidence.rs`). A reason Rust adds is
+    /// added here, with the next tag, and gets a case of its own.
+    private static let everyAbsentReason: [(name: String, tag: UInt16, reason: WalletWriteAbsentWait)] = [
+        ("earlier_result_adopted", 0, .earlierResultAdopted),
+        ("proved_by_later_read", 1, .provedByLaterRead),
+        ("effect_proved_by_later_read", 2, .effectProvedByLaterRead),
+    ]
+
+    func testShouldReadEveryReasonRustWritesAsItsOwnCase() throws {
+        for entry in Self.everyAbsentReason {
+            let json = #"{"type": "\#(entry.name)", "tag": \#(entry.tag)}"#
+            let evidence = try WalletWriteEvidence.decode(json: Self.evidenceJSON(Self.absentStep("shield", json)))
+            XCTAssertEqual(evidence.steps, [WalletWriteStepEvidence(step: .shield, wait: .absent(entry.reason))], entry.name)
+        }
+        // The two reasons a later read gives are told apart.
+        XCTAssertNotEqual(WalletWriteAbsentWait.provedByLaterRead, .effectProvedByLaterRead)
     }
 
     func testShouldKeepTheStepsInTheOrderTheyWereSent() throws {
@@ -287,8 +315,8 @@ final class WalletWriteEvidenceTests: XCTestCase {
         XCTAssertEqual(adopted.waitEvidence(for: .dpnsDomain), Self.wait)
     }
 
-    /// An app transition whose wait returned no verified result, proved by
-    /// reads afterwards to have executed.
+    /// An app transition whose wait returned no verified result, proved
+    /// afterwards by a block that holds exactly its bytes.
     func testShouldReadAnAppTransitionProvedByALaterRead() throws {
         let evidence = try WalletWriteEvidence.decode(json: Self.evidenceJSON(
             Self.absentStep("app_transition", Self.readLater)))
@@ -300,17 +328,27 @@ final class WalletWriteEvidenceTests: XCTestCase {
 
     func testShouldKeepAnAbsentReasonThisVersionDoesNotKnow() throws {
         let evidence = try WalletWriteEvidence.decode(json: Self.evidenceJSON(
-            Self.absentStep("identity_credit_transfer", #"{"type": "proved_by_receipt", "tag": 2, "height": 9}"#),
+            Self.absentStep("identity_credit_transfer", #"{"type": "proved_by_receipt", "tag": 3, "height": 9}"#),
             // A known name under a tag it never had is not that reason.
-            Self.absentStep("identity_credit_transfer_to_addresses", #"{"type": "earlier_result_adopted", "tag": 7}"#)))
+            Self.absentStep("identity_credit_transfer_to_addresses", #"{"type": "earlier_result_adopted", "tag": 7}"#),
+            // Nor is another name under a known tag, or a known name under
+            // another reason's tag.
+            Self.absentStep("shield", #"{"type": "proved_by_receipt", "tag": 2}"#),
+            Self.absentStep("shield_from_identity", #"{"type": "effect_proved_by_later_read", "tag": 1}"#)))
 
         XCTAssertEqual(evidence.steps, [
             WalletWriteStepEvidence(
                 step: .identityCreditTransfer,
-                wait: .absent(.other(BatchOtherValue(type: "proved_by_receipt", tag: 2, fields: ["height": 9])))),
+                wait: .absent(.other(BatchOtherValue(type: "proved_by_receipt", tag: 3, fields: ["height": 9])))),
             WalletWriteStepEvidence(
                 step: .identityCreditTransferToAddresses,
                 wait: .absent(.other(BatchOtherValue(type: "earlier_result_adopted", tag: 7, fields: [:])))),
+            WalletWriteStepEvidence(
+                step: .shield,
+                wait: .absent(.other(BatchOtherValue(type: "proved_by_receipt", tag: 2, fields: [:])))),
+            WalletWriteStepEvidence(
+                step: .shieldFromIdentity,
+                wait: .absent(.other(BatchOtherValue(type: "effect_proved_by_later_read", tag: 1, fields: [:])))),
         ])
     }
 

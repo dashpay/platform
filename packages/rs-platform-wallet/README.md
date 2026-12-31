@@ -41,12 +41,29 @@ The contracts are on the types they bind. These rules span more than one type:
   the same request executes meanwhile, this one is refused with
   `EarlierOperationExecuted`, so a payment asked for twice at once goes out
   once. A binding begins the call before it asks the host for anything.
+- **A shield's record closes only over a settled activity row.** The record of
+  a shield from Platform addresses or from an identity names the shielded
+  account whose row shows it. An outcome no scan shows (it failed, or nothing
+  tells what became of it) is written to that row first. While that account is
+  not bound the record stays open, "stop retrying" included, and what the
+  shield spends stays held, so a host that binds a wallet again binds all the
+  accounts it bound before. The record stays open too while the host refuses the
+  row: every later look hands the row over again, and the first one the host
+  takes closes the record. A shield that executed never waits for the account:
+  without it only the fee is missing from the row, which is written from the
+  block result before the balances are. A shield that was never sent has its row
+  failed before its record is withdrawn (`OperationKind::retract`).
 - **A registration from an asset lock settles itself.** Once its lock is proved,
   `PlatformWallet::register_identity_with_funding` records the signed bytes
   before it sends them. Until proved reads show the outcome, after a restart
   too, the record stays open, and the wallet sends no other registration from an
   asset lock (`PendingOperationInProgress`). The identity is then taken in with
-  no call from the host; resuming the lock returns it. Before the record, one
+  no call from the host; resuming the lock returns it. A registration refused
+  for its proof is signed again in the same record, over the same lock and for
+  the same slot: by its own call, or by a resume of the lock once a node refused
+  it, once the wallet has stopped sending it, or while no node is known to have
+  taken its InstantSend proof. No other attempt is sent after one is proved to
+  have been charged to the lock. Before the record, one
   call at a time: from its look at the earlier registrations to its own record,
   a new registration, a resume or an invitation taken back holds the wallet's
   one turn (`Outbox::try_admit`). Another one is refused rather than queued, as
@@ -68,8 +85,10 @@ The contracts are on the types they bind. These rules span more than one type:
   restored and when it is unlocked, a host calls
   `PlatformAddressSyncManager::discover_p2pqkh_addresses` once. It reads the
   seed only when an address is missing and repeats derive and pass until none
-  is. Only `P2pqkhDiscoveryEnd::Complete` says that the credits shown are all of
-  them. A host runs no loop of its own over `derive_p2pqkh_addresses`. It makes
+  is. The first search also looks at the first addresses of the key types the
+  wallet does not hold, keeps a key type that was used, and of an unused one
+  keeps the first address, which the balance passes watch from then on. Only
+  `P2pqkhDiscoveryEnd::Complete` says that the credits shown are all of them. A host runs no loop of its own over `derive_p2pqkh_addresses`. It makes
   the `P2pqkhDiscoveryStop` before it starts the search and stops it when the
   wallet is locked.
 - **Core payments spend only final coins**, confirmed or InstantSend-locked,
@@ -112,6 +131,17 @@ The contracts are on the types they bind. These rules span more than one type:
   `IdentityWallet::sync_private_contact_requests_v2` has run in this process: a
   restored wallet does not know what it sent. Ask
   `IdentityWallet::contact_request_route` which kind to send.
+- **One judgement of a contact, for the sends and for the host.** Every send of a contact request, of any
+  type, is refused by `refuse_unsettled_request` and `are_requests_read`
+  (`identity/network/contact_request_standing.rs`), and `PlatformWallet::latest_contact_requests` answers
+  a host by the same two. It works in every build, also without a shielded store, and
+  `latest_contact_requests_with` answers for a list at once. A host keeps no hold of its own beside it,
+  and a new reason to refuse such a send goes there, not into one send.
+- **A payment for a key exchange, or for a request under one, leaves its record or its block.**
+  `ShieldedStore::note_key_exchange_settled` keeps the block it settled in before the saved record is
+  dropped. The payment and the shielded scan call it with the exact block. Any other drop of such a
+  record keeps the block of the latest scan, in the write that drops it. So no restart in between lets a
+  second payment through.
 - **A contact code belongs to the identity that showed it.** Showing one for requests through a key
   exchange records it in the shielded store of this device. `DashPayView::requests_from_contact_code`
   tells the pending requests that came from a recorded code, for a host to show them first. They wait
@@ -176,6 +206,40 @@ The contracts are on the types they bind. These rules span more than one type:
   more: never that nothing was sent, and not that any call waited for the
   request. A batch hands out the evidence of its one wait in its own form
   (`StateTransitionWaitResult`).
+- **A shielded transfer of unknown outcome holds its wallet.** A shielded
+  transfer saves its recovery record before its first broadcast, and the record
+  stays until a proof settles it: a scan reads the transfer's own action, a scan
+  reads another transaction spending one of its notes, its anchor is proven
+  pruned, or it never left the wallet. While the record is on file the wallet
+  refuses another shielded transfer, whoever it pays, and refuses a payment
+  into the pool (from Platform addresses, an identity or a Core asset lock)
+  that pays the address the open transfer pays. Both fail with
+  `ShieldedTransferUnresolved`, before anything is selected, built or sent. A
+  payment into the pool for an address of the wallet itself, and a resume of an
+  asset lock whose own row names the recipient, go through. A saved spend that does not
+  read back holds the wallet as a transfer that pays anyone. The hold is read
+  from the saved records and has no state of its own, so a restart restores it;
+  a host reads it with `PlatformWallet::shielded_transfer_hold` and keeps no
+  copy. Shielded tips keep their own rule, by recipient.
+- **Two things end that hold.** The wallet's proof does, by itself: the record
+  goes when the transfer is seen executed or is proven unable to execute. So
+  does the user's release (`release_shielded_transfer_hold`), which takes the
+  user's acknowledgement that the transfer may have executed or may still, and
+  cancels nothing: the record and the reservations of its notes stay until the
+  proof arrives, no sync sends the transfer again, and its history row reads
+  unknown until then. A saved spend that does not read back has no proof to
+  wait for, so only `release_unreadable_shielded_transfer_hold` ends its hold.
+  Nothing else ends it: not a balance, not a restart, not the wallet's removal.
+- **Removing a wallet keeps its open shielded transfers.** A removal does not
+  cancel a transfer that may have been sent, so its record stays in the shielded
+  store under the wallet's id, with the reservations of the notes it spends;
+  so does one that may be such a transfer and does not read back, until the user
+  releases it. Every other shielded record of the wallet goes. A wallet added again under
+  that id is held by it. Its first bind is not refused for the paying account,
+  which it may not know yet; once that account is bound, a sync settles the
+  transfer as any other. While the account is not registered, a sync pass,
+  which runs with no wallet registered too, drops the record once its anchor
+  is proven pruned: the transfer can then never execute.
 - **Shut down before releasing callbacks.** Await
   `PlatformWalletManager::shutdown` and check `all_clean()`. Dropping the
   manager requests cancellation and does not wait. After a timeout, call it

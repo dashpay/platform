@@ -17,6 +17,7 @@ use super::*;
 use crate::broadcast_outcome::BroadcastDelivery;
 use crate::outbox::crash_point::Stage;
 use crate::outbox::kind::OperationKind;
+use crate::outbox::now;
 use crate::outbox::policy::ResumePolicy;
 use crate::outbox::record::{CannotLandReason, DispatchState, Gate, OperationSummary};
 use crate::outbox::resolve::{Resolution, ATTRIBUTION_WINDOW};
@@ -36,12 +37,12 @@ use crate::wallet::platform_wallet::address_spend::fixture::{
     NONCE_ON_PLATFORM,
 };
 use crate::wallet::platform_wallet::recorded_shield::fixture::{
-    activity_rows, expect_nullifiers, recipients, statuses_given, timed_out, unproved_actions,
-    SEED, SHIELDED_ACCOUNT,
+    activity_rows, expect_nullifiers, recipients, rows_on_disk, statuses_given, timed_out,
+    unproved_actions, OTHER_SHIELDED_ACCOUNT, SEED, SHIELDED_ACCOUNT,
 };
 use crate::wallet::shielded::viewing_key_bind_tests::coordinator_at;
 use crate::wallet::shielded::{ShieldedActivityEntry, ShieldedActivityStatus};
-use crate::write_evidence::{AbsentWait, WriteEvidence};
+use crate::write_evidence::{AbsentWait, WriteEvidence, WriteStep};
 
 /// The wallet of [`SpendFixture`], bound on a shielded coordinator and holding the credits of its
 /// two inputs.
@@ -79,17 +80,22 @@ impl Fixture {
         sdk.mock_verified_protocol_version(version.protocol_version)
             .unwrap();
         let spend = SpendFixture::stored_by(sdk, Arc::new(host), operations).await;
-        spend
-            .wallet
-            .bind_shielded(&SEED, &[SHIELDED_ACCOUNT], &coordinator)
-            .await
-            .unwrap();
-        spend.store.clear_stored();
-        Self {
+        let fixture = Self {
             spend,
             coordinator,
             _dir: dir,
-        }
+        };
+        fixture.bind_account(SHIELDED_ACCOUNT).await;
+        fixture
+    }
+
+    /// The wallet with the shielded account `account` bound, and no other ordinary one.
+    async fn bind_account(&self, account: u32) {
+        self.wallet()
+            .bind_shielded(&SEED, &[account], &self.coordinator)
+            .await
+            .unwrap();
+        self.spend.store.clear_stored();
     }
 
     async fn hold_the_inputs(&self) {
@@ -133,6 +139,7 @@ impl Fixture {
         self.wallet()
             .begin_address_spend(AddressSpend::Shield(AddressShield {
                 account_index: ACCOUNT,
+                shielded_account: Some(SHIELDED_ACCOUNT),
             }))
             .expect("begun")
     }
@@ -145,7 +152,7 @@ impl Fixture {
     ) -> WalletResult<StateTransition> {
         ShieldTransition::try_from_bundle_with_signer(
             unsigned.inputs,
-            unproved_actions(recipient, AMOUNT),
+            unproved_actions(SHIELDED_ACCOUNT, recipient, AMOUNT),
             AMOUNT,
             [7; 32],
             vec![8; 7_000],
@@ -251,7 +258,7 @@ impl Fixture {
     }
 
     async fn rows(&self) -> Vec<ShieldedActivityEntry> {
-        activity_rows(&self.coordinator, self.wallet()).await
+        activity_rows(&self.coordinator, self.wallet(), SHIELDED_ACCOUNT).await
     }
 
     /// The status of the account's one activity row.
@@ -297,23 +304,47 @@ fn assert_in_progress(refused: &PlatformWalletError, earlier: &PendingOperation)
 }
 
 #[test]
-fn should_store_a_shield_as_its_account_under_its_own_tag() {
+fn should_store_a_shield_as_its_accounts_under_its_own_tag() {
     let kind = OperationKind::ShieldFromAddresses(AddressShield {
         account_index: 0x0102_0304,
+        shielded_account: Some(0x0506_0708),
     });
 
     assert_eq!(kind.tag(), 21);
-    assert_eq!(kind.payload(), [1, 4, 3, 2, 1]);
+    assert_eq!(kind.payload(), [2, 4, 3, 2, 1, 8, 7, 6, 5]);
     assert_eq!(OperationKind::decode(21, &kind.payload()), Some(kind));
     // A payload of another version or length is one this build cannot read.
     for unreadable in [
-        &[2, 4, 3, 2, 1][..],
+        &[3, 4, 3, 2, 1, 8, 7, 6, 5][..],
+        &[2, 4, 3, 2, 1, 8, 7, 6],
+        &[2, 4, 3, 2, 1, 8, 7, 6, 5, 0],
+        &[2, 4, 3, 2, 1],
+        &[2, 4, 3, 2],
+        &[2],
         &[1, 4, 3, 2],
         &[1, 4, 3, 2, 1, 0],
         &[],
     ] {
         assert_eq!(OperationKind::decode(21, unreadable), None);
     }
+}
+
+/// The payload an earlier build wrote names no shielded account. It reads as such, and goes back
+/// into the store as it was.
+#[test]
+fn should_read_a_shield_an_earlier_build_stored_and_write_it_back_unchanged() {
+    let stored = [1, 4, 3, 2, 1];
+
+    let kind = OperationKind::decode(21, &stored);
+
+    assert_eq!(
+        kind,
+        Some(OperationKind::ShieldFromAddresses(AddressShield {
+            account_index: 0x0102_0304,
+            shielded_account: None,
+        }))
+    );
+    assert_eq!(kind.unwrap().payload(), stored);
 }
 
 /// A shield that was sent and not confirmed stays recorded with the exact bytes it signed, and
@@ -327,6 +358,7 @@ async fn should_keep_an_unconfirmed_shield_recorded_with_its_signed_bytes() {
 
         let shield = AddressShield {
             account_index: ACCOUNT,
+            shielded_account: Some(SHIELDED_ACCOUNT),
         };
         assert_eq!(record.kind, OperationKind::ShieldFromAddresses(shield));
         assert_eq!(record.intent_key, AddressSpend::Shield(shield).intent_key());
@@ -478,6 +510,7 @@ async fn should_hold_its_account_and_its_address_while_it_may_execute() {
 
     let of_another_account = AddressSpend::Shield(AddressShield {
         account_index: ACCOUNT + 1,
+        shielded_account: Some(SHIELDED_ACCOUNT),
     });
     fixture
         .wallet()
@@ -613,15 +646,16 @@ async fn should_refuse_a_begun_shield_that_another_overtook() {
 }
 
 /// A proved block holding the shield closes it over the proved balance of its address, though its
-/// result wait established nothing, which the evidence says. The row waits for the scan, which
-/// confirms it with the note's height.
+/// result wait established nothing, which the evidence says. The row gets the fee and waits for the
+/// scan, which confirms it with the note's height.
 #[tokio::test(flavor = "multi_thread")]
 async fn should_succeed_when_a_proved_block_holds_the_shield() {
     let mut fixture = Fixture::new().await;
     fixture.spend.expect_input_after().await;
+    let reads = ScriptedReads::in_block(0, 0).charging(123);
 
     let shielded = fixture
-        .shield(None, &ScriptedReads::in_block(0, 0), timed_out())
+        .shield(None, &reads, timed_out())
         .await
         .expect("the shield executed");
 
@@ -631,12 +665,48 @@ async fn should_succeed_when_a_proved_block_holds_the_shield() {
     );
     assert_eq!(fixture.spend.credits().await, FUNDS_AFTER + FUNDS);
     assert!(fixture.wallet().open_operations().is_empty());
-    assert_eq!(fixture.row_status().await, ShieldedActivityStatus::Pending);
-    assert_eq!(fixture.host_statuses(), [ShieldedActivityStatus::Pending]);
+    assert_eq!(fixture.rows().await[0].fee, Some(123));
+    assert_eq!(
+        fixture.host_statuses(),
+        [ShieldedActivityStatus::Pending; 2],
+        "as it is sent, and with its fee"
+    );
+}
+
+/// The result wait established nothing and no block is found to hold the shield: its nonces are
+/// used and the pool records the nullifiers of its bundle, which is its effect in proved state.
+/// The shield succeeds, and its evidence names the reason for an effect that is proved, not
+/// the one for a transition a proved block holds.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_say_a_later_read_proved_the_effect_of_a_shield_its_nullifiers_show() {
+    let mut fixture = Fixture::new().await;
+    fixture.spend.expect_input_after().await;
+    let mut platform = fixture.spend.sdk.clone();
+
+    let shielded = fixture
+        .shield_awaited(
+            None,
+            &ScriptedReads::answering(consumed_by(0)),
+            timed_out(),
+            async || {
+                let sent = fixture.wallet().pending_operation();
+                let (actions, _) = signed_shield(&sent).expect("the stored bytes are the shield");
+                expect_nullifiers(&mut platform, &actions, [true, true]).await;
+            },
+        )
+        .await
+        .expect("the shield executed");
+
+    assert_eq!(
+        shielded.evidence,
+        WriteEvidence::absent(WriteStep::Shield, AbsentWait::EffectProvedByLaterRead)
+    );
+    assert_eq!(fixture.spend.credits().await, FUNDS_AFTER + FUNDS);
+    assert!(fixture.wallet().open_operations().is_empty());
 }
 
 /// The receipt of the result wait proves that the shield executed and what it was charged: the
-/// row gets the fee, and the caller the whole wait.
+/// row gets the fee, and the caller the whole wait. Nothing is looked up for it.
 #[tokio::test(flavor = "multi_thread")]
 async fn should_give_the_row_the_fee_the_receipt_of_the_result_wait_proves() {
     let mut fixture = Fixture::new().await;
@@ -650,13 +720,10 @@ async fn should_give_the_row_the_fee_the_receipt_of_the_result_wait_proves() {
         });
         WaitedResult { result, wait }
     };
+    let reads = ScriptedReads::unreachable();
 
     let shielded = fixture
-        .shield(
-            None,
-            &ScriptedReads::unreachable(),
-            SpendAnswer::Waited(Ok(answered())),
-        )
+        .shield(None, &reads, SpendAnswer::Waited(Ok(answered())))
         .await
         .expect("the shield executed");
 
@@ -667,8 +734,71 @@ async fn should_give_the_row_the_fee_the_receipt_of_the_result_wait_proves() {
     let rows = fixture.rows().await;
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].fee, Some(123));
+    assert_eq!(reads.looked_up(), 0);
     assert_eq!(fixture.spend.credits().await, FUNDS_AFTER + FUNDS);
     assert!(fixture.wallet().open_operations().is_empty());
+}
+
+/// The result wait told nothing, and a later look proves that the shield executed: its row gets the
+/// fee the block charged. A look that proves it by the shield's nullifiers looks the block result up
+/// once more for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_give_the_row_its_fee_when_a_later_look_proves_the_shield_executed() {
+    for (case, reads, lookups) in [
+        (
+            "by its block result",
+            ScriptedReads::in_block(0, 0).charging(123),
+            1,
+        ),
+        (
+            "by its nullifiers",
+            ScriptedReads::in_block_seen_late(consumed_by(0), 0, 123),
+            2,
+        ),
+    ] {
+        let mut fixture = Fixture::new().await;
+        let record = fixture.sent(None).await;
+        fixture.expect_nullifiers(&record, [true, true]).await;
+        fixture.spend.expect_input_after().await;
+
+        let resolution = fixture.spend.resolve(&record, &reads).await;
+
+        assert_matches!(
+            resolution,
+            Resolution::Closed(OperationState::Landed { .. }),
+            "{case}"
+        );
+        let rows = fixture.rows().await;
+        assert_eq!(rows.len(), 1, "{case}");
+        assert_eq!(rows[0].fee, Some(123), "{case}");
+        assert_eq!(reads.looked_up(), lookups, "{case}");
+        assert_eq!(
+            rows_on_disk(&fixture.spend.store, fixture.wallet()).last(),
+            Some(&rows[0]),
+            "{case}"
+        );
+    }
+}
+
+/// A shield that executed does not wait for the account of its row: the record closes while that
+/// account is not bound, and only the fee is lost.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_close_an_executed_shield_while_the_account_of_its_row_is_not_bound() {
+    let mut fixture = Fixture::new().await;
+    let record = fixture.sent(None).await;
+    fixture.spend.expect_input_after().await;
+    fixture.bind_account(OTHER_SHIELDED_ACCOUNT).await;
+
+    let resolution = fixture
+        .spend
+        .resolve(&record, &ScriptedReads::in_block(0, 0).charging(123))
+        .await;
+
+    assert_matches!(
+        resolution,
+        Resolution::Closed(OperationState::Landed { .. })
+    );
+    assert!(fixture.host_statuses().is_empty());
 }
 
 /// Before protocol version 16 the result wait brings no receipt, and its proof shows the balances
@@ -925,7 +1055,7 @@ async fn should_keep_an_executed_shield_open_until_its_balance_is_stored() {
         fixture.spend.expect_input_after().await;
         let height = if behind { 8 } else { 9 };
         fixture.spend.sdk.mock().set_response_height(height);
-        let executed = ScriptedReads::in_block(0, 9);
+        let executed = ScriptedReads::in_block(0, 9).charging(123);
         if !behind {
             fixture
                 .spend
@@ -949,7 +1079,40 @@ async fn should_keep_an_executed_shield_open_until_its_balance_is_stored() {
             "read behind the block: {behind}"
         );
         assert_eq!(fixture.spend.credits().await, FUNDS_AFTER + FUNDS);
+        assert_eq!(fixture.rows().await[0].fee, Some(123));
     }
+}
+
+/// The block result proves the fee, and the balances are read from a node behind that block, so the
+/// record stays open. The row has the fee already: the look that closes the record may find no
+/// block result.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_give_the_row_its_fee_before_the_balances_of_the_addresses_are_stored() {
+    let mut fixture = Fixture::new().await;
+    let record = fixture.sent(None).await;
+    fixture.spend.expect_input_after().await;
+    fixture.spend.sdk.mock().set_response_height(8);
+
+    let resolution = fixture
+        .spend
+        .resolve(&record, &ScriptedReads::in_block(0, 9).charging(123))
+        .await;
+
+    assert_matches!(resolution, Resolution::NotApplied { .. });
+    let on_disk = rows_on_disk(&fixture.spend.store, fixture.wallet());
+    assert_eq!(on_disk.last().and_then(|row| row.fee), Some(123));
+
+    fixture.spend.sdk.mock().set_response_height(9);
+    let resolution = fixture
+        .spend
+        .resolve(&record, &ScriptedReads::unreachable())
+        .await;
+
+    assert_matches!(
+        resolution,
+        Resolution::Closed(OperationState::Landed { .. })
+    );
+    assert_eq!(fixture.rows().await[0].fee, Some(123));
 }
 
 /// A shield whose nonces cannot be read, or that is not signed, leaves nothing sent: no record
@@ -1094,6 +1257,97 @@ async fn should_fail_the_row_of_a_shield_whose_dispatch_could_not_be_recorded() 
     }
 }
 
+/// No node was there to take the shield, so it was not sent. The host has its row failed by the time
+/// the record is gone, so a stop at any moment leaves it no pending row that nothing settles.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_fail_the_row_before_it_withdraws_a_shield_that_was_never_delivered() {
+    let operations = ScriptedStore::over(Arc::new(InMemoryOutboxStore::new()));
+    let fixture = Fixture::keeping(Arc::clone(&operations) as _).await;
+    let when_withdrawn = Arc::new(Mutex::new(Vec::new()));
+    let (host, seen) = (
+        Arc::clone(&fixture.spend.store),
+        Arc::clone(&when_withdrawn),
+    );
+    operations.after("withdraw", move |_| {
+        seen.lock().unwrap().push(statuses_given(&host));
+    });
+    fixture.wallet().send_with_no_node_there(|_| ());
+
+    let error = fixture
+        .shield(None, &ScriptedReads::unreachable(), timed_out())
+        .await
+        .unwrap_err();
+
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    assert_eq!(
+        *when_withdrawn.lock().unwrap(),
+        [[
+            ShieldedActivityStatus::Pending,
+            ShieldedActivityStatus::Failed
+        ]]
+    );
+    assert!(fixture.wallet().open_operations().is_empty());
+    assert_eq!(fixture.row_status().await, ShieldedActivityStatus::Failed);
+}
+
+/// The record of a shield that was not sent cannot be withdrawn, so its bytes may be sent later: the
+/// caller is not told that it was not sent. The row reads failed until the scan sees the note, and
+/// has its fee as soon as a block is proved to hold the shield.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_keep_a_failed_row_and_its_record_when_an_unsent_shield_cannot_be_withdrawn() {
+    let operations = ScriptedStore::over(Arc::new(InMemoryOutboxStore::new()));
+    let mut fixture = Fixture::keeping(Arc::clone(&operations) as _).await;
+    fixture.wallet().send_with_no_node_there(|_| ());
+    operations.fail("withdraw");
+
+    let error = fixture
+        .shield(None, &ScriptedReads::unreachable(), timed_out())
+        .await
+        .unwrap_err();
+
+    assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
+    let record = fixture.wallet().pending_operation();
+    assert_eq!(record.state, OperationState::Dispatched);
+    assert_eq!(fixture.row_status().await, ShieldedActivityStatus::Failed);
+
+    fixture.spend.expect_input_after().await;
+    let resolution = fixture
+        .spend
+        .resolve(&record, &ScriptedReads::in_block(0, 0).charging(123))
+        .await;
+
+    assert_matches!(
+        resolution,
+        Resolution::Closed(OperationState::Landed { .. })
+    );
+    assert_eq!(fixture.rows().await[0].fee, Some(123));
+}
+
+/// A rebroadcast ran beside a first send that found no node, and may have delivered the shield: the
+/// record stays, and the row is not failed.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_leave_the_row_pending_when_a_rebroadcast_ran_beside_a_send_that_found_no_node() {
+    let fixture = Fixture::new().await;
+    let store = Arc::clone(fixture.wallet().outbox().store());
+    let wallet_id = fixture.wallet().wallet_id();
+    fixture.wallet().send_with_no_node_there(move |stage| {
+        if stage == Stage::DispatchClaimed {
+            let open = store.open_operations(wallet_id).unwrap();
+            store.note_rebroadcast(open[0].id, now()).unwrap();
+        }
+    });
+
+    let error = fixture
+        .shield(None, &ScriptedReads::unreachable(), timed_out())
+        .await
+        .unwrap_err();
+
+    assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
+    assert_eq!(fixture.wallet().pending_operation().rebroadcasts, 1);
+    assert_eq!(fixture.row_status().await, ShieldedActivityStatus::Pending);
+    assert_eq!(fixture.host_statuses(), [ShieldedActivityStatus::Pending]);
+}
+
 /// A node's refusal is its word, not a proof: the record stays open with its row, and the host is
 /// told that the shield may have been sent and why it was refused.
 #[tokio::test(flavor = "multi_thread")]
@@ -1152,6 +1406,68 @@ async fn should_show_a_shield_the_user_gave_up_on_as_unknown() {
         );
         fixture.sent(recipient).await;
     }
+}
+
+/// While the wallet is bound without the shielded account the row is of, the row is out of reach and
+/// the record waits for it. The user who stops the shield is told which account to bind.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_name_the_account_to_bind_when_a_shield_cannot_be_given_up_on() {
+    let fixture = Fixture::new().await;
+    let record = fixture.sent(None).await;
+    let give_up = async || {
+        fixture
+            .spend
+            .manager
+            .abandon_pending_operation(&fixture.wallet().wallet_id(), record.id.0, true)
+            .await
+    };
+    fixture.bind_account(OTHER_SHIELDED_ACCOUNT).await;
+
+    let refused = give_up().await.unwrap_err();
+
+    assert_matches!(
+        refused,
+        PlatformWalletError::PendingOperationNotAbandoned { reason, .. }
+            if reason
+                == "its shielded account 0 is not loaded; bind that account and stop it again"
+    );
+    assert_eq!(fixture.wallet().open_operations().len(), 1);
+
+    fixture.bind_account(SHIELDED_ACCOUNT).await;
+    give_up().await.expect("given up on");
+
+    assert!(fixture.wallet().open_operations().is_empty());
+}
+
+/// The record of an earlier build does not name the account of its row: the row is looked for in
+/// every bound account that sees the shield, as that build did.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_settle_the_row_of_a_shield_an_earlier_build_recorded() {
+    let fixture = Fixture::new().await;
+    let mut sent = fixture.sent(None).await;
+    sent.kind = OperationKind::ShieldFromAddresses(AddressShield {
+        account_index: ACCOUNT,
+        shielded_account: None,
+    });
+    let id = fixture.wallet().recorded_ago(sent, 0);
+    let record = fixture.wallet().stored_operation(id);
+    assert_eq!(record.kind.payload().first(), Some(&1));
+
+    let resolution = fixture
+        .spend
+        .resolve(
+            &record,
+            &ScriptedReads::answering(TransitionOutcome::CannotExecute(
+                CannotExecuteReason::InputUsed,
+            )),
+        )
+        .await;
+
+    assert_matches!(
+        resolution,
+        Resolution::Closed(OperationState::CannotLand { .. })
+    );
+    assert_eq!(fixture.row_status().await, ShieldedActivityStatus::Failed);
 }
 
 /// On a network with post-quantum addresses that is where the wallet's credits are. The seed signs

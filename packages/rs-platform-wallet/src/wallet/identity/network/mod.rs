@@ -195,10 +195,7 @@ pub(crate) use private_contact_request_v2_send::{
     RequestPlace,
 };
 #[cfg(feature = "shielded")]
-pub use private_contact_request_v2_send::{
-    KeyExchangeRequestIntent, KeyExchangeRequestOutcome, LatestContactRequest,
-    LatestContactRequests, RotationReadiness,
-};
+pub use private_contact_request_v2_send::{KeyExchangeRequestIntent, KeyExchangeRequestOutcome};
 #[cfg(feature = "shielded")]
 pub(crate) use private_contact_requests_v2::PrivateContactRequestV2Source;
 // What a send of DashPay's older request types is asked for, and what it came to.
@@ -211,6 +208,12 @@ pub use contact_request_intent::{
 // Which kind of request an identity sends to a contact.
 mod contact_request_route;
 pub use contact_request_route::ContactRequestRoute;
+// How the requests between the two stand, for the sends and for a host.
+mod contact_request_standing;
+pub(crate) use contact_request_standing::KeyExchangePayments;
+pub use contact_request_standing::{
+    LatestContactRequest, LatestContactRequests, RotationReadiness,
+};
 // The contact requests and contacts those make.
 mod key_exchange_contacts;
 mod payment_handler;

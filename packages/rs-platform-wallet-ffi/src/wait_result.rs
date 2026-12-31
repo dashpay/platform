@@ -95,7 +95,9 @@
 //! holds the write's own transition, and `effect_proved_by_later_read` where only its effect
 //! was recognised in proved state. The two credit transfers, and a transfer and a withdrawal
 //! from Platform addresses, are shown executed by their block alone, so they carry only the
-//! first.
+//! first. A shield, from an identity or from Platform addresses, is also recognised by the
+//! nullifiers of its bundle, a withdrawal by its withdrawal document and a registration by the
+//! identity at its lock's id, so these can carry either.
 //!
 //! A seed pool run (`platform_wallet_manager_shielded_seed_pool_notes`) sends one transition
 //! per batch: its evidence has one `shield_from_asset_lock` step per batch, in the order they

@@ -1177,3 +1177,62 @@ async fn should_fail_a_profile_sync_whose_fetch_failed_and_keep_the_cached_profi
 
     assert_eq!(cached_profile(&wallet, &owner).await, Some(cached));
 }
+
+/// A profile restored at the start that Platform no longer has is cleared by the sync, and the
+/// one the sync finds replaces it.
+#[tokio::test]
+async fn should_replace_a_restored_profile_with_what_the_sync_finds() {
+    let owner = Identifier::from([0x76; 32]);
+    let renamed = profile_document(
+        owner,
+        [("displayName".into(), Value::Text("Bobby".into()))].into(),
+    );
+    for (document, expected) in [(None, None), (Some(renamed), Some(named("Bobby")))] {
+        let sdk = sdk_answering_the_profile_of(owner, document).await;
+        let wallet = wallet_holding(owner, sdk).await;
+        *wallet
+            .wallet_manager()
+            .write()
+            .await
+            .get_wallet_info_mut(&wallet.wallet_id())
+            .unwrap()
+            .identity_manager
+            .managed_identity_mut(&owner)
+            .unwrap()
+            .dashpay_profile_mut() = Some(named("Bob"));
+
+        wallet.test_dashpay().sync_profiles().await.unwrap();
+
+        assert_eq!(cached_profile(&wallet, &owner).await, expected);
+    }
+}
+
+/// A read that proved absence before a confirmed creation and is applied after it: the created
+/// profile stays, in memory and for the store.
+#[tokio::test]
+async fn should_keep_a_profile_created_while_a_sync_was_reading() {
+    let owner = Identifier::from([0x77; 32]);
+    let mut sdk = sdk_answering_the_profile_of(owner, None).await;
+    sdk.mock().set_response_height(10);
+    let wallet = wallet_holding(owner, sdk).await;
+    let created = profile_document(
+        owner,
+        [("displayName".into(), Value::Text("Alice".into()))].into(),
+    );
+    wallet
+        .test_dashpay()
+        .record_own_profile_write(
+            &owner,
+            &created,
+            None,
+            ResponseMetadata {
+                height: 11,
+                ..Default::default()
+            },
+        )
+        .await;
+
+    assert_eq!(wallet.test_dashpay().sync_profiles().await.unwrap(), 0);
+
+    assert_eq!(cached_profile(&wallet, &owner).await, Some(named("Alice")));
+}

@@ -630,6 +630,13 @@ sealed interface StepWait {
 /**
  * Why a successful step of a wallet write carries no evidence of a wait, as Rust names it
  * and tags it (`platform_wallet::AbsentWait::name` and `tag`).
+ *
+ * The two later-read reasons differ in what the read shows: [ProvedByLaterRead] pins this call's
+ * own transition, [EffectProvedByLaterRead] shows only the state it writes. A write picks between
+ * them by how its success was proved. Each write's documentation says which reasons it can return.
+ *
+ * Reasons are added with wallet versions, as steps are. This version reads a reason it does not
+ * know as [Other]; a later version may name it, so match with an `else` branch to keep compiling.
  */
 sealed interface AbsentWait {
     /**
@@ -639,22 +646,19 @@ sealed interface AbsentWait {
     data object EarlierResultAdopted : AbsentWait
 
     /**
-     * This call sent the transition and its wait returned no verified result. Proved reads
-     * made afterwards showed that the transition executed.
-     *
-     * Three writes read less than that. For an identity create from the shielded pool
-     * ([WriteStep.IdentityCreateFromShieldedPool]) the reads found an identity with the derived id
-     * holding every submitted key; that read does not show which transition created the
-     * identity. For a wallet drain or the resume of a funding from an asset lock
-     * ([WriteStep.ShieldFromAssetLock]) a node refused the submission as spending a lock that is
-     * already consumed, and the read proves the lock consumed; it does not say which submission
-     * consumed it, this call's or an earlier attempt's. For an invitation claim
-     * ([WriteStep.IdentityCreate]) a refusal followed a submission of this call whose result is not
-     * known, and the read found the identity at the invitation's id with the submitted keys; it
-     * does not show which claim created it. Whether these cases get a reason of their own is open
-     * (https://github.com/dashpay/platform/issues/8218).
+     * This call sent the transition and its wait returned no verified result. A proved read made
+     * afterwards pins this call's own transition: a proved block holds exactly the bytes this call
+     * sent, with result code 0. It executed, and no other transition can be meant.
      */
     data object ProvedByLaterRead : AbsentWait
+
+    /**
+     * This call sent the transition and its wait returned no verified result. Proved reads made
+     * afterwards show the state the transition writes, and cannot tell this call's transition from
+     * another that writes the same state, such as one from another device with the same seed or
+     * from an earlier attempt. The effect is proved; which transition caused it is not.
+     */
+    data object EffectProvedByLaterRead : AbsentWait
 
     /** A reason this SDK version does not model, with its whole native object. */
     data class Other(val tag: Int, val payload: JsonObject) : AbsentWait

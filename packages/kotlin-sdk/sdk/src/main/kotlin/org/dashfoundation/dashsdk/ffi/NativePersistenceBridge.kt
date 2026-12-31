@@ -1057,6 +1057,17 @@ abstract class NativePersistenceBridge {
     ): Int = 0
 
     /**
+     * The wallet keeps no own DashPay profile for the identity any more
+     * (`IdentityEntryFFI.dashpay_profile_removed`). Descriptor `([B[B)I`.
+     * Follows the identity's upsert in the same round. The stored profile row
+     * must be DELETED, payment addresses included, or a later load hands the
+     * old profile back to the wallet. An upsert that carries no profile is
+     * not a removal, and a removal does not say that Platform holds no profile
+     * document: one with no field the wallet keeps reads the same.
+     */
+    open fun onPersistDashpayProfileRemoval(walletId: ByteArray, identityId: ByteArray): Int = 0
+
+    /**
      * One `ContactProfileRowFFI` delta riding an identity upsert
      * (`IdentityEntryFFI.contact_profiles`). Descriptor
      * `([B[B[BZLjava/lang/String;Ljava/lang/String;Ljava/lang/String;[BZ[BZLjava/lang/String;J[B[B[B)I`.
@@ -1679,6 +1690,23 @@ class WalletRestoreData(
      * number of entries is read as no record.
      */
     @JvmField var dashPayBackfillCovered: ByteArray = ByteArray(0)
+
+    /**
+     * The wallet's own sends that no block holds yet, oldest first. A coin a
+     * mempool transaction spent stays unspent in the store, so [utxos] hands
+     * it back; Rust applies these transactions after the load, which takes
+     * their coins out of the balance and of coin selection again, and then
+     * broadcasts each once more. Rust leaves out a send that can never
+     * confirm, which it finds with the two arrays below. Mirror of the Swift
+     * `buildUnconfirmedOutgoingTxRecordBuffer` slice on `loadWalletList`.
+     */
+    @JvmField var unconfirmedOutgoingTxRecords: Array<UnconfirmedOutgoingTxRecordData> = emptyArray()
+
+    /** The wallet's other unconfirmed transactions, received ones and asset locks too. Never replayed. */
+    @JvmField var unconfirmedRelatedTxRecords: Array<UnconfirmedOutgoingTxRecordData> = emptyArray()
+
+    /** What the store records about the wallet's coins that the transactions of both arrays spend. */
+    @JvmField var unconfirmedInputCoins: Array<UnconfirmedInputCoinData> = emptyArray()
 }
 
 /**
@@ -1835,6 +1863,36 @@ class UnresolvedAssetLockTxRecordData(
 )
 
 /**
+ * One unconfirmed transaction of the wallet — mirror of
+ * `UnconfirmedOutgoingTxRecordFFI`. Rust drops a record whose [txBytes] do
+ * not hash to its [txid].
+ */
+class UnconfirmedOutgoingTxRecordData(
+    /** 32 bytes, wire order. */
+    @JvmField val txid: ByteArray,
+    /** The consensus-encoded transaction. */
+    @JvmField val txBytes: ByteArray,
+    /** Unix seconds. */
+    @JvmField val firstSeen: Long,
+)
+
+/**
+ * The spender the store links to one coin that an unconfirmed transaction
+ * spends — mirror of `UnconfirmedInputCoinFFI`. The values are the row's own;
+ * Rust decides what they mean for the transaction.
+ */
+class UnconfirmedInputCoinData(
+    /** 36 bytes: txid (wire order) + vout LE. */
+    @JvmField val outpoint: ByteArray,
+    /** The transaction linked as the coin's spender, wire order. */
+    @JvmField val spendingTxid: ByteArray,
+    /** That transaction's stored context, as in [UtxoRestoreData.parentContext]. */
+    @JvmField val spenderContext: Int,
+    /** That transaction's stored block height; 0 when none. */
+    @JvmField val spenderBlockHeight: Int,
+)
+
+/**
  * One flat cached platform-address balance row — mirror of
  * `AddressBalanceEntryFFI` (the `#4019` layout with `as_of_height`).
  *
@@ -1921,7 +1979,20 @@ class IdentityRestoreData(
      * avatars before the first profile sweep.
      */
     @JvmField val contactProfiles: Array<ContactProfileRestoreData>,
-)
+) {
+    // A body property, not a constructor parameter, for the same reason as
+    // [WalletRestoreData]'s backfill fields: the class keeps the JVM
+    // constructor it had before the profile was handed back.
+
+    /**
+     * The DashPay profile this identity publishes itself, so that the wallet
+     * knows it before the first DashPay sync, and offline. Null when none is
+     * stored, which does not say that none exists: it may never have been
+     * read. The row is one of [contactProfiles] with the identity's own id;
+     * its check time is not read.
+     */
+    @JvmField var dashpayProfile: ContactProfileRestoreData? = null
+}
 
 /**
  * One flat DashPay payment-history restore row — mirror of

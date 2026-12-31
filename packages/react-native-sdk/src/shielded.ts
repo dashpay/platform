@@ -174,6 +174,57 @@ export interface AbandonShieldedIdentityDebitArgs {
   acknowledgePossibleExecution: boolean;
 }
 
+/**
+ * A shielded transfer whose outcome is not known: it is being sent, or it may
+ * have been sent and no proof of its outcome has arrived. Rust reads it from
+ * the record it saved before sending. A value is `null` when the wallet
+ * cannot read it.
+ */
+export interface UnresolvedShieldedTransfer {
+  /** The shielded account whose notes it spends. */
+  account: number;
+  /** The id of its row in the shielded history: `entryId` of `shieldedActivity`. */
+  activityId: Hex;
+  /** The address it pays. When `null`, the wallet counts the transfer as paying anyone. */
+  recipient: ShieldedAddress | null;
+  amount: Credits | null;
+  fee: Credits | null;
+  /** When the wallet recorded it, in milliseconds since the epoch. */
+  startedAtMs: UInt64String | null;
+  /**
+   * How far the re-broadcasts of it have come: 0 until a shielded sync claimed
+   * the first one. Not a number of sendings: a sync after a long absence sends
+   * once and moves this past every sending it missed.
+   */
+  rebroadcasts: number;
+}
+
+/** What holds a wallet's shielded transfers ({@link shieldedTransferHold}). Show it; keep no record of it. */
+export interface ShieldedTransferHold {
+  /** The transfers on file, ordered by account and history id. */
+  transfers: UnresolvedShieldedTransfer[];
+  /** A saved shielded spend of the wallet does not read back, so what it pays is not known. */
+  unreadable: boolean;
+}
+
+/** Arguments of {@link releaseShieldedTransferHold}. */
+export interface ReleaseShieldedTransferHoldArgs {
+  walletId: WalletId;
+  /** `account` of the {@link UnresolvedShieldedTransfer}. */
+  account: number;
+  /** `activityId` of the {@link UnresolvedShieldedTransfer}. */
+  activityId: Hex;
+  /** The user's acknowledgement that the transfer may have executed, or may still; `false` is refused. */
+  acknowledgePossibleExecution: boolean;
+}
+
+/** Arguments of {@link releaseUnreadableShieldedTransferHold}. */
+export interface ReleaseUnreadableShieldedTransferHoldArgs {
+  walletId: WalletId;
+  /** The user's acknowledgement that what is released may have executed, or may still; `false` is refused. */
+  acknowledgePossibleExecution: boolean;
+}
+
 /** Arguments of {@link shieldedFundFromAssetLock}. */
 export interface ShieldedFundFromAssetLockArgs {
   walletId: WalletId;
@@ -707,14 +758,12 @@ export function shieldedIdentityCreateFromPool(
  * {@link shieldedIdentityCreateFromPool}, returning the new identity's id
  * with the evidence of the create's wait: one step,
  * `identity_create_from_shielded_pool`. It is `waited`, or `absent` with
- * `provedByLaterRead` when the wait returned no result and proved reads then
- * found an identity at the id the create derives holding every submitted key.
- * That read does not show which transition created the identity: the id
+ * `effectProvedByLaterRead` when the wait returned no result and proved reads
+ * then found an identity at the id the create derives holding every submitted
+ * key. That read does not show which transition created the identity: the id
  * commits to the spent notes, so another device with the same seed spending
- * the same notes for the same keys makes the same identity. Whether that case
- * gets a reason of its own is an open decision
- * ({@link https://github.com/dashpay/platform/issues/8218 | #8218}); read the
- * reason as it comes.
+ * the same notes for the same keys makes the same identity. A create never
+ * gives `provedByLaterRead`.
  *
  * A rejection with `delivery: 'maybeSent'` is one of two things, told apart
  * by its wallet `code`, and neither is to be sent again. A create whose
@@ -783,6 +832,70 @@ export function abandonShieldedIdentityDebit(
   args: AbandonShieldedIdentityDebitArgs,
 ): Promise<void> {
   return call(() => NativeDashSdkShielded.abandonShieldedIdentityDebit(managerId, args));
+}
+
+// ---------------------------------------------------------------------------
+// The wallet's hold after a shielded transfer of unknown outcome
+// ---------------------------------------------------------------------------
+
+/**
+ * What holds the wallet's shielded transfers: each one whose outcome is not
+ * known, read from the records the wallet saved before sending them.
+ *
+ * While it lists a transfer, or `unreadable` is `true`, the wallet refuses
+ * another shielded transfer, whoever it pays, and a payment into the pool for
+ * the recipient of a listed transfer (for anyone, when that recipient is
+ * `null` or `unreadable` is `true`). Both reject with wallet code 133
+ * (`SHIELDED_TRANSFER_UNRESOLVED_ERROR_CODE`) and `delivery` `notSent`. A
+ * payment into the pool for an address of the wallet itself is never refused.
+ *
+ * A transfer leaves the list when a shielded sync sees it executed or proves
+ * that it never can, and when the user releases it
+ * ({@link releaseShieldedTransferHold}). A balance, a restart or deleting the
+ * wallet do not end the hold: a wallet added again from its phrase is still
+ * held. Read it again after a shielded sync and after every send.
+ * `shieldedTransferHold(walletId)` in both SDKs.
+ */
+export function shieldedTransferHold(managerId: ManagerId, walletId: WalletId): Promise<ShieldedTransferHold> {
+  return call(() => NativeDashSdkShielded.shieldedTransferHold(managerId, walletId));
+}
+
+/**
+ * Releases the hold of one transfer {@link shieldedTransferHold} lists, on the
+ * user's word. It cancels nothing: the transfer may have executed, or may
+ * still, so a payment made after the release can pay a second time. Run a
+ * shielded sync first, which may settle the transfer with no risk, then ask
+ * the user to acknowledge that; Rust refuses
+ * `acknowledgePossibleExecution: false`. Refused too while a shielded transfer
+ * or a tip from the wallet is being sent. A transfer that is settled already
+ * is no error. Its row in the shielded history stays unknown until a sync
+ * settles it.
+ * iOS: `releaseShieldedTransferHold(walletId:accountIndex:activityId:acknowledgePossibleExecution:)`.
+ * Android: `releaseShieldedTransferHold(walletId, accountIndex, activityId, acknowledgePossibleExecution)`.
+ */
+export function releaseShieldedTransferHold(
+  managerId: ManagerId,
+  args: ReleaseShieldedTransferHoldArgs,
+): Promise<void> {
+  return call(() => NativeDashSdkShielded.releaseShieldedTransferHold(managerId, args));
+}
+
+/**
+ * Releases the hold of the wallet's saved shielded spends that do not read
+ * back ({@link ShieldedTransferHold.unreadable}), on the user's word. No sync
+ * can settle a record it cannot read, so this is the one way out of that hold.
+ * It covers the records that hold the wallet now: one that stops reading back
+ * later holds it again. What such a record pays is not known, so the user has
+ * to acknowledge the same as for {@link releaseShieldedTransferHold}, and it
+ * is refused in the same cases.
+ * iOS: `releaseUnreadableShieldedTransferHold(walletId:acknowledgePossibleExecution:)`.
+ * Android: `releaseUnreadableShieldedTransferHold(walletId, acknowledgePossibleExecution)`.
+ */
+export function releaseUnreadableShieldedTransferHold(
+  managerId: ManagerId,
+  args: ReleaseUnreadableShieldedTransferHoldArgs,
+): Promise<void> {
+  return call(() => NativeDashSdkShielded.releaseUnreadableShieldedTransferHold(managerId, args));
 }
 
 // ---------------------------------------------------------------------------
@@ -883,13 +996,13 @@ export function shieldedResumeFundFromAssetLock(
  * - `earlierResultAdopted`: before anything was priced, proved or sent,
  *   Platform proved the lock consumed by an earlier attempt. This call sent
  *   nothing.
- * - `provedByLaterRead`: this call submitted the shield, a node refused it as
- *   spending a lock that is already consumed, and a proved read made
+ * - `effectProvedByLaterRead`: this call submitted the shield, a node refused
+ *   it as spending a lock that is already consumed, and a proved read made
  *   afterwards showed the lock consumed. That read proves the lock is
  *   consumed. It does not say which submission consumed it, this call's or an
- *   earlier attempt's. Whether this case gets a reason of its own is an open
- *   decision
- *   ({@link https://github.com/dashpay/platform/issues/8218 | #8218}).
+ *   earlier attempt's.
+ *
+ * A drain's lock never gives `provedByLaterRead`.
  *
  * The write holds an asset lock. A rejection with `delivery: 'lockHeld'`
  * names it in `heldAssetLock`: finish it with
@@ -1083,13 +1196,13 @@ export function shieldedFundFromWalletDrain(
  * - `earlierResultAdopted`: before anything was priced, proved or sent,
  *   Platform proved the drain's lock consumed by an earlier attempt. This
  *   call sent nothing.
- * - `provedByLaterRead`: this call submitted the shield, a node refused it as
- *   spending a lock that is already consumed, and a proved read made
+ * - `effectProvedByLaterRead`: this call submitted the shield, a node refused
+ *   it as spending a lock that is already consumed, and a proved read made
  *   afterwards showed the lock consumed. That read proves the lock is
  *   consumed. It does not say which submission consumed it, this call's or an
- *   earlier attempt's. Whether this case gets a reason of its own is an open
- *   decision
- *   ({@link https://github.com/dashpay/platform/issues/8218 | #8218}).
+ *   earlier attempt's.
+ *
+ * A drain never gives `provedByLaterRead`.
  *
  * The drain holds an asset lock: an outcome that is not completed goes on
  * only as the drain rules say for its operation id, never as a new drain. On

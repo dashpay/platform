@@ -32,6 +32,8 @@ use crate::changeset::PlatformWalletPersistence;
 use crate::error::PlatformWalletError;
 use crate::manager::sync_loop::{start_sync_loop, Admission, SyncCoordinator, SyncLoop};
 use crate::manager::{PlatformWalletManager, QuiesceGuard, WalletWorker, COORDINATOR_DRAIN_BUDGET};
+#[cfg(feature = "shielded")]
+use crate::outbox::kind::ApplyError;
 use crate::outbox::now;
 use crate::outbox::policy::{ResumePolicy, ResumeSchedule};
 use crate::outbox::record::OperationId;
@@ -301,11 +303,12 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// operation by itself.
     ///
     /// The record is closed only once what giving up leaves in the wallet's
-    /// state is written: the activity row of a shield from an identity then
-    /// reads as unknown, not as pending. While that cannot be written (the
-    /// wallet is not loaded or its shielded keys are not bound, the host
-    /// refuses the change, or the wallet stays busy for a second) this is
-    /// refused and the operation stays open, to be given up on again.
+    /// state is written: the activity row of a shield then reads as unknown,
+    /// not as pending. While that cannot be written (the wallet is not loaded,
+    /// the shielded account the row belongs to is not bound, the host refuses
+    /// the change, or the wallet stays busy for a second) this is refused and
+    /// the operation stays open, to be given up on again. When it is the
+    /// shielded account, the refusal names it.
     ///
     /// Should the abandoned operation execute after all, the wallet's
     /// ordinary sync shows its effect on the balances; its record stays
@@ -337,6 +340,13 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             .await
             .map_err(|_| refused("the wallet is busy; try again".to_string()))?
             .map_err(|error| match error {
+                #[cfg(feature = "shielded")]
+                GiveUpError::NotWritten(ApplyError::ShieldedAccountNotBound { account }) => {
+                    refused(format!(
+                        "its shielded account {account} is not loaded; bind that account and \
+                         stop it again"
+                    ))
+                }
                 GiveUpError::NotWritten(error) => refused(format!(
                     "the wallet could not write what giving up leaves: {error}; try again"
                 )),

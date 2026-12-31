@@ -212,6 +212,15 @@ version 16 is active.
   [Token Costs](../contract-keywords/token-cost.md#tokens-of-another-contract-contractid).
 - **A document can be transferred only to a registered identity.** Any other recipient is
   refused, with a fee (`RecipientIdentityDoesNotExistError`, 40216).
+- **A lookup of a composite query is read in its own order.** Before version 16 the page decided
+  the order of every sub-query, by a rule that treated the first page of a feed and the next one
+  differently. Now a lookup is read as its `orderBy` says, and one without an `orderBy` follows
+  the page's. Check a lookup that has a `limit` and no `orderBy` under a page ordered newest
+  first: the limit now keeps the documents with the highest bound values on the first page too.
+  Two combinations are refused, and need separate requests: two lookups that read the same index
+  path in opposite orders (one without an `orderBy` counts with the order it takes from the page),
+  and a lookup that reads an index below a key another sub-query returns the documents or the
+  count of.
 
 ### Fee shares
 

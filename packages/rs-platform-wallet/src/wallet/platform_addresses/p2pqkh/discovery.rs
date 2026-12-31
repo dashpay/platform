@@ -13,6 +13,7 @@ use tokio::time::{sleep, timeout, timeout_at, Instant};
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
+use super::derivation::P2pqkhAddressBranch;
 use crate::error::PlatformWalletError;
 use crate::wallet::platform_addresses::PlatformAddressWallet;
 use crate::WalletResult;
@@ -121,13 +122,14 @@ impl P2pqkhDiscoveryEnds<'_> {
 pub type P2pqkhSeedResolver<'a> = &'a (dyn Fn() -> WalletResult<Zeroizing<[u8; 64]>> + Send + Sync);
 
 /// How a search for a wallet's `P2pqkh` addresses ended. Only [`Self::Complete`] says that the
-/// wallet holds every address it should and knows what each holds, of the key types the search
-/// covers: the one it was asked for, and each one the wallet already held an address of.
+/// wallet holds every address it should and knows what each holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum P2pqkhDiscoveryEnd {
     /// The wallet holds every address up to the gap limit past the highest used one in each
     /// account, and what it holds for each of them is current up to its sync cursor: a balance
-    /// pass of this session looked at every one.
+    /// pass of this session looked at every one. Of a key type it holds no address of, a pass
+    /// looked at the first addresses of each account, now or in an earlier search, and found
+    /// none used.
     Complete,
     /// The network does not have the address type yet. The addresses the wallet lacked were
     /// derived and stored, no pass looked at them, and the first balance pass after the network
@@ -158,7 +160,8 @@ pub enum P2pqkhDiscoveryEnd {
 pub struct P2pqkhDiscovery {
     /// How the search ended.
     pub end: P2pqkhDiscoveryEnd,
-    /// How many addresses the search derived and stored.
+    /// How many addresses the search derived and stored to complete the key types the wallet
+    /// uses. The first ones of a key type it found in use, or keeps to watch, are not counted.
     pub derived: usize,
     /// How many balance passes the search ran.
     pub passes: u32,
@@ -179,9 +182,11 @@ impl P2pqkhDiscovery {
     /// yet ([`P2pqkhDiscoveryEnd::NetworkWithoutAddressType`]): no credit can be at such an
     /// address there. `true` for every other end.
     ///
-    /// It speaks for the key types the search covers ([`P2pqkhDiscoveryEnd`]). A wallet restored
-    /// from its phrase holds addresses of the default key type only, so credits at addresses
-    /// of another one are not looked for until a search names that key type.
+    /// It speaks for every key type an address may use. One the wallet holds no address of is
+    /// looked at once, and from then on the balance passes watch its first address in each
+    /// account. When another app with the same recovery phrase starts to use the key type, that
+    /// address shows it and the next search finds the others. Only an app that skips the first
+    /// address can receive credits this does not notice.
     pub fn may_miss_credits(&self) -> bool {
         !matches!(
             self.end,
@@ -205,7 +210,11 @@ pub(crate) enum P2pqkhDiscoveryPass {
 enum SearchStep {
     /// The wallet lacks an address: a pass that ended meanwhile found a further one used.
     Derive,
-    /// The wallet lacks no address, and a pass has to look at the ones it holds.
+    /// The wallet lacks no address, and holds none of these branches and has not looked at
+    /// them: the next pass has to look at their first addresses too.
+    LookAt(Vec<P2pqkhAddressBranch>),
+    /// The wallet lacks no address, and a pass has to look at the ones it holds, or at the ones
+    /// of a key type it does not hold.
     Pass,
     /// The wallet lacks no address, and the next balance pass would follow balance changes for
     /// the ones it holds instead of scanning for them: a pass of this session looked at every
@@ -299,9 +308,14 @@ impl PlatformAddressWallet {
         let lacks_an_address = Self::p2pqkh_branches_of(&book, key_type, &accounts)
             .iter()
             .any(|branch| !book.missing_indexes(*branch).is_empty());
+        let to_look_at = book.branches_to_look_at(accounts.iter().map(|(index, _)| *index));
         Ok(if lacks_an_address {
             SearchStep::Derive
-        } else if !cursor_height.is_some_and(|height| book.is_current_up_to(height)) {
+        } else if !to_look_at.is_empty() {
+            SearchStep::LookAt(to_look_at)
+        } else if book.is_looking()
+            || !cursor_height.is_some_and(|height| book.is_current_up_to(height))
+        {
             SearchStep::Pass
         } else if self.p2pqkh_unstored().is_empty() {
             SearchStep::Done
@@ -372,7 +386,7 @@ impl PlatformAddressWallet {
             if self.p2pqkh_discovery_resets() != resets {
                 break P2pqkhDiscoveryEnd::SyncClosed;
             }
-            match step {
+            let to_look_at = match step {
                 SearchStep::Done => break P2pqkhDiscoveryEnd::Complete,
                 SearchStep::NotStored => {
                     return Err(PlatformWalletError::Persistence(
@@ -405,8 +419,9 @@ impl PlatformAddressWallet {
                     }
                     continue;
                 }
-                SearchStep::Pass => {}
-            }
+                SearchStep::LookAt(branches) => Some(branches),
+                SearchStep::Pass => None,
+            };
             // After the addresses are derived: a wallet may hold them ahead of the network. A
             // network that has the address type keeps it, so it is asked until it says so.
             if !on_network {
@@ -414,6 +429,18 @@ impl PlatformAddressWallet {
             }
             if !on_network {
                 break P2pqkhDiscoveryEnd::NetworkWithoutAddressType;
+            }
+            if let Some(branches) = to_look_at {
+                if let Some(end) = ends.ended() {
+                    break end;
+                }
+                let seed = match &held_seed {
+                    Some(seed) => seed,
+                    None => held_seed.insert(seed()?),
+                };
+                self.look_at_p2pqkh_branches(seed, &branches).await?;
+                last_progress = Instant::now();
+                continue;
             }
             if passes_that_found_none >= UNRESOLVED_PASSES_IN_A_ROW {
                 break P2pqkhDiscoveryEnd::Unresolved;
@@ -433,6 +460,14 @@ impl PlatformAddressWallet {
                     found.passes += 1;
                     passes_that_found_none += 1;
                     last_progress = Instant::now();
+                    if self.p2pqkh_book().is_look_unstored() {
+                        return Err(PlatformWalletError::Persistence(
+                            "a balance pass settled whether P2PQKH addresses of another key \
+                             type are in use, and the addresses to keep could not be stored; \
+                             the wallet does not hold them, and the next pass looks again"
+                                .to_string(),
+                        ));
+                    }
                 }
                 // The pass that has the turn may be the one this search needs, so the wallet
                 // is looked at again before a turn is asked for again.

@@ -140,4 +140,15 @@ extension PersistentDashpayProfile {
     public var corePaymentAddress: Data? { paymentAddresses?.corePaymentAddress }
     public var platformPaymentAddress: Data? { paymentAddresses?.platformPaymentAddress }
     public var shieldedAddress: Data? { paymentAddresses?.shieldedAddress }
+
+    /// Whether the row itself holds nothing. With no payment address either, it
+    /// is one a removal emptied: Rust stores no profile without a field.
+    var hasNoFields: Bool {
+        displayName == nil && publicMessage == nil && bio == nil
+            && avatarUrl == nil && avatarHash == nil && avatarFingerprint == nil
+    }
+
+    var publishesNoAddress: Bool {
+        corePaymentAddress == nil && platformPaymentAddress == nil && shieldedAddress == nil
+    }
 }

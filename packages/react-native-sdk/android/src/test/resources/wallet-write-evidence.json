@@ -12,19 +12,21 @@
     "dpnsRegistered is a DPNS registration with its three steps in the order they were sent, and",
     "dpnsPreorderAdopted one whose preorder step is absent: it revealed a preorder an earlier call",
     "sent. shieldedUnshielded is a spend from the shielded pool, with the spent note's nullifier and",
-    "the credited address as they were at the block before; identityCreatedFromPoolProvedLater is",
+    "the credited address as they were at the block before; identityCreatedFromPoolEffectProvedLater is",
     "an identity create from the pool whose wait returned nothing and whose identity proved reads",
-    "found later, which does not show which transition created it. seedBatches is a seed pool run",
+    "found later (effectProvedByLaterRead: the read does not show which transition created it).",
+    "effectProvedByLaterRead is a withdrawal proved by its effect alone, beside provedByLaterRead, one",
+    "whose own block a later read found. seedBatches is a seed pool run",
     "of three batches: three shield_from_asset_lock steps, in the order they were sent, the last one",
     "without a receipt; the one write whose steps share a name. tokenPoolTransferWithoutReceipt is a",
     "token pool write whose wait came back with the affected state only (executionProved false, no",
     "receipt), with the spent token note and fee note nullifiers absent at the block before.",
-    "drainLockProvedLater is a wallet drain whose submission was refused as spending a consumed lock",
-    "and whose lock a proved read then showed consumed. contactRequestAdopted is a DashPay send whose",
+    "drainLockEffectProvedLater is a wallet drain whose submission was refused as spending a consumed lock",
+    "and whose lock a proved read then showed consumed (effectProvedByLaterRead). contactRequestAdopted is a DashPay send whose",
     "request a proved read of the same call found on Platform; contactRequestTracked one the wallet",
     "tracked as sent already, which has no steps and does not say that nothing was sent;",
     "profileCreated a DashPay profile create with its document absent at the block before; and",
-    "invitationClaimProvedLater a claim whose identity a proved read found after a submission of the",
+    "invitationClaimEffectProvedLater a claim whose identity a proved read found after a submission of the",
     "same call whose result is not known. privateContactRequestPaid, keyExchangeRequestPaidWithoutReceipt",
     "and privateDocumentEntryCreated are DashPay writes paid from the shielded pool, each one private",
     "document create whose wait proves the notes it spent (their nullifiers absent at the block",
@@ -35,7 +37,15 @@
     "or unreadable.",
     "BatchMarshalWalletWriteTest builds the same host values in Kotlin and checks js;",
     "tests/wallet-write-evidence.test.ts checks that js is the public type and that every",
-    "...WithWaitResult call returns it unchanged."
+    "...WithWaitResult call returns it unchanged.",
+    "typedWrites are the evidence of a vote signed with a stored voting key, one wait read on its own",
+    "(WaitEvidenceResult of src/tokens.ts: available with the wait, or the two reasons of the wallet",
+    "writes), with evidenceJson and unreadableReason read as above: voteWaited, voteMalformedIdentity",
+    "(an identity id in the state before the block that is not base58: the Swift SDK cannot read it,",
+    "the Android module cannot convert it, and both give unreadable while the vote stands),",
+    "voteNotWritten, and voteUnreadable (text that is not the object the contract describes).",
+    "BatchMarshalTypedWriteTest checks them in Kotlin and tests/typed-write-evidence.test.ts in",
+    "TypeScript."
   ],
   "cases": [
     {
@@ -158,6 +168,25 @@
               "kind": "absent",
               "reason": {
                 "type": "provedByLaterRead"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "effectProvedByLaterRead",
+      "evidenceJson": "{\"steps\":[{\"step\":\"identity_credit_withdrawal\",\"wait_result\":null,\"absent\":{\"type\":\"effect_proved_by_later_read\",\"tag\":2}}]}",
+      "unreadableReason": null,
+      "js": {
+        "kind": "available",
+        "steps": [
+          {
+            "step": "identity_credit_withdrawal",
+            "wait": {
+              "kind": "absent",
+              "reason": {
+                "type": "effectProvedByLaterRead"
               }
             }
           }
@@ -712,8 +741,8 @@
       }
     },
     {
-      "name": "identityCreatedFromPoolProvedLater",
-      "evidenceJson": "{\"steps\":[{\"step\":\"identity_create_from_shielded_pool\",\"wait_result\":null,\"absent\":{\"type\":\"proved_by_later_read\",\"tag\":1}}]}",
+      "name": "identityCreatedFromPoolEffectProvedLater",
+      "evidenceJson": "{\"steps\":[{\"step\":\"identity_create_from_shielded_pool\",\"wait_result\":null,\"absent\":{\"type\":\"effect_proved_by_later_read\",\"tag\":2}}]}",
       "unreadableReason": null,
       "js": {
         "kind": "available",
@@ -723,7 +752,7 @@
             "wait": {
               "kind": "absent",
               "reason": {
-                "type": "provedByLaterRead"
+                "type": "effectProvedByLaterRead"
               }
             }
           }
@@ -889,8 +918,8 @@
       }
     },
     {
-      "name": "drainLockProvedLater",
-      "evidenceJson": "{\"steps\":[{\"step\":\"shield_from_asset_lock\",\"wait_result\":null,\"absent\":{\"type\":\"proved_by_later_read\",\"tag\":1}}]}",
+      "name": "drainLockEffectProvedLater",
+      "evidenceJson": "{\"steps\":[{\"step\":\"shield_from_asset_lock\",\"wait_result\":null,\"absent\":{\"type\":\"effect_proved_by_later_read\",\"tag\":2}}]}",
       "unreadableReason": null,
       "js": {
         "kind": "available",
@@ -900,7 +929,7 @@
             "wait": {
               "kind": "absent",
               "reason": {
-                "type": "provedByLaterRead"
+                "type": "effectProvedByLaterRead"
               }
             }
           }
@@ -998,8 +1027,8 @@
       }
     },
     {
-      "name": "invitationClaimProvedLater",
-      "evidenceJson": "{\"steps\":[{\"step\":\"identity_create\",\"wait_result\":null,\"absent\":{\"type\":\"proved_by_later_read\",\"tag\":1}}]}",
+      "name": "invitationClaimEffectProvedLater",
+      "evidenceJson": "{\"steps\":[{\"step\":\"identity_create\",\"wait_result\":null,\"absent\":{\"type\":\"effect_proved_by_later_read\",\"tag\":2}}]}",
       "unreadableReason": null,
       "js": {
         "kind": "available",
@@ -1009,7 +1038,7 @@
             "wait": {
               "kind": "absent",
               "reason": {
-                "type": "provedByLaterRead"
+                "type": "effectProvedByLaterRead"
               }
             }
           }
@@ -1231,6 +1260,65 @@
       "js": {
         "kind": "unreadable",
         "reason": "evidence.steps[0]: expected exactly one of wait_result and absent"
+      }
+    }
+  ],
+  "typedWrites": [
+    {
+      "name": "voteWaited",
+      "evidenceJson": "{\"guarantee\":{\"type\":\"affected_state\",\"tag\":1},\"execution_proved\":true,\"owner_balance\":null,\"metadata\":{\"height\":120,\"core_chain_locked_height\":7,\"epoch\":3,\"time_ms\":1800000000120,\"protocol_version\":16,\"chain_id\":\"dash-test-1\"},\"receipt\":{\"block_height\":120,\"code\":0,\"gas_used\":1000},\"state_before_block\":{\"type\":\"not_in_response\",\"tag\":0}}",
+      "unreadableReason": null,
+      "js": {
+        "kind": "available",
+        "evidence": {
+          "guarantee": {
+            "type": "affectedState"
+          },
+          "executionProved": true,
+          "ownerBalance": null,
+          "metadata": {
+            "height": "120",
+            "coreChainLockedHeight": 7,
+            "epoch": 3,
+            "timeMs": "1800000000120",
+            "protocolVersion": 16,
+            "chainId": "dash-test-1"
+          },
+          "receipt": {
+            "blockHeight": "120",
+            "code": 0,
+            "gasUsed": "1000"
+          },
+          "stateBeforeBlock": {
+            "type": "notInResponse"
+          }
+        }
+      }
+    },
+    {
+      "name": "voteMalformedIdentity",
+      "evidenceJson": "{\"guarantee\":{\"type\":\"affected_state\",\"tag\":1},\"execution_proved\":false,\"owner_balance\":null,\"metadata\":{\"height\":121,\"core_chain_locked_height\":7,\"epoch\":3,\"time_ms\":1800000000121,\"protocol_version\":16,\"chain_id\":\"dash-test-1\"},\"receipt\":null,\"state_before_block\":{\"type\":\"verified_identity\",\"tag\":4,\"identity\":{\"identity_id\":\"0OIl0OIl\",\"balance\":900,\"revision\":null},\"owner_balance\":null,\"metadata\":{\"height\":120,\"core_chain_locked_height\":7,\"epoch\":3,\"time_ms\":1800000000120,\"protocol_version\":16,\"chain_id\":\"dash-test-1\"}}}",
+      "unreadableReason": null,
+      "js": {
+        "kind": "unreadable",
+        "reason": "*"
+      }
+    },
+    {
+      "name": "voteNotWritten",
+      "evidenceJson": null,
+      "unreadableReason": null,
+      "js": {
+        "kind": "notWritten"
+      }
+    },
+    {
+      "name": "voteUnreadable",
+      "evidenceJson": "{\"guarantee\":{\"type\":\"affected_state\",\"tag\":1}}",
+      "unreadableReason": null,
+      "js": {
+        "kind": "unreadable",
+        "reason": "*"
       }
     }
   ]

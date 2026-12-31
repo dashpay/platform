@@ -189,7 +189,7 @@ impl Host {
     /// The next launch of a phone, from what it stored in this one. Its store knows a transaction
     /// only from `account_records`, applies the records of a round before its sweeps, and has a
     /// coin as spent once the spender is in a block, or was swept without giving the coin back.
-    /// iOS lists its unconfirmed sends, Android does not.
+    /// A phone lists its unconfirmed sends, another host may not.
     fn relaunched(mut self, loaded: &Loaded, lists_sends: bool) -> Self {
         let mut records = BTreeMap::new();
         let mut spent = Vec::new();
@@ -1267,7 +1267,7 @@ async fn should_release_the_other_inputs_when_a_final_transaction_takes_one() {
 /// of its coins came from another device on the same phrase.
 #[tokio::test]
 async fn should_not_offer_a_phone_the_input_another_transaction_took_from_a_replayed_lock() {
-    for (platform, lists_sends) in [("iOS", true), ("Android", false)] {
+    for (host_kind, lists_sends) in [("phone", true), ("host without a list", false)] {
         for mined in [true, false] {
             let (mut host, coins) = Host::holding(2).await;
             let lock = host.lock_spending(&coins, 2 * COIN, 0);
@@ -1292,7 +1292,7 @@ async fn should_not_offer_a_phone_the_input_another_transaction_took_from_a_repl
             assert_eq!(
                 next.outpoints().await,
                 vec![coins[1]],
-                "{platform}, mined: {mined}"
+                "{host_kind}, mined: {mined}"
             );
         }
     }

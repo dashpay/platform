@@ -73,7 +73,7 @@ export function PostQuantumAddressesScreen() {
 
       <Section
         title="Address search"
-        note="How the last search of the session's wallet ended. The app searches each wallet once when loadWallets, createWallet or unlockWalletWithMnemonic returns, on a manager that stores these addresses. A search covers its keyType and those the wallet holds addresses of; a restored wallet holds only the default one. If it received at another key type, search with that keyType too: until then Complete does not cover it."
+        note="How the last search of the session's wallet ended. The app searches each wallet once when loadWallets, createWallet or unlockWalletWithMnemonic returns, on a manager that stores these addresses. A search covers every key type."
         testID="postQuantum-search"
       >
         <StatusRow testID="postQuantum-search-status" label="Last search" value={searchStatus(search)} />

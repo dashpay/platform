@@ -4,7 +4,7 @@
  */
 import { forward, I, M, W, written } from '../helpers/forwarding';
 import type { ForwardCase } from '../helpers/forwarding';
-import type { WaitEvidence } from '../../src/tokens';
+import type { WaitEvidence, WaitEvidenceResult } from '../../src/tokens';
 import type {
   CastContestedResourceVoteArgs,
   CastMasternodeContestedResourceVoteArgs,
@@ -63,6 +63,9 @@ const voteEvidence: WaitEvidence = {
     metadata: atBlock('41'),
   },
 };
+
+/** A vote's evidence as the native modules hand it over: the one wait, available. */
+const available = (evidence: WaitEvidence): WaitEvidenceResult => ({ kind: 'available', evidence });
 
 const block = { height: '120', coreHeight: 900, timeMs: '1734567890123', epoch: 3 };
 
@@ -205,7 +208,15 @@ export const cases: ForwardCase[] = [
     [M, P, 'abstain', voter],
     'castDecisionProposalVoteWithWaitResult',
     [M, P, 'abstain', voter],
-    voteEvidence,
+    available(voteEvidence),
+  ),
+  forward(
+    'castDecisionProposalVoteWithWaitResult',
+    [M, P, 'yes', voter],
+    'castDecisionProposalVoteWithWaitResult',
+    [M, P, 'yes', voter],
+    { kind: 'notWritten' } satisfies WaitEvidenceResult,
+    'a vote that went through with no evidence',
   ),
 
   // Multiple choice proposals
@@ -300,7 +311,7 @@ export const cases: ForwardCase[] = [
     [M, P, { kind: 'noneOfTheChoices' }, voter],
     'castMultipleChoiceProposalVoteWithWaitResult',
     [M, P, { kind: 'noneOfTheChoices' }, voter],
-    { ...voteEvidence, stateBeforeBlock: { type: 'notInResponse' } },
+    available({ ...voteEvidence, stateBeforeBlock: { type: 'notInResponse' } }),
   ),
 
   // Contested resources
@@ -320,7 +331,15 @@ export const cases: ForwardCase[] = [
     [M, castArgs],
     'castContestedResourceVoteWithWaitResult',
     [M, castArgs],
-    { ...voteEvidence, receipt: null, executionProved: false, stateBeforeBlock: { type: 'notReadable' } },
+    available({ ...voteEvidence, receipt: null, executionProved: false, stateBeforeBlock: { type: 'notReadable' } }),
+  ),
+  forward(
+    'castContestedResourceVoteWithWaitResult',
+    [M, castArgs],
+    'castContestedResourceVoteWithWaitResult',
+    [M, castArgs],
+    { kind: 'unreadable', reason: 'wait_result.metadata: missing' } satisfies WaitEvidenceResult,
+    'a vote that went through with evidence that did not read',
   ),
   forward(
     'castMasternodeContestedResourceVote',

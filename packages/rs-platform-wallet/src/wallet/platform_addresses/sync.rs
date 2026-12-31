@@ -89,6 +89,9 @@ impl PlatformAddressWallet {
     /// them. A wallet that holds any asks the network's protocol version before a pass when
     /// nothing shows it yet, and the pass fails when that question does.
     ///
+    /// While a search looks for addresses of key types the wallet does not hold
+    /// (`PlatformAddressSyncManager::discover_p2pqkh_addresses`), the pass covers those too.
+    ///
     /// What the pass learns of them is recorded in their address book when the pass ends
     /// ([`p2pqkh_addresses`](Self::p2pqkh_addresses)), and stored in the same write as the `P2pkh`
     /// rows and the cursor. The result returned here lists `P2pkh` addresses only. Its cursor is
@@ -186,7 +189,7 @@ impl PlatformAddressWallet {
             let book = self.p2pqkh_book();
             let began_at = book.brought_in();
             let joining = if p2pqkh_joins {
-                book.clone()
+                book.for_a_pass()
             } else {
                 P2pqkhAddressBook::default()
             };
@@ -255,21 +258,27 @@ impl PlatformAddressWallet {
             provider.update_sync_state(result);
         }
 
-        let recorded = self.p2pqkh_book_mut().apply_pass(self.wallet_id, p2pqkh);
+        let (recorded, settled) = {
+            let mut book = self.p2pqkh_book_mut();
+            let settled = book.settled_looks(self.wallet_id, p2pqkh);
+            book.set_look_unstored(false);
+            (book.apply_pass(self.wallet_id, p2pqkh), settled)
+        };
         cs.p2pqkh_addresses = self.with_rows_awaiting_storage(recorded);
+        let rows: Vec<_> = cs.p2pqkh_addresses.iter().map(|entry| entry.hash).collect();
+        cs.p2pqkh_addresses.extend(settled.entries(self.wallet_id));
 
         if !cs.is_empty() {
-            let rows: Vec<_> = cs.p2pqkh_addresses.iter().map(|entry| entry.hash).collect();
             match self.store_registered(&state, |persister| persister.store_or_owe(cs.into())) {
                 Ok(Ok(())) => {
-                    let mut awaiting = self.p2pqkh_unstored();
-                    for hash in &rows {
-                        awaiting.remove(hash);
-                    }
+                    self.p2pqkh_unstored().retain(|hash| !rows.contains(hash));
+                    self.p2pqkh_book_mut().hold_settled(settled);
                 }
                 Ok(Err(e)) => {
                     tracing::error!("Failed to persist address sync changeset: {}", e);
                     self.await_storage_of(rows);
+                    self.p2pqkh_book_mut()
+                        .set_look_unstored(!settled.is_empty());
                 }
                 Err(_) => {}
             }

@@ -165,15 +165,6 @@ impl ContactClaim {
         }
     }
 
-    /// Notes that the payment was proved settled in the block `height`: until the requests are read to
-    /// it, the hold stays.
-    #[cfg(feature = "shielded")]
-    pub(crate) fn settled_at(&mut self, height: u64) {
-        if let Some(HeldAs::KeyExchange(payment)) = self.held_as() {
-            payment.settle_at(height);
-        }
-    }
-
     pub(crate) async fn release(mut self) {
         self.keep_if_started = None;
         let state = self.ledger.write().await;

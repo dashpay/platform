@@ -269,6 +269,26 @@ pub struct Spend {
     pub to_address: String,
 }
 
+/// A shielded transfer whose outcome is not known. What the wallet cannot read is `None`.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnresolvedTransfer {
+    pub account: u32,
+    pub txid: String,
+    pub to_address: Option<String>,
+    pub amount_credits: Option<String>,
+    pub fee_credits: Option<String>,
+    pub started_at_seconds: Option<i64>,
+}
+
+/// What holds the wallet's shielded transfers.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TransferHold {
+    pub transfers: Vec<UnresolvedTransfer>,
+    pub unreadable: bool,
+}
+
 /// A network name as the host spells it: `mainnet`, `testnet` or `devnet:<name>`. There is no
 /// `regtest`: quorum keys come from a quorum service, and a local network has none.
 fn parse_network(name: &str) -> Result<(Network, Option<String>), String> {
@@ -812,6 +832,81 @@ pub async fn create_transfer(
         to_address: encode_shielded(&sent.recipient, session.network)
             .unwrap_or_else(|_| hex::encode(sent.recipient)),
     })
+}
+
+/// What holds the wallet's shielded transfers: while a transfer whose outcome is not known is
+/// listed, or a saved one does not read back, the wallet refuses another one as not sent.
+pub async fn transfer_hold(owner: Owner, alias: String) -> SessionResult<TransferHold> {
+    let session = session(&owner, &alias)?;
+    let hold = session
+        .wallet
+        .shielded_transfer_hold(&session.coordinator)
+        .await
+        .map_err(|e| e.to_string())?;
+    let transfers = hold
+        .transfers
+        .into_iter()
+        .map(|transfer| UnresolvedTransfer {
+            account: transfer.account_index,
+            txid: hex::encode(transfer.activity_id),
+            to_address: transfer.recipient.map(|recipient| {
+                encode_shielded(&recipient, session.network)
+                    .unwrap_or_else(|_| hex::encode(recipient))
+            }),
+            amount_credits: transfer.amount.map(|amount| amount.to_string()),
+            fee_credits: transfer.fee.map(|fee| fee.to_string()),
+            started_at_seconds: transfer
+                .started_at_ms
+                .map(|started| i64::try_from(started / 1000).unwrap_or(i64::MAX)),
+        })
+        .collect();
+    Ok(TransferHold {
+        transfers,
+        unreadable: hold.unreadable,
+    })
+}
+
+/// Release the hold of one listed transfer, on the user's word that it may have been paid or may
+/// still be. It cancels nothing.
+pub async fn release_transfer_hold(
+    owner: Owner,
+    alias: String,
+    account: u32,
+    txid: String,
+    acknowledge_possible_execution: bool,
+) -> SessionResult<()> {
+    let activity_id = hex::decode(&txid)
+        .ok()
+        .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
+        .ok_or("the txid is not 32 bytes of hex")?;
+    let session = session(&owner, &alias)?;
+    session
+        .wallet
+        .release_shielded_transfer_hold(
+            &session.coordinator,
+            account,
+            activity_id,
+            acknowledge_possible_execution,
+        )
+        .await
+        .map_err(|e| e.to_string().into())
+}
+
+/// Release the hold of the saved transfers that do not read back now, on the user's word.
+pub async fn release_unreadable_transfer_hold(
+    owner: Owner,
+    alias: String,
+    acknowledge_possible_execution: bool,
+) -> SessionResult<()> {
+    let session = session(&owner, &alias)?;
+    session
+        .wallet
+        .release_unreadable_shielded_transfer_hold(
+            &session.coordinator,
+            acknowledge_possible_execution,
+        )
+        .await
+        .map_err(|e| e.to_string().into())
 }
 
 /// Move shielded value to a transparent Platform address.

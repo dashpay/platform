@@ -50,15 +50,15 @@ use dpp::state_transition::StateTransition;
 #[cfg(any(test, feature = "test-utils"))]
 use dpp::util::hash::hash_single;
 use dpp::version::PlatformVersion;
-use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 
 #[cfg(any(test, feature = "test-utils"))]
 use self::admission::Admission;
 use self::admission::Turns;
 use self::crash_point::Stage;
+use self::kind::{ApplyError, DurablyApplied, HandlerContext, OperationKind};
 #[cfg(any(test, feature = "test-utils"))]
 use self::kind::{Attribution, Probe};
-use self::kind::{DurablyApplied, OperationKind};
 use self::policy::ResumePolicy;
 #[cfg(any(test, feature = "test-utils"))]
 use self::record::LandedBy;
@@ -154,7 +154,9 @@ impl Reservation {
     /// nothing of it is sent yet: where an operation tells the host that it
     /// is pending. Told earlier, a stop would leave the host with a pending
     /// entry of an operation nothing remembers. From the claim on the record
-    /// outlives a stop, and its outcome settles what the host was told.
+    /// outlives a stop, and its outcome settles what the host was told; when
+    /// nothing was sent, [`OperationKind::retract`] does, before the record is
+    /// withdrawn.
     #[cfg(feature = "shielded")]
     pub(crate) fn on_dispatch_claimed(&mut self, tell: impl FnOnce() + Send + 'static) {
         self.on_dispatch_claimed = Some(Box::new(tell));
@@ -259,10 +261,31 @@ pub(crate) enum SendError {
         /// Why the record stays.
         store: OutboxStoreError,
     },
+    /// No dispatch was sent, but what the wallet's state says of the
+    /// operation could not be put right, so the record, already marked
+    /// dispatched, was not withdrawn: a later rebroadcast may still send it.
+    #[error(
+        "the transition was not sent ({never_sent}), and its record was not withdrawn, as the \
+         wallet's state still shows it ({error}), so it may be sent later"
+    )]
+    NotRetracted {
+        /// Why no dispatch was sent.
+        never_sent: dash_sdk::Error,
+        /// What stopped the write.
+        error: ApplyError,
+    },
     /// The store failed between two dispatches, after one that may have
     /// delivered the transition. The record stays dispatched.
     #[error("the pending operation store failed after a dispatch: {0}")]
     StoreAfterDispatch(OutboxStoreError),
+}
+
+/// Why the record of an operation of which nothing was sent stays.
+enum TakeBackError {
+    /// The store failed, or the record refuses to be withdrawn.
+    Store(OutboxStoreError),
+    /// The kind could not write that nothing was sent.
+    NotRetracted(ApplyError),
 }
 
 /// Why a further attempt of a dispatched operation was not sent.
@@ -366,6 +389,18 @@ pub(crate) type ClosedObserver = Arc<dyn Fn(&PendingOperationInfo) + Send + Sync
 #[cfg(test)]
 pub(crate) type StageHook = Box<dyn Fn(Stage) + Send + Sync>;
 
+/// One lock per operation, for as long as something holds it or waits for it.
+#[derive(Default)]
+struct OperationLocks(Mutex<HashMap<OperationId, Arc<AsyncMutex<()>>>>);
+
+impl OperationLocks {
+    fn of(&self, id: OperationId) -> Arc<AsyncMutex<()>> {
+        let mut locks = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        locks.retain(|_, lock| Arc::strong_count(lock) > 1);
+        Arc::clone(locks.entry(id).or_default())
+    }
+}
+
 /// The engine: one per wallet manager, over the manager's store.
 pub(crate) struct Outbox {
     store: Arc<dyn OutboxStore>,
@@ -377,7 +412,14 @@ pub(crate) struct Outbox {
     stage_hook: Mutex<Option<StageHook>>,
     /// One lock per operation being resolved: an outcome is applied by one
     /// resolver at a time.
-    resolving: Mutex<HashMap<OperationId, Arc<AsyncMutex<()>>>>,
+    resolving: OperationLocks,
+    /// One lock per operation a call is signing attempts of
+    /// ([`Self::try_attempts_turn`]).
+    attempting: OperationLocks,
+    /// One lock per operation a further attempt of which is being sent
+    /// ([`Self::is_sending_further`]). Taken under `changing`, with the
+    /// attempt it is for.
+    sending_further: OperationLocks,
     /// One turn per request that is being prepared: one call for it at a time
     /// looks at the earlier operations and records its own ([`Self::admit`]).
     turns: Turns,
@@ -405,7 +447,9 @@ impl Outbox {
             observer: None,
             #[cfg(test)]
             stage_hook: Mutex::new(None),
-            resolving: Mutex::new(HashMap::new()),
+            resolving: OperationLocks::default(),
+            attempting: OperationLocks::default(),
+            sending_further: OperationLocks::default(),
             turns: Turns::default(),
             changing: Mutex::new(()),
             unwithdrawn: Unwithdrawn::default(),
@@ -652,13 +696,31 @@ impl Outbox {
     /// The lock a resolver of the operation `id` holds from before it reads
     /// the record until it is done with it.
     pub(crate) fn resolving_lock(&self, id: OperationId) -> Arc<AsyncMutex<()>> {
-        let mut resolving = self
-            .resolving
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        // Locks no resolver holds or waits for.
-        resolving.retain(|_, lock| Arc::strong_count(lock) > 1);
-        Arc::clone(resolving.entry(id).or_default())
+        self.resolving.of(id)
+    }
+
+    /// The right to sign attempts of the operation `id`, for as long as it is
+    /// held; `None` while another call has it. Two calls would ask the host's
+    /// signer for the same attempt.
+    ///
+    /// It is held over waits without a bound, so nothing waits for it.
+    pub(crate) fn try_attempts_turn(&self, id: OperationId) -> Option<OwnedMutexGuard<()>> {
+        self.attempting.of(id).try_lock_owned().ok()
+    }
+
+    /// Whether a further attempt of the operation `id` is being sent: from
+    /// its record until its send is over.
+    ///
+    /// Nothing waits for it. A rebroadcast that finds it so sends nothing and
+    /// counts nothing, so the bytes stay due, and the next look at the
+    /// operation sends them. Beside that send it could have a node hold bytes
+    /// that the send is then told of as refused.
+    ///
+    /// Asked under [`Self::changing`], as the lock is taken under it: a
+    /// rebroadcast either counts its send of the attempt before, or finds the
+    /// further one.
+    fn is_sending_further(&self, id: OperationId) -> bool {
+        self.sending_further.of(id).try_lock().is_err()
     }
 
     /// An engine over a store of its own, in memory: what a wallet handle
@@ -955,7 +1017,7 @@ impl Outbox {
 
         match delivery {
             Ok(BroadcastDelivery::Admitted) => {
-                self.note_delivery(id, DispatchState::Admitted);
+                self.note_delivery(id, &hash, DispatchState::Admitted);
                 Ok(Sent {
                     id,
                     hash,
@@ -964,7 +1026,7 @@ impl Outbox {
                 })
             }
             Ok(BroadcastDelivery::MaybeDelivered(error)) => {
-                self.note_delivery(id, DispatchState::MaybeSent);
+                self.note_delivery(id, &hash, DispatchState::MaybeSent);
                 Ok(Sent {
                     id,
                     hash,
@@ -977,16 +1039,15 @@ impl Outbox {
                     // The reservation withdraws the record as it drops.
                     return Err(SendError::NeverSent(never_sent));
                 }
-                match self.store.withdraw(id) {
-                    Ok(()) | Err(OutboxStoreError::NotFound(_)) => {
-                        Err(SendError::NeverSent(never_sent))
+                Err(match self.take_back(wallet, id).await {
+                    Ok(()) => SendError::NeverSent(never_sent),
+                    Err(TakeBackError::Store(store)) => {
+                        SendError::NotWithdrawn { never_sent, store }
                     }
-                    Err(
-                        store @ (OutboxStoreError::NotAllowed { .. }
-                        | OutboxStoreError::Unreadable(_)
-                        | OutboxStoreError::Storage(_)),
-                    ) => Err(SendError::NotWithdrawn { never_sent, store }),
-                }
+                    Err(TakeBackError::NotRetracted(error)) => {
+                        SendError::NotRetracted { never_sent, error }
+                    }
+                })
             }
             Err(DispatchStopped {
                 error,
@@ -996,6 +1057,53 @@ impl Outbox {
                 error,
                 may_have_been_delivered: true,
             }) => Err(SendError::StoreAfterDispatch(error)),
+        }
+    }
+
+    /// Take back the claimed dispatch of the operation `id`, of which nothing
+    /// was sent: its kind first puts right what the wallet's state says of it
+    /// ([`OperationKind::retract`]), then the record is withdrawn. While the
+    /// first is not durable the record stays, and its outcome settles the
+    /// state as any other's does. The other way round, a stop in between would
+    /// leave the activity row of a shield pending with nothing to settle it.
+    ///
+    /// A stop between the two, or a withdrawal the store refuses, leaves the
+    /// row of a shield failed and its record dispatched, so its bytes are sent
+    /// again. The shielded scan confirms the row if they execute.
+    ///
+    /// The caller holds the lifecycle gate of the wallet's generation.
+    async fn take_back(
+        &self,
+        wallet: &PlatformWallet,
+        id: OperationId,
+    ) -> Result<(), TakeBackError> {
+        let record = match self.store.get(id) {
+            Ok(Some(record)) => record,
+            // Withdrawn already, as the withdrawal below would find.
+            Ok(None) => return Ok(()),
+            Err(error) => return Err(TakeBackError::Store(error)),
+        };
+        // Refused before anything is written: a rebroadcast that ran beside
+        // the send may have delivered the bytes.
+        record
+            .check_withdraw()
+            .map_err(|refused| TakeBackError::Store(OutboxStoreError::not_allowed(id, refused)))?;
+        let context = HandlerContext {
+            wallet,
+            executed: None,
+        };
+        let _retracted = record
+            .kind
+            .retract(context, &record)
+            .await
+            .map_err(TakeBackError::NotRetracted)?;
+        match self.store.withdraw(id) {
+            Ok(()) | Err(OutboxStoreError::NotFound(_)) => Ok(()),
+            Err(
+                error @ (OutboxStoreError::NotAllowed { .. }
+                | OutboxStoreError::Unreadable(_)
+                | OutboxStoreError::Storage(_)),
+            ) => Err(TakeBackError::Store(error)),
         }
     }
 
@@ -1009,9 +1117,11 @@ impl Outbox {
     /// The exact bytes are stored, and marked as possibly sent, before the
     /// first dispatch. Unlike [`Self::send_recorded`], nothing here ever
     /// withdraws the record: an earlier attempt may have reached a node.
-    /// When no dispatch of this attempt was sent it stays the operation's
-    /// latest attempt, and the resume loop sends it. Once an earlier attempt
-    /// is found to have failed and paid for it, no further dispatch is made.
+    /// When no dispatch of this attempt was sent it is noted as not sent and
+    /// stays the operation's latest attempt, and the resume loop sends it.
+    /// Once an earlier attempt is found to have failed and paid for it, no
+    /// further dispatch is made, and one that was not sent by then leaves
+    /// nothing to wait for.
     ///
     /// The attempt is recorded under the lock a resolver of the operation
     /// holds, so a resolution either closed the operation first, and the
@@ -1059,7 +1169,7 @@ impl Outbox {
             NotSubmittable::Refused(error) => FurtherAttemptError::Refused(error),
             NotSubmittable::NotReplayable => FurtherAttemptError::NotReplayable,
         })?;
-        {
+        let _sending = {
             // A rebroadcast reads the latest attempt and counts its send as
             // one step under this lock; the attempt list must not grow in
             // between, or the send of one attempt is counted on another.
@@ -1067,28 +1177,17 @@ impl Outbox {
             self.store
                 .record_attempt(id, submission.attempt(version))
                 .map_err(FurtherAttemptError::Store)?;
-        }
+            // `None` while another further attempt is still being sent: its
+            // own hold keeps rebroadcasts away for as long.
+            self.sending_further.of(id).try_lock_owned().ok()
+        };
         self.reached(Stage::BytesStored);
         // From here the bytes may be on the network. The record is already
         // dispatched, which is what a restart needs; this says the same of
         // the attempt.
-        if let Err(refused) = self.store.note_delivery(id, DispatchState::MaybeSent) {
-            // What is noted of a delivery is noted of the latest attempt, so
-            // an earlier send that ended just now may have noted its own
-            // admission on this one; noting less is then refused. The
-            // attempt is marked as sent all the same, and it is dispatched.
-            let marked = matches!(refused, OutboxStoreError::NotAllowed { .. })
-                && self.store.get(id).ok().flatten().is_some_and(|record| {
-                    record.state == OperationState::Dispatched
-                        && record.attempts.last().is_some_and(|latest| {
-                            latest.hash == submission.hash
-                                && latest.dispatch != DispatchState::NotYet
-                        })
-                });
-            if !marked {
-                return Err(FurtherAttemptError::Store(refused));
-            }
-        }
+        self.store
+            .note_delivery(id, DispatchState::MaybeSent)
+            .map_err(FurtherAttemptError::Store)?;
         self.reached(Stage::DispatchClaimed);
         drop(recording);
 
@@ -1105,7 +1204,10 @@ impl Outbox {
             DispatchStopped {
                 error,
                 may_have_been_delivered: false,
-            } => Err(FurtherAttemptError::Store(error)),
+            } => {
+                self.note_delivery(id, &submission.hash, DispatchState::NotYet);
+                Err(FurtherAttemptError::Store(error))
+            }
             DispatchStopped {
                 error,
                 may_have_been_delivered: true,
@@ -1117,7 +1219,7 @@ impl Outbox {
         match delivery {
             BroadcastDelivery::Admitted => {
                 self.reached(Stage::Dispatched);
-                self.note_delivery(id, DispatchState::Admitted);
+                self.note_delivery(id, &submission.hash, DispatchState::Admitted);
                 Ok(Sent {
                     id,
                     hash: submission.hash,
@@ -1135,6 +1237,7 @@ impl Outbox {
                 })
             }
             BroadcastDelivery::NeverDelivered(never_sent) => {
+                self.note_delivery(id, &submission.hash, DispatchState::NotYet);
                 Err(FurtherAttemptError::NeverDelivered(never_sent))
             }
         }
@@ -1190,16 +1293,33 @@ impl Outbox {
                 latest.hash == *hash
                     && match latest.dispatch {
                         DispatchState::MaybeSent => true,
-                        DispatchState::NotYet | DispatchState::Admitted => false,
+                        DispatchState::NotYet
+                        | DispatchState::Admitted
+                        | DispatchState::Refused => false,
                     }
             });
         sent_by_this_send_only.then_some(refusal)
     }
 
-    /// Note what the dispatches proved. The record is already marked
-    /// dispatched, which is what a restart needs; this only refines it.
-    fn note_delivery(&self, id: OperationId, dispatch: DispatchState) {
-        if let Err(error) = self.store.note_delivery(id, dispatch) {
+    /// Note what a node answered to the attempt `hash`. The record is already
+    /// marked dispatched, which is what a restart needs; this only refines
+    /// it.
+    ///
+    /// A store notes a delivery on the latest attempt. A send of an earlier
+    /// one that ends after a further attempt was recorded says nothing of
+    /// that one, so its note is dropped: the earlier attempt stays one that
+    /// may have been sent.
+    pub(crate) fn note_delivery(&self, id: OperationId, hash: &[u8; 32], dispatch: DispatchState) {
+        let _changing = self.changing();
+        let noted = self.store.get(id).and_then(|record| {
+            let latest = record.as_ref().and_then(|record| record.attempts.last());
+            if latest.is_some_and(|latest| latest.hash == *hash) {
+                self.store.note_delivery(id, dispatch)
+            } else {
+                Ok(())
+            }
+        });
+        if let Err(error) = noted {
             tracing::warn!(
                 operation = %id,
                 %error,

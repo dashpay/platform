@@ -1133,7 +1133,7 @@ fn recorded_payment_failure(
 /// shielded coordinator, which only a private reply needs. Wait-free (the
 /// manager's wallet map is read without a lock or the runtime), with the
 /// errors `resolve_wallet_and_coordinator` reports.
-fn resolve_manager_wallet(
+pub(crate) fn resolve_manager_wallet(
     handle: Handle,
     wallet_id: &[u8; 32],
 ) -> Result<Arc<platform_wallet::PlatformWallet>, PlatformWalletFFIResult> {

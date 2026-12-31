@@ -90,6 +90,7 @@ platform-versioning:
 dpp:
   - packages/rs-dpp/**
   - packages/rs-dpp-json-convertible-derive/**
+  - packages/rs-orchard-prover/**
 
 wasm-dpp:
   - packages/wasm-dpp/src/**

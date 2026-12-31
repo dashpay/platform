@@ -10,7 +10,8 @@
  * - `<call>-output`: the JSON of the last call that ended, empty before, with a
  *   `note` where the value alone could be misread (`noteOf`).
  *
- * The button is never disabled: every press makes a call, also while an
+ * The button is off only where the screen says so (`disabled`), for a call the
+ * wallet itself said that it refuses. Else every press makes a call, also while an
  * earlier one runs, so concurrent calls can be tried. The output carries the
  * press number (`call`) to tell them apart. Each press is also listed as
  * `<call> #<press>` in the bar's in-flight list until it settles
@@ -49,6 +50,7 @@ export function Action<T>({
   onSuccess,
   secret = false,
   pays = false,
+  disabled = false,
   clearKey,
   clearEpoch,
   children,
@@ -60,6 +62,8 @@ export function Action<T>({
   secret?: boolean;
   /** Keeps what the call came to in view. */
   pays?: boolean;
+  /** Turns the button off; a press in flight goes on. */
+  disabled?: boolean;
   /** Makes the one SDK call. */
   run: () => Promise<T>;
   /**
@@ -161,7 +165,12 @@ export function Action<T>({
     <Section title={call} note={note} testID={`${call}-section`}>
       {children}
       <View ref={answers.button} collapsable={false} style={styles.row}>
-        <Button testID={`${call}-button`} title={call} onPress={press} />
+        <Button
+          testID={`${call}-button`}
+          title={call}
+          onPress={press}
+          disabled={disabled}
+        />
         <View style={[styles.dot, { backgroundColor: statusColor }]} />
         <IdText
           testID={`${call}-status`}

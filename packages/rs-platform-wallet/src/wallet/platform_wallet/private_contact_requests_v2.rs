@@ -7,7 +7,6 @@ use std::sync::PoisonError;
 use super::private_payments::{key_exchange_target, KeyExchangePair};
 use super::*;
 use crate::wallet::identity::crypto::auto_accept::{ContactCodeKey, KeyExchangeCodeKey};
-use crate::wallet::identity::network::{LatestContactRequests, RotationReadiness};
 use crate::{ContactRequestRoute, WalletResult};
 
 /// Where a send reads what the network holds: the network, through the SDK, or a test's canned
@@ -375,65 +374,6 @@ impl PlatformWallet {
             .map(|accepted| accepted.map(|accepted| accepted.contact))
     }
 
-    /// How the latest contact requests between `identity_id`, an identity of this wallet, and
-    /// `contact_id` went, and whether the identity can send another one through a key exchange
-    /// ([`LatestContactRequests`] says what a host may conclude). Asks neither the network nor the
-    /// signer: it is what the wallet tracks, as far as it has read, and a send reads on before it
-    /// decides. [`PlatformWalletError::IdentityNotFound`] for an identity the wallet does not manage.
-    ///
-    /// A host that wants the state asks here, and never needs a send for it. As a send does, this
-    /// first tries again to restore the wallet's private payments where that failed, and drops the
-    /// holds of older private requests that are over. It may wait for the shielded store, which a
-    /// scan can hold for a while.
-    pub async fn latest_contact_requests(
-        &self,
-        coordinator: &Arc<NetworkShieldedCoordinator>,
-        identity_id: &Identifier,
-        contact_id: &Identifier,
-    ) -> WalletResult<LatestContactRequests> {
-        let dashpay = self.identity().dashpay();
-        dashpay
-            .private_payments_still_unrestored(identity_id)
-            .await?;
-        dashpay.release_discharged_private_requests().await?;
-        let pair = (*identity_id, *contact_id);
-        let running = self
-            .shielded()
-            .running_contact_requests
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .contains_key(&pair);
-        // In the order a send reads them: what is not saved any more has settled by then
-        let saved: Vec<[u8; 32]> = {
-            let store = coordinator.store().read().await;
-            saved_key_exchange_requests(
-                &*store,
-                self.wallet_id(),
-                SystemDataContract::Dashpay.id(),
-            )?
-        }
-        .into_iter()
-        .filter(|(sender, recipient, _)| (*sender, *recipient) == pair)
-        .map(|(_, _, entry_hash)| entry_hash)
-        .collect();
-        let settled_at_height = self.key_exchange_settled_floor(coordinator).await?;
-        let identity = self.identity();
-        let mut latest = identity
-            .latest_contact_requests(identity_id, contact_id, running, &saved, settled_at_height)
-            .await?;
-        if latest.rotation == RotationReadiness::ReferencesUsedUp {
-            // The last one answers the next one asked for where nobody was told of it
-            let (store, rotation) = (coordinator.store(), KeyExchangeRequestIntent::Rotation);
-            let asked_for = identity
-                .request_asked_for(store, identity_id, contact_id, rotation)
-                .await?;
-            if matches!(asked_for, RequestAskedFor::Rotation { sent_before: None }) {
-                latest.rotation = RotationReadiness::Possible;
-            }
-        }
-        Ok(latest)
-    }
-
     async fn pay_for_contact_request<C, P>(
         &self,
         coordinator: &Arc<NetworkShieldedCoordinator>,
@@ -725,7 +665,7 @@ impl PlatformWallet {
         let entry_hash = request.entry_hash;
         // Nothing is waited for between this and the payment
         let payment_started = PaymentStarted::default();
-        let mut claim = match identity
+        let claim = match identity
             .claim_key_exchange_request(
                 sender_id,
                 recipient_id,
@@ -762,11 +702,7 @@ impl PlatformWallet {
                 return Err(error);
             }
         };
-        // With nothing awaited since the payment returned: a send dropped while it reads the
-        // request back still leaves the block the next one must have read to, and the hold
-        let settled_at_height = paid.metadata.height;
-        self.note_key_exchange_settled(settled_at_height);
-        claim.settled_at(settled_at_height);
+        // The payment kept the block it settled in. The hold stays until the request is read back
         claim.keep();
         let request = self
             .read_contact_request_back(

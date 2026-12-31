@@ -2,6 +2,7 @@
 //! as a pending operation: the two calls a host makes, what tells the shield's own outcome, and
 //! the write of that outcome.
 
+use dash_sdk::platform::transition::batch::VerifiedTransactionReceipt;
 use dpp::prelude::IdentityNonce;
 use dpp::shielded::builder::OrchardProver;
 use dpp::state_transition::shield_from_identity_transition::accessors::ShieldFromIdentityTransitionAccessorsV0;
@@ -9,6 +10,7 @@ use dpp::state_transition::StateTransition;
 use dpp::version::PlatformVersion;
 use grovedb_commitment_tree::PaymentAddress;
 
+use super::recorded_shield::ShieldRows;
 use super::*;
 use crate::error::{preserve_platform_verdict_or, PaymentDelivery};
 use crate::outbox::kind::{ApplyError, Attribution, DurablyApplied, Evidence, IdentityShield};
@@ -225,7 +227,10 @@ impl PlatformWallet {
                     .before_dispatch(),
             );
         }
-        let spend = CreditSpend::Shield(IdentityShield { identity_id });
+        let spend = CreditSpend::Shield(IdentityShield {
+            identity_id,
+            shielded_account: Some(account),
+        });
         let (mut funding, mut balance_before) = (None, 0);
         let sign = async |admission| {
             // One shield at a time, for the rest of the run, and no bind meanwhile: the account's
@@ -235,6 +240,15 @@ impl PlatformWallet {
             // before the slow steps, so a removal does not wait for a proof.
             let (lifecycle, held) = self.admit_single_flight_shielded_spend(coordinator).await?;
             funding = Some(held);
+            // A shield to someone else's address is refused while a shielded transfer of unknown
+            // outcome pays that address: it could be the same payment made twice.
+            if let Some(recipient) = &recipient {
+                self.ensure_no_unresolved_transfer_to(
+                    coordinator,
+                    &recipient.to_raw_address_bytes(),
+                )
+                .await?;
+            }
             let identity = self.identity_to_shield_from(&identity_id).await?;
             balance_before = identity.balance();
             let output = ShieldOutput::new(
@@ -309,7 +323,8 @@ impl PlatformWallet {
                         .map(|balance| (balance, waited.wait.metadata.clone()));
                 }
                 Ok(_) => {}
-                // A removed wallet has no row to fail.
+                // The row the host was given is failed already, before the record was withdrawn;
+                // this one may have stopped before that. A removed wallet has no row to fail.
                 Err(error) if error.payment_delivery() == PaymentDelivery::NotSent => {
                     if let (Some(row), Ok(_lifecycle)) =
                         (staged, self.admit_current_generation().await)
@@ -380,23 +395,46 @@ impl PlatformWallet {
             .await
     }
 
-    /// Write the outcome of the shield `record` holds to the wallet's state: the identity's
-    /// balance ([`Self::apply_identity_balance_outcome`]), then the activity row
+    /// Write the outcome of the shield `record` holds to the wallet's state: the fee that
+    /// `executed` proves, the block result of a shield that executed, where one was read
+    /// ([`Self::record_shield_fee`]); the identity's balance
+    /// ([`Self::apply_identity_balance_outcome`]); then the activity row
     /// ([`Self::apply_shield_row_outcome`]).
     pub(crate) async fn apply_shield_from_identity_outcome(
         &self,
         shield: &IdentityShield,
         record: &PendingOperation,
         outcome: &OperationState,
+        executed: Option<VerifiedTransactionReceipt>,
         lifecycle: &RwLockReadGuard<'_, ()>,
     ) -> Result<DurablyApplied, ApplyError> {
+        let rows = rows_of(shield, record);
+        self.record_shield_fee(&rows, executed).await;
         let applied = self
             .apply_identity_balance_outcome(&shield.identity_id, outcome, lifecycle)
             .await?;
-        let signed = signed_identity_shield(record);
-        let actions = signed.as_ref().map(|signed| signed.actions());
-        self.apply_shield_row_outcome(actions, outcome, applied)
-            .await
+        self.apply_shield_row_outcome(&rows, outcome, applied).await
+    }
+
+    /// Nothing of the shield `record` holds was sent ([`Self::retract_shield_rows`]). No balance
+    /// was changed for it.
+    pub(crate) async fn retract_shield_from_identity(
+        &self,
+        shield: &IdentityShield,
+        record: &PendingOperation,
+    ) -> Result<DurablyApplied, ApplyError> {
+        self.retract_shield_rows(&rows_of(shield, record)).await
+    }
+}
+
+/// What `record`, which holds `shield`, tells of the shield's activity row.
+fn rows_of(shield: &IdentityShield, record: &PendingOperation) -> ShieldRows {
+    ShieldRows {
+        account: shield.shielded_account,
+        attempts: signed_identity_shield(record)
+            .map(|signed| signed.actions().to_vec())
+            .into_iter()
+            .collect(),
     }
 }
 

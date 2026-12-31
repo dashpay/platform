@@ -1110,13 +1110,19 @@ class FfiSmokeTest {
             assertEquals(1000 + 98, pending(id))
             if (Sdk.hasShielded()) {
                 assertKeyExchangePaymentsRejectInvalidInput(resolver, store)
-                fun latest(wallet: ByteArray = id, identity: ByteArray = id, contact: ByteArray = id) =
-                    code { KeyExchangesNative.latestContactRequests(Long.MAX_VALUE, wallet, identity, contact) }
-                assertEquals(1, latest(wallet = shortId))
-                assertEquals(1, latest(identity = shortId))
-                assertEquals(1, latest(contact = shortId))
-                assertEquals("a manager Rust does not know", 1000 + 1, latest())
             }
+            fun latest(wallet: ByteArray = id, identity: ByteArray = id, contact: ByteArray = id) =
+                code { KeyExchangesNative.latestContactRequests(Long.MAX_VALUE, wallet, identity, contact) }
+            assertEquals(1, latest(wallet = shortId))
+            assertEquals(1, latest(identity = shortId))
+            assertEquals(1, latest(contact = shortId))
+            assertEquals("a manager Rust does not know", 1000 + 1, latest())
+            fun latestWith(wallet: ByteArray = id, identity: ByteArray = id, contacts: ByteArray = id + id) =
+                code { KeyExchangesNative.latestContactRequestsWith(Long.MAX_VALUE, wallet, identity, contacts) }
+            assertEquals(1, latestWith(wallet = shortId))
+            assertEquals(1, latestWith(identity = shortId))
+            assertEquals("no whole number of ids", 1, latestWith(contacts = id + shortId))
+            assertEquals("a manager Rust does not know", 1000 + 1, latestWith())
             assertFalse("neither is asked for an unknown handle", asked)
         } finally {
             KeyExchangesNative.destroySecretStore(store)
@@ -1680,12 +1686,18 @@ class FfiSmokeTest {
         // An evidence slot that is not one element is refused before anything is signed.
         assertEquals(1, code { FundingNative.shieldedShieldFromIdentity(1L, id, 0, id, 1L, 1L, arrayOfNulls(2)) })
         assertEquals(1, code { FundingNative.shieldedIdentityDebitRecoveryRecords(1L, shortId) })
+        assertEquals(1, code { FundingNative.shieldedTransferHold(1L, shortId) })
+        assertEquals(1, code { FundingNative.releaseShieldedTransferHold(1L, id, 0, shortId, true) })
+        assertEquals(1, code { FundingNative.releaseUnreadableShieldedTransferHold(1L, shortId, true) })
         assertEquals(1, code { FundingNative.abandonShieldedIdentityDebit(1L, id, 0, shortId, true) })
         assertEquals(1, code { FundingNative.shieldedIdentityTopUpFromPool(1L, id, 0L, 0, shortId, 1L, false) })
         assertEquals(1, code { FundingNative.shieldedIdentityTopUpFromPool(1L, id, 0L, 0, id, -1L, false) })
 
         // Valid arguments on an unknown manager reach Rust, which refuses them.
         code { FundingNative.shieldedIdentityDebitRecoveryRecords(Long.MAX_VALUE, id) }
+        code { FundingNative.shieldedTransferHold(Long.MAX_VALUE, id) }
+        code { FundingNative.releaseShieldedTransferHold(Long.MAX_VALUE, id, 0, id, true) }
+        code { FundingNative.releaseUnreadableShieldedTransferHold(Long.MAX_VALUE, id, true) }
         code { FundingNative.abandonShieldedIdentityDebit(Long.MAX_VALUE, id, 0, id, true) }
     }
 

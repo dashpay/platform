@@ -43,8 +43,10 @@ import { useSession } from '../../session';
 import { usePalette } from '../../theme';
 import { StartSpv } from '../sync/StartSpv';
 import { drainStore, newOperationId } from './shieldedLogic';
+import { ShieldedTransferHoldNotice } from './ShieldedTransferHoldNotice';
+import { thenReadHold, useWalletHold } from './shieldedTransferHolds';
 import { IdText } from '../../components/identified';
-import { platformRefusalNote } from '../../format';
+import { heldPaymentNote, platformRefusalNote } from '../../format';
 
 const PREVIEW_STATUSES: readonly WalletDrainPreviewStatus[] = [
   'ready',
@@ -72,7 +74,7 @@ export function fundingFailure(error: unknown): string {
         : `failed: ${refusal}`;
     }
     case 'notSent':
-      return 'failed: nothing was sent.';
+      return heldPaymentNote(error) ?? 'failed: nothing was sent.';
     default:
       return 'failed';
   }
@@ -81,6 +83,7 @@ export function fundingFailure(error: unknown): string {
 export function ShieldedFundScreen() {
   const palette = usePalette();
   const { managerId, walletId } = useSession();
+  const walletHold = useWalletHold(managerId, walletId);
 
   const [fundAccount, setFundAccount] = useState('0');
   const [fundDuffs, setFundDuffs] = useState('');
@@ -121,15 +124,17 @@ export function ShieldedFundScreen() {
         );
       }
     });
-    return send(
-      withoutOmitted<ShieldedFundFromAssetLockArgs>({
-        walletId,
-        fundingAccount: requiredNumberArg(fundAccount),
-        amountDuffs: fundDuffs,
-        recipient: fundRecipient,
-        surplusOutput: optionalText(fundSurplus),
-        operationId,
-      }),
+    return thenReadHold(managerId, walletId, () =>
+      send(
+        withoutOmitted<ShieldedFundFromAssetLockArgs>({
+          walletId,
+          fundingAccount: requiredNumberArg(fundAccount),
+          amountDuffs: fundDuffs,
+          recipient: fundRecipient,
+          surplusOutput: optionalText(fundSurplus),
+          operationId,
+        }),
+      ),
     ).then(
       value => {
         setFundProgress('submitted: the note arrives with a later shielded sync');
@@ -157,15 +162,17 @@ export function ShieldedFundScreen() {
       fundingAccount,
       recipient: drainRecipient,
     });
-    return send(
-      withoutOmitted<ShieldedFundFromWalletDrainArgs>({
-        walletId,
-        operationId: drainOperationId,
-        fundingAccount,
-        recipient: drainRecipient,
-        minimumLockDuffs: optionalText(drainMinimumLock),
-        minimumRecipientCredits: optionalText(drainMinimumRecipient),
-      }),
+    return thenReadHold(managerId, walletId, () =>
+      send(
+        withoutOmitted<ShieldedFundFromWalletDrainArgs>({
+          walletId,
+          operationId: drainOperationId,
+          fundingAccount,
+          recipient: drainRecipient,
+          minimumLockDuffs: optionalText(drainMinimumLock),
+          minimumRecipientCredits: optionalText(drainMinimumRecipient),
+        }),
+      ),
     );
   };
 
@@ -175,8 +182,15 @@ export function ShieldedFundScreen() {
 
       <Section
         title="From an asset lock"
-        note="The lock pays the recipient its value less the pool fee: the wallet's own address, or anyone's shielded address. Reads the stored mnemonic. The ChainLock wait has no deadline."
-      />
+        note="The lock pays the recipient its value less the pool fee: the wallet's own address, or anyone's shielded address. Reads the stored mnemonic. The ChainLock wait has no deadline. While an earlier shielded transfer holds the wallet, it stands here: the wallet refuses a payment, a drain included, only for whom that transfer may pay, so the buttons stay on."
+      >
+        <ShieldedTransferHoldNotice
+          name="shieldedFund"
+          managerId={managerId}
+          walletId={walletId}
+          walletHold={walletHold}
+        />
+      </Section>
       <Action
         call="shieldedFundFromAssetLock"
         note="Uses managerId and walletId. The lock's outpoint shows below once it is built."
@@ -345,7 +359,7 @@ export function ShieldedFundScreen() {
 
       <Action
         call="shieldedFundFromWalletDrainWithWaitResult"
-        note="The same drain with the fields above and the same operation id, resolving with { outcome, evidence }: the plain outcome, and the evidence of its wait (one step, shield_from_asset_lock), null whenever the outcome has an error. The step can be absent: earlierResultAdopted (an earlier attempt consumed the lock; nothing sent) or provedByLaterRead (refused as spending a consumed lock, which a read then proved; which submission consumed it is not shown)."
+        note="The same drain with the fields above and the same operation id, resolving with { outcome, evidence }: the plain outcome, and the evidence of its wait (one step, shield_from_asset_lock), null whenever the outcome has an error. The step can be absent: earlierResultAdopted (an earlier attempt consumed the lock; nothing sent) or effectProvedByLaterRead (refused as spending a consumed lock, which a read then proved; which submission consumed it is not shown)."
         run={() => drain(args => shieldedFundFromWalletDrainWithWaitResult(managerId, args))}
         onSuccess={(written: WalletDrainWithEvidence | null) => {
           if (written) {

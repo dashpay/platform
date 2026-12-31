@@ -459,6 +459,15 @@ class WalletManagerRoundTripTest {
                     shieldedAddress = ByteArray(43) { 0xff.toByte() },
                 ),
             )
+            // The identity's own profile, with a post-quantum Platform address.
+            db.dashpayDao().upsertProfile(
+                org.dashfoundation.dashsdk.persistence.entities.DashpayProfileEntity(
+                    networkRaw = Network.TESTNET.ffiValue,
+                    identityId = identityId,
+                    displayName = "Alice",
+                    platformPaymentAddress = byteArrayOf(0x02) + ByteArray(32) { 0x5A },
+                ),
+            )
             db.dashpayDao().upsertIgnoredSender(
                 org.dashfoundation.dashsdk.persistence.entities.DashpayIgnoredSenderEntity(
                     networkRaw = Network.TESTNET.ffiValue,
@@ -503,6 +512,13 @@ class WalletManagerRoundTripTest {
             assertTrue("no Platform address stored", !profile.has("platformPaymentAddress"))
             assertTrue("invalid shielded bytes dropped at restore", !profile.has("shieldedAddress"))
 
+            val ownJson = managed.dashpay.getProfile(identityId)
+            assertNotNull("own profile restored into Rust state", ownJson)
+            val own = org.json.JSONObject(ownJson!!)
+            assertEquals("Alice", own.getString("displayName"))
+            assertEquals("02" + "5a".repeat(32), own.getString("platformPaymentAddress"))
+            assertTrue("no avatar stored", !own.has("avatarUrl"))
+
             val stateJson = managed.dashpay.syncState(identityId)
             assertNotNull("sync state readable", stateJson)
             val state = org.json.JSONObject(stateJson!!)
@@ -533,6 +549,7 @@ class WalletManagerRoundTripTest {
             identityId,
             contactId,
         )
+        db.dashpayDao().deleteProfile(Network.TESTNET.ffiValue, identityId)
         PlatformWalletManager(sdk, Network.TESTNET, db, walletStorage).use { third ->
             third.loadPersistedWallets()
             val managed = third.wallet(forWalletId = walletId)
@@ -541,6 +558,7 @@ class WalletManagerRoundTripTest {
                 "tombstoned profile must not resurrect",
                 managed!!.dashpay.getContactProfile(identityId, contactId),
             )
+            assertNull("removed own profile must not come back", managed.dashpay.getProfile(identityId))
             val state = org.json.JSONObject(managed.dashpay.syncState(identityId)!!)
             assertEquals(0, state.getInt("contactProfiles"))
             // The other stores are unaffected by the profile tombstone.

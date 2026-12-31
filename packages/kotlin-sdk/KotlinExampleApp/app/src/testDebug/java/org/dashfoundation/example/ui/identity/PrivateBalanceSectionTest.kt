@@ -1,6 +1,8 @@
 package org.dashfoundation.example.ui.identity
 
 import androidx.compose.foundation.layout.Column
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -15,18 +17,23 @@ import androidx.compose.ui.test.performClick
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import org.dashfoundation.dashsdk.errors.DashSdkError
-import org.dashfoundation.dashsdk.errors.PaymentDelivery
-import org.dashfoundation.dashsdk.ffi.DashSDKException
+import kotlinx.coroutines.runBlocking
+import org.dashfoundation.dashsdk.Network
 import org.dashfoundation.dashsdk.wallet.ReceivedShieldedPayments
 import org.dashfoundation.dashsdk.wallet.ShieldedIdentityBalance
 import org.dashfoundation.dashsdk.wallet.ShieldedSpendKind
 import org.dashfoundation.dashsdk.wallet.ShieldedSpendPlan
 import org.dashfoundation.example.services.shielded.InMemoryPreferences
+import org.dashfoundation.example.services.shielded.LegacyShieldedTransferHolds
 import org.dashfoundation.example.services.shielded.ShieldedTransferCoordinator
-import org.dashfoundation.example.services.shielded.ShieldedTransferStore
+import org.dashfoundation.example.testing.spendUnconfirmed
 import org.dashfoundation.example.ui.dashpay.ShieldedIdentityBalanceRead
 import org.dashfoundation.example.ui.shielded.ReceivedPaymentsRead
+import org.dashfoundation.example.ui.wallet.FakeShieldedTransferHoldWallet
+import org.dashfoundation.example.ui.wallet.ShieldedTransferHoldModel
+import org.dashfoundation.example.ui.wallet.heldBy
+import org.dashfoundation.example.ui.wallet.unresolvedTransfer
+import org.dashfoundation.example.util.DashAddress
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -176,33 +183,56 @@ class PrivateBalanceSectionTest {
         ShieldedSpendKind.Transfer, 0, amount = 850_000_000, recipientAmount = 850_000_000, fee = 150_000_000,
         totalInput = 1_000_000_000, totalDebited = 1_000_000_000, noteCount = 1, digest = ByteArray(32),
     )
-    private val move = PrivateBalanceMove(0x4000_0002, ByteArray(43), "tdash1own", plan, balance = 1_000_000_007)
+    private val move = PrivateBalanceMove(0x4000_0002, ByteArray(43) { 7 }, plan, balance = 1_000_000_007)
 
-    /** What the device keeps past the app's process. */
+    /** The wallet, which outlives the app's process, as does what the device keeps. */
+    private val wallet = FakeShieldedTransferHoldWallet()
     private val device = InMemoryPreferences()
+    private val toOwn = unresolvedTransfer(amount = 850_000_000u, accountIndex = 0x4000_0002u)
+    private val own = DashAddress.encodeOrchard(ByteArray(43) { 7 }, Network.TESTNET)
+
+    private var legacy by mutableStateOf(newLegacy())
     private var coordinator by mutableStateOf(newCoordinator())
+    private var model by mutableStateOf(newModel())
     private var planned by mutableStateOf<PrivateBalanceMove?>(null)
     private var notStarted = 0
     private val paid = mutableListOf<PrivateBalanceMove>()
 
-    /** On the same [device] this is what a start of the app makes. */
-    private fun newCoordinator() =
-        ShieldedTransferCoordinator(CoroutineScope(Dispatchers.Unconfined), ShieldedTransferStore(device))
+    private fun newLegacy() = LegacyShieldedTransferHolds(CoroutineScope(Dispatchers.Unconfined), device)
+
+    private fun newCoordinator() = ShieldedTransferCoordinator(CoroutineScope(Dispatchers.Unconfined))
+
+    private fun newModel() = ShieldedTransferHoldModel("aa", wallet, legacy)
+
+    /** Everything the app has in memory is made anew; the wallet and the device stay. */
+    private fun startAppAgain() {
+        legacy = newLegacy()
+        coordinator = newCoordinator()
+        model = newModel()
+        compose.waitForIdle()
+    }
 
     /** The identity's page with the wallet's transfers, whose payment is [pay]. */
     private fun setTransferContent(pay: suspend () -> Unit) {
         balance = available(1_000_000_007)
         movable = 850_000_000
         compose.setContent {
+            val states by coordinator.states.collectAsState()
+            val wallets by legacy.wallets.collectAsState()
+            val legacyFailure by legacy.readFailure.collectAsState()
+            // On open and after every send, as `rememberShieldedTransferHold` reads it.
+            LaunchedEffect(model, states["aa"]) { model.refresh() }
             // As the identity's page has them: one below the other
             Column {
                 PrivateBalanceTransfer(
-                    coordinator, "aa", planned, onClose = { planned = null }, onNotStarted = { notStarted++ },
+                    coordinator, "aa", model, Network.TESTNET,
+                    LegacyShieldedTransferHolds.holdOf(wallets, legacyFailure, "aa"),
+                    planned, onClose = { planned = null }, onNotStarted = { notStarted++ },
                     pay = {
                         paid += it
                         pay()
                     },
-                ) { isMoving, isPermitted ->
+                ) { isMoving, isOffered ->
                     PrivateBalanceSection(
                         balance = ShieldedIdentityBalanceRead(balance),
                         held = held,
@@ -210,7 +240,7 @@ class PrivateBalanceSectionTest {
                             ReceivedShieldedPayments(true, true, true, 150_000_000, movable, 0, emptyList()),
                         ),
                         isMoving = isMoving,
-                        canMove = isPermitted,
+                        canMove = isOffered,
                         isPreparing = false,
                         error = null,
                         onPrepare = {},
@@ -227,19 +257,19 @@ class PrivateBalanceSectionTest {
         compose.waitForIdle()
     }
 
-    private fun mayHaveBeenSent(): Nothing = throw DashSdkError.PlatformWallet.WalletOperation(
-        "detail",
-        DashSDKException(1006, "detail", null, paymentDelivery = PaymentDelivery.MAYBE_SENT),
-    )
+    /** The wallet saves its record before it sends, and then the outcome stays unknown. */
+    private fun mayHaveBeenSent(): Nothing {
+        wallet.onFile = heldBy(toOwn)
+        throw spendUnconfirmed("detail")
+    }
 
     private fun assertHeld() {
-        compose.onNodeWithTag("send.shieldedTransfer.hold")
-            .assertTextContains("0.0085 DASH to this wallet's own shielded balance at tdash1own.", substring = true)
+        compose.onNodeWithTag("send.shieldedTransfer.held").assertTextContains("0.0085 DASH to $own")
         node(".move").assertIsNotEnabled()
     }
 
     @Test
-    fun `should hold a move that may have been sent until the user releases it, also after a start of the app`() {
+    fun `should hold a move that may have been sent by the wallet's own hold, also after a start of the app`() {
         setTransferContent { mayHaveBeenSent() }
         confirmMove()
         assertEquals(listOf(move), paid)
@@ -251,16 +281,33 @@ class PrivateBalanceSectionTest {
         movable = 1
         compose.waitForIdle()
         assertHeld()
-        coordinator = newCoordinator()
-        compose.waitForIdle()
+        startAppAgain()
         assertHeld()
         assertEquals("nothing is sent twice", 1, paid.size)
+        assertEquals("the app keeps no record of it", emptySet<String>(), device.names)
 
-        compose.onNodeWithTag("send.shieldedTransfer.release").performClick()
-        compose.onNodeWithTag("send.shieldedTransfer.release.confirm").performClick()
+        compose.onNodeWithTag("paymentHold.release").performClick()
+        compose.onNodeWithTag("paymentHold.release.confirm").performClick()
         compose.waitForIdle()
-        compose.onNodeWithTag("send.shieldedTransfer.hold").assertDoesNotExist()
+        assertEquals("the wallet releases it", listOf(toOwn), wallet.released)
+        compose.onNodeWithTag("send.shieldedTransfer.held").assertDoesNotExist()
         node(".move").assertIsEnabled()
+    }
+
+    /** The wallet's proof ends the hold by itself. */
+    @Test
+    fun `should offer to move again once a shielded sync settled the move`() {
+        setTransferContent { mayHaveBeenSent() }
+        confirmMove()
+        compose.onNodeWithText("OK").performClick()
+        assertHeld()
+
+        wallet.settle()
+        runBlocking { model.refresh() }
+        compose.waitForIdle()
+        compose.onNodeWithTag("send.shieldedTransfer.held").assertDoesNotExist()
+        node(".move").assertIsEnabled()
+        assertEquals(emptyList<Any>(), wallet.released)
     }
 
     @Test
@@ -282,18 +329,19 @@ class PrivateBalanceSectionTest {
         compose.onNodeWithText("Done").performClick()
         compose.waitForIdle()
         node(".move").assertIsEnabled()
-        coordinator = newCoordinator()
-        compose.waitForIdle()
+        startAppAgain()
         node(".move").assertIsEnabled()
     }
 
+    /** Migration: the records by which an earlier version of the app held a wallet. */
     @Test
-    fun `should not move while it cannot read whether an earlier transfer may have been sent`() {
+    fun `should not move while it cannot read whether an earlier version left a transfer on hold`() {
         device.readError = IOException("not now")
-        coordinator = newCoordinator()
+        legacy = newLegacy()
+        model = newModel()
         setTransferContent {}
         node(".move").assertIsNotEnabled()
-        compose.onNodeWithTag("send.shieldedTransfer.notRead").assertTextContains("not now", substring = true)
+        compose.onNodeWithTag("send.shieldedTransfer.earlierVersion").assertTextContains("not now", substring = true)
         device.readError = null
         compose.onNodeWithTag("send.shieldedTransfer.read").performClick()
         compose.waitForIdle()

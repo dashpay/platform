@@ -39,6 +39,8 @@ import org.dashfoundation.dashsdk.ffi.ShieldedSyncStateData
 import org.dashfoundation.dashsdk.ffi.ShieldedViewingKeyData
 import org.dashfoundation.dashsdk.ffi.TrackedAssetLockRestoreData
 import org.dashfoundation.dashsdk.ffi.TrackedMasternodeData
+import org.dashfoundation.dashsdk.ffi.UnconfirmedInputCoinData
+import org.dashfoundation.dashsdk.ffi.UnconfirmedOutgoingTxRecordData
 import org.dashfoundation.dashsdk.ffi.UnresolvedAssetLockTxRecordData
 import org.dashfoundation.dashsdk.ffi.WalletRestoreData
 import org.dashfoundation.dashsdk.persistence.entities.AccountEntity
@@ -3797,7 +3799,8 @@ class PlatformWalletPersistenceHandler internal constructor(
             }
 
             // DashPay profile: present == "update the whole document";
-            // absent == "no update" (never a delete). The payment addresses
+            // absent == "no update" (a removal is its own call,
+            // [onPersistDashpayProfileRemoval]). The payment addresses
             // are part of the document: a null one is not published, so it
             // overwrites a previously stored one (Swift
             // `PersistentDashpayPaymentAddresses.replace`). They ride the
@@ -3821,6 +3824,15 @@ class PlatformWalletPersistenceHandler internal constructor(
                     ),
                 )
             }
+        }
+        0
+    }
+
+    override fun onPersistDashpayProfileRemoval(walletId: ByteArray, identityId: ByteArray): Int = guarded {
+        stage(walletId) { db ->
+            // The network the upsert of this round stored the profile under.
+            val networkRaw = db.walletDao().getByWalletId(walletId)?.networkRaw ?: NETWORK_TESTNET
+            db.dashpayDao().deleteProfile(networkRaw, identityId)
         }
         0
     }
@@ -5376,6 +5388,11 @@ class PlatformWalletPersistenceHandler internal constructor(
                 // `buildUnresolvedAssetLockTxRecordBuffer` slice.
                 val unresolvedAssetLockTxRecords =
                     buildUnresolvedAssetLockTxRecordData(w.walletId)
+                // Sends no block holds yet, for Rust to apply and broadcast
+                // again. Not the funding transaction of an asset lock, whatever
+                // the lock's status: the asset-lock resume owns it.
+                val lockTxids = trackedAssetLocks.mapTo(HashSet()) { outpointTxid(it.outPoint).toHex() }
+                val unconfirmed = buildUnconfirmedTxData(w.walletId, lockTxids)
                 val providerSpecialTxs = buildProviderSpecialTxRestoreData(w.walletId)
                 // Persisted last-applied chainlock — decoded + stamped onto
                 // the restored `WalletMetadata` so the asset-lock-resume
@@ -5416,6 +5433,9 @@ class PlatformWalletPersistenceHandler internal constructor(
                         providerSpecialTxs = providerSpecialTxs,
                         lastAppliedChainLockBytes = lastAppliedChainLockBytes,
                     ).apply {
+                        unconfirmedOutgoingTxRecords = unconfirmed.sends
+                        unconfirmedRelatedTxRecords = unconfirmed.related
+                        unconfirmedInputCoins = unconfirmed.inputCoins
                         if (hasBackfill) {
                             hasDashPayBackfill = true
                             dashPayBackfillFloor = backfillFloor!!
@@ -5763,7 +5783,25 @@ class PlatformWalletPersistenceHandler internal constructor(
                 ignoredSenders = ignoredRows,
                 payments = paymentRows,
                 contactProfiles = contactProfileRows,
-            )
+            ).apply {
+                // The profile the identity publishes itself, as this wallet's
+                // network stored it.
+                dashpayProfile = database.dashpayDao().getProfile(networkRaw, idRow.identityId)?.let { own ->
+                    ContactProfileRestoreData(
+                        contactId = own.identityId,
+                        displayName = own.displayName,
+                        bio = own.bio,
+                        avatarUrl = own.avatarUrl,
+                        avatarHash = own.avatarHash,
+                        avatarFingerprint = own.avatarFingerprint,
+                        publicMessage = own.publicMessage,
+                        checkedAtMs = 0,
+                        corePaymentAddress = own.corePaymentAddress,
+                        platformPaymentAddress = own.platformPaymentAddress,
+                        shieldedAddress = own.shieldedAddress,
+                    )
+                }
+            }
         }.toTypedArray()
     }
 
@@ -6133,7 +6171,7 @@ class PlatformWalletPersistenceHandler internal constructor(
 
     /**
      * Assemble the [UnresolvedAssetLockTxRecordData] rows for one wallet:
-     * one per asset-lock row at `statusRaw < 2` (Built / Broadcast) whose
+     * one per row of [locks] (`statusRaw < 2`, Built / Broadcast) whose
      * funding tx has a matching `transactions` row. The Rust load path
      * re-inserts each into the matching BIP44 account's in-memory
      * `transactions()` map so the next chain-lock event can cascade-promote
@@ -6171,6 +6209,79 @@ class PlatformWalletPersistenceHandler internal constructor(
             )
         }
         return out.toTypedArray()
+    }
+
+    /**
+     * What Rust needs to apply and broadcast the wallet's unconfirmed sends
+     * again. Without them the coins they spent, which [buildUtxoRestoreData]
+     * hands back as unspent, could be spent again.
+     *
+     * The sends are those no block holds yet
+     * (`TransactionDao.getUnconfirmedSends`), oldest first, except the funding
+     * transactions of asset locks ([lockTxids]), which the asset-lock resume
+     * owns. The wallet's other unconfirmed transactions and the rows of the
+     * coins all of them spend go along, for Rust to find a send that can never
+     * confirm.
+     */
+    private suspend fun buildUnconfirmedTxData(walletId: ByteArray, lockTxids: Set<String>): UnconfirmedTxData {
+        val sends = database.transactionDao().getUnconfirmedSends(walletId)
+            .filter { it.txid.toHex() !in lockTxids }
+        val sendTxids = sends.mapTo(HashSet()) { it.txid.toHex() }
+        val related = database.transactionDao().getUnconfirmedByWallet(walletId)
+            .filter { it.txid.toHex() !in sendTxids }
+        logUnconfirmedSends(walletId, sends)
+
+        fun records(rows: List<TransactionEntity>) = rows
+            .map { UnconfirmedOutgoingTxRecordData(txid = it.txid, txBytes = it.transactionData, firstSeen = it.firstSeen) }
+            .toTypedArray()
+        return UnconfirmedTxData(records(sends), records(related), buildUnconfirmedInputCoinData(walletId, sends + related))
+    }
+
+    private class UnconfirmedTxData(
+        val sends: Array<UnconfirmedOutgoingTxRecordData>,
+        val related: Array<UnconfirmedOutgoingTxRecordData>,
+        val inputCoins: Array<UnconfirmedInputCoinData>,
+    )
+
+    /**
+     * The rows of the wallet's coins that [transactions] spend. One whose
+     * bytes cannot be decoded names none; Rust drops it.
+     */
+    private suspend fun buildUnconfirmedInputCoinData(
+        walletId: ByteArray,
+        transactions: List<TransactionEntity>,
+    ): Array<UnconfirmedInputCoinData> {
+        val inputs = transactions.flatMap { tx ->
+            try {
+                storedTransactionInputs.inputOutpoints(tx.txid, tx.transactionData)
+            } catch (_: Exception) {
+                emptyList()
+            }
+        }
+        return chunkedFlatMap(inputs) { database.txoDao().getClaims(walletId, it) }
+            .map {
+                UnconfirmedInputCoinData(
+                    outpoint = it.outpoint,
+                    spendingTxid = it.spendingTxid,
+                    spenderContext = it.spenderContext,
+                    spenderBlockHeight = it.spenderBlockHeight,
+                )
+            }
+            .toTypedArray()
+    }
+
+    /**
+     * One line of counts for the load: the sends offered to Rust and how many
+     * of them are older than a day. Nothing is logged when there are none.
+     */
+    private fun logUnconfirmedSends(walletId: ByteArray, offered: List<TransactionEntity>) {
+        if (offered.isEmpty()) return
+        val dayAgo = nowSeconds() - SECONDS_PER_DAY
+        Log.i(
+            TAG,
+            "load: unconfirmed sends offered=${offered.size} " +
+                "olderThanDay=${offered.count { it.firstSeen < dayAgo }} wallet=${logReference(walletId)}",
+        )
     }
 
     // ── Shared write helpers ──────────────────────────────────────────
@@ -7689,6 +7800,8 @@ class PlatformWalletPersistenceHandler internal constructor(
          * carries, with room for the statement's fixed binds.
          */
         private const val SWEEP_BIND_CHUNK = 500
+
+        private const val SECONDS_PER_DAY = 24 * 60 * 60L
 
         /** `TransactionContext::InstantSend` — network-final under DIP-10. */
         private const val CONTEXT_INSTANT_SEND = 1

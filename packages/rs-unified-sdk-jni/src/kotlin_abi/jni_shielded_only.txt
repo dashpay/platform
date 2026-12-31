@@ -15,6 +15,8 @@ FundingNative.parseShieldedTipAmount
 FundingNative.prepareShieldedIdentityAddress
 FundingNative.proverIsReady
 FundingNative.receivedShieldedPayments
+FundingNative.releaseShieldedTransferHold
+FundingNative.releaseUnreadableShieldedTransferHold
 FundingNative.reviewShieldedTip
 FundingNative.sendShieldedTip
 FundingNative.sendShieldedTipWithPlan
@@ -36,6 +38,7 @@ FundingNative.shieldedShieldFromIdentity
 FundingNative.shieldedShieldFromIdentityToRecipient
 FundingNative.shieldedShieldToRecipient
 FundingNative.shieldedTransfer
+FundingNative.shieldedTransferHold
 FundingNative.shieldedTransferWithPlan
 FundingNative.shieldedUnshield
 FundingNative.shieldedUnshieldWithPlan
@@ -43,7 +46,6 @@ FundingNative.shieldedWithdraw
 FundingNative.shieldedWithdrawWithPlan
 FundingNative.warmUpProver
 KeyExchangesNative.acceptContactRequestV2
-KeyExchangesNative.latestContactRequests
 KeyExchangesNative.sendContactRequestFromCodeV2
 KeyExchangesNative.sendContactRequestV2
 PrivateDocumentCreateNative.createEntryV2

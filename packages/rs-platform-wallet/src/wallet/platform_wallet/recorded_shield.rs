@@ -2,6 +2,10 @@
 //! their note is made with, what their nullifiers tell of the outcome, and the activity row that
 //! outcome leaves.
 
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use dash_sdk::platform::transition::batch::VerifiedTransactionReceipt;
 use dash_sdk::platform::Fetch;
 use dash_sdk::query_types::{ShieldedNullifierStatuses, ShieldedNullifiersQuery};
 use dpp::shielded::SerializedAction;
@@ -10,9 +14,24 @@ use super::PlatformWallet;
 use crate::error::PlatformWalletError;
 use crate::outbox::kind::{ApplyError, Attribution, DurablyApplied};
 use crate::outbox::record::OperationState;
-use crate::wallet::shielded::operations::settle_shield_row;
-use crate::wallet::shielded::{AccountViewingKeys, ShieldedActivityStatus};
+use crate::wallet::shielded::operations::{
+    charged_fee, record_charged_fee, settle_shield_row, shield_row_ids,
+};
+use crate::wallet::shielded::{
+    AccountViewingKeys, NetworkShieldedCoordinator, ShieldedActivityStatus, SubwalletId,
+};
 use crate::WalletResult;
+
+/// What a recorded shield tells of its activity rows.
+pub(super) struct ShieldRows {
+    /// The shielded account they are of, as the record names it. A record an earlier build wrote
+    /// names none: a row is then looked for in every bound account that sees an output.
+    pub(super) account: Option<u32>,
+    /// The Orchard actions the shield carries, from the stored bytes of its latest attempt. That is
+    /// its only one: a shield takes no further attempt. With none, nothing tells which rows they
+    /// are.
+    pub(super) attempts: Vec<Vec<SerializedAction>>,
+}
 
 impl PlatformWallet {
     /// The viewing keys of the bound shielded account `account`.
@@ -81,17 +100,15 @@ impl PlatformWallet {
         })
     }
 
-    /// Give the activity row of the shield that carries `actions` what `outcome` came to, once
-    /// `applied` holds what the outcome changed of the credits that paid. With no `actions`
-    /// nothing tells which row it was.
+    /// Give the activity rows of a recorded shield what `outcome` came to, once `applied` holds
+    /// what the outcome changed of the credits that paid.
     ///
     /// The row of a shield that executed is left to the shielded scan, which confirms it with the
-    /// height and the position of its note. Any other outcome is one no scan ever tells, so the
-    /// row gets it here. While the wallet is not bound its rows are out of reach, and the record
-    /// stays open until they are not.
+    /// height and the position of its note. Any other outcome is one no scan ever tells, so the row
+    /// gets it here, and until the host has it the record stays open ([`settle_shield_row`]).
     pub(super) async fn apply_shield_row_outcome(
         &self,
-        actions: Option<&[SerializedAction]>,
+        rows: &ShieldRows,
         outcome: &OperationState,
         applied: DurablyApplied,
     ) -> Result<DurablyApplied, ApplyError> {
@@ -108,27 +125,119 @@ impl PlatformWallet {
             | OperationState::Dispatched
             | OperationState::AttemptFailedPaid { .. } => return Err(ApplyError::NotStored),
         };
-        let Some(actions) = actions else {
-            return Ok(applied);
+        self.settle_shield_rows(rows, status).await?;
+        Ok(applied)
+    }
+
+    /// Nothing of a recorded shield was sent, and its record is about to be withdrawn: its activity
+    /// rows, which the host was given as the dispatch was claimed, read failed.
+    pub(super) async fn retract_shield_rows(
+        &self,
+        rows: &ShieldRows,
+    ) -> Result<DurablyApplied, ApplyError> {
+        self.settle_shield_rows(rows, ShieldedActivityStatus::Failed)
+            .await?;
+        Ok(DurablyApplied::nothing_to_store())
+    }
+
+    /// Give the activity row of a shield that executed the fee that `executed`, its block result,
+    /// proves. This goes before what the outcome changed of the credits that paid: that can fail,
+    /// and the look that writes it later may find no block result.
+    ///
+    /// Nothing waits for it: without a block result, with the account of the row out of reach or
+    /// its rows cleared, the row has no fee and the record closes all the same. Nor is a fee
+    /// written for a record that does not name the account.
+    pub(super) async fn record_shield_fee(
+        &self,
+        rows: &ShieldRows,
+        executed: Option<VerifiedTransactionReceipt>,
+    ) {
+        let (Some(fee), Some(_)) = (charged_fee(executed), rows.account) else {
+            return;
         };
-        let accounts = self.shielded().keys.read().await.clone();
-        let (Some(coordinator), Some(accounts)) = (self.bound_coordinator(), accounts) else {
-            return Err(ApplyError::NotStored);
-        };
-        if settle_shield_row(
-            &coordinator,
-            self.persister(),
-            self.wallet_id(),
-            &accounts,
-            actions,
-            status,
-        )
-        .await
-        {
-            Ok(applied)
+        match self.reach_shield_rows(rows).await {
+            Ok((coordinator, rows)) => {
+                for (id, entry_id) in rows {
+                    record_charged_fee(
+                        coordinator.store(),
+                        Some(self.persister()),
+                        id,
+                        &entry_id,
+                        fee,
+                    )
+                    .await;
+                }
+            }
+            Err(error) => {
+                tracing::debug!(%error, "the fee of a shield is not in its activity row")
+            }
+        }
+    }
+
+    /// Give every one of `rows` the status `status`, durably.
+    async fn settle_shield_rows(
+        &self,
+        rows: &ShieldRows,
+        status: ShieldedActivityStatus,
+    ) -> Result<(), ApplyError> {
+        if rows.attempts.is_empty() {
+            return Ok(());
+        }
+        let (coordinator, rows) = self.reach_shield_rows(rows).await?;
+        let mut settled = true;
+        for (id, entry_id) in rows {
+            settled &=
+                settle_shield_row(&coordinator, self.persister(), id, &entry_id, status).await;
+        }
+        if settled {
+            Ok(())
         } else {
             Err(ApplyError::NotStored)
         }
+    }
+
+    /// Where `rows` are: the coordinator whose store has them, and each one's account and id.
+    ///
+    /// An error while a row is out of reach, as its account is not bound or its rows are not
+    /// restored yet: a row that is missing then tells nothing.
+    async fn reach_shield_rows(
+        &self,
+        ShieldRows { account, attempts }: &ShieldRows,
+    ) -> Result<
+        (
+            Arc<NetworkShieldedCoordinator>,
+            Vec<(SubwalletId, [u8; 32])>,
+        ),
+        ApplyError,
+    > {
+        let out_of_reach = || match account {
+            Some(account) => ApplyError::ShieldedAccountNotBound { account: *account },
+            None => ApplyError::NotStored,
+        };
+        let accounts = {
+            let bound = self.shielded().keys.read().await;
+            match (bound.as_ref(), account) {
+                (Some(bound), Some(named)) => bound
+                    .get(named)
+                    .map(|keys| BTreeMap::from([(*named, keys.clone())])),
+                (Some(bound), None) => Some(bound.clone()),
+                (None, _) => None,
+            }
+        };
+        let (Some(coordinator), Some(accounts)) = (self.bound_coordinator(), accounts) else {
+            return Err(out_of_reach());
+        };
+        let mut rows = Vec::new();
+        for (index, keys) in &accounts {
+            let id = SubwalletId::new(self.wallet_id(), *index);
+            let seen = shield_row_ids(attempts, keys);
+            // An account no one named is asked about only when it sees the shield.
+            if (account.is_some() || !seen.is_empty()) && !coordinator.watches(id).await {
+                return Err(out_of_reach());
+            }
+            rows.extend(seen.into_iter().map(|entry_id| (id, entry_id)));
+        }
+        Ok((coordinator, rows))
     }
 }
 

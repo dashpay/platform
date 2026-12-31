@@ -83,8 +83,7 @@ public struct LatestContactRequests: Sendable, Equatable {
 extension PlatformWalletManager {
     /// How the latest contact requests between `identityId`, one of the wallet's
     /// identities, and `contactId` went, and whether the identity can send
-    /// another one through a key exchange. Bridges
-    /// `platform_wallet_manager_get_latest_contact_requests`.
+    /// another one through a key exchange.
     ///
     /// It asks neither the network nor a signer: it is what the wallet tracks,
     /// as far as it has read. A send reads on before it decides, and may still
@@ -93,37 +92,54 @@ extension PlatformWalletManager {
     ///
     /// - Throws: `.identityNotFound` for an identity the wallet does not hold,
     ///   `.invalidHandle` while the manager shuts down, `.invalidParameter` for
-    ///   an id that is not 32 bytes, `.deserialization` for an answer this SDK
-    ///   does not know, and Rust's error where the shielded store is not
-    ///   configured.
+    ///   an id that is not 32 bytes, and `.deserialization` for an answer this
+    ///   SDK does not know.
     public func latestContactRequests(
         walletId: Data,
         identityId: Identifier,
         contactId: Identifier
     ) async throws -> LatestContactRequests {
+        let latest = try await latestContactRequests(
+            walletId: walletId, identityId: identityId, contactIds: [contactId])
+        return latest[0]
+    }
+
+    /// The same for each of `contactIds`, in their order, in one call: what a
+    /// list of contacts asks. It fails as a whole. Bridges
+    /// `platform_wallet_manager_get_latest_contact_requests_with`.
+    public func latestContactRequests(
+        walletId: Data,
+        identityId: Identifier,
+        contactIds: [Identifier]
+    ) async throws -> [LatestContactRequests] {
         guard isConfigured, handle != NULL_HANDLE else {
             throw PlatformWalletError.invalidHandle("PlatformWalletManager not configured")
         }
         guard walletId.count == 32 else {
             throw PlatformWalletError.invalidParameter("walletId must be exactly 32 bytes")
         }
+        guard contactIds.allSatisfy({ $0.count == 32 }) else {
+            throw PlatformWalletError.invalidParameter("each contact id must be exactly 32 bytes")
+        }
         let handle = self.handle
         // Counted as the other native manager operations are, so a teardown
         // waits for this call to return before it frees the manager.
         try admitNativeOp("latestContactRequests")
         defer { finishNativeOp() }
-        return try await Task.detached(priority: .userInitiated) { () -> LatestContactRequests in
-            var latest = LatestContactRequestsFFI()
+        return try await Task.detached(priority: .userInitiated) { () -> [LatestContactRequests] in
+            var latest = [LatestContactRequestsFFI](repeating: LatestContactRequestsFFI(), count: contactIds.count)
             try walletId.withFFIBytes { walletPtr in
                 try identityId.withFFIBytes { identityPtr in
-                    try contactId.withFFIBytes { contactPtr in
-                        try platform_wallet_manager_get_latest_contact_requests(
-                            handle, walletPtr, identityPtr, contactPtr, &latest
+                    try Data(contactIds.joined()).withUnsafeBytes { contacts in
+                        try platform_wallet_manager_get_latest_contact_requests_with(
+                            handle, walletPtr, identityPtr,
+                            contacts.bindMemory(to: FFIByteTuple32.self).baseAddress, UInt(contactIds.count),
+                            &latest
                         ).check()
                     }
                 }
             }
-            return try LatestContactRequests(ffi: latest)
+            return try latest.map { try LatestContactRequests(ffi: $0) }
         }.value
     }
 }

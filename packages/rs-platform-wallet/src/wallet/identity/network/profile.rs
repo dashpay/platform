@@ -79,8 +79,10 @@ fn required_profile_signing_key(
 impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// Fetch the DashPay profile of every identity the wallet holds from
     /// Platform and cache it on [`ManagedIdentity`]. Only a profile that
-    /// changed is stored, and an identity whose profile is gone from Platform
-    /// has its cached one cleared.
+    /// changed is stored, or the first answer that there is none, and an
+    /// identity whose profile is gone from Platform has its cached one
+    /// cleared. An answer proved below the cached profile is not taken: the
+    /// profile may have been written while the read was under way.
     ///
     /// Returns how many of the wallet's identities have a profile document on
     /// Platform, whether or not their cached profile changed. A document with
@@ -103,29 +105,28 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 
         let dashpay_contract = super::dashpay_contract()?;
 
-        // Keyed by owner: a present key is a profile document on Platform, its
-        // value the profile the wallet caches from it.
-        let found = self
-            .fetch_profiles(&dashpay_contract, &identity_ids)
-            .await?;
+        // Every id answered: its profile document on Platform, if any, and the
+        // height of the proof.
+        let answers = self
+            .core
+            .sdk
+            .get_profiles_with_heights(&dashpay_contract, &identity_ids)
+            .await
+            .map_err(PlatformWalletError::Sdk)?;
 
         let mut with_profile = 0u32;
         let Ok(mut info) = self.core.ledger().write().await else {
             return Ok(0);
         };
-        for identity_id in identity_ids {
+        for (identity_id, (document, height)) in answers {
             let Some(managed) = info.identity_manager.managed_identity_mut(&identity_id) else {
                 continue;
             };
-            let document = found.get(&identity_id);
             if document.is_some() {
                 with_profile += 1;
             }
-            let profile = document.cloned().flatten();
-            if managed.dashpay().profile == profile {
-                continue;
-            }
-            managed.set_dashpay_profile(profile, &self.persister);
+            let profile = document.and_then(|document| cacheable_profile(document.properties()));
+            managed.take_synced_dashpay_profile(profile, height, &self.persister);
         }
 
         Ok(with_profile)
@@ -294,13 +295,14 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         owner_balance: Option<Credits>,
         metadata: ResponseMetadata,
     ) -> DashPayProfile {
+        let height = metadata.height;
         self.persist_proven_owner_balance(identity_id, owner_balance, metadata)
             .await;
         let profile = cacheable_profile(document.properties());
         let mut state = self.core.ledger().write().await;
         if let Ok(info) = &mut state {
             if let Some(managed) = info.identity_manager.managed_identity_mut(identity_id) {
-                managed.set_dashpay_profile(profile.clone(), &self.persister);
+                managed.take_written_dashpay_profile(profile.clone(), height, &self.persister);
             }
         }
         profile.unwrap_or_default()

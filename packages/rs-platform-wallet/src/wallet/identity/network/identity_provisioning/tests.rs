@@ -350,9 +350,10 @@ fn send_registration(
     let InsertOutcome::Inserted(operation) = inserted else {
         panic!("{inserted:?}");
     };
+    let bytes = fixtures::registration_bytes(out_point, 1);
     let attempt = Attempt {
-        hash: hash_single([1]),
-        bytes: vec![1],
+        hash: hash_single(&bytes),
+        bytes,
         witness: None,
         protocol_version: latest(),
         dispatch: DispatchState::NotYet,

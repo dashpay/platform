@@ -104,16 +104,14 @@ fn pair(kind: u8, n: usize, m: usize, contract: [u8; 32], index: u64) -> StateTr
         token_pool_paid_fee_binding_extra_sighash_data(extra, &commitment, version).unwrap();
     let hash = compute_platform_sighash(&token.commitment().into(), &extra);
     let keys = std::slice::from_ref(&ask);
-    let token = token
-        .create_proof(get_proving_key(), &mut rng)
+    let token = orchard_prover::create_proof(token, get_proving_key(), &mut rng)
         .unwrap()
         .apply_signatures(&mut rng, hash, if kind == PURCHASE { &[] } else { keys })
         .unwrap();
     let t = serialize_authorized_bundle(&token);
     let extra = token_pool_fee_bundle_extra_sighash_data(kind, &id, &t.actions, version).unwrap();
     let hash = compute_platform_sighash(&commitment, &extra);
-    let fee = fee
-        .create_proof(get_proving_key(), &mut rng)
+    let fee = orchard_prover::create_proof(fee, get_proving_key(), &mut rng)
         .unwrap()
         .apply_signatures(rng, hash, keys)
         .unwrap();

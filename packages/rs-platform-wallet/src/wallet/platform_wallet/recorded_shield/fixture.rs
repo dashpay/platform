@@ -17,10 +17,8 @@ use crate::wallet::shielded::{
 pub(crate) const SEED: [u8; 64] = [7; 64];
 /// The shielded account the shields are of.
 pub(crate) const SHIELDED_ACCOUNT: u32 = 0;
-
-pub(crate) fn own_keys() -> AccountViewingKeys {
-    fixtures::orchard_keys(&SEED, SHIELDED_ACCOUNT).viewing_keys()
-}
+/// A second shielded account of the same wallet.
+pub(crate) const OTHER_SHIELDED_ACCOUNT: u32 = 1;
 
 /// The address of another wallet.
 pub(crate) fn third_party() -> PaymentAddress {
@@ -38,13 +36,14 @@ pub(crate) fn timed_out() -> SpendAnswer {
     )))
 }
 
-/// The actions of a bundle that pays `amount` to `recipient`, and is not proved: one that pays,
-/// and one whose output nobody sees.
+/// The actions of a bundle the wallet's `account` pays `amount` to `recipient` with, or to itself
+/// with none, and that is not proved: one that pays, and one whose output nobody sees.
 pub(crate) fn unproved_actions(
+    account: u32,
     recipient: Option<PaymentAddress>,
     amount: Credits,
 ) -> Vec<SerializedAction> {
-    let keys = own_keys();
+    let keys = fixtures::orchard_keys(&SEED, account).viewing_keys();
     let stranger = fixtures::orchard_keys(&[0x44; 64], 0).viewing_keys();
     let action = |address, ovk, value| {
         let (note, _) = fixtures::encrypted_note(address, ovk, value, None);
@@ -91,19 +90,28 @@ pub(crate) async fn expect_nullifiers(
         .unwrap();
 }
 
-/// The activity rows of the shielded account of `wallet`.
+/// The activity rows of the shielded account `account` of `wallet`.
 pub(crate) async fn activity_rows(
     coordinator: &NetworkShieldedCoordinator,
     wallet: &PlatformWallet,
+    account: u32,
 ) -> Vec<ShieldedActivityEntry> {
     let store = coordinator.store().read().await;
     store
-        .get_activity(
-            SubwalletId::new(wallet.wallet_id(), SHIELDED_ACCOUNT),
-            0,
-            10,
-        )
+        .get_activity(SubwalletId::new(wallet.wallet_id(), account), 0, 10)
         .unwrap()
+}
+
+/// The activity rows of `wallet` its `host` has on disk, each as often as it was written, in order.
+pub(crate) fn rows_on_disk(
+    host: &RecordingPersister,
+    wallet: &PlatformWallet,
+) -> Vec<ShieldedActivityEntry> {
+    host.committed(&wallet.wallet_id())
+        .into_iter()
+        .flat_map(|changes| changes.shielded)
+        .flat_map(|shielded| shielded.activity_entries.into_values().flatten())
+        .collect()
 }
 
 /// The statuses `host` was given of the wallet's rows, in order.

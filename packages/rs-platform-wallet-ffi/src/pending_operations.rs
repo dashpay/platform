@@ -32,10 +32,11 @@ pub(crate) const PENDING_OPERATION_PANIC_GUIDANCE: &str = "The write may have be
 
 /// What kind of operation a pending operation is.
 #[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum PendingOperationKindFFI {
     /// A kind this build does not know, or one this enum has no value for
     /// yet; `PendingOperationFFI::kind_tag` is the tag it is stored under.
+    #[default]
     Unknown = 0,
     /// A top-up of the identity `PendingOperationFFI::identity_id` from
     /// Platform addresses.
@@ -44,8 +45,8 @@ pub enum PendingOperationKindFFI {
     /// `PendingOperationFFI::identity_id` to a Core address.
     IdentityCreditWithdrawal = 2,
     /// A transfer of the credits of the identity
-    /// `PendingOperationFFI::identity_id` to another identity, which the row
-    /// does not name.
+    /// `PendingOperationFFI::identity_id` to the identity
+    /// `PendingOperationFFI::counterparty_id`.
     IdentityCreditTransfer = 16,
     /// A transfer of the credits of the identity
     /// `PendingOperationFFI::identity_id` to Platform addresses, which the
@@ -69,9 +70,10 @@ pub enum PendingOperationKindFFI {
 
 /// Where a pending operation stands.
 #[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum PendingOperationStatusFFI {
     /// Recorded, and nothing was sent: it is being signed now.
+    #[default]
     Recorded = 0,
     /// Sent, or possibly sent, and its outcome is not known yet. With a
     /// `height` other than 0, one of its attempts failed and was paid for,
@@ -98,7 +100,7 @@ pub enum PendingOperationStatusFFI {
 /// One pending operation of a wallet. Plain data: nothing in it is owned, so
 /// a row can be copied and the array is released as a whole.
 #[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PendingOperationFFI {
     /// Its id, which `ErrorPendingOperationInProgress` and
     /// `ErrorEarlierOperationExecuted` name as 32 lowercase hex digits.
@@ -117,6 +119,11 @@ pub struct PendingOperationFFI {
     /// sender of either) or a
     /// [`PendingOperationKindFFI::ShieldFromIdentity`], zeros otherwise.
     pub identity_id: [u8; 32],
+    /// The identity that receives an
+    /// [`PendingOperationKindFFI::IdentityCreditTransfer`], zeros otherwise,
+    /// also for an
+    /// [`PendingOperationKindFFI::IdentityCreditTransferToAddresses`].
+    pub counterparty_id: [u8; 32],
     pub status: PendingOperationStatusFFI,
     /// The height of `Landed`, `FailedPaid` and `Unattributed`. Of a
     /// `Dispatched` operation one of whose attempts failed and was paid for,
@@ -195,6 +202,13 @@ impl From<&PendingOperationInfo> for PendingOperationFFI {
                 (PendingOperationKindFFI::Unknown, kind.stored_tag(), [0; 32])
             }
         };
+        let counterparty_id = match info.kind {
+            PendingOperationKind::IdentityCreditTransfer { recipient_id, .. } => {
+                recipient_id.to_buffer()
+            }
+            // A new kind that has a counterparty needs an arm of its own above.
+            _ => [0; 32],
+        };
         let (status, height, error_code) = match info.status {
             PendingOperationStatus::Recorded => (PendingOperationStatusFFI::Recorded, 0, 0),
             PendingOperationStatus::Dispatched => {
@@ -222,6 +236,7 @@ impl From<&PendingOperationInfo> for PendingOperationFFI {
             kind,
             kind_tag,
             identity_id,
+            counterparty_id,
             status,
             height,
             error_code,
@@ -451,6 +466,7 @@ mod tests {
                 kind: PendingOperationKindFFI::IdentityTopUpFromAddresses,
                 kind_tag: 0,
                 identity_id: [5; 32],
+                counterparty_id: [0; 32],
                 status: PendingOperationStatusFFI::Dispatched,
                 height: 0,
                 error_code: 0,
@@ -479,10 +495,11 @@ mod tests {
         assert_eq!(row.kind, PendingOperationKindFFI::IdentityCreditWithdrawal);
         assert_eq!(row.kind_tag, 0);
         assert_eq!(row.identity_id, [8; 32]);
+        assert_eq!(row.counterparty_id, [0; 32]);
     }
 
     #[test]
-    fn should_carry_the_sender_of_a_credit_transfer() {
+    fn should_carry_the_sender_and_the_recipient_of_a_credit_transfer() {
         let transfer = PendingOperationKind::IdentityCreditTransfer {
             identity_id: Identifier::from([8; 32]),
             recipient_id: Identifier::from([9; 32]),
@@ -494,6 +511,7 @@ mod tests {
         assert_eq!(row.kind as u16, transfer.stored_tag());
         assert_eq!(row.kind_tag, 0);
         assert_eq!(row.identity_id, [8; 32]);
+        assert_eq!(row.counterparty_id, [9; 32]);
     }
 
     #[test]
@@ -519,6 +537,7 @@ mod tests {
             assert_eq!(row.kind as u16, spend.stored_tag());
             assert_eq!(row.kind_tag, 0);
             assert_eq!(row.identity_id, [0; 32]);
+            assert_eq!(row.counterparty_id, [0; 32]);
         }
     }
 
@@ -600,6 +619,7 @@ mod tests {
         assert_eq!(row.kind as u16, transfer.stored_tag());
         assert_eq!(row.kind_tag, 0);
         assert_eq!(row.identity_id, [8; 32]);
+        assert_eq!(row.counterparty_id, [0; 32]);
     }
 
     #[test]
@@ -648,6 +668,7 @@ mod tests {
         assert_eq!(row.kind as u32, 23);
         assert_eq!(row.kind_tag, 0);
         assert_eq!(row.identity_id, [8; 32]);
+        assert_eq!(row.counterparty_id, [0; 32]);
     }
 
     #[test]

@@ -210,6 +210,8 @@
     "platform_wallet_unfinished_asset_locks": "packages/rs-platform-wallet-ffi/src/asset_lock/unfinished.rs",
     "platform_wallet_unfinished_asset_locks_free": "packages/rs-platform-wallet-ffi/src/asset_lock/unfinished.rs",
     "restore_provider_special_txs": "packages/rs-platform-wallet-ffi/src/persistence.rs",
+    "unconfirmed_outgoing_tx_records": "packages/rs-platform-wallet-ffi/src/wallet_restore_types.rs",
+    "unconfirmed_input_coins": "packages/rs-platform-wallet-ffi/src/wallet_restore_types.rs",
     "platform_wallet_manager_shielded_token_purchase_from_pool": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
     "platform_wallet_manager_shielded_token_purchase_availability": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
     "platform_wallet_wallet_drain_marker_decision": "packages/rs-platform-wallet-ffi/src/shielded_wallet_drain.rs",
@@ -231,6 +233,10 @@
     "platform_wallet_manager_shielded_shield_from_identity": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
     "platform_wallet_manager_shielded_identity_debit_recovery_records": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
     "platform_wallet_manager_abandon_shielded_identity_debit": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
+    "platform_wallet_manager_shielded_transfer_hold": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
+    "platform_wallet_shielded_transfer_hold_free": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
+    "platform_wallet_manager_release_shielded_transfer_hold": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
+    "platform_wallet_manager_release_unreadable_shielded_transfer_hold": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
     "platform_wallet_manager_shielded_identity_top_up_from_pool": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
     "platform_wallet_preview_identity_key_limits_update": "packages/rs-platform-wallet-ffi/src/identity_key_limits.rs",
     "platform_wallet_update_identity_key_limits_as_reviewed_with_signer": "packages/rs-platform-wallet-ffi/src/identity_key_limits.rs",
@@ -341,6 +347,7 @@
     "contact_request_came_through_key_exchange": "packages/rs-platform-wallet-ffi/src/contact_request.rs",
     "platform_wallet_get_contact_request_route": "packages/rs-platform-wallet-ffi/src/key_exchange_contact_requests.rs",
     "platform_wallet_manager_get_latest_contact_requests": "packages/rs-platform-wallet-ffi/src/key_exchange_contact_requests.rs",
+    "platform_wallet_manager_get_latest_contact_requests_with": "packages/rs-platform-wallet-ffi/src/key_exchange_contact_requests.rs",
     "platform_wallet_contact_code_username": "packages/rs-platform-wallet-ffi/src/dashpay.rs",
     "platform_wallet_show_contact_code": "packages/rs-platform-wallet-ffi/src/dashpay.rs",
     "platform_wallet_get_contact_requests_from_code": "packages/rs-platform-wallet-ffi/src/dashpay.rs",
@@ -2255,6 +2262,114 @@
           "kind": "manual",
           "file": "packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md",
           "id": "SH-12",
+          "covers_restart": true
+        }
+      ]
+    },
+    {
+      "id": "core.unconfirmed_send_replay",
+      "title": "A Core send no block holds yet is replayed after a restart",
+      "area": "recovery",
+      "shared_apis": [
+        "unconfirmed_outgoing_tx_records",
+        "unconfirmed_input_coins"
+      ],
+      "required_persistence_capabilities": [
+        "tracked_asset_locks",
+        "wallet_restore"
+      ],
+      "hosts": {
+        "swift": {
+          "sdk": "partial",
+          "example_app": "partial",
+          "restart": "required",
+          "reason": "Swift hands Rust the unconfirmed sends at load, but not the coin rows by which Rust leaves out one that lost some, not all, of its coins to a final transaction and can never confirm. The SwiftExampleApp test plan has no relaunch row for an unconfirmed send."
+        },
+        "kotlin": {
+          "sdk": "supported",
+          "example_app": "supported",
+          "restart": "tested",
+          "reason": null
+        }
+      },
+      "verification": [
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/persistence.rs",
+          "id": "a_child_sharing_its_parents_second_is_replayed_after_it",
+          "command": "cargo test -p platform-wallet-ffi --lib a_child_sharing_its_parents_second_is_replayed_after_it",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/core/stored_send.rs",
+          "id": "should_find_a_send_that_lost_one_of_its_two_coins",
+          "command": "cargo test -p platform-wallet --lib stored_send",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/persistence.rs",
+          "id": "should_leave_dead_sends_and_their_coins_out_only_on_the_hosts_rows",
+          "command": "cargo test -p platform-wallet-ffi --lib should_leave_dead_sends_and_their_coins_out_only_on_the_hosts_rows",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/UnconfirmedOutgoingSendRestoreTests.swift",
+          "id": "testUnconfirmedSendIsOffered",
+          "command": "swift test --package-path packages/swift-sdk --filter UnconfirmedOutgoingSendRestoreTests",
+          "covers_restart": true
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/UnconfirmedOutgoingSendRestoreTests.swift",
+          "id": "testSendThatLostAConflictIsNotOffered",
+          "command": "swift test --package-path packages/swift-sdk --filter UnconfirmedOutgoingSendRestoreTests",
+          "covers_restart": true
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/persistence/PlatformWalletPersistenceHandlerTest.kt",
+          "id": "shouldHandBackTheSendsNoBlockHoldsOldestFirst",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*PlatformWalletPersistenceHandlerTest'",
+          "covers_restart": true
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/persistence/PlatformWalletPersistenceHandlerTest.kt",
+          "id": "shouldHandOverWhoSpentTheCoinsOfAnUnconfirmedSend",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*PlatformWalletPersistenceHandlerTest'",
+          "covers_restart": true
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/persistence/PlatformWalletPersistenceHandlerTest.kt",
+          "id": "shouldLeaveAnAssetLockFundingTransactionToItsOwnResume",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*PlatformWalletPersistenceHandlerTest'",
+          "covers_restart": true
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/rs-unified-sdk-jni/src/persistence.rs",
+          "id": "should_hand_staged_unconfirmed_sends_to_the_loader",
+          "command": "cargo test -p rs-unified-sdk-jni --lib should_hand_staged_unconfirmed_sends_to_the_loader",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "manual",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md",
+          "id": "CORE-48",
           "covers_restart": true
         }
       ]
@@ -9915,6 +10030,200 @@
       ]
     },
     {
+      "id": "shielded.transfer_hold",
+      "title": "The wallet's own hold after a shielded transfer of unknown outcome: its read, the refusal it causes (code 133), its end by the wallet's proof or the user's release, and what the example apps show of it",
+      "area": "recovery",
+      "shared_apis": [
+        "platform_wallet_manager_shielded_transfer_hold",
+        "platform_wallet_shielded_transfer_hold_free",
+        "platform_wallet_manager_release_shielded_transfer_hold",
+        "platform_wallet_manager_release_unreadable_shielded_transfer_hold"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "supported",
+          "example_app": "partial",
+          "restart": "required",
+          "reason": "PlatformWalletManager.shieldedTransferHold, releaseShieldedTransferHold and releaseUnreadableShieldedTransferHold (PlatformWalletManagerShieldedTransferHold.swift) bridge the read and the two releases as admitted native operations, with ShieldedTransferHold and UnresolvedShieldedTransfer as their values; code 133 is typed as PlatformWalletError.shieldedTransferUnresolved. The hold needs no host storage: Rust reads it from the recovery records in the shielded store file, so it outlives the process and the wallet's removal. SwiftExampleApp shows what the wallet reports (ShieldedTransferHoldRows, read on appear, after every shielded sync and after every send) on the Send form, the private balance section, the Move private balance sheet and the asset lock shielding screen, keeps Send off for a shielded transfer meanwhile, passes the user's confirmed release on, and states the hold in the Delete Wallet confirmation; it keeps no record of its own, except that a file an earlier version left under Application Support/ShieldedTransfers still holds its wallet until the wallet's hold has been read once (EarlierShieldedTransferFiles, to be removed one release later). Partial because TEST_PLAN SH-05, CORE-17, DP-66 step 7 and DP-68 have not been run on a device or simulator since the hold moved into the wallet; the restart is tested in Rust only. The React Native SDK bridges both hosts' calls under the same three names and names code 133 SHIELDED_TRANSFER_UNRESOLVED_ERROR_CODE; its example app shows the wallet's hold on the Shielded pool screen, turns its shielded transfers off meanwhile and keeps no hold of its own (ShieldedTransferHold.test.tsx, ReceivedPrivatePayments.test.tsx), not run on a device yet."
+        },
+        "kotlin": {
+          "sdk": "supported",
+          "example_app": "partial",
+          "restart": "required",
+          "reason": "PlatformWalletManager.shieldedTransferHold, releaseShieldedTransferHold and releaseUnreadableShieldedTransferHold bridge the FFI through JNI (FfiSmokeTest and ShieldedIdentityFlowsFfiTest bind them), and code 133 maps to DashSdkError.PlatformWallet.ShieldedTransferUnresolved. KotlinExampleApp keeps no record of its own: the Send form, an identity's private balance and the Fund Shielded screen read the wallet's hold on open, on resume, after every shielded sync and after every send, show each open transfer with its amount, recipient and start, keep Send off for another shielded transfer, and release it through the wallet after a warning that says to sync first and that a release cancels nothing; a shield the wallet refused for the held recipient is reported as not sent; Delete Wallet says that the transfer may still go through and that the wallet stays held when added again (TEST_PLAN SH-05, CORE-17, DP-68). A transfer of the running session is held in memory only, so a rotation cannot start a second one. A record that an earlier version of the app left in its preferences holds its wallet until the wallet's own hold was read once, and is then removed (LegacyShieldedTransferHolds, to be removed one release later). Partial because no emulator, network or process-death run is recorded with the wallet's own hold; the host tests start the app again on a stand-in for the wallet, and the record's survival of a restart and of the wallet's removal is covered by the shared Rust tests."
+        }
+      },
+      "verification": [
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/shielded/transfer_hold/tests.rs",
+          "id": "should_hold_a_wallet_while_a_transfer_record_is_on_file_and_free_it_when_the_record_goes",
+          "command": "RUST_TEST_THREADS=1 RUST_MIN_STACK=4194304 cargo test -p platform-wallet --all-features --lib wallet::shielded::transfer_hold",
+          "covers_restart": true
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/shielded/transfer_hold/tests.rs",
+          "id": "should_refuse_a_second_shielded_transfer_while_one_is_unresolved",
+          "command": "RUST_TEST_THREADS=1 RUST_MIN_STACK=4194304 cargo test -p platform-wallet --all-features --lib wallet::shielded::transfer_hold",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/shielded/transfer_hold/tests.rs",
+          "id": "should_refuse_a_payment_into_the_pool_only_for_the_recipient_of_an_unresolved_transfer",
+          "command": "RUST_TEST_THREADS=1 RUST_MIN_STACK=4194304 cargo test -p platform-wallet --all-features --lib wallet::shielded::transfer_hold",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/shielded/transfer_hold/tests.rs",
+          "id": "should_hold_a_wallet_added_again_and_bind_it_without_the_account_of_the_kept_transfer",
+          "command": "RUST_TEST_THREADS=1 RUST_MIN_STACK=4194304 cargo test -p platform-wallet --all-features --lib wallet::shielded::transfer_hold",
+          "covers_restart": true
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/shielded/transfer_hold/tests.rs",
+          "id": "should_keep_a_release_across_a_restart_a_resave_and_the_wallets_removal",
+          "command": "RUST_TEST_THREADS=1 RUST_MIN_STACK=4194304 cargo test -p platform-wallet --all-features --lib wallet::shielded::transfer_hold",
+          "covers_restart": true
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/ShieldedTransferHoldTests.swift",
+          "id": "testShouldListWhatTheWalletReportsAndFreeItOnce",
+          "command": "swift test --package-path packages/swift-sdk --filter ShieldedTransferHoldTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/ShieldedTransferHoldTests.swift",
+          "id": "testShouldReadNoValueWhosePresenceBitIsFalse",
+          "command": "swift test --package-path packages/swift-sdk --filter ShieldedTransferHoldTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/ShieldedTransferHoldTests.swift",
+          "id": "testShouldPassAReleaseOnAsItWasAsked",
+          "command": "swift test --package-path packages/swift-sdk --filter ShieldedTransferHoldTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftExampleApp/SwiftExampleAppTests/ShieldedTransferHoldsTests.swift",
+          "id": "testShouldHoldByAFileOfTheEarlierVersionUntilTheWalletWasRead",
+          "command": "xcodebuild test -project packages/swift-sdk/SwiftExampleApp/SwiftExampleApp.xcodeproj -scheme SwiftExampleApp -only-testing:SwiftExampleAppTests/ShieldedTransferHoldsTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftExampleApp/SwiftExampleAppTests/SendShieldedTransferHoldTests.swift",
+          "id": "testShouldKeepSendOffForAShieldedTransferWhileTheWalletReportsAHold",
+          "command": "xcodebuild test -project packages/swift-sdk/SwiftExampleApp/SwiftExampleApp.xcodeproj -scheme SwiftExampleApp -only-testing:SwiftExampleAppTests/SendShieldedTransferHoldTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftExampleApp/SwiftExampleAppTests/SendShieldedTransferHoldTests.swift",
+          "id": "testShouldSayThatAHeldPaymentWasNotSent",
+          "command": "xcodebuild test -project packages/swift-sdk/SwiftExampleApp/SwiftExampleApp.xcodeproj -scheme SwiftExampleApp -only-testing:SwiftExampleAppTests/SendShieldedTransferHoldTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftExampleApp/SwiftExampleAppTests/DeleteWalletMessageTests.swift",
+          "id": "testShouldSayThatTheWalletStaysHeldByAShieldedTransfer",
+          "command": "xcodebuild test -project packages/swift-sdk/SwiftExampleApp/SwiftExampleApp.xcodeproj -scheme SwiftExampleApp -only-testing:SwiftExampleAppTests/DeleteWalletMessageTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "SH-05",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/wallet/ShieldedTransferHoldTest.kt",
+          "id": "shouldReadAWalletThatNothingHolds",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*ShieldedTransferHoldTest*'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/wallet/ShieldedTransferHoldTest.kt",
+          "id": "shouldPreserveUnsignedValuesAndTheRecipient",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*ShieldedTransferHoldTest*'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "manual",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md",
+          "id": "SH-05",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/ui/wallet/ShieldedTransferHoldModelTest.kt",
+          "id": "should be held again after the app was started, as long as the wallet says so",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/ui/wallet/ShieldedTransferHoldModelTest.kt",
+          "id": "should end the hold when a sync settles the transfer, with nothing released",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/services/shielded/LegacyShieldedTransferHoldsTest.kt",
+          "id": "should remove the record once the wallet's own hold was read, for that wallet only",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/ui/wallet/ShieldedTransferHoldTextTest.kt",
+          "id": "should report a payment into the pool that the wallet refused for the hold as not sent",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "device",
+          "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/ShieldedIdentityFlowsFfiTest.kt",
+          "id": "shouldListNoRecordsAndRefuseAnUnmanagedIdentityWithoutARecord",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
       "id": "dashpay.contact_request_shielded_address",
       "title": "Read, keep and show the shielded address a contact gives in a DashPay v3 contact request",
       "area": "persistence",
@@ -11266,7 +11575,7 @@
           "sdk": "supported",
           "example_app": "partial",
           "restart": "required",
-          "reason": "PlatformWalletManager hands Rust a Room row store (PendingOperationRowStore over PendingOperationEntity and PendingOperationGateEntity, per network, through NativePendingOperationStoreBridge and PendingOperationStoreCallbacksFFI); a saved row survives a killed process and an app crash, a sync of the write-ahead log is requested after each save, and power loss was not measured; pendingOperations(walletId), pendingOperationStoreStatus(), abandonPendingOperation and lastResolvedPendingOperation bridge the list, the store status, giving up and the resolved event through rs-unified-sdk-jni, and codes 101 to 104 are typed in DashSdkError. An identity credit transfer is recorded and listed as Unknown(16), one to Platform addresses as Unknown(17), a Platform address transfer as Unknown(19) and a Platform address withdrawal to Core as Unknown(20): they have no case or label of their own yet. KotlinExampleApp shows PendingOperationsScreen from WalletDetailScreen; the restart was run on an emulator on testnet with a kill at each of the six stages. It has no banner for an operation a relaunch settled (the Swift pendingOperations.resolved.banner). The resume itself is tested in Rust from the rows, and the Room store passes Rust's check of a host store (platform_wallet_pending_operation_store_check)."
+          "reason": "PlatformWalletManager hands Rust a Room row store (PendingOperationRowStore over PendingOperationEntity and PendingOperationGateEntity, per network, through NativePendingOperationStoreBridge and PendingOperationStoreCallbacksFFI); a saved row survives a killed process and an app crash, a sync of the write-ahead log is requested after each save, and power loss was not measured; pendingOperations(walletId), pendingOperationStoreStatus(), abandonPendingOperation and lastResolvedPendingOperation bridge the list, the store status, giving up and the resolved event through rs-unified-sdk-jni, and codes 101 to 104 are typed in DashSdkError. An identity credit transfer is recorded and listed as Unknown(16), one to Platform addresses as Unknown(17), a Platform address transfer as Unknown(19) and a Platform address withdrawal to Core as Unknown(20): they have no case or label of their own yet, and the recipient of the transfer to an identity (counterparty_id) is not in the row the JNI bridge encodes. KotlinExampleApp shows PendingOperationsScreen from WalletDetailScreen; the restart was run on an emulator on testnet with a kill at each of the six stages. It has no banner for an operation a relaunch settled (the Swift pendingOperations.resolved.banner). The resume itself is tested in Rust from the rows, and the Room store passes Rust's check of a host store (platform_wallet_pending_operation_store_check)."
         }
       },
       "verification": [
@@ -12079,6 +12388,7 @@
         "contact_request_came_through_key_exchange",
         "platform_wallet_get_contact_request_route",
         "platform_wallet_manager_get_latest_contact_requests",
+        "platform_wallet_manager_get_latest_contact_requests_with",
         "platform_wallet_contact_code_username",
         "platform_wallet_manager_send_private_contact_request_v2",
         "platform_wallet_manager_accept_contact_request_v2",
@@ -12090,13 +12400,15 @@
           "sdk": "partial",
           "example_app": "partial",
           "restart": "required",
-          "reason": "KeyExchangeContactRequests.swift wraps the read (Rust reads the key exchanges first), the route (contactRequestRoute), the send with the user's intent and whether this call paid (sendKeyExchangeContactRequest), the accept (acceptContactRequestThroughKeyExchange), all counted as native manager operations, the pending read (ManagedIdentity.isKeyExchangeRequestPending), how the latest requests between two identities went and whether another one can follow (latestContactRequests), and the username a contact code names (contactCodeUsername); ContactRequest.cameThroughKeyExchange() is the accessor. Whether a read is complete is Rust's disposition, never read off the counts. Code 128 is typed and pinned in ErrorHandlingTests. KeyExchangeTests cover the marshalling, the admission and that a refused send or accept says nothing was sent. No test reads, sends or accepts a request: that needs a protocol version 16 network, and a payment needs shielded funds. The contact rows such a request becomes are stored and restored by the existing contact callbacks; the persister keeps no key exchange state, which is gone after a restart. Rust holds a contact again after a restart from the saved spend of a payment that may still land. The example app syncs, asks for the route and follows it in Add Contact, Accept, Add via QR and the contact step of an invitation claim, and rotates only from the contact's page after a warning, where latestContactRequests says that one can follow. Every control that sends to a contact follows that answer (latestContactRequests), and the app keeps no hold of its own but for a call that runs; privatePairHeld and the pending read only name what the wallet waits for. The sync offered there runs every sync that can settle a request. It points to the DashPay tab's cards where keys are missing. What a scanned code adds is dashpay.contact_codes. ContactRequestRoutesTests cover the order, the wording and the outcomes. A draft build sent, accepted, rotated and restored such requests on a devnet (mezcal, 2026-12-25, test plan rows DP-61 to DP-64), driven by hand; the scanned code, the invitation claim and the refusals of DP-65 were not run."
+          "caller": "platform_wallet_manager_get_latest_contact_requests_with: SwiftExampleApp asks about all contacts of a screen at once (ContactRequestAnswers), as on its list of contact requests (ContactRequestsView).",
+          "reason": "KeyExchangeContactRequests.swift wraps the read (Rust reads the key exchanges first), the route (contactRequestRoute), the send with the user's intent and whether this call paid (sendKeyExchangeContactRequest), the accept (acceptContactRequestThroughKeyExchange), all counted as native manager operations, the pending read (ManagedIdentity.isKeyExchangeRequestPending), how the latest requests between two identities went and whether another one can follow (latestContactRequests, for one contact or for many in one call), and the username a contact code names (contactCodeUsername); ContactRequest.cameThroughKeyExchange() is the accessor. Whether a read is complete is Rust's disposition, never read off the counts. Code 128 is typed and pinned in ErrorHandlingTests. KeyExchangeTests cover the marshalling, the admission and that a refused send or accept says nothing was sent. No test reads, sends or accepts a request: that needs a protocol version 16 network, and a payment needs shielded funds. The contact rows such a request becomes are stored and restored by the existing contact callbacks; the persister keeps no key exchange state, which is gone after a restart. Rust holds a contact again after a restart from the saved spend of a payment that may still land. The example app syncs, asks for the route and follows it in Add Contact, Accept, Add via QR and the contact step of an invitation claim, and rotates only from the contact's page after a warning, where latestContactRequests says that one can follow. Every control that sends to a contact follows that answer (latestContactRequests), and the app keeps no hold of its own but for a call that runs; privatePairHeld and the pending read only name what the wallet waits for. The sync offered there runs every sync that can settle a request. It points to the DashPay tab's cards where keys are missing. What a scanned code adds is dashpay.contact_codes. ContactRequestRoutesTests cover the order, the wording and the outcomes. A draft build sent, accepted, rotated and restored such requests on a devnet (mezcal, 2026-12-25, test plan rows DP-61 to DP-64), driven by hand; the scanned code, the invitation claim and the refusals of DP-65 were not run."
         },
         "kotlin": {
           "sdk": "partial",
           "example_app": "partial",
           "restart": "required",
-          "reason": "PlatformWalletManager.syncKeyExchangeContactRequests bridges the read (Rust reads the key exchanges first), Dashpay.contactRequestRoute the route, PlatformWalletManager.sendKeyExchangeContactRequest the send (the caller says first or rotation, and learns whether this call paid), acceptContactRequestThroughKeyExchange the accept and Dashpay.keyExchangeRequestsPending the pending read. KeyExchangeWrappingKeysTest covers the Keystore-backed store that answers the wrapping-key callbacks, KeyExchangeContactRequestResultTest and KeyExchangeContactSyncResultTest the numbers that cross, the JNI tests the marshalling and the pinned signatures, and FfiSmokeTest the bound symbols. PlatformWalletManager.latestContactRequests asks the wallet which kind of request went each way last and whether another one can follow (platform_wallet_manager_get_latest_contact_requests); LatestContactRequestsTest covers that a number it does not know is an error. KeyExchangeContactSyncResult.disposition is the wallet's word whether a read is complete, and Dashpay.contactCodeUsername reads a scanned code (platform_wallet_contact_code_username). The example app reads, then asks for the route, then sends, in Add Contact, the accept, a contact QR scan and after an invitation claim, and offers a rotation on a contact. Every control that sends to a contact follows latestContactRequests, and the app keeps no hold of its own but for a call that runs; the pending reads only name what the wallet waits for. The sync offered there runs every sync that can settle a request (ContactStandingTest). The app runs each such request outside the screen that started it, one at a time for a contact, and offers nothing for that contact meanwhile (ContactRequestRunsTest, RecreatedContactRequestScreenTest). A contact is paid at the private address its latest request carries (Dashpay.privateContact) from its page, only once the requests were read to the end since the app started, as the wallet stores the address and the contact may have replaced it, through the Send form, which asks for both again at the tap and pays nothing when the address changed or is not confirmed (PayPrivatelySectionTest, ContactPaymentTest). No test sends or reads a request: that needs a protocol version 16 network and shielded funds. After a restart the wallet holds the contact again for a saved spend that may still land. One seen to execute before its request was read back is not known then (#7030). The contact rows such a request becomes are stored and restored by the existing contact callbacks. The React Native SDK bridges both hosts' read, route, send, accept and pending read, and how the latest requests between two identities went. Its example app follows the route in Add contact, on a request's page and, for a rotation, on a contact's page, and runs each such request outside the screen that started it (ContactRequestFlows.test.tsx)."
+          "caller": "platform_wallet_manager_get_latest_contact_requests_with: KotlinExampleApp asks once for all contacts of an identity on a screen (ContactRequestAnswers), as on its list of contact requests (ContactRequestsScreen) and the DashPay tab.",
+          "reason": "PlatformWalletManager.syncKeyExchangeContactRequests bridges the read (Rust reads the key exchanges first), Dashpay.contactRequestRoute the route, PlatformWalletManager.sendKeyExchangeContactRequest the send (the caller says first or rotation, and learns whether this call paid), acceptContactRequestThroughKeyExchange the accept and Dashpay.keyExchangeRequestsPending the pending read. KeyExchangeWrappingKeysTest covers the Keystore-backed store that answers the wrapping-key callbacks, KeyExchangeContactRequestResultTest and KeyExchangeContactSyncResultTest the numbers that cross, the JNI tests the marshalling and the pinned signatures, and FfiSmokeTest the bound symbols. PlatformWalletManager.latestContactRequests asks the wallet which kind of request went each way last and whether another one can follow (platform_wallet_manager_get_latest_contact_requests), with or without shielded support, and latestContactRequestsWith asks for many contacts at once; LatestContactRequestsTest covers that a number it does not know is an error. KeyExchangeContactSyncResult.disposition is the wallet's word whether a read is complete, and Dashpay.contactCodeUsername reads a scanned code (platform_wallet_contact_code_username). The example app reads, then asks for the route, then sends, in Add Contact, the accept, a contact QR scan and after an invitation claim, and offers a rotation on a contact. Every control that sends to a contact follows latestContactRequests, and the app keeps no hold of its own but for a call that runs; the pending reads only name what the wallet waits for. The sync offered there runs every sync that can settle a request (ContactStandingTest). The app runs each such request outside the screen that started it, one at a time for a contact, and offers nothing for that contact meanwhile (ContactRequestRunsTest, RecreatedContactRequestScreenTest). A contact is paid at the private address its latest request carries (Dashpay.privateContact) from its page, only once the requests were read to the end since the app started, as the wallet stores the address and the contact may have replaced it, through the Send form, which asks for both again at the tap and pays nothing when the address changed or is not confirmed (PayPrivatelySectionTest, ContactPaymentTest). No test sends or reads a request: that needs a protocol version 16 network and shielded funds. After a restart the wallet holds the contact again for a saved spend that may still land. One seen to execute before its request was read back is not known then (#7030). The contact rows such a request becomes are stored and restored by the existing contact callbacks. The React Native SDK bridges both hosts' read, route, send, accept and pending read, and how the latest requests between two identities went. Its example app follows the route in Add contact, on a request's page and, for a rotation, on a contact's page, and runs each such request outside the screen that started it (ContactRequestFlows.test.tsx)."
         }
       },
       "verification": [

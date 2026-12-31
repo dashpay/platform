@@ -1,6 +1,6 @@
 /**
  * DashPay profiles: the cached reads, the network read, address rendering,
- * and the DashPay sync that fills the cache the cached reads return.
+ * and the DashPay sync that refreshes the cache the cached reads return.
  */
 import React, { useState } from 'react';
 import {
@@ -35,7 +35,7 @@ export function ProfilesScreen() {
     <>
       <Section
         title="Cached profiles"
-        note="getOwnProfile and getContactProfile read the SDK's cache, which only the DashPay sync below fills."
+        note="getOwnProfile and getContactProfile read the SDK's cache: the last known profiles, which loadWallets brings back and the DashPay sync below refreshes."
       />
 
       <Action

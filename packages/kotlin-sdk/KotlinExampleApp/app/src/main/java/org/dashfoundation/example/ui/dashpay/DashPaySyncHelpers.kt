@@ -15,7 +15,7 @@ import org.dashfoundation.dashsdk.wallet.LatestContactRequests
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
 import org.dashfoundation.dashsdk.wallet.PlatformWalletManager
 import org.dashfoundation.dashsdk.wallet.acceptContactRequestThroughKeyExchange
-import org.dashfoundation.dashsdk.wallet.latestContactRequests
+import org.dashfoundation.dashsdk.wallet.latestContactRequestsWith
 
 /**
  * Shared DashPay sync helpers — port of the free functions in
@@ -65,10 +65,18 @@ suspend fun latestContactRequests(
     wallet: ManagedPlatformWallet?,
     ourIdentityId: ByteArray,
     contactId: ByteArray,
-): LatestContactRequests? {
+): LatestContactRequests? = latestContactRequestsWith(manager, wallet, ourIdentityId, listOf(contactId))?.single()
+
+/** [latestContactRequests] for each of [contactIds], in their order, in one call. Null when it could not be read. */
+suspend fun latestContactRequestsWith(
+    manager: PlatformWalletManager?,
+    wallet: ManagedPlatformWallet?,
+    ourIdentityId: ByteArray,
+    contactIds: List<ByteArray>,
+): List<LatestContactRequests>? {
     if (manager == null || wallet == null) return null
     return try {
-        manager.latestContactRequests(wallet.walletId, ourIdentityId, contactId)
+        manager.latestContactRequestsWith(wallet.walletId, ourIdentityId, contactIds)
     } catch (e: CancellationException) {
         throw e
     } catch (e: DashSdkError) {

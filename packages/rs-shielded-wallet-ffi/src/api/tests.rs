@@ -5,8 +5,9 @@ use tokio::task::JoinHandle;
 use zeroize::Zeroizing;
 
 use super::{
-    blocking, create_transfer, host_abandon, host_new, hosts, initialize, on_wallet, poll, run,
-    set_document_directory, shielded_withdraw, unshield, Stake,
+    blocking, create_transfer, host_abandon, host_new, hosts, initialize, on_wallet, poll,
+    release_transfer_hold, release_unreadable_transfer_hold, run, set_document_directory,
+    shielded_withdraw, transfer_hold, unshield, Stake,
 };
 use crate::session::{SessionError, SessionResult};
 
@@ -135,5 +136,23 @@ fn should_open_nothing_for_a_host_that_went_away() {
     assert!(
         matches!(&late, Err(SessionError::Failed(reason)) if reason.contains("is gone")),
         "{late:?}"
+    );
+}
+
+#[test]
+fn should_fail_a_hold_call_as_one_that_moves_no_value() {
+    let host = host_new();
+    let alias = || "nobody".to_string();
+    assert_failed(transfer_hold(host, Ok(alias())));
+    assert_failed(release_unreadable_transfer_hold(host, Ok((alias(), true))));
+    assert_failed(release_transfer_hold(
+        host,
+        Ok((alias(), 0, "ab".repeat(32), true)),
+    ));
+    // Refused for the txid, before the wallet is looked for.
+    let malformed = release_transfer_hold(host, Ok((alias(), 0, "ab".into(), true)));
+    assert!(
+        matches!(&malformed, Err(SessionError::Failed(reason)) if reason.contains("txid")),
+        "{malformed:?}"
     );
 }

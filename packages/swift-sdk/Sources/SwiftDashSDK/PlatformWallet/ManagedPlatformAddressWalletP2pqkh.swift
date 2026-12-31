@@ -316,11 +316,13 @@ extension ManagedPlatformAddressWallet {
     /// updated balances. Refuses, fails and succeeds exactly as the plain
     /// call does.
     ///
-    /// Its one step, ``WalletWriteStep/addressFundsTransfer``, holds what the
-    /// wait established, or ``WalletWriteAbsentWait/provedByLaterRead`` when
-    /// the wait returned no verified result (it failed, or the node refused
-    /// the transition on arrival) and proved reads then showed that the
-    /// transfer executed.
+    /// Its one step, ``WalletWriteStep/addressFundsTransfer``, holds what
+    /// the wait established, or ``WalletWriteAbsentWait/provedByLaterRead``
+    /// when the wait returned no verified result (it failed, or the node
+    /// refused the transition on arrival) and a proved block then held this
+    /// call's own transition with result code 0. Only that block shows that
+    /// the transfer executed, so the step never carries
+    /// ``WalletWriteAbsentWait/effectProvedByLaterRead``.
     public func transferWithP2pqkhWithWaitResult(
         accountIndex: UInt32,
         inputs: [PlatformAddressDestinationCredit]? = nil,
@@ -400,11 +402,13 @@ extension ManagedPlatformAddressWallet {
     /// updated balances. Refuses, fails and succeeds exactly as the plain
     /// call does.
     ///
-    /// Its one step, ``WalletWriteStep/addressFundsTransfer``, holds what the
-    /// wait established, or ``WalletWriteAbsentWait/provedByLaterRead`` when
-    /// the wait returned no verified result (it failed, or the node refused
-    /// the transition on arrival) and proved reads then showed that the
-    /// transfer executed.
+    /// Its one step, ``WalletWriteStep/addressFundsTransfer``, holds what
+    /// the wait established, or ``WalletWriteAbsentWait/provedByLaterRead``
+    /// when the wait returned no verified result (it failed, or the node
+    /// refused the transition on arrival) and a proved block then held this
+    /// call's own transition with result code 0. Only that block shows that
+    /// the transfer executed, so the step never carries
+    /// ``WalletWriteAbsentWait/effectProvedByLaterRead``.
     public func transferWithP2pqkhWithWaitResult(
         accountIndex: UInt32,
         inputs: [PlatformAddressDestinationCredit]? = nil,
@@ -535,8 +539,10 @@ extension ManagedPlatformAddressWallet {
     /// Its one step, ``WalletWriteStep/addressCreditWithdrawal``, holds what
     /// the wait established, or ``WalletWriteAbsentWait/provedByLaterRead``
     /// when the wait returned no verified result (it failed, or the node
-    /// refused the transition on arrival) and proved reads then showed that
-    /// the withdrawal executed.
+    /// refused the transition on arrival) and a proved block then held this
+    /// call's own transition with result code 0. Only that block shows that
+    /// the withdrawal executed, so the step never carries
+    /// ``WalletWriteAbsentWait/effectProvedByLaterRead``.
     public func withdrawWithP2pqkhWithWaitResult(
         accountIndex: UInt32,
         coreAddress: String,
@@ -583,8 +589,10 @@ extension ManagedPlatformAddressWallet {
     /// Its one step, ``WalletWriteStep/addressCreditWithdrawal``, holds what
     /// the wait established, or ``WalletWriteAbsentWait/provedByLaterRead``
     /// when the wait returned no verified result (it failed, or the node
-    /// refused the transition on arrival) and proved reads then showed that
-    /// the withdrawal executed.
+    /// refused the transition on arrival) and a proved block then held this
+    /// call's own transition with result code 0. Only that block shows that
+    /// the withdrawal executed, so the step never carries
+    /// ``WalletWriteAbsentWait/effectProvedByLaterRead``.
     public func withdrawWithP2pqkhWithWaitResult(
         accountIndex: UInt32,
         coreAddress: String,
@@ -660,8 +668,10 @@ extension ManagedPlatformAddressWallet {
     /// Its one step, ``WalletWriteStep/addressCreditWithdrawal``, holds what
     /// the wait established, or ``WalletWriteAbsentWait/provedByLaterRead``
     /// when the wait returned no verified result (it failed, or the node
-    /// refused the transition on arrival) and proved reads then showed that
-    /// the withdrawal executed.
+    /// refused the transition on arrival) and a proved block then held this
+    /// call's own transition with result code 0. Only that block shows that
+    /// the withdrawal executed, so the step never carries
+    /// ``WalletWriteAbsentWait/effectProvedByLaterRead``.
     public func withdrawWithP2pqkhWithWaitResult(
         accountIndex: UInt32,
         coreAddress: String,
@@ -733,8 +743,10 @@ extension ManagedPlatformAddressWallet {
     /// Its one step, ``WalletWriteStep/addressCreditWithdrawal``, holds what
     /// the wait established, or ``WalletWriteAbsentWait/provedByLaterRead``
     /// when the wait returned no verified result (it failed, or the node
-    /// refused the transition on arrival) and proved reads then showed that
-    /// the withdrawal executed.
+    /// refused the transition on arrival) and a proved block then held this
+    /// call's own transition with result code 0. Only that block shows that
+    /// the withdrawal executed, so the step never carries
+    /// ``WalletWriteAbsentWait/effectProvedByLaterRead``.
     public func withdrawWithP2pqkhWithWaitResult(
         accountIndex: UInt32,
         coreAddress: String,
@@ -804,8 +816,10 @@ extension ManagedPlatformAddressWallet {
     /// Its one step, ``WalletWriteStep/addressCreditWithdrawal``, holds what
     /// the wait established, or ``WalletWriteAbsentWait/provedByLaterRead``
     /// when the wait returned no verified result (it failed, or the node
-    /// refused the transition on arrival) and proved reads then showed that
-    /// the withdrawal executed.
+    /// refused the transition on arrival) and a proved block then held this
+    /// call's own transition with result code 0. Only that block shows that
+    /// the withdrawal executed, so the step never carries
+    /// ``WalletWriteAbsentWait/effectProvedByLaterRead``.
     public func withdrawWithP2pqkhWithWaitResult(
         accountIndex: UInt32,
         coreAddress: String,

@@ -123,6 +123,10 @@ pub unsafe extern "C" fn platform_address_wallet_transfer(
 /// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
 /// plain form's behaviour.
 ///
+/// Where the write's wait returned no verified result, its step carries no wait and
+/// `proved_by_later_read`: only a proved block that holds the write's own transition, with
+/// result code 0, shows that it executed, so the read pins this call's transition.
+///
 /// # Safety
 /// - As for the plain form.
 /// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
@@ -295,6 +299,10 @@ pub unsafe extern "C" fn platform_address_wallet_transfer_typed(
 /// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
 /// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
 /// plain form's behaviour.
+///
+/// Where the write's wait returned no verified result, its step carries no wait and
+/// `proved_by_later_read`: only a proved block that holds the write's own transition, with
+/// result code 0, shows that it executed, so the read pins this call's transition.
 ///
 /// # Safety
 /// - As for the plain form.
@@ -504,6 +512,10 @@ pub unsafe extern "C" fn platform_address_wallet_transfer_typed_with_mnemonic_re
 /// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
 /// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
 /// plain form's behaviour.
+///
+/// Where the write's wait returned no verified result, its step carries no wait and
+/// `proved_by_later_read`: only a proved block that holds the write's own transition, with
+/// result code 0, shows that it executed, so the read pins this call's transition.
 ///
 /// # Safety
 /// - As for the plain form.

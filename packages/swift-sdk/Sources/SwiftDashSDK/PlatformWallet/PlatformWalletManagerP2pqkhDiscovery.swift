@@ -131,10 +131,11 @@ extension PlatformWalletManager {
     /// wallet lacks, runs a balance pass, and does both again until a pass
     /// finds no further address used.
     ///
-    /// It covers `keyType` and every other key type the wallet already holds an
-    /// address of, and `isComplete` and `showsEveryCredit` speak for those. A
-    /// restored wallet holds the default one only, so an app that hands out
-    /// addresses of another key type searches for that one too.
+    /// It covers every key type such an address may use, not only `keyType`,
+    /// and `isComplete` and `showsEveryCredit` speak for all of them. Once per
+    /// wallet Rust looks at the first addresses of the key types the wallet
+    /// does not hold, which reads the mnemonic, and keeps a key type that was
+    /// used.
     ///
     /// Call it once when a wallet is restored and each time it is unlocked,
     /// while the Keychain can be read. Do not loop over

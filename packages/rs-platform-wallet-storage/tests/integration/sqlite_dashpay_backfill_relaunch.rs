@@ -66,12 +66,14 @@ struct NoopHandler;
 impl EventHandler for NoopHandler {}
 impl PlatformEventHandler for NoopHandler {}
 
-fn open(path: &Path) -> Arc<SqlitePersister> {
+pub(crate) fn open(path: &Path) -> Arc<SqlitePersister> {
     Arc::new(SqlitePersister::open(SqlitePersisterConfig::new(path)).expect("open persister"))
 }
 
 /// A fresh process: a new manager over `persister`, restored from it.
-async fn relaunch(persister: &Arc<SqlitePersister>) -> Arc<PlatformWalletManager<SqlitePersister>> {
+pub(crate) async fn relaunch(
+    persister: &Arc<SqlitePersister>,
+) -> Arc<PlatformWalletManager<SqlitePersister>> {
     let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
     let handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopHandler);
     let manager = Arc::new(PlatformWalletManager::new(
@@ -97,7 +99,7 @@ async fn relaunch(persister: &Arc<SqlitePersister>) -> Arc<PlatformWalletManager
 /// balance/spend handlers -> the shared `wallets` map, so dropping the
 /// manager with the wallet still registered never frees the wallet, nor the
 /// persister handles it carries.
-async fn close(
+pub(crate) async fn close(
     manager: Arc<PlatformWalletManager<SqlitePersister>>,
     wallet: Arc<PlatformWallet>,
     persister: Arc<SqlitePersister>,
@@ -595,6 +597,39 @@ async fn should_reload_a_removed_wallet_from_a_recovery_backend() {
         "the reloaded wallet keeps the coverage on file"
     );
     assert_eq!(stored_covered_accounts(&persister, &wallet_id), 1);
+    close(manager, wallet, persister).await;
+}
+
+/// A wallet removed from the manager and deleted from the file can be added
+/// again by the same manager: the record it replaces then names a wallet the
+/// file does not have yet.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_add_a_deleted_wallet_again_in_the_same_session() {
+    let tmp = secure_tempdir().expect("tempdir");
+    let persister = open(&tmp.path().join("wallet.db"));
+    let manager = relaunch(&persister).await;
+    let add = || {
+        manager.create_wallet_from_mnemonic(
+            TEST_MNEMONIC,
+            "",
+            Network::Testnet,
+            WalletAccountCreationOptions::Default,
+            Some(0),
+        )
+    };
+    let wallet = add().await.expect("add the wallet");
+    let wallet_id = wallet.wallet_id();
+    advance_and_commit(&wallet, &persister, MID_CLIMB).await;
+    drop(manager.remove_wallet(&wallet_id).await.expect("remove"));
+    drop(wallet);
+    persister
+        .delete_wallet_skip_backup(wallet_id)
+        .expect("delete the wallet's rows");
+
+    let wallet = add().await.expect("add the deleted wallet again");
+    assert_eq!(wallet.wallet_id(), wallet_id);
+    assert_eq!(synced_height(&wallet).await, 0, "it is scanned anew");
+    assert_eq!(stored_cursor(&persister, &wallet_id).unwrap_or(0), 0);
     close(manager, wallet, persister).await;
 }
 

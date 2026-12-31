@@ -242,6 +242,7 @@ pub const DRIVE_VERSION_V11: DriveVersion = DriveVersion {
         document: DriveDocumentMethodVersions {
             query: DriveDocumentQueryMethodVersions {
                 aggregate_index_shape: Some(0), // count and sum queries require full filter coverage (note 50)
+                composite_sub_query_merge: 1, // changed in v11: each documents sub-query of a composite query walks as it is ordered, and components one proof cannot hold in full are refused (note 67)
                 ..DRIVE_VERSION_V10.methods.document.query
             },
             index_uniqueness: DriveDocumentIndexUniquenessMethodVersions {

@@ -52,14 +52,26 @@ internal object KeyExchangesNative {
      * latest one sent, of the latest one received, and whether another one can
      * follow, the numbers
      * [org.dashfoundation.dashsdk.wallet.LatestContactRequests.of] reads. In
-     * builds with shielded support only. No network, but it waits while the
-     * shielded store is written.
+     * every build. No network, but it waits while the shielded store is written.
      */
     external fun latestContactRequests(
         managerHandle: Long,
         walletId: ByteArray,
         identityId: ByteArray,
         contactId: ByteArray,
+    ): LongArray?
+
+    /**
+     * [latestContactRequests] for many contacts in one call
+     * (`platform_wallet_manager_get_latest_contact_requests_with`):
+     * [contactIds] holds their ids back to back, 32 bytes each. The three
+     * numbers of each contact follow one another, in the order of the ids.
+     */
+    external fun latestContactRequestsWith(
+        managerHandle: Long,
+        walletId: ByteArray,
+        identityId: ByteArray,
+        contactIds: ByteArray,
     ): LongArray?
 
     /**

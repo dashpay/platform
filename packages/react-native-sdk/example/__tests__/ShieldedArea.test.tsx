@@ -307,9 +307,32 @@ describe('fund from Core', () => {
     );
     expect(text('shieldedFundFromAssetLock-progress')).toContain(`asset lock ${DISPLAY_TXID}:0 built`);
 
+    // The normal result: one waited shield_from_asset_lock step.
     const evidence = {
       kind: 'available',
-      steps: [{ step: 'shield_from_asset_lock', wait: { kind: 'absent', reason: { type: 'provedByLaterRead' } } }],
+      steps: [
+        {
+          step: 'shield_from_asset_lock',
+          wait: {
+            kind: 'waited',
+            evidence: {
+              guarantee: { type: 'affectedState' },
+              executionProved: true,
+              ownerBalance: null,
+              metadata: {
+                height: '50',
+                coreChainLockedHeight: 7,
+                epoch: 3,
+                timeMs: '1800000000050',
+                protocolVersion: 16,
+                chainId: 'd',
+              },
+              receipt: { blockHeight: '50', code: 0, gasUsed: '2100' },
+              stateBeforeBlock: { type: 'notInResponse' },
+            },
+          },
+        },
+      ],
     };
     await settle(() => call.resolve(evidence));
     expect(text('shieldedFundFromAssetLock-progress')).toBe(
@@ -564,7 +587,7 @@ describe('lists and fill-ins', () => {
         steps: [
           {
             step: 'identity_create_from_shielded_pool',
-            wait: { kind: 'absent', reason: { type: 'provedByLaterRead' } },
+            wait: { kind: 'absent', reason: { type: 'effectProvedByLaterRead' } },
           },
         ],
       },

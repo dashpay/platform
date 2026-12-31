@@ -49,9 +49,13 @@ impl ScriptedStore {
     }
 
     /// Run `hook` on the store right after each call of `method`
-    /// (`record_attempt`, `note_rebroadcast` or `get`), as another caller's
-    /// change landing at that moment.
-    fn after(&self, method: &'static str, hook: impl Fn(&dyn OutboxStore) + Send + Sync + 'static) {
+    /// (`record_attempt`, `note_rebroadcast`, `withdraw` or `get`), as another
+    /// caller's change landing at that moment.
+    pub(crate) fn after(
+        &self,
+        method: &'static str,
+        hook: impl Fn(&dyn OutboxStore) + Send + Sync + 'static,
+    ) {
         *self.after.lock().expect("hook") = Some((method, Box::new(hook)));
     }
 
@@ -136,7 +140,9 @@ impl OutboxStore for ScriptedStore {
 
     fn withdraw(&self, id: OperationId) -> Result<(), OutboxStoreError> {
         self.call("withdraw")?;
-        self.inner.withdraw(id)
+        self.inner.withdraw(id)?;
+        self.ran("withdraw");
+        Ok(())
     }
 
     fn set_outcome(
