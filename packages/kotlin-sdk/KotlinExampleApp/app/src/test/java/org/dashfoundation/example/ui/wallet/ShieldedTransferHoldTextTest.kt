@@ -46,12 +46,14 @@ class ShieldedTransferHoldTextTest {
     }
 
     @Test
-    fun `should say when it was started, its fee and how often it was sent again, where known`() {
+    fun `should say when it was started, its fee and that it was sent again, where known`() {
         val started = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(1_798_000_000_000))
-        assertEquals(
-            "Started $started. Fee 0.0015 DASH. Sent again 2 time(s).",
-            ShieldedTransferHoldText.details(unresolvedTransfer(rebroadcasts = 2u)),
-        )
+        // The wallet's counter is no number of sends: it can jump to its whole allowance in one claim.
+        for (counter in listOf(1u, 2u, 12u)) {
+            val details = ShieldedTransferHoldText.details(unresolvedTransfer(rebroadcasts = counter))
+            assertEquals("Started $started. Fee 0.0015 DASH. A shielded sync has sent it again.", details)
+            assertFalse("no count is shown", details.contains("time(s)"))
+        }
         assertEquals("Started $started. Fee 0.0015 DASH.", ShieldedTransferHoldText.details(unresolvedTransfer()))
         assertEquals("", ShieldedTransferHoldText.details(unresolvedTransfer(fee = null, startedAtMs = null)))
     }

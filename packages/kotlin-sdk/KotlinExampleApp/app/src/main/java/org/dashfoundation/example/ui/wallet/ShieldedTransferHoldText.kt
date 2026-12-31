@@ -117,14 +117,18 @@ internal object ShieldedTransferHoldText {
         }
     }
 
-    /** When it was started, its fee and how often it was sent again, as far as the wallet knows them. */
+    /**
+     * When it was started, its fee and whether a shielded sync sent it again, as far as the
+     * wallet knows them. `rebroadcasts` is not a number of sends: the wallet's counter can jump
+     * to its whole allowance in one claim, so only that it is above zero is said.
+     */
     fun details(transfer: UnresolvedShieldedTransfer): String = listOfNotNull(
         transfer.startedAtMs?.let {
             "Started " +
                 DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(it.toLong())) + "."
         },
         transfer.fee?.let { "Fee ${formatCreditsExact(it)}." },
-        transfer.rebroadcasts.takeIf { it > 0u }?.let { "Sent again $it time(s)." },
+        "A shielded sync has sent it again.".takeIf { transfer.rebroadcasts > 0u },
     ).joinToString(" ")
 
     /**
