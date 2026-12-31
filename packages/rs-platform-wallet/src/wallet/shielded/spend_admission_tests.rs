@@ -94,19 +94,19 @@ async fn spend_from_credit_pool(
                     UnreachableProver,
                 )
                 .await
+                .map(drop)
         }
-        CreditPoolSpend::Unshield => {
-            wallet
-                .shielded_unshield_to(
-                    coordinator,
-                    &SEED,
-                    0,
-                    &platform_address.to_bech32m_string(network),
-                    1_000,
-                    UnreachableProver,
-                )
-                .await
-        }
+        CreditPoolSpend::Unshield => wallet
+            .shielded_unshield_to(
+                coordinator,
+                &SEED,
+                0,
+                &platform_address.to_bech32m_string(network),
+                1_000,
+                UnreachableProver,
+            )
+            .await
+            .map(drop),
         CreditPoolSpend::IdentityTopUp => wallet
             .shielded_identity_top_up_from_pool(
                 coordinator,
@@ -118,19 +118,18 @@ async fn spend_from_credit_pool(
             )
             .await
             .map(|_| ()),
-        CreditPoolSpend::Withdraw => {
-            wallet
-                .shielded_withdraw_to(
-                    coordinator,
-                    &SEED,
-                    0,
-                    &dashcore::Address::dummy(network, 1).to_string(),
-                    1_000,
-                    1,
-                    UnreachableProver,
-                )
-                .await
-        }
+        CreditPoolSpend::Withdraw => wallet
+            .shielded_withdraw_to(
+                coordinator,
+                &SEED,
+                0,
+                &dashcore::Address::dummy(network, 1).to_string(),
+                1_000,
+                1,
+                UnreachableProver,
+            )
+            .await
+            .map(drop),
         CreditPoolSpend::IdentityCreate => wallet
             .shielded_identity_create_from_pool(
                 coordinator,
@@ -145,11 +144,10 @@ async fn spend_from_credit_pool(
             )
             .await
             .map(|_| ()),
-        CreditPoolSpend::ShieldFromAccount => {
-            wallet
-                .shielded_shield_from_account(coordinator, 0, 0, 1_000, &signer, UnreachableProver)
-                .await
-        }
+        CreditPoolSpend::ShieldFromAccount => wallet
+            .shielded_shield_from_account(coordinator, 0, 0, 1_000, &signer, UnreachableProver)
+            .await
+            .map(drop),
         CreditPoolSpend::ShieldFromIdentity => wallet
             .shielded_shield_from_identity(
                 coordinator,

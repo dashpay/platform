@@ -33,6 +33,8 @@ use crate::wallet::asset_lock::orchestration::refuse_uncreditable_addresses;
 use crate::wallet::identity::network::{refuse_keys_the_network_refuses_now, PaymentStarted};
 use crate::wallet::persister::WalletPersister;
 use crate::wallet::platform_wallet::WalletId;
+use crate::write_evidence::{split_typed_wait, split_wait, WriteEvidence, WriteStep, Written};
+use crate::AbsentWait;
 use crate::WalletResult;
 use dash_sdk::platform::types::identity_with_keys::fetch_large_identity;
 use dpp::fee::archive_fee::{archive_fee, ArchiveBytes};
@@ -397,7 +399,7 @@ pub async fn shield<S: ShieldedStore, Sig: Signer<PlatformAddress>, P: OrchardPr
     amount: u64,
     signer: &Sig,
     prover: &P,
-) -> WalletResult<()> {
+) -> WalletResult<Written<()>> {
     shield_to(
         sdk, store, persister, wallet_id, keys, account, None, inputs, amount,
         [0u8; 36], // empty memo
@@ -413,6 +415,9 @@ pub async fn shield<S: ShieldedStore, Sig: Signer<PlatformAddress>, P: OrchardPr
 /// recognizes is rejected — see [`resolve_shield_recipient`]). Either way the output is encrypted
 /// under our own OVK, so the scan recovers the send from chain data and the live and scan-derived
 /// activity ids line up.
+///
+/// A shield is one state transition, and it succeeds only once its wait returned and read its
+/// inputs spent: it comes back with what that wait established ([`WriteStep::Shield`]).
 #[allow(clippy::too_many_arguments)]
 pub async fn shield_to<S: ShieldedStore, Sig: Signer<PlatformAddress>, P: OrchardProver>(
     sdk: &Arc<dash_sdk::Sdk>,
@@ -427,7 +432,7 @@ pub async fn shield_to<S: ShieldedStore, Sig: Signer<PlatformAddress>, P: Orchar
     memo: [u8; 36],
     signer: &Sig,
     prover: &P,
-) -> WalletResult<()> {
+) -> WalletResult<Written<()>> {
     shield_to_at_version(
         sdk,
         store,
@@ -469,7 +474,7 @@ pub(crate) async fn shield_to_at_version<
     signer: &Sig,
     prover: &P,
     platform_version: &PlatformVersion,
-) -> WalletResult<()> {
+) -> WalletResult<Written<()>> {
     let ShieldRecipient {
         address: recipient_addr,
         counterparty: external_counterparty,
@@ -596,7 +601,7 @@ pub(crate) async fn shield_to_at_version<
         )
     };
 
-    broadcast_shield(
+    let shielded = broadcast_shield(
         sdk,
         store,
         persister,
@@ -614,7 +619,7 @@ pub(crate) async fn shield_to_at_version<
         "Shield admitted with its input addresses proved spent; the activity row awaits \
          on-chain confirmation by the shielded scan"
     );
-    Ok(())
+    Ok(shielded)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -628,7 +633,7 @@ async fn broadcast_shield<S, D>(
     state_transition: &StateTransition,
     describe: D,
     platform_version: &PlatformVersion,
-) -> WalletResult<()>
+) -> WalletResult<Written<()>>
 where
     S: ShieldedStore,
     D: Fn(&dash_sdk::Error) -> String,
@@ -687,7 +692,7 @@ async fn settle_shield<S, D, W, Fut>(
     broadcast: TrackedBroadcast,
     describe: D,
     wait: W,
-) -> WalletResult<()>
+) -> WalletResult<Written<()>>
 where
     S: ShieldedStore,
     D: Fn(&dash_sdk::Error) -> String,
@@ -739,7 +744,7 @@ where
                 if let Some(fee) = charged_fee(waited.receipt) {
                     record_charged_fee(store, persister, id, pending_entry, fee).await;
                 }
-                return Ok(());
+                return Ok(Written::waited(WriteStep::Shield, waited).map(drop));
             }
             Err(unproved) => {
                 warn!(
@@ -927,7 +932,7 @@ pub(in crate::wallet) async fn shield_from_identity_to<
     memo: [u8; 36],
     signer: &Sig,
     prover: &P,
-) -> WalletResult<(Credits, ResponseMetadata)> {
+) -> WalletResult<(Written<Credits>, ResponseMetadata)> {
     let ShieldRecipient {
         address: recipient_addr,
         counterparty: external_counterparty,
@@ -1078,25 +1083,40 @@ pub(in crate::wallet) async fn shield_from_identity_to<
         }
     }
 
-    let proof_outcome: Result<(Credits, ResponseMetadata), String> = match state_transition
-        .wait_for_affected_state_with_metadata::<StateTransitionProofResult>(sdk, None)
+    let proof_outcome: Result<(Written<Credits>, ResponseMetadata), String> = match state_transition
+        .wait_for_affected_state_with_wait_result::<StateTransitionProofResult>(sdk, None)
         .await
+        .map(split_typed_wait)
     {
-        Ok((StateTransitionProofResult::VerifiedPartialIdentity(partial), metadata))
+        Ok((StateTransitionProofResult::VerifiedPartialIdentity(partial), wait))
             if partial.id == identity_id =>
         {
             partial
                 .balance
                 .ok_or_else(|| "the identity proof did not include the updated balance".to_string())
-                .map(|balance| (balance, metadata))
+                .map(|balance| {
+                    let metadata = wait.metadata.clone();
+                    let evidence = WriteEvidence::waited(WriteStep::ShieldFromIdentity, wait);
+                    (
+                        Written {
+                            value: balance,
+                            evidence,
+                        },
+                        metadata,
+                    )
+                })
         }
         Ok((StateTransitionProofResult::VerifiedPartialIdentity(partial), _)) => Err(format!(
             "the proof returned identity {} but {} initiated the shield",
             partial.id, identity_id
         )),
-        Ok(other) => Err(format!(
-            "an identity balance proof was expected, received {other:?}"
-        )),
+        Ok((result, wait)) => {
+            // Worded as before the wait's evidence was kept: the result and the metadata.
+            let other = (result, wait.metadata);
+            Err(format!(
+                "an identity balance proof was expected, received {other:?}"
+            ))
+        }
         Err(wait_err) => {
             // A refusal the wait reported, which the SDK leaves unconfirmed for a payment out
             // of an identity's credits, still lets the nonce be checked
@@ -1322,6 +1342,10 @@ mod shield_from_identity_build_error_tests {
 /// Top up an existing Platform identity's balance from `account`'s shielded
 /// notes. V0 authorizes `amount` plus the quoted fee. The identity receives
 /// that total less the fee at execution, which can change while queued.
+///
+/// The proven balance comes with what the wait for the top-up established
+/// ([`WriteStep::IdentityTopUpFromShieldedPool`]). The wait's proof shows the state the top-up
+/// affects, not that this transition executed; a receipt in the evidence shows that.
 #[allow(clippy::too_many_arguments)]
 pub async fn identity_top_up_from_pool<S: ShieldedStore, P: OrchardProver>(
     sdk: &Arc<dash_sdk::Sdk>,
@@ -1334,7 +1358,7 @@ pub async fn identity_top_up_from_pool<S: ShieldedStore, P: OrchardProver>(
     identity_id: Identifier,
     amount: u64,
     prover: &P,
-) -> WalletResult<Option<Credits>> {
+) -> WalletResult<Written<Option<Credits>>> {
     identity_top_up_from_pool_with_plan(
         sdk,
         store,
@@ -1366,7 +1390,7 @@ pub async fn identity_top_up_from_pool_with_plan<S: ShieldedStore, P: OrchardPro
     amount: u64,
     prover: &P,
     expected_plan: Option<&[u8; 32]>,
-) -> WalletResult<Option<Credits>> {
+) -> WalletResult<Written<Option<Credits>>> {
     identity_top_up_from_pool_with_metadata(
         sdk,
         store,
@@ -1402,12 +1426,15 @@ pub(in crate::wallet) async fn identity_top_up_from_pool_with_metadata<
     dispatch: Option<&dyn ShieldedDispatch>,
     prover: &P,
     expected_plan: Option<&[u8; 32]>,
-) -> WalletResult<(Option<Credits>, ResponseMetadata)> {
+) -> WalletResult<(Written<Option<Credits>>, ResponseMetadata)> {
     ensure_positive_amount(amount).map_err(PlatformWalletError::before_dispatch)?;
     sdk.ensure_protocol_requirement(identity_top_up_from_shielded_pool_requirement())
         .await?;
     let ProvedSpend {
-        proof, metadata, ..
+        proof,
+        metadata,
+        evidence,
+        ..
     } = execute_payout(
         sdk,
         store,
@@ -1447,7 +1474,13 @@ pub(in crate::wallet) async fn identity_top_up_from_pool_with_metadata<
             None
         }
     };
-    Ok((proven_balance, metadata))
+    Ok((
+        Written {
+            value: proven_balance,
+            evidence,
+        },
+        metadata,
+    ))
 }
 
 const TOKEN_PURCHASE_OPERATION: &str = "token purchase from shielded pool";
@@ -2534,7 +2567,7 @@ pub async fn unshield<S: ShieldedStore, P: OrchardProver>(
     to_address: &PlatformAddress,
     amount: u64,
     prover: &P,
-) -> WalletResult<()> {
+) -> WalletResult<Written<()>> {
     unshield_with_plan(
         sdk,
         store,
@@ -2565,7 +2598,7 @@ pub async fn unshield_with_plan<S: ShieldedStore, P: OrchardProver>(
     amount: u64,
     prover: &P,
     expected_plan: Option<&[u8; 32]>,
-) -> WalletResult<()> {
+) -> WalletResult<Written<()>> {
     unshield_dispatched(
         sdk,
         store,
@@ -2599,7 +2632,7 @@ pub(in crate::wallet) async fn unshield_dispatched<S: ShieldedStore, P: OrchardP
     dispatch: Option<&dyn ShieldedDispatch>,
     prover: &P,
     expected_plan: Option<&[u8; 32]>,
-) -> WalletResult<()> {
+) -> WalletResult<Written<()>> {
     execute_payout(
         sdk,
         store,
@@ -2616,11 +2649,20 @@ pub(in crate::wallet) async fn unshield_dispatched<S: ShieldedStore, P: OrchardP
         None,
     )
     .await
-    .map(drop)
+    .map(|spend| Written {
+        value: (),
+        evidence: spend.evidence,
+    })
 }
 
 /// Transfer funds privately from `account`'s shielded notes to
 /// another Orchard payment address.
+///
+/// A transfer, an unshield and a withdrawal are each one state transition and succeed only
+/// once their wait returned: each comes back with what that wait established, under its own
+/// step ([`WriteStep::ShieldedTransfer`], [`WriteStep::Unshield`],
+/// [`WriteStep::ShieldedWithdrawal`]). A spend whose wait failed is an error that keeps its
+/// notes reserved, as before, and hands out nothing.
 #[allow(clippy::too_many_arguments)]
 pub async fn transfer<S: ShieldedStore, P: OrchardProver>(
     sdk: &Arc<dash_sdk::Sdk>,
@@ -2634,7 +2676,7 @@ pub async fn transfer<S: ShieldedStore, P: OrchardProver>(
     amount: u64,
     memo: [u8; 36],
     prover: &P,
-) -> WalletResult<()> {
+) -> WalletResult<Written<()>> {
     transfer_with_plan(
         sdk,
         store,
@@ -2669,7 +2711,7 @@ pub async fn transfer_with_plan<S: ShieldedStore, P: OrchardProver>(
     memo: [u8; 36],
     prover: &P,
     expected_plan: Option<&[u8; 32]>,
-) -> WalletResult<()> {
+) -> WalletResult<Written<()>> {
     transfer_once_claimed(
         sdk,
         store,
@@ -2688,7 +2730,10 @@ pub async fn transfer_with_plan<S: ShieldedStore, P: OrchardProver>(
         None,
     )
     .await
-    .map(drop)
+    .map(|spend| Written {
+        value: (),
+        evidence: spend.evidence,
+    })
 }
 
 /// A plan that no longer holds is refused at the reservation, before any note is claimed;
@@ -2719,7 +2764,7 @@ pub(crate) async fn transfer_once_claimed<S, P, C, CFut>(
     expected_plan: Option<&[u8; 32]>,
     once_claimed: C,
     tip: Option<&TipStage>,
-) -> WalletResult<[u8; 32]>
+) -> WalletResult<Written<[u8; 32]>>
 where
     S: ShieldedStore,
     P: OrchardProver,
@@ -2744,7 +2789,10 @@ where
         tip,
     )
     .await
-    .map(|spend| spend.activity_id)
+    .map(|spend| Written {
+        value: spend.activity_id,
+        evidence: spend.evidence,
+    })
 }
 
 /// Withdraw funds from `account`'s shielded notes to a Core L1 address.
@@ -2763,7 +2811,7 @@ pub async fn withdraw<S: ShieldedStore, P: OrchardProver>(
     amount: u64,
     core_fee_per_byte: u32,
     prover: &P,
-) -> WalletResult<()> {
+) -> WalletResult<Written<()>> {
     withdraw_with_plan(
         sdk,
         store,
@@ -2796,7 +2844,7 @@ pub async fn withdraw_with_plan<S: ShieldedStore, P: OrchardProver>(
     core_fee_per_byte: u32,
     prover: &P,
     expected_plan: Option<&[u8; 32]>,
-) -> WalletResult<()> {
+) -> WalletResult<Written<()>> {
     withdraw_dispatched(
         sdk,
         store,
@@ -2832,7 +2880,7 @@ pub(in crate::wallet) async fn withdraw_dispatched<S: ShieldedStore, P: OrchardP
     dispatch: Option<&dyn ShieldedDispatch>,
     prover: &P,
     expected_plan: Option<&[u8; 32]>,
-) -> WalletResult<()> {
+) -> WalletResult<Written<()>> {
     execute_payout(
         sdk,
         store,
@@ -2852,10 +2900,21 @@ pub(in crate::wallet) async fn withdraw_dispatched<S: ShieldedStore, P: OrchardP
         None,
     )
     .await
-    .map(drop)
+    .map(|spend| Written {
+        value: (),
+        evidence: spend.evidence,
+    })
 }
 
 /// Create a brand-new Platform identity funded directly from `account`'s shielded notes.
+///
+/// The identity comes with the evidence of the create
+/// ([`WriteStep::IdentityCreateFromShieldedPool`]): what its wait established, or, when that
+/// wait returned no result and proved reads then found an identity at the id the create
+/// derives that holds every submitted key, the reason there is none
+/// ([`AbsentWait::ProvedByLaterRead`]). Those reads show that such an identity exists. They do
+/// not show which transition created it: the id commits to the spent notes, so another device
+/// with the same seed that spends the same notes for the same keys makes the same identity.
 #[allow(clippy::too_many_arguments)]
 pub async fn identity_create_from_shielded_pool<S, P, IS>(
     sdk: &Arc<dash_sdk::Sdk>,
@@ -2870,7 +2929,7 @@ pub async fn identity_create_from_shielded_pool<S, P, IS>(
     send_to_address_on_creation_failure: PlatformAddress,
     identity_signer: &IS,
     prover: &P,
-) -> WalletResult<(Identifier, Identity)>
+) -> WalletResult<Written<(Identifier, Identity)>>
 where
     S: ShieldedStore,
     P: OrchardProver,
@@ -2911,7 +2970,7 @@ pub(in crate::wallet) async fn identity_create_from_shielded_pool_dispatched<S, 
     identity_signer: &IS,
     dispatch: Option<&dyn ShieldedDispatch>,
     prover: &P,
-) -> WalletResult<(Identifier, Identity)>
+) -> WalletResult<Written<(Identifier, Identity)>>
 where
     S: ShieldedStore,
     P: OrchardProver,
@@ -3046,7 +3105,8 @@ where
     }
 
     match result {
-        Ok((identity_id, identity)) => {
+        Ok(created) => {
+            let identity_id = created.value.0;
             reservation.hand_over();
             let confirmed = record_activity_status(
                 store,
@@ -3074,7 +3134,7 @@ where
                 identity_id = %identity_id,
                 "IdentityCreateFromShieldedPool broadcast succeeded"
             );
-            Ok((identity_id, identity))
+            Ok(created)
         }
         Err(failure) => {
             let error = settle_failed_spend(
@@ -3177,7 +3237,7 @@ async fn broadcast_identity_create_with_redrive<S: ShieldedStore>(
     submitted_public_keys: BTreeMap<u32, IdentityPublicKey>,
     predicted_fee: Credits,
     platform_version: &PlatformVersion,
-) -> Result<(Identifier, Identity), SpendFailure> {
+) -> Result<Written<(Identifier, Identity)>, SpendFailure> {
     save_spend_then_broadcast(
         store,
         persister,
@@ -3224,7 +3284,7 @@ async fn broadcast_identity_create(
     identity_id: Identifier,
     submitted_public_keys: BTreeMap<u32, IdentityPublicKey>,
     platform_version: &PlatformVersion,
-) -> Result<(Identifier, Identity), SpendFailure> {
+) -> Result<Written<(Identifier, Identity)>, SpendFailure> {
     let (TrackedBroadcast { delivery, refusal }, endpoint) =
         broadcast_tracking_endpoint(sdk, st, || {
             ensure_version_unchanged(sdk, platform_version, None)
@@ -3284,8 +3344,8 @@ async fn broadcast_identity_create(
     .await
 }
 
-/// [`read_created_identity`], for the identity this create made only: one that does not hold
-/// each of the submitted keys was made by another transition.
+/// [`read_created_identity`], for an identity that holds each of the submitted keys only: one
+/// that does not was made by another transition.
 ///
 /// The id commits to the spent nullifiers, not to the keys. A bundle of two or more notes has
 /// no padding, so another device with the same seed that spends the same notes makes the same
@@ -3301,16 +3361,17 @@ async fn await_identity_create(
     st: &StateTransition,
     identity_id: Identifier,
     submitted_public_keys: BTreeMap<u32, IdentityPublicKey>,
-) -> Result<(Identifier, Identity), SpendFailure> {
+) -> Result<Written<(Identifier, Identity)>, SpendFailure> {
     let submitted = submitted_public_keys.clone();
-    let (id, identity) =
+    let created =
         read_created_identity(sdk, endpoint, st, identity_id, submitted_public_keys).await?;
+    let identity = &created.value.1;
     let own = submitted.iter().all(|(key_id, key)| {
         (identity.public_keys().get(key_id))
             .is_some_and(|held| held.key_type() == key.key_type() && held.data() == key.data())
     });
     if own {
-        return Ok((id, identity));
+        return Ok(created);
     }
     warn!(
         derived_id = %identity_id,
@@ -3334,7 +3395,7 @@ async fn read_created_identity(
     st: &StateTransition,
     identity_id: Identifier,
     submitted_public_keys: BTreeMap<u32, IdentityPublicKey>,
-) -> Result<(Identifier, Identity), SpendFailure> {
+) -> Result<Written<(Identifier, Identity)>, SpendFailure> {
     let unconfirmed = |reason: String| {
         SpendFailure::from(PlatformWalletError::ShieldedBroadcastUnconfirmed {
             identity_id,
@@ -3407,7 +3468,16 @@ async fn read_created_identity(
                     if identity.public_keys().is_empty() {
                         identity.set_public_keys(submitted_public_keys);
                     }
-                    Ok((identity.id(), identity))
+                    // The wait returned no result. Proved reads made after it found an
+                    // identity at the derived id; the caller keeps it only when it holds every
+                    // submitted key. The reads do not show which transition created it.
+                    Ok(Written {
+                        value: (identity.id(), identity),
+                        evidence: WriteEvidence::absent(
+                            WriteStep::IdentityCreateFromShieldedPool,
+                            AbsentWait::ProvedByLaterRead,
+                        ),
+                    })
                 }
                 None => Err(unconfirmed(wait_err.to_string())),
             };
@@ -3418,13 +3488,19 @@ async fn read_created_identity(
     // whole key set. The SDK owns when those keys are the whole identity and how it is read
     // otherwise, re-reads included ([`identity_from_created_keys`]); a read that never counts
     // leaves the create unconfirmed, as a result that could not be read does.
-    if let Some(created) = wait.created_identity_keys() {
+    let created = wait.created_identity_keys();
+    let (result, wait) = split_wait(wait);
+    let created_by_this_wait = |identity: Identity| Written {
+        value: (identity.id(), identity),
+        evidence: WriteEvidence::waited(WriteStep::IdentityCreateFromShieldedPool, wait),
+    };
+    if let Some(created) = created {
         let identity = identity_from_created_keys(&reader(), created)
             .await
             .map_err(|error| unconfirmed(error.to_string()))?;
-        return Ok((identity.id(), identity));
+        return Ok(created_by_this_wait(identity));
     }
-    let identity = match wait.outcome.into_result() {
+    let identity = match result {
         StateTransitionProofResult::VerifiedIdentityWithShieldedNullifiers(
             mut identity,
             _nullifiers,
@@ -3458,7 +3534,7 @@ async fn read_created_identity(
         }
     };
 
-    Ok((identity.id(), identity))
+    Ok(created_by_this_wait(identity))
 }
 
 const IDENTITY_CREATE_FETCH_RETRIES: usize = 4;

@@ -126,9 +126,12 @@ The contracts are on the types they bind. These rules span more than one type:
   domain. The identity credit writes (registration, top-up, credit transfer,
   withdrawal), the identity and key limits updates, the document, token and
   data contract writes, the DPNS, proposal, moderation, fee share and
-  masternode writes, the app transition and the Platform address writes
-  (transfer, withdrawal, funding from an asset lock) return it; the DashPay
-  and shielded writes follow. A batch hands out the evidence of its
+  masternode writes, the app transition, the Platform address writes
+  (transfer, withdrawal, funding from an asset lock) and the shielded writes
+  that spend the credit pool's notes or shield into it (shield, transfer and
+  tip, unshield, withdrawal, identity top-up and identity create) return it;
+  the DashPay writes and the other shielded writes (the token pool, the shield
+  from an asset lock, private documents) follow. A batch hands out the evidence of its
   one wait in its own form (`StateTransitionWaitResult`).
 - **Shut down before releasing callbacks.** Await
   `PlatformWalletManager::shutdown` and check `all_clean()`. Dropping the

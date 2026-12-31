@@ -802,7 +802,9 @@ pub async fn create_transfer(
         .await
         .map_err(|refusal| {
             delivery_error((refusal.delivery, refusal.proposal_stands), refusal.reason)
-        })?;
+        })?
+        // This interface hands a host the transfer, not the evidence of its wait.
+        .value;
     Ok(Spend {
         txid: hex::encode(sent.activity_id),
         amount_credits: sent.amount.to_string(),

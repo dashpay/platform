@@ -1,12 +1,12 @@
 use crate::core_wallet_types::OutPointFFI;
+use crate::wait_result::WritePanic;
 use dpp::consensus::codes::ErrorWithCode;
 use dpp::consensus::ConsensusError;
 use dpp::platform_value::string_encoding::Encoding;
 use platform_wallet::changeset::PersistenceErrorKind;
 use platform_wallet::{
-    handback_failure_payment_class, panicked_payment_class,
-    pending_batch_recovery_failure_payment_class, refused_before_submission_payment_class,
-    PaymentDelivery, PlatformWalletError,
+    handback_failure_payment_class, pending_batch_recovery_failure_payment_class,
+    refused_before_submission_payment_class, PaymentDelivery, PlatformWalletError,
 };
 #[cfg(feature = "shielded")]
 use platform_wallet::{signing_material_failure_payment_class, SigningMaterialFailure};
@@ -3350,18 +3350,18 @@ pub(crate) const FUNDING_PANIC_GUIDANCE: &str =
 /// fails at input selection instead of double-spending). That reservation expires without
 /// telling the outcome, so the host reconciles the original transaction before a replacement;
 /// a tracked lock is resumable through the flow's resume entry point. The result's payment class is the wallet's
-/// [`panicked_payment_class`]; this guard only marshals it.
+/// [`platform_wallet::panicked_payment_class`]; this guard only marshals it. The report is
+/// [`WritePanic::funding`], the one a funding on the shared write guard gives.
 pub(crate) fn catch_funding_panic(
     operation: &str,
     body: impl FnOnce() -> PlatformWalletFFIResult,
 ) -> PlatformWalletFFIResult {
-    catch_panic_to_code(
-        operation,
-        PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed,
-        Some(panicked_payment_class()),
-        FUNDING_PANIC_GUIDANCE,
-        body,
-    )
+    let WritePanic {
+        code,
+        payment,
+        guidance,
+    } = WritePanic::funding();
+    catch_panic_to_code(operation, code, Some(payment), guidance, body)
 }
 
 #[cfg(test)]
