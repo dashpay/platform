@@ -1919,6 +1919,7 @@ impl ShieldedStore for InMemoryShieldedStore {
         self.subwallets.retain(|id, _| id.wallet_id != wallet_id);
         self.paid_contact_requests
             .retain(|(id, _), _| id.wallet_id != wallet_id);
+        self.key_exchange_settled.remove(&wallet_id);
         Ok(())
     }
 

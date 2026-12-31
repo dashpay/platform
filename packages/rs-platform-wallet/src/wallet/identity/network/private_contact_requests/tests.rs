@@ -8671,7 +8671,7 @@ async fn should_not_restore_a_payment_discharged_while_the_restore_waited() {
     let dir = tempfile::tempdir().unwrap();
     let db_path = dir.path().join("tree.sqlite");
     let coordinator = Arc::new(NetworkShieldedCoordinator::new(
-        fixtures::mock_sdk(),
+        Arc::clone(&alice_wallet.identity().core.sdk),
         Network::Testnet,
         db_path.clone(),
         fixtures::open_store(&db_path),
@@ -10403,6 +10403,44 @@ async fn should_retry_an_unfinished_restoration_before_a_contact_request() {
             Err(PlatformWalletError::PrivateContactRequestPending(recipient))
                 if recipient == bob.id());
     assert!(!wallet.private_payments_held().await);
+}
+
+/// A bound wallet restores from no coordinator but its own, nor from one of another network, and its
+/// store stays the one it reads.
+#[cfg(feature = "shielded")]
+#[tokio::test]
+async fn should_restore_from_no_coordinator_but_the_wallet_s_own() {
+    let (alice, bob) = participants();
+    let persistence = RecordingPersistence::attesting(
+        PersistenceCapabilities::SHIELDED_FVK_RESTART
+            .union(PersistenceCapabilities::PRIVATE_CONTACT_SCAN_STATE_RESTART),
+    );
+    let (manager, wallet) =
+        wallet_on(persistence, ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+    let dir = tempfile::tempdir().unwrap();
+    manager
+        .configure_shielded(dir.path().join("tree.sqlite"))
+        .await
+        .unwrap();
+    let own = manager.shielded_coordinator().await.unwrap();
+    wallet
+        .bind_shielded(&seed(ALICE_PHRASE), &[0], &own)
+        .await
+        .unwrap();
+    for (name, network) in [("same", Network::Testnet), ("other", Network::Mainnet)] {
+        let path = dir.path().join(name);
+        let other = Arc::new(NetworkShieldedCoordinator::new(
+            Arc::clone(&wallet.identity().core.sdk),
+            network,
+            path.clone(),
+            fixtures::open_store(&path),
+        ));
+        let refused = wallet.restore_private_contact_payments(&other).await;
+        assert!(refused.is_err(), "{network}");
+        let store = wallet.persister().shielded_store().expect("still there");
+        assert!(Arc::ptr_eq(&store, own.store()), "{network}");
+    }
+    wallet.restore_private_contact_payments(&own).await.unwrap();
 }
 
 #[cfg(feature = "shielded")]

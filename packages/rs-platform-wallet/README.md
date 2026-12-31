@@ -119,8 +119,9 @@ The contracts are on the types they bind. These rules span more than one type:
   and a new reason to refuse such a send goes there, not into one send.
 - **A payment for a key exchange, or for a request under one, leaves its record or its block.**
   `ShieldedStore::note_key_exchange_settled` keeps the block it settled in before the saved record is
-  dropped. Whatever drops such a record calls it first, so that no restart in between lets a second
-  payment through.
+  dropped. The payment and the shielded scan call it with the exact block. Any other drop of such a
+  record keeps the block of the latest scan, in the write that drops it. So no restart in between lets a
+  second payment through.
 - **A contact code belongs to the identity that showed it.** Showing one for requests through a key
   exchange records it in the shielded store of this device. `DashPayView::requests_from_contact_code`
   tells the pending requests that came from a recorded code, for a host to show them first. They wait

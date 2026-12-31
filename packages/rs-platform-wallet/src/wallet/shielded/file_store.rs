@@ -21,6 +21,7 @@ use rusqlite::OptionalExtension;
 use tokio::sync::watch;
 
 use super::balance::{ShieldedBalanceSource, ShieldedLocalAccountBalance};
+use super::operations::pays_for_key_exchange;
 use super::shown_contact_codes;
 use super::store::{
     ContactRequestPair, PaidContactRequest, PendingRedrive, PrivateContactPayment,
@@ -261,6 +262,40 @@ fn read_meta(conn: &rusqlite::Connection, key: &str) -> Result<u64, FileShielded
 /// Where [`ShieldedStore::note_key_exchange_settled`] keeps the block of `wallet_id`.
 fn key_exchange_settled_key(wallet_id: WalletId) -> String {
     format!("key_exchange_settled:{}", hex::encode(wallet_id))
+}
+
+/// Where `id`'s saved spend `activity_id` pays for a key exchange or for a request under one, keeps the
+/// block of the latest scan as the one it settled in, in the transaction `tx` that drops its record: it
+/// executed by then, or may have. This is for whatever drops a record without having noted the block
+/// ([`ShieldedStore::note_key_exchange_settled`]). A record that does not decode counts as such a one.
+fn keep_block_of_key_exchange_payment(
+    tx: &rusqlite::Transaction<'_>,
+    id: SubwalletId,
+    activity_id: &[u8; 32],
+) -> Result<(), FileShieldedStoreError> {
+    let st_bytes: Option<Vec<u8>> = tx
+        .query_row(
+            "SELECT st_bytes FROM shielded_pending_spends \
+             WHERE wallet_id = ?1 AND account_index = ?2 AND activity_id = ?3",
+            rusqlite::params![
+                id.wallet_id.as_slice(),
+                id.account_index,
+                activity_id.as_slice(),
+            ],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| FileShieldedStoreError::Storage(format!("read dropped redrive: {e}")))?;
+    let pays_for_one = st_bytes.is_some_and(|st_bytes| {
+        StateTransition::deserialize_from_bytes_trusted(&st_bytes)
+            .map_or(true, |transition| pays_for_key_exchange(&transition))
+    });
+    if !pays_for_one {
+        return Ok(());
+    }
+    let scanned_to = super::token_pool::sweep_height(tx)
+        .map_err(|e| FileShieldedStoreError::Storage(e.to_string()))?;
+    raise_meta(tx, &key_exchange_settled_key(id.wallet_id), scanned_to)
 }
 
 impl FileBackedShieldedStore {
@@ -1421,6 +1456,9 @@ impl FileBackedShieldedStore {
         let tx = conn
             .transaction()
             .map_err(|e| FileShieldedStoreError::Storage(format!("begin redrive delete: {e}")))?;
+        if executed != Some(false) {
+            keep_block_of_key_exchange_payment(&tx, id, activity_id)?;
+        }
         tx.execute(
             "DELETE FROM shielded_pending_spends \
              WHERE wallet_id = ?1 AND account_index = ?2 AND activity_id = ?3",

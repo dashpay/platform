@@ -420,10 +420,14 @@ async fn should_keep_the_highest_batch_height_before_a_spend_drops_its_record() 
 }
 
 /// A scan drops the saved record of a payment whose note it reads spent. Before, it keeps the block of
-/// one for a key exchange or a request under one, of one that does not read, and of a note spent with
-/// no record, as by another device. A payment for anything else moves nothing.
+/// one for a key exchange or a request under one, of one that does not read, and of a note spent by a
+/// transition that is not the saved one, or with none saved, as by another device. A payment for
+/// anything else that executed itself moves nothing.
 #[tokio::test]
 async fn should_keep_the_block_of_a_key_exchange_payment_before_its_record_is_dropped() {
+    // Of `private_document_create_bytes_to`
+    const SPENT: [u8; 32] = [1; 32];
+    const SAVED_OUTPUT: [u8; 32] = [3; 32];
     let entry_of = |contract_id, type_name| {
         Some(private_document_create_bytes_to(
             contract_id,
@@ -457,14 +461,21 @@ async fn should_keep_the_block_of_a_key_exchange_payment_before_its_record_is_dr
         let sub = subwallets[0].0;
         {
             let mut store = store.write().await;
-            let note = fixtures::note([0x11; 32], [0xAA; 32], 1_000, vec![0u8; 115]);
+            let note = fixtures::note([0x11; 32], SPENT, 1_000, vec![0u8; 115]);
             store.save_note(sub, &note).unwrap();
             if let Some(st_bytes) = saved {
-                let record = fixtures::redrive([0xA1; 32], [0xA2; 32], vec![[0xAA; 32]], st_bytes);
+                let record = fixtures::redrive([0xA1; 32], [0xA2; 32], vec![SPENT], st_bytes);
                 store.arm_redrive(sub, record).unwrap();
             }
         }
-        let batches = [batch(0, 4, 8), batch(4, 4, 8)].map(Ok);
+        let mut batches = [batch(0, 4, 8), batch(4, 4, 8)];
+        for note in batches.iter_mut().flat_map(|batch| &mut batch.notes) {
+            note.nullifier = SPENT.to_vec();
+            if case != "another spend" {
+                note.cmx = SAVED_OUTPUT.to_vec();
+            }
+        }
+        let batches = batches.map(Ok);
         let cancel = CancellationToken::new();
         run(&store, &subwallets, &cancel, futures::stream::iter(batches)).await;
         let store = store.read().await;

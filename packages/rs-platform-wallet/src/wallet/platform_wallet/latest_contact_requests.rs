@@ -48,7 +48,9 @@ impl PlatformWallet {
     }
 
     /// [`Self::latest_contact_requests`] for each of `contact_ids`, in their order: what a list of
-    /// contacts asks once, in place of one call for each. All answers are of one moment.
+    /// contacts asks once, in place of one call for each. The wallet's state is read once for all of
+    /// them. Only whether the last of the used up requests was told of is looked up after it, for each
+    /// contact with no version left.
     pub async fn latest_contact_requests_with(
         &self,
         identity_id: &Identifier,

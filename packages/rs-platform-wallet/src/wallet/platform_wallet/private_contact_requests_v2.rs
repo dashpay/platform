@@ -549,7 +549,7 @@ impl PlatformWallet {
         // What was paid for before is in one of the three, whichever moment it settles at: read
         // in this order, a saved spend, else the block it settled at, else the store
         let saved = self.unconfirmed_contact_requests_v2(coordinator).await?;
-        let settled_at_height = self.key_exchange_settled_floor().await?;
+        let settled_at_height = self.key_exchange_settled_floor(coordinator).await?;
         let own_keys = crypto
             .contact_request_v2_keys(identity_index)
             .await

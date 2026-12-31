@@ -232,11 +232,16 @@ impl PlatformWallet {
     /// reference and entry commitment of each, saved durably before it could reach the network),
     /// and release the holds a load set: no keys open anything. Run when the wallet binds to the
     /// coordinator, so restored reservations hold every public and private send from then on.
+    /// Refused, with nothing changed, for a coordinator of another network, and for any but its own
+    /// while the wallet is bound.
     /// Returns the (sender, recipient) pairs restored.
     pub async fn restore_private_contact_payments(
         &self,
         coordinator: &Arc<NetworkShieldedCoordinator>,
     ) -> WalletResult<Vec<(Identifier, Identifier)>> {
+        // Before the wallet takes this coordinator's store for its own
+        coordinator.ensure_network(self.sdk().network)?;
+        self.ensure_not_bound_elsewhere(coordinator)?;
         self.private_payment_restore(coordinator)
             .restore_and_release(true)
             .await
@@ -784,7 +789,7 @@ impl PlatformWallet {
             .identity()
             .read_key_exchange_writer(identities, initiator_id, &now_ms)
             .await?;
-        let settled_at_height = self.key_exchange_settled_floor().await?;
+        let settled_at_height = self.key_exchange_settled_floor(coordinator).await?;
         let established = self
             .identity()
             .established_key_exchange(
@@ -879,8 +884,15 @@ impl PlatformWallet {
     /// A scan raises it too for a note of the wallet's spent by a payment the
     /// store has no record of, which another device may have made for an
     /// exchange. No other payment moves it.
-    pub(super) async fn key_exchange_settled_floor(&self) -> WalletResult<u64> {
-        self.identity().key_exchange_settled_height().await
+    /// Read from the store the send reads its saved spends from.
+    pub(super) async fn key_exchange_settled_floor(
+        &self,
+        coordinator: &NetworkShieldedCoordinator,
+    ) -> WalletResult<u64> {
+        let store = coordinator.store().read().await;
+        store
+            .key_exchange_settled_height(self.wallet_id())
+            .map_err(|e| PlatformWalletError::from(e).before_dispatch())
     }
 
     /// The `keyExchange` entries of the spends from this wallet's notes that
