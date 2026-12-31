@@ -2,7 +2,6 @@
 //! what a shield from Platform addresses and one from an identity share. Sending them and settling
 //! their outcome belong to the wallet's pending operations.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use dpp::fee::Credits;
@@ -18,7 +17,6 @@ use super::activity_log::{
 use super::{resolve_shield_recipient, ShieldRecipient};
 use crate::error::PlatformWalletError;
 use crate::wallet::persister::WalletPersister;
-use crate::wallet::platform_wallet::WalletId;
 use crate::wallet::shielded::activity_recorder::{
     non_zero_memo, visible_output_cmxs, LiveEntryParams,
 };
@@ -136,39 +134,41 @@ impl StagedShieldRow {
     }
 }
 
-/// Give the activity row of the recorded shield that carries `actions` the status `status`, in
-/// each of `accounts` that holds it. The accounts are the wallet's bound ones: the record names
-/// neither the account nor the row, and the row's id is that of the outputs the account sees.
+/// The ids of the activity rows the account of `keys` has of a recorded shield, one for each of
+/// `attempts` (the Orchard actions an attempt carries) it sees an output of: a row's id is that of
+/// the outputs its account sees.
+pub(in crate::wallet) fn shield_row_ids(
+    attempts: &[&[SerializedAction]],
+    keys: &AccountViewingKeys,
+) -> Vec<[u8; 32]> {
+    attempts
+        .iter()
+        .map(|actions| visible_output_cmxs(actions, keys))
+        .filter(|visible| !visible.is_empty())
+        .map(|visible| compute_activity_id(&visible))
+        .collect()
+}
+
+/// Give the activity row `entry_id` of a recorded shield the status `status`. The rows of its
+/// account `id` are restored.
 ///
-/// False when a row could not be settled now: its account's rows are not restored yet, so a
-/// missing one tells nothing, or the host did not take the change. A row an account no longer has
-/// once its rows are restored was cleared, and does not come back.
+/// False when the row could not be read or the host did not take the change. A row the account no
+/// longer has was cleared, and does not come back.
 pub(in crate::wallet) async fn settle_shield_row(
     coordinator: &NetworkShieldedCoordinator,
     persister: &WalletPersister,
-    wallet_id: WalletId,
-    accounts: &BTreeMap<u32, AccountViewingKeys>,
-    actions: &[SerializedAction],
+    id: SubwalletId,
+    entry_id: &[u8; 32],
     status: ShieldedActivityStatus,
 ) -> bool {
-    let mut settled = true;
-    for (account, keys) in accounts {
-        let visible = visible_output_cmxs(actions, keys);
-        if visible.is_empty() {
-            continue;
-        }
-        let id = SubwalletId::new(wallet_id, *account);
-        settled &= coordinator.watches(id).await
-            && record_activity_status_by_id(
-                coordinator.store(),
-                Some(persister),
-                wallet_id,
-                id,
-                &compute_activity_id(&visible),
-                status,
-            )
-            .await
-                != ActivityWrite::NotRecorded;
-    }
-    settled
+    let written = record_activity_status_by_id(
+        coordinator.store(),
+        Some(persister),
+        id.wallet_id,
+        id,
+        entry_id,
+        status,
+    )
+    .await;
+    written != ActivityWrite::NotRecorded
 }

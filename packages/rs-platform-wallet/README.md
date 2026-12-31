@@ -41,6 +41,13 @@ The contracts are on the types they bind. These rules span more than one type:
   the same request executes meanwhile, this one is refused with
   `EarlierOperationExecuted`, so a payment asked for twice at once goes out
   once. A binding begins the call before it asks the host for anything.
+- **A shield's record closes only over a settled activity row.** The record of
+  a shield from Platform addresses or from an identity names the shielded
+  account whose row shows it. An outcome no scan shows (it failed, or nothing
+  tells what became of it) is written to that row first. While that account is
+  not bound the record stays open, "stop retrying" included, and what the
+  shield spends stays held, so a host that binds a wallet again binds all the
+  accounts it bound before. A shield that executed never waits for the account.
 - **A registration from an asset lock settles itself.** Once its lock is proved,
   `PlatformWallet::register_identity_with_funding` records the signed bytes
   before it sends them. Until proved reads show the outcome, after a restart

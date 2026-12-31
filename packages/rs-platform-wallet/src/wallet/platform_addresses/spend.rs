@@ -56,7 +56,7 @@ impl AddressSpend {
                 format!("address-withdrawal:{account_index}")
             }
             #[cfg(feature = "shielded")]
-            AddressSpend::Shield(AddressShield { account_index }) => {
+            AddressSpend::Shield(AddressShield { account_index, .. }) => {
                 format!("address-shield:{account_index}")
             }
         })
@@ -68,7 +68,7 @@ impl AddressSpend {
             AddressSpend::Transfer(AddressFundsTransfer { account_index })
             | AddressSpend::Withdrawal(AddressCreditWithdrawal { account_index }) => *account_index,
             #[cfg(feature = "shielded")]
-            AddressSpend::Shield(AddressShield { account_index }) => *account_index,
+            AddressSpend::Shield(AddressShield { account_index, .. }) => *account_index,
         }
     }
 

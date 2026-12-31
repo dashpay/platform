@@ -37,7 +37,7 @@ use crate::wallet::platform_wallet::address_spend::fixture::{
 };
 use crate::wallet::platform_wallet::recorded_shield::fixture::{
     activity_rows, expect_nullifiers, recipients, statuses_given, timed_out, unproved_actions,
-    SEED, SHIELDED_ACCOUNT,
+    OTHER_SHIELDED_ACCOUNT, SEED, SHIELDED_ACCOUNT,
 };
 use crate::wallet::shielded::viewing_key_bind_tests::coordinator_at;
 use crate::wallet::shielded::{ShieldedActivityEntry, ShieldedActivityStatus};
@@ -79,17 +79,22 @@ impl Fixture {
         sdk.mock_verified_protocol_version(version.protocol_version)
             .unwrap();
         let spend = SpendFixture::stored_by(sdk, Arc::new(host), operations).await;
-        spend
-            .wallet
-            .bind_shielded(&SEED, &[SHIELDED_ACCOUNT], &coordinator)
-            .await
-            .unwrap();
-        spend.store.clear_stored();
-        Self {
+        let fixture = Self {
             spend,
             coordinator,
             _dir: dir,
-        }
+        };
+        fixture.bind_account(SHIELDED_ACCOUNT).await;
+        fixture
+    }
+
+    /// The wallet with the shielded account `account` bound, and no other ordinary one.
+    async fn bind_account(&self, account: u32) {
+        self.wallet()
+            .bind_shielded(&SEED, &[account], &self.coordinator)
+            .await
+            .unwrap();
+        self.spend.store.clear_stored();
     }
 
     async fn hold_the_inputs(&self) {
@@ -133,6 +138,7 @@ impl Fixture {
         self.wallet()
             .begin_address_spend(AddressSpend::Shield(AddressShield {
                 account_index: ACCOUNT,
+                shielded_account: Some(SHIELDED_ACCOUNT),
             }))
             .expect("begun")
     }
@@ -145,7 +151,7 @@ impl Fixture {
     ) -> WalletResult<StateTransition> {
         ShieldTransition::try_from_bundle_with_signer(
             unsigned.inputs,
-            unproved_actions(recipient, AMOUNT),
+            unproved_actions(SHIELDED_ACCOUNT, recipient, AMOUNT),
             AMOUNT,
             [7; 32],
             vec![8; 7_000],
@@ -251,7 +257,7 @@ impl Fixture {
     }
 
     async fn rows(&self) -> Vec<ShieldedActivityEntry> {
-        activity_rows(&self.coordinator, self.wallet()).await
+        activity_rows(&self.coordinator, self.wallet(), SHIELDED_ACCOUNT).await
     }
 
     /// The status of the account's one activity row.
@@ -297,23 +303,47 @@ fn assert_in_progress(refused: &PlatformWalletError, earlier: &PendingOperation)
 }
 
 #[test]
-fn should_store_a_shield_as_its_account_under_its_own_tag() {
+fn should_store_a_shield_as_its_accounts_under_its_own_tag() {
     let kind = OperationKind::ShieldFromAddresses(AddressShield {
         account_index: 0x0102_0304,
+        shielded_account: Some(0x0506_0708),
     });
 
     assert_eq!(kind.tag(), 21);
-    assert_eq!(kind.payload(), [1, 4, 3, 2, 1]);
+    assert_eq!(kind.payload(), [2, 4, 3, 2, 1, 8, 7, 6, 5]);
     assert_eq!(OperationKind::decode(21, &kind.payload()), Some(kind));
     // A payload of another version or length is one this build cannot read.
     for unreadable in [
-        &[2, 4, 3, 2, 1][..],
+        &[3, 4, 3, 2, 1, 8, 7, 6, 5][..],
+        &[2, 4, 3, 2, 1, 8, 7, 6],
+        &[2, 4, 3, 2, 1, 8, 7, 6, 5, 0],
+        &[2, 4, 3, 2, 1],
+        &[2, 4, 3, 2],
+        &[2],
         &[1, 4, 3, 2],
         &[1, 4, 3, 2, 1, 0],
         &[],
     ] {
         assert_eq!(OperationKind::decode(21, unreadable), None);
     }
+}
+
+/// The payload an earlier build wrote names no shielded account. It reads as such, and goes back
+/// into the store as it was.
+#[test]
+fn should_read_a_shield_an_earlier_build_stored_and_write_it_back_unchanged() {
+    let stored = [1, 4, 3, 2, 1];
+
+    let kind = OperationKind::decode(21, &stored);
+
+    assert_eq!(
+        kind,
+        Some(OperationKind::ShieldFromAddresses(AddressShield {
+            account_index: 0x0102_0304,
+            shielded_account: None,
+        }))
+    );
+    assert_eq!(kind.unwrap().payload(), stored);
 }
 
 /// A shield that was sent and not confirmed stays recorded with the exact bytes it signed, and
@@ -327,6 +357,7 @@ async fn should_keep_an_unconfirmed_shield_recorded_with_its_signed_bytes() {
 
         let shield = AddressShield {
             account_index: ACCOUNT,
+            shielded_account: Some(SHIELDED_ACCOUNT),
         };
         assert_eq!(record.kind, OperationKind::ShieldFromAddresses(shield));
         assert_eq!(record.intent_key, AddressSpend::Shield(shield).intent_key());
@@ -478,6 +509,7 @@ async fn should_hold_its_account_and_its_address_while_it_may_execute() {
 
     let of_another_account = AddressSpend::Shield(AddressShield {
         account_index: ACCOUNT + 1,
+        shielded_account: Some(SHIELDED_ACCOUNT),
     });
     fixture
         .wallet()
@@ -1152,6 +1184,68 @@ async fn should_show_a_shield_the_user_gave_up_on_as_unknown() {
         );
         fixture.sent(recipient).await;
     }
+}
+
+/// While the wallet is bound without the shielded account the row is of, the row is out of reach and
+/// the record waits for it. The user who stops the shield is told which account to bind.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_name_the_account_to_bind_when_a_shield_cannot_be_given_up_on() {
+    let fixture = Fixture::new().await;
+    let record = fixture.sent(None).await;
+    let give_up = async || {
+        fixture
+            .spend
+            .manager
+            .abandon_pending_operation(&fixture.wallet().wallet_id(), record.id.0, true)
+            .await
+    };
+    fixture.bind_account(OTHER_SHIELDED_ACCOUNT).await;
+
+    let refused = give_up().await.unwrap_err();
+
+    assert_matches!(
+        refused,
+        PlatformWalletError::PendingOperationNotAbandoned { reason, .. }
+            if reason
+                == "its shielded account 0 is not loaded; bind that account and stop it again"
+    );
+    assert_eq!(fixture.wallet().open_operations().len(), 1);
+
+    fixture.bind_account(SHIELDED_ACCOUNT).await;
+    give_up().await.expect("given up on");
+
+    assert!(fixture.wallet().open_operations().is_empty());
+}
+
+/// The record of an earlier build does not name the account of its row: the row is looked for in
+/// every bound account that sees the shield, as that build did.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_settle_the_row_of_a_shield_an_earlier_build_recorded() {
+    let fixture = Fixture::new().await;
+    let mut sent = fixture.sent(None).await;
+    sent.kind = OperationKind::ShieldFromAddresses(AddressShield {
+        account_index: ACCOUNT,
+        shielded_account: None,
+    });
+    let id = fixture.wallet().recorded_ago(sent, 0);
+    let record = fixture.wallet().stored_operation(id);
+    assert_eq!(record.kind.payload().first(), Some(&1));
+
+    let resolution = fixture
+        .spend
+        .resolve(
+            &record,
+            &ScriptedReads::answering(TransitionOutcome::CannotExecute(
+                CannotExecuteReason::InputUsed,
+            )),
+        )
+        .await;
+
+    assert_matches!(
+        resolution,
+        Resolution::Closed(OperationState::CannotLand { .. })
+    );
+    assert_eq!(fixture.row_status().await, ShieldedActivityStatus::Failed);
 }
 
 /// On a network with post-quantum addresses that is where the wallet's credits are. The seed signs

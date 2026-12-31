@@ -82,7 +82,7 @@ impl CreditSpend {
                 format!("identity-credit-transfer-to-addresses:{identity_id}")
             }
             #[cfg(feature = "shielded")]
-            CreditSpend::Shield(IdentityShield { identity_id }) => {
+            CreditSpend::Shield(IdentityShield { identity_id, .. }) => {
                 format!("identity-shield:{identity_id}")
             }
         })

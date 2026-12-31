@@ -15,6 +15,7 @@ use dpp::version::PlatformVersion;
 use grovedb_commitment_tree::PaymentAddress;
 use zeroize::Zeroizing;
 
+use super::recorded_shield::ShieldRows;
 use super::{BegunAddressSpend, PlatformWallet, ShieldInputKinds};
 use crate::error::{preserve_platform_verdict_or, PaymentDelivery, PlatformWalletError};
 use crate::outbox::kind::{AddressShield, ApplyError, Attribution, DurablyApplied, Evidence};
@@ -116,6 +117,7 @@ impl PlatformWallet {
             .transpose()?;
         let begun = self.begin_address_spend(AddressSpend::Shield(AddressShield {
             account_index: payment_account,
+            shielded_account: Some(shielded_account),
         }))?;
         Ok(BegunAddressShield {
             wallet: self.clone(),
@@ -444,14 +446,21 @@ impl PlatformWallet {
     /// ([`Self::apply_shield_row_outcome`]).
     pub(crate) async fn apply_shield_from_addresses_outcome(
         &self,
+        shield: &AddressShield,
         record: &PendingOperation,
         outcome: &OperationState,
     ) -> Result<DurablyApplied, ApplyError> {
         let applied = self.apply_address_spend_outcome(record, outcome).await?;
         let signed = signed_shield(record);
-        let actions = signed.as_ref().map(|(actions, _)| actions.as_slice());
-        self.apply_shield_row_outcome(actions, outcome, applied)
-            .await
+        let attempts: Vec<_> = signed
+            .iter()
+            .map(|(actions, _)| actions.as_slice())
+            .collect();
+        let rows = ShieldRows {
+            account: shield.shielded_account,
+            attempts: &attempts,
+        };
+        self.apply_shield_row_outcome(rows, outcome, applied).await
     }
 }
 

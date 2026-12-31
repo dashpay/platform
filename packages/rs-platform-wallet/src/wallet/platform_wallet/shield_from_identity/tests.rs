@@ -39,7 +39,7 @@ use crate::wallet::platform_wallet::identity_credit_spend::fixture::{
 };
 use crate::wallet::platform_wallet::recorded_shield::fixture::{
     activity_rows, expect_nullifiers, recipients, statuses_given, timed_out, unproved_actions,
-    SEED, SHIELDED_ACCOUNT,
+    OTHER_SHIELDED_ACCOUNT, SEED, SHIELDED_ACCOUNT,
 };
 use crate::wallet::shielded::viewing_key_bind_tests::coordinator_at;
 use crate::wallet::shielded::{ShieldedActivityEntry, ShieldedActivityStatus, ShieldedStore};
@@ -58,6 +58,8 @@ struct Fixture {
     spend: SpendFixture,
     coordinator: Arc<NetworkShieldedCoordinator>,
     host: Arc<RecordingPersister>,
+    /// The shielded account the shields are of.
+    account: u32,
     _dir: tempfile::TempDir,
 }
 
@@ -75,6 +77,15 @@ impl Fixture {
 
     /// The same before its keys are bound, over a host that kept `rows`.
     async fn unbound(operations: Arc<dyn OutboxStore>, rows: Vec<ShieldedActivityEntry>) -> Self {
+        Self::unbound_of(SHIELDED_ACCOUNT, operations, rows).await
+    }
+
+    /// The same for the shields, and the `rows`, of the shielded account `account`.
+    async fn unbound_of(
+        account: u32,
+        operations: Arc<dyn OutboxStore>,
+        rows: Vec<ShieldedActivityEntry>,
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let coordinator = coordinator_at(dir.path());
         let wallet_id = SpendFixture::new().await.wallet.wallet_id();
@@ -86,7 +97,7 @@ impl Fixture {
                     start
                         .shielded
                         .per_subwallet
-                        .entry(SubwalletId::new(wallet_id, SHIELDED_ACCOUNT))
+                        .entry(SubwalletId::new(wallet_id, account))
                         .or_default()
                         .activity = rows.clone();
                     start
@@ -109,13 +120,19 @@ impl Fixture {
             spend,
             coordinator,
             host,
+            account,
             _dir: dir,
         }
     }
 
     async fn bind(&self) {
+        self.bind_accounts(&[self.account]).await;
+    }
+
+    /// The wallet with `accounts` bound, and no other ordinary account.
+    async fn bind_accounts(&self, accounts: &[u32]) {
         self.wallet()
-            .bind_shielded(&SEED, &[SHIELDED_ACCOUNT], &self.coordinator)
+            .bind_shielded(&SEED, accounts, &self.coordinator)
             .await
             .unwrap();
         self.host.clear_stored();
@@ -126,13 +143,13 @@ impl Fixture {
     }
 
     fn id(&self) -> SubwalletId {
-        SubwalletId::new(self.wallet().wallet_id(), SHIELDED_ACCOUNT)
+        SubwalletId::new(self.wallet().wallet_id(), self.account)
     }
 
     fn request(&self, recipient: Option<PaymentAddress>) -> ShieldRequest<'_> {
         ShieldRequest {
             coordinator: &self.coordinator,
-            account: SHIELDED_ACCOUNT,
+            account: self.account,
             recipient,
             identity_id: self.spend.identity_id,
             amount: AMOUNT,
@@ -153,7 +170,7 @@ impl Fixture {
         ShieldFromIdentityTransition::try_from_bundle_with_identity_signer(
             identity,
             AMOUNT,
-            unproved_actions(recipient, AMOUNT),
+            unproved_actions(self.account, recipient, AMOUNT),
             [7; 32],
             vec![8; proof_len],
             [9; 64],
@@ -258,7 +275,7 @@ impl Fixture {
 
     /// The account's activity rows.
     async fn rows(&self) -> Vec<ShieldedActivityEntry> {
-        activity_rows(&self.coordinator, self.wallet()).await
+        activity_rows(&self.coordinator, self.wallet(), self.account).await
     }
 
     /// The status of the account's one activity row.
@@ -284,16 +301,23 @@ impl Fixture {
 }
 
 #[test]
-fn should_store_a_shield_as_its_identity_under_its_own_tag() {
+fn should_store_a_shield_as_its_identity_and_account_under_its_own_tag() {
     let kind = OperationKind::ShieldFromIdentity(IdentityShield {
         identity_id: Identifier::from([5; 32]),
+        shielded_account: Some(0x0506_0708),
     });
 
     assert_eq!(kind.tag(), 23);
-    assert_eq!(kind.payload(), [vec![1], vec![5; 32]].concat());
+    assert_eq!(
+        kind.payload(),
+        [vec![2], vec![5; 32], vec![8, 7, 6, 5]].concat()
+    );
     assert_eq!(OperationKind::decode(23, &kind.payload()), Some(kind));
     // A payload of another version or length is one this build cannot read.
     for unreadable in [
+        [vec![3], vec![5; 32], vec![8, 7, 6, 5]].concat(),
+        [vec![2], vec![5; 32], vec![8, 7, 6]].concat(),
+        [vec![2], vec![5; 32], vec![8, 7, 6, 5, 0]].concat(),
         [vec![2], vec![5; 32]].concat(),
         [vec![1], vec![5; 31]].concat(),
         [vec![1], vec![5; 33]].concat(),
@@ -301,6 +325,24 @@ fn should_store_a_shield_as_its_identity_under_its_own_tag() {
     ] {
         assert_eq!(OperationKind::decode(23, &unreadable), None);
     }
+}
+
+/// The payload an earlier build wrote names no shielded account. It reads as such, and goes back
+/// into the store as it was.
+#[test]
+fn should_read_a_shield_an_earlier_build_stored_and_write_it_back_unchanged() {
+    let stored = [vec![1], vec![5; 32]].concat();
+
+    let kind = OperationKind::decode(23, &stored);
+
+    assert_eq!(
+        kind,
+        Some(OperationKind::ShieldFromIdentity(IdentityShield {
+            identity_id: Identifier::from([5; 32]),
+            shielded_account: None,
+        }))
+    );
+    assert_eq!(kind.unwrap().payload(), stored);
 }
 
 /// A shield that was sent and not confirmed stays recorded with the exact bytes it signed, and
@@ -313,14 +355,12 @@ async fn should_keep_an_unconfirmed_shield_recorded_with_its_signed_bytes() {
         let record = fixture.sent(recipient).await;
 
         let identity_id = fixture.spend.identity_id;
-        assert_eq!(
-            record.kind,
-            OperationKind::ShieldFromIdentity(IdentityShield { identity_id })
-        );
-        assert_eq!(
-            record.intent_key,
-            CreditSpend::Shield(IdentityShield { identity_id }).intent_key()
-        );
+        let shield = IdentityShield {
+            identity_id,
+            shielded_account: Some(SHIELDED_ACCOUNT),
+        };
+        assert_eq!(record.kind, OperationKind::ShieldFromIdentity(shield));
+        assert_eq!(record.intent_key, CreditSpend::Shield(shield).intent_key());
         assert!(record.gates.is_empty());
         assert_eq!(record.state, OperationState::Dispatched);
         assert_eq!(record.attempts.len(), 1);
@@ -1082,7 +1122,11 @@ async fn should_not_give_up_on_a_shield_whose_row_is_out_of_reach() {
 
     assert_matches!(
         fixture.give_up().await,
-        Err(GiveUpError::NotWritten(ApplyError::NotStored))
+        Err(GiveUpError::NotWritten(
+            ApplyError::ShieldedAccountNotBound {
+                account: SHIELDED_ACCOUNT
+            }
+        ))
     );
 
     assert_eq!(fixture.wallet().open_operations().len(), 1);
@@ -1143,6 +1187,49 @@ async fn should_settle_the_row_of_an_earlier_process_once_the_wallet_is_bound() 
     assert!(fixture.host_statuses().is_empty());
 
     fixture.bind().await;
+    assert_eq!(fixture.row_status().await, ShieldedActivityStatus::Pending);
+    let resolution = fixture.spend.resolve(&record, &reads).await;
+
+    assert_matches!(resolution, Resolution::Closed(_));
+    assert_eq!(fixture.row_status().await, ShieldedActivityStatus::Failed);
+    assert_eq!(fixture.host_statuses(), [ShieldedActivityStatus::Failed]);
+}
+
+/// The wallet is bound without the account the shield's row is of: the row is out of reach, so the
+/// record waits, whatever its outcome, and settles the row once that account is bound again.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_keep_the_record_open_while_the_account_of_its_row_is_not_bound() {
+    let operations = Arc::new(InMemoryOutboxStore::new());
+    let before = Fixture::unbound_of(
+        OTHER_SHIELDED_ACCOUNT,
+        Arc::clone(&operations) as Arc<dyn OutboxStore>,
+        Vec::new(),
+    )
+    .await;
+    let both = [SHIELDED_ACCOUNT, OTHER_SHIELDED_ACCOUNT];
+    before.bind_accounts(&both).await;
+    let record = before.sent(None).await;
+    let rows = before.rows().await;
+    let mut fixture = Fixture::unbound_of(OTHER_SHIELDED_ACCOUNT, operations, rows).await;
+    fixture.bind_accounts(&[SHIELDED_ACCOUNT]).await;
+    fixture.expect_nullifiers(&record, [false, false]).await;
+    let reads = ScriptedReads::answering(consumed_by(0));
+
+    let resolution = fixture.spend.resolve(&record, &reads).await;
+
+    assert_matches!(
+        resolution,
+        Resolution::NotApplied {
+            outcome: OperationState::CannotLand { .. },
+            error: ApplyError::ShieldedAccountNotBound {
+                account: OTHER_SHIELDED_ACCOUNT
+            },
+        }
+    );
+    assert_eq!(fixture.wallet().open_operations().len(), 1);
+    assert!(fixture.host_statuses().is_empty());
+
+    fixture.bind_accounts(&both).await;
     assert_eq!(fixture.row_status().await, ShieldedActivityStatus::Pending);
     let resolution = fixture.spend.resolve(&record, &reads).await;
 

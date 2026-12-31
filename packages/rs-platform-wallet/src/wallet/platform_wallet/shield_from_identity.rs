@@ -9,6 +9,7 @@ use dpp::state_transition::StateTransition;
 use dpp::version::PlatformVersion;
 use grovedb_commitment_tree::PaymentAddress;
 
+use super::recorded_shield::ShieldRows;
 use super::*;
 use crate::error::{preserve_platform_verdict_or, PaymentDelivery};
 use crate::outbox::kind::{ApplyError, Attribution, DurablyApplied, Evidence, IdentityShield};
@@ -225,7 +226,10 @@ impl PlatformWallet {
                     .before_dispatch(),
             );
         }
-        let spend = CreditSpend::Shield(IdentityShield { identity_id });
+        let spend = CreditSpend::Shield(IdentityShield {
+            identity_id,
+            shielded_account: Some(account),
+        });
         let (mut funding, mut balance_before) = (None, 0);
         let sign = async |admission| {
             // One shield at a time, for the rest of the run, and no bind meanwhile: the account's
@@ -394,9 +398,12 @@ impl PlatformWallet {
             .apply_identity_balance_outcome(&shield.identity_id, outcome, lifecycle)
             .await?;
         let signed = signed_identity_shield(record);
-        let actions = signed.as_ref().map(|signed| signed.actions());
-        self.apply_shield_row_outcome(actions, outcome, applied)
-            .await
+        let attempts: Vec<_> = signed.iter().map(|signed| signed.actions()).collect();
+        let rows = ShieldRows {
+            account: shield.shielded_account,
+            attempts: &attempts,
+        };
+        self.apply_shield_row_outcome(rows, outcome, applied).await
     }
 }
 

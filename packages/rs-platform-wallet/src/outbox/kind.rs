@@ -375,6 +375,50 @@ pub struct AddressCreditWithdrawal {
 pub struct AddressShield {
     /// The Platform payment account the inputs belong to.
     pub account_index: u32,
+    /// The wallet's shielded account that asked for the shield, whoever it pays: its activity row
+    /// is one of that account's. `None` only in a record an earlier build wrote, whose payload
+    /// does not name it.
+    pub shielded_account: Option<u32>,
+}
+
+#[cfg(feature = "shielded")]
+impl AddressShield {
+    /// The stored payload: version 2, the payment account, then the shielded account. A record
+    /// read without a shielded account goes back as the version 1 it was read from: nothing tells
+    /// the account.
+    fn payload(&self) -> Vec<u8> {
+        let Some(shielded_account) = self.shielded_account else {
+            return account_payload(self.account_index);
+        };
+        let mut payload = vec![2];
+        payload.extend_from_slice(&self.account_index.to_le_bytes());
+        payload.extend_from_slice(&shielded_account.to_le_bytes());
+        payload
+    }
+
+    fn decode(payload: &[u8]) -> Option<Self> {
+        let (account_index, shielded_account) = match payload.split_first()? {
+            (1, _) => (decode_account(payload)?, None),
+            (2, rest) => {
+                let (account_index, shielded_account) = rest.split_first_chunk::<4>()?;
+                (
+                    u32::from_le_bytes(*account_index),
+                    Some(decode_shielded_account(shielded_account)?),
+                )
+            }
+            _ => return None,
+        };
+        Some(Self {
+            account_index,
+            shielded_account,
+        })
+    }
+}
+
+/// The shielded account a payload ends with.
+#[cfg(feature = "shielded")]
+fn decode_shielded_account(end: &[u8]) -> Option<u32> {
+    Some(u32::from_le_bytes(<[u8; 4]>::try_from(end).ok()?))
 }
 
 /// The stored payload of a spend from the addresses of an account: version 1,
@@ -394,32 +438,48 @@ fn decode_account(payload: &[u8]) -> Option<u32> {
 
 /// A shield of an identity's credits into the shielded pool.
 ///
-/// Only the identity is kept here. What tells the shield's own outcome from another
-/// transition's (the nonce and the nullifiers of its bundle) and the amount are read from the
-/// signed bytes the record stores. Who it pays is not kept: a host may store the payload in plain
-/// form, and the signed bytes hold the recipient encrypted only.
+/// What tells the shield's own outcome from another transition's (the nonce and the nullifiers of
+/// its bundle) and the amount are not kept here: they are read from the signed bytes the record
+/// stores. Who it pays is not kept either: a host may store the payload in plain form, and the
+/// signed bytes hold the recipient encrypted only.
 #[cfg(feature = "shielded")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IdentityShield {
     /// The identity the credits are taken from.
     pub identity_id: Identifier,
+    /// The wallet's shielded account that asked for the shield, as in
+    /// [`AddressShield::shielded_account`].
+    pub shielded_account: Option<u32>,
 }
 
 #[cfg(feature = "shielded")]
 impl IdentityShield {
-    /// The stored payload: version 1, then the identity.
+    /// The stored payload: version 2, the identity, then the shielded account; or, as for
+    /// [`AddressShield`], version 1 without the account.
     fn payload(&self) -> Vec<u8> {
-        let mut payload = vec![1];
+        let mut payload = vec![if self.shielded_account.is_some() {
+            2
+        } else {
+            1
+        }];
         payload.extend_from_slice(self.identity_id.as_slice());
+        if let Some(shielded_account) = self.shielded_account {
+            payload.extend_from_slice(&shielded_account.to_le_bytes());
+        }
         payload
     }
 
     fn decode(payload: &[u8]) -> Option<Self> {
-        let (&1, identity_id) = payload.split_first()? else {
-            return None;
+        let (version, rest) = payload.split_first()?;
+        let (identity_id, rest) = rest.split_first_chunk::<32>()?;
+        let shielded_account = match version {
+            1 if rest.is_empty() => None,
+            2 => Some(decode_shielded_account(rest)?),
+            _ => return None,
         };
         Some(Self {
-            identity_id: Identifier::from(<[u8; 32]>::try_from(identity_id).ok()?),
+            identity_id: Identifier::from(*identity_id),
+            shielded_account,
         })
     }
 }
@@ -538,6 +598,15 @@ pub(crate) enum ApplyError {
     /// obligation to be written later.
     #[error("the outcome was not stored")]
     NotStored,
+    /// The activity row of a shield is one of a shielded account that is not
+    /// bound, or whose rows are not restored yet. The host binds it, and a
+    /// later resolution writes the row.
+    #[cfg(feature = "shielded")]
+    #[error("its shielded account {account} is not loaded")]
+    ShieldedAccountNotBound {
+        /// The shielded account.
+        account: u32,
+    },
     /// The kind could not build what it writes.
     #[error(transparent)]
     Handler(Box<PlatformWalletError>),
@@ -588,9 +657,7 @@ impl OperationKind {
             #[cfg(feature = "shielded")]
             OperationKind::ShieldFromIdentity(shield) => shield.payload(),
             #[cfg(feature = "shielded")]
-            OperationKind::ShieldFromAddresses(AddressShield { account_index }) => {
-                account_payload(*account_index)
-            }
+            OperationKind::ShieldFromAddresses(shield) => shield.payload(),
             #[cfg(any(test, feature = "test-utils"))]
             OperationKind::Probe(probe) => {
                 let (attribution, height) = match probe.attribution {
@@ -645,9 +712,9 @@ impl OperationKind {
                 IdentityShield::decode(payload).map(OperationKind::ShieldFromIdentity)
             }
             #[cfg(feature = "shielded")]
-            KIND_SHIELD_FROM_ADDRESSES => decode_account(payload).map(|account_index| {
-                OperationKind::ShieldFromAddresses(AddressShield { account_index })
-            }),
+            KIND_SHIELD_FROM_ADDRESSES => {
+                AddressShield::decode(payload).map(OperationKind::ShieldFromAddresses)
+            }
             #[cfg(any(test, feature = "test-utils"))]
             KIND_PROBE => {
                 let &[1, attribution, flags, ref height @ ..] = payload else {
@@ -840,10 +907,10 @@ impl OperationKind {
                     .await
             }
             #[cfg(feature = "shielded")]
-            OperationKind::ShieldFromAddresses(_) => {
+            OperationKind::ShieldFromAddresses(shield) => {
                 context
                     .wallet
-                    .apply_shield_from_addresses_outcome(record, outcome)
+                    .apply_shield_from_addresses_outcome(shield, record, outcome)
                     .await
             }
             #[cfg(any(test, feature = "test-utils"))]
