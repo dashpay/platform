@@ -531,7 +531,7 @@ async fn consumption_report_context_for(
     }
 }
 
-fn already_consumed_error(out_point: OutPoint) -> dash_sdk::Error {
+pub(super) fn already_consumed_error(out_point: OutPoint) -> dash_sdk::Error {
     dash_sdk::Error::Protocol(dpp::ProtocolError::ConsensusError(Box::new(
         IdentityAssetLockTransactionOutPointAlreadyConsumedError::new(
             out_point.txid,

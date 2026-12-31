@@ -127,6 +127,76 @@ pub(super) const SHIELDED_OPERATIONS: &[ShieldedOperation] = &[
         constant: "SEND_TIP_OPERATION",
         seen_by_hosts: "shielded tip",
     },
+    ShieldedOperation {
+        export: "platform_wallet_manager_shielded_token_purchase_from_pool",
+        constant: "TOKEN_PURCHASE_OPERATION",
+        seen_by_hosts: "shielded token purchase from pool",
+    },
+    ShieldedOperation {
+        export: "platform_wallet_manager_shielded_token_transfer",
+        constant: "TOKEN_TRANSFER_OPERATION",
+        seen_by_hosts: "shielded token transfer",
+    },
+    ShieldedOperation {
+        export: "platform_wallet_manager_shielded_token_unshield",
+        constant: "TOKEN_UNSHIELD_OPERATION",
+        seen_by_hosts: "shielded token unshield",
+    },
+    ShieldedOperation {
+        export: "platform_wallet_manager_shielded_token_shield_from_identity",
+        constant: "TOKEN_SHIELD_OPERATION",
+        seen_by_hosts: "shielded token shield from identity",
+    },
+    ShieldedOperation {
+        export: "platform_wallet_manager_shielded_token_purchase_to_pool_from_identity",
+        constant: "TOKEN_PURCHASE_TO_POOL_OPERATION",
+        seen_by_hosts: "shielded token purchase to pool from identity",
+    },
+    ShieldedOperation {
+        export: "platform_wallet_manager_shielded_token_mint_to_pool_from_identity",
+        constant: "TOKEN_MINT_TO_POOL_OPERATION",
+        seen_by_hosts: "shielded token mint to pool from identity",
+    },
+    ShieldedOperation {
+        export: "platform_wallet_manager_shielded_token_transfer_from_identity",
+        constant: "TOKEN_TRANSFER_FROM_IDENTITY_OPERATION",
+        seen_by_hosts: "shielded token transfer from identity",
+    },
+    ShieldedOperation {
+        export: "platform_wallet_manager_shielded_token_unshield_from_identity",
+        constant: "TOKEN_UNSHIELD_FROM_IDENTITY_OPERATION",
+        seen_by_hosts: "shielded token unshield from identity",
+    },
+    ShieldedOperation {
+        export: "platform_wallet_manager_shielded_token_burn_from_pool_from_identity",
+        constant: "TOKEN_BURN_FROM_POOL_FROM_IDENTITY_OPERATION",
+        seen_by_hosts: "shielded token burn from pool from identity",
+    },
+    ShieldedOperation {
+        export: "platform_wallet_manager_shielded_fund_from_asset_lock",
+        constant: "FUND_FROM_ASSET_LOCK_OPERATION",
+        seen_by_hosts: "shielded fund-from-asset-lock",
+    },
+    ShieldedOperation {
+        export: "platform_wallet_manager_shielded_fund_from_asset_lock_coinjoin_drain",
+        constant: "COINJOIN_DRAIN_OPERATION",
+        seen_by_hosts: "shielded CoinJoin-drain fund-from-asset-lock",
+    },
+    ShieldedOperation {
+        export: "platform_wallet_manager_shielded_resume_fund_from_asset_lock",
+        constant: "RESUME_FUND_FROM_ASSET_LOCK_OPERATION",
+        seen_by_hosts: "shielded resume fund-from-asset-lock",
+    },
+    ShieldedOperation {
+        export: "platform_wallet_manager_shielded_seed_pool_notes",
+        constant: "SEED_POOL_OPERATION",
+        seen_by_hosts: "shielded seed pool",
+    },
+    ShieldedOperation {
+        export: "platform_wallet_manager_shielded_fund_from_wallet_drain_v2",
+        constant: "WALLET_DRAIN_OPERATION",
+        seen_by_hosts: "shielded wallet drain",
+    },
 ];
 
 /// The constant a shielded export gives the panic guard as its operation, as its source
@@ -142,7 +212,7 @@ pub(super) fn named_operation(plain: &str) -> Option<&'static str> {
 /// every shielded pair once, and a constant holds one name whichever export reports under it.
 #[test]
 fn should_name_each_shielded_export_once_and_each_constant_alike() {
-    assert_eq!(SHIELDED_OPERATIONS.len(), 22);
+    assert_eq!(SHIELDED_OPERATIONS.len(), 36);
     for (position, operation) in SHIELDED_OPERATIONS.iter().enumerate() {
         for earlier in &SHIELDED_OPERATIONS[..position] {
             assert_ne!(
