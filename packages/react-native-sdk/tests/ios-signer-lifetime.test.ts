@@ -18,7 +18,7 @@ const IOS = path.join(__dirname, '..', 'ios');
  * Files that still pass the signer as a temporary, to be converted in a change
  * of their own. A file leaves this list once it has none.
  */
-const NOT_YET_CONVERTED = ['DashSdkDashPayImpl.swift', 'DashSdkImpl.swift', 'DashSdkTokensImpl.swift'];
+const NOT_YET_CONVERTED = ['DashSdkTokensImpl.swift'];
 
 /**
  * A signer built in an argument: `signer:`, `addressSigner:`, `identitySigner:`

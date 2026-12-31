@@ -760,6 +760,62 @@ export function sendContactRequest(
 }
 
 /**
+ * {@link sendContactRequest}, returning what it returns (whether this call
+ * sent the request, and why a request it sent carries no shielded address,
+ * unchanged) with the evidence of the send's wait: one step at most,
+ * `dashpay_contact_request`.
+ *
+ * - `outcome` `sent`: the step is `waited`, with what the wait for the
+ *   request established.
+ * - `outcome` `alreadySent`, for a request this call found on Platform with a
+ *   proved read and took over: the step is `absent` with
+ *   `earlierResultAdopted`. An earlier send, of this device or another,
+ *   published it; this call sent nothing and waited for nothing. Only a
+ *   request that is the very one the read found (the same sender, recipient,
+ *   account reference and kind, public or private) is reported so. The read
+ *   shows a `contactRequest` document of the sender, to the recipient, with
+ *   that account reference, on Platform at the read's height; it does not
+ *   show which transition created it.
+ * - `outcome` `alreadySent`, for a request the wallet tracked as sent already
+ *   and no read of this call returned: no steps. This call holds no result of
+ *   a wait, and no more: never that nothing was sent, and not that any call
+ *   waited for the request, which the wallet may track from a proved read
+ *   alone, as one another device sent.
+ *
+ * A rejection with `delivery: 'maybeSent'` may have published the request: do
+ * not send it again before contact requests are synced
+ * ({@link syncContactRequests}) or the request is read. While a public
+ * request is broadcast with no proof of its outcome, the wallet holds it and
+ * refuses every request or acceptance to that recipient (wallet code 76,
+ * {@link publicContactRequestUnconfirmed}); the DashPay sync settles it. On
+ * Android a panic in the native call rejects with `maybeSent` too
+ * (`transactionBroadcastUnconfirmed`, wallet code 20); the iOS library aborts
+ * on a panic.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see {@link WalletWriteEvidenceResult}), and a rejection
+ * does not by itself mean that nothing was sent (see
+ * {@link WalletWriteResult}).
+ *
+ * iOS: `ManagedPlatformWallet.sendContactRequestWithWaitResult`.
+ * Android: `Dashpay.sendContactRequestWithWaitResult`.
+ */
+export function sendContactRequestWithWaitResult(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: SendContactRequestArgs,
+): Promise<WalletWriteResult<ContactRequestResult>> {
+  return call(
+    () => NativeDashSdk.sendContactRequestWithWaitResult(
+        managerId,
+        walletId,
+        args,
+      ) as Promise<WalletWriteResult<ContactRequestResult>>,
+  );
+}
+
+/**
  * Sends a private contact request, paid from the shielded account `account`.
  * Rejects with wallet code 131 and `notSent` when a public request to the
  * recipient was awaiting its outcome and Platform now proves it: the wallet

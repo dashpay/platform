@@ -20,12 +20,14 @@ import React, { useRef, useState } from 'react';
 import {
   buildAutoAcceptQr,
   createProfile,
+  createProfileWithWaitResult,
   nextCoreReceiveAddress,
   paymentAddressBytes,
   paymentAddressSupport,
   showContactCode,
   syncProfiles,
   updateProfile,
+  updateProfileWithWaitResult,
 } from '@dashevo/react-native-sdk';
 import type {
   DashPayPaymentAddressSupport,
@@ -257,9 +259,21 @@ export function YourProfileScreen() {
       />
 
       <Action
+        call="createProfileWithWaitResult"
+        note="The same create with the profile above, returning it as value beside the evidence of its wait (one step, dashpay_profile_create). It writes again: press one of the two. A maybeSent rejection may have written the profile: sync profiles before writing it again."
+        run={() => createProfileWithWaitResult(managerId, walletId, profileArgs())}
+      />
+
+      <Action
         call="updateProfile"
         note="Uses managerId, walletId and identityId. Replaces the published profile with the one above."
         run={() => updateProfile(managerId, walletId, profileArgs())}
+      />
+
+      <Action
+        call="updateProfileWithWaitResult"
+        note="The same update with the profile above, returning it as value beside the evidence of its wait (one step, dashpay_profile_replace). It writes again: press one of the two. A maybeSent rejection may have written the profile: sync profiles before writing it again."
+        run={() => updateProfileWithWaitResult(managerId, walletId, profileArgs())}
       />
 
       <Action

@@ -536,27 +536,68 @@ class DashSdkModule(reactContext: ReactApplicationContext) :
 
     /** `dashpay.sendContactRequest(sender, recipient, intent, signerHandle, mnemonicResolverHandle, accountLabel, autoAcceptProof, shieldedAddress)`. */
     override fun sendContactRequest(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
-        call(promise) {
-            val entry = entry(managerId)
-            val dashpay = entry.wallet(walletIdBytes(walletId)).dashpay
-            val request = Args.of(args, "args")
+        call(promise) { sendContactRequest(managerId, walletId, args, wantWaitResult = false) }
+
+    /** [sendContactRequest] with `dashpay.sendContactRequestWithWaitResult`: `WalletWriteResult`. */
+    override fun sendContactRequestWithWaitResult(
+        managerId: String?,
+        walletId: String?,
+        args: ReadableMap?,
+        promise: Promise,
+    ) = call(promise) { sendContactRequest(managerId, walletId, args, wantWaitResult = true) }
+
+    private suspend fun ModuleCalls.sendContactRequest(
+        managerId: String?,
+        walletId: String?,
+        args: ReadableMap?,
+        wantWaitResult: Boolean,
+    ): Any? {
+        val entry = entry(managerId)
+        val dashpay = entry.wallet(walletIdBytes(walletId)).dashpay
+        val request = Args.of(args, "args")
+        val sender = request.hex("senderId", ByteLength.IDENTITY_ID)
+        val recipient = request.hex("recipientId", ByteLength.IDENTITY_ID)
+        val intent = DashPayMarshal.contactRequestIntent(request.string("intent"), "args.intent")
+        val accountLabel = request.optString("accountLabel")
+        val autoAcceptProof = request.optBytes("autoAcceptProof")
+        val shieldedAddress = DashPayMarshal.shieldedAddressChoice(
+            request.optString("shieldedAddress"),
+            "args.shieldedAddress",
+        )
+        if (!wantWaitResult) {
             val sent = dashpay.sendContactRequest(
-                senderIdentityId = request.hex("senderId", ByteLength.IDENTITY_ID),
-                recipientIdentityId = request.hex("recipientId", ByteLength.IDENTITY_ID),
-                intent = DashPayMarshal.contactRequestIntent(request.string("intent"), "args.intent"),
+                senderIdentityId = sender,
+                recipientIdentityId = recipient,
+                intent = intent,
                 signerHandle = entry.manager.signerHandle,
                 coreSignerHandle = entry.manager.mnemonicResolverHandle,
-                accountLabel = request.optString("accountLabel"),
-                autoAcceptProof = request.optBytes("autoAcceptProof"),
-                shieldedAddress = DashPayMarshal.shieldedAddressChoice(
-                    request.optString("shieldedAddress"),
-                    "args.shieldedAddress",
-                ),
+                accountLabel = accountLabel,
+                autoAcceptProof = autoAcceptProof,
+                shieldedAddress = shieldedAddress,
             )
-            takingPaidResult(sent, ::logFailure) {
+            return takingPaidResult(sent, ::logFailure) {
                 map(DashPayMarshal.contactRequestResult(it.outcome, it.missingShieldedAddress))
             }
         }
+        val written = dashpay.sendContactRequestWithWaitResult(
+            senderIdentityId = sender,
+            recipientIdentityId = recipient,
+            intent = intent,
+            signerHandle = entry.manager.signerHandle,
+            coreSignerHandle = entry.manager.mnemonicResolverHandle,
+            accountLabel = accountLabel,
+            autoAcceptProof = autoAcceptProof,
+            shieldedAddress = shieldedAddress,
+        )
+        return takingPaidResult(written.value, ::logFailure) {
+            map(
+                BatchMarshal.walletWriteResult(
+                    DashPayMarshal.contactRequestResult(it.outcome, it.missingShieldedAddress),
+                    written.evidence,
+                ),
+            )
+        }
+    }
 
     /** `PlatformWalletManager.sendPrivateContactRequest(walletId, sender, recipient, intent, accountLabel, autoAcceptProof, account, shieldedAddress)`. */
     override fun sendPrivateContactRequest(
