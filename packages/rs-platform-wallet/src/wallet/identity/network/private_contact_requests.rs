@@ -1730,6 +1730,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             ))
             .await
         } else {
+            // The public reply's evidence is dropped here: the private branch above has none to
+            // give yet (its payment's wait returns the response's metadata alone), so this accept
+            // returns the value alone either way.
             Box::pin(self.accept_contact_request_with_external_signer(
                 request,
                 shielded_address_choice,
@@ -1737,6 +1740,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 crypto,
             ))
             .await
+            .map(|accepted| accepted.value)
         }
     }
 

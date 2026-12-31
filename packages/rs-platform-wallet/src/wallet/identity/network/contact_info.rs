@@ -17,6 +17,7 @@ use crate::wallet::identity::crypto::contact_info::{
     decode_private_data, decode_private_data_exact, derive_contact_info_keys,
     encode_private_data_bounded, ContactInfoPrivateData,
 };
+use crate::write_evidence::{WriteEvidence, WriteStep, Written};
 
 const CONTACT_INFO_PAGE: u32 = 100;
 
@@ -444,6 +445,16 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// (a single contactInfo would be trivially linkable to the pair's contactRequest); the local
     /// state still updates and the next edit after the second contact is established publishes
     /// normally.
+    ///
+    /// # The evidence
+    ///
+    /// [`ContactInfoPublishOutcome::Published`] comes with what the wait for its one state
+    /// transition established: [`WriteStep::DashPayContactInfoCreate`] where the contact had no
+    /// document yet, [`WriteStep::DashPayContactInfoReplace`] where its newest one was
+    /// rewritten. The two outcomes that store the edit and publish nothing
+    /// ([`ContactInfoPublishOutcome::DeferredUntilTwoContacts`] and
+    /// [`ContactInfoPublishOutcome::SkippedWatchOnly`]) have no step
+    /// ([`WriteEvidence::none`]): nothing was sent.
     // External-signer entry point: the contact key, the three metadata fields
     // (alias / note / hidden), and the two signer/crypto handles are all
     // distinct caller inputs the FFI passes through verbatim — bundling them
@@ -458,7 +469,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         display_hidden: bool,
         signer: &S,
         crypto: &C,
-    ) -> WalletResult<ContactInfoPublishOutcome>
+    ) -> WalletResult<Written<ContactInfoPublishOutcome>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
         C: super::ContactCryptoProvider + Sync,
@@ -483,7 +494,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         metadata: ContactInfoPrivateData,
         attempts: &SigningAttempts<'_, S>,
         crypto: &C,
-    ) -> WalletResult<ContactInfoPublishOutcome>
+    ) -> WalletResult<Written<ContactInfoPublishOutcome>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
         C: super::ContactCryptoProvider + Sync,
@@ -523,7 +534,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 established_count,
                 "contactInfo publish deferred (DIP-15: needs ≥2 established contacts); local state updated"
             );
-            return Ok(ContactInfoPublishOutcome::DeferredUntilTwoContacts);
+            return Ok(published_nothing(
+                ContactInfoPublishOutcome::DeferredUntilTwoContacts,
+            ));
         }
 
         let Some(identity_index) = identity_index else {
@@ -533,7 +546,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 identity = %identity_id,
                 "contactInfo publish skipped for watch-only/seedless identity (no host-side signing hook); local state updated"
             );
-            return Ok(ContactInfoPublishOutcome::SkippedWatchOnly);
+            return Ok(published_nothing(
+                ContactInfoPublishOutcome::SkippedWatchOnly,
+            ));
         };
         let select_signing_key = || async {
             // The identity as the wallet holds it when the key is chosen, read after the lock
@@ -719,7 +734,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .to_owned_document_type();
 
         let (document, document_type) = (&document, &document_type);
-        let (_document, owner_balance, metadata) = attempts
+        let (_document, wait) = attempts
             .sign_with_a_usable_key_after(signing_key, select_signing_key, |signing_public_key| {
                 self.put_document(super::sdk_writer::PutDocumentParams {
                     document: document.clone(),
@@ -728,8 +743,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                     signer: attempts as &(dyn Signer<IdentityPublicKey> + Send + Sync),
                 })
             })
-            .await?;
-        self.persist_proven_owner_balance(identity_id, owner_balance, metadata)
+            .await?
+            .split();
+        self.persist_proven_owner_balance(identity_id, wait.owner_balance, wait.metadata.clone())
             .await;
 
         tracing::info!(
@@ -739,7 +755,24 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             updated = doc_id.is_some(),
             "Published contactInfo document"
         );
-        Ok(ContactInfoPublishOutcome::Published)
+        let step = if doc_id.is_some() {
+            WriteStep::DashPayContactInfoReplace
+        } else {
+            WriteStep::DashPayContactInfoCreate
+        };
+        Ok(Written {
+            value: ContactInfoPublishOutcome::Published,
+            evidence: WriteEvidence::waited(step, wait),
+        })
+    }
+}
+
+/// A save that stored the edit and published nothing, with `outcome` saying why. Its evidence has
+/// no step: no state transition was sent, so there is no wait to tell of.
+fn published_nothing(outcome: ContactInfoPublishOutcome) -> Written<ContactInfoPublishOutcome> {
+    Written {
+        value: outcome,
+        evidence: WriteEvidence::none(),
     }
 }
 

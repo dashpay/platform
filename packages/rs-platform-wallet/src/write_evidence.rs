@@ -247,6 +247,17 @@ pub enum WriteStep {
     AddressCreditWithdrawal,
     /// The funding of Platform addresses from an asset lock.
     AddressFundingFromAssetLock,
+    /// The create of a DashPay contact request document: a request to an identity, or the reply
+    /// that accepts its request.
+    DashPayContactRequest,
+    /// The create of the document an identity keeps its notes about a DashPay contact in.
+    DashPayContactInfoCreate,
+    /// The replace of the document an identity keeps its notes about a DashPay contact in.
+    DashPayContactInfoReplace,
+    /// The create of an identity's DashPay profile.
+    DashPayProfileCreate,
+    /// The replace of an identity's DashPay profile.
+    DashPayProfileReplace,
 }
 
 impl WriteStep {
@@ -299,6 +310,11 @@ impl WriteStep {
             Self::AddressFundsTransfer => "address_funds_transfer",
             Self::AddressCreditWithdrawal => "address_credit_withdrawal",
             Self::AddressFundingFromAssetLock => "address_funding_from_asset_lock",
+            Self::DashPayContactRequest => "dashpay_contact_request",
+            Self::DashPayContactInfoCreate => "dashpay_contact_info_create",
+            Self::DashPayContactInfoReplace => "dashpay_contact_info_replace",
+            Self::DashPayProfileCreate => "dashpay_profile_create",
+            Self::DashPayProfileReplace => "dashpay_profile_replace",
         }
     }
 }
@@ -464,6 +480,11 @@ pub(crate) mod test_steps {
             WriteStep::AddressFundsTransfer,
             WriteStep::AddressCreditWithdrawal,
             WriteStep::AddressFundingFromAssetLock,
+            WriteStep::DashPayContactRequest,
+            WriteStep::DashPayContactInfoCreate,
+            WriteStep::DashPayContactInfoReplace,
+            WriteStep::DashPayProfileCreate,
+            WriteStep::DashPayProfileReplace,
         ];
         for step in &all {
             match step {
@@ -512,7 +533,12 @@ pub(crate) mod test_steps {
                 | WriteStep::FeeSharePurchase
                 | WriteStep::AddressFundsTransfer
                 | WriteStep::AddressCreditWithdrawal
-                | WriteStep::AddressFundingFromAssetLock => {}
+                | WriteStep::AddressFundingFromAssetLock
+                | WriteStep::DashPayContactRequest
+                | WriteStep::DashPayContactInfoCreate
+                | WriteStep::DashPayContactInfoReplace
+                | WriteStep::DashPayProfileCreate
+                | WriteStep::DashPayProfileReplace => {}
             }
         }
         all

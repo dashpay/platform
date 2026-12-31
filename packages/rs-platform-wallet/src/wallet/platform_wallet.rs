@@ -1852,13 +1852,20 @@ impl PlatformWallet {
     ///
     /// A removed or replaced wallet publishes nothing, and wallet removal waits for a write in
     /// flight. A caller must not hold the wallet generation's lifecycle gate.
+    ///
+    /// # The evidence
+    ///
+    /// The profile comes with what the wait for its one state transition established:
+    /// [`WriteStep::DashPayProfileCreate`](crate::WriteStep::DashPayProfileCreate) for a create,
+    /// [`WriteStep::DashPayProfileReplace`](crate::WriteStep::DashPayProfileReplace) for an
+    /// update. A profile write always sends and waits, so its evidence always has that step.
     pub async fn write_dashpay_profile<S>(
         &self,
         identity_id: &Identifier,
         input: ProfileUpdate,
         signer: &S,
         create: bool,
-    ) -> WalletResult<DashPayProfile>
+    ) -> WalletResult<Written<DashPayProfile>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {

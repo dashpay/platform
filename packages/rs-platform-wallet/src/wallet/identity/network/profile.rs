@@ -35,6 +35,7 @@ use crate::wallet::identity::{
     calculate_avatar_hash, calculate_dhash_fingerprint, normalize_persisted_profile,
     ContactProfileEntry, DashPayProfile, PaymentAddressUpdate, ProfileUpdate,
 };
+use crate::write_evidence::{WriteEvidence, WriteStep, Written};
 use crate::{
     published_platform_address, valid_platform_payment_address, valid_transparent_payment_address,
     validated_shielded_address, ProfilePaymentAddressKind, ProfilePaymentAddressSupport,
@@ -136,7 +137,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         identity_id: &Identifier,
         input: ProfileUpdate,
         signer: &S,
-    ) -> WalletResult<DashPayProfile>
+    ) -> WalletResult<Written<DashPayProfile>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -153,14 +154,14 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         .await
         .map_err(PlatformWalletError::before_dispatch)?;
         let (dashpay_contract, fields) = (&dashpay_contract, &fields);
-        let (created, owner_balance, metadata) = signer
+        let (created, wait) = signer
             .sign_with_a_usable_key_after(
                 first_key,
                 || self.profile_signing_key_now(identity_id, dashpay_contract.id(), signer),
                 |signing_key| async move {
                     self.core
                         .sdk
-                        .create_profile_with_owner_balance_and_metadata(
+                        .create_profile_with_wait_result(
                             dashpay_contract,
                             *identity_id,
                             fields.clone(),
@@ -173,11 +174,21 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             )
             .await
             // The SDK reads the stored profile and checks the document before it signs.
-            .map_err(|error| signer.before_dispatch_unless_signed(error))?;
+            .map_err(|error| signer.before_dispatch_unless_signed(error))?
+            .split();
 
-        Ok(self
-            .record_own_profile_write(identity_id, &created, owner_balance, metadata)
-            .await)
+        let profile = self
+            .record_own_profile_write(
+                identity_id,
+                &created,
+                wait.owner_balance,
+                wait.metadata.clone(),
+            )
+            .await;
+        Ok(Written {
+            value: profile,
+            evidence: WriteEvidence::waited(WriteStep::DashPayProfileCreate, wait),
+        })
     }
 
     pub(crate) async fn update_profile_with_external_signer<S>(
@@ -185,7 +196,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         identity_id: &Identifier,
         input: ProfileUpdate,
         signer: &S,
-    ) -> WalletResult<DashPayProfile>
+    ) -> WalletResult<Written<DashPayProfile>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -202,14 +213,14 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         .await
         .map_err(PlatformWalletError::before_dispatch)?;
         let (dashpay_contract, fields) = (&dashpay_contract, &fields);
-        let (merged, owner_balance, metadata) = signer
+        let (merged, wait) = signer
             .sign_with_a_usable_key_after(
                 first_key,
                 || self.profile_signing_key_now(identity_id, dashpay_contract.id(), signer),
                 |signing_key| async move {
                     self.core
                         .sdk
-                        .update_profile_with_owner_balance_and_metadata(
+                        .update_profile_with_wait_result(
                             dashpay_contract,
                             *identity_id,
                             fields.clone(),
@@ -222,11 +233,21 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             )
             .await
             // The SDK reads the stored profile and checks the document before it signs.
-            .map_err(|error| signer.before_dispatch_unless_signed(error))?;
+            .map_err(|error| signer.before_dispatch_unless_signed(error))?
+            .split();
 
-        Ok(self
-            .record_own_profile_write(identity_id, &merged, owner_balance, metadata)
-            .await)
+        let profile = self
+            .record_own_profile_write(
+                identity_id,
+                &merged,
+                wait.owner_balance,
+                wait.metadata.clone(),
+            )
+            .await;
+        Ok(Written {
+            value: profile,
+            evidence: WriteEvidence::waited(WriteStep::DashPayProfileReplace, wait),
+        })
     }
 
     async fn profile_write_contract(

@@ -58,6 +58,15 @@
 //! executed. The value says which for the first two; the refund returns an empty changeset
 //! either way, and the empty steps are what tells that this call sent nothing.
 //!
+//! So can a DashPay write. A contact request the wallet tracked as sent already
+//! (`platform_wallet_send_contact_request_with_signer`, with the outcome that says so), an
+//! accept whose reply it tracked already (`platform_wallet_accept_contact_request_with_signer`)
+//! and a contact info save that stored the edit and published nothing
+//! (`platform_wallet_set_dashpay_contact_info_with_signer`) hand out `{"steps": []}` too. For
+//! the first two that never means that nothing was sent: the request is on Platform, and the
+//! wait for it was another call's. A contact request this call itself found on Platform with a
+//! proved read names its step, `dashpay_contact_request`, with `earlier_result_adopted`.
+//!
 //! Nothing is read from the network to fill the evidence in: it is what the wait returned.
 //!
 //! # A panic
@@ -80,10 +89,13 @@
 //! - a moderation write;
 //! - a transfer between Platform addresses and a withdrawal from them;
 //! - a funding of Platform addresses from an asset lock, its resumes and its refund
-//!   ([`WritePanic::funding`]).
+//!   ([`WritePanic::funding`]);
+//! - a DashPay profile write, which also keeps the code its own guard gave;
+//! - a claim of an invitation.
 //!
-//! The panic is named for the plain form, or, for a Platform address write, for the operation
-//! it has always reported under, which one constant per operation holds.
+//! The panic is named for the plain form, or, for a Platform address write and a DashPay
+//! profile write, for the operation it has always reported under. A constant holds the name
+//! for those and for every DashPay write.
 //!
 //! Six pairs keep a guard of their own instead, in the files that export them: the writes
 //! paid by an asset lock (a registration, a top-up and their resumes, in

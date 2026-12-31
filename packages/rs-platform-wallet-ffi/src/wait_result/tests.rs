@@ -26,6 +26,7 @@ use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
 use std::ptr;
 
+mod dashpay;
 mod documents_tokens_contracts;
 mod guard;
 mod keys_names_teams;

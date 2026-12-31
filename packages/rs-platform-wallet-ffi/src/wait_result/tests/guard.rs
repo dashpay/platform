@@ -155,7 +155,7 @@ fn every_exported_body() -> BTreeMap<String, String> {
 /// report, given to the guard with an inner function that panics after keeping its evidence,
 /// comes back from both forms as a write that may have been sent, with `guidance` after the
 /// panic and no evidence handed out.
-fn assert_family_report(constant: &str, guidance: &'static str, exports: &[&str]) {
+pub(super) fn assert_family_report(constant: &str, guidance: &'static str, exports: &[&str]) {
     assert!(!guidance.contains("  "), "{guidance:?}");
     assert_ne!(guidance, WRITE_PANIC_GUIDANCE);
 
@@ -444,11 +444,21 @@ fn guarded_operation(body: &str) -> Option<&str> {
     operation.trim_start().split(',').next()
 }
 
+/// What the write exported as `plain` gives the panic guard as its operation, as its source
+/// writes it: the constant that holds the name, for an address write and a DashPay one, and for
+/// any other its own name in quotes.
+fn known_operation(plain: &str) -> String {
+    if let Some(constant) = super::dashpay::named_operation(plain) {
+        return constant.to_string();
+    }
+    super::platform_addresses::operation_of(plain)
+}
+
 /// Every exported write with a `_with_wait_result` form runs both its forms through
 /// [`guarded_write`] under one name, and reaches its inner function nowhere else, and the two
 /// forms are the same code but for the out-pointer ([`differ_in_the_evidence_pointer_alone`]).
-/// The name is the plain form's, or the constant with the name a family reported its panics
-/// under before the helper (`platform_addresses::operation_of`). The pairs that keep a guard
+/// The name is the plain form's, or the constant that holds the name a family reports its
+/// panics under ([`known_operation`]). The pairs that keep a guard
 /// of their own are named above; any other pair that is not on the helper fails here.
 #[test]
 fn should_run_both_forms_of_every_write_through_the_panic_guard() {
@@ -486,7 +496,7 @@ fn should_run_both_forms_of_every_write_through_the_panic_guard() {
                 );
                 assert_eq!(
                     operation,
-                    super::platform_addresses::operation_of(plain),
+                    known_operation(plain),
                     "{form} reports a panic under another name than it is known by"
                 );
                 assert!(
@@ -523,7 +533,7 @@ fn should_run_both_forms_of_every_write_through_the_panic_guard() {
     );
     assert_eq!(
         through_the_helper.len(),
-        85,
+        92,
         "the pairs on the helper: {through_the_helper:?}"
     );
 }

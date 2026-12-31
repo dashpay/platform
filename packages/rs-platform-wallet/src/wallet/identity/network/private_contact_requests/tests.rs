@@ -49,6 +49,7 @@ use crate::wallet::shielded::{
     PaidContactRequest, PrivateContactPayment, PrivatePaymentRecord, ShieldedNote, ShieldedStore,
     SubwalletId,
 };
+use crate::write_evidence::{AbsentWait, WriteEvidence, WriteStep, Written};
 use crate::EstablishedContact;
 use crate::{
     contact_code_kind, contact_code_username, ClassicalDashPayKeySlot, ContactCodeKind,
@@ -160,7 +161,7 @@ impl DashPayView<'_> {
             crypto,
         )
         .await
-        .map(ContactRequestOutcome::into_request)
+        .map(|sent| sent.value.into_request())
     }
 
     async fn send_private<F, Fut>(
@@ -4029,6 +4030,20 @@ impl DashPayView<'_> {
         signer: &impl Signer<IdentityPublicKey>,
         crypto: &(impl ContactCryptoProvider + Sync),
     ) -> WalletResult<ContactRequestOutcome> {
+        self.send_public_with_evidence(from, to, intent, signer, crypto)
+            .await
+            .map(|sent| sent.value)
+    }
+
+    /// A public request with what the send returned beside it: the evidence of its wait.
+    async fn send_public_with_evidence(
+        &self,
+        from: &Identity,
+        to: &Identity,
+        intent: ContactRequestIntent,
+        signer: &impl Signer<IdentityPublicKey>,
+        crypto: &(impl ContactCryptoProvider + Sync),
+    ) -> WalletResult<Written<ContactRequestOutcome>> {
         self.send_contact_request_with_external_signer(
             &from.id(),
             &to.id(),
@@ -4888,7 +4903,8 @@ async fn should_send_nothing_from_a_code_after_a_request_sent_during_its_lookup(
                 &signer,
                 &crypto_for(ALICE_PHRASE),
             )
-            .await;
+            .await
+            .map(|sent| sent.value);
         assert!(looked_up.load(Ordering::SeqCst) > 0, "{answer:?}");
         assert_matches!(&answer, Ok(ContactRequestOutcome::AlreadySent(sent)) if *sent == request,
             "{intent:?}");
@@ -10146,7 +10162,7 @@ async fn should_hold_a_wallet_published_with_no_shielded_store_until_its_journal
             )
             .await
     };
-    let not_restored = |result: &WalletResult<ContactRequestOutcome>| {
+    let not_restored = |result: &WalletResult<Written<ContactRequestOutcome>>| {
         matches!(
             result,
             Err(PlatformWalletError::PrivateContactPaymentsNotRestored)
@@ -12941,7 +12957,7 @@ fn stored_contact_info(accepted_accounts: Vec<u32>) -> Vec<u8> {
 async fn save_contact_info_for_bob(
     stored_plaintext: Option<Vec<u8>>,
 ) -> (
-    Result<ContactInfoPublishOutcome, PlatformWalletError>,
+    Result<Written<ContactInfoPublishOutcome>, PlatformWalletError>,
     Vec<Vec<u8>>,
     (Option<String>, Option<String>, bool),
 ) {
@@ -13143,7 +13159,14 @@ async fn should_store_a_watch_only_contact_info_save_locally() {
         )
         .await;
 
-    assert_matches!(outcome, Ok(ContactInfoPublishOutcome::SkippedWatchOnly));
+    // Nothing was published, so the evidence has no step.
+    assert_eq!(
+        outcome.unwrap(),
+        Written {
+            value: ContactInfoPublishOutcome::SkippedWatchOnly,
+            evidence: WriteEvidence::none(),
+        }
+    );
     assert!(alice_crypto.sealed.lock().expect("sealed").is_empty());
     assert_eq!(
         bob_held_by(&alice_wallet).await,
@@ -13515,7 +13538,7 @@ async fn save_over_contact_infos_for_bob(
     stored: Vec<Vec<u8>>,
     then_unusable: bool,
 ) -> (
-    Result<ContactInfoPublishOutcome, PlatformWalletError>,
+    Result<Written<ContactInfoPublishOutcome>, PlatformWalletError>,
     Vec<Vec<u8>>,
 ) {
     let (_manager, alice_wallet) = alice_with_contact_infos_for_bob(stored, then_unusable).await;
@@ -13666,9 +13689,13 @@ async fn should_store_a_deferred_contact_info_save_locally() {
         )
         .await;
 
-    assert_matches!(
-        outcome,
-        Ok(ContactInfoPublishOutcome::DeferredUntilTwoContacts)
+    // Nothing was published, so the evidence has no step.
+    assert_eq!(
+        outcome.unwrap(),
+        Written {
+            value: ContactInfoPublishOutcome::DeferredUntilTwoContacts,
+            evidence: WriteEvidence::none(),
+        }
     );
     managed(&alice_wallet, ALICE, |managed| {
         let bob = &managed.dashpay().established_contacts()[&bob.id()];
@@ -13709,7 +13736,8 @@ async fn should_not_choose_a_key_disabled_while_the_first_was_refused() {
             &signer,
             &alice_crypto,
         )
-        .await;
+        .await
+        .map(|sent| sent.value);
     assert!(refused(&public), "{public:?}");
     assert_eq!(signer.asked(), vec![SIGNING_KEY_ID]);
     assert!(unconfirmed_to(&alice_wallet, ALICE, &bob).await.is_none());
@@ -15155,4 +15183,128 @@ async fn should_never_store_a_refresh_it_reported_as_failed() {
             .contains_key(&DECRYPTION_KEY_ID));
     })
     .await;
+}
+
+/// The evidence of a public request this call did not send but found on Platform with a proved
+/// read: the step is named, with the reason it holds no wait of this call.
+fn adopted_request_evidence() -> WriteEvidence {
+    WriteEvidence::absent(
+        WriteStep::DashPayContactRequest,
+        AbsentWait::EarlierResultAdopted,
+    )
+}
+
+/// A send that finds its request on Platform, where an earlier send left it, sends nothing and
+/// waits for nothing: it names the step and says that an earlier result was adopted. So it is for
+/// the request a restarted wallet finds before it signs, and for the held request of an earlier
+/// send of this wallet that the retry's read settles.
+#[tokio::test]
+async fn should_say_a_public_request_found_on_platform_was_adopted_from_an_earlier_send() {
+    let (alice, bob, alice_crypto, alice_signer) = signing_pair();
+    let again = ContactRequestIntent::Again;
+
+    let reference = {
+        let (_manager, earlier) = alice_with(&alice, &bob).await;
+        expect_dashpay_nonce(&earlier, &alice, 3).await;
+        let _ = earlier
+            .test_dashpay()
+            .send_public(&alice, &bob, &alice_signer, &alice_crypto)
+            .await;
+        unconfirmed_to(&earlier, ALICE, &bob).await.unwrap().1
+    };
+    let (_manager, restarted) = alice_with(&alice, &bob).await;
+    expect_dashpay_nonce(&restarted, &alice, 4).await;
+    expect_sent_request(
+        &restarted,
+        &alice,
+        &bob,
+        reference,
+        Some(sent_request_document(&alice, &bob, reference)),
+    )
+    .await;
+    let found_before_signing = restarted
+        .test_dashpay()
+        .send_public_with_evidence(&alice, &bob, again, &alice_signer, &alice_crypto)
+        .await
+        .unwrap();
+    assert_matches!(&found_before_signing.value, ContactRequestOutcome::AlreadySent(sent)
+        if sent.account_reference == reference);
+    assert_eq!(found_before_signing.evidence, adopted_request_evidence());
+
+    let (_manager, holding, _, reference) =
+        unconfirmed_public_request(&alice, &bob, &alice_signer, &alice_crypto).await;
+    expect_sent_request(
+        &holding,
+        &alice,
+        &bob,
+        reference,
+        Some(sent_request_document(&alice, &bob, reference)),
+    )
+    .await;
+    let settled = holding
+        .test_dashpay()
+        .send_public_with_evidence(&alice, &bob, again, &alice_signer, &alice_crypto)
+        .await
+        .unwrap();
+    assert_matches!(&settled.value, ContactRequestOutcome::AlreadySent(sent)
+        if sent.account_reference == reference);
+    assert_eq!(settled.evidence, adopted_request_evidence());
+}
+
+/// A send answered from what the wallet tracks as sent holds no result of a wait, and its
+/// evidence has no step. The value still says that the request was sent before.
+#[tokio::test]
+async fn should_hold_no_step_for_a_public_request_the_wallet_tracked_as_sent() {
+    let (alice, bob, alice_crypto, alice_signer) = signing_pair();
+    let (_manager, wallet) = alice_with(&alice, &bob).await;
+    let request = public_request(&alice, &bob, 7);
+    track_sent(&wallet, request.clone()).await;
+
+    let answer = wallet
+        .test_dashpay()
+        .send_public_with_evidence(
+            &alice,
+            &bob,
+            ContactRequestIntent::First,
+            &alice_signer,
+            &alice_crypto,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        answer,
+        Written {
+            value: ContactRequestOutcome::AlreadySent(request),
+            evidence: WriteEvidence::none(),
+        }
+    );
+}
+
+/// An accept of a request whose reply the wallet tracks already sends nothing: the contact comes
+/// back with evidence that has no step.
+#[tokio::test]
+async fn should_hold_no_step_for_an_accept_that_sent_no_reply() {
+    let (alice, bob) = participants();
+    let bob_crypto = crypto_for(BOB_PHRASE);
+    let bob_signer = signer(BOB_PHRASE, &bob);
+    let incoming = public_request(&alice, &bob, 3);
+    let (_manager, wallet) = bob_with(&alice, &bob, vec![]).await;
+    track_incoming(&wallet, &incoming).await;
+    track_sent(&wallet, public_request(&bob, &alice, 4)).await;
+
+    let accepted = wallet
+        .test_dashpay()
+        .accept_contact_request_with_external_signer(
+            &incoming,
+            ShieldedAddressChoice::Give,
+            &bob_signer,
+            &bob_crypto,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(accepted.value.contact.contact_identity_id, alice.id());
+    assert_eq!(accepted.value.missing_shielded_address, None);
+    assert_eq!(accepted.evidence, WriteEvidence::none());
 }

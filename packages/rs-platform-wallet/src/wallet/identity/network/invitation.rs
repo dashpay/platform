@@ -34,6 +34,7 @@ use crate::wallet::identity::network::contact_requests::ContactCryptoProvider;
 use crate::wallet::identity::network::key_admission::refuse_classical_dashpay_keys_now;
 use crate::wallet::identity::network::new_identity_keys::network_protocol_version_now;
 use crate::wallet::identity::state::manager::NewIdentityKeyOrigin;
+use crate::write_evidence::{WriteEvidence, WriteStep, Written};
 
 use super::*;
 
@@ -573,6 +574,19 @@ impl IdentityWallet {
     ///
     /// A failure with nothing sent ends the hold a provisioning keeps on `identity_index`
     /// ([`Self::provision_new_identity_keys`]), so the slot can be provisioned again.
+    ///
+    /// # The evidence
+    ///
+    /// A claim is one state transition, the identity create the voucher's asset lock pays for
+    /// ([`WriteStep::IdentityCreate`]), and the identity comes with what the SDK's claim returned
+    /// for it (`Sdk::claim_invitation_with_wait_result`): what the wait established, for the
+    /// submission that created the identity (the islock proof, or the ChainLock fallback).
+    ///
+    /// The SDK adopts a claim that landed earlier, when Platform refuses this one because the
+    /// voucher is spent and the identity at the invitation's id carries exactly the keys
+    /// submitted. Its result is then that of a proved read of the identity, not of a wait: the
+    /// read's metadata, the guarantee that the state was affected, no receipt and no state
+    /// before a block. It is passed on as the SDK gives it, under the same step.
     pub async fn claim_invitation<S>(
         &self,
         invitation: ParsedInvitation,
@@ -580,7 +594,7 @@ impl IdentityWallet {
         keys_map: BTreeMap<u32, IdentityPublicKey>,
         identity_signer: &S,
         settings: Option<PutSettings>,
-    ) -> WalletResult<Identity>
+    ) -> WalletResult<Written<Identity>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -600,7 +614,8 @@ impl IdentityWallet {
     /// [`Self::claim_invitation`] for an invitation link as the user pasted or opened it: the
     /// link is parsed first ([`parse_invitation_link_for_claim`]), and a malformed one is refused,
     /// with nothing looked up or sent, ending the hold a provisioning keeps on `identity_index`
-    /// as every claim refused before anything was sent does.
+    /// as every claim refused before anything was sent does. The evidence is
+    /// [`Self::claim_invitation`]'s.
     pub async fn claim_invitation_link<S>(
         &self,
         uri: &str,
@@ -608,7 +623,7 @@ impl IdentityWallet {
         keys_map: BTreeMap<u32, IdentityPublicKey>,
         identity_signer: &S,
         settings: Option<PutSettings>,
-    ) -> WalletResult<Identity>
+    ) -> WalletResult<Written<Identity>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -637,18 +652,18 @@ impl IdentityWallet {
         keys_map: BTreeMap<u32, IdentityPublicKey>,
         identity_signer: &S,
         settings: Option<PutSettings>,
-    ) -> WalletResult<Identity>
+    ) -> WalletResult<Written<Identity>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
         refuse_classical_dashpay_keys_now(&self.core.sdk, keys_map.values()).await?;
-        let identity = match self
+        let (identity, wait) = match self
             .core
             .sdk
-            .claim_invitation(invitation, keys_map, identity_signer, settings)
+            .claim_invitation_with_wait_result(invitation, keys_map, identity_signer, settings)
             .await
         {
-            Ok(identity) => identity,
+            Ok(claimed) => claimed.split(),
             Err(error) => return Err(self.claim_refusal(error).await),
         };
 
@@ -685,7 +700,10 @@ impl IdentityWallet {
             }
         }
 
-        Ok(identity)
+        Ok(Written {
+            value: identity,
+            evidence: WriteEvidence::waited(WriteStep::IdentityCreate, wait),
+        })
     }
 }
 

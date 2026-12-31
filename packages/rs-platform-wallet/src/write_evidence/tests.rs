@@ -173,6 +173,11 @@ fn should_give_each_write_step_a_name_of_its_own() {
             "address_funds_transfer",
             "address_credit_withdrawal",
             "address_funding_from_asset_lock",
+            "dashpay_contact_request",
+            "dashpay_contact_info_create",
+            "dashpay_contact_info_replace",
+            "dashpay_profile_create",
+            "dashpay_profile_replace",
         ]
     );
 }

@@ -49,7 +49,10 @@ use crate::handle::*;
 use crate::identity_registration_with_signer::{decode_identity_pubkeys, IdentityPubkeyFFI};
 use crate::new_identity_keys::identity_wallet_of;
 use crate::runtime::{block_on_worker, ensure_not_on_runtime, runtime};
+use crate::wait_result::{guarded_write, keep, WritePanic};
 use crate::{check_ptr, unwrap_option_or_return, unwrap_result_or_return};
+use rs_sdk_ffi::wait_result::WaitEvidence;
+use std::ptr;
 
 /// The maximum amount (duffs) an invitation voucher may lock.
 ///
@@ -549,6 +552,17 @@ fn voucher_handoff_failure(
     failure.with_payment_class(payment_class(&class))
 }
 
+/// What a panic in [`platform_wallet_claim_invitation`], in either of its forms, is reported
+/// under ([`guarded_write`]).
+pub(crate) const CLAIM_INVITATION_OPERATION: &str = "platform_wallet_claim_invitation";
+
+/// What a host is told after a claim panicked. The claim spends the voucher of the link, which
+/// is no lock of this wallet, so there is nothing to resume: the invitation's identity tells
+/// whether the claim went through.
+pub(crate) const CLAIM_INVITATION_PANIC_GUIDANCE: &str =
+    "The claim may or may not have been sent. Do not claim again before reading the \
+     invitation's claim status: the identity it names is there once a claim went through.";
+
 /// Claim a DashPay invitation: register a NEW identity for the invitee, funded
 /// by the imported voucher carried in `uri`.
 ///
@@ -615,6 +629,96 @@ pub unsafe extern "C" fn platform_wallet_claim_invitation(
     out_identity_id: *mut [u8; 32],
     out_identity_handle: *mut Handle,
 ) -> PlatformWalletFFIResult {
+    guarded_write(
+        CLAIM_INVITATION_OPERATION,
+        WritePanic::maybe_sent(CLAIM_INVITATION_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            claim_invitation(
+                wallet_handle,
+                uri,
+                identity_index,
+                identity_pubkeys,
+                identity_pubkeys_count,
+                signer_handle,
+                now_unix,
+                out_identity_id,
+                out_identity_handle,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_wallet_claim_invitation`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// A claim is one state transition, the identity create the voucher pays for, `identity_create`,
+/// and the evidence is what the SDK's claim returned for it: what the wait established, for the
+/// submission that created the identity. Where the SDK adopted a claim that had landed earlier
+/// (Platform refused this one because the voucher is spent, and the identity at the
+/// invitation's id carries exactly the keys submitted), the step holds the result of a proved
+/// read of that identity instead: the read's metadata, no receipt and no state before a block.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_claim_invitation_with_wait_result(
+    wallet_handle: Handle,
+    uri: *const c_char,
+    identity_index: u32,
+    identity_pubkeys: *const IdentityPubkeyFFI,
+    identity_pubkeys_count: usize,
+    signer_handle: *mut SignerHandle,
+    now_unix: u32,
+    out_identity_id: *mut [u8; 32],
+    out_identity_handle: *mut Handle,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        CLAIM_INVITATION_OPERATION,
+        WritePanic::maybe_sent(CLAIM_INVITATION_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            claim_invitation(
+                wallet_handle,
+                uri,
+                identity_index,
+                identity_pubkeys,
+                identity_pubkeys_count,
+                signer_handle,
+                now_unix,
+                out_identity_id,
+                out_identity_handle,
+                evidence,
+            )
+        },
+    )
+}
+
+/// What both forms of [`platform_wallet_claim_invitation`] do: the claim, with the evidence of
+/// its wait kept in `evidence`.
+///
+/// # Safety
+/// As for [`platform_wallet_claim_invitation`].
+#[allow(clippy::too_many_arguments)]
+unsafe fn claim_invitation(
+    wallet_handle: Handle,
+    uri: *const c_char,
+    identity_index: u32,
+    identity_pubkeys: *const IdentityPubkeyFFI,
+    identity_pubkeys_count: usize,
+    signer_handle: *mut SignerHandle,
+    now_unix: u32,
+    out_identity_id: *mut [u8; 32],
+    out_identity_handle: *mut Handle,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
     check_ptr!(uri);
     check_ptr!(signer_handle);
     check_ptr!(identity_pubkeys);
@@ -664,7 +768,7 @@ pub unsafe extern "C" fn platform_wallet_claim_invitation(
             .claim_invitation_link(&uri, identity_index, keys_map, identity_signer, None)
             .await
     });
-    let identity = unwrap_result_or_return!(result);
+    let identity = keep(evidence, unwrap_result_or_return!(result));
     let id_bytes: [u8; 32] = identity.id().to_buffer();
     unsafe {
         *out_identity_id = id_bytes;

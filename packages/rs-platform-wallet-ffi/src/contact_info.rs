@@ -10,8 +10,10 @@
 //! established-contact changeset during the recurring sync.
 
 use std::os::raw::c_char;
+use std::ptr;
 
 use platform_wallet::ContactInfoPublishOutcome;
+use rs_sdk_ffi::wait_result::WaitEvidence;
 use rs_sdk_ffi::{MnemonicResolverHandle, SignerHandle, VTableSigner};
 
 use crate::dashpay::resolver_contact_crypto_provider;
@@ -22,6 +24,7 @@ use crate::error::*;
 use crate::handle::*;
 use crate::runtime::block_on_worker;
 use crate::types::*;
+use crate::wait_result::{guarded_write, keep, WritePanic, WRITE_PANIC_GUIDANCE};
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
 
 /// Outcome discriminant written to `out_outcome` by
@@ -30,6 +33,11 @@ use crate::{unwrap_option_or_return, unwrap_result_or_return};
 pub const CONTACT_INFO_PUBLISHED: u8 = 0;
 pub const CONTACT_INFO_DEFERRED_UNTIL_TWO_CONTACTS: u8 = 1;
 pub const CONTACT_INFO_SKIPPED_WATCH_ONLY: u8 = 2;
+
+/// What a panic in [`platform_wallet_set_dashpay_contact_info_with_signer`], in either of its
+/// forms, is reported under ([`guarded_write`]).
+pub(crate) const SET_CONTACT_INFO_OPERATION: &str =
+    "platform_wallet_set_dashpay_contact_info_with_signer";
 
 /// Set alias / note / hidden for an established contact and publish
 /// the corresponding `contactInfo` document.
@@ -66,6 +74,95 @@ pub unsafe extern "C" fn platform_wallet_set_dashpay_contact_info_with_signer(
     signer_handle: *mut SignerHandle,
     core_signer_handle: *mut MnemonicResolverHandle,
     out_outcome: *mut u8,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        SET_CONTACT_INFO_OPERATION,
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            set_contact_info(
+                wallet_handle,
+                identity_id,
+                contact_id,
+                alias,
+                note,
+                display_hidden,
+                signer_handle,
+                core_signer_handle,
+                out_outcome,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_wallet_set_dashpay_contact_info_with_signer`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// With `CONTACT_INFO_PUBLISHED` the evidence is what the wait for the one state transition
+/// established, under `dashpay_contact_info_create` where the contact had no document yet and
+/// `dashpay_contact_info_replace` where its document was rewritten. The two outcomes that store
+/// the edit and publish nothing hand out `{"steps": []}`: nothing was sent, and `out_outcome`
+/// says why.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_set_dashpay_contact_info_with_signer_with_wait_result(
+    wallet_handle: Handle,
+    identity_id: *const u8,
+    contact_id: *const u8,
+    alias: *const c_char,
+    note: *const c_char,
+    display_hidden: bool,
+    signer_handle: *mut SignerHandle,
+    core_signer_handle: *mut MnemonicResolverHandle,
+    out_outcome: *mut u8,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        SET_CONTACT_INFO_OPERATION,
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            set_contact_info(
+                wallet_handle,
+                identity_id,
+                contact_id,
+                alias,
+                note,
+                display_hidden,
+                signer_handle,
+                core_signer_handle,
+                out_outcome,
+                evidence,
+            )
+        },
+    )
+}
+
+/// What both forms of [`platform_wallet_set_dashpay_contact_info_with_signer`] do: the save, with
+/// the evidence of its wait kept in `evidence`.
+///
+/// # Safety
+/// As for [`platform_wallet_set_dashpay_contact_info_with_signer`].
+#[allow(clippy::too_many_arguments)]
+unsafe fn set_contact_info(
+    wallet_handle: Handle,
+    identity_id: *const u8,
+    contact_id: *const u8,
+    alias: *const c_char,
+    note: *const c_char,
+    display_hidden: bool,
+    signer_handle: *mut SignerHandle,
+    core_signer_handle: *mut MnemonicResolverHandle,
+    out_outcome: *mut u8,
+    evidence: &mut WaitEvidence,
 ) -> PlatformWalletFFIResult {
     check_ptr!(signer_handle);
     check_ptr!(core_signer_handle);
@@ -108,7 +205,7 @@ pub unsafe extern "C" fn platform_wallet_set_dashpay_contact_info_with_signer(
         })
     });
     let result = unwrap_option_or_return!(option);
-    let outcome = unwrap_result_or_return!(result);
+    let outcome = keep(evidence, unwrap_result_or_return!(result));
     if !out_outcome.is_null() {
         *out_outcome = match outcome {
             ContactInfoPublishOutcome::Published => CONTACT_INFO_PUBLISHED,
