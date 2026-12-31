@@ -101,8 +101,9 @@ struct Found {
     unreached: BTreeMap<&'static str, u64>,
     /// As any other key: a property's name, or one inside a value.
     elsewhere: BTreeMap<&'static str, u64>,
-    /// The `$ref`s that reach no schema of the document type.
-    unresolved: BTreeSet<String>,
+    /// What the validator may read otherwise than the census did, so that the counts may miss
+    /// a keyword: any of it fails the test that counts.
+    unsure: BTreeSet<String>,
 }
 
 impl Found {
@@ -111,15 +112,25 @@ impl Found {
         let mut walk = Walk {
             root,
             seen: HashSet::new(),
+            unsure: BTreeSet::new(),
+            lone_if: false,
         };
-        walk.schemas(vec![root], &mut found.read, &mut found.unresolved);
-        if let Some(definitions) = root.get("$defs").and_then(JsonValue::as_object) {
+        walk.schemas(vec![root], &mut found.read);
+        // An `$id` can lead a `$ref` elsewhere than its pointer does
+        if found.read.contains_key("$id") {
+            walk.unsure.insert("an $id names a schema".to_string());
+        }
+        // An `unevaluatedProperties` reads the `if` of its object, and of the objects beside
+        // it, with no branch too
+        if walk.lone_if && found.read.contains_key("unevaluatedProperties") {
+            walk.unsure
+                .insert("an if with no branch, and an unevaluatedProperties".to_string());
+        }
+        // What only an unreached definition holds is read by no document
+        found.unsure = std::mem::take(&mut walk.unsure);
+        if let Some(definitions) = root.get("$defs") {
             // Those already read are not read again
-            walk.schemas(
-                definitions.values().collect(),
-                &mut found.unreached,
-                &mut found.unresolved,
-            );
+            walk.schemas(values(definitions), &mut found.unreached);
         }
         let mut everywhere = BTreeMap::new();
         keys(root, &mut everywhere);
@@ -203,15 +214,14 @@ fn holds_named_schemas(key: &str) -> bool {
 struct Walk<'a> {
     root: &'a JsonValue,
     seen: HashSet<*const JsonValue>,
+    /// The `$ref`s that reach no schema the census finds.
+    unsure: BTreeSet<String>,
+    /// Whether an `if` has neither branch, which is read only for an `unevaluatedProperties`.
+    lone_if: bool,
 }
 
 impl<'a> Walk<'a> {
-    fn schemas(
-        &mut self,
-        mut next: Vec<&'a JsonValue>,
-        counts: &mut BTreeMap<&'static str, u64>,
-        unresolved: &mut BTreeSet<String>,
-    ) {
+    fn schemas(&mut self, mut next: Vec<&'a JsonValue>, counts: &mut BTreeMap<&'static str, u64>) {
         while let Some(schema) = next.pop() {
             let Some(map) = schema.as_object() else {
                 continue;
@@ -221,6 +231,7 @@ impl<'a> Walk<'a> {
             }
             for (key, member) in map {
                 if !read_beside(map, key) {
+                    self.lone_if |= key == "if";
                     continue;
                 }
                 if let Some(name) = keyword(key) {
@@ -231,7 +242,8 @@ impl<'a> Walk<'a> {
                     match target {
                         Some(target) => next.push(target),
                         None => {
-                            unresolved.insert(member.to_string());
+                            self.unsure
+                                .insert(format!("$ref {member} reaches no schema"));
                         }
                     }
                 }
@@ -384,7 +396,7 @@ struct Writes {
     /// Document type writes holding a combining keyword's name as another key, by what the
     /// key stands under ([`standing_under`]).
     elsewhere: BTreeMap<&'static str, BTreeMap<String, Which>>,
-    /// Document type writes whose schema does not enrich, or holds a `$ref` that reaches none.
+    /// Document type writes whose keywords may not all be counted, by why.
     unread: BTreeMap<String, Which>,
     /// Document type writes the validator of protocol version 15 cannot be built of.
     not_built: BTreeMap<String, Which>,
@@ -399,6 +411,8 @@ struct Documents {
     documents: u64,
     /// Documents of a type holding each combining keyword where the validator reads it.
     read: BTreeMap<&'static str, Which>,
+    /// Documents of a type whose keywords may not all be counted, by why.
+    unread: BTreeMap<String, Which>,
     /// Documents by what their type's schema alone gives them, as their block's version and
     /// as protocol version 15 read it.
     at_native: BTreeMap<(String, String), Which>,
@@ -408,15 +422,17 @@ struct Documents {
 pub(super) struct Census {
     writes: BTreeMap<Group, Writes>,
     documents: BTreeMap<Group, Documents>,
-    /// What a document of a type of a contract is held to at a protocol version, or why it is
-    /// held to nothing.
-    held_types: HashMap<(Identifier, String, u32), Result<HeldType, String>>,
+    /// What a document of a type of a contract is held to at a protocol version: nothing where
+    /// the contract has no such type, or why its schema does not read.
+    held_types: HashMap<(Identifier, String, u32), Result<Option<HeldType>, String>>,
 }
 
 /// A document type's schema, as its documents are held to it at a protocol version through
 /// 14 and by the rules of 15.
 struct HeldType {
     combining: Vec<&'static str>,
+    /// Why its keywords may not all be counted ([`Found::unsure`]).
+    unsure: BTreeSet<String>,
     legacy: Result<LegacySchema, String>,
     native: Result<DocumentSchemaValidator, String>,
 }
@@ -426,10 +442,10 @@ impl HeldType {
         contract: &DataContract,
         type_name: &str,
         platform_version: &PlatformVersion,
-    ) -> Result<HeldType, String> {
-        let document_type = contract
-            .document_type_optional_for_name(type_name)
-            .ok_or("no such document type")?;
+    ) -> Result<Option<HeldType>, String> {
+        let Some(document_type) = contract.document_type_optional_for_name(type_name) else {
+            return Ok(None);
+        };
         let root = validated_schema(
             document_type.schema(),
             contract.schema_defs(),
@@ -439,11 +455,13 @@ impl HeldType {
         let json = root
             .try_to_validating_json()
             .map_err(|error| error.to_string())?;
-        Ok(HeldType {
-            combining: Found::combining(&Found::in_schema(&json).read).collect(),
+        let found = Found::in_schema(&json);
+        Ok(Some(HeldType {
+            combining: Found::combining(&found.read).collect(),
+            unsure: found.unsure,
             legacy: LegacySchema::compile(json, None).map_err(|refusal| refusal.message),
             native: native_validator(&root),
-        })
+        }))
     }
 
     /// What the schema alone gives a document with `properties`, as the block's version and
@@ -520,13 +538,7 @@ impl Census {
                             .or_default()
                             .add(what.clone());
                     }
-                    // An `$id` can lead a `$ref` elsewhere than its pointer does
-                    if found.read.contains_key("$id") {
-                        let reason = "an $id names a schema".to_string();
-                        writes.unread.entry(reason).or_default().add(what.clone());
-                    }
-                    for reference in &found.unresolved {
-                        let reason = format!("$ref {reference} reaches no schema");
+                    for reason in found.unsure {
                         writes.unread.entry(reason).or_default().add(what.clone());
                     }
                 }
@@ -594,14 +606,26 @@ impl Census {
             .or_default();
         documents.documents += 1;
         let (then, native) = match held {
-            Ok(held) => {
+            Ok(Some(held)) => {
                 for keyword in &held.combining {
                     let which = documents.read.entry(keyword).or_default();
                     which.add(format!("{}.{type_name}", contract.id()));
                 }
+                for reason in &held.unsure {
+                    let which = documents.unread.entry(reason.clone()).or_default();
+                    which.add(format!("{}.{type_name}", contract.id()));
+                }
                 held.verdicts(properties)
             }
-            Err(reason) => (reason.clone(), reason.clone()),
+            Ok(None) => {
+                let none = "no such document type".to_string();
+                (none.clone(), none)
+            }
+            Err(reason) => {
+                let which = documents.unread.entry(reason.clone()).or_default();
+                which.add(format!("{}.{type_name}", contract.id()));
+                (reason.clone(), reason.clone())
+            }
         };
         documents
             .at_native
@@ -615,11 +639,12 @@ impl Census {
         !self.writes.is_empty() && !self.documents.is_empty()
     }
 
-    /// The document type writes whose keywords the census may not have counted whole, with why.
+    /// The document types whose keywords the census may not have counted whole, with why.
     pub(super) fn not_read_whole(&self) -> Vec<String> {
-        self.writes
-            .values()
-            .flat_map(|writes| &writes.unread)
+        let of_writes = self.writes.values().flat_map(|writes| &writes.unread);
+        let of_documents = self.documents.values().flat_map(|held| &held.unread);
+        of_writes
+            .chain(of_documents)
             .map(|(reason, which)| format!("{}: {reason}", which.described(5)))
             .collect()
     }
@@ -748,6 +773,7 @@ fn should_find_no_combining_keyword_in_a_system_contract() {
                     "{name} of {} at {version}",
                     contract.id()
                 );
+                assert_eq!(found.unsure, BTreeSet::new(), "{name} at {version}");
                 assert_eq!(
                     refused_by_the_native_validator(
                         schema,
@@ -821,11 +847,43 @@ fn should_count_a_keyword_only_where_a_schema_is_read() {
             ("patternProperties", 1)
         ]
     );
-    assert!(found.unresolved.is_empty());
-    let elsewhere = Found::in_schema(&serde_json::json!({ "$ref": "other#/$defs/a" }));
-    assert_eq!(elsewhere.unresolved.len(), 1);
+    assert_eq!(found.unsure, BTreeSet::new());
     assert_eq!(standing_under(&root, "not"), "names in properties");
     assert_eq!(standing_under(&root, "allOf"), "names in properties");
     assert_eq!(standing_under(&root, "patternProperties"), "enum");
     assert_eq!(standing_under(&root, "anyOf"), "names in $defs");
+}
+
+/// A schema the validator may read otherwise than the census says so: one whose `$ref` the
+/// census does not follow, one an `$id` names, and one whose `if`, with no branch, only an
+/// `unevaluatedProperties` reads. Where none is read, neither is reported.
+#[test]
+fn should_say_where_it_may_not_have_counted_every_keyword() {
+    let unsure = |schema: JsonValue| Found::in_schema(&schema).unsure.len();
+    assert_eq!(unsure(serde_json::json!({ "$ref": "other#/$defs/a" })), 1);
+    assert_eq!(unsure(serde_json::json!({ "$ref": "#/$defs/none" })), 1);
+    assert_eq!(
+        unsure(serde_json::json!({ "properties": { "a": { "$id": "named" } } })),
+        1
+    );
+    let lone_if = serde_json::json!({ "not": { "type": "string" } });
+    assert_eq!(
+        unsure(serde_json::json!({ "unevaluatedProperties": false, "if": lone_if })),
+        1
+    );
+    assert_eq!(
+        unsure(serde_json::json!({
+            "unevaluatedProperties": false,
+            "properties": { "a": { "if": lone_if } }
+        })),
+        1
+    );
+    assert_eq!(unsure(serde_json::json!({ "if": lone_if })), 0);
+    assert_eq!(
+        unsure(serde_json::json!({
+            "type": "object",
+            "$defs": { "unused": { "$ref": "other#/$defs/a" } }
+        })),
+        0
+    );
 }

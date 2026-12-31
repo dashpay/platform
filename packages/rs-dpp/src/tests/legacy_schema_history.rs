@@ -107,7 +107,7 @@ use crate::version::PlatformVersion;
 use crate::ProtocolError;
 use serde::Deserialize;
 use std::collections::hash_map::Entry;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -472,14 +472,12 @@ struct Report {
     /// wrote a contract leaves the documents after it to be checked against a contract the
     /// node no longer held.
     unreadable_though_succeeded: Vec<String>,
-    /// The moderators' changes to a document's fields that succeeded, and how many of them
-    /// were checked.
-    moderator_changes: (u64, u64),
-    /// The networks and protocol versions (through the crate's last) whose history holds a
-    /// document written by a batch that succeeded, which the node is known to have checked.
-    documents_held: BTreeSet<(String, u32)>,
-    /// Those of them with such a document compared both ways.
-    documents_compared: BTreeSet<(String, u32)>,
+    /// Per network and protocol version (through the crate's last), the documents transitions
+    /// that succeeded wrote, which the node is known to have checked: created, replaced,
+    /// deleted by value, or changed by a moderator.
+    documents_held: BTreeMap<(String, u32), u64>,
+    /// How many of them were compared both ways.
+    documents_compared: BTreeMap<(String, u32), u64>,
     /// Per network: the contract writes and documents read for the shapes, and how many hold
     /// each ([`Shape`]).
     read_for_shapes: BTreeMap<String, (u64, u64)>,
@@ -590,12 +588,16 @@ impl Report {
         }
     }
 
-    /// The networks and protocol versions holding documents of batches that succeeded, none of
-    /// which was compared: a comparison of a refused batch's document does not stand in for
-    /// one, as the node may not have checked it.
-    fn documents_unchecked(&self) -> Vec<&(String, u32)> {
+    /// The networks and protocol versions with documents of transitions that succeeded and
+    /// were not all compared, with how many there are and how many were: a comparison of a
+    /// refused transition's document does not stand in for one, as the node may not have
+    /// checked it.
+    fn documents_unchecked(&self) -> Vec<(&(String, u32), u64, u64)> {
         self.documents_held
-            .difference(&self.documents_compared)
+            .iter()
+            .map(|(at, held)| (at, *held, self.documents_compared.get(at).copied()))
+            .map(|(at, held, compared)| (at, held, compared.unwrap_or_default()))
+            .filter(|(_, held, compared)| held != compared)
             .collect()
     }
 }
@@ -785,9 +787,10 @@ fn replay_transaction(
                     data.values().any(holds_both_zeros),
                 );
                 if succeeded {
-                    report
+                    *report
                         .documents_held
-                        .insert((network.name.clone(), protocol_version));
+                        .entry((network.name.clone(), protocol_version))
+                        .or_default() += 1;
                 }
                 let base = document_transition.base();
                 let type_name = base.document_type_name().clone();
@@ -930,7 +933,10 @@ fn replay_transaction(
                 _ => return,
             };
             if succeeded {
-                report.moderator_changes.0 += 1;
+                *report
+                    .documents_held
+                    .entry((network.name.clone(), protocol_version))
+                    .or_default() += 1;
             }
             let Some(document) = moderated.change(document_id, fields, succeeded) else {
                 report.skip(
@@ -939,9 +945,6 @@ fn replay_transaction(
                 );
                 return;
             };
-            if succeeded {
-                report.moderator_changes.1 += 1;
-            }
             judge(
                 network,
                 transaction,
@@ -1125,9 +1128,10 @@ fn judge(
         candidate_outcome,
     });
     if compared && succeeded {
-        report
+        *report
             .documents_compared
-            .insert((network.name.clone(), protocol_version));
+            .entry((network.name.clone(), protocol_version))
+            .or_default() += 1;
     }
 }
 
@@ -1304,7 +1308,12 @@ fn should_give_every_historical_input_the_outcome_the_jsonschema_crate_gave_it()
     }
     report.census.print();
     eprintln!(
-        "\n{} inputs of transitions that succeeded are refused here",
+        "\n{} documents of transitions that succeeded, {} of them compared",
+        report.documents_held.values().sum::<u64>(),
+        report.documents_compared.values().sum::<u64>()
+    );
+    eprintln!(
+        "{} inputs of transitions that succeeded are refused here",
         report.refused_though_succeeded.len()
     );
     for input in report.refused_though_succeeded.iter().take(50) {
@@ -1330,12 +1339,6 @@ fn should_give_every_historical_input_the_outcome_the_jsonschema_crate_gave_it()
         "transitions that succeeded could not be read: {:?}",
         report.unreadable_though_succeeded
     );
-    let (changes, checked) = report.moderator_changes;
-    eprintln!("{changes} moderator changes of a document's fields, {checked} of them checked");
-    assert_eq!(
-        checked, changes,
-        "a moderator's change that succeeded was not checked"
-    );
     assert_eq!(
         report.census.not_read_whole(),
         Vec::<String>::new(),
@@ -1348,8 +1351,8 @@ fn should_give_every_historical_input_the_outcome_the_jsonschema_crate_gave_it()
     );
     assert!(
         report.documents_unchecked().is_empty(),
-        "the history holds documents of batches that succeeded at these networks and protocol \
-         versions, and none was compared: {:?}",
+        "not every document of a transition that succeeded was compared (network and protocol \
+         version, documents, compared): {:?}",
         report.documents_unchecked()
     );
     assert!(

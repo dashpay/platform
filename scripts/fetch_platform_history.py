@@ -15,8 +15,8 @@ or the tip the explorer served when the fetch began):
 
 The history is read twice, from the explorer's list of transitions and from its list of
 blocks, and is written only if the two hold the same: every height from 1 to the last once,
-every transition a block names, in that block, and no other, each with bytes that hash to the
-name the block gives it.
+every transition a block names, in that block and at its position, and no other, each with bytes
+that hash to the name the block gives it.
 
 The explorer serves only transitions included in a block, which are the ones a block's
 results hash covers. It serves at most 100 rows a request and takes seconds a request, so
@@ -214,13 +214,17 @@ def assemble(network, directory, top):
     if [row[0] for row in blocks] != list(range(1, top + 1)):
         problems.append('the blocks are not every height from 1 to the last, once each')
     named = [(height, name) for height, _, _, _, _, names in blocks for name in names]
-    times = {height: time_ for height, _, _, time_, _, _ in blocks}
+    headers = {height: (hash_, time_) for height, hash_, _, time_, _, _ in blocks}
 
-    rows = {}
+    rows, unlike = {}, []
     for path in sorted((directory / 'pages').glob('*.json')):
         for row in read_json(path):
             if int(row['blockHeight']) <= top:
-                rows[(int(row['blockHeight']), row['hash'])] = row
+                key = (int(row['blockHeight']), row['hash'])
+                if rows.setdefault(key, row) != row:
+                    unlike.append(key)
+    if unlike:
+        problems.append(f'{len(unlike)} transitions listed twice, unlike: {unlike[:5]}')
     missing = [name for name in named if name not in rows]
     unnamed = rows.keys() - set(named)
     if len(named) != len(set(named)):
@@ -235,10 +239,18 @@ def assemble(network, directory, top):
     if misnamed:
         problems.append(f'{len(misnamed)} transitions whose bytes do not hash to their name: '
                         f'{misnamed[:5]}')
-    mistimed = [key for key, row in rows.items() if row['timestamp'] != times.get(key[0])]
-    if mistimed:
-        problems.append(f'{len(mistimed)} transitions with another time than their block: '
-                        f'{mistimed[:5]}')
+    misplaced = [key for key, row in rows.items()
+                 if (row['blockHash'], row['timestamp']) != headers.get(key[0])]
+    if misplaced:
+        problems.append(f'{len(misplaced)} transitions with another hash or time than their '
+                        f'block: {misplaced[:5]}')
+    # The replay follows the order of the positions, so it must be the blocks' own
+    ordered = sorted(rows.values(), key=lambda row: (int(row['blockHeight']), int(row['index'])))
+    moved = [key for key, row in zip(named, ordered)
+             if key != (int(row['blockHeight']), row['hash'])]
+    if moved:
+        problems.append(f'{len(moved)} transitions at another position than in their block: '
+                        f'{moved[:5]}')
 
     # The gas a block used, which its header holds, is what its transitions used
     used = collections.Counter()
@@ -261,7 +273,6 @@ def assemble(network, directory, top):
         sys.exit(f'{network}: the history is not whole, nothing written:\n  '
                  + '\n  '.join(problems))
 
-    ordered = sorted(rows.values(), key=lambda row: (int(row['blockHeight']), int(row['index'])))
     kinds = collections.Counter((row['type'], row['status']) for row in ordered)
     coverage = {
         'source': NETWORKS[network],
@@ -275,6 +286,7 @@ def assemble(network, directory, top):
                                            for (kind, status), count in sorted(kinds.items())},
         'every_height_once': True,
         'transitions_listed_are_those_the_blocks_name': True,
+        'transitions_are_in_the_order_of_their_blocks': True,
         'every_transition_hashes_to_its_name': True,
         'every_block_used_the_gas_of_its_transitions': True,
     }
