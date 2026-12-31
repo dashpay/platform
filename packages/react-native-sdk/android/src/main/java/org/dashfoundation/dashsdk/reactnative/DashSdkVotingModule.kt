@@ -4,6 +4,7 @@ import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReadableMap
 import kotlinx.coroutines.flow.first
+import org.dashfoundation.dashsdk.batch.evidenceOrThrow
 import org.dashfoundation.dashsdk.security.MasternodeVotingKeyNotStoredException
 import org.dashfoundation.dashsdk.security.MasternodeVotingKeyStore
 import org.dashfoundation.dashsdk.voting.ContestedIndexValue
@@ -266,7 +267,8 @@ class DashSdkVotingModule(reactContext: ReactApplicationContext) : NativeDashSdk
         val entry = entry(managerId)
         val evidence = entry.manager.withStoredMasternodeVotingKey(masternode.identityId) { signer ->
             if (wantWaitResult) {
-                entry.sdk.decisionProposals.castVoteWithWaitResult(id, answer, masternode.proTxHash, signer)
+                // D-100: the SDK returns the evidence or why there is none; JavaScript still rejects for none.
+                entry.sdk.decisionProposals.castVoteWithWaitResult(id, answer, masternode.proTxHash, signer).evidenceOrThrow()
             } else {
                 entry.sdk.decisionProposals.castVote(id, answer, masternode.proTxHash, signer)
                 null
@@ -535,7 +537,8 @@ class DashSdkVotingModule(reactContext: ReactApplicationContext) : NativeDashSdk
         val entry = entry(managerId)
         val evidence = entry.manager.withStoredMasternodeVotingKey(masternode.identityId) { signer ->
             if (wantWaitResult) {
-                entry.sdk.multipleChoiceProposals.castVoteWithWaitResult(id, answer, masternode.proTxHash, signer)
+                // D-100: the SDK returns the evidence or why there is none; JavaScript still rejects for none.
+                entry.sdk.multipleChoiceProposals.castVoteWithWaitResult(id, answer, masternode.proTxHash, signer).evidenceOrThrow()
             } else {
                 entry.sdk.multipleChoiceProposals.castVote(id, answer, masternode.proTxHash, signer)
                 null
@@ -588,6 +591,7 @@ class DashSdkVotingModule(reactContext: ReactApplicationContext) : NativeDashSdk
         val evidence = entry.manager.withStoredMasternodeVotingKey(masternode.identityId) { signer ->
             val voting = entry.manager.voteCasting
             if (wantWaitResult) {
+                // D-100: the SDK returns the evidence or why there is none; JavaScript still rejects for none.
                 voting.castVoteWithWaitResult(
                     entry.sdk,
                     poll.dataContractId,
@@ -597,7 +601,7 @@ class DashSdkVotingModule(reactContext: ReactApplicationContext) : NativeDashSdk
                     choice,
                     masternode.proTxHash,
                     signer,
-                )
+                ).evidenceOrThrow()
             } else {
                 voting.castVote(
                     entry.sdk,

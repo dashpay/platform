@@ -319,11 +319,21 @@ export interface Spec extends TurboModule {
     walletId: string,
     args: CodegenTypes.UnsafeObject,
   ): Promise<NativeContactRequestResult>;
+  sendContactRequestWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   sendPrivateContactRequest(
     managerId: string,
     walletId: string,
     args: CodegenTypes.UnsafeObject,
   ): Promise<NativeContactRequestResult>;
+  sendPrivateContactRequestWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   syncContactRequests(managerId: string, walletId: string): Promise<void>;
   syncPrivateContactRequests(
     managerId: string,

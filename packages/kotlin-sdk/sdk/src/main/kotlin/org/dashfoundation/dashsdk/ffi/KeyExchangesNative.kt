@@ -71,15 +71,21 @@ internal object KeyExchangesNative {
 
     /**
      * Send a contact request through a key exchange, paid from [account]'s
-     * shielded notes (`platform_wallet_manager_send_private_contact_request_v2`).
+     * shielded notes (`platform_wallet_manager_send_private_contact_request_v2_with_wait_result`).
      * [intent] is a
      * [org.dashfoundation.dashsdk.wallet.KeyExchangeRequestIntent]'s number.
      * Returns the request's handle (destroy it with
      * [TokensNative.contactRequestDestroy]) and a
      * [org.dashfoundation.dashsdk.wallet.KeyExchangeRequestOutcome]'s number.
      * Blocks for the Halo 2 proof. Only in a library built with `shielded`.
+     *
+     * Calls `platform_wallet_manager_send_private_contact_request_v2_with_wait_result`:
+     * [waitResultOut] is null for no evidence, or a one-element array that receives the write's
+     * evidence JSON on success (`rs-unified-sdk-jni/src/wait_result.rs`). Renamed from
+     * `sendContactRequest` when the evidence slot was added, so a stale native library fails with
+     * `UnsatisfiedLinkError` instead of receiving mismatched arguments.
      */
-    external fun sendContactRequest(
+    external fun sendContactRequestV2(
         managerHandle: Long,
         walletId: ByteArray,
         resolverHandle: Long,
@@ -89,15 +95,22 @@ internal object KeyExchangesNative {
         recipientIdentityId: ByteArray,
         intent: Int,
         accountLabel: String?,
+        waitResultOut: Array<String?>?,
     ): LongArray?
 
     /**
      * Send a first contact request through a key exchange to
      * [recipientIdentityId], the owner of the scanned contact [code]
-     * (`platform_wallet_manager_send_private_contact_request_v2_from_code`).
-     * Pays, blocks, returns and is built in as [sendContactRequest].
+     * (`platform_wallet_manager_send_private_contact_request_v2_from_code_with_wait_result`).
+     * Pays, blocks, returns and is built in as [sendContactRequestV2].
+     *
+     * Calls `platform_wallet_manager_send_private_contact_request_v2_from_code_with_wait_result`:
+     * [waitResultOut] is null for no evidence, or a one-element array that receives the write's
+     * evidence JSON on success (`rs-unified-sdk-jni/src/wait_result.rs`). Renamed from
+     * `sendContactRequestFromCode` when the evidence slot was added, so a stale native library fails with
+     * `UnsatisfiedLinkError` instead of receiving mismatched arguments.
      */
-    external fun sendContactRequestFromCode(
+    external fun sendContactRequestFromCodeV2(
         managerHandle: Long,
         walletId: ByteArray,
         resolverHandle: Long,
@@ -106,24 +119,32 @@ internal object KeyExchangesNative {
         senderIdentityId: ByteArray,
         recipientIdentityId: ByteArray,
         code: String,
+        waitResultOut: Array<String?>?,
     ): LongArray?
 
     /**
      * Accept the incoming request [requestHandle], of any type, with a request
      * through a key exchange paid from [account]'s shielded notes, or by
      * adopting the one already sent
-     * (`platform_wallet_manager_accept_contact_request_v2`). Returns the
+     * (`platform_wallet_manager_accept_contact_request_v2_with_wait_result`). Returns the
      * `EstablishedContact` handle: destroy it with
      * [TokensNative.establishedContactDestroy]. Blocks for the Halo 2 proof.
      * Only in a library built with `shielded`.
+     *
+     * Calls `platform_wallet_manager_accept_contact_request_v2_with_wait_result`:
+     * [waitResultOut] is null for no evidence, or a one-element array that receives the write's
+     * evidence JSON on success (`rs-unified-sdk-jni/src/wait_result.rs`). Renamed from
+     * `acceptContactRequest` when the evidence slot was added, so a stale native library fails with
+     * `UnsatisfiedLinkError` instead of receiving mismatched arguments.
      */
-    external fun acceptContactRequest(
+    external fun acceptContactRequestV2(
         managerHandle: Long,
         walletId: ByteArray,
         resolverHandle: Long,
         secretStoreHandle: Long,
         account: Int,
         requestHandle: Long,
+        waitResultOut: Array<String?>?,
     ): Long
 
     /**

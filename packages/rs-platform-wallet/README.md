@@ -33,10 +33,11 @@ The contracts are on the types they bind. These rules span more than one type:
   slot first. Resumes, invitations and the lock builds of `AssetLockManager` are
   not refused.
 - **A payment from Platform addresses counts from the first step of its call.**
-  A transfer, a withdrawal to Core and a top-up of an identity from addresses
-  are begun before anything is awaited for them, the host's recovery phrase
-  included (`PlatformAddressWallet::begin_transfer`, `begin_withdrawal`,
-  `PlatformWallet::begin_top_up_from_account_addresses`). When another call for
+  A transfer, a withdrawal to Core, a top-up of an identity and a shield from
+  addresses are begun before anything is awaited for them, the host's recovery
+  phrase included (`PlatformAddressWallet::begin_transfer`, `begin_withdrawal`,
+  `PlatformWallet::begin_top_up_from_account_addresses`,
+  `begin_shield_from_account`). When another call for
   the same request executes meanwhile, this one is refused with
   `EarlierOperationExecuted`, so a payment asked for twice at once goes out
   once. A binding begins the call before it asks the host for anything.

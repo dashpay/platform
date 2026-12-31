@@ -19,26 +19,35 @@ import React, { useState } from 'react';
 import {
   acceptContactRequest,
   acceptContactRequestThroughKeyExchange,
+  acceptContactRequestThroughKeyExchangeWithWaitResult,
   acceptPublicContactRequest,
+  acceptPublicContactRequestWithWaitResult,
   contactLists,
   contactRequestRoute,
   privateContact,
   latestContactRequests,
   reserveContactPaymentAddress,
   sendContactRequest,
+  sendContactRequestWithWaitResult,
   sendKeyExchangeContactRequest,
+  sendKeyExchangeContactRequestWithWaitResult,
   sendPrivateContactRequest,
+  sendPrivateContactRequestWithWaitResult,
   syncContactRequests,
   syncContactRequestsReporting,
   syncKeyExchangeContactRequests,
   syncPrivateContactRequests,
 } from '@dashevo/react-native-sdk';
 import type {
+  AcceptedContactRequest,
   ContactRequestIntent,
+  ContactRequestResult,
   KeyExchangeRequestIntent,
+  KeyExchangeRequestOutcome,
   SendContactRequestArgs,
   SendKeyExchangeContactRequestArgs,
   SendPrivateContactRequestArgs,
+  WalletWriteResult,
 } from '@dashevo/react-native-sdk';
 import { Action } from '../../components/Action';
 import { ChoiceField, Section, TextField } from '../../components/fields';
@@ -106,6 +115,39 @@ export function ContactsScreen() {
   const exchangeAccept = useAcceptQuestion(
     'acceptContactRequestThroughKeyExchange-question',
   );
+  const exchangeAcceptWritten = useAcceptQuestion(
+    'acceptContactRequestThroughKeyExchangeWithWaitResult-question',
+  );
+  /** The public send's arguments, from the fields below. */
+  const publicRequestArgs = () =>
+    withoutOmitted<SendContactRequestArgs>({
+      senderId: identityId,
+      recipientId: requestRecipientId,
+      intent: requestIntent,
+      accountLabel: optionalText(requestAccountLabel),
+      autoAcceptProof: optionalText(requestAutoAcceptProof),
+      shieldedAddress: requestAddress.arg,
+    });
+  /** The private send's arguments, from the fields below. */
+  const privateRequestArgs = () =>
+    withoutOmitted<SendPrivateContactRequestArgs>({
+      account: requiredNumberArg(privateAccount),
+      senderId: identityId,
+      recipientId: privateRecipientId,
+      intent: privateIntent,
+      accountLabel: optionalText(privateAccountLabel),
+      autoAcceptProof: optionalText(privateAutoAcceptProof),
+      shieldedAddress: privateAddress.arg,
+    });
+  /** The send through a key exchange's arguments, from the fields below. */
+  const exchangeRequestArgs = () =>
+    withoutOmitted<SendKeyExchangeContactRequestArgs>({
+      account: requiredNumberArg(exchangeAccount),
+      senderId: identityId,
+      recipientId: exchangeRecipientId,
+      intent: exchangeIntent,
+      accountLabel: optionalText(exchangeAccountLabel),
+    });
   const pairWith = (contactId: string) => ({
     managerId,
     walletId,
@@ -144,18 +186,7 @@ export function ContactsScreen() {
         noteOf={olderSendNote}
         run={() =>
           contactRequests.track(olderCall(requestRecipientId), () =>
-            sendContactRequest(
-              managerId,
-              walletId,
-              withoutOmitted<SendContactRequestArgs>({
-                senderId: identityId,
-                recipientId: requestRecipientId,
-                intent: requestIntent,
-                accountLabel: optionalText(requestAccountLabel),
-                autoAcceptProof: optionalText(requestAutoAcceptProof),
-                shieldedAddress: requestAddress.arg,
-              }),
-            ),
+            sendContactRequest(managerId, walletId, publicRequestArgs()),
           )
         }
       >
@@ -188,25 +219,25 @@ export function ContactsScreen() {
       </Action>
 
       <Action
+        call="sendContactRequestWithWaitResult"
+        pays
+        note="The same public request with the fields above, returning the result as value beside the evidence of its wait (one step, dashpay_contact_request). A request this call found on Platform has it absent with earlierResultAdopted; one the wallet tracked as sent already has no steps, which never says that nothing was sent. Press one of the two. A maybeSent rejection may have published it: sync contact requests before sending again."
+        noteOf={(written: WalletWriteResult<ContactRequestResult> | undefined) => olderSendNote(written?.value)}
+        run={() =>
+          contactRequests.track(olderCall(requestRecipientId), () =>
+            sendContactRequestWithWaitResult(managerId, walletId, publicRequestArgs()),
+          )
+        }
+      />
+
+      <Action
         call="sendPrivateContactRequest"
         pays
         note={`Uses managerId, walletId and identityId (senderId). Paid from the shielded account. ${OLDER_REQUEST_INTENT_NOTE}`}
         noteOf={olderSendNote}
         run={() =>
           contactRequests.track(olderCall(privateRecipientId), () =>
-            sendPrivateContactRequest(
-              managerId,
-              walletId,
-              withoutOmitted<SendPrivateContactRequestArgs>({
-                account: requiredNumberArg(privateAccount),
-                senderId: identityId,
-                recipientId: privateRecipientId,
-                intent: privateIntent,
-                accountLabel: optionalText(privateAccountLabel),
-                autoAcceptProof: optionalText(privateAutoAcceptProof),
-                shieldedAddress: privateAddress.arg,
-              }),
-            ),
+            sendPrivateContactRequest(managerId, walletId, privateRequestArgs()),
           )
         }
       >
@@ -243,6 +274,18 @@ export function ContactsScreen() {
         />
         {privateAddress.field}
       </Action>
+
+      <Action
+        call="sendPrivateContactRequestWithWaitResult"
+        pays
+        note="The same private request with the fields above, returning the result as value beside the evidence of its wait: one step, dashpay_private_contact_request, holding a wait for a request this call paid for. A public request a proved read of this call found on Platform has dashpay_contact_request absent with earlierResultAdopted, and one the wallet tracked as sent already has no steps: nothing paid, which never says that nothing was sent. Press one of the two. A maybeSent rejection may be on chain: start no other write for it, as a shielded sync that does not show it proves nothing."
+        noteOf={(written: WalletWriteResult<ContactRequestResult> | undefined) => olderSendNote(written?.value)}
+        run={() =>
+          contactRequests.track(olderCall(privateRecipientId), () =>
+            sendPrivateContactRequestWithWaitResult(managerId, walletId, privateRequestArgs()),
+          )
+        }
+      />
 
       <Action
         call="syncContactRequests"
@@ -324,13 +367,7 @@ export function ContactsScreen() {
               sendKeyExchangeContactRequest(
                 managerId,
                 walletId,
-                withoutOmitted<SendKeyExchangeContactRequestArgs>({
-                  account: requiredNumberArg(exchangeAccount),
-                  senderId: identityId,
-                  recipientId: exchangeRecipientId,
-                  intent: exchangeIntent,
-                  accountLabel: optionalText(exchangeAccountLabel),
-                }),
+                exchangeRequestArgs(),
               ),
             endOfSend,
           )
@@ -365,6 +402,27 @@ export function ContactsScreen() {
           onChangeText={setExchangeAccountLabel}
         />
       </Action>
+
+      <Action
+        call="sendKeyExchangeContactRequestWithWaitResult"
+        pays
+        note="The same request through a key exchange with the fields above, returning the outcome as value beside the evidence of its wait: one step, dashpay_key_exchange_contact_request, holding a wait for sent, which this call paid for; no steps for alreadySent (the wallet had sent it), which never says that nothing was sent. Never earlierResultAdopted. Press one of the two. A maybeSent rejection may be on chain: start no other write for it, as a shielded sync that does not show it proves nothing."
+        run={() =>
+          contactRequests.track(
+            paidRequest(exchangeRecipientId, exchangeIntent),
+            () =>
+              sendKeyExchangeContactRequestWithWaitResult(
+                managerId,
+                walletId,
+                exchangeRequestArgs(),
+              ),
+            written => endOfSend(written.value),
+          )
+        }
+        noteOf={(written: WalletWriteResult<KeyExchangeRequestOutcome> | undefined) =>
+          written?.value === 'alreadySent' ? alreadySentMessage(exchangeIntent) : null
+        }
+      />
 
       <Action
         call="acceptContactRequestThroughKeyExchange"
@@ -403,6 +461,31 @@ export function ContactsScreen() {
         />
       </Action>
       {exchangeAccept.question}
+
+      <Action
+        call="acceptContactRequestThroughKeyExchangeWithWaitResult"
+        pays
+        note="The same accept with the fields above, resolving with the evidence of its wait, which says what the plain call does not: one step, dashpay_key_exchange_contact_request, holding a wait is a reply this call paid for. A request sent to them before, taken as the reply with nothing paid, has dashpay_contact_request absent with earlierResultAdopted (a public one a proved read of this call found) or no steps. Asks first. Press one of the two. A maybeSent rejection may be on chain: start no other write for it, as a shielded sync that does not show it proves nothing."
+        run={async () => {
+          await exchangeAcceptWritten.ask(
+            pairWith(exchangeSenderId),
+            async () => true,
+          );
+          return contactRequests.track(
+            paidRequest(exchangeSenderId, 'reply'),
+            () =>
+              acceptContactRequestThroughKeyExchangeWithWaitResult(
+                managerId,
+                walletId,
+                identityId,
+                exchangeSenderId,
+                requiredNumberArg(exchangeAcceptAccount),
+              ),
+            () => ({ kind: 'sent' }),
+          );
+        }}
+      />
+      {exchangeAcceptWritten.question}
 
       <Action
         call="latestContactRequests"
@@ -506,6 +589,24 @@ export function ContactsScreen() {
         />
         {publicAddress.field}
       </Action>
+
+      <Action
+        call="acceptPublicContactRequestWithWaitResult"
+        pays
+        note="The same public accept with the fields above, returning the result as value beside the evidence of its reply's wait (one step, dashpay_contact_request). A reply this call found on Platform has it absent with earlierResultAdopted; one the wallet tracked already has no steps, which never says that no reply was sent. Press one of the two. A maybeSent rejection may have published the reply: sync contact requests before accepting again."
+        noteOf={(written: WalletWriteResult<AcceptedContactRequest> | undefined) => olderAcceptNote(written?.value)}
+        run={() =>
+          contactRequests.track(olderCall(publicSenderId), () =>
+            acceptPublicContactRequestWithWaitResult(
+              managerId,
+              walletId,
+              identityId,
+              publicSenderId,
+              publicAddress.arg,
+            ),
+          )
+        }
+      />
 
       <Action
         call="privateContact"

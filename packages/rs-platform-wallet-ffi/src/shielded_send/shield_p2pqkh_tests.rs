@@ -3,8 +3,8 @@
 use super::*;
 use crate::persistence::FFIPersister;
 use crate::test_fixtures::{
-    message, mock_manager_over, p2pqkh_and_viewing_key_storing_persister, p2pqkh_storing_persister,
-    CountingResolver, HostSigner,
+    assert_overtaken, message, mock_manager_over, p2pqkh_and_viewing_key_storing_persister,
+    p2pqkh_storing_persister, CountingResolver, HostSigner,
 };
 use dash_sdk::query_types::{AddressInfo, AddressInfos};
 use dpp::fee::Credits;
@@ -14,6 +14,8 @@ use key_wallet::PlatformP2PKHAddress;
 use platform_wallet::seed_for_mnemonic;
 use platform_wallet::test_support::TEST_PLATFORM_WALLET_MNEMONIC;
 use platform_wallet::wallet::shielded::OrchardKeySet;
+use platform_wallet::PlatformWallet;
+use std::sync::Arc;
 
 const DASH: Credits = 100_000_000_000;
 
@@ -28,6 +30,14 @@ const NOT_BOUND: PlatformWalletFFIResultCode = PlatformWalletFFIResultCode::Erro
 
 const OTHER_MNEMONIC: &str =
     "legal winner thank year wave sausage worth useful legal winner thank yellow";
+
+/// The Orchard address of another wallet.
+fn third_party() -> [u8; 43] {
+    OrchardKeySet::from_seed(&[0x24; 32], dashcore::Network::Testnet, 0)
+        .expect("keys")
+        .default_address
+        .to_raw_address_bytes()
+}
 
 /// A manager whose wallet of the test mnemonic has a shielded coordinator and no shielded keys
 /// bound: a shield that gets past its inputs' signers is refused there, with nothing built.
@@ -171,10 +181,7 @@ impl Fixture {
         signer: &HostSigner,
         resolver: &CountingResolver,
     ) -> [PlatformWalletFFIResult; 2] {
-        let recipient = OrchardKeySet::from_seed(&[0x24; 32], dashcore::Network::Testnet, 0)
-            .expect("keys")
-            .default_address
-            .to_raw_address_bytes();
+        let recipient = third_party();
         let signer = signer.handle();
         let resolver = resolver.handle();
         let results = unsafe {
@@ -482,10 +489,7 @@ impl Fixture {
         signer: &HostSigner,
         resolver: &CountingResolver,
     ) -> [PlatformWalletFFIResult; 4] {
-        let recipient = OrchardKeySet::from_seed(&[0x24; 32], dashcore::Network::Testnet, 0)
-            .expect("keys")
-            .default_address
-            .to_raw_address_bytes();
+        let recipient = third_party();
         let id = self.wallet_id.as_ptr();
         let signer = signer.handle();
         let resolver = resolver.handle();
@@ -698,4 +702,173 @@ fn should_refuse_a_shield_above_the_limit_each_export_was_given() {
         assert_ne!(result.code, PlatformWalletFFIResultCode::Success);
     }
     assert!(signer.asked().is_empty());
+}
+
+/// A C function that shields with a resolver: its name, and the call it gets.
+type ShieldWithResolver = (
+    &'static str,
+    unsafe fn(
+        &Fixture,
+        *const u8,
+        *mut SignerHandle,
+        *mut MnemonicResolverHandle,
+    ) -> PlatformWalletFFIResult,
+);
+
+/// Every C function that shields from Platform addresses with a resolver.
+const SHIELDS_WITH_RESOLVER: [ShieldWithResolver; 8] = [
+    ("shield", |fixture, _, signer, resolver| unsafe {
+        platform_wallet_manager_shielded_shield_with_mnemonic_resolver(
+            fixture.handle,
+            fixture.wallet_id.as_ptr(),
+            0,
+            0,
+            DASH,
+            signer,
+            resolver,
+        )
+    }),
+    ("shield, evidence", |fixture, _, signer, resolver| unsafe {
+        platform_wallet_manager_shielded_shield_with_mnemonic_resolver_with_wait_result(
+            fixture.handle,
+            fixture.wallet_id.as_ptr(),
+            0,
+            0,
+            DASH,
+            signer,
+            resolver,
+            std::ptr::null_mut(),
+        )
+    }),
+    ("shield, limit", |fixture, _, signer, resolver| unsafe {
+        platform_wallet_manager_shielded_shield_within_fee_limit_with_mnemonic_resolver(
+            fixture.handle,
+            fixture.wallet_id.as_ptr(),
+            0,
+            0,
+            DASH,
+            u64::MAX,
+            signer,
+            resolver,
+        )
+    }),
+    (
+        "shield, limit, evidence",
+        |fixture, _, signer, resolver| unsafe {
+            platform_wallet_manager_shielded_shield_within_fee_limit_with_mnemonic_resolver_with_wait_result(
+            fixture.handle,
+            fixture.wallet_id.as_ptr(),
+            0,
+            0,
+            DASH,
+            u64::MAX,
+            signer,
+            resolver,
+            std::ptr::null_mut(),
+        )
+        },
+    ),
+    (
+        "to recipient",
+        |fixture, recipient, signer, resolver| unsafe {
+            platform_wallet_manager_shielded_shield_to_recipient_with_mnemonic_resolver(
+                fixture.handle,
+                fixture.wallet_id.as_ptr(),
+                0,
+                0,
+                recipient,
+                DASH,
+                std::ptr::null(),
+                signer,
+                resolver,
+            )
+        },
+    ),
+    (
+        "to recipient, evidence",
+        |fixture, recipient, signer, resolver| unsafe {
+            platform_wallet_manager_shielded_shield_to_recipient_with_mnemonic_resolver_with_wait_result(
+            fixture.handle,
+            fixture.wallet_id.as_ptr(),
+            0,
+            0,
+            recipient,
+            DASH,
+            std::ptr::null(),
+            signer,
+            resolver,
+            std::ptr::null_mut(),
+        )
+        },
+    ),
+    (
+        "to recipient, limit",
+        |fixture, recipient, signer, resolver| unsafe {
+            platform_wallet_manager_shielded_shield_to_recipient_within_fee_limit_with_mnemonic_resolver(
+            fixture.handle,
+            fixture.wallet_id.as_ptr(),
+            0,
+            0,
+            recipient,
+            DASH,
+            std::ptr::null(),
+            u64::MAX,
+            signer,
+            resolver,
+        )
+        },
+    ),
+    (
+        "to recipient, limit, evidence",
+        |fixture, recipient, signer, resolver| unsafe {
+            platform_wallet_manager_shielded_shield_to_recipient_within_fee_limit_with_mnemonic_resolver_with_wait_result(
+            fixture.handle,
+            fixture.wallet_id.as_ptr(),
+            0,
+            0,
+            recipient,
+            DASH,
+            std::ptr::null(),
+            u64::MAX,
+            signer,
+            resolver,
+            std::ptr::null_mut(),
+        )
+        },
+    ),
+];
+
+/// Another shield of the account is recorded, executes and is closed while the host looks up the
+/// recovery phrase: this one was asked for before, so it is told and not paid as well.
+#[test]
+fn should_refuse_a_shield_overtaken_while_the_mnemonic_was_read() {
+    let fixture = Fixture::bound_at(SINCE);
+    fixture.fund_p2pqkh(0, 3 * DASH);
+    let recipient = third_party();
+    let mut not_told = Vec::new();
+    for (export, shield) in SHIELDS_WITH_RESOLVER {
+        let other = Arc::clone(&fixture.wallet);
+        let resolver =
+            CountingResolver::new(Some(TEST_PLATFORM_WALLET_MNEMONIC)).meanwhile(move || {
+                let begun = other
+                    .begin_shield_from_account(0, 0, None, DASH, [0; 36], None)
+                    .expect("begun");
+                runtime().block_on(begun.execute_for_test());
+            });
+        let host = HostSigner::default();
+        let (signer, handle) = (host.handle(), resolver.handle());
+
+        let refused = unsafe { shield(&fixture, recipient.as_ptr(), signer, handle) };
+
+        if refused.code == PlatformWalletFFIResultCode::ErrorEarlierOperationExecuted {
+            assert_overtaken(&refused, &host, &resolver);
+        } else {
+            not_told.push((export, refused.code, message(&refused)));
+        }
+        unsafe {
+            rs_sdk_ffi::dash_sdk_signer_destroy(signer);
+            rs_sdk_ffi::dash_sdk_mnemonic_resolver_destroy(handle);
+        }
+    }
+    assert!(not_told.is_empty(), "{not_told:#?}");
 }

@@ -14,7 +14,7 @@ use crate::execution::validation::state_transition::common::seated_moderation_ch
 use crate::execution::validation::state_transition::common::validate_document_not_expired::validate_document_not_expired;
 use crate::execution::validation::state_transition::common::validate_identity_exists::validate_identity_exists;
 use crate::execution::validation::state_transition::state_transitions::batch::{
-    fetch_document_with_id, fetch_document_with_id_and_storage_flags,
+    charge_list_reads, fetch_document_with_id, fetch_document_with_id_and_storage_flags,
     read_property_constraint_aggregates_for_moderator_change,
     read_property_constraint_aggregates_for_restore, validate_summed_value_within_type_total,
 };
@@ -1705,6 +1705,14 @@ pub(super) fn transform_document_fields_change_v0<C: CoreRPCLike>(
             FeeResult::new_from_processing_fee(pattern_match_fee),
         ));
     }
+    // And for the list elements the rules reading what the change changes may look through,
+    // before any is judged. In place as well: the count is 0 where its own gate is `None`, as
+    // in every table before protocol version 16.
+    charge_list_reads(
+        document_type.property_constraint_list_reads(properties, &system, platform_version)?,
+        execution_context,
+        platform_version,
+    );
     let result = contract.validate_document_properties(
         document_type_name,
         properties.into(),
@@ -2087,6 +2095,18 @@ pub(super) fn transform_document_restore_v0<C: CoreRPCLike>(
             decided_by_moderation: true,
             ..DocumentSystemValues::of_document(&document)
         };
+        // The restore is charged for the list elements those rules may look through, before
+        // any is judged. Nothing before protocol version 16, where the count is 0
+        charge_list_reads(
+            document_type.property_constraint_list_reads_for_system_change(
+                document.properties(),
+                &system,
+                SystemChange::Restore,
+                platform_version,
+            )?,
+            execution_context,
+            platform_version,
+        );
         let result = document_type.validate_property_constraints_for_system_change(
             document.properties(),
             &system,

@@ -125,6 +125,8 @@ struct Resolver {
     total: i128,
     role_reads: Vec<String>,
     totals_reads: Vec<(String, TotalsMoment)>,
+    /// What the decision said each `when` it judged may look through.
+    list_elements_read: Vec<u64>,
 }
 
 impl Resolver {
@@ -169,6 +171,11 @@ impl SubjectResolver for Resolver {
             .into_iter()
             .map(|read| (read.clone(), self.total))
             .collect())
+    }
+
+    fn list_elements_read(&mut self, elements: u64) -> Result<(), Self::Error> {
+        self.list_elements_read.push(elements);
+        Ok(())
     }
 }
 
@@ -452,6 +459,159 @@ fn should_read_nothing_it_does_not_need() {
         permitted_by("authorEdits")
     );
     assert!(resolver.role_reads.is_empty());
+}
+
+/// The rules that may decide are the ones a decision may read for: covering what the write
+/// changes, and naming a role or a subject that may be the actor. An owner who is not known
+/// may be anyone, and none decides a write no rule covers or one that is moderation's own.
+#[test]
+fn should_select_the_rules_that_may_decide_without_reads() {
+    let wiki = wiki();
+    let permissions = page_permissions(&wiki);
+    let latest = PlatformVersion::latest();
+    let none = BTreeSet::new();
+    let empty = BTreeMap::new();
+    let system = DocumentSystemValues::default();
+    let deciding = |action, actor_id, owner_known, change_set: Option<&ChangeSet>| {
+        permissions
+            .rules_that_may_decide(
+                &AuthorizationRequest {
+                    action,
+                    actor_id,
+                    owner_id: AUTHOR,
+                    creator_id: None,
+                    contract_owner_id: wiki.owner_id(),
+                    change_set,
+                    moderator_fields: &none,
+                    acted_on: &empty,
+                    data: &Value::Null,
+                    system: &system,
+                    stored: None,
+                    barred: false,
+                },
+                owner_known,
+                latest,
+            )
+            .expect("the selection")
+            .into_iter()
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>()
+    };
+    let changing = |fields: &[&str]| ChangeSet {
+        fields: fields.iter().map(|field| field.to_string()).collect(),
+        moderator_fields_only: false,
+    };
+    let text = changing(&["text"]);
+    assert_eq!(
+        deciding(DocumentAction::Replace, AUTHOR, true, Some(&text)),
+        vec!["authorEdits", "editorsFixText"]
+    );
+    assert_eq!(
+        deciding(DocumentAction::Replace, STRANGER, true, Some(&text)),
+        vec!["editorsFixText"]
+    );
+    assert_eq!(
+        deciding(
+            DocumentAction::Replace,
+            STRANGER,
+            true,
+            Some(&changing(&["views"]))
+        ),
+        vec!["nobodyDividesByZero"]
+    );
+    assert!(deciding(
+        DocumentAction::Replace,
+        STRANGER,
+        true,
+        Some(&changing(&["text", "views"]))
+    )
+    .is_empty());
+    let moderation = ChangeSet {
+        fields: BTreeSet::new(),
+        moderator_fields_only: true,
+    };
+    assert!(deciding(DocumentAction::Replace, AUTHOR, true, Some(&moderation)).is_empty());
+    assert!(deciding(DocumentAction::Delete, STRANGER, true, None).is_empty());
+    assert_eq!(
+        deciding(DocumentAction::Delete, STRANGER, false, None),
+        vec!["authorDeletes"]
+    );
+}
+
+/// A decision tells its resolver, before it judges a `when`, the list elements the `contains`
+/// conditions of that `when` may look through in the document acted on, which the caller
+/// charges: every `contains` counts, the second here although the first decides. A rule
+/// whose role the actor does not hold has its `when` not judged, and nothing is told.
+#[test]
+fn should_tell_the_list_elements_a_when_may_look_through() {
+    let board = contract(json!({
+        "note": {
+            "type": "object",
+            "documentsMutable": true,
+            "properties": {
+                "text": { "type": "string", "maxLength": 100, "position": 0 },
+                "tags": {
+                    "type": "array",
+                    "maxItems": 8,
+                    "items": { "type": "string", "maxLength": 10 },
+                    "position": 1
+                }
+            },
+            "required": ["text", "tags"],
+            "additionalProperties": false,
+            "permissions": {
+                "membersCreateOpenNotes": {
+                    "roles": "@member",
+                    "actions": ["create"],
+                    "fields": ["*"],
+                    "when": {
+                        "anyOf": [
+                            { "contains": ["tags", { "const": "open" }] },
+                            { "contains": ["tags", { "const": "public" }] }
+                        ]
+                    }
+                }
+            }
+        }
+    }));
+    let permissions = board
+        .document_types()
+        .get("note")
+        .expect("the note type")
+        .permissions()
+        .expect("the note type declares permissions");
+    let note = |tags: &[&str]| {
+        properties(&[
+            ("text", "Hello".into()),
+            (
+                "tags",
+                Value::Array(tags.iter().map(|tag| Value::from(*tag)).collect()),
+            ),
+        ])
+    };
+
+    let mut resolver = Resolver::with_members();
+    assert_eq!(
+        Case::create(MEMBER, note(&["open", "new", "short"])).decide(permissions, &mut resolver),
+        permitted_by("membersCreateOpenNotes")
+    );
+    assert_eq!(resolver.list_elements_read, vec![6]);
+
+    // Refused by the `when`: told all the same, since it was judged
+    let mut resolver = Resolver::with_members();
+    assert_eq!(
+        Case::create(MEMBER, note(&["closed"])).decide(permissions, &mut resolver),
+        NOT_PERMITTED
+    );
+    assert_eq!(resolver.list_elements_read, vec![2]);
+
+    // Not a member: the `when` is not judged
+    let mut resolver = Resolver::with_members();
+    assert_eq!(
+        Case::create(STRANGER, note(&["open"])).decide(permissions, &mut resolver),
+        NOT_PERMITTED
+    );
+    assert_eq!(resolver.list_elements_read, Vec::<u64>::new());
 }
 
 /// A role two candidate rules name is resolved once per decision, and a `when` reading a total

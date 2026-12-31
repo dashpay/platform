@@ -435,7 +435,7 @@ extension PlatformWalletManager {
                         )
                         // Read only once the code says success: a failed drain
                         // hands out no evidence, and its outcome says the rest.
-                        let evidence = result.isSuccess ? try waitEvidence.read(waitResultJSON) : nil
+                        let evidence = result.isSuccess ? waitEvidence.read(waitResultJSON) : nil
                         return (drained, evidence)
                     }
                 }

@@ -9,7 +9,7 @@ use super::kind::{
     OperationKind, KIND_ADDRESS_CREDIT_WITHDRAWAL, KIND_ADDRESS_FUNDS_TRANSFER,
     KIND_IDENTITY_CREATE_FROM_ASSET_LOCK, KIND_IDENTITY_CREDIT_TRANSFER,
     KIND_IDENTITY_CREDIT_WITHDRAWAL, KIND_IDENTITY_TOP_UP_FROM_ADDRESSES,
-    KIND_SHIELD_FROM_IDENTITY,
+    KIND_SHIELD_FROM_ADDRESSES, KIND_SHIELD_FROM_IDENTITY,
 };
 use super::policy::ResumePolicy;
 use super::record::{OperationState, OperationSummary};
@@ -70,6 +70,11 @@ pub enum PendingOperationKind {
         /// The identity the credits are taken from.
         identity_id: Identifier,
     },
+    /// A shield of credits from Platform addresses into the shielded pool.
+    ShieldFromAddresses {
+        /// The Platform payment account the credits are taken from.
+        account_index: u32,
+    },
     /// A kind this build does not know, stored under this tag.
     Unknown {
         /// The stored tag of the kind.
@@ -94,6 +99,7 @@ impl PendingOperationKind {
             PendingOperationKind::AddressFundsTransfer { .. } => KIND_ADDRESS_FUNDS_TRANSFER,
             PendingOperationKind::AddressCreditWithdrawal { .. } => KIND_ADDRESS_CREDIT_WITHDRAWAL,
             PendingOperationKind::ShieldFromIdentity { .. } => KIND_SHIELD_FROM_IDENTITY,
+            PendingOperationKind::ShieldFromAddresses { .. } => KIND_SHIELD_FROM_ADDRESSES,
             PendingOperationKind::Unknown { tag } => *tag,
         }
     }
@@ -132,12 +138,12 @@ pub enum PendingOperationStatus {
     Unreadable,
 }
 
-/// The block result of an attempt that failed and paid for it.
+/// An attempt that failed in a block and paid for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FailedAttempt {
-    /// The height of the block.
+    /// The height it is known to have failed by.
     pub height: u64,
-    /// The code of the error.
+    /// The code of the error, 0 while it is not known.
     pub code: u32,
 }
 
@@ -220,6 +226,12 @@ impl PendingOperationInfo {
             Some(OperationKind::ShieldFromIdentity(shield)) => {
                 PendingOperationKind::ShieldFromIdentity {
                     identity_id: shield.identity_id,
+                }
+            }
+            #[cfg(feature = "shielded")]
+            Some(OperationKind::ShieldFromAddresses(shield)) => {
+                PendingOperationKind::ShieldFromAddresses {
+                    account_index: shield.account_index,
                 }
             }
             #[cfg(any(test, feature = "test-utils"))]

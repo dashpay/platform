@@ -14,9 +14,17 @@ use crate::version::fee::document_validation::FeeDocumentValidationVersion;
 /// A name of 63 bytes against `^[a-zA-Z0-9][a-zA-Z0-9-]{0,61}[a-zA-Z0-9]$` (63 steps and 63
 /// classes, 1,108 credits a byte) is charged 70,912 credits, against the 6,750 credits of
 /// archive fee for each byte of its transition.
+///
+/// A list element a rule looks through costs what one a `where` entry reads costs
+/// (`where_list_credits_per_element` of the `document_reference` group). Measured the same
+/// way, 16 rules of ten `contains` each over 1,024 elements took 1.1 to 2.9 nanoseconds an
+/// element for identifiers and strings, and 29 for the slowest form an element may be held
+/// in, an identifier written as a list of 32 integers that differs from the one looked for
+/// in its last byte. A rule looking for a member among 100 is charged 10,000 credits.
 pub const FEE_DOCUMENT_VALIDATION_VERSION1: FeeDocumentValidationVersion =
     FeeDocumentValidationVersion {
         pattern_match_credits_per_text_byte: 100,
         pattern_match_credits_per_step_byte: 8,
         pattern_match_credits_per_class_byte: 8,
+        rule_list_credits_per_element: 100,
     };

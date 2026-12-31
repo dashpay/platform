@@ -17,11 +17,16 @@ import {
   contactCodeUsername,
   resolveName,
   sendContactRequestFromQr,
+  sendContactRequestFromQrWithWaitResult,
   sendKeyExchangeContactRequestFromCode,
+  sendKeyExchangeContactRequestFromCodeWithWaitResult,
 } from '@dashevo/react-native-sdk';
 import type {
   ContactRequestIntent,
+  ContactRequestResult,
+  KeyExchangeRequestFromCode,
   SendKeyExchangeContactRequestFromCodeArgs,
+  WalletWriteResult,
 } from '@dashevo/react-native-sdk';
 import { Action } from '../../components/Action';
 import {
@@ -83,6 +88,35 @@ export function AddFromQrScreen() {
     identityId,
     contactId: idAsHex(ownerId),
   });
+
+  /** The request from the code to recipientId, as the tracker records it. */
+  const fromCodeRequest = () => ({
+    pair: {
+      managerId,
+      walletId,
+      identityId,
+      contactId: recipientId,
+    },
+    kind: 'first' as const,
+    contactName: idInText(recipientId),
+  });
+  /** The send from the code's arguments, from the fields below. */
+  const fromCodeArgs = () =>
+    withoutOmitted<SendKeyExchangeContactRequestFromCodeArgs>({
+      account: requiredNumberArg(account),
+      senderId: identityId,
+      recipientId,
+      code: uri,
+    });
+  /** What the output says of a send from the code. */
+  const fromCodeNote = (sent: KeyExchangeRequestFromCode | null | undefined) => {
+    const end = endOfSendFromCode(sent);
+    return end.kind === 'sent'
+      ? sentFromCodeMessage(end)
+      : end.kind === 'alreadySent'
+      ? alreadySentMessage('first')
+      : null;
+  };
 
   const readCode = async () => {
     const text = uri.trim();
@@ -211,43 +245,44 @@ export function AddFromQrScreen() {
         {address.field}
       </Action>
       <Action
+        call="sendContactRequestFromQrWithWaitResult"
+        note="The same older request to the owner of the code above, once Read the code above found whose it is, returning the result as value beside the evidence of its wait (one step, dashpay_contact_request). A request this call found on Platform has it absent with earlierResultAdopted; one the wallet tracked as sent already has no steps, which never says that nothing was sent. Press one of the two."
+        noteOf={(written: WalletWriteResult<ContactRequestResult> | undefined) => olderSendNote(written?.value)}
+        run={() =>
+          read?.kind === 'read'
+            ? contactRequests.track(
+                { kind: 'older', pair: pairWith(read.ownerId) },
+                () =>
+                  sendContactRequestFromQrWithWaitResult(
+                    managerId,
+                    walletId,
+                    identityId,
+                    uri,
+                    olderIntent,
+                    address.arg,
+                  ),
+              )
+            : // What runs to its owner, or waits, is not known before.
+              Promise.reject(new Error(READ_CODE_FIRST_MESSAGE))
+        }
+      />
+      <Action
         call="sendKeyExchangeContactRequestFromCode"
         pays
         note="Uses managerId, walletId, identityId (senderId) and the code above. recipientId is the owner of the code that you agreed to. Paid from the shielded account; takes a minute or two and goes on when this screen is left. One already sent through a key exchange is found, and nothing is paid then."
         run={() =>
           contactRequests.track(
-            {
-              pair: {
-                managerId,
-                walletId,
-                identityId,
-                contactId: recipientId,
-              },
-              kind: 'first',
-              contactName: idInText(recipientId),
-            },
+            fromCodeRequest(),
             () =>
               sendKeyExchangeContactRequestFromCode(
                 managerId,
                 walletId,
-                withoutOmitted<SendKeyExchangeContactRequestFromCodeArgs>({
-                  account: requiredNumberArg(account),
-                  senderId: identityId,
-                  recipientId,
-                  code: uri,
-                }),
+                fromCodeArgs(),
               ),
             endOfSendFromCode,
           )
         }
-        noteOf={sent => {
-          const end = endOfSendFromCode(sent);
-          return end.kind === 'sent'
-            ? sentFromCodeMessage(end)
-            : end.kind === 'alreadySent'
-            ? alreadySentMessage('first')
-            : null;
-        }}
+        noteOf={fromCodeNote}
       >
         <TextField
           testID="sendKeyExchangeContactRequestFromCode-account-input"
@@ -262,6 +297,26 @@ export function AddFromQrScreen() {
           onChangeText={setRecipientId}
         />
       </Action>
+      <Action
+        call="sendKeyExchangeContactRequestFromCodeWithWaitResult"
+        pays
+        note="The same request from the code above to recipientId, with the fields above, returning what the plain call returns as value beside the evidence of its wait: one step, dashpay_key_exchange_contact_request, holding a wait for sent, which this call paid for; no steps for alreadySent, which never says that nothing was sent. Never earlierResultAdopted. Press one of the two. A maybeSent rejection may be on chain: start no other write for it, as a shielded sync that does not show it proves nothing."
+        run={() =>
+          contactRequests.track(
+            fromCodeRequest(),
+            () =>
+              sendKeyExchangeContactRequestFromCodeWithWaitResult(
+                managerId,
+                walletId,
+                fromCodeArgs(),
+              ),
+            written => endOfSendFromCode(written.value),
+          )
+        }
+        noteOf={(written: WalletWriteResult<KeyExchangeRequestFromCode> | undefined) =>
+          fromCodeNote(written?.value)
+        }
+      />
     </>
   );
 }

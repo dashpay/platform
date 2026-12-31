@@ -7,7 +7,7 @@ use crate::execution::validation::state_transition::authorization::{
     ExecutionInput, TransitionForm,
 };
 use crate::execution::validation::state_transition::batch::{
-    attach_group_digest, charge_pattern_matching, transform_batch,
+    attach_group_digest, charge_pattern_matching, charge_rule_list_reads, transform_batch,
 };
 use crate::execution::validation::state_transition::processor::advanced_structure_with_state::StateTransitionStructureKnownInStateValidationV0;
 use crate::execution::validation::state_transition::ValidationMode;
@@ -116,6 +116,9 @@ impl BatchItemView {
                     {
                         return Ok(ConsensusValidationResult::new_with_error(error));
                     }
+                    // Nor for the list elements the rules judging its documents look
+                    // through, which a block will too.
+                    charge_rule_list_reads(batch, context, platform_version)?;
                     if let Err(error) = batch.validate_action_fee_agreements()? {
                         return Ok(ConsensusValidationResult::new_with_error(error));
                     }

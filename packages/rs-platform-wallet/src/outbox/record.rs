@@ -25,9 +25,10 @@ use super::kind::{AddressTopUp, OperationKind};
 use super::policy::MAX_ATTEMPTS;
 use crate::wallet::platform_wallet::WalletId;
 
-/// The code of an [`OperationState::FailedPaid`] that proved state showed
-/// without the block that holds the error. No error has the code 0, which is
-/// that of a transition that executed.
+/// The code of an [`OperationState::FailedPaid`] or an
+/// [`OperationState::AttemptFailedPaid`] that proved state showed without the
+/// block that holds the error. No error has the code 0, which is that of a
+/// transition that executed.
 pub const PAID_FAILURE_CODE_NOT_KNOWN: u32 = 0;
 
 /// The id of a pending operation, minted by the store that keeps it.
@@ -240,14 +241,16 @@ pub enum OperationState {
     Recorded,
     /// A dispatch was claimed: it may execute, and must be resolved.
     Dispatched,
-    /// It was signed more than once, a proved block holds one of the
-    /// attempts with an error it paid for, and another attempt may still
-    /// execute. Nothing of it is sent any more, so that it does not pay
+    /// It was signed more than once, one of the attempts is proved to have
+    /// failed in a block with an error it paid for, and another attempt may
+    /// still execute. Nothing of it is sent any more, so that it does not pay
     /// again, and its outcome is still looked for.
     AttemptFailedPaid {
-        /// The height of the block.
+        /// The height of the block, or of a later one when proved state
+        /// showed the failure and not the block itself.
         height: u64,
-        /// The code of the error.
+        /// The code of the error, or [`PAID_FAILURE_CODE_NOT_KNOWN`] until a
+        /// block result gives it.
         code: u32,
     },
     /// It executed.
@@ -740,7 +743,9 @@ impl PendingOperation {
     /// [`OperationState::AttemptFailedPaid`] is set the same way and is not
     /// final: a later outcome replaces it. It is taken only while another
     /// attempt may still execute; an operation of which none may has
-    /// [`OperationState::FailedPaid`] as its outcome.
+    /// [`OperationState::FailedPaid`] as its outcome. The first failure found
+    /// is the one kept. Only one that proved state showed without its code
+    /// ([`PAID_FAILURE_CODE_NOT_KNOWN`]) gives way to one that has it.
     pub fn set_outcome(&mut self, outcome: OperationState) -> Result<(), NotAllowed> {
         match outcome {
             OperationState::Recorded | OperationState::Dispatched => {
@@ -762,9 +767,16 @@ impl PendingOperation {
         if !self.state.is_unresolved() {
             return Err(self.refuse("setting an outcome"));
         }
-        if matches!(outcome, OperationState::AttemptFailedPaid { .. }) {
-            // The first failure found is the one kept.
-            if self.state != OperationState::Dispatched {
+        if let OperationState::AttemptFailedPaid { code, .. } = outcome {
+            let gives_the_code = code != PAID_FAILURE_CODE_NOT_KNOWN
+                && matches!(
+                    self.state,
+                    OperationState::AttemptFailedPaid {
+                        code: PAID_FAILURE_CODE_NOT_KNOWN,
+                        ..
+                    }
+                );
+            if self.state != OperationState::Dispatched && !gives_the_code {
                 return Err(self.refuse("setting another attempt's paid failure"));
             }
             if !self.outlives_paid_failure() {

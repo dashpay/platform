@@ -99,6 +99,29 @@ test.each(['sendContactRequest', 'sendPrivateContactRequest'])(
   },
 );
 
+test('the public send with its evidence sends the same arguments and says a request found on Platform was sent before', async () => {
+  const written = {
+    value: { outcome: 'alreadySent', missingShieldedAddress: null },
+    evidence: {
+      kind: 'available',
+      steps: [{ step: 'dashpay_contact_request', wait: { kind: 'absent', reason: { type: 'earlierResultAdopted' } } }],
+    },
+  };
+  nativeModule.sendContactRequestWithWaitResult.mockResolvedValueOnce(written);
+  await type('sendContactRequest-recipientId-input', 'r');
+  await type('sendContactRequest-accountLabel-input', 'Main');
+  await press('sendContactRequestWithWaitResult-button');
+
+  // The same arguments as the plain send, from the fields they share.
+  expect(nativeCalls()).toStrictEqual({
+    sendContactRequestWithWaitResult: [['m', 'w', { senderId: 'i', recipientId: 'r', intent: 'first', accountLabel: 'Main' }]],
+  });
+  expect(output('sendContactRequestWithWaitResult')).toMatchObject({
+    value: written,
+    note: 'This contact already has your request. Nothing new was sent, and nothing was paid.',
+  });
+});
+
 test('the older sends and accepts leave the shielded address out where the user says so', async () => {
   const leaveOut = 'leaveOut';
   await type('sendContactRequest-recipientId-input', 'r');
@@ -291,5 +314,49 @@ test('accepting a request the wallet does not hold shows the bridge error raw', 
       platformRefusal: false,
       message: 'no incoming contact request from s',
     },
+  });
+});
+
+test('the private send with its evidence sends the same arguments and says a request found on Platform was sent before', async () => {
+  const written = {
+    value: { outcome: 'alreadySent', missingShieldedAddress: null },
+    evidence: {
+      kind: 'available',
+      steps: [{ step: 'dashpay_contact_request', wait: { kind: 'absent', reason: { type: 'earlierResultAdopted' } } }],
+    },
+  };
+  nativeModule.sendPrivateContactRequestWithWaitResult.mockResolvedValueOnce(written);
+  await type('sendPrivateContactRequest-account-input', '0');
+  await type('sendPrivateContactRequest-recipientId-input', 'r');
+  await type('sendPrivateContactRequest-accountLabel-input', 'Main');
+  await press('sendPrivateContactRequestWithWaitResult-button');
+
+  // The same arguments as the plain send, from the fields they share.
+  expect(nativeCalls()).toStrictEqual({
+    sendPrivateContactRequestWithWaitResult: [
+      ['m', 'w', { account: 0, senderId: 'i', recipientId: 'r', intent: 'first', accountLabel: 'Main' }],
+    ],
+  });
+  expect(output('sendPrivateContactRequestWithWaitResult')).toMatchObject({
+    value: written,
+    note: 'This contact already has your request. Nothing new was sent, and nothing was paid.',
+  });
+});
+
+test('the send through a key exchange with its evidence sends the same arguments, and no steps for one sent before', async () => {
+  const written = { value: 'alreadySent', evidence: { kind: 'available', steps: [] } };
+  nativeModule.sendKeyExchangeContactRequestWithWaitResult.mockResolvedValueOnce(written);
+  await type('sendKeyExchangeContactRequest-recipientId-input', 'r');
+  await type('sendKeyExchangeContactRequest-accountLabel-input', 'Main');
+  await press('sendKeyExchangeContactRequestWithWaitResult-button');
+
+  expect(nativeCalls()).toStrictEqual({
+    sendKeyExchangeContactRequestWithWaitResult: [
+      ['m', 'w', { account: 0, senderId: 'i', recipientId: 'r', intent: 'first', accountLabel: 'Main' }],
+    ],
+  });
+  expect(output('sendKeyExchangeContactRequestWithWaitResult')).toMatchObject({
+    value: written,
+    note: 'This contact already has your request. Nothing new was sent, and nothing was paid.',
   });
 });

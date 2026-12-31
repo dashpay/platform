@@ -11,7 +11,7 @@ import org.junit.Assert.assertThrows
 import org.junit.Test
 
 /**
- * The numbers `KeyExchangesNative.sendContactRequest` takes and returns, against the
+ * The numbers `KeyExchangesNative.sendContactRequestV2` takes and returns, against the
  * `KEY_EXCHANGE_REQUEST_*` constants in `rs-platform-wallet-ffi/src/key_exchange_contact_requests.rs`.
  */
 class KeyExchangeContactRequestResultTest {

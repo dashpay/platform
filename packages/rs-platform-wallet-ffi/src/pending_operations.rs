@@ -115,11 +115,12 @@ pub struct PendingOperationFFI {
     pub status: PendingOperationStatusFFI,
     /// The height of `Landed`, `FailedPaid` and `Unattributed`. Of a
     /// `Dispatched` operation one of whose attempts failed and was paid for,
-    /// the height of the block that holds that attempt. 0 otherwise.
+    /// the height that attempt is known to have failed by. 0 otherwise.
     pub height: u64,
     /// The error code of `FailedPaid`, or of the failed attempt of a
-    /// `Dispatched` operation. 0 otherwise, and for a `FailedPaid` that the
-    /// state of the asset lock proves: its code is not known.
+    /// `Dispatched` operation. 0 otherwise, and for a failure that the state
+    /// of the asset lock proves: its code is not known. Of a `Dispatched`
+    /// operation a non-zero `height` then shows that an attempt failed.
     pub error_code: u32,
     /// Whether it still holds what it reserved: while it does, the same
     /// operation and any spend from its inputs are refused.
@@ -188,8 +189,10 @@ impl From<&PendingOperationInfo> for PendingOperationFFI {
                 identity_id.to_buffer(),
                 [0; 32],
             ),
-            // A registration paid by an asset lock has no value of its own here yet.
+            // A registration paid by an asset lock and a shield from Platform addresses have no
+            // value of their own here yet.
             kind @ (PendingOperationKind::IdentityCreateFromAssetLock { .. }
+            | PendingOperationKind::ShieldFromAddresses { .. }
             | PendingOperationKind::Unknown { .. }) => (
                 PendingOperationKindFFI::Unknown,
                 kind.stored_tag(),
@@ -607,18 +610,19 @@ mod tests {
     }
 
     #[test]
-    fn should_carry_a_registration_paid_by_an_asset_lock_as_unknown_with_its_tag() {
+    fn should_carry_a_kind_with_no_value_of_its_own_as_unknown_with_its_tag() {
         let registration = PendingOperationKind::IdentityCreateFromAssetLock {
             identity_id: Identifier::from([8; 32]),
         };
+        let shield = PendingOperationKind::ShieldFromAddresses { account_index: 2 };
+        for (kind, tag) in [(registration, 3), (shield, 21)] {
+            let row = PendingOperationFFI::from(&info(kind, PendingOperationStatus::Dispatched));
 
-        let row =
-            PendingOperationFFI::from(&info(registration, PendingOperationStatus::Dispatched));
-
-        assert_eq!(row.kind, PendingOperationKindFFI::Unknown);
-        assert_eq!(row.kind_tag, 3);
-        assert_eq!(row.identity_id, [0; 32]);
-        assert!(row.can_abandon);
+            assert_eq!(row.kind, PendingOperationKindFFI::Unknown);
+            assert_eq!(row.kind_tag, tag);
+            assert_eq!(row.identity_id, [0; 32]);
+            assert!(row.can_abandon);
+        }
     }
 
     #[test]

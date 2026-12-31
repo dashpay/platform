@@ -208,6 +208,10 @@ final class WalletWriteEvidenceTests: XCTestCase {
         ("dashpay_contact_info_replace", .dashpayContactInfoReplace),
         ("dashpay_profile_create", .dashpayProfileCreate),
         ("dashpay_profile_replace", .dashpayProfileReplace),
+        ("dashpay_private_contact_request", .dashpayPrivateContactRequest),
+        ("dashpay_key_exchange_contact_request", .dashpayKeyExchangeContactRequest),
+        ("key_exchange", .keyExchange),
+        ("private_document_create", .privateDocumentCreate),
     ]
 
     func testShouldReadEveryStepNameRustWritesAsItsOwnCase() throws {

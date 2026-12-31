@@ -130,9 +130,10 @@ pub(crate) enum Resolution {
     /// [`OperationState::AttemptFailedPaid`]: nothing of it is sent any more,
     /// and a later resolution asks the same again.
     AttemptFailedPaid {
-        /// The height of the block that holds the failed attempt.
+        /// The height of the block that holds the failed attempt, or of a
+        /// later one.
         height: u64,
-        /// The code of its error.
+        /// The code of its error, or [`PAID_FAILURE_CODE_NOT_KNOWN`].
         code: u32,
     },
     /// Its inputs are consumed, so it can no longer execute, and nothing
@@ -210,11 +211,30 @@ enum Finding {
     NotYetAttributed { consumed_by_height: u64 },
 }
 
-/// The proved block result of an attempt that failed and paid for it.
+/// What is proved of an attempt that failed and paid for it: its block
+/// result, or what state shows of it
+/// ([`Self::shown_by_state`]).
 #[derive(Clone, Copy)]
 struct PaidFailure {
     height: u64,
     code: u32,
+}
+
+impl PaidFailure {
+    /// A failure that the operation's handler found by `by_height`, without
+    /// the block that holds it.
+    fn shown_by_state(by_height: u64) -> Self {
+        Self {
+            height: by_height,
+            code: PAID_FAILURE_CODE_NOT_KNOWN,
+        }
+    }
+
+    /// The failure as the outcome of the whole operation.
+    fn outcome(self) -> OperationState {
+        let Self { height, code } = self;
+        OperationState::FailedPaid { height, code }
+    }
 }
 
 /// What the lookups by hash showed of an operation's attempts.
@@ -531,7 +551,8 @@ impl Outbox {
                 | Attribution::Unknown
                 | Attribution::InputConsumed { .. }
                 | Attribution::ReadBehind
-                | Attribution::FailedPaid { .. } => {}
+                | Attribution::FailedPaid { .. }
+                | Attribution::AttemptFailedPaid { .. } => {}
             }
         }
 
@@ -548,10 +569,10 @@ impl Outbox {
                 lookups,
             } => (failed, without_result, lookups),
         };
-        let Some(failure @ PaidFailure { height, code }) = failed else {
-            return self.judge(source, context, record, lookups).await;
+        let Some(failure) = failed else {
+            let found = self.judge(source, context, record, lookups).await?;
+            return self.note_failure_shown_by_state(record, found);
         };
-        let failed_paid = OperationState::FailedPaid { height, code };
         // An attempt that was handed to no node (the process stopped before
         // its first dispatch) is in no block, and the stored failure keeps it
         // from being sent.
@@ -560,7 +581,7 @@ impl Outbox {
                 attempt.dispatch != DispatchState::NotYet && without_result.contains(&attempt.hash)
             });
         if !another_may_execute {
-            return Ok(Finding::Outcome(failed_paid));
+            return Ok(Finding::Outcome(failure.outcome()));
         }
         Ok(match self.judge(source, context, record, lookups).await? {
             // No attempt executed and none can: what is known of the
@@ -568,11 +589,13 @@ impl Outbox {
             // gives.
             Finding::Outcome(
                 OperationState::CannotLand { .. } | OperationState::FailedPaid { .. },
-            ) => Finding::Outcome(failed_paid),
-            Finding::StillPossible => Finding::AttemptFailedPaid(failure),
-            found @ (Finding::Outcome(_)
-            | Finding::AttemptFailedPaid(_)
-            | Finding::NotYetAttributed { .. }) => found,
+            ) => Finding::Outcome(failure.outcome()),
+            // The failure kept is the one that is stored, or whose block
+            // result was just read: state shows no more of it.
+            Finding::StillPossible | Finding::AttemptFailedPaid(_) => {
+                Finding::AttemptFailedPaid(failure)
+            }
+            found @ (Finding::Outcome(_) | Finding::NotYetAttributed { .. }) => found,
         })
     }
 
@@ -598,7 +621,8 @@ impl Outbox {
         record: &mut PendingOperation,
     ) -> Result<Receipts, ResolveError> {
         // The failure an earlier look stored is the one reported, and it
-        // stands though its lookup gives no answer now.
+        // stands though its lookup gives no answer now. One stored without
+        // its code gives way to the first that a block result shows.
         let mut failed = match record.state {
             OperationState::AttemptFailedPaid { height, code } => {
                 Some(PaidFailure { height, code })
@@ -625,7 +649,7 @@ impl Outbox {
             }
             match source.receipt(&raw).await {
                 Ok(Some(receipt)) if receipt.proved_included_paid() => {
-                    if failed.is_none() {
+                    if failed.is_none_or(|stored| stored.code == PAID_FAILURE_CODE_NOT_KNOWN) {
                         let failure = PaidFailure {
                             height: receipt.block_height,
                             code: receipt.code,
@@ -661,6 +685,48 @@ impl Outbox {
             without_result,
             lookups,
         })
+    }
+
+    /// `found`, which the reads of state gave for `record`, with a paid
+    /// failure of an attempt in it stored as one a block result shows is
+    /// ([`Self::note_paid_failure`]).
+    fn note_failure_shown_by_state(
+        &self,
+        record: &mut PendingOperation,
+        found: Finding,
+    ) -> Result<Finding, ResolveError> {
+        let sent = |record: &PendingOperation| {
+            let attempts = record.attempts.iter();
+            attempts
+                .filter(|attempt| attempt.dispatch != DispatchState::NotYet)
+                .count()
+        };
+        match found {
+            Finding::AttemptFailedPaid(failure) if record.outlives_paid_failure() => {
+                self.note_paid_failure(record, failure)?;
+                Ok(Finding::AttemptFailedPaid(failure))
+            }
+            // Nothing is left for another attempt to spend.
+            Finding::AttemptFailedPaid(failure) => Ok(Finding::Outcome(failure.outcome())),
+            // Every attempt that was sent failed. One that was handed to no
+            // node could be sent until the failure is stored: judged by the
+            // record as it is then.
+            Finding::Outcome(OperationState::FailedPaid { height, code })
+                if sent(record) < record.attempts.len() =>
+            {
+                let failure = PaidFailure { height, code };
+                let judged = sent(record);
+                self.note_paid_failure(record, failure)?;
+                Ok(if sent(record) == judged {
+                    Finding::Outcome(failure.outcome())
+                } else {
+                    Finding::AttemptFailedPaid(failure)
+                })
+            }
+            found @ (Finding::Outcome(_)
+            | Finding::StillPossible
+            | Finding::NotYetAttributed { .. }) => Ok(found),
+        }
     }
 
     /// Store that an attempt of `record` failed and paid for it, when another
@@ -728,9 +794,15 @@ impl Outbox {
                     Attribution::NotLanded => OperationState::CannotLand {
                         reason: CannotLandReason::EffectAbsent,
                     },
-                    Attribution::FailedPaid { by_height } => failed_paid_by(by_height),
-                    // The engine's own read already gave the height.
-                    Attribution::Unknown | Attribution::InputConsumed { .. } => {
+                    Attribution::FailedPaid { by_height } => {
+                        PaidFailure::shown_by_state(by_height).outcome()
+                    }
+                    // The engine's own read already gave the height. Consumed
+                    // inputs leave no attempt that may still execute, and a
+                    // failure of one does not show what consumed them.
+                    Attribution::Unknown
+                    | Attribution::InputConsumed { .. }
+                    | Attribution::AttemptFailedPaid { .. } => {
                         return Ok(self.consumed_unattributed(record, consumed_by_height, lookups))
                     }
                     // The handler looked at state from before the block that
@@ -751,7 +823,14 @@ impl Outbox {
                     Attribution::NotLanded => OperationState::CannotLand {
                         reason: CannotLandReason::EffectAbsent,
                     },
-                    Attribution::FailedPaid { by_height } => failed_paid_by(by_height),
+                    Attribution::FailedPaid { by_height } => {
+                        PaidFailure::shown_by_state(by_height).outcome()
+                    }
+                    Attribution::AttemptFailedPaid { by_height } => {
+                        return Ok(Finding::AttemptFailedPaid(PaidFailure::shown_by_state(
+                            by_height,
+                        )))
+                    }
                     // Nothing shows the input consumed, and a read that was
                     // behind shows as little as one that could not tell.
                     Attribution::Unknown | Attribution::ReadBehind => {
@@ -801,15 +880,6 @@ impl Outbox {
                 Finding::NotYetAttributed { consumed_by_height }
             }
         }
-    }
-}
-
-/// The outcome of an operation whose handler found, without the block, that it
-/// failed and paid for it by `height`.
-fn failed_paid_by(height: u64) -> OperationState {
-    OperationState::FailedPaid {
-        height,
-        code: PAID_FAILURE_CODE_NOT_KNOWN,
     }
 }
 

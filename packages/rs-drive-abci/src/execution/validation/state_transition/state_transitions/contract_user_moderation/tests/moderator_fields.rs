@@ -2006,3 +2006,96 @@ async fn should_not_hold_a_moderators_change_to_the_pattern_match_limit_at_proto
     // The text alone would be charged 132,000,000 credits
     assert!(fee_result.processing_fee < 50_000_000);
 }
+
+/// A docket whose two lists of labels only moderators write, and whose rule looks through
+/// `ruled` once, and never through `free`.
+fn docket_schema() -> Value {
+    let labels = |position: u32| {
+        platform_value!({
+            "type": "array",
+            "maxItems": 64,
+            "items": { "type": "string", "maxLength": 4 },
+            "position": position,
+        })
+    };
+    platform_value!({
+        "type": "object",
+        "moderatorAbilities": { "changeFields": ["ruled", "free"] },
+        "properties": {
+            "title": { "type": "string", "minLength": 1, "maxLength": 50, "position": 0 },
+            "ruled": labels(1),
+            "free": labels(2),
+        },
+        "required": ["title"],
+        "propertyConstraints": {
+            "plain": { "not": { "contains": ["ruled", { "const": "used" }] } }
+        },
+        "additionalProperties": false,
+    })
+}
+
+/// What a moderator's change of a new docket to lists of these many labels is charged.
+async fn docket_change_fees(
+    platform_version: &PlatformVersion,
+    ruled: usize,
+    free: usize,
+) -> FeeResult {
+    const DOCKET: &str = "docket";
+    let setup = Setup::new_at_with(
+        Some(moderators_without_lists()),
+        platform_version,
+        |contract| add_document_type(contract, DOCKET, docket_schema()),
+    )
+    .await;
+    let transaction = setup.platform.drive.grove.start_transaction();
+    let (docket, create) = setup
+        .create_document_of_type_with(&setup.user, DOCKET, |document| {
+            document.properties_mut().clear();
+            document.set("title", Value::Text("first".to_string()));
+        })
+        .await;
+    assert_success(&setup.process(&create, &transaction));
+    let labels = |count: usize| {
+        Value::Array(
+            (0..count)
+                .map(|label| Value::Text(format!("{label:04}")))
+                .collect(),
+        )
+    };
+    let change = setup
+        .moderate(
+            &setup.moderator,
+            change_action(
+                DOCKET,
+                docket.id(),
+                platform_value!({ "ruled": labels(ruled), "free": labels(free) }),
+            ),
+        )
+        .await;
+    match setup.process(&change, &transaction) {
+        StateTransitionExecutionResult::SuccessfulExecution { fee_result, .. } => fee_result,
+        other => panic!("expected a successful execution, got {other:?}"),
+    }
+}
+
+/// A moderator's change is charged for the list elements the rules reading what it changes look
+/// through: two changes writing the same two lists the other way round differ by the elements
+/// of the list the rule looks in, once. Nothing is charged at protocol version 15.
+#[tokio::test]
+async fn should_charge_a_moderators_change_for_the_list_elements_its_rules_look_through() {
+    let latest = PlatformVersion::latest();
+    let element = latest
+        .fee_version
+        .document_validation
+        .rule_list_credits_per_element;
+    let ruled = docket_change_fees(latest, 60, 3).await;
+    let free = docket_change_fees(latest, 3, 60).await;
+    assert_eq!(ruled.storage_fee, free.storage_fee);
+    assert_eq!(ruled.processing_fee - free.processing_fee, 57 * element);
+
+    let version_15 = PlatformVersion::get(15).expect("expected protocol version 15");
+    assert_eq!(
+        docket_change_fees(version_15, 60, 3).await,
+        docket_change_fees(version_15, 3, 60).await
+    );
+}

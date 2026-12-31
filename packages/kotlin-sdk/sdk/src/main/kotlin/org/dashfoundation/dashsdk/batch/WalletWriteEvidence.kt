@@ -88,15 +88,17 @@ sealed interface WalletWriteEvidenceResult {
 
     /**
      * No evidence reached the SDK. Rust writes it for every successful write, so this is a bug
-     * on the Rust side, which logs it, or a JVM that could not hold its text.
+     * on the Rust side, which logs it, or a JVM that could not hold its text. A typed write's
+     * [WaitEvidenceResult] gives the same reason.
      */
-    data object NotWritten : WalletWriteEvidenceResult
+    data object NotWritten : WalletWriteEvidenceResult, WaitEvidenceResult
 
     /**
      * The call wrote evidence this SDK version cannot read: not the object the contract
-     * describes. [reason] says what did not read.
+     * describes. [reason] says what did not read. A typed write's [WaitEvidenceResult] gives the
+     * same reason.
      */
-    data class Unreadable(val reason: String) : WalletWriteEvidenceResult
+    data class Unreadable(val reason: String) : WalletWriteEvidenceResult, WaitEvidenceResult
 }
 
 /** One state transition of a wallet write and what the call knows of the wait for it. */
@@ -109,23 +111,33 @@ data class StepEvidence(val step: WriteStep, val wait: StepWait)
  * the shielded pool is the exception, with one `shield_from_asset_lock` step per batch (below). A
  * name this SDK version does not know is [Other], kept as it was written.
  *
+ * Steps are added with each wallet version, and each SDK version names the ones it knows, so a new
+ * SDK version can add objects to this interface. Match a step with an `else` branch: [Other] covers
+ * a name this SDK version does not know, not the named steps a later SDK version adds, so a `when`
+ * that lists every step stops compiling when one is added.
+ *
  * This SDK knows the steps of the writes it has forms for: those of the identity credit writes,
  * the document writes, the token writes, the data contract writes, the contract fee claim, the
  * app transition, the identity key updates, the DPNS registration, marketplace and give-up, the
  * proposal writes, contract moderation, the masternode vote and withdrawals, the fee share
  * writes, the Platform address writes (transfers, withdrawals and fundings from an asset lock),
  * the shielded spends and shields, the writes of a token's shielded pool, the shielded writes
- * that hold an asset lock, and the DashPay writes that publish a document or claim an invitation.
- * A step of a write this SDK has no form for yet, or one a later wallet adds, reads as [Other]. [Other] is an ordinary result, not an error: the step's wait or reason
- * is read in full beside it.
+ * that hold an asset lock, the DashPay writes that publish a document or claim an invitation,
+ * and the DashPay writes paid from the shielded pool (the private contact requests and their
+ * accepts, the requests through a key exchange and their accept, and the private document
+ * entry). A step of a write this SDK has no form for yet, or one a later wallet adds, reads as
+ * [Other]. [Other] is an ordinary result, not an error: the step's wait or reason is read in full
+ * beside it.
  *
  * Several writes share a step name: the DPNS marketplace and the proposal writes are document
  * writes and name their steps as those do (`document_set_price`, `document_create`, ...), the six
  * moderation writes all name `contract_user_moderation`, a masternode withdrawal names
  * `identity_credit_withdrawal`, a shielded tip names `shielded_transfer`, and the fundings of the
  * shielded pool from an asset lock (a funding, its resume, a wallet drain) all name
- * `shield_from_asset_lock`. A DashPay accept names its reply's step, `dashpay_contact_request`,
- * and an invitation claim `identity_create`. A write made of more than one step (a DPNS
+ * `shield_from_asset_lock`. A DashPay accept names its reply's step (`dashpay_contact_request`,
+ * `dashpay_private_contact_request` or `dashpay_key_exchange_contact_request`), and an invitation
+ * claim `identity_create`. A private send or reply that a public request answered names
+ * `dashpay_contact_request`, as a public send does. A write made of more than one step (a DPNS
  * registration) lists them in the order they were sent; look a step up by name
  * ([WalletWriteEvidence.waitEvidenceFor]), never by position, because a step may be absent or
  * missing.
@@ -490,6 +502,35 @@ sealed interface WriteStep {
         override val name: String get() = "dashpay_profile_replace"
     }
 
+    /**
+     * The private document create, paid from the shielded pool, that appends a private DashPay
+     * contact request: a request to an identity, or the reply that accepts its request.
+     */
+    data object DashPayPrivateContactRequest : WriteStep {
+        override val name: String get() = "dashpay_private_contact_request"
+    }
+
+    /**
+     * The private document create, paid from the shielded pool, that appends a DashPay contact
+     * request through a key exchange, with the key exchange where the request starts one.
+     */
+    data object DashPayKeyExchangeContactRequest : WriteStep {
+        override val name: String get() = "dashpay_key_exchange_contact_request"
+    }
+
+    /** The private document create, paid from the shielded pool, that appends a key exchange. */
+    data object KeyExchange : WriteStep {
+        override val name: String get() = "key_exchange"
+    }
+
+    /**
+     * The private document create, paid from the shielded pool, that appends an entry to a
+     * contract's private document type.
+     */
+    data object PrivateDocumentCreate : WriteStep {
+        override val name: String get() = "private_document_create"
+    }
+
     /** A step this SDK version does not know, by the name Rust wrote. */
     data class Other(override val name: String) : WriteStep
 
@@ -563,6 +604,10 @@ sealed interface WriteStep {
             DashPayContactInfoReplace,
             DashPayProfileCreate,
             DashPayProfileReplace,
+            DashPayPrivateContactRequest,
+            DashPayKeyExchangeContactRequest,
+            KeyExchange,
+            PrivateDocumentCreate,
         ).associateBy { it.name }
 
         /** The names of the steps this version knows. */

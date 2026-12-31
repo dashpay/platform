@@ -260,12 +260,17 @@ extension SDK {
 
     /// ``castDecisionProposalVote(proposalId:choice:proTxHash:votingPrivateKey:)``
     /// with the evidence of its wait: what Rust verified about the vote.
+    ///
+    /// - Returns: The evidence of its wait (`.success`), or the reason there
+    ///   is none: `.notWritten` when the call wrote none, `.unreadable` when
+    ///   this SDK could not read it. Either way the write succeeded.
+    /// - Throws: What the plain method throws.
     public nonisolated func castDecisionProposalVoteWithWaitResult(
         proposalId: String,
         choice: YesNoAbstainVoteChoice,
         proTxHash: Data,
         votingPrivateKey: Data
-    ) async throws -> WaitEvidence {
+    ) async throws -> Result<WaitEvidence, WaitEvidenceError> {
         try await castDecisionProposalVote(
             proposalId: proposalId, choice: choice, proTxHash: proTxHash,
             votingPrivateKey: votingPrivateKey, waitEvidence: .keep)
@@ -312,7 +317,7 @@ extension SDK {
             }
             // No data on success.
             _ = try DecisionProposalFFI.consumeString(result)
-            return try waitEvidence.read(waitEvidenceJSON)
+            return waitEvidence.read(waitEvidenceJSON)
         }
     }
 
@@ -351,13 +356,18 @@ extension SDK {
 
     /// ``castDecisionProposalVote(proposalId:choice:proTxHash:votingAddress:signer:)``
     /// with the evidence of its wait: what Rust verified about the vote.
+    ///
+    /// - Returns: The evidence of its wait (`.success`), or the reason there
+    ///   is none: `.notWritten` when the call wrote none, `.unreadable` when
+    ///   this SDK could not read it. Either way the write succeeded.
+    /// - Throws: What the plain method throws.
     public nonisolated func castDecisionProposalVoteWithWaitResult(
         proposalId: String,
         choice: YesNoAbstainVoteChoice,
         proTxHash: Data,
         votingAddress: Data,
         signer: KeychainSigner
-    ) async throws -> WaitEvidence {
+    ) async throws -> Result<WaitEvidence, WaitEvidenceError> {
         try await castDecisionProposalVote(
             proposalId: proposalId, choice: choice, proTxHash: proTxHash,
             votingAddress: votingAddress, signer: signer, waitEvidence: .keep)
@@ -410,7 +420,7 @@ extension SDK {
             }
             // No data on success.
             _ = try DecisionProposalFFI.consumeString(result)
-            return try waitEvidence.read(waitEvidenceJSON)
+            return waitEvidence.read(waitEvidenceJSON)
         }
     }
 }

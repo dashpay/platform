@@ -22,4 +22,12 @@ export const RESULTS: Readonly<Record<string, unknown>> = {
   sendShieldedTipWithWaitResult: written('shielded_transfer'),
   shieldedTransferWithWaitResult: written('shielded_transfer'),
   shieldFromIdentityWithWaitResult: { value: '99000', evidence: written('shield_from_identity') },
+  sendContactRequestWithWaitResult: {
+    value: { outcome: 'sent', missingShieldedAddress: null },
+    evidence: written('dashpay_contact_request'),
+  },
+  sendPrivateContactRequestWithWaitResult: {
+    value: { outcome: 'sent', missingShieldedAddress: null },
+    evidence: written('dashpay_private_contact_request'),
+  },
 };

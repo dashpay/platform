@@ -1426,6 +1426,13 @@ const FAILED_PAID: OperationState = OperationState::FailedPaid {
     code: FAILED.1,
 };
 
+/// What a handler that answers [`Attribution::AttemptFailedPaid`] by height 50
+/// leaves.
+const ATTEMPT_FAILED_WITHOUT_A_CODE: OperationState = OperationState::AttemptFailedPaid {
+    height: 50,
+    code: PAID_FAILURE_CODE_NOT_KNOWN,
+};
+
 /// Whichever attempt failed, and whether the lookup of the other one found
 /// nothing or gave no answer: the other may still execute, so the operation
 /// is not closed, and nothing of it is sent again.
@@ -1659,6 +1666,207 @@ async fn should_ask_the_handler_when_an_attempt_failed_paid_and_another_has_no_r
         assert_eq!(stored(&*fixture.store, id).state, outcome);
         assert!(fixture.out_point_is_free());
     }
+}
+
+/// What the handler reads from state stops the sends as a block result does:
+/// another send could pay again.
+#[tokio::test]
+async fn should_send_nothing_more_once_state_shows_that_an_attempt_failed_paid() {
+    let fixture = Fixture::new().await;
+    let (id, _) =
+        fixture.dispatched_with_two_attempts(Attribution::AttemptFailedPaid { by_height: 50 });
+
+    for _ in 0..2 {
+        let resolution = fixture
+            .resolve_from(&AttemptReads::default(), id)
+            .await
+            .expect("resolved");
+        assert!(
+            matches!(
+                resolution,
+                Resolution::AttemptFailedPaid {
+                    height: 50,
+                    code: PAID_FAILURE_CODE_NOT_KNOWN
+                }
+            ),
+            "{resolution:?}"
+        );
+    }
+
+    let record = stored(&*fixture.store, id);
+    assert_eq!(record.state, ATTEMPT_FAILED_WITHOUT_A_CODE);
+    assert!(record.is_open() && !fixture.out_point_is_free());
+    assert_eq!(fixture.store.count("set_outcome"), 1);
+    let (sdk, _port) = sdk_refusing_connections();
+    assert!(matches!(
+        fixture
+            .outbox
+            .rebroadcast_once(&sdk, &fixture.wallet, id)
+            .await,
+        Err(ResolveError::NotDispatched(refused)) if refused == id
+    ));
+    let further = fixture
+        .outbox
+        .send_further_attempt(
+            &sdk,
+            &fixture.wallet,
+            id,
+            &asset_lock_transition(1, 2),
+            None,
+            sdk.version(),
+        )
+        .await;
+    assert!(further.is_err(), "{further:?}");
+    assert_eq!(stored(&*fixture.store, id), record);
+}
+
+/// State does not show the code of the error. The block of the attempt gives
+/// it whenever it is found, and what state shows later does not take it away.
+#[tokio::test]
+async fn should_keep_the_code_a_block_gives_whether_state_showed_the_failure_before_or_after() {
+    for failed_first in [true, false] {
+        let fixture = Fixture::new().await;
+        let (id, [earlier, later]) =
+            fixture.dispatched_with_two_attempts(Attribution::AttemptFailedPaid { by_height: 50 });
+        let failed = if failed_first { &earlier } else { &later };
+        for (reads, state) in [
+            (AttemptReads::default(), ATTEMPT_FAILED_WITHOUT_A_CODE),
+            (
+                AttemptReads::default().holding(failed, FAILED.0, FAILED.1),
+                ATTEMPT_FAILED_PAID,
+            ),
+            (AttemptReads::default(), ATTEMPT_FAILED_PAID),
+        ] {
+            fixture.resolve_from(&reads, id).await.expect("resolved");
+            assert_eq!(stored(&*fixture.store, id).state, state);
+        }
+        assert_eq!(fixture.store.count("set_outcome"), 2);
+    }
+}
+
+#[tokio::test]
+async fn should_close_by_the_block_results_after_state_showed_that_an_attempt_failed_paid() {
+    let landed = OperationState::Landed {
+        height: 40,
+        by: LandedBy::Hash,
+    };
+    for (code, outcome) in [(0, landed), (2_000, FAILED_PAID)] {
+        let fixture = Fixture::new().await;
+        let (id, [earlier, later]) =
+            fixture.dispatched_with_two_attempts(Attribution::AttemptFailedPaid { by_height: 50 });
+        fixture
+            .resolve_from(&AttemptReads::default(), id)
+            .await
+            .expect("resolved");
+        let both = AttemptReads::default()
+            .holding(&earlier, FAILED.0, FAILED.1)
+            .holding(&later, 40, code);
+
+        let resolution = fixture.resolve_from(&both, id).await.expect("resolved");
+
+        assert!(
+            matches!(resolution, Resolution::Closed(closed) if closed == outcome),
+            "{resolution:?}"
+        );
+        assert!(fixture.out_point_is_free());
+    }
+}
+
+/// A process stopped before it sent the second attempt, and a rebroadcast can
+/// send it while state is read: it may execute then, though every attempt sent
+/// before failed.
+#[tokio::test]
+async fn should_close_on_a_failure_of_every_sent_attempt_only_while_no_other_is_sent() {
+    for sent_during_the_look in [false, true] {
+        let fixture = Fixture::new().await;
+        let (id, _) =
+            fixture.dispatched_with_an_unsent_attempt(Attribution::FailedPaid { by_height: 50 });
+        if sent_during_the_look {
+            fixture.store.after("get", move |store| {
+                // Refused once the failure is stored.
+                let _ = store.note_rebroadcast(id, now());
+            });
+        }
+
+        let resolution = fixture
+            .resolve_from(&AttemptReads::default(), id)
+            .await
+            .expect("resolved");
+
+        let record = stored(&*fixture.store, id);
+        if sent_during_the_look {
+            assert!(
+                matches!(resolution, Resolution::AttemptFailedPaid { height: 50, .. }),
+                "{resolution:?}"
+            );
+            assert_eq!(record.state, ATTEMPT_FAILED_WITHOUT_A_CODE);
+            assert_eq!(record.attempts[1].dispatch, DispatchState::MaybeSent);
+            assert!(record.is_open());
+        } else {
+            let failed = OperationState::FailedPaid {
+                height: 50,
+                code: PAID_FAILURE_CODE_NOT_KNOWN,
+            };
+            assert!(
+                matches!(resolution, Resolution::Closed(outcome) if outcome == failed),
+                "{resolution:?}"
+            );
+            assert!(fixture.out_point_is_free());
+        }
+    }
+}
+
+/// What every kind that signs once relies on: a paid failure of its one
+/// attempt is its outcome, written once, and never leaves it open.
+#[tokio::test]
+async fn should_close_an_operation_signed_once_on_a_failure_that_state_shows() {
+    let refused = || Err(dash_sdk::Error::InvalidRequest("an asset lock".to_string()));
+    for attribution in [
+        Attribution::FailedPaid { by_height: 50 },
+        Attribution::AttemptFailedPaid { by_height: 50 },
+    ] {
+        let fixture = Fixture::new().await;
+        let id = fixture.dispatched(probe(attribution));
+
+        let resolution = fixture
+            .resolve(&ScriptedSource::inputs(refused), id)
+            .await
+            .expect("resolved");
+
+        let failed = OperationState::FailedPaid {
+            height: 50,
+            code: PAID_FAILURE_CODE_NOT_KNOWN,
+        };
+        assert!(
+            matches!(resolution, Resolution::Closed(outcome) if outcome == failed),
+            "{attribution:?}: {resolution:?}"
+        );
+        assert_eq!(fixture.store.count("set_outcome"), 1);
+    }
+}
+
+/// With the inputs proved consumed no attempt is left to be sent, and the
+/// failure of one does not show what consumed them.
+#[tokio::test]
+async fn should_not_take_a_failed_attempt_for_what_consumed_the_inputs() {
+    let fixture = Fixture::new().await;
+    let id = fixture.dispatched(probe(Attribution::AttemptFailedPaid { by_height: 50 }));
+
+    let resolution = fixture
+        .resolve(&ScriptedSource::inputs(consumed), id)
+        .await
+        .expect("resolved");
+
+    assert!(
+        matches!(
+            resolution,
+            Resolution::NotYetAttributed {
+                consumed_by_height: 60
+            }
+        ),
+        "{resolution:?}"
+    );
+    assert!(fixture.is_open_as(id, OperationState::Dispatched));
 }
 
 /// An input consumed with nothing to show by what may have been consumed by

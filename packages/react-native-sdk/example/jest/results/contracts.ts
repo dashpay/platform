@@ -15,6 +15,10 @@ export const RESULTS: Readonly<Record<string, unknown>> = {
     evidence: { kind: 'available', steps: [] },
   },
   createDocumentWithWaitResult: { value: '{"$id":"x"}', evidence: written('document_create') },
+  createPrivateDocumentEntryWithWaitResult: {
+    value: { commitment: 'ab'.repeat(32), senderKeyId: 2 },
+    evidence: written('private_document_create'),
+  },
   splitDataContractUpdateSource: {
     documents: '{}',
     tokens: null,

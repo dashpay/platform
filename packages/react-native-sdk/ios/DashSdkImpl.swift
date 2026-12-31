@@ -667,12 +667,14 @@ public final class DashSdkImpl: NSObject, Sendable {
         }) else { return }
         run(resolve, reject) { registry in
             let entry = try registry.entry(input.manager)
+            let addressSigner = KeychainSigner(modelContainer: entry.modelContainer, network: entry.network)
+            defer { withExtendedLifetime(addressSigner) {} }
             try await entry.manager.shieldedShieldWithP2pqkh(
                 walletId: input.wallet,
                 shieldedAccount: input.shieldedAccount,
                 paymentAccount: input.paymentAccount,
                 amount: input.amount,
-                addressSigner: KeychainSigner(modelContainer: entry.modelContainer, network: entry.network))
+                addressSigner: addressSigner)
             return nil
         }
     }
@@ -786,6 +788,23 @@ public final class DashSdkImpl: NSObject, Sendable {
         _ managerId: Any?, walletId: Any?, args: Any?,
         resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
+        sendPublicContactRequest(managerId, walletId, args, wantWaitResult: false, resolve, reject)
+    }
+
+    /// Resolves with `{ value, evidence }`: `value` is the result the plain form resolves with.
+    @objc(sendContactRequestWithWaitResult:walletId:args:resolve:reject:)
+    public func sendContactRequestWithWaitResult(
+        _ managerId: Any?, walletId: Any?, args: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        sendPublicContactRequest(managerId, walletId, args, wantWaitResult: true, resolve, reject)
+    }
+
+    /// `sendContactRequest`, or its `...WithWaitResult` form.
+    private func sendPublicContactRequest(
+        _ managerId: Any?, _ walletId: Any?, _ args: Any?, wantWaitResult: Bool,
+        _ resolve: @escaping DashSdkResolve, _ reject: @escaping DashSdkReject
+    ) {
         guard let input = DashSdkCalls.read(reject, {
             let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
             let given = try DashSdkArguments.object(args, "args")
@@ -802,15 +821,29 @@ public final class DashSdkImpl: NSObject, Sendable {
         run(resolve, reject) { registry in
             let entry = try registry.entry(input.manager)
             let wallet = try DashSdkCalls.wallet(entry, input.wallet)
-            let outcome = try await wallet.sendContactRequest(
+            let signer = KeychainSigner(modelContainer: entry.modelContainer, network: entry.network)
+            defer { withExtendedLifetime(signer) {} }
+            if !wantWaitResult {
+                let outcome = try await wallet.sendContactRequest(
+                    senderIdentityId: input.sender,
+                    recipientIdentityId: input.recipient,
+                    intent: input.intent,
+                    shieldedAddress: input.choice,
+                    accountLabel: input.label,
+                    autoAcceptProof: input.proof,
+                    signer: signer)
+                return DashSdkDashPayMarshal.contactRequestResult(outcome)
+            }
+            let written = try await wallet.sendContactRequestWithWaitResult(
                 senderIdentityId: input.sender,
                 recipientIdentityId: input.recipient,
                 intent: input.intent,
                 shieldedAddress: input.choice,
                 accountLabel: input.label,
                 autoAcceptProof: input.proof,
-                signer: KeychainSigner(modelContainer: entry.modelContainer, network: entry.network))
-            return DashSdkDashPayMarshal.contactRequestResult(outcome)
+                signer: signer)
+            return DashSdkBatchMarshal.walletWriteResult(
+                value: DashSdkDashPayMarshal.contactRequestResult(written.value), evidence: written.evidence)
         }
     }
 
@@ -818,6 +851,23 @@ public final class DashSdkImpl: NSObject, Sendable {
     public func sendPrivateContactRequest(
         _ managerId: Any?, walletId: Any?, args: Any?,
         resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        sendPrivateRequest(managerId, walletId, args, wantWaitResult: false, resolve, reject)
+    }
+
+    /// Resolves with `{ value, evidence }`: `value` is the result the plain form resolves with.
+    @objc(sendPrivateContactRequestWithWaitResult:walletId:args:resolve:reject:)
+    public func sendPrivateContactRequestWithWaitResult(
+        _ managerId: Any?, walletId: Any?, args: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        sendPrivateRequest(managerId, walletId, args, wantWaitResult: true, resolve, reject)
+    }
+
+    /// `sendPrivateContactRequest`, or its `...WithWaitResult` form.
+    private func sendPrivateRequest(
+        _ managerId: Any?, _ walletId: Any?, _ args: Any?, wantWaitResult: Bool,
+        _ resolve: @escaping DashSdkResolve, _ reject: @escaping DashSdkReject
     ) {
         guard let input = DashSdkCalls.read(reject, {
             let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
@@ -835,7 +885,23 @@ public final class DashSdkImpl: NSObject, Sendable {
         }) else { return }
         run(resolve, reject) { registry in
             let entry = try registry.entry(input.manager)
-            let outcome = try await entry.manager.sendPrivateContactRequest(
+            let signer = KeychainSigner(modelContainer: entry.modelContainer, network: entry.network)
+            defer { withExtendedLifetime(signer) {} }
+            if !wantWaitResult {
+                let outcome = try await entry.manager.sendPrivateContactRequest(
+                    walletId: input.wallet,
+                    resolver: MnemonicResolver(),
+                    account: input.account,
+                    senderIdentityId: input.sender,
+                    recipientIdentityId: input.recipient,
+                    intent: input.intent,
+                    shieldedAddress: input.choice,
+                    accountLabel: input.label,
+                    autoAcceptProof: input.proof,
+                    signer: signer)
+                return DashSdkDashPayMarshal.contactRequestResult(outcome)
+            }
+            let written = try await entry.manager.sendPrivateContactRequestWithWaitResult(
                 walletId: input.wallet,
                 resolver: MnemonicResolver(),
                 account: input.account,
@@ -845,8 +911,9 @@ public final class DashSdkImpl: NSObject, Sendable {
                 shieldedAddress: input.choice,
                 accountLabel: input.label,
                 autoAcceptProof: input.proof,
-                signer: KeychainSigner(modelContainer: entry.modelContainer, network: entry.network))
-            return DashSdkDashPayMarshal.contactRequestResult(outcome)
+                signer: signer)
+            return DashSdkBatchMarshal.walletWriteResult(
+                value: DashSdkDashPayMarshal.contactRequestResult(written.value), evidence: written.evidence)
         }
     }
 
@@ -929,13 +996,15 @@ public final class DashSdkImpl: NSObject, Sendable {
                 throw DashSdkBridgeError(
                     "the wallet holds no incoming contact request from senderIdentityId to ourIdentityId")
             }
+            let signer = KeychainSigner(modelContainer: entry.modelContainer, network: entry.network)
+            defer { withExtendedLifetime(signer) {} }
             let accepted = try await entry.manager.acceptContactRequestReplyingInKind(
                 walletId: input.wallet,
                 resolver: MnemonicResolver(),
                 account: input.account,
                 request: request,
                 shieldedAddress: input.choice,
-                signer: KeychainSigner(modelContainer: entry.modelContainer, network: entry.network))
+                signer: signer)
             return DashSdkDashPayMarshal.acceptedContactRequest(accepted)
         }
     }
