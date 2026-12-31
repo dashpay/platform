@@ -17,11 +17,14 @@ import {
   contactCodeUsername,
   resolveName,
   sendContactRequestFromQr,
+  sendContactRequestFromQrWithWaitResult,
   sendKeyExchangeContactRequestFromCode,
 } from '@dashevo/react-native-sdk';
 import type {
   ContactRequestIntent,
+  ContactRequestResult,
   SendKeyExchangeContactRequestFromCodeArgs,
+  WalletWriteResult,
 } from '@dashevo/react-native-sdk';
 import { Action } from '../../components/Action';
 import {
@@ -210,6 +213,28 @@ export function AddFromQrScreen() {
         />
         {address.field}
       </Action>
+      <Action
+        call="sendContactRequestFromQrWithWaitResult"
+        note="The same older request to the owner of the code above, once Read the code above found whose it is, returning the result as value beside the evidence of its wait (one step, dashpay_contact_request). A request this call found on Platform has it absent with earlierResultAdopted; one the wallet tracked as sent already has no steps, which never says that nothing was sent. Press one of the two."
+        noteOf={(written: WalletWriteResult<ContactRequestResult> | undefined) => olderSendNote(written?.value)}
+        run={() =>
+          read?.kind === 'read'
+            ? contactRequests.track(
+                { kind: 'older', pair: pairWith(read.ownerId) },
+                () =>
+                  sendContactRequestFromQrWithWaitResult(
+                    managerId,
+                    walletId,
+                    identityId,
+                    uri,
+                    olderIntent,
+                    address.arg,
+                  ),
+              )
+            : // What runs to its owner, or waits, is not known before.
+              Promise.reject(new Error(READ_CODE_FIRST_MESSAGE))
+        }
+      />
       <Action
         call="sendKeyExchangeContactRequestFromCode"
         pays

@@ -37,17 +37,30 @@ class DashSdkDashPayModule(reactContext: ReactApplicationContext) : NativeDashSd
 
     /** `dashpay.createOrUpdateProfile(..., doCreate = true, signerHandle, ...)`. */
     override fun createProfile(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
-        submitProfile(managerId, walletId, args, doCreate = true, promise)
+        submitProfile(managerId, walletId, args, doCreate = true, wantWaitResult = false, promise)
+
+    /** [createProfile] with `dashpay.createOrUpdateProfileWithWaitResult(..., doCreate = true, ...)`: `WalletWriteResult`. */
+    override fun createProfileWithWaitResult(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
+        submitProfile(managerId, walletId, args, doCreate = true, wantWaitResult = true, promise)
 
     /** `dashpay.createOrUpdateProfile(..., doCreate = false, signerHandle, ...)`. */
     override fun updateProfile(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
-        submitProfile(managerId, walletId, args, doCreate = false, promise)
+        submitProfile(managerId, walletId, args, doCreate = false, wantWaitResult = false, promise)
 
+    /** [updateProfile] with `dashpay.createOrUpdateProfileWithWaitResult(..., doCreate = false, ...)`: `WalletWriteResult`. */
+    override fun updateProfileWithWaitResult(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
+        submitProfile(managerId, walletId, args, doCreate = false, wantWaitResult = true, promise)
+
+    /**
+     * The profile write, or its `...WithWaitResult` form. A write that returns no profile is a
+     * `bridge` rejection in both, as before.
+     */
     private fun submitProfile(
         managerId: String?,
         walletId: String?,
         args: ReadableMap?,
         doCreate: Boolean,
+        wantWaitResult: Boolean,
         promise: Promise,
     ) = calls.run(promise) {
         val update = Args.of(args, "args")
@@ -60,7 +73,23 @@ class DashSdkDashPayModule(reactContext: ReactApplicationContext) : NativeDashSd
         val platform = DashPayMarshal.addressUpdate(args, update, "platformPaymentAddress")
         val shielded = DashPayMarshal.addressUpdate(args, update, "shieldedAddress")
         val entry = entry(managerId)
-        val json = entry.wallet(walletIdBytes(walletId)).dashpay.createOrUpdateProfile(
+        val dashpay = entry.wallet(walletIdBytes(walletId)).dashpay
+        if (!wantWaitResult) {
+            val json = dashpay.createOrUpdateProfile(
+                identityId = identityId,
+                displayName = displayName,
+                publicMessage = publicMessage,
+                avatarUrl = avatarUrl,
+                avatarBytes = avatarBytes,
+                doCreate = doCreate,
+                signerHandle = entry.manager.signerHandle,
+                corePaymentAddress = core,
+                platformPaymentAddress = platform,
+                shieldedAddress = shielded,
+            ) ?: throw BridgeException("createOrUpdateProfile returned no profile")
+            return@run map(Results.profile(json))
+        }
+        val written = dashpay.createOrUpdateProfileWithWaitResult(
             identityId = identityId,
             displayName = displayName,
             publicMessage = publicMessage,
@@ -71,8 +100,9 @@ class DashSdkDashPayModule(reactContext: ReactApplicationContext) : NativeDashSd
             corePaymentAddress = core,
             platformPaymentAddress = platform,
             shieldedAddress = shielded,
-        ) ?: throw BridgeException("createOrUpdateProfile returned no profile")
-        map(Results.profile(json))
+        )
+        val json = written.value ?: throw BridgeException("createOrUpdateProfile returned no profile")
+        map(BatchMarshal.walletWriteResult(Results.profile(json), written.evidence))
     }
 
     /** `dashpay.syncProfiles()`. */
@@ -158,13 +188,50 @@ class DashSdkDashPayModule(reactContext: ReactApplicationContext) : NativeDashSd
         intent: String?,
         shieldedAddress: String?,
         promise: Promise,
+    ) = sendFromQr(managerId, walletId, senderIdentityId, uri, intent, shieldedAddress, wantWaitResult = false, promise)
+
+    /** [sendContactRequestFromQr] with `dashpay.sendContactRequestFromQrWithWaitResult`: `WalletWriteResult`. */
+    override fun sendContactRequestFromQrWithWaitResult(
+        managerId: String?,
+        walletId: String?,
+        senderIdentityId: String?,
+        uri: String?,
+        intent: String?,
+        shieldedAddress: String?,
+        promise: Promise,
+    ) = sendFromQr(managerId, walletId, senderIdentityId, uri, intent, shieldedAddress, wantWaitResult = true, promise)
+
+    @Suppress("LongParameterList")
+    private fun sendFromQr(
+        managerId: String?,
+        walletId: String?,
+        senderIdentityId: String?,
+        uri: String?,
+        intent: String?,
+        shieldedAddress: String?,
+        wantWaitResult: Boolean,
+        promise: Promise,
     ) = calls.run(promise) {
         val sender = identityIdBytes(senderIdentityId, "senderIdentityId")
         val link = Marshal.present(uri, "uri")
         val asked = DashPayMarshal.contactRequestIntent(Marshal.present(intent, "intent"), "intent")
         val choice = DashPayMarshal.shieldedAddressChoice(shieldedAddress, "shieldedAddress")
         val entry = entry(managerId)
-        val sent = entry.wallet(walletIdBytes(walletId)).dashpay.sendContactRequestFromQr(
+        val dashpay = entry.wallet(walletIdBytes(walletId)).dashpay
+        if (!wantWaitResult) {
+            val sent = dashpay.sendContactRequestFromQr(
+                senderIdentityId = sender,
+                uri = link,
+                intent = asked,
+                signerHandle = entry.manager.signerHandle,
+                coreSignerHandle = entry.manager.mnemonicResolverHandle,
+                shieldedAddress = choice,
+            )
+            return@run takingPaidResult(sent, ::logFailure) {
+                map(DashPayMarshal.contactRequestResult(it.outcome, it.missingShieldedAddress))
+            }
+        }
+        val written = dashpay.sendContactRequestFromQrWithWaitResult(
             senderIdentityId = sender,
             uri = link,
             intent = asked,
@@ -172,8 +239,13 @@ class DashSdkDashPayModule(reactContext: ReactApplicationContext) : NativeDashSd
             coreSignerHandle = entry.manager.mnemonicResolverHandle,
             shieldedAddress = choice,
         )
-        takingPaidResult(sent, ::logFailure) {
-            map(DashPayMarshal.contactRequestResult(it.outcome, it.missingShieldedAddress))
+        takingPaidResult(written.value, ::logFailure) {
+            map(
+                BatchMarshal.walletWriteResult(
+                    DashPayMarshal.contactRequestResult(it.outcome, it.missingShieldedAddress),
+                    written.evidence,
+                ),
+            )
         }
     }
 
@@ -189,15 +261,29 @@ class DashSdkDashPayModule(reactContext: ReactApplicationContext) : NativeDashSd
 
     /** `dashpay.setContactInfo(identityId, contactId, alias, note, displayHidden, signerHandle, mnemonicResolverHandle)`. */
     override fun setContactInfo(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
-        calls.run(promise) {
-            val info = Args.of(args, "args")
-            val identityId = info.hex("identityId", ByteLength.IDENTITY_ID)
-            val contactId = info.hex("contactId", ByteLength.IDENTITY_ID)
-            val alias = info.optString("alias")
-            val note = info.optString("note")
-            val hidden = DashPayMarshal.bool(args, "hidden", "args")
-            val entry = entry(managerId)
-            val outcome = entry.wallet(walletIdBytes(walletId)).dashpay.setContactInfo(
+        saveContactInfo(managerId, walletId, args, wantWaitResult = false, promise)
+
+    /** [setContactInfo] with `dashpay.setContactInfoWithWaitResult`: `WalletWriteResult`. */
+    override fun setContactInfoWithWaitResult(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
+        saveContactInfo(managerId, walletId, args, wantWaitResult = true, promise)
+
+    private fun saveContactInfo(
+        managerId: String?,
+        walletId: String?,
+        args: ReadableMap?,
+        wantWaitResult: Boolean,
+        promise: Promise,
+    ) = calls.run(promise) {
+        val info = Args.of(args, "args")
+        val identityId = info.hex("identityId", ByteLength.IDENTITY_ID)
+        val contactId = info.hex("contactId", ByteLength.IDENTITY_ID)
+        val alias = info.optString("alias")
+        val note = info.optString("note")
+        val hidden = DashPayMarshal.bool(args, "hidden", "args")
+        val entry = entry(managerId)
+        val dashpay = entry.wallet(walletIdBytes(walletId)).dashpay
+        if (!wantWaitResult) {
+            val outcome = dashpay.setContactInfo(
                 identityId = identityId,
                 contactId = contactId,
                 alias = alias,
@@ -206,8 +292,19 @@ class DashSdkDashPayModule(reactContext: ReactApplicationContext) : NativeDashSd
                 signerHandle = entry.manager.signerHandle,
                 coreSignerHandle = entry.manager.mnemonicResolverHandle,
             )
-            DashPayMarshal.contactInfoOutcome(outcome)
+            return@run DashPayMarshal.contactInfoOutcome(outcome)
         }
+        val written = dashpay.setContactInfoWithWaitResult(
+            identityId = identityId,
+            contactId = contactId,
+            alias = alias,
+            note = note,
+            displayHidden = hidden,
+            signerHandle = entry.manager.signerHandle,
+            coreSignerHandle = entry.manager.mnemonicResolverHandle,
+        )
+        map(BatchMarshal.walletWriteResult(DashPayMarshal.contactInfoOutcome(written.value), written.evidence))
+    }
 
     /** `dashpay.ignoreContactSender(ourIdentityId, contactIdentityId)`. */
     override fun ignoreContactSender(
@@ -450,6 +547,27 @@ class DashSdkDashPayModule(reactContext: ReactApplicationContext) : NativeDashSd
         senderIdentityId: String?,
         shieldedAddress: String?,
         promise: Promise,
+    ) = acceptPublic(managerId, walletId, ourIdentityId, senderIdentityId, shieldedAddress, wantWaitResult = false, promise)
+
+    /** [acceptPublicContactRequest] with `dashpay.acceptContactRequestWithWaitResult`: `WalletWriteResult`. */
+    override fun acceptPublicContactRequestWithWaitResult(
+        managerId: String?,
+        walletId: String?,
+        ourIdentityId: String?,
+        senderIdentityId: String?,
+        shieldedAddress: String?,
+        promise: Promise,
+    ) = acceptPublic(managerId, walletId, ourIdentityId, senderIdentityId, shieldedAddress, wantWaitResult = true, promise)
+
+    @Suppress("LongParameterList")
+    private fun acceptPublic(
+        managerId: String?,
+        walletId: String?,
+        ourIdentityId: String?,
+        senderIdentityId: String?,
+        shieldedAddress: String?,
+        wantWaitResult: Boolean,
+        promise: Promise,
     ) = calls.run(promise) {
         val ours = identityIdBytes(ourIdentityId, "ourIdentityId")
         val sender = identityIdBytes(senderIdentityId, "senderIdentityId")
@@ -461,14 +579,30 @@ class DashSdkDashPayModule(reactContext: ReactApplicationContext) : NativeDashSd
                 "sync contact requests first",
         )
         request.use {
-            val accepted = dashpay.acceptContactRequest(
+            if (!wantWaitResult) {
+                val accepted = dashpay.acceptContactRequest(
+                    it,
+                    signerHandle = entry.manager.signerHandle,
+                    coreSignerHandle = entry.manager.mnemonicResolverHandle,
+                    shieldedAddress = choice,
+                )
+                return@run takingPaidResult(accepted, ::logFailure) { result ->
+                    map(DashPayMarshal.acceptedContactRequest(result.missingShieldedAddress))
+                }
+            }
+            val written = dashpay.acceptContactRequestWithWaitResult(
                 it,
                 signerHandle = entry.manager.signerHandle,
                 coreSignerHandle = entry.manager.mnemonicResolverHandle,
                 shieldedAddress = choice,
             )
-            takingPaidResult(accepted, ::logFailure) { result ->
-                map(DashPayMarshal.acceptedContactRequest(result.missingShieldedAddress))
+            takingPaidResult(written.value, ::logFailure) { result ->
+                map(
+                    BatchMarshal.walletWriteResult(
+                        DashPayMarshal.acceptedContactRequest(result.missingShieldedAddress),
+                        written.evidence,
+                    ),
+                )
             }
         }
     }
@@ -618,16 +752,30 @@ class DashSdkDashPayModule(reactContext: ReactApplicationContext) : NativeDashSd
      * stored, as that call requires.
      */
     override fun claimInvitation(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
-        calls.run(promise) {
-            val claim = Args.of(args, "args")
-            val uri = claim.string("uri")
-            val identityIndex = claim.count("identityIndex")
-            val keys = DashPayMarshal.claimKeys(args)
-            val now = claim.decimal("nowUnix")
-            val entry = entry(managerId)
-            val wallet = entry.wallet(walletIdBytes(walletId))
-            Marshal.hex(
-                entry.manager.identityRegistration.claimInvitation(
+        claim(managerId, walletId, args, wantWaitResult = false, promise)
+
+    /** [claimInvitation] with `identityRegistration.claimInvitationWithWaitResult`: `WalletWriteResult`. */
+    override fun claimInvitationWithWaitResult(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
+        claim(managerId, walletId, args, wantWaitResult = true, promise)
+
+    private fun claim(
+        managerId: String?,
+        walletId: String?,
+        args: ReadableMap?,
+        wantWaitResult: Boolean,
+        promise: Promise,
+    ) = calls.run(promise) {
+        val claim = Args.of(args, "args")
+        val uri = claim.string("uri")
+        val identityIndex = claim.count("identityIndex")
+        val keys = DashPayMarshal.claimKeys(args)
+        val now = claim.decimal("nowUnix")
+        val entry = entry(managerId)
+        val wallet = entry.wallet(walletIdBytes(walletId))
+        val registration = entry.manager.identityRegistration
+        if (!wantWaitResult) {
+            return@run Marshal.hex(
+                registration.claimInvitation(
                     walletHandle = wallet.handle,
                     uri = uri,
                     identityIndex = identityIndex,
@@ -637,6 +785,16 @@ class DashSdkDashPayModule(reactContext: ReactApplicationContext) : NativeDashSd
                 ),
             )
         }
+        val written = registration.claimInvitationWithWaitResult(
+            walletHandle = wallet.handle,
+            uri = uri,
+            identityIndex = identityIndex,
+            keys = RegistrationKeySet(identityIndex, keys),
+            signerHandle = entry.manager.signerHandle,
+            nowUnix = now,
+        )
+        map(BatchMarshal.walletWriteResult(Marshal.hex(written.value), written.evidence))
+    }
 
     /** `identityCredits.reclaimInvitationAsTopUp(walletHandle, identityId, outPointTxid, outPointVout, mnemonicResolverHandle)`. */
     override fun reclaimInvitationAsTopUp(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =

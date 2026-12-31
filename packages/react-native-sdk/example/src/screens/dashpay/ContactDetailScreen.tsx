@@ -18,6 +18,7 @@ import {
   refreshDashPayPayments,
   sendDashPayPayment,
   setContactInfo,
+  setContactInfoWithWaitResult,
 } from '@dashevo/react-native-sdk';
 import type {
   ReceivedShieldedPayments,
@@ -62,6 +63,16 @@ export function ContactDetailScreen({ params }: ScreenProps) {
   const [hidden, setHidden] = useState<'false' | 'true'>(
     params.hidden === 'true' ? 'true' : 'false',
   );
+
+  /** The contact info save's arguments, from the fields below. */
+  const contactInfoArgs = () =>
+    withoutOmitted<SetContactInfoArgs>({
+      identityId,
+      contactId,
+      alias: optionalText(alias),
+      note: optionalText(note),
+      hidden: hidden === 'true',
+    });
 
   // Null until they were read
   const [payments, setPayments] = useState<StoredDashPayPayment[] | null>(null);
@@ -121,19 +132,7 @@ export function ContactDetailScreen({ params }: ScreenProps) {
         call="setContactInfo"
         pays
         note="Uses managerId, walletId and identityId. Stored at once; published encrypted once the identity has two established contacts (DIP-15). Unhide: hidden false."
-        run={() =>
-          setContactInfo(
-            managerId,
-            walletId,
-            withoutOmitted<SetContactInfoArgs>({
-              identityId,
-              contactId,
-              alias: optionalText(alias),
-              note: optionalText(note),
-              hidden: hidden === 'true',
-            }),
-          )
-        }
+        run={() => setContactInfo(managerId, walletId, contactInfoArgs())}
       >
         <TextField
           testID="setContactInfo-alias-input"
@@ -155,6 +154,13 @@ export function ContactDetailScreen({ params }: ScreenProps) {
           onChange={setHidden}
         />
       </Action>
+
+      <Action
+        call="setContactInfoWithWaitResult"
+        pays
+        note="The same save with the fields above, returning the outcome as value beside the evidence of its wait: one step, dashpay_contact_info_create or dashpay_contact_info_replace, when it published; no steps when it published nothing (deferredUntilTwoContacts, skippedWatchOnly), and there nothing was sent. Press one of the two. A maybeSent rejection may have published it. The edit is stored locally either way, so matching details do not prove it was published: sync and read the contact before deciding to save again."
+        run={() => setContactInfoWithWaitResult(managerId, walletId, contactInfoArgs())}
+      />
 
       <Section
         title="Payments"

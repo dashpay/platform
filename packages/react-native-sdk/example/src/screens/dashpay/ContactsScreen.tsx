@@ -20,12 +20,14 @@ import {
   acceptContactRequest,
   acceptContactRequestThroughKeyExchange,
   acceptPublicContactRequest,
+  acceptPublicContactRequestWithWaitResult,
   contactLists,
   contactRequestRoute,
   privateContact,
   latestContactRequests,
   reserveContactPaymentAddress,
   sendContactRequest,
+  sendContactRequestWithWaitResult,
   sendKeyExchangeContactRequest,
   sendPrivateContactRequest,
   syncContactRequests,
@@ -34,11 +36,14 @@ import {
   syncPrivateContactRequests,
 } from '@dashevo/react-native-sdk';
 import type {
+  AcceptedContactRequest,
   ContactRequestIntent,
+  ContactRequestResult,
   KeyExchangeRequestIntent,
   SendContactRequestArgs,
   SendKeyExchangeContactRequestArgs,
   SendPrivateContactRequestArgs,
+  WalletWriteResult,
 } from '@dashevo/react-native-sdk';
 import { Action } from '../../components/Action';
 import { ChoiceField, Section, TextField } from '../../components/fields';
@@ -106,6 +111,16 @@ export function ContactsScreen() {
   const exchangeAccept = useAcceptQuestion(
     'acceptContactRequestThroughKeyExchange-question',
   );
+  /** The public send's arguments, from the fields below. */
+  const publicRequestArgs = () =>
+    withoutOmitted<SendContactRequestArgs>({
+      senderId: identityId,
+      recipientId: requestRecipientId,
+      intent: requestIntent,
+      accountLabel: optionalText(requestAccountLabel),
+      autoAcceptProof: optionalText(requestAutoAcceptProof),
+      shieldedAddress: requestAddress.arg,
+    });
   const pairWith = (contactId: string) => ({
     managerId,
     walletId,
@@ -144,18 +159,7 @@ export function ContactsScreen() {
         noteOf={olderSendNote}
         run={() =>
           contactRequests.track(olderCall(requestRecipientId), () =>
-            sendContactRequest(
-              managerId,
-              walletId,
-              withoutOmitted<SendContactRequestArgs>({
-                senderId: identityId,
-                recipientId: requestRecipientId,
-                intent: requestIntent,
-                accountLabel: optionalText(requestAccountLabel),
-                autoAcceptProof: optionalText(requestAutoAcceptProof),
-                shieldedAddress: requestAddress.arg,
-              }),
-            ),
+            sendContactRequest(managerId, walletId, publicRequestArgs()),
           )
         }
       >
@@ -186,6 +190,18 @@ export function ContactsScreen() {
         />
         {requestAddress.field}
       </Action>
+
+      <Action
+        call="sendContactRequestWithWaitResult"
+        pays
+        note="The same public request with the fields above, returning the result as value beside the evidence of its wait (one step, dashpay_contact_request). A request this call found on Platform has it absent with earlierResultAdopted; one the wallet tracked as sent already has no steps, which never says that nothing was sent. Press one of the two. A maybeSent rejection may have published it: sync contact requests before sending again."
+        noteOf={(written: WalletWriteResult<ContactRequestResult> | undefined) => olderSendNote(written?.value)}
+        run={() =>
+          contactRequests.track(olderCall(requestRecipientId), () =>
+            sendContactRequestWithWaitResult(managerId, walletId, publicRequestArgs()),
+          )
+        }
+      />
 
       <Action
         call="sendPrivateContactRequest"
@@ -506,6 +522,24 @@ export function ContactsScreen() {
         />
         {publicAddress.field}
       </Action>
+
+      <Action
+        call="acceptPublicContactRequestWithWaitResult"
+        pays
+        note="The same public accept with the fields above, returning the result as value beside the evidence of its reply's wait (one step, dashpay_contact_request). A reply this call found on Platform has it absent with earlierResultAdopted; one the wallet tracked already has no steps, which never says that no reply was sent. Press one of the two. A maybeSent rejection may have published the reply: sync contact requests before accepting again."
+        noteOf={(written: WalletWriteResult<AcceptedContactRequest> | undefined) => olderAcceptNote(written?.value)}
+        run={() =>
+          contactRequests.track(olderCall(publicSenderId), () =>
+            acceptPublicContactRequestWithWaitResult(
+              managerId,
+              walletId,
+              identityId,
+              publicSenderId,
+              publicAddress.arg,
+            ),
+          )
+        }
+      />
 
       <Action
         call="privateContact"

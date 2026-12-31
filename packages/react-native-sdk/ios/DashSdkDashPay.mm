@@ -48,9 +48,19 @@ RCT_EXPORT_MODULE(DashSdkDashPay)
   [_impl createProfile:managerId walletId:walletId args:args resolve:resolve reject:reject];
 }
 
+- (void)createProfileWithWaitResult:(NSString *)managerId walletId:(NSString *)walletId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl createProfileWithWaitResult:managerId walletId:walletId args:args resolve:resolve reject:reject];
+}
+
 - (void)updateProfile:(NSString *)managerId walletId:(NSString *)walletId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
 {
   [_impl updateProfile:managerId walletId:walletId args:args resolve:resolve reject:reject];
+}
+
+- (void)updateProfileWithWaitResult:(NSString *)managerId walletId:(NSString *)walletId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl updateProfileWithWaitResult:managerId walletId:walletId args:args resolve:resolve reject:reject];
 }
 
 - (void)syncProfiles:(NSString *)managerId walletId:(NSString *)walletId resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
@@ -76,6 +86,11 @@ RCT_EXPORT_MODULE(DashSdkDashPay)
 - (void)sendContactRequestFromQr:(NSString *)managerId walletId:(NSString *)walletId senderIdentityId:(NSString *)senderIdentityId uri:(NSString *)uri intent:(NSString *)intent shieldedAddress:(NSString *)shieldedAddress resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
 {
   [_impl sendContactRequestFromQr:managerId walletId:walletId senderIdentityId:senderIdentityId uri:uri intent:intent shieldedAddress:shieldedAddress resolve:resolve reject:reject];
+}
+
+- (void)sendContactRequestFromQrWithWaitResult:(NSString *)managerId walletId:(NSString *)walletId senderIdentityId:(NSString *)senderIdentityId uri:(NSString *)uri intent:(NSString *)intent shieldedAddress:(NSString *)shieldedAddress resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl sendContactRequestFromQrWithWaitResult:managerId walletId:walletId senderIdentityId:senderIdentityId uri:uri intent:intent shieldedAddress:shieldedAddress resolve:resolve reject:reject];
 }
 
 - (void)showContactCode:(NSString *)managerId walletId:(NSString *)walletId identityId:(NSString *)identityId username:(NSString *)username resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
@@ -108,6 +123,11 @@ RCT_EXPORT_MODULE(DashSdkDashPay)
 - (void)setContactInfo:(NSString *)managerId walletId:(NSString *)walletId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
 {
   [_impl setContactInfo:managerId walletId:walletId args:args resolve:resolve reject:reject];
+}
+
+- (void)setContactInfoWithWaitResult:(NSString *)managerId walletId:(NSString *)walletId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl setContactInfoWithWaitResult:managerId walletId:walletId args:args resolve:resolve reject:reject];
 }
 
 - (void)ignoreContactSender:(NSString *)managerId walletId:(NSString *)walletId ourIdentityId:(NSString *)ourIdentityId contactIdentityId:(NSString *)contactIdentityId resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
@@ -173,6 +193,11 @@ RCT_EXPORT_MODULE(DashSdkDashPay)
 - (void)acceptPublicContactRequest:(NSString *)managerId walletId:(NSString *)walletId ourIdentityId:(NSString *)ourIdentityId senderIdentityId:(NSString *)senderIdentityId shieldedAddress:(NSString *)shieldedAddress resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
 {
   [_impl acceptPublicContactRequest:managerId walletId:walletId ourIdentityId:ourIdentityId senderIdentityId:senderIdentityId shieldedAddress:shieldedAddress resolve:resolve reject:reject];
+}
+
+- (void)acceptPublicContactRequestWithWaitResult:(NSString *)managerId walletId:(NSString *)walletId ourIdentityId:(NSString *)ourIdentityId senderIdentityId:(NSString *)senderIdentityId shieldedAddress:(NSString *)shieldedAddress resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl acceptPublicContactRequestWithWaitResult:managerId walletId:walletId ourIdentityId:ourIdentityId senderIdentityId:senderIdentityId shieldedAddress:shieldedAddress resolve:resolve reject:reject];
 }
 
 - (void)privateContactReadiness:(NSString *)managerId walletId:(NSString *)walletId identityId:(NSString *)identityId resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
@@ -247,6 +272,11 @@ RCT_EXPORT_MODULE(DashSdkDashPay)
 - (void)claimInvitation:(NSString *)managerId walletId:(NSString *)walletId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
 {
   [_impl claimInvitation:managerId walletId:walletId args:args resolve:resolve reject:reject];
+}
+
+- (void)claimInvitationWithWaitResult:(NSString *)managerId walletId:(NSString *)walletId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl claimInvitationWithWaitResult:managerId walletId:walletId args:args resolve:resolve reject:reject];
 }
 
 - (void)reclaimInvitationAsTopUp:(NSString *)managerId walletId:(NSString *)walletId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject

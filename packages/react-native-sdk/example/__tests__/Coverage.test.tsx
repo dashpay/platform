@@ -198,11 +198,18 @@ const READS_FIRST: Readonly<Record<string, readonly string[]>> = {
     'syncKeyExchangeContactRequests',
     'contactRequestRoute',
   ],
+  // Its twin sends to the same owner, once the same read found it.
+  sendContactRequestFromQrWithWaitResult: [
+    'contactCodeUsername',
+    'resolveName',
+    'syncKeyExchangeContactRequests',
+    'contactRequestRoute',
+  ],
 };
 
 /** Presses the button of `call`, and agrees where it asks before it pays. */
 async function make(call: string): Promise<void> {
-  if (call === 'sendContactRequestFromQr') {
+  if (call === 'sendContactRequestFromQr' || call === 'sendContactRequestFromQrWithWaitResult') {
     nativeModule.contactCodeUsername.mockResolvedValue('bob');
     nativeModule.resolveName.mockResolvedValue('22'.repeat(32));
     await press('dashpay.qr.read');

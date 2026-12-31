@@ -252,6 +252,24 @@ class BatchMarshalWalletWriteTest {
         "drainLockProvedLater" to available(
             StepEvidence(WriteStep.ShieldFromAssetLock, StepWait.Absent(AbsentWait.ProvedByLaterRead)),
         ),
+        // A DashPay send whose request a proved read of the same call found on Platform.
+        "contactRequestAdopted" to available(
+            StepEvidence(WriteStep.named("dashpay_contact_request"), StepWait.Absent(AbsentWait.EarlierResultAdopted)),
+        ),
+        // A DashPay send the wallet tracked as sent already: no step, which never says nothing was sent.
+        "contactRequestTracked" to available(),
+        // A DashPay profile create: its document did not exist at the block before.
+        "profileCreated" to available(
+            waitedWithEntries(
+                WriteStep.named("dashpay_profile_create"),
+                null,
+                StateEntry(StateKey.Document(id(0x0e), "profile", id(0x1c), false), EntryState.Absent),
+            ),
+        ),
+        // A claim whose identity a proved read found after a submission of this call with no known result.
+        "invitationClaimProvedLater" to available(
+            StepEvidence(WriteStep.IdentityCreate, StepWait.Absent(AbsentWait.ProvedByLaterRead)),
+        ),
         // What an erase that submitted nothing gives: valid evidence, with no step.
         "noSteps" to available(),
         // The Kotlin SDK keeps an identity id as the text Rust wrote; this one is not base58.
