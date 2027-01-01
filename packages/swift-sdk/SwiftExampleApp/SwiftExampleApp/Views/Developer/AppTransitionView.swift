@@ -1,6 +1,7 @@
 import SwiftData
 import SwiftDashSDK
 import SwiftUI
+import UIKit
 
 /// Developer screen: review, sign and submit a transition another app built,
 /// as App Connect does (ID-44).
@@ -48,6 +49,7 @@ private struct AppTransitionForm: View {
     @Environment(\.modelContext) private var modelContext
     @State private var text = ""
     @State private var confirmingDiscard = false
+    @State private var confirmingExport = false
 
     private var bytes: Data? { AppTransitionInput.bytes(text) }
     private var wallet: ManagedPlatformWallet? { walletManager.wallet(for: walletId) }
@@ -78,6 +80,7 @@ private struct AppTransitionForm: View {
                 text: $text, textStyle: .footnote, placeholder: "Hex or base64",
                 accessibilityIdentifier: "appTransition.bytes")
                 .frame(minHeight: 100)
+                .disabled(model.work != nil)
             Button("Review") {
                 Keyboard.close()
                 guard let bytes, let wallet else { return }
@@ -137,8 +140,20 @@ private struct AppTransitionForm: View {
         Section {
             MasternodeCopyRow(label: "Transaction id", value: kept.transactionId.toHexString())
                 .accessibilityIdentifier("appTransition.transactionId")
-            MasternodeCopyRow(label: "Signed bytes", value: kept.signedBytes.toHexString())
-                .accessibilityIdentifier("appTransition.signedBytes")
+            Button("Copy Signed Bytes") { confirmingExport = true }
+                .disabled(model.work != nil)
+                .accessibilityIdentifier("appTransition.copySignedBytes")
+                .confirmationDialog(
+                    "Copy the signed bytes?", isPresented: $confirmingExport, titleVisibility: .visible
+                ) {
+                    Button("Copy") {
+                        if let bytes = model.export() { UIPasteboard.general.string = bytes.toHexString() }
+                    }
+                    .accessibilityIdentifier("appTransition.copySignedBytes.confirm")
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text("Anyone who has them can submit this transition. From then on it counts as possibly sent here.")
+                }
             Button(kept.mayHaveBeenSent ? "Submit the Same Bytes Again" : "Submit") {
                 guard let wallet else { return }
                 Task {

@@ -26,9 +26,7 @@ enum AppTransitionSummary {
             lines.append("Pays \(KeyLimitsFormatting.dash(transfer.amount)) to \(transfer.recipientId.toBase58String())")
         case .identityUpdate(let update):
             lines.append("Adds \(update.addPublicKeys.count) keys")
-            for key in update.addPublicKeys {
-                lines.append("Key #\(key.keyId): \(key.purpose.name), \(key.securityLevel.name), \(key.keyType.name)")
-            }
+            for key in update.addPublicKeys { lines += keyLines(key) }
             if !update.disablePublicKeyIds.isEmpty {
                 lines.append("Disables keys " + update.disablePublicKeyIds.map { "#\($0)" }.joined(separator: ", "))
             }
@@ -53,25 +51,64 @@ enum AppTransitionSummary {
         return lines
     }
 
+    /// Everything an added key may do, and every limit it does not have: the
+    /// app that asks for the key may hold it.
+    static func keyLines(_ key: ManagedPlatformWallet.IdentityPubkey) -> [String] {
+        let bounds: String
+        switch key.contractBounds {
+        case nil:
+            bounds = "Not limited to a contract"
+        case .singleContract(let id):
+            bounds = "Only for contract \(id.toBase58String())"
+        case .singleContractDocumentType(let id, let documentTypeName):
+            bounds = "Only for documents of type \(documentTypeName) of contract \(id.toBase58String())"
+        case .contractGroup(let id):
+            bounds = "Only for contract group \(id.toBase58String())"
+        }
+        let expiry = key.expiresAt.map {
+            "Expires \(AppDate.formatted(Date(timeIntervalSince1970: TimeInterval($0) / 1000)))"
+        }
+        return [
+            "Adds key #\(key.keyId): \(key.purpose.name), \(key.securityLevel.name), \(key.keyType.name)",
+            "Key data: \(key.pubkeyBytes.toHexString())",
+            bounds,
+            key.totalBudget.map { "May spend \(KeyLimitsFormatting.dash($0)) in total" } ?? "No spending budget",
+            expiry ?? "Never expires",
+            key.readOnly ? "Read only" : "Not read only",
+        ]
+    }
+
+    /// What the identity of a token transition is to it: paid, or acted on.
+    static func counterparty(ofTokenAction action: String, _ identityId: Data) -> String {
+        let id = identityId.toBase58String()
+        switch action {
+        case "Transfer", "Mint": return "to \(id)"
+        case "Freeze", "Unfreeze", "DestroyFrozenFunds": return "tokens of \(id)"
+        default: return "identity \(id)"
+        }
+    }
+
     private static func batchLine(_ row: ManagedPlatformWallet.ParsedBatchedTransition) -> String {
         switch row {
         case .document(let document):
             return joined([
                 "Document \(document.action)", document.documentType,
                 document.documentId.toBase58String(),
+                "of contract \(document.dataContractId.toBase58String())",
                 document.amount.map { "amount \($0)" },
                 document.recipientId.map { "to \($0.toBase58String())" },
             ])
         case .token(let token):
             return joined([
                 "Token \(token.action)", token.tokenId.toBase58String(),
+                "of contract \(token.dataContractId.toBase58String())",
                 token.amount.map { "amount \($0)" },
-                token.recipientId.map { "to \($0.toBase58String())" },
+                token.recipientId.map { counterparty(ofTokenAction: token.action, $0) },
                 token.tokenCount.map { "count \($0)" },
             ])
         case .feeShares(let shares):
             return joined([
-                "Fee shares \(shares.action)", shares.dataContractId.toBase58String(),
+                "Fee shares \(shares.action)", "of contract \(shares.dataContractId.toBase58String())",
                 shares.shares.map { "\($0) shares" },
                 shares.credits.map { "\($0) credits" },
                 shares.counterpartyId.map { "with \($0.toBase58String())" },
@@ -123,6 +160,9 @@ final class AppTransitionModel: ObservableObject {
     private let defaults: UserDefaults
     /// The bytes `review` was made of: what is signed is what was shown.
     private var reviewed: Data?
+    /// Counts the edits of the input: a review that ends after one is not of
+    /// the bytes on screen, and is dropped.
+    private var inputGeneration = 0
 
     private static var byWallet: [Data: AppTransitionModel] = [:]
 
@@ -157,7 +197,7 @@ final class AppTransitionModel: ObservableObject {
 
     /// The typed bytes changed: an earlier review is not of them.
     func inputChanged() {
-        guard work == nil else { return }
+        inputGeneration += 1
         review = nil
         reviewed = nil
         errorText = nil
@@ -171,10 +211,14 @@ final class AppTransitionModel: ObservableObject {
         reviewed = nil
         outcome = nil
         errorText = nil
+        let generation = inputGeneration
         do {
-            review = try await perform(bytes)
+            let answer = try await perform(bytes)
+            guard generation == inputGeneration else { return }
+            review = answer
             reviewed = bytes
         } catch {
+            guard generation == inputGeneration else { return }
             errorText = "Nothing was signed. \(error.localizedDescription)"
         }
     }
@@ -224,6 +268,15 @@ final class AppTransitionModel: ObservableObject {
                 errorText = "Nothing was sent. \(error.localizedDescription)"
             }
         }
+    }
+
+    /// The signed bytes, to hand to someone else. Whoever has them can submit
+    /// them, so from here on they may have been sent, which is stored first.
+    func export() -> Data? {
+        guard work == nil, var current = kept else { return nil }
+        current.mayHaveBeenSent = true
+        keep(current)
+        return current.signedBytes
     }
 
     func discard() {

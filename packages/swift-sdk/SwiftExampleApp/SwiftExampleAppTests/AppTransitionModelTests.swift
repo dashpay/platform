@@ -126,6 +126,80 @@ final class AppTransitionModelTests: XCTestCase {
         XCTAssertEqual(refreshed, [identityId])
     }
 
+    func testShouldDropAReviewWhoseBytesWereEditedMeanwhile() async {
+        let model = AppTransitionModel(walletId: walletId, defaults: defaults)
+        await model.review(Data([7])) { _ in
+            model.inputChanged()
+            return self.review()
+        }
+        XCTAssertNil(model.review)
+        XCTAssertFalse(model.canSign)
+        XCTAssertTrue(model.canReview)
+    }
+
+    func testShouldTreatExportedBytesAsPossiblySent() async {
+        let model = await signedModel()
+        XCTAssertFalse(model.discardNeedsWarning)
+        XCTAssertEqual(model.export(), Data([9]))
+        XCTAssertEqual(KeptAppTransition.stored(for: walletId, in: defaults)?.mayHaveBeenSent, true)
+        XCTAssertTrue(model.discardNeedsWarning)
+
+        var sentBefore: Bool?
+        await model.submit(perform: { _, sent in
+            sentBefore = sent
+            return .confirmed
+        })
+        XCTAssertEqual(sentBefore, true)
+    }
+
+    private func keyLines(
+        bounds: ManagedPlatformWallet.ContractBounds? = nil, budget: UInt64? = nil, expiresAt: UInt64? = nil
+    ) -> [String] {
+        AppTransitionSummary.keyLines(.init(
+            keyId: 9, keyType: .ecdsaSecp256k1, purpose: .authentication, securityLevel: .high,
+            pubkeyBytes: Data([0xAB, 0xCD]), contractBounds: bounds, totalBudget: budget, expiresAt: expiresAt))
+    }
+
+    /// The app that asks for a key may hold it, so a key without limits must
+    /// not read like a limited one.
+    func testShouldNameEveryLimitAnAddedKeyDoesNotHave() {
+        let unlimited = keyLines()
+        XCTAssertTrue(unlimited.contains("Not limited to a contract"))
+        XCTAssertTrue(unlimited.contains("No spending budget"))
+        XCTAssertTrue(unlimited.contains("Never expires"))
+        XCTAssertTrue(unlimited.contains("Key data: abcd"))
+
+        let contract = Data(repeating: 4, count: 32)
+        let limited = keyLines(
+            bounds: .singleContractDocumentType(id: contract, documentTypeName: "note"),
+            budget: 100_000_000_000, expiresAt: 1_800_000_000_000)
+        XCTAssertTrue(limited.contains { $0.contains("type note") && $0.contains(contract.toBase58String()) })
+        XCTAssertTrue(limited.contains { $0.hasPrefix("May spend") })
+        XCTAssertTrue(limited.contains { $0.hasPrefix("Expires ") })
+        XCTAssertTrue(Set(limited).isDisjoint(with: [
+            "Not limited to a contract", "No spending budget", "Never expires",
+        ]))
+    }
+
+    func testShouldNotCallAFrozenIdentityARecipient() {
+        let id = Data(repeating: 6, count: 32)
+        XCTAssertTrue(AppTransitionSummary.counterparty(ofTokenAction: "Transfer", id).hasPrefix("to "))
+        for action in ["Freeze", "Unfreeze", "DestroyFrozenFunds"] {
+            XCTAssertTrue(AppTransitionSummary.counterparty(ofTokenAction: action, id).hasPrefix("tokens of "))
+        }
+        XCTAssertTrue(AppTransitionSummary.counterparty(ofTokenAction: "Later", id).hasPrefix("identity "))
+    }
+
+    func testShouldNameTheContractOfABatchedWrite() {
+        let contract = Data(repeating: 8, count: 32)
+        let lines = AppTransitionSummary.lines(review(kind: .batch(.init(
+            ownerId: Data(repeating: 2, count: 32),
+            transitions: [.document(.init(
+                dataContractId: contract, documentType: "note", documentId: Data(repeating: 3, count: 32),
+                action: "Delete", amount: nil, recipientId: nil, complete: true, details: nil))]))).summary)
+        XCTAssertTrue(lines.contains { $0.contains(contract.toBase58String()) })
+    }
+
     func testShouldReadHexAndBase64() {
         XCTAssertEqual(AppTransitionInput.bytes(" 0a 0b\n"), Data([10, 11]))
         XCTAssertEqual(AppTransitionInput.bytes("-_8="), Data([0xFB, 0xFF]))
