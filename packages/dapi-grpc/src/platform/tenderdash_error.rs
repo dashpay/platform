@@ -4,7 +4,8 @@ use tonic::Code;
 pub const COMMITTED_HEIGHT_HEADER: &str = "dash-committed-height";
 
 /// Tenderdash application errors carried in the signed gRPC metadata field
-/// `code`. The original message and data are in the `drive-error-data-bin` CBOR map.
+/// `code`. The message and data are in the `drive-error-data-bin` CBOR map, for diagnosis only:
+/// when the headers would be too long for clients, the message is shortened and the data left out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, prost::Enumeration)]
 #[repr(i32)]
 pub enum TenderdashErrorCode {

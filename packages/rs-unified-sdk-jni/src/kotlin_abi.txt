@@ -642,6 +642,7 @@ WalletManagerNative.walletResumeFundFromAssetLockExternal(Long, ByteArray, Int, 
 WalletManagerNative.walletResumeFundFromAssetLockExternalTyped(Long, ByteArray, Int, Int, ByteArray, Long, Long): ByteArray
 WalletManagerNative.walletResumeFundFromAssetLockToRecordedRecipients(Long, ByteArray, Int, Long, Long, Array<String>): ByteArray
 WalletManagerNative.walletResumeFundFromAssetLockTyped(Long, ByteArray, Int, Int, ByteArray, Long, Long, Array<String>): ByteArray
+WalletManagerNative.withdrawalPayout(Long, Long, Int): LongArray
 WalletUtilitiesNative.accountXpubToString(ByteArray): String
 WalletUtilitiesNative.addressValidate(String, Int): Boolean
 WalletUtilitiesNative.deriveIdentityKeyAtSlot(Int, ByteArray, Long, Int, Int, Int, ByteArray): DerivedIdentityKeyNativeData

@@ -48,7 +48,7 @@ of screens. The screens so far, by tab:
   addresses (`platformAddressMinAmounts`, `transferPlatformCredits`,
   `transferPlatformCreditsToDestinations`), Withdraw to Core
   (`defaultWithdrawalCoreFeePerByte`, `nextCoreReceiveAddress`, the three
-  preflights, `withdrawPlatformCredits`, `withdrawPlatformCreditsAmount`),
+  preflights, `withdrawalPayout`, `withdrawPlatformCredits`, `withdrawPlatformCreditsAmount`),
   Top up from Core (`fundPlatformAddressesFromAssetLock`,
   `fundPlatformAddressesFromAssetLockToDestinations`), Asset-lock top-ups
   (`walletAssetLocks`, each resumable lock opening Resume top-up with the two

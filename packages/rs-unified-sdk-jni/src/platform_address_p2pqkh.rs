@@ -25,7 +25,7 @@ use crate::platform_address_amounts::{
     amount_preflight_json, json_long, non_negative_u32, non_negative_u64, preflight_message,
     serialize_to_jstring, with_address_wallet,
 };
-use crate::support::{guard, take_pwffi_error, throw_sdk_exception};
+use crate::support::{guard, long_array, take_pwffi_error, throw_sdk_exception};
 use crate::wait_result::{wanted_into, WaitResultOut};
 use crate::wallet_manager::run_address_funding;
 use jni::objects::{JByteArray, JClass, JObjectArray, JString};
@@ -239,16 +239,6 @@ fn json_or_throw<T: Serialize>(env: &mut JNIEnv, value: Result<T, Failure>) -> j
             ptr::null_mut()
         }
     }
-}
-
-fn long_array(env: &mut JNIEnv, values: &[jlong]) -> jlongArray {
-    let Ok(array) = env.new_long_array(values.len() as i32) else {
-        return ptr::null_mut();
-    };
-    if env.set_long_array_region(&array, 0, values).is_err() {
-        return ptr::null_mut();
-    }
-    array.into_raw()
 }
 
 /// The explicit inputs of a spend: `None` (Rust chooses) for a null array,

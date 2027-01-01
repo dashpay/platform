@@ -435,7 +435,7 @@ struct WithdrawPlatformAddressView: View {
                 // Rust-owned figures: the amount that leaves Platform for Core
                 // and the transition fee reserved on the fee-source input.
                 // From protocol version 14 the Core fee comes out of the
-                // former, so neither is the L1 payout.
+                // former; the payout rows below show both.
                 HStack {
                     Label("Platform Fee (est.)", systemImage: "minus.circle")
                     Spacer()
@@ -449,6 +449,10 @@ struct WithdrawPlatformAddressView: View {
                         .fontWeight(.semibold)
                         .accessibilityIdentifier("withdrawPlatform.netWithdrawable")
                 }
+                WithdrawalPayoutRows(
+                    amount: preflight.netWithdrawable,
+                    coreFeePerByte: coreFeePerByte,
+                    identifier: "withdrawPlatform")
                 if let inputCount = preflight.inputCount {
                     HStack {
                         Label("Addresses Used", systemImage: "number")

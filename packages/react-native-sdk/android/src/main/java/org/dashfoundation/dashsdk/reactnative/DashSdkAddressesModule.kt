@@ -22,6 +22,7 @@ import org.dashfoundation.dashsdk.wallet.refreshP2pqkhAddresses
 import org.dashfoundation.dashsdk.wallet.totalCredits
 import org.dashfoundation.dashsdk.wallet.transferWithP2pqkh
 import org.dashfoundation.dashsdk.wallet.withdrawWithP2pqkh
+import org.dashfoundation.dashsdk.wallet.withdrawalPayout
 
 /**
  * The Platform address area's module, `DashSdkAddresses`: the codegen spec of
@@ -133,6 +134,18 @@ class DashSdkAddressesModule(reactContext: ReactApplicationContext) : NativeDash
     /** `WithdrawalFees.defaultCoreFeePerByte`. */
     override fun defaultWithdrawalCoreFeePerByte(promise: Promise) = calls.run(promise) {
         WithdrawalFees.defaultCoreFeePerByte.toDouble()
+    }
+
+    /** `PlatformWalletManager.withdrawalPayout(amountCredits, coreFeePerByte)`. */
+    override fun withdrawalPayout(
+        managerId: String?,
+        amountCredits: String?,
+        coreFeePerByte: Double?,
+        promise: Promise,
+    ) = calls.run(promise) {
+        val amount = Marshal.long(Marshal.present(amountCredits, "amountCredits"), "amountCredits")
+        val fee = coreFeePerByte?.let { Marshal.count(it, "coreFeePerByte") } ?: WithdrawalFees.defaultCoreFeePerByte
+        map(AddressesResults.withdrawalPayout(entry(managerId).manager.withdrawalPayout(amount, fee)))
     }
 
     /** `ManagedPlatformWallet.coreWallet().nextReceiveAddress(accountIndex)`. */

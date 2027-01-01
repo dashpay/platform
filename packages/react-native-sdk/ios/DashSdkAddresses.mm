@@ -87,6 +87,11 @@ RCT_EXPORT_MODULE(DashSdkAddresses)
   [_impl defaultWithdrawalCoreFeePerByte:resolve reject:reject];
 }
 
+- (void)withdrawalPayout:(NSString *)managerId amountCredits:(NSString *)amountCredits coreFeePerByte:(NSNumber *)coreFeePerByte resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl withdrawalPayout:managerId amountCredits:amountCredits coreFeePerByte:coreFeePerByte resolve:resolve reject:reject];
+}
+
 - (void)nextCoreReceiveAddress:(NSString *)managerId walletId:(NSString *)walletId accountIndex:(NSNumber *)accountIndex resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
 {
   [_impl nextCoreReceiveAddress:managerId walletId:walletId accountIndex:accountIndex resolve:resolve reject:reject];

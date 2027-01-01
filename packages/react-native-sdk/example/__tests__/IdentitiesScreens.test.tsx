@@ -554,6 +554,7 @@ const WRITE_EVIDENCE = {
 test('should show the value and the evidence of a credit write\'s wait, the evidence alone for a transfer and a withdrawal', async () => {
   nativeModule.topUpIdentityFromCoreWithWaitResult.mockResolvedValue({ value: '100000000', evidence: WRITE_EVIDENCE });
   nativeModule.transferCreditsWithWaitResult.mockResolvedValue({ kind: 'notWritten' });
+  nativeModule.withdrawalPayout.mockResolvedValue({ coreFee: '27360000', payout: '0', minimum: '28360000' });
   nativeModule.withdrawCreditsWithWaitResult.mockResolvedValue({
     kind: 'available',
     steps: [
@@ -587,7 +588,72 @@ test('should show the value and the evidence of a credit write\'s wait, the evid
     topUpIdentityFromCoreWithWaitResult: [['m', W, I, { amountDuffs: '100000', accountIndex: 0 }]],
     transferCreditsWithWaitResult: [['m', W, { fromIdentityId: I, toIdentityId: 'cc'.repeat(32), amount: '1000' }]],
     withdrawCreditsWithWaitResult: [['m', W, { identityId: I, amount: '200000', toAddress: 'yAddress' }]],
+    withdrawalPayout: [['m', '200000', null], ['m', '200000', null], ['m', '200000', null]],
   });
+});
+
+test('should say under the amount what the Core fee is and what arrives, and name both after the withdrawal', async () => {
+  const PAYOUTS: Record<string, string> = { 28360000: '1000000', 1000000000: '972640000', 28000000: '640000' };
+  nativeModule.withdrawalPayout.mockImplementation(async (_manager: string, amount: string) => ({
+    coreFee: '27360000',
+    payout: PAYOUTS[amount],
+    minimum: '28360000',
+  }));
+  nativeModule.withdrawCredits.mockResolvedValue(undefined);
+  await open('identity-withdraw');
+  expect(shownTestIds()).not.toContain('withdrawCredits-payout');
+
+  // The smallest withdrawal.
+  await type('withdrawCredits-amount-input', '28360000');
+  expect(text('withdrawCredits-coreFee')).toBe('0.0002736 DASH');
+  expect(text('withdrawCredits-payout')).toBe('0.00001 DASH');
+
+  // Covers the fee, and is still below what Platform accepts.
+  await type('withdrawCredits-amount-input', '28000000');
+  expect(shownTestIds()).not.toContain('withdrawCredits-payout');
+  expect(text('withdrawCredits-payoutProblem')).toBe(
+    'The smallest withdrawal is 0.0002836 DASH. It includes the Core fee of 0.0002736 DASH.',
+  );
+
+  await type('withdrawCredits-amount-input', '1000000000');
+  expect(text('withdrawCredits-payout')).toBe('0.0097264 DASH');
+  await type('withdrawCredits-toAddress-input', 'yAddress');
+  await press('withdrawCredits-button');
+  expect(text('withdrawCredits-submitted')).toBe(
+    'Withdrawal submitted. Withdrawn: 0.01 DASH. Core fee: 0.0002736 DASH. Arrives at the address: 0.0097264 DASH.',
+  );
+  // Always at the SDK's default rate, which is the one it pays, and again after the withdrawal, for its result and for the form.
+  expect(nativeCalls().withdrawalPayout).toStrictEqual([
+    ['m', '28360000', null],
+    ['m', '28000000', null],
+    ['m', '1000000000', null],
+    ['m', '1000000000', null],
+    ['m', '1000000000', null],
+  ]);
+
+  // Another manager can run at other rules: its answer, never the last one's.
+  nativeModule.withdrawalPayout.mockReturnValue(new Promise(() => {}));
+  await type('session-managerId-input', 'other');
+  expect(shownTestIds()).not.toContain('withdrawCredits-payout');
+  expect(shownTestIds()).not.toContain('withdrawCredits-submitted');
+});
+
+test('should name what arrives by the rules the withdrawal ran at', async () => {
+  // The preview was made before the SDK learned the version that takes the fee out of the amount.
+  nativeModule.withdrawalPayout
+    .mockResolvedValueOnce({ coreFee: '0', payout: '1000000000', minimum: '1000000' })
+    .mockResolvedValue({ coreFee: '27360000', payout: '972640000', minimum: '28360000' });
+  nativeModule.withdrawCredits.mockResolvedValue(undefined);
+  await open('identity-withdraw');
+  await type('withdrawCredits-amount-input', '1000000000');
+  expect(text('withdrawCredits-payout')).toBe('0.01 DASH');
+  await press('withdrawCredits-button');
+  expect(text('withdrawCredits-submitted')).toBe(
+    'Withdrawal submitted. Withdrawn: 0.01 DASH. Core fee: 0.0002736 DASH. Arrives at the address: 0.0097264 DASH.',
+  );
+  // The form is ready for the next withdrawal by the same rules.
+  expect(text('withdrawCredits-coreFee')).toBe('0.0002736 DASH');
+  expect(text('withdrawCredits-payout')).toBe('0.0097264 DASH');
 });
 
 test('should list a registration made with the evidence of its wait under the identity id of its value', async () => {

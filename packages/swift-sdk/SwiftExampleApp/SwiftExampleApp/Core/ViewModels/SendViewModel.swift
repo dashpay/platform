@@ -1143,7 +1143,9 @@ class SendViewModel: ObservableObject {
                     toCoreAddress: trimmed,
                     amount: amountCredits
                 )
-                successMessage = "Withdrawal submitted"
+                successMessage = WithdrawalPayoutText.submitted(
+                    amount: amountCredits,
+                    payout: try? walletManager.withdrawalPayout(ofAmount: amountCredits))
 
             case .platformToShielded:
                 // Platform → Shielded (Type 15): spend credits from

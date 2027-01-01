@@ -267,6 +267,16 @@ export interface PlatformWithdrawalPreflight {
   maxWithdrawable: Credits | null;
 }
 
+/** What a credit withdrawal pays out on Core, as {@link withdrawalPayout} answers it. */
+export interface WithdrawalPayout {
+  /** The Core fee taken out of the amount. `"0"` before protocol version 14, where the payout keeps the whole amount. */
+  coreFee: Credits;
+  /** What arrives at the Core address, a whole number of duffs. `"0"` when the amount does not cover `coreFee`. */
+  payout: Credits;
+  /** The smallest withdrawal Platform accepts at this rate, the Core fee included where it comes out of the amount. A smaller amount is refused even where `payout` is not `"0"`. */
+  minimum: Credits;
+}
+
 /** Arguments of {@link withdrawPlatformCreditsAmount}. */
 export interface WithdrawPlatformCreditsAmountArgs {
   /** The Platform payment account withdrawn from. */
@@ -716,6 +726,24 @@ export function transferPlatformCreditsToDestinations(
  */
 export function defaultWithdrawalCoreFeePerByte(): Promise<number> {
   return call(() => NativeDashSdkAddresses.defaultWithdrawalCoreFeePerByte());
+}
+
+/**
+ * What a withdrawal of `amountCredits` pays out on Core: the same for an
+ * identity's credits, a masternode's, a Platform address's and the private
+ * balance's. `coreFeePerByte` is in duffs per byte; omitted or `0`: the SDK's
+ * default, which identity withdrawals and masternode claims always pay. Local.
+ *
+ * It names the smallest withdrawal but checks neither the balance, the largest
+ * withdrawal nor the rate, and Platform's own fee is not part of it.
+ * `withdrawalPayout` in both SDKs.
+ */
+export function withdrawalPayout(
+  managerId: string,
+  amountCredits: Credits,
+  coreFeePerByte?: number,
+): Promise<WithdrawalPayout> {
+  return call(() => NativeDashSdkAddresses.withdrawalPayout(managerId, amountCredits, coreFeePerByte ?? null));
 }
 
 /**

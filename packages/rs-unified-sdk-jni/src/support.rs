@@ -2,7 +2,7 @@
 
 use jni::errors::{Error as JniError, JniError as JniCallError};
 use jni::objects::{GlobalRef, JObject, JObjectArray, JString, JThrowable, JValue};
-use jni::sys::{jbyteArray, jint, jlongArray, jstring};
+use jni::sys::{jbyteArray, jint, jlong, jlongArray, jstring};
 use jni::{JNIEnv, JavaVM};
 use platform_wallet_ffi::error::{
     platform_wallet_ffi_result_free, PlatformWalletFFIConsensusErrorKind,
@@ -446,6 +446,18 @@ pub fn paid_jstring(env: &mut JNIEnv, value: &str) -> jstring {
             ptr::null_mut()
         }
     }
+}
+
+/// `values` as a Java long array; `null` with the JVM's exception pending when
+/// it cannot make one.
+pub fn long_array(env: &mut JNIEnv, values: &[jlong]) -> jlongArray {
+    let Ok(array) = env.new_long_array(values.len() as i32) else {
+        return ptr::null_mut();
+    };
+    if env.set_long_array_region(&array, 0, values).is_err() {
+        return ptr::null_mut();
+    }
+    array.into_raw()
 }
 
 /// `bytes`, the output of a paid call that already succeeded, as a Java

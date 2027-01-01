@@ -476,6 +476,13 @@ internal object WalletManagerNative {
     external fun defaultWithdrawalCoreFeePerByte(): Int
 
     /**
+     * `platform_wallet_manager_withdrawal_payout`: `[coreFee, payout, minimum]`
+     * in credits, what a withdrawal of `amountCredits` at `coreFeePerByte`
+     * duffs/byte pays out on Core and the smallest one Platform accepts.
+     */
+    external fun withdrawalPayout(managerHandle: Long, amountCredits: Long, coreFeePerByte: Int): LongArray
+
+    /**
      * `core_wallet_default_fee_for_size` — the fee in duffs of a transaction
      * of `sizeBytes` bytes at the default rate, rounded as the builder rounds.
      */

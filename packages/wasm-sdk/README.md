@@ -511,7 +511,13 @@ await client.contractWithdrawFeeShareOffer({ contractId, sellerId: buyerId, iden
 
 `RawStateTransition` holds a `transaction` and an optional `witness` as
 `Uint8Array` values. Its `id()` returns the Rust-computed SHA-256 of the
-transaction bytes.
+transaction bytes, the id the network knows the transition by;
+`waitForStateTransitionResult` takes it as hex. `StateTransition.hash(false)` is
+that id only for a transition that carries its signature inside, and throws on
+one the SDK hands out whose signature travels beside it
+(`BatchIntent.transition`, an event's `stateTransition`). A copy made with
+`fromBytes` or through a typed class (`fromStateTransition`, `toStateTransition`)
+no longer knows that, and its hash is not an id.
 
 `broadcastRawStateTransition(raw, settings?)` sends the stored bytes.
 `waitForRawStateTransition(raw, guarantee?, settings?)` and

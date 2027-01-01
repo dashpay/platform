@@ -436,6 +436,16 @@ async fn ok_tracked_row(ctx: &OkCtx) -> TrackedAssetLock {
         .clone()
 }
 
+/// The asset locks the wallet tracks, in order.
+async fn tracked_out_points(ctx: &OkCtx) -> Vec<OutPoint> {
+    let wm = ctx.wallet_manager.read().await;
+    wm.info(&ctx.wallet_id)
+        .tracked_asset_locks
+        .keys()
+        .copied()
+        .collect()
+}
+
 async fn set_ok_wallet_chain_lock(ctx: &OkCtx, height: u32) {
     let mut wm = ctx.wallet_manager.write().await;
     wm.info_mut(&ctx.wallet_id)
@@ -923,6 +933,174 @@ async fn should_end_the_unbounded_chain_lock_wait_when_the_lock_is_swept() {
         PlatformWalletError::AssetLockProofWait(message) if message.contains("no longer tracked")
     );
     assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_end_the_chain_lock_wait_without_a_deadline_when_the_manager_closes() {
+    let ctx = ok_ctx(
+        TransactionContext::Mempool,
+        AssetLockStatus::Broadcast,
+        None,
+        None,
+    )
+    .await;
+    let before = ok_tracked_row(&ctx).await;
+    let tracked_before = tracked_out_points(&ctx).await;
+    let mut wait = Box::pin(
+        ctx.manager
+            .resolve_chain_proof_after_is_timeout(&ctx.out_point, None),
+    );
+    assert!(futures::poll!(wait.as_mut()).is_pending());
+    tokio::time::sleep(Duration::from_secs(20 * 60)).await;
+    assert!(futures::poll!(wait.as_mut()).is_pending());
+
+    ctx.manager.core.closing().cancel();
+
+    let error = tokio::time::timeout(Duration::from_secs(1), wait)
+        .await
+        .expect("closing ends a wait that has no deadline")
+        .unwrap_err();
+    assert_matches!(
+        error.dispatched_source(),
+        PlatformWalletError::FinalityWaitCancelled(held) if *held == ctx.out_point
+    );
+    assert_eq!(
+        error.payment_delivery(),
+        PaymentDelivery::LockHeld(ctx.out_point)
+    );
+    assert!(!error.is_retryable());
+    assert_eq!(error.instant_lock_timeout(), None);
+
+    let after = ok_tracked_row(&ctx).await;
+    assert_eq!(after.status, before.status);
+    assert_eq!(after.proof, before.proof);
+    assert_eq!(after.transaction, before.transaction);
+    assert_eq!(tracked_out_points(&ctx).await, tracked_before);
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_end_at_once_a_wait_without_a_deadline_that_starts_in_a_closing_manager() {
+    let ctx = ok_ctx(
+        TransactionContext::Mempool,
+        AssetLockStatus::Broadcast,
+        None,
+        None,
+    )
+    .await;
+    ctx.manager.core.closing().cancel();
+
+    let error = tokio::time::timeout(
+        Duration::from_secs(1),
+        ctx.manager
+            .upgrade_to_chain_lock_proof(&ctx.out_point, None),
+    )
+    .await
+    .expect("a closing manager parks no wait without a deadline")
+    .unwrap_err();
+    assert_matches!(
+        error,
+        PlatformWalletError::FinalityWaitCancelled(held) if held == ctx.out_point
+    );
+    assert_eq!(
+        ok_tracked_row(&ctx).await.status,
+        AssetLockStatus::Broadcast
+    );
+}
+
+/// Lock events are for any transaction. Each pass here takes 5 s in a header read that does not
+/// answer, and an event arrives every second, so one is waiting whenever the pass ends.
+#[tokio::test(start_paused = true)]
+async fn should_end_a_wait_without_a_deadline_while_lock_events_keep_arriving() {
+    let locator = ScriptedLocator::new(vec![Located::NotMined]);
+    locator.stall_headers(true);
+    let ctx = ctx(
+        TransactionContext::InBlock(BlockInfo::new(100, hash(7), 0)),
+        Network::Testnet,
+        Some(Arc::clone(&locator) as Arc<dyn MinedHeightLocator>),
+    )
+    .await;
+    set_wallet_chain_lock(&ctx, 150).await;
+    let notify = Arc::clone(&ctx.notify);
+    let events = tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            notify.notify_waiters();
+        }
+    });
+    let manager = Arc::clone(&ctx.manager);
+    let out_point = ctx.out_point;
+    let wait =
+        tokio::spawn(async move { manager.upgrade_to_chain_lock_proof(&out_point, None).await });
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert!(!wait.is_finished());
+
+    ctx.manager.core.closing().cancel();
+
+    let error = tokio::time::timeout(Duration::from_secs(60), wait)
+        .await
+        .expect("lock events for other transactions must not keep a closing wait")
+        .unwrap()
+        .unwrap_err();
+    events.abort();
+    assert_matches!(
+        error,
+        PlatformWalletError::FinalityWaitCancelled(held) if held == ctx.out_point
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_keep_a_wait_with_a_deadline_to_its_deadline_when_the_manager_closes() {
+    let ctx = ctx(instant_send_context(), Network::Testnet, None).await;
+    set_wallet_chain_lock(&ctx, 150).await;
+    let manager = Arc::clone(&ctx.manager);
+    let out_point = ctx.out_point;
+    let wait = tokio::spawn(async move {
+        manager
+            .upgrade_to_chain_lock_proof(&out_point, Some(Duration::from_secs(600)))
+            .await
+    });
+    tokio::time::sleep(Duration::from_secs(1)).await;
+
+    ctx.manager.core.closing().cancel();
+
+    tokio::time::sleep(Duration::from_secs(598)).await;
+    assert!(
+        !wait.is_finished(),
+        "closing must not shorten a wait its caller gave a deadline"
+    );
+    let error = tokio::time::timeout(Duration::from_secs(5), wait)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap_err();
+    assert_matches!(error, PlatformWalletError::FinalityTimeout(held) if held == ctx.out_point);
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_complete_from_a_chain_lock_that_arrives_as_the_manager_closes() {
+    let ctx = ctx(
+        TransactionContext::InBlock(BlockInfo::new(100, BlockHash::all_zeros(), 0)),
+        Network::Testnet,
+        None,
+    )
+    .await;
+    let manager = Arc::clone(&ctx.manager);
+    let out_point = ctx.out_point;
+    let wait =
+        tokio::spawn(async move { manager.upgrade_to_chain_lock_proof(&out_point, None).await });
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(!wait.is_finished());
+
+    set_wallet_chain_lock(&ctx, 150).await;
+    ctx.notify.notify_waiters();
+    ctx.manager.core.closing().cancel();
+
+    let proof = tokio::time::timeout(Duration::from_secs(1), wait)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(chain_proof_height(proof), 100);
 }
 
 #[tokio::test(start_paused = true)]

@@ -9849,7 +9849,6 @@ dependencies = [
  "serde",
  "serde-wasm-bindgen 0.5.0",
  "serde_json",
- "sha2 0.10.9",
  "simple-signer",
  "thiserror 2.0.21",
  "wasm-bindgen",

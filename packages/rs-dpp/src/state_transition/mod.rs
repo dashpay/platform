@@ -2092,7 +2092,14 @@ impl StateTransition {
         call_method!(self, calculate_min_required_fee, platform_version)
     }
 
-    /// The transaction id is a single hash of the data with the signature
+    /// The id the network knows this transition by when it is sent with its signatures inside:
+    /// the SHA-256 of its serialized bytes.
+    ///
+    /// A transition does not know how it is sent. In the split form, where the signatures travel
+    /// beside it, the network hashes other bytes, so for a transition signed for that form, or
+    /// decoded from it, this is an id no node knows. Use
+    /// [`RawStateTransition::id`](split_form::RawStateTransition::id) of the pair, which is right
+    /// for both forms.
     pub fn transaction_id(&self) -> Result<[u8; 32], ProtocolError> {
         Ok(hash_single(
             crate::serialization::PlatformSerializable::serialize_to_bytes(self)?,

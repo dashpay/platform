@@ -12,10 +12,12 @@ import type {
 import type { ContactPair } from './contactRequestRoutes';
 import {
   ALREADY_SENT_MESSAGE,
+  HAS_OUR_REQUEST_MESSAGE,
   mayHaveBeenSent,
   NOT_READ_YET_MESSAGE,
   nothingNewSent,
   nothingSent,
+  REPLY_NOT_READ_YET_MESSAGE,
   REQUESTS_USED_UP_MESSAGE,
 } from './contactRequestOutcomes';
 import {
@@ -186,6 +188,43 @@ export function leftToSay(
       return above(notice);
   }
 }
+
+/**
+ * What is left to say on the page of the contact's request once the wallet has one of ours to
+ * them (`hasOurRequest`), and nothing is offered: that they have it, and what the last sync left.
+ * A text that nothing was sent, or that it can be sent again, is over then. `isSentShown`: how
+ * the last call ended says already that they have it.
+ */
+export function oursToSay(
+  ended: EndedRequest | undefined,
+  syncFailure: string | null,
+  isSentShown: boolean,
+): Notice | null {
+  const arrived =
+    ended?.end.kind === 'settled' &&
+    (ended.end.as === 'arrived' || ended.end.as === 'arrivedBefore')
+      ? settledMessage(ended.request, ended.end.as)
+      : HAS_OUR_REQUEST_MESSAGE;
+  const text = [isSentShown ? null : arrived, syncFailure]
+    .filter(line => line !== null)
+    .join('\n');
+  return text === ''
+    ? null
+    : {
+        text,
+        tone: syncFailure === null ? 'plain' : 'error',
+        offersSync: syncFailure !== null,
+      };
+}
+
+/**
+ * What the page of the contact's request says where nothing else is left to say and the wallet
+ * has not read everything: a reply of an earlier start of the app may be among it.
+ */
+export const replyNotRead = ({ kind }: ContactStanding): Notice | null =>
+  kind === 'notReadYet'
+    ? { text: REPLY_NOT_READ_YET_MESSAGE, tone: 'plain', offersSync: true }
+    : null;
 
 /** An answer to a tap that sent nothing. Beside a request that is not settled it says that nothing new was sent. */
 export const answerBeside = <T extends Said>(

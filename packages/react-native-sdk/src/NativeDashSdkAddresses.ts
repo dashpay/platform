@@ -51,6 +51,13 @@ export type NativePlatformAddressMinAmounts = {
   minOutput: string;
 };
 
+/** Plain shape of `WithdrawalPayout`. */
+export type NativeWithdrawalPayout = {
+  coreFee: string;
+  payout: string;
+  minimum: string;
+};
+
 /** Plain shape of `PlatformAddressBalanceChange`: `kind` is `set` or `added`. */
 export type NativePlatformAddressBalanceChange = {
   kind: string;
@@ -293,6 +300,11 @@ export interface Spec extends TurboModule {
 
   // Withdrawals to Core
   defaultWithdrawalCoreFeePerByte(): Promise<number>;
+  withdrawalPayout(
+    managerId: string,
+    amountCredits: string,
+    coreFeePerByte: number | null,
+  ): Promise<NativeWithdrawalPayout>;
   nextCoreReceiveAddress(managerId: string, walletId: string, accountIndex: number | null): Promise<string>;
   preflightPlatformWithdrawal(
     managerId: string,

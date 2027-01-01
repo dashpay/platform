@@ -25,7 +25,8 @@
 // On the L1 side there is NO immediate transaction id: Platform
 // withdrawals are pooled and processed asynchronously by the network,
 // and the withdraw FFI path returns only the void / new balance. The
-// success screen therefore shows the destination address + amount and
+// success screen therefore shows the destination address, the amount, the
+// Core fee that comes out of it and what arrives, and
 // a "View withdrawals" link to `IdentityWithdrawalsView`, this
 // identity's withdrawal history as the withdrawals system contract
 // records it; the new withdrawal appears there once Platform has
@@ -62,6 +63,8 @@ struct WithdrawCreditsView: View {
 
     @State private var submitError: SubmitError?
     @State private var didComplete = false
+    /// What the submitted withdrawal pays out, for the success section.
+    @State private var submittedPayout: WithdrawalPayout?
 
     private struct SubmitError: Identifiable {
         let id = UUID()
@@ -169,10 +172,11 @@ struct WithdrawCreditsView: View {
                     .font(.caption)
                     .foregroundColor(.red)
             }
+            WithdrawalPayoutRows(amount: parsedCredits, identifier: "withdrawCredits")
         } header: {
             Text("Amount")
         } footer: {
-            Text("Available: \(identity.formattedBalance). The amount entered here is deducted from this identity's credit balance and paid out to the destination address on Layer 1.")
+            Text("Available: \(identity.formattedBalance). The amount entered here is deducted from this identity's credit balance and paid out to the destination address on Layer 1. \(WithdrawalPayoutText.coreFeeNote(coreFeePerByte: WithdrawalFees.defaultCoreFeePerByte))")
         }
     }
 
@@ -238,6 +242,10 @@ struct WithdrawCreditsView: View {
                             .fontWeight(.medium)
                             .monospacedDigit()
                     }
+                }
+                if let submittedPayout {
+                    WithdrawalPayoutAmounts(
+                        payout: submittedPayout, identifier: "withdrawCredits.submitted")
                 }
                 HStack(alignment: .top) {
                     Text("To:")
@@ -384,6 +392,9 @@ struct WithdrawCreditsView: View {
                 // callback deducts this identity's
                 // `PersistentIdentity.balance`, which the parent
                 // view's @Query reflects automatically.
+                // Asked again: the withdrawal can learn a newer protocol
+                // version, with other rules for the fee.
+                submittedPayout = try? walletManager.withdrawalPayout(ofAmount: credits)
                 didComplete = true
             case .failure(let error):
                 // Rust's class of the error says whether anything was

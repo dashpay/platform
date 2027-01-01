@@ -277,6 +277,43 @@ an optional `itemIndex` and an optional receipt. Local preflight takes the index
 from the DPP error. Treat remote details and indices as hints. Only
 `provedIncludedPaid` indicates a proved paid refusal.
 
+### The id of a write
+
+The id under which the network knows a write, which `waitForStateTransitionResult`
+looks up and a block explorer shows, is the SHA-256 of the transaction that was
+sent. From protocol version 16 `sdk.batch` and `signIdentityTransition` send the
+signature beside the transaction, which is then not `stateTransition.toBytes()`.
+Take the id from what was sent:
+
+```ts
+const toHex = (bytes: Uint8Array) =>
+  Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+
+// A batch, after submit(): the last attempt is the one that was sent.
+const attempts = await batchIntent.attempts();
+const batchId = toHex(attempts[attempts.length - 1].id());
+
+// A single write signed with sdk.stateTransitions.signIdentityTransition():
+const writeId = toHex(identityIntent.currentAttempt.id());
+
+// A single write signed with sign() or signWithPrivateKeyBytes() and sent with
+// broadcastStateTransition() or broadcastAndWait(): its signature is inside.
+const transitionId = stateTransition.hash(false);
+
+const status = await sdk.stateTransitions.waitForStateTransitionResult(batchId);
+```
+
+`attempt.id()` is right at every protocol version. `hash(false)` is the SHA-256 of
+`toBytes()`, which is the id only when those bytes are what was sent. On a
+transition whose signature travels beside it (`batchIntent.transition`, and the
+`stateTransition` of a subscription event, whose id is `stateTransitionHash`) it
+throws an `InvalidArgument` error, and so do the calls that would send that
+transition or wait for it: pass them the `RawStateTransition` instead
+(`waitForRawStateTransition`). Only the object the SDK gave you knows this. A copy
+made with `StateTransition.fromBytes`, or through a typed class
+(`BatchTransition.fromStateTransition(t).toStateTransition()`), hashes to a value
+that is not an id, so do not take one from it.
+
 ## The state before the block
 
 From protocol version 16 a wait also asks the node for a proof of the same keys

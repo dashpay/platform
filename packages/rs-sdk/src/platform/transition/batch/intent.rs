@@ -123,12 +123,16 @@ pub struct BatchAttempt {
 }
 
 impl BatchAttempt {
+    /// The signed batch, joined with its signature in either form. Its own
+    /// [`transaction_id`](StateTransition::transaction_id) is the id only in the legacy form:
+    /// use [`Self::id`].
     pub fn transition(&self) -> &StateTransition {
         &self.transition
     }
     pub fn raw(&self) -> &RawStateTransition {
         &self.raw
     }
+    /// The id the network knows the batch by when this attempt is sent.
     pub fn id(&self) -> [u8; 32] {
         self.raw.id()
     }

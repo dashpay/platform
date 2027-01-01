@@ -348,9 +348,32 @@ shows the change of the whole block, so another transition of the same block
 that touched the same keys is part of it. Pass `{ proveStateBeforeBlock: false }`
 in the settings of a wait to not ask for it.
 
+### Looking a write up by its id
+
 `waitForStateTransitionResult(stateTransitionHash)` is a separate status lookup.
 Its answer is the node's word, with no proof, so use a full-transition wait when
 the application needs verified results.
+
+It takes the id the network knows the write by, as hex: the SHA-256 of the
+transaction that was sent. From protocol version 16 a batch and a write signed
+with `signIdentityTransition` are sent with the signature beside the
+transaction, which is then not `stateTransition.toBytes()`. Which call gives the
+id depends on how the write was signed:
+
+| The write | Its id |
+|---|---|
+| A batch (`sdk.batch`), after `submit()` | `id()` of the last of `await intent.attempts()` |
+| A single write signed with `signIdentityTransition` | `intent.currentAttempt.id()` |
+| A single write signed with `sign` or `signWithPrivateKeyBytes` and sent with `broadcastStateTransition` or `broadcastAndWait` | `stateTransition.hash(false)` |
+| A transition a subscription delivered | `event.stateTransitionHash` |
+
+`hash(false)` gives hex, the others give bytes. `hash(false)` throws on
+`intent.transition` and on an event's `stateTransition` when the signature
+travels beside them, because their own bytes are not the ones that were sent.
+Only the object the SDK handed out knows this: a copy made with
+`StateTransition.fromBytes`, or through a typed class such as
+`BatchTransition.fromStateTransition(t).toStateTransition()`, hashes to a value
+that is not an id.
 
 ## Nonces
 
