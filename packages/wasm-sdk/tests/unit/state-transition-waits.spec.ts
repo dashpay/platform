@@ -661,6 +661,19 @@ describe('Verified state transition waits', () => {
           expect(attempt.id()).to.deep.equal(
             new Uint8Array(await crypto.subtle.digest('SHA-256', transaction)),
           );
+          // Its signature travels beside it, so the transition alone does not give that id.
+          let error: unknown;
+          try {
+            transition.hash(false);
+          } catch (cause) {
+            error = cause;
+          }
+          if (!(error instanceof sdk.WasmDppError)) {
+            throw new Error('Expected hash(false) to refuse a transition signed beside');
+          }
+          expect(error.name).to.equal('InvalidArgument');
+          expect(error.message).to.include('intent.attempts()');
+          error.free();
         } finally {
           attempts.forEach((attempt) => attempt.free());
           transition.free();

@@ -26,6 +26,9 @@ impl RawStateTransition {
         }
     }
 
+    /// The id the network knows the transition by, in either form: the SHA-256 of the
+    /// transaction. That holds the hash of the witness and not the witness, so the id is the
+    /// same with the witness pruned.
     pub fn id(&self) -> [u8; 32] {
         hash_single(&self.transaction)
     }
