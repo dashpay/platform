@@ -5259,9 +5259,9 @@
         },
         "kotlin": {
           "sdk": "partial",
-          "example_app": "unsupported",
+          "example_app": "partial",
           "restart": "not_applicable",
-          "reason": "ManagedPlatformWallet.contractFeeClaimEligibility and claimContractFees (wallet/ManagedPlatformWalletContractFeeClaims.kt) bridge the two FFI entry points through ContractModerationNative (rs-unified-sdk-jni/src/contract_moderation_wallet.rs) and decode Rust's JSON (ContractModerationJson); a claim's unreadable result carries Rust's handback class. The binding test (ContractAndShieldedTokenIdentityFfiTest) is not yet run on a device and no live claim is recorded. No KotlinExampleApp control yet: port the SwiftExampleApp ContractFeePotsSection, reusing its contractModeration.feePots.* accessibility identifiers as testTags."
+          "reason": "ManagedPlatformWallet.contractFeeClaimEligibility and claimContractFees (wallet/ManagedPlatformWalletContractFeeClaims.kt) bridge the two FFI entry points through ContractModerationNative (rs-unified-sdk-jni/src/contract_moderation_wallet.rs) and decode Rust's JSON (ContractModerationJson); a claim's unreadable result carries Rust's handback class. The binding test (ContractAndShieldedTokenIdentityFfiTest) is not yet run on a device and no live claim is recorded. KotlinExampleApp's Fee Pots section claims a pot as any identity Rust names for it (ContractFeePotsSection, TEST_PLAN DC-12)."
         }
       },
       "verification": [
@@ -5326,6 +5326,21 @@
           "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/ContractAndShieldedTokenIdentityFfiTest.kt",
           "id": "shouldBindTheContractModerationWalletSymbolsAndRejectInvalidInput",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/ui/contracts/moderation/ContractModerationOffersTest.kt",
+          "id": "should list who may claim each pot and what a fee share holding is owed",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest --tests '*ContractModerationOffersTest*'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "manual",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md",
+          "id": "DC-12",
           "covers_restart": false
         }
       ]
@@ -5431,9 +5446,9 @@
         },
         "kotlin": {
           "sdk": "partial",
-          "example_app": "unsupported",
+          "example_app": "partial",
           "restart": "not_applicable",
-          "reason": "ManagedPlatformWallet.contractModerationOffer, moderateContractUser, deleteContractDocument, restoreContractDocument, changeContractDocumentFields, proposeSettledContractDocumentDeletion and approveContractTeamAction (wallet/ManagedPlatformWalletContractModeration.kt) bridge the seven FFI entry points through ContractModerationNative (rs-unified-sdk-jni/src/contract_moderation_wallet.rs) and decode Rust's JSON (ContractModerationJson); a write's unreadable result carries Rust's handback class. The binding test (ContractAndShieldedTokenIdentityFfiTest) is not yet run on a device and no live moderation is recorded. No KotlinExampleApp control yet: port the SwiftExampleApp ContractModeration views (ContractModerationOfferStore, ContractUserModerationSheet, ContractDocumentModerationView, the restore and approve controls), reusing their accessibility identifiers as testTags."
+          "reason": "ManagedPlatformWallet.contractModerationOffer, moderateContractUser, deleteContractDocument, restoreContractDocument, changeContractDocumentFields, proposeSettledContractDocumentDeletion and approveContractTeamAction (wallet/ManagedPlatformWalletContractModeration.kt) bridge the seven FFI entry points through ContractModerationNative (rs-unified-sdk-jni/src/contract_moderation_wallet.rs) and decode Rust's JSON (ContractModerationJson); a write's unreadable result carries Rust's handback class. The binding test (ContractAndShieldedTokenIdentityFfiTest) is not yet run on a device and no live moderation is recorded. KotlinExampleApp's moderation hub moderates identities and documents, restores a document it deleted and approves team actions, each offered only to the identities Rust names (ContractModerationWrites.kt, ContractModerationOffers.kt, TEST_PLAN DC-11)."
         }
       },
       "verification": [
@@ -5498,6 +5513,21 @@
           "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/ContractAndShieldedTokenIdentityFfiTest.kt",
           "id": "shouldBindTheContractModerationWalletSymbolsAndRejectInvalidInput",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/ui/contracts/moderation/ContractModerationWritesTest.kt",
+          "id": "should send nothing more from a place whose request may have gone through until it is released",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest --tests '*ContractModerationWritesTest*'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "manual",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md",
+          "id": "DC-11",
           "covers_restart": false
         }
       ]
@@ -11454,9 +11484,9 @@
         },
         "kotlin": {
           "sdk": "supported",
-          "example_app": "not-applicable",
-          "restart": "not_applicable",
-          "reason": null
+          "example_app": "partial",
+          "restart": "tested",
+          "reason": "KotlinExampleApp's App Transition developer screen (Settings > Platform, TEST_PLAN ID-44) reviews pasted bytes, signs and submits them over PlatformWalletManager.appTransitions, and keeps the signed bytes until their result is known, also across a relaunch. It has no App Connect URI handling. Partial because no emulator or network run has been recorded."
         }
       },
       "verification": [
@@ -11506,6 +11536,21 @@
           "file": "packages/rs-platform-wallet/src/wallet/identity/network/app_transition/tests.rs",
           "id": "should_look_up_a_refusal_when_a_copy_may_have_been_sent",
           "command": "cargo test -p platform-wallet --lib app_transition",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/ui/transitions/AppTransitionViewModelTest.kt",
+          "id": "should send the same bytes again after a pending result, also after a relaunch",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest --tests '*AppTransitionViewModelTest*'",
+          "covers_restart": true
+        },
+        {
+          "host": "kotlin",
+          "kind": "manual",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md",
+          "id": "ID-44",
           "covers_restart": false
         }
       ]
