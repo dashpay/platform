@@ -83,9 +83,8 @@ public enum AssetLockStuckReason: Sendable, Equatable, CaseIterable {
     /// The attempt failed otherwise.
     case other
     /// The lock holds less than a new identity needs now, so Rust does not
-    /// send it, and keeps its coins for it. The user can give it up for a new
-    /// registration, which can spend them then
-    /// (`ManagedPlatformWallet.acknowledgeUnfinishedAssetLock`). Only a resume
+    /// send it, and keeps its coins for it. The user can give it up and have
+    /// them back (`ManagedPlatformWallet.giveUpUnsentAssetLock`). Only a resume
     /// the user asks for, with keys the lock covers, sends it.
     case belowMinimum
 }
@@ -273,12 +272,6 @@ extension ManagedPlatformWallet {
     /// and can still be resumed. It holds for this lock only, until the wallet
     /// is loaded again; nothing is stored or sent.
     ///
-    /// A registration lock Rust does not send because it is too small
-    /// (`AssetLockStuckReason.belowMinimum`) is given up instead: it leaves the
-    /// list, which is stored before this returns, and the new registration can
-    /// spend its coins. When the store refuses that, this throws its error and
-    /// the lock stays as it was.
-    ///
     /// Throws, with nothing recorded. The first two need opposite answers from
     /// the app:
     /// - `assetLockNotTracked`: pass over this lock and go on. The wallet does
@@ -302,5 +295,46 @@ extension ManagedPlatformWallet {
                 try platform_wallet_acknowledge_unfinished_asset_lock(handle, &native).check()
             }
         }.value
+    }
+
+    /// Gives up the registration lock at `outPoint`, which Rust does not send
+    /// because it is too small (`AssetLockStuckReason.belowMinimum`). It leaves
+    /// the list, which is stored before this returns, and the coins kept for it
+    /// can be spent again. Wraps `platform_wallet_give_up_unsent_asset_lock`.
+    ///
+    /// Call it only after the user confirmed it for this lock: nothing proves
+    /// that it was never sent. If it was, the network refuses a payment made
+    /// with the same coins, and the lock is listed again once Rust sees it.
+    ///
+    /// It stores what it changes, so the call holds its manager's
+    /// native-operation admission until Rust returned, as
+    /// `refreshUnfinishedAssetLocks` does. Once a shutdown has begun, and once
+    /// the manager is gone, it throws `.invalidHandle`: another manager may
+    /// hold the wallet's rows by then.
+    ///
+    /// Throws, with nothing changed:
+    /// - `assetLockNotTracked`: the wallet does not track the lock.
+    /// - `invalidParameter`: Rust does not leave it unsent. It may still pay,
+    ///   or has paid. Read the list and the reason again.
+    /// - The store's error when it did not take the removal.
+    public func giveUpUnsentAssetLock(outPoint: AssetLockBuiltOutPoint) async throws {
+        let handle = self.handle
+        // Held strongly for the call, so the manager outlives the finish.
+        guard let manager else {
+            throw PlatformWalletError.invalidHandle(
+                "the manager of this wallet is gone; giveUpUnsentAssetLock rejected")
+        }
+        try await manager.admitNativeOp("giveUpUnsentAssetLock")
+        // `result` waits for the task however the caller is cancelled, so
+        // the admission ends only once Rust returned.
+        let outcome = await Task.detached(priority: .userInitiated) { [self] in
+            var native = Self.outPointFFI(txid: outPoint.txid, vout: outPoint.vout)
+            // Keep the wallet alive: its `deinit` destroys `handle`.
+            try withExtendedLifetime(self) {
+                try platform_wallet_give_up_unsent_asset_lock(handle, &native).check()
+            }
+        }.result
+        await manager.finishNativeOp()
+        try outcome.get()
     }
 }

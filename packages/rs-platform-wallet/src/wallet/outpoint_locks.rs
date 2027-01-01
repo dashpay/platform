@@ -251,7 +251,7 @@ impl PlatformWallet {
     ///
     /// A coin the wallet keeps for a registration lock it has not sent yet stays out of coin
     /// selection, whatever is locked or unlocked here, until that lock is sent or given up
-    /// ([`acknowledge_unfinished_lock`](crate::IdentityWallet::acknowledge_unfinished_lock)).
+    /// ([`give_up_unsent_lock`](crate::AssetLockManager::give_up_unsent_lock)).
     ///
     /// Persisted before this returns, like [`Self::lock_outpoint`].
     ///

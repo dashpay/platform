@@ -16,6 +16,8 @@ struct UnfinishedAssetLocksList: View {
     let identityLabel: (Data) -> String
     /// Takes the row's lock further, as its action says.
     let onContinue: (Row) -> Void
+    /// Gives up the row's lock, which Rust leaves unsent as too small.
+    let onGiveUp: (Row) async throws -> Void
 
     var body: some View {
         let sections = UnfinishedAssetLocksModel.sections(
@@ -47,7 +49,8 @@ struct UnfinishedAssetLocksList: View {
             walletLabel: walletLabel(row.walletId),
             explanation: UnfinishedAssetLockRow.explanation(row.lock, identityLabel: identityLabel),
             isRunning: topUps.isRunning(row),
-            onContinue: { onContinue(row) }
+            onContinue: { onContinue(row) },
+            onGiveUp: { try await onGiveUp(row) }
         )
     }
 }
@@ -60,6 +63,11 @@ struct UnfinishedAssetLockRow: View {
     let explanation: String
     let isRunning: Bool
     let onContinue: () -> Void
+    let onGiveUp: () async throws -> Void
+
+    @State private var asksToGiveUp = false
+    @State private var isGivingUp = false
+    @State private var giveUpError: String?
 
     private var outPointHex: String { row.lock.outPoint.outPointHex }
 
@@ -83,6 +91,7 @@ struct UnfinishedAssetLockRow: View {
                         .foregroundColor(.orange)
                         .accessibilityIdentifier("unfinishedLocks.stuckReason.\(outPointHex)")
                 }
+                if Self.canBeGivenUp(row) { giveUpButton }
                 Text(walletLabel)
                     .font(.caption2)
                     .foregroundColor(.secondary)
@@ -112,6 +121,54 @@ struct UnfinishedAssetLockRow: View {
             .accessibilityIdentifier("unfinishedLocks.\(button.identifier).\(outPointHex)")
         }
     }
+
+    /// Asks first, with what it means: Rust leaves the decision to the user.
+    private var giveUpButton: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Button("Take Coins Back", role: .destructive) { asksToGiveUp = true }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(isGivingUp)
+                .accessibilityIdentifier("unfinishedLocks.giveUp.\(outPointHex)")
+            if let giveUpError {
+                Text(giveUpError)
+                    .font(.caption)
+                    .foregroundColor(.red)
+                    .accessibilityIdentifier("unfinishedLocks.giveUpError.\(outPointHex)")
+            }
+        }
+        .confirmationDialog(
+            "Give up this asset lock?", isPresented: $asksToGiveUp, titleVisibility: .visible
+        ) {
+            Button("Take Coins Back", role: .destructive, action: giveUp)
+                .accessibilityIdentifier("unfinishedLocks.confirmGiveUp.\(outPointHex)")
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(Self.giveUpConsequence)
+        }
+    }
+
+    private func giveUp() {
+        isGivingUp = true
+        giveUpError = nil
+        Task {
+            do {
+                try await onGiveUp()
+            } catch {
+                giveUpError = error.localizedDescription
+            }
+            isGivingUp = false
+        }
+    }
+
+    /// Whether Rust keeps the lock's coins for it but does not send it.
+    nonisolated static func canBeGivenUp(_ row: UnfinishedAssetLocksModel.Row) -> Bool {
+        row.stuckReason == .belowMinimum
+    }
+
+    nonisolated static let giveUpConsequence =
+        "The registration it was made for is given up, and its coins can be spent again. "
+        + "If it reached the network after all, the network refuses a payment made with the same coins."
 
     /// The lock's amount and status.
     nonisolated static func summary(_ lock: UnfinishedAssetLock) -> String {
@@ -171,7 +228,7 @@ struct UnfinishedAssetLockRow: View {
             return "The last attempt to finish it failed. The app keeps trying."
         case .belowMinimum:
             return "It holds less than a new identity needs now, so the app does not send it. "
-                + "To use its coins again, register a new identity and choose Pay anyway."
+                + "You can take its coins back."
         }
     }
 

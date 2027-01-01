@@ -599,3 +599,32 @@ async fn should_keep_a_users_coin_lock_apart_from_the_one_for_an_unsent_asset_lo
         assert_eq!(is_locked().await, stays_locked, "{asked:?}");
     }
 }
+
+/// The registration finds the coin locked already, so it reports no lock of its own.
+#[tokio::test]
+async fn should_keep_a_collateral_locked_that_was_named_while_the_coin_was_kept() {
+    let (_manager, wallet) = wallet_on(Arc::new(RecordingPersister::new())).await;
+    let address = wallet
+        .core()
+        .next_receive_address_for_account(0)
+        .await
+        .unwrap();
+    let funding = Transaction::dummy(&address, 0..1, &[MASTERNODE_COLLATERAL_DUFFS]);
+    let collateral = OutPoint::new(funding.txid(), 0);
+    let asset_lock = OutPoint::new(Txid::from_byte_array([0x6E; 32]), 0);
+    let mut wm = wallet.wallet_manager().write().await;
+    wm.check_transaction_in_all_wallets(&funding, block(1), true, true)
+        .await;
+    let info = wm.info_mut(&wallet.wallet_id());
+    info.core_wallet.lock_outpoint(collateral);
+    let kept = BTreeMap::from([(collateral, false)]);
+    info.unsent_locks.insert(asset_lock, kept);
+
+    let registration = masternode_registration(collateral);
+    wm.check_transaction_in_all_wallets(&registration, block(2), true, true)
+        .await;
+    let info = wm.info_mut(&wallet.wallet_id());
+    info.untrack_lock(&asset_lock);
+
+    assert!(info.core_wallet.is_outpoint_locked(&collateral));
+}

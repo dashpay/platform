@@ -4,6 +4,7 @@
 //! copied here.
 
 use std::ptr;
+use std::sync::Arc;
 
 use platform_wallet::{UnfinishedLock, UnfinishedLockAction, UnfinishedLocksRefresh};
 
@@ -252,12 +253,6 @@ pub unsafe extern "C" fn platform_wallet_refresh_unfinished_asset_locks(
 /// Holds for this lock only, until the wallet is loaded again; nothing is
 /// stored or sent.
 ///
-/// A registration lock the wallet does not send because it is too small
-/// (`AssetLockStuckReasonFFI::BelowMinimum`) is given up instead: it is not
-/// tracked any more, which is stored before this returns, and the new
-/// registration can spend its coins. When the store refuses that, its error is
-/// returned and the lock is tracked as before.
-///
 /// Errors, with nothing recorded. The first two need opposite answers from
 /// the host:
 /// - `ErrorAssetLockNotTracked` (23): pass over this lock and go on. The
@@ -294,6 +289,47 @@ pub unsafe extern "C" fn platform_wallet_acknowledge_unfinished_asset_lock(
                 .with_item(wallet_handle, |wallet| wallet.identity().clone()));
             unwrap_result_or_return!(block_on_worker(async move {
                 identity.acknowledge_unfinished_lock(&out_point).await
+            }));
+            PlatformWalletFFIResult::ok()
+        },
+    )
+}
+
+/// Give up the registration lock at `out_point`, which the wallet does not
+/// send because it is too small (`AssetLockStuckReasonFFI::BelowMinimum`). It
+/// is not tracked any more, which is stored before this returns, and the coins
+/// kept for it are spendable again.
+///
+/// Call this only after the user confirmed it for this lock: nothing proves
+/// that it was never sent. If it was, the network refuses a payment made with
+/// the same coins, and the wallet tracks the lock again once it sees it.
+///
+/// Errors, with nothing changed:
+/// - `ErrorAssetLockNotTracked` (23): the wallet does not track the lock.
+/// - `ErrorInvalidParameter` (2): the wallet does not leave it unsent. It may
+///   still pay, or has paid. Read the list and the reason again.
+/// - The store's error when it did not take the removal.
+///
+/// # Safety
+/// `out_point`, when not null, must be valid and readable.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_give_up_unsent_asset_lock(
+    wallet_handle: Handle,
+    out_point: *const OutPointFFI,
+) -> PlatformWalletFFIResult {
+    catch_panic_to_code(
+        "platform_wallet_give_up_unsent_asset_lock",
+        PlatformWalletFFIResultCode::ErrorWalletOperation,
+        None,
+        "Nothing was sent; read the unfinished asset locks again.",
+        || {
+            check_ptr!(out_point);
+            let out_point = dashcore::OutPoint::from(unsafe { &*out_point });
+            unwrap_result_or_return!(ensure_not_on_runtime("giving up an unsent asset lock"));
+            let asset_locks = unwrap_option_or_return!(PLATFORM_WALLET_STORAGE
+                .with_item(wallet_handle, |wallet| Arc::clone(wallet.asset_locks())));
+            unwrap_result_or_return!(block_on_worker(async move {
+                asset_locks.give_up_unsent_lock(&out_point).await
             }));
             PlatformWalletFFIResult::ok()
         },
@@ -483,6 +519,25 @@ pub(super) mod tests {
                 PlatformWalletFFIResultCode::NotFound
             );
         }
+        PLATFORM_WALLET_STORAGE.remove(handle);
+    }
+
+    #[test]
+    fn should_give_up_no_lock_the_wallet_does_not_leave_unsent() {
+        let (handle, _manager) = wallet_with_a_lock();
+        let sent = OutPointFFI::from(&out_point());
+        let unknown = OutPointFFI {
+            vout: sent.vout + 1,
+            ..sent
+        };
+        let give_up = |handle, lock: *const OutPointFFI| unsafe {
+            platform_wallet_give_up_unsent_asset_lock(handle, lock).code
+        };
+        use PlatformWalletFFIResultCode as Code;
+        assert_eq!(give_up(handle, &sent), Code::ErrorInvalidParameter);
+        assert_eq!(give_up(handle, &unknown), Code::ErrorAssetLockNotTracked);
+        assert_eq!(give_up(handle, ptr::null()), Code::ErrorNullPointer);
+        assert_eq!(give_up(Handle::MAX, &sent), Code::NotFound);
         PLATFORM_WALLET_STORAGE.remove(handle);
     }
 

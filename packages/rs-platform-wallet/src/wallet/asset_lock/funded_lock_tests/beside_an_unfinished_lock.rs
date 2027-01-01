@@ -376,61 +376,73 @@ async fn should_build_nothing_beside_an_unfinished_lock_until_the_user_acknowled
     }
 }
 
-/// Only the user decides that: nothing proves that the earlier lock was not sent.
+/// The wallet's one coin is kept for a lock it does not send, until the user gives that lock up.
 #[tokio::test]
 async fn should_pay_with_the_coins_of_an_unsent_lock_once_the_user_gave_it_up() {
     let payer = Payer::new().await;
     let unsent = payer.left_unsent().await;
-    payer.store.clear_stored();
+    let identity = payer.relaying.identity();
     let refused = payer.pay(PAYMENTS[0], exact_amount()).await;
     payer.assert_refused(&refused, PAYMENTS[0], &[unsent]);
-    let give_up = || {
-        payer
-            .relaying
-            .identity()
-            .acknowledge_unfinished_lock(&unsent)
-    };
+    // To pay beside it is not to give it up.
+    identity.acknowledge_unfinished_lock(&unsent).await.unwrap();
+    let without_coins = payer.pay(PAYMENTS[0], exact_amount()).await;
+    assert_eq!(without_coins.payment_delivery(), PaymentDelivery::NotSent);
+    assert_eq!(payer.sends(), 0);
 
     payer.store.fail_next_store(PersistenceErrorKind::Fatal);
-    assert_matches!(give_up().await, Err(PlatformWalletError::PersisterStore(_)));
+    assert_matches!(
+        identity.asset_locks.give_up_unsent_lock(&unsent).await,
+        Err(PlatformWalletError::PersisterStore(_))
+    );
     assert_eq!(payer.tracked().await.len(), 1, "it stays as it was");
-    let refused = payer.pay(PAYMENTS[0], exact_amount()).await;
-    payer.assert_refused(&refused, PAYMENTS[0], &[unsent]);
-
     payer.store.clear_stored();
 
-    give_up().await.unwrap();
+    identity
+        .asset_locks
+        .give_up_unsent_lock(&unsent)
+        .await
+        .unwrap();
 
     assert!(payer.tracked().await.is_empty());
     let stored = payer.store.stored_changesets().into_iter();
     let removed = stored.flat_map(|changes| changes.asset_locks.unwrap_or_default().removed);
     assert_eq!(removed.collect::<Vec<_>>(), [unsent]);
-    // The wallet's one coin was kept for the earlier lock until now.
     let sent = payer.pay(PAYMENTS[0], exact_amount()).await;
     payer.assert_sent(&sent, 1);
     assert_matches!(
-        give_up().await,
+        identity.asset_locks.give_up_unsent_lock(&unsent).await,
         Err(PlatformWalletError::AssetLockNotTracked(_))
     );
 }
 
-/// The user's resume may send it, so it is as any other lock that may still execute.
 #[tokio::test]
-async fn should_not_give_up_an_unsent_lock_a_resume_has_taken() {
+async fn should_not_give_up_a_lock_that_may_still_pay() {
     let payer = Payer::new().await;
     let unsent = payer.left_unsent().await;
-    let refused = payer.pay(PAYMENTS[0], exact_amount()).await;
-    payer.assert_refused(&refused, PAYMENTS[0], &[unsent]);
     let locks = &payer.relaying.identity().asset_locks;
-    let _resume = locks.claim_resume_dispatch(unsent);
+    let refuses = async |why: &str| {
+        let refused = locks.give_up_unsent_lock(&unsent).await;
+        assert_matches!(
+            refused,
+            Err(PlatformWalletError::InvalidParameter(_)),
+            "{why}"
+        );
+        assert_eq!(payer.tracked().await.len(), 1, "{why}");
+    };
 
-    let acknowledged = payer
-        .relaying
-        .identity()
-        .acknowledge_unfinished_lock(&unsent);
-    acknowledged.await.unwrap();
+    let resume = locks.claim_resume_dispatch(unsent);
+    refuses("a resume has it").await;
+    drop(resume);
 
-    assert_eq!(payer.tracked().await.len(), 1);
+    locks.set_asset_lock_stuck_reason_for_test(unsent, AssetLockStuckReason::SendUnconfirmed);
+    refuses("the wallet still tries to send it").await;
+    locks.set_asset_lock_stuck_reason_for_test(unsent, AssetLockStuckReason::BelowMinimum);
+
+    let transaction = payer.tracked().await[0].transaction.clone();
+    let ledger = payer.relaying.identity().core.ledger();
+    fixtures::observe(ledger, &transaction, TransactionContext::Mempool).await;
+    refuses("the wallet saw it on the network").await;
 }
 
 /// Both are let through before either has built its lock, so only the check at the build can

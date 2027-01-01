@@ -664,6 +664,8 @@ async fn should_keep_the_coins_of_a_lock_it_withholds_for_a_resume_of_the_user()
     assert!(wallet.keeps_its_coins_back().await);
     let stored = wallet.persister.stored_changesets();
     assert!(stored.is_empty(), "nothing to take back: {stored:?}");
+    let reason = Some(AssetLockStuckReason::BelowMinimum);
+    assert_eq!(wallet.reason(out_point).await, reason);
     let another = wallet.manager.build_asset_lock_transaction(
         minimum_at(16),
         0,
@@ -679,19 +681,7 @@ async fn should_keep_the_coins_of_a_lock_it_withholds_for_a_resume_of_the_user()
     assert!(resumed.await.is_err(), "no proof comes here");
     assert_eq!(wallet.network.sent(), [out_point.txid]);
     assert_eq!(wallet.status(out_point).await, Broadcast);
-}
-
-/// The user agreed to pay beside a lock that could still be sent, not to give it up.
-#[tokio::test(start_paused = true)]
-async fn should_ask_the_user_again_about_a_lock_it_withholds() {
-    let wallet = Restarted::wallet_on_network_at(16, Located::NotFound).await;
-    let out_point = wallet.interrupted_paying(minimum_at(16) - 1, Built).await;
-    let acknowledged = &wallet.manager.operations.acknowledged_locks;
-    acknowledged.lock().unwrap().insert(out_point);
-
-    wallet.pass_at(START).await;
-
-    assert!(acknowledged.lock().unwrap().is_empty());
+    assert_eq!(wallet.reason(out_point).await, None, "it is sent now");
 }
 
 /// The winner took one input of the lock: nothing keeps the others any more.

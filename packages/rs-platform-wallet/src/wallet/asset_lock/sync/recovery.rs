@@ -728,7 +728,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                         "catch-up: this asset lock is too small for its registration; leaving it \
                          for the user to resume or to give up"
                     );
-                    self.ask_again_to_pay_beside(out_point);
                     return CatchUpAttempt::BelowMinimum;
                 }
                 Err(error) => return CatchUpAttempt::Failed(error),

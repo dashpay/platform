@@ -30,7 +30,7 @@ use tokio::time::Instant;
 
 use super::manager::AssetLockManager;
 use super::sync::recovery::{needs_a_proof, BROADCAST_TRANSPORT_READY_WAIT};
-use super::tracked::TrackedAssetLock;
+use super::tracked::{AssetLockStatus, TrackedAssetLock};
 use super::unsent_locks::shows_it_was_sent;
 use crate::broadcaster::TransactionBroadcaster;
 use crate::changeset::{AssetLockChangeSet, PlatformWalletChangeSet};
@@ -95,8 +95,7 @@ pub enum AssetLockStuckReason {
     Other,
     /// The lock holds less than a new identity needs at the protocol version the network runs, so
     /// the loop does not send it. The wallet keeps its coins for it until the user resumes it, with
-    /// keys it covers, or gives it up for a new registration
-    /// ([`acknowledge_unfinished_lock`](crate::IdentityWallet::acknowledge_unfinished_lock)).
+    /// keys it covers, or gives it up ([`AssetLockManager::give_up_unsent_lock`]).
     BelowMinimum,
 }
 
@@ -269,49 +268,62 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         out_point: &OutPoint,
     ) -> Option<AssetLockStuckReason> {
         let reason = self.operations.interrupted_locks.reason(out_point)?;
-        // Another flow may have settled the lock since the attempt.
-        self.lock_needs_a_proof(out_point).await.then_some(reason)
+        let info = self.core.read_info().await.ok()?;
+        let lock = info.tracked_asset_locks.get(out_point)?;
+        // Another flow may have taken the lock further since the attempt.
+        let still_holds = match reason {
+            AssetLockStuckReason::BelowMinimum => self.is_left_unsent(&info, lock),
+            _ => needs_a_proof(lock),
+        };
+        still_holds.then_some(reason)
     }
 
-    /// Forget that the user agreed to pay beside the lock at `out_point`. They did so while it could
-    /// still be sent. Now that it is left unsent, the same answer gives it up
-    /// ([`Self::give_up_unsent_lock`]), and a new payment asks for it.
-    pub(super) fn ask_again_to_pay_beside(&self, out_point: &OutPoint) {
-        self.operations
-            .acknowledged_locks
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(out_point);
-    }
-
-    /// Whether the loop left `lock` unsent because it is too small, and no resume of the user has
-    /// taken it since.
-    pub(super) fn is_left_unsent(
-        &self,
-        info: &PlatformWalletInfo,
-        lock: &TrackedAssetLock,
-    ) -> bool {
+    /// Whether the loop left `lock` unsent because it is too small, and nothing has taken it
+    /// further since: no resume of the user has it, and nothing shows that it was sent.
+    fn is_left_unsent(&self, info: &PlatformWalletInfo, lock: &TrackedAssetLock) -> bool {
         let out_point = &lock.out_point;
         let (wallet, locks) = (&info.core_wallet, &info.tracked_asset_locks);
-        needs_a_proof(lock)
+        lock.status == AssetLockStatus::Built
+            && needs_a_proof(lock)
             && self.operations.interrupted_locks.reason(out_point)
                 == Some(AssetLockStuckReason::BelowMinimum)
             && !self.resume_cleanup_excluded(out_point)
             && !shows_it_was_sent(wallet, locks, &out_point.txid)
     }
 
-    /// Give up the lock at `out_point`, which is [left unsent](Self::is_left_unsent), as the user
-    /// decided. Its row goes from the store first: one that came back at the next load could be
-    /// sent beside the payment that has its coins then.
-    pub(super) fn give_up_unsent_lock(
-        &self,
-        info: &mut PlatformWalletInfo,
-        out_point: &OutPoint,
-    ) -> WalletResult<()> {
+    /// Give up the registration lock at `out_point`, which the wallet does not send because it is
+    /// too small ([`AssetLockStuckReason::BelowMinimum`]): it is not tracked any more, and its
+    /// coins are spendable again.
+    ///
+    /// Only on the user's decision, after a confirmation that names the lock. Nothing proves that
+    /// it was never sent. If it was, the network refuses a payment made with the same coins, and
+    /// the wallet tracks the lock again once it sees its transaction.
+    ///
+    /// # Errors
+    ///
+    /// Nothing is changed:
+    /// - [`PlatformWalletError::AssetLockNotTracked`] for a lock this wallet does not track.
+    /// - [`PlatformWalletError::InvalidParameter`] for one the wallet does not leave unsent: it is
+    ///   large enough or not decided on yet, it was sent, or a resume has it.
+    /// - [`PlatformWalletError::PersisterStore`] when the store does not take the removal.
+    pub async fn give_up_unsent_lock(&self, out_point: &OutPoint) -> WalletResult<()> {
+        let mut info = self.core.ledger().write().await?;
+        let lock = info
+            .tracked_asset_locks
+            .get(out_point)
+            .ok_or(PlatformWalletError::AssetLockNotTracked(*out_point))?;
+        if !self.is_left_unsent(&info, lock) {
+            return Err(PlatformWalletError::InvalidParameter(format!(
+                "asset lock {out_point} is not one the wallet leaves unsent as too small, so it \
+                 may still pay, or has paid"
+            )));
+        }
         let removal = AssetLockChangeSet {
             removed: BTreeSet::from([*out_point]),
             ..Default::default()
         };
+        // First: a row that came back at the next load could be sent beside the payment that has
+        // the coins then.
         self.persister
             .store(PlatformWalletChangeSet {
                 asset_locks: Some(removal),

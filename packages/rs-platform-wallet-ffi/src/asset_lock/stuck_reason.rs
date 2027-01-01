@@ -37,10 +37,9 @@ pub enum AssetLockStuckReasonFFI {
     /// The attempt failed otherwise. The wallet keeps trying.
     Other = 6,
     /// The lock holds less than a new identity needs now, so the wallet does
-    /// not send it, and keeps its coins for it. The user can give it up for a
-    /// new registration, which can spend them then
-    /// (`platform_wallet_acknowledge_unfinished_asset_lock`). Only a resume the
-    /// user asks for, with keys the lock covers, sends it.
+    /// not send it, and keeps its coins for it. The user can give it up and
+    /// have them back (`platform_wallet_give_up_unsent_asset_lock`). Only a
+    /// resume the user asks for, with keys the lock covers, sends it.
     BelowMinimum = 7,
 }
 
@@ -127,7 +126,6 @@ mod tests {
             (AssetLockStuckReason::SendUnconfirmed, 4),
             (AssetLockStuckReason::NotCredited, 5),
             (AssetLockStuckReason::Other, 6),
-            (AssetLockStuckReason::BelowMinimum, 7),
         ] {
             PLATFORM_WALLET_STORAGE.with_item(handle, |wallet| {
                 wallet
@@ -137,6 +135,15 @@ mod tests {
             assert_eq!(read(handle, &lock) as u32, expected, "{reason:?}");
             assert_eq!(read(handle, &unknown), AssetLockStuckReasonFFI::None);
         }
+        // Not for this lock, which was sent: its reason stands only while it is not.
+        let below = AssetLockStuckReason::BelowMinimum;
+        PLATFORM_WALLET_STORAGE.with_item(handle, |wallet| {
+            wallet
+                .asset_locks()
+                .set_asset_lock_stuck_reason_for_test(out_point(), below)
+        });
+        assert_eq!(read(handle, &lock), AssetLockStuckReasonFFI::None);
+        assert_eq!(AssetLockStuckReasonFFI::from(Some(below)) as u32, 7);
         PLATFORM_WALLET_STORAGE.remove(handle);
     }
 

@@ -10,17 +10,17 @@
 //!
 //! The catch-up asks the network, and sends the lock or leaves it
 //! ([`BelowMinimum`](super::AssetLockStuckReason::BelowMinimum)). One it leaves is still the user's
-//! to resume, with keys it covers, or to give up for a new registration
-//! ([`acknowledge_unfinished_lock`]). The wallet never gives it up by itself: no record here
-//! proves that a transaction was not sent.
+//! to resume, with keys it covers, or to give up ([`give_up_unsent_lock`]). The wallet never gives
+//! it up by itself: no record here proves that a transaction was not sent.
 //!
-//! [`acknowledge_unfinished_lock`]: crate::IdentityWallet::acknowledge_unfinished_lock
+//! [`give_up_unsent_lock`]: super::manager::AssetLockManager::give_up_unsent_lock
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use dashcore::{Network, OutPoint, Txid};
+use dashcore::{Network, OutPoint, Transaction, Txid};
 use dpp::balances::credits::CREDITS_PER_DUFF;
 use dpp::version::PlatformVersion;
+use key_wallet::transaction_checking::account_checker::TransactionCheckResult;
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
@@ -29,6 +29,7 @@ use super::sync::recovery::needs_a_proof;
 use super::tracked::{AssetLockStatus, TrackedAssetLock};
 use super::unsettled_spends::{held_inputs, inputs};
 use crate::wallet::identity::network::new_identity_funding_minimum;
+use crate::wallet::outpoint_locks::registration_collateral;
 use crate::wallet::platform_wallet::PlatformWalletInfo;
 use crate::WalletResult;
 
@@ -153,6 +154,20 @@ impl PlatformWalletInfo {
     pub(crate) fn is_only_kept(&self, coin: &OutPoint) -> bool {
         let mut kept = self.unsent_locks.values();
         kept.any(|coins| coins.get(coin) == Some(&false))
+    }
+
+    /// Keep the collateral a masternode registration in a block names locked without the asset lock
+    /// it is kept for too. key-wallet finds such a coin locked already, so it reports nothing.
+    pub(crate) fn lock_named_collateral(
+        &mut self,
+        registration: &Transaction,
+        result: &mut TransactionCheckResult,
+    ) {
+        let named = registration_collateral(registration).filter(|coin| self.is_only_kept(coin));
+        if let Some(collateral) = named {
+            self.set_coin_lock(collateral, true);
+            result.locked_outpoints.push(collateral);
+        }
     }
 
     /// Stop tracking the asset lock at `out_point`. The coins kept for it are spendable again.
