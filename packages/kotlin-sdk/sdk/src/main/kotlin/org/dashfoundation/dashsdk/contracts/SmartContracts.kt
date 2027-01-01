@@ -5,8 +5,9 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.put
 import org.dashfoundation.dashsdk.Sdk
-import org.dashfoundation.dashsdk.batch.WaitEvidence
-import org.dashfoundation.dashsdk.batch.waitEvidenceOf
+import org.dashfoundation.dashsdk.batch.WaitEvidenceResult
+import org.dashfoundation.dashsdk.batch.WalletWriteEvidenceResult
+import org.dashfoundation.dashsdk.batch.waitEvidenceResult
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.errors.mapNativeErrors
 import org.dashfoundation.dashsdk.ffi.SmartContractsNative
@@ -159,8 +160,17 @@ class SmartContracts internal constructor(private val sdk: Sdk) {
     }
 
     /**
-     * [vote], also returning what Rust verified of the vote's wait: the receipt, the
-     * proof's guarantee and the state before the vote's block.
+     * [vote], also returning the evidence of the vote's wait: the same vote, refused and failing
+     * exactly as [vote] is. A returned result means the vote went through, whatever it holds:
+     * - [WaitEvidenceResult.Available]: what Rust verified of the wait, the receipt, the proof's
+     *   guarantee and the state before the vote's block;
+     * - [WalletWriteEvidenceResult.NotWritten]: the call returned no evidence, a bug on the Rust
+     *   side, which logs it, or a JVM that could not hold its text;
+     * - [WalletWriteEvidenceResult.Unreadable]: evidence this SDK version cannot read, with what
+     *   did not read.
+     *
+     * Neither of the last two means that the vote failed, so neither is a reason to send it
+     * again.
      */
     suspend fun voteWithWaitResult(
         contractId: String,
@@ -168,7 +178,7 @@ class SmartContracts internal constructor(private val sdk: Sdk) {
         inFavour: Boolean,
         proTxHash: ByteArray,
         votingPrivateKey: ByteArray,
-    ): WaitEvidence = waitEvidenceOf(
+    ): WaitEvidenceResult = waitEvidenceResult(
         sendVote(contractId, subject, inFavour, proTxHash, votingPrivateKey, wantWaitResult = true),
     )
 
@@ -212,8 +222,17 @@ class SmartContracts internal constructor(private val sdk: Sdk) {
     }
 
     /**
-     * [vote], also returning what Rust verified of the vote's wait: the receipt, the
-     * proof's guarantee and the state before the vote's block.
+     * [vote], also returning the evidence of the vote's wait: the same vote, refused and failing
+     * exactly as [vote] is. A returned result means the vote went through, whatever it holds:
+     * - [WaitEvidenceResult.Available]: what Rust verified of the wait, the receipt, the proof's
+     *   guarantee and the state before the vote's block;
+     * - [WalletWriteEvidenceResult.NotWritten]: the call returned no evidence, a bug on the Rust
+     *   side, which logs it, or a JVM that could not hold its text;
+     * - [WalletWriteEvidenceResult.Unreadable]: evidence this SDK version cannot read, with what
+     *   did not read.
+     *
+     * Neither of the last two means that the vote failed, so neither is a reason to send it
+     * again.
      */
     suspend fun voteWithWaitResult(
         contractId: String,
@@ -221,7 +240,7 @@ class SmartContracts internal constructor(private val sdk: Sdk) {
         inFavour: Boolean,
         proTxHash: ByteArray,
         voter: MasternodeVotingSigner,
-    ): WaitEvidence = waitEvidenceOf(
+    ): WaitEvidenceResult = waitEvidenceResult(
         sendVote(contractId, subject, inFavour, proTxHash, voter, wantWaitResult = true),
     )
 
