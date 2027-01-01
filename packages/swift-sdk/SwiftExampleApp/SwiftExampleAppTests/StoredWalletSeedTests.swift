@@ -62,6 +62,26 @@ final class StoredWalletSeedTests: XCTestCase {
         XCTAssertFalse(seed.isNewWallet(on: .testnet, in: container.mainContext, storage: storage))
     }
 
+    /// A good stored seed is never written again: a store deletes it first.
+    func testShouldFindAStoredSeedOnlyWhenItMakesThatWallet() throws {
+        let seed = StoredWalletSeed(mnemonic: phrase, passphrase: "stored \(UUID().uuidString)")
+        let id = try Mnemonic.walletId(for: phrase, passphrase: seed.passphrase, network: .testnet)
+        defer {
+            try? storage.deletePassphrase(for: id)
+            try? storage.deleteMnemonic(for: id)
+        }
+        XCTAssertFalse(StoredWalletSeed.isStored(for: id, on: .testnet, in: storage))
+        try seed.store(for: id, in: storage)
+        XCTAssertTrue(StoredWalletSeed.isStored(for: id, on: .testnet, in: storage))
+
+        // The seed of another wallet under this id, and half a pair.
+        try StoredWalletSeed(mnemonic: phrase, passphrase: nil).store(for: id, in: storage)
+        XCTAssertFalse(StoredWalletSeed.isStored(for: id, on: .testnet, in: storage))
+        try seed.store(for: id, in: storage)
+        try storage.deletePassphrase(for: id)
+        XCTAssertFalse(StoredWalletSeed.isStored(for: id, on: .testnet, in: storage))
+    }
+
     /// The phrase alone would create another wallet.
     func testShouldThrowWhenTheWalletsPassphraseIsMissing() throws {
         try StoredWalletSeed(mnemonic: phrase, passphrase: "secret").store(for: walletId, in: storage)

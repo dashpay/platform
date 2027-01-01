@@ -115,6 +115,18 @@ final class MasternodeOperationsTests: XCTestCase {
         }
     }
 
+    func testShouldSayThatAFirstRotationMayNotHaveBeenSent() async throws {
+        try await withDefaults { defaults in
+            let node = self.masternode(3, service: "1.2.3.4:9999")
+            _ = try? await MasternodeServiceValues.rotating(node, to: self.key(4), in: defaults) {
+                throw PlatformWalletError.transactionBroadcastUnconfirmed("no answer", payment: .maybeSent)
+            }
+            let kept = MasternodeServiceValues.stored(for: node.proTxHash, in: defaults)
+            XCTAssertEqual(kept?.reactivationKey, self.key(4))
+            XCTAssertEqual(kept?.uncertainKeyNote?.contains("may not have been sent"), true)
+        }
+    }
+
     func testShouldKeepTheServiceValuesAndTheKeyBeforeTheSend() async throws {
         try await withDefaults { defaults in
             let node = self.masternode(3, service: "1.2.3.4:9999")

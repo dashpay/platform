@@ -1125,7 +1125,7 @@ struct WalletInfoView: View {
             // best-effort.
             let storage = WalletStorage()
             if let problem = await mgr.storeSeedOrRemoveWallet(
-                seed, walletId: created.walletId, isNew: isNew, storage: storage) {
+                seed, walletId: created.walletId, network: network, isNew: isNew, storage: storage) {
                 errorMessage = "Failed to add \(network.displayName): \(problem)"
                 showError = true
                 loadNetworkStates()

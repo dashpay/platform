@@ -91,7 +91,11 @@ struct MasternodeServiceValues: Codable, Equatable {
 
     /// Said beside the form when another key may be the operator's by now.
     var uncertainKeyNote: String? {
-        guard operatorKey != nil, let attempted = attemptedOperatorKey else { return nil }
+        guard let attempted = attemptedOperatorKey else { return nil }
+        guard operatorKey != nil else {
+            return "The rotation to operator key index \(attempted.index) may not have been sent. "
+                + "If the masternode still shows its earlier operator key, it needs no reactivation."
+        }
         return "A later rotation, to operator key index \(attempted.index), may have been sent. "
             + "If the masternode shows that key, use its index and its wallet instead."
     }

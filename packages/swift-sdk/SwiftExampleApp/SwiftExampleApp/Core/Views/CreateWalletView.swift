@@ -494,7 +494,8 @@ struct CreateWalletView: View {
                         let walletId = created.walletId
 
                         if let problem = await created.manager.storeSeedOrRemoveWallet(
-                            seed, walletId: walletId, isNew: created.isNew, storage: storage) {
+                            seed, walletId: walletId, network: created.network, isNew: created.isNew,
+                            storage: storage) {
                             failures.append((created.network, problem))
                             continue
                         }

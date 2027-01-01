@@ -55,6 +55,16 @@ struct StoredWalletSeed: Equatable {
         }
     }
 
+    /// Whether the Keychain already holds a seed that makes the wallet
+    /// `walletId` on `network`.
+    static func isStored(
+        for walletId: Data, on network: Network, in storage: WalletStorage = WalletStorage()
+    ) -> Bool {
+        guard let stored = try? read(for: walletId, from: storage) else { return false }
+        return (try? Mnemonic.walletId(
+            for: stored.mnemonic, passphrase: stored.passphrase, network: network)) == walletId
+    }
+
     func store(for walletId: Data, in storage: WalletStorage = WalletStorage()) throws {
         try storage.storeMnemonic(mnemonic, passphrase: passphrase ?? "", for: walletId)
     }
@@ -70,8 +80,12 @@ extension PlatformWalletManager {
     ///   stored data, so a wallet that was here before is kept.
     /// - Returns: `nil` once it is stored, else what to tell the person.
     func storeSeedOrRemoveWallet(
-        _ seed: StoredWalletSeed, walletId: Data, isNew: Bool, storage: WalletStorage = WalletStorage()
+        _ seed: StoredWalletSeed, walletId: Data, network: Network, isNew: Bool,
+        storage: WalletStorage = WalletStorage()
     ) async -> String? {
+        // A store deletes the old item before it adds the new one, so a failed
+        // one would lose a seed that is there and good.
+        if StoredWalletSeed.isStored(for: walletId, on: network, in: storage) { return nil }
         let failure: Error
         do {
             try seed.store(for: walletId, in: storage)
