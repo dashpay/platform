@@ -150,8 +150,8 @@ enum Resolution {
 /// ends it. When no node admitted it ([`Self::refused_on_arrival`], or an
 /// intent dropped before any send a node may have admitted, of a batch no
 /// caller keeps a record of), the SDK lends its first nonce on each contract to
-/// the identity's next transition there, and whichever of the two is included
-/// first rules the other out.
+/// the identity's next transition there. At most one of the two executes: once
+/// either used the nonce they share, the other can no longer be included.
 #[must_use]
 pub struct BatchIntent<'a> {
     sdk: &'a Sdk,
@@ -238,9 +238,9 @@ impl<'a> BatchIntent<'a> {
     /// While it holds, the SDK lends the batch's first nonce on each contract to the
     /// identity's next transition there, so that a client is not left without nonces by the
     /// batches nodes refused. The batch [may still execute](Self::may_still_execute) all the
-    /// same: a node saw its bytes. Whichever of the two is included first rules the other
-    /// out, and [`Self::reconcile_nonces`] then proves this batch over. Sending it again ends
-    /// the loan.
+    /// same: a node saw its bytes. At most one of the two executes: once either used the
+    /// nonce they share, the other can no longer be included, and [`Self::reconcile_nonces`]
+    /// then proves this batch over. Sending it again ends the loan.
     pub fn refused_on_arrival(&self) -> bool {
         !self.is_resolved() && self.ranges.values().all(NonceRange::refused_on_arrival)
     }

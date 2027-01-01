@@ -88,8 +88,11 @@ the batch may still execute. When every send ended in a node's definite refusal 
 (`refused_on_arrival()`), or the intent is dropped before any send and no kept record holds
 the batch, the SDK lends the batch's first nonce on each contract to the identity's next
 transition there, a single one or the start of a batch. Platform takes one transition per
-nonce, so at most one of the two is ever included, and once either is, a proved read ends
-the refused batch and returns what is usable of its ranges. Refused batches therefore do not
+nonce, so at most one of the two ever executes: once either used the shared nonce, the other
+can no longer be included, and a proved read ends the refused batch and returns what is
+usable of its ranges. That does not rule out that a block refused the batch with a fee
+before: this uses the nonce of its first item only, so a write that borrowed on a later
+contract can still execute after it. Refused batches therefore do not
 use up the 24 nonces Platform takes ahead. Sending the batch again ends the loan, and once a
 node may have admitted any send of it, nothing of it is lent again.
 
@@ -128,7 +131,7 @@ The wallet stores batch attempts before dispatch. After restart use
 `IdentityWallet::retry_pending_batch` with the original intent ID and store.
 It has no signer. If a restored split attempt has no legacy fallback and witnesses
 are refused, the error leaves the batch pinned. Retry once witnesses are accepted
-or call `resolve_pending_batch` to prove inclusion or consumption of the first nonce.
+or call `resolve_pending_batch` to prove inclusion or consumption of a first nonce.
 `Sdk::verified_transition_receipt` checks the original transaction bytes against
 the proved block even after its witness has been pruned.
 

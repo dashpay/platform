@@ -331,8 +331,8 @@ or `'firstNonceConsumed'`. The last rules the batch out from now on but does not
 it never executed: call `resolveByHash()` before signing its items again. `'included'`
 covers a refusal with a fee too. Release the intent with `free()` when done. A batch every node refused
 on arrival does not use up the contract's nonces: the SDK lends its first nonce to the
-identity's next transition on that contract, and whichever is included first rules the
-other out.
+identity's next transition on that contract. At most one of the two executes: once either
+used the nonce they share, the other can no longer be included.
 
 All four full-transition waits and `BatchIntent.wait()` return a
 `StateTransitionWaitResult`. Read the payload through `wait.result`, including

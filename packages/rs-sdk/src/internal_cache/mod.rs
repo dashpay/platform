@@ -241,9 +241,12 @@ pub(crate) struct IdentityContractPair {
 /// The nonce goes to the next transition of the identity on that contract: to a
 /// single one, or to a batch, as the start of its range. Platform takes one
 /// transition per nonce and refuses a batch with any nonce it does not take,
-/// unpaid. So at most one of the two is ever included, and once either is, a
-/// proved read shows that first nonce taken and the batch over on every
-/// contract: what is still usable of its ranges returns. A range may run on into the rest of such a
+/// unpaid. So at most one of the two ever executes: whichever uses the shared
+/// nonce first, the other can no longer be included. (A block may still have
+/// refused the batch with a fee before that, which uses its first item's nonce
+/// only: a write that borrowed on a later contract then executes after it.) A
+/// proved read shows the nonce taken and the batch over on every contract, and
+/// what is still usable of its ranges returns. A range may run on into the rest of such a
 /// batch, and into others no node admitted whose first nonce it also takes:
 /// every batch it shares a nonce with is ruled out by it, and it by them.
 /// Nothing else is ever handed a nonce a signed batch holds.
@@ -256,9 +259,9 @@ pub(crate) struct IdentityContractPair {
 /// that batch like any other of its nonces. One lent to a single transition is
 /// out until a proved read shows it taken, also when the batch it was of is over
 /// before that. The cache is not told whether that transition was sent, so the
-/// rule of "Accepted window" applies to it: once Platform would refuse every new
-/// nonce as too far ahead, and the borrower had [`RESERVATION_SETTLE_TIME`], it
-/// is lent again. A nonce is lent only while a proved read of the contract
+/// rule of "Accepted window" applies to it: once Platform would refuse the new
+/// nonces a transition needs as too far ahead, and the borrower had
+/// [`RESERVATION_SETTLE_TIME`], it is lent again. A nonce is lent only while a proved read of the contract
 /// window, made when it is lent, shows that Platform still takes it. The cache
 /// does not call it handed out from memory ([`NonceCache::is_from_memory`]): a
 /// refusal of it as used already may mean that the batch was included after all.

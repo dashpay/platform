@@ -8,6 +8,7 @@ use dash_sdk::dapi_grpc::tonic::metadata::MetadataValue;
 use dpp::consensus::state::identity::IdentityInsufficientBalanceError;
 use dpp::identity::identity_nonce::validate_identity_contract_nonce_against_stored;
 use std::sync::atomic::AtomicBool;
+use std::time::Duration;
 
 /// A node's definite refusal of a transition that arrives, unpaid.
 fn refusal_status() -> Status {
@@ -302,4 +303,90 @@ async fn should_not_keep_a_settled_batch_again_when_a_send_of_it_ends() {
     let left = store.unresolved_batches().await.unwrap();
     assert_eq!(left.len(), 2);
     assert!(left[0].refused_on_arrival && !left[1].refused_on_arrival);
+}
+
+/// Sends of one batch and what its record says of them go one at a time: a resend that starts
+/// while another is under way reads the record only once that one wrote how it ended.
+#[tokio::test]
+async fn should_send_one_kept_batch_again_at_a_time() {
+    let store = store_holding_the_window(true).await;
+    let kept = store.unresolved_batches().await.unwrap();
+    let first = kept
+        .iter()
+        .find(|batch| batch.attempts[0].id == batch.intent_id)
+        .unwrap();
+    let sdk = batch_sdk(0).await;
+    let wallet = wallet_on(&sdk).await;
+    let identity = wallet.identity();
+    Answers::new().accept(&first.attempts[0].raw()).load(&sdk);
+
+    // Another resend of it is under way, and its record says that a node may hold the batch.
+    let sends = &identity.operations.attached_batch_store;
+    let under_way = sends.sending(first.intent_id).await;
+    store
+        .set_refused_on_arrival(first.intent_id, false)
+        .await
+        .unwrap();
+    let mut again = Box::pin(identity.retry_pending_batch(&OWNER, first.intent_id, &store));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), &mut again)
+            .await
+            .is_err(),
+        "it waits for the other one"
+    );
+    // That of another batch does not wait.
+    drop(sends.sending(kept[1].intent_id).await);
+
+    // The other one ended in a refusal. This one starts from there, and a node takes it.
+    store
+        .set_refused_on_arrival(first.intent_id, true)
+        .await
+        .unwrap();
+    drop(under_way);
+    assert!(!again.await.unwrap().refused_on_arrival);
+    let after = store.unresolved_batches().await.unwrap();
+    let said: Vec<_> = after.iter().map(|batch| batch.refused_on_arrival).collect();
+    assert_eq!(said, [false, true, true]);
+}
+
+/// The live handle of a batch and its kept record are one batch: once the record was sent
+/// again and a node took it, no write of the handle says that every send was refused.
+#[tokio::test]
+async fn should_not_undo_what_a_resend_of_the_record_taught_through_the_live_handle() {
+    let store = InMemoryPendingBatchStore::default();
+    let sdk = batch_sdk(0).await;
+    let wallet = wallet_on(&sdk).await;
+    let identity = wallet.identity();
+    let relay = Arrival {
+        refusing: AtomicBool::new(true),
+    };
+    let mut batch = identity
+        .prepare_batch(&OWNER, two_mints(), &TestSigner, through(&relay), &store)
+        .await
+        .unwrap();
+    batch
+        .submit(&TestSigner, None, through(&relay).split)
+        .await
+        .unwrap_err();
+    assert!(batch.record().refused_on_arrival);
+
+    let raw = batch.record().attempts[0].raw();
+    let answers = Answers::new();
+    answers.save(
+        &BroadcastStateTransitionRequest {
+            state_transition: raw.transaction,
+            witness: raw.witness.unwrap(),
+        },
+        &Ok(response(BroadcastStateTransitionResponse {})),
+    );
+    answers.load(&sdk);
+    identity
+        .retry_pending_batch(&OWNER, batch.record().intent_id, &store)
+        .await
+        .unwrap();
+    batch.record_note_spent_elsewhere([9; 32]).await.unwrap();
+    let kept = store.unresolved_batches().await.unwrap();
+    assert!(!kept[0].refused_on_arrival);
+    assert_eq!(kept[0].notes_spent_elsewhere, [[9; 32]]);
+    assert_eq!(next_singleton_nonce(&sdk).await, 3);
 }

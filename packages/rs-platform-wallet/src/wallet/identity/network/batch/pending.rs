@@ -1,7 +1,7 @@
 //! What the wallet keeps of a batch it signed until proofs establish what became of it.
 //!
 //! A sent batch is unresolved until a proof says otherwise: a proved inclusion of one of its
-//! attempts (a receipt with its result code), or proof that its first nonce was consumed,
+//! attempts (a receipt with its result code), or proof that its first nonce on one of its contracts was consumed,
 //! after which no block can include it. A node's answer of any kind, a proved
 //! nonce that is still unused and a note of the batch's bundle spent by another transaction
 //! resolve nothing. While a batch is unresolved its record keeps every attempt it signed, the
@@ -117,7 +117,8 @@ pub enum PendingBatchState {
         /// The proved inclusion and result code.
         receipt: VerifiedTransactionReceipt,
     },
-    /// The batch's first nonce is proved consumed, so no attempt of the batch can be
+    /// The batch's first nonce on at least one of its contracts is proved consumed, which one
+    /// is not said, so no attempt of the batch can be
     /// included any more. Which transition consumed it, this batch or another one of the
     /// signer, is not proved.
     FirstNonceConsumed,
@@ -138,8 +139,8 @@ pub struct PendingBatch {
     /// `WitnessesForbidden` refusal of a split-form attempt, its one legacy-form fallback.
     /// They share every nonce, so at most one of them is ever included.
     pub attempts: Vec<PendingBatchAttempt>,
-    /// The contract of the batch's first item, whose first nonce any inclusion consumes and
-    /// whose proved window decides the first-nonce barrier.
+    /// The contract of the batch's first item, whose first nonce any inclusion consumes. A
+    /// first nonce proved consumed on any of the batch's contracts ends the batch.
     pub first_contract: Identifier,
     /// The nonces the batch reserved, per contract, the first item's contract first.
     pub nonces: Vec<ReservedNonces>,
@@ -304,7 +305,7 @@ impl PendingBatch {
         };
     }
 
-    /// Record proof that the batch's first nonce was consumed. Ignored once the batch is
+    /// Record proof that the batch's first nonce on one of its contracts was consumed. Ignored once the batch is
     /// resolved.
     pub fn record_first_nonce_consumed(&mut self) {
         if !self.is_resolved() {

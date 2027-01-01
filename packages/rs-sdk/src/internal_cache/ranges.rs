@@ -58,7 +58,7 @@ impl Signed {
 
 /// How a nonce is out: to a range not signed yet, or to a single transition that borrowed it,
 /// since when and under which reservation.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 enum Loan {
     Unsigned,
     Single(Instant, u64),
@@ -135,7 +135,7 @@ impl Window {
     /// Whether `nonce`, at or below the highest one handed out, goes to a range that starts at
     /// `start`: the window takes it, it is not out, and no signed batch holds it, or no node
     /// admitted any that does and the range takes the first nonce of each. Sharing its first
-    /// nonce is what rules a holder out: it and the range cannot both be included.
+    /// nonce is what rules a holder out: once the range used that nonce, no block takes it.
     fn available(&self, key: IdentityContractPair, nonce: u64, start: u64, reuse: bool) -> bool {
         if !self.usable(key, nonce) || self.is_out(nonce, reuse) {
             return false;
@@ -201,9 +201,20 @@ impl Window {
 
     /// The nonces of `range`, not signed yet, are no longer out for it: it was signed, and
     /// holds them as a batch, or was given up.
-    fn end_unsigned_loans(&mut self, range: &RangeInclusive<u64>) {
+    /// The loans it took over are as before it.
+    fn end_unsigned_loans(
+        &mut self,
+        key: IdentityContractPair,
+        range: &RangeInclusive<u64>,
+        taken_over: Vec<(u64, Loan)>,
+    ) {
         self.lent
             .retain(|nonce, loan| !matches!(loan, Loan::Unsigned) || !range.contains(nonce));
+        for (nonce, loan) in taken_over {
+            if self.usable(key, nonce) {
+                self.lent.insert(nonce, loan);
+            }
+        }
     }
 
     /// End the batches neither an intent nor a kept record holds whose first nonce here the
@@ -293,6 +304,9 @@ pub(crate) struct NonceRange {
     /// The id of the batch signed over the range, once signed bytes exist.
     intent_id: Option<[u8; 32]>,
     reconciled: bool,
+    /// The loans to single transitions that the range took over because nothing else fit: put
+    /// back once it is signed or dropped, since their borrowers may still be on their way.
+    taken_over: Vec<(u64, Loan)>,
 }
 
 impl Drop for NonceRange {
@@ -314,7 +328,8 @@ impl Drop for NonceRange {
                 let singleton = entries
                     .as_ref()
                     .map(|cache| cache.peek(&self.key).map_or(0, |entry| entry.current_nonce));
-                window.end_unsigned_loans(&self.nonces);
+                let taken_over = std::mem::take(&mut self.taken_over);
+                window.end_unsigned_loans(self.key, &self.nonces, taken_over);
                 window.release(self.nonces.clone(), singleton);
             }
             // The signed batch keeps its nonces, with no handle left to settle them through:
@@ -339,7 +354,8 @@ impl NonceRange {
         self.intent_id = Some(intent_id);
         let mut reservations = self.cache.reservations.0.lock().unwrap();
         let window = reservations.entry(self.key).or_default();
-        window.end_unsigned_loans(&self.nonces);
+        let taken_over = std::mem::take(&mut self.taken_over);
+        window.end_unsigned_loans(self.key, &self.nonces, taken_over);
         let signed = window.signed.entry(intent_id).or_insert(Signed {
             range: self.nonces.clone(),
             leases: 0,
@@ -376,21 +392,21 @@ impl NonceRange {
             .is_some_and(|intent_id| self.cache.refused_on_arrival(intent_id, self.key))
     }
 
-    /// The batch is over and this window no longer holds the range for it. Returns no nonce.
-    fn end(&mut self, window: &mut Window) {
+    /// The batch is over and this window no longer holds the range for it. Returns no nonce,
+    /// and whether this call ended it: another handle of the same bytes, or the settlement of
+    /// its record, may have done so and returned its nonces, which may be handed out since.
+    fn end(&mut self, window: &mut Window) -> bool {
         self.reconciled = true;
         let Some(intent_id) = self.intent_id else {
-            return;
+            return false;
         };
-        // A record the caller still keeps of the batch is not held again from it.
-        if window
-            .signed
-            .remove(&intent_id)
-            .is_some_and(|signed| signed.pinned)
-        {
+        let ended = window.signed.remove(&intent_id).is_some();
+        if ended {
+            // A record the caller keeps of the batch neither holds nor returns it again.
             let mut settled = self.cache.reservations.1.lock().unwrap();
             settled.insert((intent_id, self.key));
         }
+        ended
     }
 
     /// A block executed the batch, or refused it with a fee when this is its only nonce on
@@ -401,9 +417,9 @@ impl NonceRange {
         }
         let cache = Arc::clone(&self.cache);
         let mut reservations = cache.reservations.0.lock().unwrap();
-        match reservations.get_mut(&self.key) {
-            Some(window) => self.end(window),
-            None => self.reconciled = true,
+        self.reconciled = true;
+        if let Some(window) = reservations.get_mut(&self.key) {
+            self.end(window);
         }
     }
 
@@ -466,7 +482,9 @@ impl NonceRange {
         )? {
             return Ok(None);
         }
-        self.end(window);
+        if !self.end(window) {
+            return Ok(Some(proof.height));
+        }
         window.release(
             self.nonces
                 .clone()
@@ -952,8 +970,9 @@ impl NonceCache {
         let next = high + 1;
         // The lowest start first: a hole a settled batch returned, or the first nonce of a
         // batch no node admitted, before a new one.
-        // A nonce a single transition borrowed is taken only when nothing else fits and that
-        // one had its time ([`Window::to_lend`]).
+        // A nonce a single transition borrowed is taken only when that one had its time and
+        // Platform would refuse a new range of this length as too far ahead: what
+        // [`Window::to_lend`] asks for one nonce.
         let find = |reuse: bool| {
             let mut starts = window.offered(key);
             starts.extend(window.reusable.iter().copied());
@@ -984,9 +1003,12 @@ impl NonceCache {
         };
         // Out until the range is signed or dropped, so a batch it borrows from that is settled
         // meanwhile returns none of them.
+        let mut taken_over = Vec::new();
         for nonce in range.clone() {
             window.reusable.remove(&nonce);
-            window.lent.insert(nonce, Loan::Unsigned);
+            if let Some(loan) = window.lent.insert(nonce, Loan::Unsigned) {
+                taken_over.push((nonce, loan));
+            }
         }
         window.highest = high.max(*range.end());
         window.active_leases += 1;
@@ -996,6 +1018,7 @@ impl NonceCache {
             nonces: range,
             intent_id: None,
             reconciled: false,
+            taken_over,
         })
     }
 }
@@ -1369,6 +1392,74 @@ mod tests {
         drop(first);
         drop(second);
         assert_eq!(single(&sdk, key).await.nonce, 4);
+    }
+
+    /// Two handles of the same bytes settle one batch: the first returns its nonces, and the
+    /// second finds them gone, whoever has them by then.
+    #[tokio::test]
+    async fn should_return_the_nonces_of_a_batch_with_two_handles_once() {
+        let sdk = SdkBuilder::new_mock().build().unwrap();
+        let key = IdentityContractPair {
+            identity_id: Identifier::new([60; 32]),
+            contract_id: Identifier::new([61; 32]),
+        };
+        tip_at(&sdk, key, 1, 42).await;
+        let cache = &sdk.nonce_cache;
+        let mut first = cache.reserve_range(&sdk, key, 1).await.unwrap();
+        first.expose([62; 32]);
+        first.send_started();
+        first.send_refused();
+        let mut second = cache.reserve_range(&sdk, key, 1).await.unwrap();
+        second.expose([62; 32]);
+        assert_eq!(second.nonces, 2..=2);
+
+        // The batch is over by its nonce on another contract; nonce 2 was never used here.
+        first.reconcile_after(&sdk, 42, false).await.unwrap();
+        let single = single(&sdk, key).await;
+        assert_eq!(single.nonce, 2);
+        assert_eq!(single.kind, ReservationKind::Counted);
+        second.reconcile_after(&sdk, 42, false).await.unwrap();
+        // Nor does a record of the batch return it again.
+        sdk.reconcile_persisted_batch_nonces(
+            &refused([62; 32], key, 2..=2),
+            key.contract_id,
+            Some((42, 10431)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            cache.reserve_range(&sdk, key, 1).await.unwrap().nonces,
+            3..=3
+        );
+    }
+
+    /// A range that fits nowhere else takes a nonce whose borrower had its time. Dropped
+    /// unsigned, it leaves the loan as it was.
+    #[tokio::test]
+    async fn should_put_a_loan_back_when_the_range_that_took_it_over_is_dropped() {
+        let sdk = SdkBuilder::new_mock().build().unwrap();
+        let key = IdentityContractPair {
+            identity_id: Identifier::new([63; 32]),
+            contract_id: Identifier::new([64; 32]),
+        };
+        tip_at(&sdk, key, 1, 42).await;
+        sdk.pin_persisted_batch_nonces(&refused([65; 32], key, 2..=6));
+        assert_eq!(single(&sdk, key).await.nonce, 2);
+        for expected in 7..=22 {
+            assert_eq!(single(&sdk, key).await.nonce, expected);
+        }
+        let cache = &sdk.nonce_cache;
+        // 23 to 25 are left, too few, and the borrower of 2 may still be on its way.
+        assert!(cache.reserve_range(&sdk, key, 5).await.is_err());
+        let_loans_settle(&sdk, key);
+        let range = cache.reserve_range(&sdk, key, 5).await.unwrap();
+        assert_eq!(range.nonces, 2..=6);
+        drop(range);
+        assert_eq!(
+            cache.reserve_range(&sdk, key, 1).await.unwrap().nonces,
+            23..=23
+        );
+        assert_eq!(single(&sdk, key).await.nonce, 23);
     }
 
     /// A batch of two contracts is over once its first nonce on either is used. What it lent

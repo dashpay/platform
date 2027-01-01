@@ -62,6 +62,11 @@ data class BatchIntent(
     sealed interface State {
         data object Unresolved : State
         data class Included(val attemptId: String, val receipt: VerifiedTransactionReceipt) : State
+        /**
+         * The batch's first nonce on at least one of its contracts is proved consumed, so no
+         * attempt can be included any more. On which contract, and by which transition, is not
+         * said: whether the batch executed before is unknown.
+         */
         data object FirstNonceConsumed : State
         data class Other(val tag: Int, val payload: JsonObject) : State
     }
