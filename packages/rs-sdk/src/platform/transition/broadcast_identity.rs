@@ -119,8 +119,8 @@ pub(crate) trait BroadcastRequestForNewIdentity<T: TransportRequest, S: Signer<I
     /// accounting AND changes the ST's signable bytes, which the
     /// upstream CL-height retry path in `platform-wallet` relies on
     /// to bypass Tenderdash's invalid-tx hash cache
-    /// (`keep-invalid-txs-in-cache = true` in dashmate's
-    /// mainnet/testnet templates). `None` / unset = unaltered fees.
+    /// (`keep-invalid-txs-in-cache = true` on nodes still on a dashmate
+    /// before 5.2). `None` / unset = unaltered fees.
     #[cfg(feature = "core_key_wallet")]
     #[allow(async_fn_in_trait)]
     async fn broadcast_request_for_new_identity_with_signer<AS>(
