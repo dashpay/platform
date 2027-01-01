@@ -30,7 +30,7 @@ import {
   resetNativeModule,
 } from '../jest/nativeDashSdkMock';
 import {
-  BATCH_RESULT,
+  BATCH_OUTCOME,
   PENDING_BATCH,
   SETTLED_BATCH,
 } from '../jest/results/tokens';
@@ -196,7 +196,7 @@ test('should make no second native call while the first press of executeBatch is
           reject = rejectWith;
         }),
     )
-    .mockResolvedValueOnce(BATCH_RESULT);
+    .mockResolvedValueOnce(BATCH_OUTCOME);
   await composeTwoTransfers();
 
   await press('executeBatch-button');
@@ -223,7 +223,7 @@ test('should make no second native call while the first press of executeBatch is
 });
 
 test('should send the composed items to executeBatch as one list, and never sign them again once executed', async () => {
-  nativeModule.executeBatch.mockResolvedValue(BATCH_RESULT);
+  nativeModule.executeBatch.mockResolvedValue(BATCH_OUTCOME);
   expect(text('batch-mayStillExecute-status')).toBe('no batch sent yet');
   await composeTwoTransfers();
   expect(text('batch-items-row-1-title')).toBe('#1 tokenTransfer');
@@ -275,6 +275,38 @@ test('should send the composed items to executeBatch as one list, and never sign
   await press('batch-newBatch-button');
   expect(shownTestIds().has('batch-composer-section')).toBe(true);
   expect(text('batch-mayStillExecute-status')).toBe('no batch sent yet');
+});
+
+test.each([
+  [
+    { kind: 'unreadable', reason: '$.result.items: missing' },
+    '$.result.items: missing',
+  ],
+  [{ kind: 'notWritten' }, 'the call returned none'],
+])('should show a batch that went through without a readable outcome as sent, not as failed: %j', async (given, why) => {
+  nativeModule.executeBatch.mockResolvedValue(given);
+  nativeModule.listPendingBatches.mockResolvedValue([]);
+  await composeTwoTransfers();
+
+  await press('executeBatch-button');
+
+  expect(text('executeBatch-status')).toBe('ok');
+  expect(text('batch-result-unreadable')).toContain(why);
+  expect(text('batch-result-unreadable')).toContain(
+    'Platform did not refuse it',
+  );
+  expect(shownTestIds().has('batch-receipt')).toBe(false);
+
+  // No record came with it: the items stay locked, and nothing new is
+  // offered until the pending list was read.
+  expect(text('batch-mayStillExecute-status')).toBe('YES');
+  await press('executeBatch-button');
+  expect(nativeCalls().executeBatch).toHaveLength(1);
+
+  await press('listPendingBatches-button');
+  expect(text('batch-mayStillExecute-status')).toBe('no');
+  await press('executeBatch-button');
+  expect(nativeCalls().executeBatch).toHaveLength(1);
 });
 
 test('should hold everything while a batch may still execute, until a resolution proves it settled', async () => {
@@ -361,7 +393,7 @@ test('should hold after a failure that is not a batch error until the pending ba
 test('should leave the items to send again after a failure that signed nothing', async () => {
   nativeModule.executeBatch
     .mockRejectedValueOnce(batchRejection({ batchMayStillExecute: false }))
-    .mockResolvedValueOnce(BATCH_RESULT);
+    .mockResolvedValueOnce(BATCH_OUTCOME);
   await composeTwoTransfers();
 
   await press('executeBatch-button');
@@ -374,7 +406,7 @@ test('should leave the items to send again after a failure that signed nothing',
 });
 
 test('should send a JSON item exactly as typed, and remove an item from its row before sending', async () => {
-  nativeModule.executeBatch.mockResolvedValue(BATCH_RESULT);
+  nativeModule.executeBatch.mockResolvedValue(BATCH_OUTCOME);
   const json = {
     kind: 'tokenBurn',
     contractId: CONTRACT,

@@ -29,7 +29,7 @@ import {
 import type {
   BatchIntent,
   BatchItem,
-  BatchResult,
+  BatchOutcome,
   TokenDistributionType,
 } from '@dashevo/react-native-sdk';
 import { Action } from '../../components/Action';
@@ -297,7 +297,8 @@ export function BatchTransactionsScreen({ params }: ScreenProps) {
   const [items, setItems] = useState<BatchItem[]>([]);
   const [userFeeIncrease, setUserFeeIncrease] = useState('');
   const [attempt, setAttempt] = useState<BatchAttempt | null>(null);
-  const [result, setResult] = useState<BatchResult | null>(null);
+  const [outcome, setOutcome] = useState<BatchOutcome | null>(null);
+  const result = outcome?.kind === 'available' ? outcome.result : null;
   // Set synchronously before the native call and cleared when it settles:
   // `attempt` changes only then, so a second press before that would sign
   // the same items again.
@@ -312,7 +313,7 @@ export function BatchTransactionsScreen({ params }: ScreenProps) {
   const newBatch = () => {
     setItems([]);
     setAttempt(null);
-    setResult(null);
+    setOutcome(null);
   };
 
   return (
@@ -629,13 +630,13 @@ export function BatchTransactionsScreen({ params }: ScreenProps) {
             value => {
               sending.current = false;
               setAttempt(executedAttempt(value, pendingReads.current));
-              setResult(value);
+              setOutcome(value);
               return value;
             },
             (error: unknown) => {
               sending.current = false;
               setAttempt(failedAttempt(error, pendingReads.current));
-              setResult(null);
+              setOutcome(null);
               throw error;
             },
           );
@@ -648,6 +649,20 @@ export function BatchTransactionsScreen({ params }: ScreenProps) {
           onChangeText={setUserFeeIncrease}
         />
       </Action>
+      {outcome === null || outcome.kind === 'available' ? null : (
+        <Section
+          title="Sent, outcome not readable"
+          testID="batch-result-unreadable-section"
+        >
+          <IdText testID="batch-result-unreadable">
+            {`The batch was sent and Platform did not refuse it. Only its outcome could not be read: ${
+              outcome.kind === 'unreadable'
+                ? outcome.reason
+                : 'the call returned none.'
+            } Do not sign these items again. listPendingBatches shows whether the wallet still holds the batch.`}
+          </IdText>
+        </Section>
+      )}
       {result === null ? null : (
         <>
           <Section title="Execution" testID="batch-receipt-section">

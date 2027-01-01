@@ -11,7 +11,7 @@
 import { readFileSync } from 'fs';
 import path from 'path';
 import * as api from '../src/index';
-import type { WaitEvidenceResult, WalletWriteEvidenceResult } from '../src/tokens';
+import type { BatchOutcome, WaitEvidenceResult, WalletWriteEvidenceResult } from '../src/tokens';
 import { nativeModuleOf, resetNativeModule } from './react-native-mock';
 
 beforeEach(() => {
@@ -99,7 +99,7 @@ type Declared = [
   ResolvesWith<typeof api.castContestedResourceVoteWithWaitResult, WaitEvidenceResult>,
 ];
 
-/** The reasons for no evidence, in both results: the cases that are not `available`. */
+/** The reasons for no evidence, or for no outcome of a batch: the cases that are not `available`. */
 type NoEvidence<R> = Exclude<R, { kind: 'available' }>;
 
 describe('evidence of a typed write', () => {
@@ -111,12 +111,14 @@ describe('evidence of a typed write', () => {
 
   it('should declare what each vote resolves with, and give no evidence in the wallet writes\' words', () => {
     // Compiles only when each form resolves with the type named beside it, and
-    // when both results name the reasons for no evidence alike.
+    // when the results, a batch's outcome included, name the reasons alike.
     const checks: Declared = [true, true, true];
     const sameReasons: Equals<NoEvidence<WaitEvidenceResult>, NoEvidence<WalletWriteEvidenceResult>> = true;
+    const sameForABatch: Equals<NoEvidence<BatchOutcome>, NoEvidence<WalletWriteEvidenceResult>> = true;
+    const batchResolvesWith: ResolvesWith<typeof api.executeBatch, BatchOutcome> = true;
 
     expect(checks).toHaveLength(forms.length);
-    expect(sameReasons).toBe(true);
+    expect([sameReasons, sameForABatch, batchResolvesWith]).toStrictEqual([true, true, true]);
   });
 
   describe.each(forms)('$method', ({ method, call }) => {
