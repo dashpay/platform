@@ -458,9 +458,9 @@ A panic in the native call is such an error too, classed as possibly sent
 (`MAYBE_SENT`), in the plain call and the twin alike. For a shielded write it is
 `ShieldedSpendUnconfirmed`, which must never be sent again. A spend from the
 pool keeps its notes reserved until a shielded sync resolves it. A shield, from
-addresses or from an identity, spends no notes: it is one of the wallet's
-pending operations until its outcome is known, and its activity row stays
-pending until the shielded scan sees its note. The token pool writes
+addresses or from an identity, spends no notes: once sent, it is one of the
+wallet's pending operations until its outcome is known, and its activity row
+stays pending until the shielded scan sees its note. The token pool writes
 paid from the credit pool keep their credit notes reserved, and the transfer
 and the unshield their token notes too; the transfer, the unshield and the burn
 an identity pays for keep their token notes reserved; the shield, the purchase
@@ -701,8 +701,8 @@ not bridged.
 
 ## Identity-funded shield recovery
 
-A shield from an identity is one of the wallet's pending operations
-(`PendingOperationKind.ShieldFromIdentity`). Read it with
+The wallet records a shield from an identity as a pending operation
+(`PendingOperationKind.ShieldFromIdentity`) before it first sends it. Read it with
 `manager.pendingOperations(walletId)`: the wallet looks for its outcome by
 itself, also after a restart, and until it is known refuses another shield from
 the same identity with `DashSdkError.PlatformWallet.PendingOperationInProgress`.

@@ -33,7 +33,10 @@ sealed interface ShieldedPaymentOutcome {
     /** The call returned: submitted, not yet confirmed by the scan. */
     data object Submitted : ShieldedPaymentOutcome
 
-    /** It may be on chain. Never retried; listed by the recovery views. */
+    /**
+     * It may be on chain. Never retried. One that was sent is listed: a shield under Pending
+     * Operations, a top-up under Pending Shielded Top-Ups.
+     */
     data object MayHaveGoneThrough : ShieldedPaymentOutcome
 
     /** Refused or failed; [message] is shown in the error dialog. */
@@ -50,10 +53,14 @@ internal object IdentityShieldMessages {
         "Shield from identity submitted. Its Shielded Activity row stays " +
             "pending until the shielded sync sees the new note."
 
+    /**
+     * Also shown for a failure of the native call before the wallet recorded the shield, which
+     * leaves no row. The wallet records every shield before it first sends it.
+     */
     const val MAY_HAVE_GONE_THROUGH =
         "The shield from this identity may have gone through. Do not retry. " +
-            "It is listed under Pending Operations on the wallet's detail screen, " +
-            "and the wallet keeps looking for its outcome by itself."
+            "If it was sent, it is listed under Pending Operations on the wallet's " +
+            "detail screen, and the wallet looks for its outcome by itself."
 
     /**
      * Only for a shield an older build of the app sent: one this build sent is a pending

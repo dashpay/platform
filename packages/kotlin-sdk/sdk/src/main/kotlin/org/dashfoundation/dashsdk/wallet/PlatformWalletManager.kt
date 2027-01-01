@@ -2977,9 +2977,10 @@ class PlatformWalletManager(
      *  - [org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.IdentityBalanceUnavailable]:
      *    Platform has no balance for the identity yet; retry later.
      *
-     * The shield is one of the wallet's pending operations ([pendingOperations]):
-     * the wallet looks for its outcome by itself, also after a restart. A
-     * completed shielded sync is not permission to send the payment again.
+     * The wallet records the shield as a pending operation
+     * ([pendingOperations]) before it first sends it, and looks for its
+     * outcome by itself, also after a restart. A completed shielded sync is
+     * not permission to send the payment again.
      *
      * Do NOT retry on any of these errors; the original debit may have executed:
      *  - [org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed]:
@@ -3035,8 +3036,8 @@ class PlatformWalletManager(
      * not by itself mean that nothing was sent: read its payment class
      * ([DashSdkError.delivery], [isRetryable][DashSdkError.isRetryable]) before sending again.
      * [DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed] means the identity debit may have
-     * executed and must not be sent again: it stays one of the wallet's [pendingOperations] until
-     * its outcome is known. A panic in the native call comes back as that error. An evidence with
+     * executed and must not be sent again: if it was sent, it is one of the wallet's
+     * [pendingOperations] until its outcome is known. A panic in the native call comes back as that error. An evidence with
      * no steps means this call holds no result of a wait; it never means that nothing was sent.
      */
     suspend fun shieldedShieldFromIdentityWithWaitResult(
@@ -3083,9 +3084,10 @@ class PlatformWalletManager(
      *  - [org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.IdentityBalanceUnavailable]:
      *    Platform has no balance for the identity yet; retry later.
      *
-     * The shield is one of the wallet's pending operations ([pendingOperations]):
-     * the wallet looks for its outcome by itself, also after a restart. A
-     * completed shielded sync is not permission to send the payment again.
+     * The wallet records the shield as a pending operation
+     * ([pendingOperations]) before it first sends it, and looks for its
+     * outcome by itself, also after a restart. A completed shielded sync is
+     * not permission to send the payment again.
      *
      * Do NOT retry on any of these errors; the original debit may have executed:
      *  - [org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed]:

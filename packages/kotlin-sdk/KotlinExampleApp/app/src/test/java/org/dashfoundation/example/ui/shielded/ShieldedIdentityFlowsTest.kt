@@ -47,7 +47,11 @@ class ShieldedIdentityFlowsTest {
     @Test
     fun `should send the user of an interrupted identity shield to Pending Operations`() {
         val message = IdentityShieldMessages.MAY_HAVE_GONE_THROUGH
-        assertTrue(message, message.contains("listed under Pending Operations on the wallet's detail screen"))
+        // A native failure before the wallet recorded it leaves no row, so none is promised.
+        assertTrue(
+            message,
+            message.contains("If it was sent, it is listed under Pending Operations on the wallet's detail screen"),
+        )
         assertFalse(message, message.contains(IdentityShieldRecoveryDisplay.HEADER))
         assertFalse(message, message.contains("Shielded Activity"))
     }
