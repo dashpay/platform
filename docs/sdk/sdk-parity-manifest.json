@@ -3278,7 +3278,7 @@
           "example_app": "unsupported",
           "restart": "not_applicable",
           "caller": "React Native SDK: the quote and the agreement of each document write and batch item on Android, in a follow-up change; nothing calls them yet.",
-          "reason": "Sdk.contracts.documentActionFeeQuote returns what Swift's quote does, and DocumentTransactions' writes (the erase, which no type charges for, excepted) and the six document items of BatchItem take its DocumentActionFeeAgreement, which crosses JNI as the JSON a batch item's agreement has. JVM tests cover the JSON and that each write passes it on, Rust tests the descriptors, and DocumentDeleteByValuesFfiTest and PropertyConstraintsFfiTest the exports on a device, not yet run. KotlinExampleApp neither shows an action fee nor agrees to one, so it cannot write a document its type charges for. No run against a network is recorded. Nothing is stored."
+          "reason": "Sdk.contracts.documentActionFeeQuote returns what Swift's quote does, and DocumentTransactions' writes (the erase, which no type charges for, excepted) and the six document items of BatchItem take its DocumentActionFeeAgreement, which crosses JNI as the JSON a batch item's agreement has. JVM tests cover the JSON and that each write passes it on, Rust tests the descriptors, and DocumentDeleteByValuesFfiTest and DocumentActionFeeQuoteFfiTest the exports on a device, not yet run. KotlinExampleApp neither shows an action fee nor agrees to one, so it cannot write a document its type charges for. No run against a network is recorded. Nothing is stored."
         }
       },
       "verification": [

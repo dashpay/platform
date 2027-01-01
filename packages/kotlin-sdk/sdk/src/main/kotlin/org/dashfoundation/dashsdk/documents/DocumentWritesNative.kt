@@ -3,9 +3,8 @@ package org.dashfoundation.dashsdk.documents
 import org.dashfoundation.dashsdk.ffi.TransactionsNative
 
 /**
- * The JNI calls behind the document writes of [DocumentTransactions] that hand out the evidence
- * of their waits, as one seam so unit tests can stand in for the native library, which JVM tests
- * never load. Production uses [Jni]. Each returns a value and takes `waitResultOut`, null for no
+ * The JNI calls behind the document writes of [DocumentTransactions], as one seam so unit tests can stand in for the native library, which JVM tests
+ * never load. Production uses [Jni]. Each but [deleteByValues] returns a value and takes `waitResultOut`, null for no
  * evidence or a one-element array that receives the text (`rs-unified-sdk-jni/src/wait_result.rs`).
  */
 @Suppress("LongParameterList")
@@ -33,6 +32,12 @@ internal interface DocumentWritesNative {
         walletHandle: Long, ownerId: ByteArray, contractId: ByteArray, documentType: String, documentId: ByteArray,
         actionFeeAgreement: String?, signerHandle: Long,
         waitResultOut: Array<String?>?,
+    ): ByteArray
+
+    /** The one write here without an evidence form. */
+    fun deleteByValues(
+        walletHandle: Long, ownerId: ByteArray, contractId: ByteArray, documentType: String, documentId: ByteArray,
+        propertiesJson: String, actionFeeAgreement: String?, signerHandle: Long,
     ): ByteArray
 
     fun eraseAndObserve(
@@ -89,6 +94,14 @@ internal interface DocumentWritesNative {
         ): ByteArray = TransactionsNative.documentDeleteV2(
             walletHandle, ownerId, contractId, documentType, documentId, actionFeeAgreement,
             signerHandle, waitResultOut,
+        )
+
+        override fun deleteByValues(
+            walletHandle: Long, ownerId: ByteArray, contractId: ByteArray, documentType: String, documentId: ByteArray,
+            propertiesJson: String, actionFeeAgreement: String?, signerHandle: Long,
+        ): ByteArray = TransactionsNative.documentDeleteByValuesV2(
+            walletHandle, ownerId, contractId, documentType, documentId, propertiesJson, actionFeeAgreement,
+            signerHandle,
         )
 
         override fun eraseAndObserve(

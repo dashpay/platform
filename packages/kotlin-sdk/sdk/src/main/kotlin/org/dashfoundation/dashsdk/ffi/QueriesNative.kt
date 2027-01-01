@@ -112,8 +112,8 @@ internal object QueriesNative {
      * `dash_sdk_document_action_fee_quote`. [serializedContract] as for
      * [dataContractGetPropertyConstraints]; [action] is `create`, `replace`, `delete`,
      * `transfer`, `update_price` or `purchase`; [knownPermille] is the fee multiplier the fee
-     * shown is priced with and [increaseTolerancePercent] how far above it the executing
-     * epoch's may be. No network call. Throws on error (as above, plus an unknown action or a
+     * shown is priced with, a `ULong` passed in its bits (`toLong()`), and
+     * [increaseTolerancePercent] how far above it the executing epoch's may be. No network call. Throws on error (as above, plus an unknown action or a
      * number out of range).
      */
     external fun documentActionFeeQuote(

@@ -53,7 +53,7 @@ import org.dashfoundation.dashsdk.ffi.TransactionsNative
  */
 class DocumentTransactions internal constructor(
     private val gate: org.dashfoundation.dashsdk.wallet.TeardownGate? = null,
-    /** The JNI calls of the document writes with a twin; tests replace it. */
+    /** The JNI calls of the document writes; tests replace it. */
     private val native: DocumentWritesNative = DocumentWritesNative.Jni,
 ) {
 
@@ -488,7 +488,7 @@ class DocumentTransactions internal constructor(
         require(contractId.size == 32) { "contractId must be 32 bytes" }
         require(documentId.size == 32) { "documentId must be 32 bytes" }
         mapNativeErrors {
-            TransactionsNative.documentDeleteByValuesV2(
+            native.deleteByValues(
                 walletHandle,
                 ownerId,
                 contractId,

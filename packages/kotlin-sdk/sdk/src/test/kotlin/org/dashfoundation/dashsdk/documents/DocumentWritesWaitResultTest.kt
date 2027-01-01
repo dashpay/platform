@@ -83,6 +83,14 @@ class DocumentWritesWaitResultTest {
             return slot(waitResultOut, documentId.copyOf())
         }
 
+        override fun deleteByValues(
+            walletHandle: Long, ownerId: ByteArray, contractId: ByteArray, documentType: String, documentId: ByteArray,
+            propertiesJson: String, actionFeeAgreement: String?, signerHandle: Long,
+        ): ByteArray {
+            agreements += actionFeeAgreement
+            return documentId.copyOf()
+        }
+
         override fun eraseAndObserve(
             walletHandle: Long, submittingIdentityId: ByteArray, contractId: ByteArray, documentType: String,
             documentId: ByteArray, signerHandle: Long, waitResultOut: Array<String?>?,
@@ -168,15 +176,17 @@ class DocumentWritesWaitResultTest {
         docs.replaceWithWaitResult(1, owner, contract, "note", document, "{}", 2, fee)
         docs.delete(1, owner, contract, "note", document, 2, fee)
         docs.deleteWithWaitResult(1, owner, contract, "note", document, 2, fee)
+        docs.deleteByValues(1, owner, contract, "note", document, "{}", 2, fee)
         docs.transfer(1, owner, contract, "note", document, to, 2, fee)
         docs.transferWithWaitResult(1, owner, contract, "note", document, to, 2, fee)
         val json = """{"owner":10,"moderators":20,"fee_multiplier":{"known_permille":1500,"increase_tolerance_percent":25}}"""
-        assertEquals(List(12) { json }, native.agreements)
+        assertEquals(List(13) { json }, native.agreements)
 
         native.agreements.clear()
         docs.create(1, owner, contract, "note", "{}", 2)
         docs.delete(1, owner, contract, "note", document, 2)
-        assertEquals(listOf(null, null), native.agreements)
+        docs.deleteByValues(1, owner, contract, "note", document, "{}", 2)
+        assertEquals(listOf(null, null, null), native.agreements)
     }
 
     /** A price of 0 is Platform's to judge: every purchase and price update passes it on. */

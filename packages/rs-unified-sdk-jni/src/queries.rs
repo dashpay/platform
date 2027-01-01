@@ -6,7 +6,7 @@
 //!
 //! Kotlin counterpart: `org.dashfoundation.dashsdk.ffi.QueriesNative`.
 
-use crate::decision_proposals::{read_optional_cstring, to_unsigned};
+use crate::decision_proposals::read_optional_cstring;
 use crate::destinations::{decode_rows, parse_address_rows};
 use crate::narrow::{jint_u16, jint_u32, jint_u8};
 use crate::results::{
@@ -1969,7 +1969,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_dataCon
 ///   was shown. No network call.
 /// * `action` is `"create"`, `"replace"`, `"delete"`, `"transfer"`, `"update_price"` or
 ///   `"purchase"`.
-/// * `known_permille` is the fee multiplier the fee shown is priced with, and
+/// * `known_permille` is the fee multiplier the fee shown is priced with, a `u64` in the bits of
+///   the `jlong` (a negative one is a multiplier above `Long.MAX_VALUE`), and
 ///   `increase_tolerance_percent` how far above it the executing epoch's may be.
 ///
 /// Returns the JSON, or null after throwing: `NotFound` for a document type the contract does
@@ -1992,9 +1993,6 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_documen
         };
         let document_type = require_cstr!(env, document_type, "documentType");
         let action = require_cstr!(env, action, "action");
-        let Some(known_permille) = to_unsigned::<u64>(env, known_permille, "knownPermille") else {
-            return ptr::null_mut();
-        };
         let Some(increase_tolerance_percent) =
             jint_u16(env, increase_tolerance_percent, "increaseTolerancePercent")
         else {
@@ -2008,7 +2006,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_documen
                 contract.len(),
                 document_type.as_ptr(),
                 action.as_ptr(),
-                known_permille,
+                known_permille as u64,
                 increase_tolerance_percent,
             )
         };
