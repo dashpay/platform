@@ -1,3 +1,131 @@
+## [5.2.0-dev.5](https://github.com/dashpay/platform/compare/v5.2.0-dev.4...v5.2.0-dev.5) (2027-01-01)
+
+
+### ⚠ BREAKING CHANGES
+
+* **platform-wallet:** report masternode locator freshness errors (#7977)
+* **sdk:** offer a document priced at 0 as free in the example apps (#8309)
+* **platform-wallet-ffi:** name the recipient of a pending credit transfer (#8147)
+* **platform-wallet:** settle a shield's activity row before its pending operation closes (#8299)
+* **platform-wallet:** know an identity's own DashPay profile after a restart (#8302)
+* **react-native-sdk:** say which later-read reason each wallet write gives (#8306)
+* **platform-wallet:** hold a wallet after a shielded transfer of unknown outcome (#8290)
+* **kotlin-sdk:** name the reason of a write whose effect a later read proved (#8284)
+* **drive:** walk each sub-query of a composite query its own way (#8283)
+* **swift-sdk:** name the reason of a write whose effect a later read proved (#8285)
+* **react-native-sdk:** resolve a typed vote with its evidence or the reason there is none (#8275)
+* **platform-wallet:** judge a contact by one rule for every send and for the host's question (#8272)
+* **kotlin-sdk:** count the Platform balance of the selected network only (#8280)
+* **platform-wallet:** keep a transfer of identity credits to Platform addresses as a pending operation (#8289)
+* **swift-sdk:** show a shield from Platform addresses among the pending operations (#8288)
+* **platform-wallet:** name a write whose effect a later read proved without attributing it (#8266)
+* **platform-wallet:** keep a shield from Platform addresses as a pending operation (#8262)
+* **platform:** charge a document write for the list elements its rules look through (#8255)
+* **kotlin-sdk:** return the value of a typed write when its evidence is missing or unreadable (#8263)
+* **swift-sdk:** return the value of a typed write when its evidence is missing or unreadable (#8264)
+* **swift-sdk:** show a shield from an identity among the pending operations (#8177)
+* **platform-wallet:** return the evidence of a write's wait from the DashPay writes paid from the shielded pool (#8234)
+* **platform-wallet:** keep a shield from an identity as a pending operation (#8175)
+* **platform:** charge a document write for matching its texts against patterns (#8221)
+* **platform-wallet:** return the evidence of a write's wait from the DashPay writes (#8217)
+* **platform-wallet:** keep a withdrawal from Platform addresses as a pending operation (#8237)
+* **platform-wallet:** register an identity from an asset lock through the outbox (#8174)
+
+### Features
+
+* **drive:** walk each sub-query of a composite query its own way ([#8283](https://github.com/dashpay/platform/issues/8283))
+* **kotlin-example-app:** show the wallet's own hold after a shielded transfer ([#8293](https://github.com/dashpay/platform/issues/8293))
+* **kotlin-sdk:** ask how the requests to many contacts stand in one call, with or without shielded support ([#8303](https://github.com/dashpay/platform/issues/8303))
+* **kotlin-sdk:** name the reason of a write whose effect a later read proved ([#8284](https://github.com/dashpay/platform/issues/8284))
+* **kotlin-sdk:** return the evidence of a write's wait from the DashPay writes ([#8245](https://github.com/dashpay/platform/issues/8245))
+* **kotlin-sdk:** return the evidence of a write's wait from the DashPay writes paid from the shielded pool ([#8254](https://github.com/dashpay/platform/issues/8254))
+* **kotlin-sdk:** return the evidence of a write's wait from the token pool and asset-lock shielded writes ([#8239](https://github.com/dashpay/platform/issues/8239))
+* **kotlin-sdk:** return the value of a typed write when its evidence is missing or unreadable ([#8263](https://github.com/dashpay/platform/issues/8263))
+* **platform-wallet-ffi:** answer how the requests to many contacts stand in one call, in every build ([#8300](https://github.com/dashpay/platform/issues/8300))
+* **platform-wallet-ffi:** name the recipient of a pending credit transfer ([#8147](https://github.com/dashpay/platform/issues/8147))
+* **platform-wallet:** find post-quantum credits at every key type when a wallet is restored ([#8286](https://github.com/dashpay/platform/issues/8286))
+* **platform-wallet:** hold a wallet after a shielded transfer of unknown outcome ([#8290](https://github.com/dashpay/platform/issues/8290))
+* **platform-wallet:** judge a contact by one rule for every send and for the host's question ([#8272](https://github.com/dashpay/platform/issues/8272))
+* **platform-wallet:** keep a shield from an identity as a pending operation ([#8175](https://github.com/dashpay/platform/issues/8175))
+* **platform-wallet:** keep a shield from Platform addresses as a pending operation ([#8262](https://github.com/dashpay/platform/issues/8262))
+* **platform-wallet:** keep a transfer of identity credits to Platform addresses as a pending operation ([#8289](https://github.com/dashpay/platform/issues/8289))
+* **platform-wallet:** keep a withdrawal from Platform addresses as a pending operation ([#8237](https://github.com/dashpay/platform/issues/8237))
+* **platform-wallet:** name a write whose effect a later read proved without attributing it ([#8266](https://github.com/dashpay/platform/issues/8266))
+* **platform-wallet:** register an identity from an asset lock through the outbox ([#8174](https://github.com/dashpay/platform/issues/8174))
+* **platform-wallet:** return the evidence of a write's wait from the DashPay writes ([#8217](https://github.com/dashpay/platform/issues/8217))
+* **platform-wallet:** return the evidence of a write's wait from the DashPay writes paid from the shielded pool ([#8234](https://github.com/dashpay/platform/issues/8234))
+* **platform-wallet:** spend shielded tokens with a caller-held keyset ([#8176](https://github.com/dashpay/platform/issues/8176))
+* **platform:** charge a document write for matching its texts against patterns ([#8221](https://github.com/dashpay/platform/issues/8221))
+* **platform:** charge a document write for the list elements its rules look through ([#8255](https://github.com/dashpay/platform/issues/8255))
+* **react-native-sdk:** resolve a typed vote with its evidence or the reason there is none ([#8275](https://github.com/dashpay/platform/issues/8275))
+* **react-native-sdk:** return the evidence of a write's wait from the DashPay writes ([#8258](https://github.com/dashpay/platform/issues/8258))
+* **react-native-sdk:** return the evidence of a write's wait from the DashPay writes paid from the shielded pool ([#8270](https://github.com/dashpay/platform/issues/8270))
+* **react-native-sdk:** return the evidence of a write's wait from the shielded spends and shields ([#8230](https://github.com/dashpay/platform/issues/8230))
+* **react-native-sdk:** return the evidence of a write's wait from the token pool and asset-lock shielded writes ([#8247](https://github.com/dashpay/platform/issues/8247))
+* **react-native-sdk:** say which later-read reason each wallet write gives ([#8306](https://github.com/dashpay/platform/issues/8306))
+* **swift-example-app:** show the wallet's own hold after a shielded transfer of unknown outcome ([#8295](https://github.com/dashpay/platform/issues/8295))
+* **swift-sdk:** ask how the requests to many contacts stand in one call ([#8305](https://github.com/dashpay/platform/issues/8305))
+* **swift-sdk:** name the reason of a write whose effect a later read proved ([#8285](https://github.com/dashpay/platform/issues/8285))
+* **swift-sdk:** return the evidence of a write's wait from the DashPay writes ([#8243](https://github.com/dashpay/platform/issues/8243))
+* **swift-sdk:** return the evidence of a write's wait from the DashPay writes paid from the shielded pool ([#8253](https://github.com/dashpay/platform/issues/8253))
+* **swift-sdk:** return the evidence of a write's wait from the token pool and asset-lock shielded writes ([#8238](https://github.com/dashpay/platform/issues/8238))
+* **swift-sdk:** return the value of a typed write when its evidence is missing or unreadable ([#8264](https://github.com/dashpay/platform/issues/8264))
+* **swift-sdk:** show a shield from an identity among the pending operations ([#8177](https://github.com/dashpay/platform/issues/8177))
+* **swift-sdk:** show a shield from Platform addresses among the pending operations ([#8288](https://github.com/dashpay/platform/issues/8288))
+
+
+### Bug Fixes
+
+* **kotlin-example-app:** let the example app's contact request controls follow the wallet's one answer ([#8250](https://github.com/dashpay/platform/issues/8250))
+* **kotlin-example-app:** let the open contacts list follow a contact's changes ([#8271](https://github.com/dashpay/platform/issues/8271))
+* **kotlin-sdk:** count the Platform balance of the selected network only ([#8280](https://github.com/dashpay/platform/issues/8280))
+* **platform-wallet-storage:** add a deleted wallet again in the same session ([#8197](https://github.com/dashpay/platform/issues/8197))
+* **platform-wallet:** import the type the shield from an identity names ([#8251](https://github.com/dashpay/platform/issues/8251))
+* **platform-wallet:** know an identity's own DashPay profile after a restart ([#8302](https://github.com/dashpay/platform/issues/8302))
+* **platform-wallet:** make v5.2-dev build again after [#8176](https://github.com/dashpay/platform/issues/8176) and [#8158](https://github.com/dashpay/platform/issues/8158) ([#8310](https://github.com/dashpay/platform/issues/8310))
+* **platform-wallet:** pay for no lock at an identity slot that is taken ([#8257](https://github.com/dashpay/platform/issues/8257))
+* **platform-wallet:** replay a send no block holds yet after a restart on Android ([#8053](https://github.com/dashpay/platform/issues/8053))
+* **platform-wallet:** report masternode locator freshness errors ([#7977](https://github.com/dashpay/platform/issues/7977))
+* **platform-wallet:** send a registration again with a ChainLock proof when its InstantSend proof is refused ([#8273](https://github.com/dashpay/platform/issues/8273))
+* **platform-wallet:** send nothing more once an asset lock shows a charged attempt ([#8259](https://github.com/dashpay/platform/issues/8259))
+* **platform-wallet:** settle a shield's activity row before its pending operation closes ([#8299](https://github.com/dashpay/platform/issues/8299))
+* **platform-wallet:** store an identity's record again after the store refuses it ([#6940](https://github.com/dashpay/platform/issues/6940))
+* **platform-wallet:** take a registration's turn before anything is awaited ([#8242](https://github.com/dashpay/platform/issues/8242))
+* **react-native-example-app:** let the example's contact request controls follow the wallet's one answer ([#8249](https://github.com/dashpay/platform/issues/8249))
+* **rs-dapi-client:** clear and bound the wasm timer behind waitTimeoutMs ([#8134](https://github.com/dashpay/platform/issues/8134))
+* **sdk:** offer a document priced at 0 as free in the example apps ([#8309](https://github.com/dashpay/platform/issues/8309))
+* **sdk:** sign a write again when another client used its nonce ([#8248](https://github.com/dashpay/platform/issues/8248))
+* **swift-example-app:** correct the paused rescan, restored key status and devnet recovery message ([#8244](https://github.com/dashpay/platform/issues/8244))
+* **swift-example-app:** let the example app's contact request controls follow the wallet's one answer ([#8246](https://github.com/dashpay/platform/issues/8246))
+
+
+### Documentation
+
+* **platform-wallet-ffi:** name the reasons each write's evidence export can return ([#8282](https://github.com/dashpay/platform/issues/8282))
+* **sdk:** list the transfer of credits to Platform addresses among the writes a later read can prove ([#8304](https://github.com/dashpay/platform/issues/8304))
+* **sdk:** one caller rule for both SDKs, with a caller field in the parity manifest ([#8281](https://github.com/dashpay/platform/issues/8281))
+
+
+### Build System
+
+* bump rust-dashcore to 7f95a0d4 ([#8194](https://github.com/dashpay/platform/issues/8194))
+* **platform-wallet-storage:** build SQLite without its memory statistics ([#8308](https://github.com/dashpay/platform/issues/8308))
+
+
+### Continuous Integration
+
+* **kotlin-sdk:** stop builds linking another version's Rust libraries ([#8241](https://github.com/dashpay/platform/issues/8241))
+* scope Rust tests to affected crates and ignore non-code metadata ([#8082](https://github.com/dashpay/platform/issues/8082))
+* stop rebuilding and uploading what CI Docker images do not need ([#8153](https://github.com/dashpay/platform/issues/8153))
+* stop script tests from repeating values set in the workflows ([#8150](https://github.com/dashpay/platform/issues/8150))
+
+
+### Tests
+
+* compile the Orchard prover optimized in test builds ([#8158](https://github.com/dashpay/platform/issues/8158))
+* **kotlin-sdk:** hold every external fun to its JNI export, and run the check on Kotlin-only changes ([#8287](https://github.com/dashpay/platform/issues/8287))
+* **platform-wallet:** cover unfinished asset locks over real SQLite relaunches ([#8142](https://github.com/dashpay/platform/issues/8142))
+
 ## [5.2.0-dev.4](https://github.com/dashpay/platform/compare/v5.2.0-dev.3...v5.2.0-dev.4) (2026-12-31)
 
 
