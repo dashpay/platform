@@ -5790,7 +5790,7 @@
       "hosts": {
         "swift": {
           "sdk": "supported",
-          "example_app": "not-applicable",
+          "example_app": "supported",
           "restart": "not_applicable",
           "reason": null
         },
@@ -5802,6 +5802,13 @@
         }
       },
       "verification": [
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "ID-46",
+          "covers_restart": false
+        },
         {
           "host": "shared",
           "kind": "unit",
@@ -10768,7 +10775,7 @@
           "sdk": "partial",
           "example_app": "partial",
           "restart": "not_applicable",
-          "reason": "SDK.emergencySwitches, emergencySwitchFlips and castEmergencySwitchVote (SDK+EmergencySwitches.swift) decode the FFI's JSON one to one and name a switch by the camelCase name Rust gives it. SDK.emergencySwitches returns an EmergencySwitchSnapshot: the height, time and protocol version of the block that answered, and the switches of that version (rs-sdk Sdk::emergency_switch_snapshot), each paused or off as rs-dpp's EmergencySwitchStatus::effect_at decides at that block's time. The decoding tests pass; no test reads the switches from a network or casts a vote. SwiftExampleApp's Emergency Switches screen (EmergencySwitchesView.swift, from Platform Queries, Voting & Contested Resources) lists every switch the SDK returns with its state, the share of evonodes that flipped it, the pause tiers spent and when the last pause ended, and names the block the list describes, also while a refresh runs; its wording is unit-tested (EmergencySwitchPresentationTests, TEST_PLAN VOTE-13) and it has not been run against a network at protocol version 16. The app neither lists a switch's flips nor casts a vote. The reads keep nothing and a vote is one broadcast, so there is nothing to resume after a restart."
+          "reason": "SDK.emergencySwitches, emergencySwitchFlips and castEmergencySwitchVote (SDK+EmergencySwitches.swift) decode the FFI's JSON one to one and name a switch by the camelCase name Rust gives it. SDK.emergencySwitches returns an EmergencySwitchSnapshot: the height, time and protocol version of the block that answered, and the switches of that version (rs-sdk Sdk::emergency_switch_snapshot), each paused or off as rs-dpp's EmergencySwitchStatus::effect_at decides at that block's time. The decoding tests pass; no test reads the switches from a network or casts a vote. SwiftExampleApp's Emergency Switches screen (EmergencySwitchesView.swift, from Platform Queries, Voting & Contested Resources) lists every switch the SDK returns with its state, the share of evonodes that flipped it, the pause tiers spent and when the last pause ended, and names the block the list describes, also while a refresh runs; its wording is unit-tested (EmergencySwitchPresentationTests, TEST_PLAN VOTE-13) and it has not been run against a network at protocol version 16. A row opens the switch's flips and an evonode's vote on it (EmergencySwitchVoteView, TEST_PLAN VOTE-27); no vote has been cast from it yet. The reads keep nothing and a vote is one broadcast, so there is nothing to resume after a restart."
         },
         "kotlin": {
           "sdk": "partial",
@@ -10778,6 +10785,13 @@
         }
       },
       "verification": [
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "VOTE-27",
+          "covers_restart": false
+        },
         {
           "host": "shared",
           "kind": "unit",
@@ -11448,7 +11462,7 @@
       "hosts": {
         "swift": {
           "sdk": "supported",
-          "example_app": "not-applicable",
+          "example_app": "supported",
           "restart": "not_applicable",
           "reason": null
         },
@@ -11460,6 +11474,13 @@
         }
       },
       "verification": [
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "ID-44",
+          "covers_restart": false
+        },
         {
           "host": "swift",
           "kind": "unit",
