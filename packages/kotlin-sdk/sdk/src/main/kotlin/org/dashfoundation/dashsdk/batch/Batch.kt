@@ -3,6 +3,7 @@ package org.dashfoundation.dashsdk.batch
 import kotlinx.coroutines.CancellationException
 import org.dashfoundation.dashsdk.Sdk
 import org.dashfoundation.dashsdk.errors.DashSdkError
+import org.dashfoundation.dashsdk.errors.PaymentDelivery
 import org.dashfoundation.dashsdk.errors.mapNativeErrors
 import org.dashfoundation.dashsdk.errors.readingPaidOutput
 import org.dashfoundation.dashsdk.ffi.BatchNative
@@ -22,8 +23,7 @@ import java.lang.ref.Reference
  * batch's block, and [BatchResult.stateBeforeBlock] is then
  * [StateBeforeBlockVerification.NotInResponse].
  *
- * @throws BatchException Do not re-sign if the intent is unresolved or
- *   `underlying.delivery == PaymentDelivery.MAYBE_SENT`. Any other exception
+ * @throws BatchException Do not re-sign while `mayStillExecute`. Any other exception
  *   during or after submission can also mean the batch was sent. Do not
  *   re-sign even if no intent was returned.
  */
@@ -132,10 +132,13 @@ private inline fun <T> PlatformWalletManager.withBatchWallet(walletId: ByteArray
 internal suspend fun TeardownGate?.submitBatch(
     items: List<BatchItem>,
     call: (String, Array<String?>) -> String,
-): BatchResult = batchCall(BatchJson::outcome) { error -> call(BatchJson.encode(items), error) }
+): BatchResult = batchCall(BatchJson::outcome, isRecovery = false) { error -> call(BatchJson.encode(items), error) }
 
+// [isRecovery]: the call settles or resends a stored batch, so only Rust's
+// class of its failure can say that the batch cannot execute.
 internal suspend fun <T> TeardownGate?.batchCall(
     decode: (String) -> T,
+    isRecovery: Boolean = true,
     call: (Array<String?>) -> String,
 ): T = opReturningCompletedResult {
     val error = arrayOfNulls<String>(1)
@@ -154,9 +157,13 @@ internal suspend fun <T> TeardownGate?.batchCall(
                 else -> DashSdkError.InternalError(e.message.orEmpty(), e)
             }
             BatchException(
-                BatchJson.failure(envelope, e.message.orEmpty()),
+                BatchJson.failure(
+                    envelope, e.message.orEmpty(),
+                    neverSent = !isRecovery && underlying.delivery == PaymentDelivery.NOT_SENT,
+                ),
                 underlying,
                 envelope,
+                isRecovery,
             )
         }
         return@opReturningCompletedResult Result.failure<T>(failure)

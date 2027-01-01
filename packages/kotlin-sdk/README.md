@@ -61,11 +61,14 @@ execution unproved. The refusal's index and explanation are unverified node hint
 `NotInResponse` when the node did not prove it, which is an ordinary result.
 
 **Do not re-sign the batch or any of its items while its outcome is unknown.**
-For a `BatchException`, inspect `error.intent?.state` even after a timeout or
-refusal. A `FailedAfterSigning` error can carry an already included attempt.
-If `underlying.delivery == PaymentDelivery.MAYBE_SENT`, or if any failure
-other than `BatchException` occurs during or after submission, the batch may
-already have been signed and sent. This also applies when the intent is null.
+For a `BatchException`, `mayStillExecute` decides, also when the intent is null.
+Do not read `underlying.delivery` for it: a batch that reached a node stays
+`PaymentDelivery.MAYBE_SENT`, also after a block refused it and charged for it.
+`false` means that no attempt can be included any more, not that nothing
+executed: inspect `error.intent?.state`, since a `FailedAfterSigning` error can
+carry an already included attempt. If any failure other than `BatchException`
+occurs during or after submission, the batch may already have been signed and
+sent.
 
 The wallet keeps its signed batches in the shielded store of its manager:
 `manager.configureShielded(dbPath)`, once per manager in every process, gives
@@ -85,7 +88,8 @@ Pass the hex `intentId` from the list. `Included` carries a verified receipt.
 `FirstNonceConsumed` means no attempt can still land, but does not establish
 which transition consumed the nonce. `Unresolved` keeps the reservation.
 On failure inspect `BatchException.mayStillExecute` and `underlying`. An
-unreadable report or missing recovery record cannot rule out execution.
+unreadable report, a missing recovery record or a failed recovery beside a
+settled record cannot rule out execution.
 
 ## Reading Core transaction history
 

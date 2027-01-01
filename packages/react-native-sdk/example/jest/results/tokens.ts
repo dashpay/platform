@@ -60,7 +60,7 @@ export const PENDING_BATCH = {
   attempts: [{ id: actionId, form: 'split' }],
   state: { type: 'unresolved' },
   mayStillExecute: true,
-  neverSent: null,
+  neverSent: false,
   wallet: {
     identityId,
     firstContract: contractId,
@@ -80,7 +80,6 @@ export const SETTLED_BATCH = {
     receipt: { blockHeight: '42', code: 0, gasUsed: '1200' },
   },
   mayStillExecute: false,
-  neverSent: false,
 };
 
 export const BATCH_RESULT = {

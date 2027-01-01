@@ -169,24 +169,31 @@ internal object BatchJson {
         else -> AbsentWait.Other(id.first, this)
     }
 
-    // Even with no intent, BatchException.underlying.delivery == MAYBE_SENT
-    // or any non-BatchException failure during or after submission means the
-    // batch may have been signed and sent. Do not re-sign until resolved.
-    fun failure(text: String?, message: String): BatchError {
+    /**
+     * The error of a failed call, from its envelope. [neverSent] is whether Rust
+     * classed a failed submission as not sent: a signed batch without a typed
+     * refusal this SDK knows then never left the wallet, and its record says so.
+     *
+     * Even with no intent, `BatchException.mayStillExecute` or any
+     * non-`BatchException` failure during or after submission means the batch
+     * may have been signed and sent. Do not re-sign until resolved.
+     */
+    fun failure(text: String?, message: String, neverSent: Boolean = false): BatchError {
         if (text == null) return BatchError.SdkError(message)
         return try {
-            decodeFailure(json.parseToJsonElement(text).jsonObject, message)
+            decodeFailure(json.parseToJsonElement(text).jsonObject, message, neverSent)
         } catch (_: Exception) {
             BatchError.UnreadableOutcome(message)
         }
     }
 
-    private fun decodeFailure(root: JsonObject, message: String): BatchError {
+    private fun decodeFailure(root: JsonObject, message: String, neverSent: Boolean): BatchError {
         require("error" in root && "intent" in root)
         val intent = root.intent()
+        val untyped = intent?.copy(neverSent = neverSent)
         val error = root.optional<JsonObject>("error")
         if (error == null) {
-            return if (intent == null) BatchError.SdkError(message) else BatchError.FailedAfterSigning(message, intent)
+            return if (untyped == null) BatchError.SdkError(message) else BatchError.FailedAfterSigning(message, untyped)
         }
         return when (val kind = error.kind) {
             0 to "insufficient_balance" -> BatchError.InsufficientBalance(
@@ -207,7 +214,7 @@ internal object BatchJson {
                 stateAroundBlock = error.batchStateAroundBlockOrNull(),
             )
             3 to "execution_not_proved" -> BatchError.ExecutionNotProved(error.field("message"), intent)
-            else -> BatchError.Other(kind.first, error, intent)
+            else -> BatchError.Other(kind.first, error, untyped)
         }
     }
 

@@ -1671,7 +1671,9 @@ an earlier payment failed, and it does not cover a tip that is still being sent.
 
 A batch (`executeBatch`) whose `batchMayStillExecute` is `true` must never
 be signed again, its items neither together nor one by one, until
-`resolvePendingBatch` proves what became of it. A `null` `batchIntent` does
+`resolvePendingBatch` proves what became of it. It is `false` after a refusal
+in a block, which is proved and paid for, although `delivery` stays `maybeSent`
+there: other items may be signed at once. A `null` `batchIntent` does
 not show that nothing was signed (the SDK may not have been able to read the
 outcome), and after a batch call started, a rejection that is not a batch
 error (`batchMayStillExecute` `null`) does not show that nothing was sent

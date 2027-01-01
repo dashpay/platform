@@ -442,6 +442,38 @@ test('should write each kind with the fields its SDK item takes', () => {
   });
 });
 
+test('should let other items be signed at once after a proved refusal, whatever the delivery says', () => {
+  const refusalOf = (batchMayStillExecute: boolean, intent: BatchIntent) =>
+    failedAttempt(
+      new DashSdkError({
+        domain: 'wallet',
+        code: 6,
+        consensusCode: 40105,
+        consensusKind: 'state',
+        delivery: 'maybeSent',
+        retryable: false,
+        batchIntent: intent,
+        batchMayStillExecute,
+        message: 'batch refused',
+      }),
+      0,
+    );
+  const proved = refusalOf(false, {
+    ...SETTLED_BATCH,
+    state: {
+      ...SETTLED_BATCH.state,
+      receipt: { ...SETTLED_BATCH.state.receipt, code: 40105 },
+    },
+  } as BatchIntent);
+  expect(proved).toMatchObject({ mayStillExecute: false, itemsSent: true });
+  expect(holds(proved, [], 0)).toBe(false);
+  // The refused items themselves are not offered again: a new batch is.
+  expect(refusal(proved, [], 0)).toContain('Start a new batch');
+
+  const unproved = refusalOf(true, PENDING_BATCH as BatchIntent);
+  expect(holds(unproved, [], 0)).toBe(true);
+});
+
 test('should offer a signed batch that was never sent again only when the SDK says so', () => {
   const neverSent = {
     ...PENDING_BATCH,

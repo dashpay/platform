@@ -141,11 +141,11 @@ internal data class ErrorInfo(
         /**
          * A failed batch call ([BatchException]): the fields of the SDK error
          * it wraps ([BatchException.underlying]), the signed batch its
-         * [BatchError] names and [BatchException.mayStillExecute], which
-         * also holds when the wrapped error is `maybeSent`. A record whose
-         * ids are not base58 text (Rust writes only base58) crosses as
-         * `null` rather than failing the rejection: `batchMayStillExecute`
-         * always crosses. The receipt a [BatchError.Refused] or
+         * [BatchError] names and [BatchException.mayStillExecute], the SDK's
+         * verdict: a batch refused in a block is `maybeSent` and can no longer
+         * execute, so it is never read from `delivery`. A record whose ids are
+         * not base58 text (Rust writes only base58) crosses as `null` rather
+         * than failing the rejection: `batchMayStillExecute` always crosses. The receipt a [BatchError.Refused] or
          * [BatchError.MissingDetail] carries crosses as `refusalReceipt`, and
          * the state around its block as `refusalStateAroundBlock`; every other
          * batch error, and one of those without them, crosses none.

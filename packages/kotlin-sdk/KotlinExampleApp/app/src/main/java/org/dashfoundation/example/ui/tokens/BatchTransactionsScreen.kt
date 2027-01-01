@@ -77,6 +77,13 @@ class BatchTransactionsViewModel : ViewModel() {
 
     val editable get() = !busy && !resolving && result == null && failure?.error?.intent == null && unknown == null
 
+    /** Clear the last batch and its items. Offered only by [NewBatchButton]. */
+    fun startNewBatch() {
+        transfers.clear()
+        result = null
+        failure = null
+    }
+
     fun resolve(manager: PlatformWalletManager, route: BatchTransactions, intentId: String) {
         if (busy || resolving) return
         resolving = true
@@ -252,6 +259,7 @@ fun BatchTransactionsScreen(route: BatchTransactions, navController: NavHostCont
                 }
             }
             warning?.let { Warning(it) }
+            NewBatchButton(intent, !working, model::startNewBatch)
             intent?.let {
                 FormSection("Signed batch", Modifier.testTag("batch.intent")) {
                     Text("Intent ${it.intentId}")
@@ -288,6 +296,21 @@ internal fun PendingBatchRow(record: BatchIntent, enabled: Boolean, onResolve: (
         onClick = { onResolve(record.intentId) },
         modifier = Modifier.testTag("batch.resolve.${record.intentId}"),
     ) { Text("Resolve") }
+}
+
+/**
+ * Goes on to another batch without leaving the page, once [last], the record of
+ * the batch signed here, can no longer execute: executed, refused in a block,
+ * settled by a resolution or never sent. Nothing is offered before that.
+ */
+@Composable
+internal fun NewBatchButton(last: BatchIntent?, enabled: Boolean, onNewBatch: () -> Unit) {
+    if (last == null || last.mayStillExecute) return
+    Button(
+        enabled = enabled,
+        onClick = onNewBatch,
+        modifier = Modifier.fillMaxWidth().testTag("batch.newBatch"),
+    ) { Text("Start a new batch") }
 }
 
 @Composable

@@ -223,16 +223,15 @@ internal object BatchMarshal {
     )
 
     /**
-     * `BatchIntent` of `src/types.ts`. `neverSent` is `null`: the Kotlin SDK's
-     * record has no such field. `wallet` is the wallet's record when the SDK
-     * read all of its fields, `null` otherwise.
+     * `BatchIntent` of `src/types.ts`. `wallet` is the wallet's record when the
+     * SDK read all of its fields, `null` otherwise.
      */
     fun intent(intent: BatchIntent): Map<String, Any?> = mapOf(
         "intentId" to intent.intentId,
         "attempts" to intent.attempts.map { mapOf("id" to it.id, "form" to it.form) },
         "state" to state(intent.state),
         "mayStillExecute" to intent.mayStillExecute,
-        "neverSent" to null,
+        "neverSent" to intent.neverSent,
         "wallet" to walletRecord(intent),
     )
 

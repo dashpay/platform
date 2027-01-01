@@ -248,7 +248,7 @@ const pendingIntent: BatchIntent = {
   attempts: [{ id: A, form: 'split' }],
   state: { type: 'unresolved' },
   mayStillExecute: true,
-  neverSent: null,
+  neverSent: false,
   wallet: {
     identityId: I,
     firstContract: C,
@@ -267,7 +267,6 @@ const includedIntent: BatchIntent = {
     receipt: { blockHeight: '18446744073709551615', code: 0, gasUsed: '-1' },
   },
   mayStillExecute: false,
-  neverSent: false,
 };
 
 const batchResult: BatchResult = {

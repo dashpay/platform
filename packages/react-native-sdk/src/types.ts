@@ -979,10 +979,21 @@ export interface DashSdkErrorInfo {
    * error says: iOS `BatchError.mayStillExecute`, Android
    * `BatchException.mayStillExecute`. While it is `true`, the batch must
    * never be signed again, its items neither together nor one by one, until
-   * `resolvePendingBatch` proves what became of it. `null` for an error that
-   * is not a batch error; after a batch call such an error does not show
-   * that nothing was sent either (see `executeBatch`). Optional in this
-   * type for the same reason as `batchIntent`; `DashSdkError` always has it.
+   * `resolvePendingBatch` proves what became of it.
+   *
+   * `false` means that no attempt can be included any more: a proof settled
+   * the batch (also a refusal in a block, which charged for it), or nothing
+   * was sent. Never read it from `delivery`, which stays `maybeSent` for a
+   * batch refused in a block. A failed resolution is `true` even when the
+   * record in `batchIntent` looks settled. Both platforms answer alike, but
+   * for one case: an `executeBatch` that failed before it signed anything (the
+   * signer's balance could not be read, for example) can be `true` on Android,
+   * with `batchIntent` `null`, where iOS says `false`.
+   *
+   * `null` for an error that is not a batch error; after a batch call such an
+   * error does not show that nothing was sent either (see `executeBatch`).
+   * Optional in this type for the same reason as `batchIntent`;
+   * `DashSdkError` always has it.
    */
   batchMayStillExecute?: boolean | null;
 }
@@ -1076,17 +1087,15 @@ export interface BatchIntent {
   attempts: BatchAttempt[];
   state: BatchIntentState;
   /**
-   * The SDK's `BatchIntent.mayStillExecute`: the state is `unresolved` or one
-   * this SDK version does not know (and, on iOS, the batch is not
-   * `neverSent`).
+   * The SDK's `BatchIntent.mayStillExecute`: the batch is not `neverSent`,
+   * and the state is `unresolved` or one this SDK version does not know.
    */
   mayStillExecute: boolean;
   /**
-   * iOS: `BatchIntent.neverSent`, whether Rust established that no attempt
-   * ever left the wallet, so that the batch cannot execute. Android: `null`,
-   * as the Kotlin SDK's record has no such field.
+   * The SDK's `BatchIntent.neverSent`: whether Rust established that no
+   * attempt ever left the wallet, so that the batch cannot execute.
    */
-  neverSent: boolean | null;
+  neverSent: boolean;
   /** The wallet's record; `null` when the SDK read none. */
   wallet: BatchWalletRecord | null;
 }
