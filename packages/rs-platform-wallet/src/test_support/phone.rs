@@ -12,7 +12,7 @@ use key_wallet::test_utils::TestWalletContext;
 use key_wallet::wallet::managed_wallet_info::transaction_building::AccountTypePreference;
 use key_wallet::wallet::ManagedWalletInfo;
 use key_wallet::Wallet;
-use tokio::sync::RwLock;
+use tokio::sync::{RwLock, RwLockWriteGuard};
 
 use super::block_rescan::see_in_mempool;
 use super::persisters::{RecordingPersister, RecordingStore};
@@ -48,6 +48,7 @@ type Wallets = Arc<RwLock<WalletManager<PlatformWalletInfo>>>;
 pub(crate) struct CoreNetwork {
     answers: Mutex<VecDeque<Answer>>,
     offline: AtomicBool,
+    peer_search: RwLock<()>,
     wallets: OnceLock<Wallets>,
     store: Arc<RecordingStore>,
     wallet_id: WalletId,
@@ -70,6 +71,11 @@ impl CoreNetwork {
     /// Whether a wait for peers finds none.
     pub(crate) fn set_offline(&self, offline: bool) {
         self.offline.store(offline, Ordering::SeqCst);
+    }
+
+    /// Every wait for peers lasts until the guard is dropped.
+    pub(crate) async fn hold_peer_search(&self) -> RwLockWriteGuard<'_, ()> {
+        self.peer_search.write().await
     }
 }
 
@@ -102,6 +108,7 @@ impl SpvChannel for CoreNetwork {
     }
 
     async fn wait_until_ready(&self, _timeout: Duration) -> bool {
+        let _search = self.peer_search.read().await;
         !self.offline.load(Ordering::SeqCst)
     }
 }
@@ -216,6 +223,7 @@ impl Phone {
         let network = Arc::new(CoreNetwork {
             answers: Mutex::new(answers.into_iter().collect()),
             offline: AtomicBool::new(false),
+            peer_search: RwLock::default(),
             wallets: OnceLock::from(Arc::clone(&manager.wallet_manager)),
             store: Arc::clone(&self.store),
             wallet_id: self.wallet_id(),
