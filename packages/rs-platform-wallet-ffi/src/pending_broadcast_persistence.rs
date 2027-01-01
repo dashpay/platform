@@ -35,9 +35,10 @@ pub struct PendingBroadcastFFI {
 /// and the wallet does not send a transaction whose row was refused. Return
 /// `PLATFORM_WALLET_PERSIST_RC_TRANSIENT` when the store could not be read, and
 /// `PLATFORM_WALLET_PERSIST_RC_CONSTRAINT` for a row it can never keep: both
-/// say that nothing was kept, so the coins of the transaction are free. After
-/// any other value the row may be there, and the coins are free only once the
-/// wallet has deleted it.
+/// say that the round changed nothing. A row to store is then not there, and
+/// the coins of its transaction are free at once. After any other value it may
+/// be there, and they are free only once the wallet has deleted it. A row to
+/// delete stays after either answer, and frees nothing.
 pub type PersistWalletChangesetPendingBroadcastsFn = unsafe extern "C" fn(
     context: *mut c_void,
     wallet_id: *const u8,
