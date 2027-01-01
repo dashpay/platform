@@ -559,7 +559,11 @@ fun SendShieldedTipScreen(
         ErrorAlertDialog(
             message = failed.message,
             title = "Tip not sent",
-            onDismiss = { paymentCoordinator.acknowledge(paymentKey) },
+            onDismiss = {
+                paymentCoordinator.acknowledge(paymentKey)
+                // The account may have been proved meanwhile, which refused the tip: the next review needs its plan.
+                balanceEpoch++
+            },
         )
     }
 }
