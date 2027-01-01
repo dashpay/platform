@@ -1271,8 +1271,7 @@ async fn should_hold_the_lock_when_the_key_store_refuses_to_sign_a_shielded_fund
     assert_holds(&error, out_point);
 }
 
-/// The network moves to the latest protocol version while the lock's key signs for the first time,
-/// and the key store is locked from then on.
+/// The network moves to the latest protocol version while the lock's key signs.
 #[cfg(feature = "shielded")]
 struct VersionMovesWhileSigning<'a> {
     core: &'a WalletSigner,
@@ -1294,9 +1293,7 @@ impl CoreSigner for VersionMovesWhileSigning<'_> {
         path: &DerivationPath,
         digest: [u8; 32],
     ) -> Result<(EcdsaSignature, EcdsaPublicKey), Self::Error> {
-        if self.signatures.fetch_add(1, Ordering::Relaxed) > 0 {
-            return Err(KEY_STORE_LOCKED.into());
-        }
+        self.signatures.fetch_add(1, Ordering::Relaxed);
         self.sdk.refresh_protocol_version().await.unwrap();
         self.core.sign_ecdsa(path, digest).await
     }
@@ -1367,8 +1364,11 @@ async fn should_hold_the_lock_when_a_signed_shielded_funding_was_thrown_away_uns
     .await
     .unwrap_err();
 
-    assert_eq!(signer.signatures.load(Ordering::Relaxed), 2, "{error}");
-    assert!(error.to_string().contains(KEY_STORE_LOCKED), "{error}");
+    assert_eq!(signer.signatures.load(Ordering::Relaxed), 1, "{error}");
+    assert!(
+        error.to_string().contains("protocol version moved"),
+        "{error}"
+    );
     assert_holds(&error, out_point);
 }
 

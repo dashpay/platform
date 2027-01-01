@@ -2508,7 +2508,7 @@ async fn should_resolve_a_finalized_shield_below_the_new_lock_floor_without_rela
         out_point: lock.out_point,
         consume_invitation_voucher: false,
     };
-    let (pv, fee) = wallet.shield_lock_floor(&funding, 2, None).await.unwrap();
+    let (priced_at, fee) = wallet.shield_lock_floor(&funding, 2, None).await.unwrap();
     assert!(lock.amount * CREDITS_PER_DUFF < fee);
     let FundingResolution::Resolved(resolved) = wallet
         .asset_locks()
@@ -2526,9 +2526,14 @@ async fn should_resolve_a_finalized_shield_below_the_new_lock_floor_without_rela
     else {
         panic!("expected a persisted chain proof")
     };
-    let quote =
-        PlatformWallet::solve_lock(lock.amount * CREDITS_PER_DUFF, 2, &resolved.proof, None, pv)
-            .unwrap();
+    let quote = PlatformWallet::solve_lock(
+        lock.amount * CREDITS_PER_DUFF,
+        2,
+        &resolved.proof,
+        None,
+        priced_at.version,
+    )
+    .unwrap();
     assert!(quote.amount > 0);
     assert!(persistence.instant_locked.lock().unwrap().is_empty());
 }

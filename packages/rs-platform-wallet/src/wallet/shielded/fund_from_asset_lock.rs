@@ -42,7 +42,8 @@ use crate::wallet::asset_lock::orchestration::{
 };
 use crate::wallet::asset_lock::AssetLockBuiltObserver;
 use crate::wallet::platform_wallet::{
-    EarlierLockShields, FundedLockShield, LockShieldBundles, LockShieldRecord, SignedLockShield,
+    EarlierLockShields, FundedLockShield, LockShieldBundles, LockShieldRecord, PricedAt,
+    SignedLockShield,
 };
 use crate::wallet::shielded::AccountViewingKeys;
 use crate::wallet::PlatformWallet;
@@ -380,9 +381,10 @@ impl PlatformWallet {
             }
         }
 
-        let (platform_version, floor_fee) = self
+        let (priced_at, floor_fee) = self
             .shield_lock_floor(&funding, num_actions, confirmed_recipient_minimum)
             .await?;
+        let platform_version = priced_at.version;
 
         let funding = match funding {
             AssetLockFunding::DrainAccountBalance {
@@ -562,10 +564,13 @@ impl PlatformWallet {
             .with_funded_lock(
                 tracked_out_point,
                 Box::pin(async {
-                    // The SDK can learn a newer protocol version while the lock's proof is
-                    // resolving, and the lock is paid for by now. So the bundle is priced at the
-                    // SDK's version again, over the proof the shield is signed over: where that
-                    // changes the amount or the binding, the one proved meanwhile is not used.
+                    // The bundle is priced again over the proof the shield is signed over: where
+                    // that changes the amount, the one proved meanwhile is not used.
+                    let confirmed_minimum = confirmed_recipient_minimum.max(
+                        self.asset_locks()
+                            .tracked_minimum_recipient_credits(&out_point)
+                            .await,
+                    );
                     let mut bundles = PricedBundles {
                         lock_value: lookup_asset_lock_value_credits(
                             self,
@@ -579,6 +584,7 @@ impl PlatformWallet {
                             .tracked_operation_id(&out_point)
                             .await
                             .is_some(),
+                        confirmed_minimum,
                         surplus_output,
                         fresh_lock,
                         prove: spawn_proof,
@@ -603,6 +609,7 @@ impl PlatformWallet {
                                 coordinator,
                                 out_point,
                                 proof,
+                                priced_at,
                                 bundles: &mut bundles,
                                 account,
                                 settings,
@@ -647,36 +654,40 @@ impl PlatformWallet {
             .map(|(&account, keys)| (account, keys.clone()))
     }
 
-    pub(super) async fn shield_lock_floor(
+    /// The versions a shield of `num_actions` actions paid from `funding` is priced at, and the
+    /// least fee its lock has to cover. Nothing else is signed afterwards
+    /// (`PlatformWallet::sign_lock_shield`).
+    ///
+    /// Asks the network for its protocol version, for a lock that is final already too: an SDK
+    /// starts at an older one and learns the network's from proved answers. Fails while no node
+    /// answers, and for an SDK pinned to a version with another price.
+    pub(in crate::wallet) async fn shield_lock_floor(
         &self,
         funding: &AssetLockFunding,
         num_actions: usize,
         confirmed_recipient_minimum: Option<Credits>,
-    ) -> WalletResult<(&'static PlatformVersion, Credits)> {
+    ) -> WalletResult<(PricedAt, Credits)> {
         // A Built or Broadcast row may still need a Core relay. Once finality
         // is proven, allow recovery from the actual proof even below today's
         // conservative floor for a newly broadcast lock.
-        let (may_send, amount) = match funding {
+        let amount = match funding {
             AssetLockFunding::FromExistingAssetLock { out_point, .. } => {
-                let amount = self
-                    .asset_locks()
+                self.asset_locks()
                     .amount_of_a_lock_a_resume_would_send(out_point)
-                    .await;
-                (amount.is_some(), amount)
+                    .await
             }
-            AssetLockFunding::FromWalletBalance { amount_duffs, .. } => (true, Some(*amount_duffs)),
+            AssetLockFunding::FromWalletBalance { amount_duffs, .. } => Some(*amount_duffs),
             AssetLockFunding::DrainAccountBalance { .. }
-            | AssetLockFunding::DrainWalletBalance { .. } => (true, None),
+            | AssetLockFunding::DrainWalletBalance { .. } => None,
         };
         // An empty address list needs no address-version check. The lock fee
         // still depends on the verified schedule, including on a pinned SDK.
-        let platform_version = if may_send {
-            verified_network_version(|| self.core().sdk.network_protocol_version_now())
-                .await
-                .map_err(|e| funding.refused_before_funding(e))?
-        } else {
-            self.core().sdk.version()
-        };
+        let platform_version =
+            match verified_network_version(|| self.core().sdk.network_protocol_version_now()).await
+            {
+                Ok(version) => version,
+                Err(error) => return Err(self.version_refusal(funding, error).await),
+            };
         // A restart may supply only the outpoint. Neither that nor a repeated
         // UUID with a lower quote may weaken the original payout before relay.
         if let (AssetLockFunding::FromExistingAssetLock { out_point, .. }, Some(available)) =
@@ -699,23 +710,43 @@ impl PlatformWallet {
         let floor_fee = Self::checked_lock_floor_fee(num_actions, amount, platform_version)
             .map_err(|e| funding.refused_before_funding(e))?;
         let sdk_version = self.core().sdk.version();
-        if may_send
-            && sdk_version.protocol_version != platform_version.protocol_version
+        if sdk_version.protocol_version != platform_version.protocol_version
             && (sdk_version.dpp.methods.archive_fee.is_some()
                 || platform_version.dpp.methods.archive_fee.is_some()
                 || Self::lock_floor_fee(num_actions, None, sdk_version)
                     .map_err(|e| funding.refused_before_funding(e))?
                     != floor_fee)
         {
-            return Err(funding.refused_before_funding(
-                PlatformWalletError::ShieldedProtocolVersionMismatch {
-                    sdk_version: sdk_version.protocol_version,
-                    network_version: platform_version.protocol_version,
-                },
-            ));
+            let mismatch = PlatformWalletError::ShieldedProtocolVersionMismatch {
+                sdk_version: sdk_version.protocol_version,
+                network_version: platform_version.protocol_version,
+            };
+            return Err(self.version_refusal(funding, mismatch).await);
         }
 
-        Ok((platform_version, floor_fee))
+        let priced_at = PricedAt {
+            version: sdk_version,
+            network: platform_version.protocol_version,
+        };
+        Ok((priced_at, floor_fee))
+    }
+
+    /// `error` said that a shield from `funding` cannot be priced now. The lock of a resume is
+    /// named while it can be resumed: this call sent nothing for it.
+    async fn version_refusal(
+        &self,
+        funding: &AssetLockFunding,
+        error: PlatformWalletError,
+    ) -> PlatformWalletError {
+        let error = error.before_dispatch();
+        match funding.resumed_lock() {
+            Some(out_point) => {
+                self.asset_locks()
+                    .funded_lock_error(error, Some(out_point))
+                    .await
+            }
+            None => error,
+        }
     }
 
     /// The encoded amount shrinks as its byte charge grows. Solve within each
@@ -900,6 +931,8 @@ struct PricedBundles<'a, F, AS> {
     lock_value: Credits,
     dummy_outputs: usize,
     wallet_drain: bool,
+    /// The credits a wallet drain was confirmed to pay at least.
+    confirmed_minimum: Option<Credits>,
     surplus_output: Option<PlatformAddress>,
     /// Whether this call built the lock.
     fresh_lock: bool,
@@ -979,6 +1012,30 @@ where
             || (matches!(proof, AssetLockProof::Instant(_))
                 && version.dpp.methods.archive_fee.is_some()
                 && self.quote(proof, version).is_err())
+    }
+
+    fn check_confirmed_minimum(
+        &self,
+        proof: &AssetLockProof,
+        version: &PlatformVersion,
+    ) -> WalletResult<()> {
+        let Some(confirmed) = self.confirmed_minimum else {
+            return Ok(());
+        };
+        // Prices can have risen since the user confirmed, and a lock that is final pays no more
+        // later. So no more is asked of it than the proof it was priced with leaves.
+        let attainable = self
+            .quote(&PlatformWallet::fallback_proof(), version)
+            .map_or(0, |quote| quote.amount);
+        let least = confirmed.min(attainable);
+        let amount = self.quote(proof, version)?.amount;
+        if amount < least {
+            return Err(PlatformWalletError::ShieldedBuildError(format!(
+                "the shield would pay {amount} credits, less than the {least} it was confirmed \
+                 for; nothing was signed"
+            )));
+        }
+        Ok(())
     }
 
     fn make_ready<'a>(

@@ -17,10 +17,13 @@ use crate::{
     },
 };
 
-use crate::test_support::orchard_address_fixture;
 use crate::test_support::prelude::*;
+use crate::test_support::{orchard_address_fixture, WalletSigner};
 use crate::wallet::shielded::CachedOrchardProver;
 use dpp::shielded::builder::build_shield_from_asset_lock_transition;
+use key_wallet::wallet::initialization::WalletAccountCreationOptions;
+use key_wallet::wallet::Wallet;
+use key_wallet::Seed;
 
 use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -67,6 +70,7 @@ async fn should_reprove_after_activation_and_a_change_of_lock_proof() {
         lock_value: value,
         dummy_outputs: 0,
         wallet_drain: false,
+        confirmed_minimum: None,
         surplus_output: None,
         fresh_lock: false,
         prove,
@@ -94,6 +98,73 @@ async fn should_reprove_after_activation_and_a_change_of_lock_proof() {
                     .fee
             );
         }
+    }
+}
+
+/// The place that signs holds the shield to what the user confirmed, and a lock that is final to what
+/// it can still pay where prices rose since.
+#[test]
+fn should_hold_a_shield_to_the_confirmed_minimum_as_far_as_its_lock_can_pay_it() {
+    use dpp::identity::state_transition::asset_lock_proof::InstantAssetLockProof;
+    use dpp::tests::fixtures::{
+        instant_asset_lock_is_lock_fixture, instant_asset_lock_proof_transaction_fixture,
+    };
+    let tx = instant_asset_lock_proof_transaction_fixture(None, None);
+    let instant = AssetLockProof::Instant(InstantAssetLockProof::new(
+        instant_asset_lock_is_lock_fixture(tx.txid()),
+        tx,
+        0,
+    ));
+    let chain = AssetLockProof::Chain(ChainAssetLockProof {
+        core_chain_locked_height: 65536,
+        out_point: out_point_from_proof(&instant),
+    });
+    let signer = WalletSigner::for_wallet(
+        Wallet::from_seed(
+            Seed::new([7; 64]),
+            Network::Testnet,
+            WalletAccountCreationOptions::None,
+        )
+        .unwrap(),
+    );
+    let version = PlatformVersion::latest();
+    let previewed = PlatformWallet::solve_lock(
+        5_000_000_000,
+        2,
+        &PlatformWallet::fallback_proof(),
+        None,
+        version,
+    )
+    .unwrap()
+    .amount;
+    for (confirmed_minimum, instant_is_enough) in [
+        (None, true),
+        (Some(previewed), false),
+        (Some(previewed + 1_000_000_000), false),
+    ] {
+        let bundles = PricedBundles {
+            lock_value: 5_000_000_000,
+            dummy_outputs: 0,
+            wallet_drain: false,
+            confirmed_minimum,
+            surplus_output: None,
+            fresh_lock: false,
+            prove: |_: OutPoint,
+                    _: Credits,
+                    _: &'static PlatformVersion|
+             -> AbortOnDropHandle<
+                Result<ProvedShieldFromAssetLockBundle, ProtocolError>,
+            > { unreachable!("nothing is proved") },
+            begun: None,
+            ready: None,
+            path: DerivationPath::master(),
+            signer: &signer,
+        };
+        assert!(bundles.check_confirmed_minimum(&chain, version).is_ok());
+        assert_eq!(
+            bundles.check_confirmed_minimum(&instant, version).is_ok(),
+            instant_is_enough
+        );
     }
 }
 

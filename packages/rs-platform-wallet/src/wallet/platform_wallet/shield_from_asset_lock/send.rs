@@ -29,7 +29,6 @@ use crate::outbox::record::{
 };
 use crate::outbox::resolve::{OutcomeSource, WaitProof};
 use crate::outbox::Reservation;
-use crate::wallet::asset_lock::orchestration::verified_network_version;
 use crate::wallet::asset_lock::unfinished::OutpointRead;
 use crate::wallet::identity::network::{legacy_form, SpendAnswer};
 use crate::wallet::pending_operations::store_error;
@@ -64,6 +63,14 @@ pub(in crate::wallet) trait LockShieldBundles {
     /// the ChainLock proof of its lock.
     fn needs_a_chain_lock_proof(&self, proof: &AssetLockProof, version: &PlatformVersion) -> bool;
 
+    /// Refuse a shield over `proof` at `version` that pays its recipient less than the user
+    /// confirmed.
+    fn check_confirmed_minimum(
+        &self,
+        proof: &AssetLockProof,
+        version: &PlatformVersion,
+    ) -> WalletResult<()>;
+
     /// Have a bundle ready that can be signed over `proof` at `version`. The one made before is
     /// kept while it pays the same amount and is bound to the same lock; otherwise another one is
     /// proved, which takes seconds. Nothing is signed.
@@ -87,6 +94,17 @@ pub(in crate::wallet) struct SignedLockShield {
     pub(in crate::wallet) transition: StateTransition,
     /// The credits it pays into the pool.
     pub(in crate::wallet) amount: Credits,
+}
+
+/// The protocol versions the price of a shield was worked out for, before its call funded, proved
+/// or waited for anything ([`PlatformWallet::shield_lock_floor`]).
+#[derive(Clone, Copy, Debug)]
+pub(in crate::wallet) struct PricedAt {
+    /// The SDK's. Every attempt of the call is made, sent and waited for at it.
+    pub(in crate::wallet) version: &'static PlatformVersion,
+    /// The network's, as a node proved it to this call. It is another one only where the host
+    /// pinned the SDK to a version with the same price.
+    pub(in crate::wallet) network: u32,
 }
 
 /// The pending operation that the attempts of a call belong to.
@@ -116,6 +134,7 @@ pub(in crate::wallet) struct FundedLockShield<'a, B> {
     pub(in crate::wallet) coordinator: &'a Arc<NetworkShieldedCoordinator>,
     pub(in crate::wallet) out_point: OutPoint,
     pub(in crate::wallet) proof: AssetLockProof,
+    pub(in crate::wallet) priced_at: PricedAt,
     pub(in crate::wallet) bundles: &'a mut B,
     /// The shielded account whose keys the bundles are made with, and those keys. Its activity
     /// list has the row of the shield. `None` when no shielded account is bound.
@@ -126,16 +145,10 @@ pub(in crate::wallet) struct FundedLockShield<'a, B> {
     pub(in crate::wallet) cl_wait: Option<Duration>,
 }
 
-/// What one attempt is signed over, settled before the attempt is recorded.
-struct ShieldContent {
-    proof: AssetLockProof,
-    /// The protocol version it is built, sent and waited for at.
-    version: &'static PlatformVersion,
-}
-
 /// What the lock of a shield lets a call sign.
-enum SettledContent {
-    Payable(ShieldContent),
+enum SettledLock {
+    /// A shield over this proof.
+    Payable(AssetLockProof),
     /// Nothing: Platform proved the lock used up.
     UsedUp,
 }
@@ -144,7 +157,6 @@ enum SettledContent {
 struct SignedAttempt {
     raw: RawStateTransition,
     shield: SignedLockShield,
-    version: &'static PlatformVersion,
 }
 
 impl PlatformWallet {
@@ -282,6 +294,7 @@ impl PlatformWallet {
             coordinator,
             out_point,
             mut proof,
+            priced_at,
             bundles,
             account,
             settings,
@@ -301,10 +314,11 @@ impl PlatformWallet {
             LockShieldRecord::New(admission) => {
                 // Nothing is signed yet, so whatever ends the call here leaves the lock to be
                 // resumed.
-                let content = self
-                    .settle_shield_content(
+                let settled = self
+                    .settle_shield_proof(
                         &out_point,
                         proof,
+                        priced_at.version,
                         bundles,
                         cl_wait,
                         false,
@@ -312,13 +326,13 @@ impl PlatformWallet {
                     )
                     .await
                     .map_err(PlatformWalletError::before_dispatch)?;
-                let SettledContent::Payable(content) = content else {
+                let SettledLock::Payable(settled) = settled else {
                     return self.ended_by_a_used_lock(&out_point).await;
                 };
                 // Proved before the operation is recorded: a stop meanwhile leaves the lock alone.
                 // The error of a proof keeps its own class: an earlier build may have sent the
                 // lock's shield without a record of it.
-                bundles.make_ready(&content.proof, content.version).await?;
+                bundles.make_ready(&settled, priced_at.version).await?;
                 let shield = AssetLockShield {
                     out_point,
                     shielded_account: account.as_ref().map(|(account, _)| *account),
@@ -330,7 +344,7 @@ impl PlatformWallet {
                 // is a refusal before dispatch, and the reservation withdraws the record as it
                 // drops.
                 let signed = self
-                    .sign_lock_shield(bundles, &content)
+                    .sign_lock_shield(bundles, &settled, priced_at)
                     .await
                     .map_err(PlatformWalletError::before_dispatch)?;
                 let row = self
@@ -349,7 +363,7 @@ impl PlatformWallet {
                         settings,
                         NOUN,
                         PlatformWalletError::Sdk,
-                        signed.version,
+                        priced_at.version,
                     )
                     .await;
                 if let (Err(error), Some(row)) = (&answered, &row) {
@@ -360,7 +374,7 @@ impl PlatformWallet {
                     }
                 }
                 let (operation, answer) = answered?;
-                proof = content.proof;
+                proof = settled;
                 (operation, turn, Some(answer), Some(signed.raw.id()))
             }
         };
@@ -410,24 +424,25 @@ impl PlatformWallet {
                 }
             }
 
-            let content = self
-                .settle_shield_content(
+            let settled = self
+                .settle_shield_proof(
                     &out_point,
                     proof.clone(),
+                    priced_at.version,
                     bundles,
                     cl_wait,
                     answer.is_some(),
                     &mut waits_left,
                 )
                 .await;
-            let content = match content {
-                Ok(SettledContent::Payable(content)) => {
-                    match bundles.make_ready(&content.proof, content.version).await {
-                        Ok(()) => Ok(Some(content)),
+            let settled = match settled {
+                Ok(SettledLock::Payable(settled)) => {
+                    match bundles.make_ready(&settled, priced_at.version).await {
+                        Ok(()) => Ok(Some(settled)),
                         Err(error) => Err(error),
                     }
                 }
-                Ok(SettledContent::UsedUp) => Ok(None),
+                Ok(SettledLock::UsedUp) => Ok(None),
                 Err(error) => Err(error.before_dispatch()),
             };
             // An earlier attempt may have executed while that waited, or have been charged to the
@@ -443,8 +458,8 @@ impl PlatformWallet {
                 } => {}
                 Judged::NotKnown { .. } => break,
             }
-            let content = match content {
-                Ok(Some(content)) => content,
+            let settled = match settled {
+                Ok(Some(settled)) => settled,
                 // Nothing tells yet what used the lock up.
                 Ok(None) => break,
                 Err(error) if answer.is_none() => return Err(error),
@@ -464,7 +479,7 @@ impl PlatformWallet {
                 None => error.before_dispatch(),
             };
             let signed = self
-                .sign_lock_shield(bundles, &content)
+                .sign_lock_shield(bundles, &settled, priced_at)
                 .await
                 .map_err(class)?;
             let nullifiers = nullifiers_of(shielded_actions(&signed.shield.transition));
@@ -496,14 +511,14 @@ impl PlatformWallet {
                     settings,
                     NOUN,
                     once_recorded,
-                    signed.version,
+                    priced_at.version,
                 )
                 .await
             {
                 Ok(answered) => {
                     answer = Some(answered);
                     sent = Some(signed.raw.id());
-                    proof = content.proof;
+                    proof = settled;
                 }
                 Err(error) => {
                     tracing::warn!(%operation, %error,
@@ -610,8 +625,9 @@ impl PlatformWallet {
         ))
     }
 
-    /// Settle what the shield paid by the lock at `out_point` is signed over, so that a node takes
-    /// it as it is: what a node refuses still holds the lock, and may be taken by another one.
+    /// Settle the proof that the shield paid by the lock at `out_point` is signed over at `version`,
+    /// so that a node takes the shield as it is: what a node refuses still holds the lock, and may
+    /// be taken by another one.
     ///
     /// May wait for a ChainLock of the lock's transaction, for as long as `cl_wait`, and for
     /// Platform to know its height, for as many waits as `waits_left`. Before the call `has_sent`
@@ -623,24 +639,21 @@ impl PlatformWallet {
     /// Platform addresses. Where the lock cannot be read, the record of the failed shield tells the
     /// same, for as long as the store keeps it: another shield would execute on no node, and its
     /// own record would hold the rest.
-    ///
-    /// Fails while no node proves which protocol version the network runs, after every wait and so
-    /// right before the shield is made. The SDK starts at an older version than the network may
-    /// run, and learns the network's from proved answers. A shield priced at the older one leaves
-    /// too little of its lock for the fee, so every node refuses it and its record stays open.
-    async fn settle_shield_content<B: LockShieldBundles>(
+    #[allow(clippy::too_many_arguments)]
+    async fn settle_shield_proof<B: LockShieldBundles>(
         &self,
         out_point: &OutPoint,
         mut proof: AssetLockProof,
+        version: &PlatformVersion,
         bundles: &B,
         cl_wait: Option<Duration>,
         has_sent: bool,
         waits_left: &mut u32,
-    ) -> WalletResult<SettledContent> {
+    ) -> WalletResult<SettledLock> {
         let before = self.signed_over_lock(out_point)?;
         let mut lock = self.asset_locks().read_outpoint(out_point).await;
         let is_instant = matches!(proof, AssetLockProof::Instant(_));
-        let needs_it = is_instant && bundles.needs_a_chain_lock_proof(&proof, self.sdk().version());
+        let needs_it = is_instant && bundles.needs_a_chain_lock_proof(&proof, version);
         // A node refuses an InstantSend proof for good once it is a few minutes old, and the lock's
         // row still holds it.
         if needs_it || (is_instant && before.may_need_a_chain_lock_proof) {
@@ -664,7 +677,7 @@ impl PlatformWallet {
             OutpointRead::Proved {
                 state: StoredAssetLockInfo::FullyConsumed,
                 ..
-            } => Ok(SettledContent::UsedUp),
+            } => Ok(SettledLock::UsedUp),
             OutpointRead::Proved {
                 state: StoredAssetLockInfo::PartiallyConsumed(rest),
                 ..
@@ -685,12 +698,7 @@ impl PlatformWallet {
                          of it can fund a Platform address, not another shield"
                     )));
                 }
-                // The answer raises the SDK's own version, which the shield is made at.
-                verified_network_version(|| self.sdk().network_protocol_version_now()).await?;
-                Ok(SettledContent::Payable(ShieldContent {
-                    proof,
-                    version: self.sdk().version(),
-                }))
+                Ok(SettledLock::Payable(proof))
             }
         }
     }
@@ -726,38 +734,55 @@ impl PlatformWallet {
         )?)
     }
 
-    /// Sign the shield over `content`. The SDK may learn a newer protocol version while the signer
-    /// is asked, at which a node would judge another price and another binding: it is then made
-    /// and signed once more.
+    /// Sign the shield over `proof`.
+    ///
+    /// Only the shield that was priced and confirmed is signed, whatever the call waited for since:
+    ///
+    /// - the SDK and the network still run the versions it was priced at, `priced_at`;
+    /// - `proof` is one that price holds for;
+    /// - the recipient gets what the user confirmed.
+    ///
+    /// Any other is refused with nothing signed. It could pay less than was confirmed, or so little
+    /// of a fee that every node refuses it and its record stays open. A resume prices it anew.
+    ///
+    /// The signer can ask the user, which takes as long as they like. So the versions are looked at
+    /// again afterwards, and what was signed for others is thrown away.
     async fn sign_lock_shield<B: LockShieldBundles>(
         &self,
         bundles: &mut B,
-        content: &ShieldContent,
+        proof: &AssetLockProof,
+        priced_at: PricedAt,
     ) -> WalletResult<SignedAttempt> {
-        let mut version = content.version;
-        let mut signed_again = false;
-        loop {
-            let shield = bundles.sign(&content.proof, version).await?;
-            let current = self.sdk().version();
-            if current.protocol_version == version.protocol_version {
-                let raw =
-                    legacy_form(&shield.transition, version).map_err(PlatformWalletError::Sdk)?;
-                return Ok(SignedAttempt {
-                    raw,
-                    shield,
-                    version,
-                });
-            }
-            if signed_again {
-                return Err(PlatformWalletError::Sdk(dash_sdk::Error::Generic(format!(
-                    "protocol version moved from {} to {} since the shield was priced; resume its \
-                     asset lock to sign it again",
-                    version.protocol_version, current.protocol_version
-                ))));
-            }
-            signed_again = true;
-            version = current;
+        let version = priced_at.version;
+        self.ensure_still_priced_at(priced_at)?;
+        if bundles.needs_a_chain_lock_proof(proof, version) {
+            return Err(PlatformWalletError::ShieldedBuildError(
+                "the shield was priced for the ChainLock proof of its asset lock, which it does \
+                 not have; nothing was signed. Resume the lock"
+                    .into(),
+            ));
         }
+        bundles.check_confirmed_minimum(proof, version)?;
+        let shield = bundles.sign(proof, version).await?;
+        self.ensure_still_priced_at(priced_at)?;
+        let raw = legacy_form(&shield.transition, version).map_err(PlatformWalletError::Sdk)?;
+        Ok(SignedAttempt { raw, shield })
+    }
+
+    /// Refuse a shield priced at `priced_at` once the SDK, or the network as far as a node proved
+    /// it, runs another protocol version. A pinned SDK stays at its own while the network moves on.
+    fn ensure_still_priced_at(&self, priced_at: PricedAt) -> WalletResult<()> {
+        let version = self.sdk().version().protocol_version;
+        let network = self.sdk().query_settings().verified_protocol_version;
+        if (version, network) == (priced_at.version.protocol_version, priced_at.network) {
+            return Ok(());
+        }
+        Err(PlatformWalletError::Sdk(dash_sdk::Error::Generic(format!(
+            "protocol version moved from {} to {} since the shield was priced; nothing was sent. \
+             Resume its asset lock to sign it at the new price",
+            priced_at.version.protocol_version,
+            version.max(network),
+        ))))
     }
 
     /// Save the Pending activity row of `signed` in memory, in the list of `account`. `None` when

@@ -23,7 +23,8 @@ use crate::WalletResult;
 
 mod send;
 pub(in crate::wallet) use send::{
-    EarlierLockShields, FundedLockShield, LockShieldBundles, LockShieldRecord, SignedLockShield,
+    EarlierLockShields, FundedLockShield, LockShieldBundles, LockShieldRecord, PricedAt,
+    SignedLockShield,
 };
 
 impl PlatformWallet {

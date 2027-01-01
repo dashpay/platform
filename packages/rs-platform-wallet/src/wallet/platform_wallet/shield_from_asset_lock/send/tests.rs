@@ -65,7 +65,9 @@ const EXECUTED_AT: u64 = 100;
 struct Unproved {
     /// What the shield pays over a proof at a protocol version.
     amount: fn(&AssetLockProof, &PlatformVersion) -> Credits,
-    needs_a_chain_lock_proof: bool,
+    needs_a_chain_lock_proof: fn(&AssetLockProof, &PlatformVersion) -> bool,
+    /// What the user confirmed that the shield pays at least.
+    confirmed_minimum: Credits,
     fails_to_prove: bool,
     fails_to_sign: bool,
     /// Runs to its end while the first bundle is proved.
@@ -82,7 +84,8 @@ impl Default for Unproved {
     fn default() -> Self {
         Self {
             amount: |_, _| AMOUNT,
-            needs_a_chain_lock_proof: false,
+            needs_a_chain_lock_proof: |_, _| false,
+            confirmed_minimum: 0,
             fails_to_prove: false,
             fails_to_sign: false,
             while_proving: None,
@@ -94,8 +97,19 @@ impl Default for Unproved {
 }
 
 impl LockShieldBundles for Unproved {
-    fn needs_a_chain_lock_proof(&self, _: &AssetLockProof, _: &PlatformVersion) -> bool {
-        self.needs_a_chain_lock_proof
+    fn needs_a_chain_lock_proof(&self, proof: &AssetLockProof, version: &PlatformVersion) -> bool {
+        (self.needs_a_chain_lock_proof)(proof, version)
+    }
+
+    fn check_confirmed_minimum(
+        &self,
+        proof: &AssetLockProof,
+        version: &PlatformVersion,
+    ) -> WalletResult<()> {
+        if (self.amount)(proof, version) < self.confirmed_minimum {
+            return Err(PlatformWalletError::ShieldedBuildError("too little".into()));
+        }
+        Ok(())
     }
 
     fn make_ready<'a>(
@@ -267,6 +281,7 @@ impl Fixture {
             LockShieldRecord::New(_) => Some(SHIELDED_ACCOUNT),
             LockShieldRecord::Open { shield, .. } => shield.shielded_account,
         };
+        let priced_at = self.price().await?;
         let keys = self.wallet.bound_account_keys(account.unwrap()).await?;
         self.wallet
             .submit_lock_shield(
@@ -276,6 +291,7 @@ impl Fixture {
                     coordinator: &self.coordinator,
                     out_point: self.out_point,
                     proof: self.proof().await,
+                    priced_at,
                     bundles,
                     account: account.map(|account| (account, keys)),
                     settings: None,
@@ -283,6 +299,21 @@ impl Fixture {
                 },
             )
             .await
+    }
+
+    async fn price(&self) -> WalletResult<PricedAt> {
+        let (priced_at, _) = self
+            .wallet
+            .shield_lock_floor(&self.resume(), 2, None)
+            .await?;
+        Ok(priced_at)
+    }
+
+    fn resume(&self) -> AssetLockFunding {
+        AssetLockFunding::FromExistingAssetLock {
+            out_point: self.out_point,
+            consume_invitation_voucher: false,
+        }
     }
 
     async fn shield(&self, bundles: &mut Unproved) -> WalletResult<WriteEvidence> {
@@ -848,7 +879,7 @@ async fn should_wait_for_the_chain_lock_proof_a_shield_needs_before_it_is_record
     let fixture = Fixture::new().await;
     let transaction = fixture.instant_send_lock().await;
     let mut bundles = Unproved {
-        needs_a_chain_lock_proof: true,
+        needs_a_chain_lock_proof: |proof, _| matches!(proof, AssetLockProof::Instant(_)),
         ..Unproved::default()
     };
 
@@ -1192,35 +1223,173 @@ async fn should_complete_a_drain_whatever_used_its_lock() {
     }
 }
 
-/// The SDK learns of a protocol upgrade while the user is asked to sign. What was signed for the
-/// version before is not sent: the shield is made and signed once more.
+/// Whatever changed since a shield was priced, the place that signs refuses it: another version of
+/// the SDK, one of the network alone that a pinned SDK does not follow, a proof the price does not
+/// hold for, and less for the recipient than was confirmed.
 #[tokio::test(flavor = "multi_thread")]
-async fn should_sign_again_at_the_version_the_sdk_learned_while_the_shield_was_signed() {
+async fn should_sign_only_the_shield_that_was_priced_and_confirmed() {
     let latest = latest();
-    let sdk = fixtures::sdk_behind_its_network(latest - 1, latest).await;
-    sdk.mock_verified_protocol_version(latest - 1).unwrap();
-    let fixture = Fixture::on(sdk.clone(), Arc::default()).await;
-    let mut bundles = Unproved {
-        amount: |_, version| AMOUNT - Credits::from(version.protocol_version),
-        while_signing: Some(Box::pin(async move {
+    let pinned = dash_sdk::SdkBuilder::new_mock()
+        .with_network(Network::Testnet)
+        .with_version(PlatformVersion::get(latest - 1).unwrap())
+        .build()
+        .unwrap();
+    for (sdk, upgrades) in [
+        (
+            fixtures::sdk_behind_its_network(latest - 1, latest).await,
+            true,
+        ),
+        (pinned, false),
+    ] {
+        sdk.mock_verified_protocol_version(latest - 1).unwrap();
+        let fixture = Fixture::on(sdk.clone(), Arc::default()).await;
+        fixture.instant_send_lock().await;
+        let proof = fixture.proof().await;
+        let priced_at = fixture.price().await.unwrap();
+        let sign = async |mut bundles: Unproved| {
+            let signed = fixture
+                .wallet
+                .sign_lock_shield(&mut bundles, &proof, priced_at)
+                .await;
+            (
+                signed.map(drop).map_err(|error| error.to_string()),
+                bundles.signed_at,
+            )
+        };
+
+        assert_eq!(sign(Unproved::default()).await, (Ok(()), vec![latest - 1]));
+        for (bundles, reason) in [
+            (
+                Unproved {
+                    needs_a_chain_lock_proof: |_, _| true,
+                    ..Unproved::default()
+                },
+                "priced for the ChainLock proof",
+            ),
+            (
+                Unproved {
+                    confirmed_minimum: AMOUNT + 1,
+                    ..Unproved::default()
+                },
+                "too little",
+            ),
+        ] {
+            let (refused, signed_at) = sign(bundles).await;
+            assert!(refused.unwrap_err().contains(reason));
+            assert!(signed_at.is_empty());
+        }
+
+        if upgrades {
             assert_eq!(sdk.refresh_protocol_version().await.unwrap(), latest);
-        })),
-        ..Unproved::default()
-    };
+        } else {
+            sdk.mock_verified_protocol_version(latest).unwrap();
+            assert_eq!(sdk.protocol_version_number(), latest - 1);
+        }
+        let (refused, signed_at) = sign(Unproved::default()).await;
+        let moved = format!("protocol version moved from {} to {latest}", latest - 1);
+        assert!(refused.unwrap_err().contains(&moved));
+        assert!(signed_at.is_empty());
+    }
+}
 
-    let sent = fixture.sent(&mut bundles).await;
+/// The SDK learns of a protocol upgrade after the shield was priced, while its bundle is proved or
+/// while the user is asked to sign. From the new version on the shield needs the ChainLock proof of
+/// its lock. Nothing is sent or left behind, and a resume prices it anew and waits for that proof.
+#[tokio::test(start_paused = true)]
+async fn should_send_no_shield_priced_for_the_version_before_an_upgrade() {
+    let latest = latest();
+    for upgrades_while_signing in [false, true] {
+        let sdk = fixtures::sdk_behind_its_network(latest - 1, latest).await;
+        sdk.mock_verified_protocol_version(latest - 1).unwrap();
+        let fixture = Fixture::on(sdk.clone(), Arc::default()).await;
+        let transaction = fixture.instant_send_lock().await;
+        let upgrade: BoxFuture<'static, ()> = Box::pin(async move {
+            sdk.mock_verified_protocol_version(latest).unwrap();
+            assert_eq!(sdk.refresh_protocol_version().await.unwrap(), latest);
+        });
+        let (while_proving, while_signing) = if upgrades_while_signing {
+            (None, Some(upgrade))
+        } else {
+            (Some(upgrade), None)
+        };
+        let mut bundles = Unproved {
+            amount: |_, version| AMOUNT - Credits::from(version.protocol_version),
+            needs_a_chain_lock_proof: |proof, version| {
+                matches!(proof, AssetLockProof::Instant(_))
+                    && version.protocol_version == PlatformVersion::latest().protocol_version
+            },
+            while_proving,
+            while_signing,
+            ..Unproved::default()
+        };
 
-    assert_eq!(bundles.signed_at, [latest - 1, latest]);
-    assert_eq!(sent.attempts.len(), 1);
-    assert_eq!(sent.attempts[0].protocol_version, latest);
-    let rows = fixture.activity().await;
-    assert_eq!(rows.len(), 1, "the one not sent has no row: {rows:?}");
-    assert_eq!(rows[0].amount, AMOUNT - Credits::from(latest));
+        let error = fixture.shield(&mut bundles).await.unwrap_err();
+
+        assert!(
+            error.to_string().contains("protocol version moved"),
+            "{error:?}"
+        );
+        assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+        assert_eq!(bundles.signed_at.len(), usize::from(upgrades_while_signing));
+        assert!(fixture.recorded().is_empty());
+        assert!(fixture.activity().await.is_empty());
+
+        fixture.chain_lock_after(Duration::ZERO, transaction).await;
+        let sent = fixture.sent(&mut bundles).await;
+        assert_eq!(chain_locked(&sent), [true]);
+        assert_eq!(sent.attempts[0].protocol_version, latest);
+        assert_eq!(
+            fixture.activity().await[0].amount,
+            AMOUNT - Credits::from(latest)
+        );
+    }
+}
+
+/// A lock that is final already is priced like any other: an SDK pinned to a version with another
+/// price shields nothing from it. Every node would refuse the shield, and its record stay open.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_refuse_to_resume_a_final_lock_with_an_sdk_pinned_to_another_price() {
+    let latest = latest();
+    let sdk = dash_sdk::SdkBuilder::new_mock()
+        .with_network(Network::Testnet)
+        .with_version(PlatformVersion::get(latest - 1).unwrap())
+        .build()
+        .unwrap();
+    sdk.mock_verified_protocol_version(latest).unwrap();
+    let fixture = Fixture::on(sdk, Arc::default()).await;
+
+    let error = Box::pin(fixture.wallet.shielded_fund_from_asset_lock(
+        &fixture.coordinator,
+        fixture.resume(),
+        vec![(orchard_address_fixture(7), None)],
+        &fixture.core_signer,
+        &CachedOrchardProver,
+        None,
+        0,
+        None,
+        None,
+        None,
+    ))
+    .await
+    .unwrap_err();
+
+    assert_matches!(
+        error.dispatched_source(),
+        PlatformWalletError::ShieldedProtocolVersionMismatch { sdk_version, network_version }
+            if (*sdk_version, *network_version) == (latest - 1, latest),
+        "{error:?}"
+    );
+    assert_eq!(
+        error.payment_delivery(),
+        PaymentDelivery::LockHeld(fixture.out_point)
+    );
+    assert!(fixture.recorded().is_empty());
+    assert_eq!(fixture.lock_status().await, AssetLockStatus::ChainLocked);
 }
 
 /// After a restart the SDK is at the version it starts from until a node proves the network's. What
-/// is priced at an older version every node refuses, so nothing is signed meanwhile, for the first
-/// attempt as for another one of an open shield.
+/// is priced at an older version every node refuses, so nothing is made or signed meanwhile, for the
+/// first attempt as for another one of an open shield.
 #[tokio::test(flavor = "multi_thread")]
 async fn should_sign_nothing_until_the_version_of_the_network_is_proved() {
     let latest = latest();
@@ -1242,7 +1411,10 @@ async fn should_sign_nothing_until_the_version_of_the_network_is_proved() {
             error.dispatched_source(),
             PlatformWalletError::Sdk(dash_sdk::Error::Config(_))
         );
-        assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+        assert_eq!(
+            error.payment_delivery(),
+            PaymentDelivery::LockHeld(fixture.out_point)
+        );
         assert!(bundles.made.is_empty());
         assert!(fixture.activity().await.is_empty());
         assert_eq!(fixture.recorded(), recorded);
@@ -1296,13 +1468,7 @@ async fn should_refuse_another_coordinator_than_the_bound_one_before_funding() {
             },
             PaymentDelivery::NotSent,
         ),
-        (
-            AssetLockFunding::FromExistingAssetLock {
-                out_point: fixture.out_point,
-                consume_invitation_voucher: false,
-            },
-            PaymentDelivery::MaybeSent,
-        ),
+        (fixture.resume(), PaymentDelivery::MaybeSent),
     ] {
         let error = fixture
             .wallet
