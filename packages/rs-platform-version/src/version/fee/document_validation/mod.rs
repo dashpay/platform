@@ -20,7 +20,7 @@ pub mod v1;
 /// part under a counted repetition counts once for each time it may occur. Most patterns
 /// match far faster than that, and are charged for it all the same, since which patterns do
 /// cannot be told from their syntax. A pattern that bounds a length with a repetition
-/// (`^.{1,2000}$`) is charged for 2,000 classes on every byte, and one that leaves the
+/// (`^.{1,100}$`) is charged for 100 classes on every byte, and one that leaves the
 /// length to `maxLength` (`^.+$`) for one.
 ///
 /// It is a price, not a bound: `SystemLimits::max_state_transition_pattern_match_fee`

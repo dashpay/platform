@@ -30,11 +30,12 @@ use platform_wallet::changeset::provider_key_account::{
     rebuild_provider_key_account, ProviderAccountRebuildError,
 };
 use platform_wallet::changeset::{
-    AccountAddressPoolEntry, AccountRegistrationEntry, ChainTruncation, ClientStartState,
-    ClientWalletStartState, ContactChangeSet, ListedCoreTxid, PersistenceCapabilities,
-    PersistenceError, PersistenceErrorKind, PlatformWalletChangeSet, PlatformWalletPersistence,
-    PrivateContactRequestsPosition, ProviderKeyAccountEntry, ProviderKeyExtendedPubKey,
-    UnaccountedHistory, WalletAccounting, PERSISTENCE_CAPABILITIES_VERSION,
+    order_unconfirmed_outgoing, AccountAddressPoolEntry, AccountRegistrationEntry, ChainTruncation,
+    ClientStartState, ClientWalletStartState, ContactChangeSet, ListedCoreTxid,
+    PersistenceCapabilities, PersistenceError, PersistenceErrorKind, PlatformWalletChangeSet,
+    PlatformWalletPersistence, PrivateContactRequestsPosition, ProviderKeyAccountEntry,
+    ProviderKeyExtendedPubKey, UnaccountedHistory, WalletAccounting,
+    PERSISTENCE_CAPABILITIES_VERSION,
 };
 use platform_wallet::manager::{restore_account_address_pools, AddressPoolRestoreStats};
 use platform_wallet::wallet::asset_lock::restored_record::held_output_details;
@@ -7122,7 +7123,7 @@ impl Drop for LoadGuard {
     }
 }
 
-/// Decode the unconfirmed outgoing sends the host staged for replay.
+/// Decode the unconfirmed outgoing sends the host staged for replay, in replay order.
 fn decode_unconfirmed_outgoing(
     entry: &WalletRestoreEntryFFI,
 ) -> Vec<dashcore::blockdata::transaction::Transaction> {
@@ -7133,7 +7134,9 @@ fn decode_unconfirmed_outgoing(
             entry.unconfirmed_outgoing_tx_records_count,
         )
     };
-    order_unconfirmed_outgoing(decode_unconfirmed_records(entry, recs))
+    let mut sends = decode_unconfirmed_records(entry, recs);
+    sends.sort_by_key(|(first_seen, _)| *first_seen);
+    order_unconfirmed_outgoing(sends.into_iter().map(|(_, tx)| tx).collect())
 }
 
 /// Decode what the host's store says about the wallet's unconfirmed
@@ -7271,44 +7274,6 @@ fn decode_unconfirmed_records(
         );
     }
     decoded
-}
-
-/// Put a batch of unconfirmed outgoing sends into replay order.
-///
-/// `first_seen` establishes the baseline, but the host records it in whole
-/// seconds, so two sends a moment apart share one and their relative order is
-/// undefined. A dependency pass then moves any send that spends another send
-/// in the same batch behind it — replaying a child first leaves it with no
-/// input to spend, so it is discarded as irrelevant and that send's replay is
-/// silently lost.
-fn order_unconfirmed_outgoing(
-    mut decoded: Vec<(u64, dashcore::blockdata::transaction::Transaction)>,
-) -> Vec<dashcore::blockdata::transaction::Transaction> {
-    decoded.sort_by_key(|(first_seen, _)| *first_seen);
-
-    let in_batch: std::collections::HashSet<_> = decoded.iter().map(|(_, tx)| tx.txid()).collect();
-    let mut emitted: std::collections::HashSet<_> = std::collections::HashSet::new();
-    let mut ordered = Vec::with_capacity(decoded.len());
-    let mut queue: std::collections::VecDeque<_> = decoded.into_iter().collect();
-    // Bounded: a full lap with nothing emitted means the remainder depends on
-    // itself, which valid transactions cannot do. Emit in `first_seen` order
-    // rather than spin.
-    let mut passed_over = 0usize;
-    while let Some((first_seen, tx)) = queue.pop_front() {
-        let waits_on_batch_peer = tx.input.iter().any(|input| {
-            let parent = input.previous_output.txid;
-            in_batch.contains(&parent) && !emitted.contains(&parent)
-        });
-        if waits_on_batch_peer && passed_over <= queue.len() {
-            queue.push_back((first_seen, tx));
-            passed_over += 1;
-            continue;
-        }
-        emitted.insert(tx.txid());
-        ordered.push(tx);
-        passed_over = 0;
-    }
-    ordered
 }
 
 /// Map a provider-account rebuild failure to a load error naming the
@@ -8032,16 +7997,6 @@ fn build_wallet_start_state(
     // together, so the replay happens at the async boundary in
     // `manager::load::load_from_persistor`. See
     // `ClientWalletStartState::unconfirmed_outgoing_txs`.
-    //
-    // Ordered so a parent send is replayed before a child that spends its
-    // change — a child applied first finds its input absent and is dropped
-    // as irrelevant, silently losing that send's replay.
-    //
-    // `first_seen` alone cannot express this: the host stores it in whole
-    // seconds, and two sends a moment apart share one. So the `first_seen`
-    // sort only establishes a stable starting order, and a dependency pass
-    // then moves any send that spends another send in the same batch behind
-    // it.
     let unconfirmed_outgoing_txs = decode_unconfirmed_outgoing(entry);
 
     let dashpay_backfill = decode_dashpay_backfill(entry);
@@ -9798,27 +9753,18 @@ mod tests {
         }
     }
 
-    mod unconfirmed_outgoing_order {
-        use super::super::order_unconfirmed_outgoing;
+    mod unconfirmed_outgoing {
+        use super::super::decode_unconfirmed_outgoing;
+        use crate::wallet_restore_types::{UnconfirmedOutgoingTxRecordFFI, WalletRestoreEntryFFI};
         use dashcore::blockdata::transaction::Transaction;
-        use dashcore::{OutPoint, ScriptBuf, TxIn, TxOut};
+        use dashcore::consensus::encode::serialize;
+        use dashcore::{ScriptBuf, TxIn, TxOut, Txid};
 
-        fn tx_spending(parents: &[(dashcore::Txid, u32)], value: u64) -> Transaction {
+        fn send(value: u64) -> Transaction {
             Transaction {
                 version: 2,
                 lock_time: 0,
-                input: parents
-                    .iter()
-                    .map(|(txid, vout)| TxIn {
-                        previous_output: OutPoint {
-                            txid: *txid,
-                            vout: *vout,
-                        },
-                        script_sig: ScriptBuf::new(),
-                        sequence: 0xffff_ffff,
-                        witness: Default::default(),
-                    })
-                    .collect(),
+                input: vec![TxIn::default()],
                 output: vec![TxOut {
                     value,
                     script_pubkey: ScriptBuf::new(),
@@ -9827,130 +9773,56 @@ mod tests {
             }
         }
 
-        fn root(value: u64) -> Transaction {
-            tx_spending(
-                &[(
-                    "0000000000000000000000000000000000000000000000000000000000000001"
-                        .parse()
-                        .expect("static txid"),
-                    0,
-                )],
-                value,
-            )
-        }
-
-        /// The host stores `first_seen` in whole seconds, so a parent and the
-        /// child spending its change can share one. Replaying the child first
-        /// leaves it with no input and it is dropped as irrelevant — that
-        /// send's replay is then silently lost, which is the whole failure
-        /// this ordering exists to prevent.
-        #[test]
-        fn a_child_sharing_its_parents_second_is_replayed_after_it() {
-            let parent = root(50_000);
-            let child = tx_spending(&[(parent.txid(), 0)], 40_000);
-
-            // Child offered first, identical timestamps: nothing but the
-            // dependency pass can separate them.
-            let ordered = order_unconfirmed_outgoing(vec![
-                (1_700_000_000, child.clone()),
-                (1_700_000_000, parent.clone()),
-            ]);
-
-            assert_eq!(
-                ordered.iter().map(|tx| tx.txid()).collect::<Vec<_>>(),
-                vec![parent.txid(), child.txid()],
-                "the parent must be replayed before the child that spends it"
-            );
-        }
-
-        /// A chain of three, offered fully reversed and all in one second.
-        #[test]
-        fn a_reversed_chain_is_restored_to_dependency_order() {
-            let a = root(90_000);
-            let b = tx_spending(&[(a.txid(), 0)], 80_000);
-            let c = tx_spending(&[(b.txid(), 0)], 70_000);
-
-            let ordered = order_unconfirmed_outgoing(vec![
-                (1_700_000_000, c.clone()),
-                (1_700_000_000, b.clone()),
-                (1_700_000_000, a.clone()),
-            ]);
-
-            assert_eq!(
-                ordered.iter().map(|tx| tx.txid()).collect::<Vec<_>>(),
-                vec![a.txid(), b.txid(), c.txid()]
-            );
-        }
-
-        /// A record whose bytes do not hash to the txid of the row it came
-        /// from is dropped, not replayed.
-        ///
-        /// The replay runs through the ordinary state-update path, so a stale
-        /// or partially-written `transactionData` would not merely be ignored
-        /// — it would move accounting for whatever inputs and outputs those
-        /// bytes happen to describe.
-        #[test]
-        fn a_record_that_does_not_hash_to_its_row_is_dropped() {
-            use crate::wallet_restore_types::{
-                UnconfirmedOutgoingTxRecordFFI, WalletRestoreEntryFFI,
-            };
-            use dashcore::consensus::encode::serialize;
-
-            let honest = root(50_000);
-            let impostor = root(60_000);
-
-            let mut honest_bytes = serialize(&honest);
-            let mut impostor_bytes = serialize(&impostor);
-            let honest_txid = *dashcore::hashes::Hash::as_byte_array(&honest.txid());
-            let impostor_txid = *dashcore::hashes::Hash::as_byte_array(&impostor.txid());
-
-            let records = [
-                UnconfirmedOutgoingTxRecordFFI {
-                    txid: honest_txid,
-                    tx_bytes: honest_bytes.as_mut_ptr(),
-                    tx_bytes_len: honest_bytes.len(),
-                    first_seen: 1_700_000_000,
-                },
-                // Same shape, but the bytes belong to a different transaction.
-                UnconfirmedOutgoingTxRecordFFI {
-                    txid: impostor_txid,
-                    tx_bytes: honest_bytes.as_mut_ptr(),
-                    tx_bytes_len: honest_bytes.len(),
-                    first_seen: 1_700_000_001,
-                },
-            ];
-
+        /// What the load makes of rows with this txid, body and `first_seen`.
+        fn decoded(rows: &[(Txid, &Transaction, u64)]) -> Vec<Txid> {
+            let mut bodies: Vec<_> = rows.iter().map(|(_, body, _)| serialize(*body)).collect();
+            let records: Vec<_> = rows
+                .iter()
+                .zip(&mut bodies)
+                .map(
+                    |((txid, _, first_seen), body)| UnconfirmedOutgoingTxRecordFFI {
+                        txid: *txid.as_byte_array(),
+                        tx_bytes: body.as_mut_ptr(),
+                        tx_bytes_len: body.len(),
+                        first_seen: *first_seen,
+                    },
+                )
+                .collect();
             let entry = WalletRestoreEntryFFI {
                 unconfirmed_outgoing_tx_records: records.as_ptr(),
                 unconfirmed_outgoing_tx_records_count: records.len(),
                 ..Default::default()
             };
-
-            let decoded = super::super::decode_unconfirmed_outgoing(&entry);
-
-            assert_eq!(
-                decoded.iter().map(|tx| tx.txid()).collect::<Vec<_>>(),
-                vec![honest.txid()],
-                "only the record whose bytes match its row may be replayed"
-            );
-            let _ = impostor_bytes.as_mut_ptr();
+            decode_unconfirmed_outgoing(&entry)
+                .iter()
+                .map(Transaction::txid)
+                .collect()
         }
 
-        /// Sends that do not depend on each other keep the order `first_seen`
-        /// gave them — the dependency pass must not reshuffle the baseline.
+        /// The replay runs through the ordinary state-update path, so the bytes of another
+        /// transaction would not merely be ignored: they would move accounting for whatever
+        /// inputs and outputs they describe.
         #[test]
-        fn independent_sends_keep_their_first_seen_order() {
-            let older = root(10_000);
-            let newer = root(20_000);
-
-            let ordered = order_unconfirmed_outgoing(vec![
-                (1_700_000_050, newer.clone()),
-                (1_700_000_000, older.clone()),
-            ]);
-
+        fn should_drop_a_record_that_does_not_hash_to_its_row() {
+            let (honest, impostor) = (send(50_000), send(60_000));
             assert_eq!(
-                ordered.iter().map(|tx| tx.txid()).collect::<Vec<_>>(),
-                vec![older.txid(), newer.txid()]
+                decoded(&[
+                    (honest.txid(), &honest, 1_700_000_000),
+                    (impostor.txid(), &honest, 1_700_000_001),
+                ]),
+                [honest.txid()]
+            );
+        }
+
+        #[test]
+        fn should_replay_independent_sends_in_first_seen_order() {
+            let (older, newer) = (send(10_000), send(20_000));
+            assert_eq!(
+                decoded(&[
+                    (newer.txid(), &newer, 1_700_000_050),
+                    (older.txid(), &older, 1_700_000_000),
+                ]),
+                [older.txid(), newer.txid()]
             );
         }
     }

@@ -3,8 +3,13 @@
 
 use super::*;
 use crate::broadcast_outcome::test_sdks::sdk_pinned_at;
+use crate::changeset::PersistenceErrorKind;
 use crate::test_support::RecordingPersister;
 use crate::wallet::asset_lock::unfinished::identity_id_of;
+use crate::wallet::asset_lock::unsent_locks::{
+    keep_coins_of, new_identity_minimum_duffs, small_unsent_locks,
+};
+use crate::wallet::asset_lock::AssetLockStuckReason;
 use dashcore::Txid;
 use dpp::asset_lock::StoredAssetLockInfo;
 use futures::stream::{FuturesUnordered, StreamExt};
@@ -13,7 +18,7 @@ use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundin
 use AssetLockFundingType::{
     IdentityInvitation, IdentityRegistration, IdentityTopUp, IdentityTopUpNotBound,
 };
-use AssetLockStatus::{ChainLocked, RecoveredFromChain};
+use AssetLockStatus::{Built, ChainLocked, RecoveredFromChain};
 
 const AMOUNT_DUFFS: u64 = 5_000_000;
 /// The slot of the unfinished registrations, which no payment here asks for.
@@ -191,6 +196,38 @@ impl Payer {
         out_point
     }
 
+    /// A registration lock an earlier process only built, with the wallet's one coin, as a load
+    /// finds it and the catch-up leaves it: too small to send.
+    async fn left_unsent(&self) -> OutPoint {
+        let needed = new_identity_minimum_duffs(Network::Testnet, LATEST_VERSION).unwrap();
+        let (out_point, _path) = track_lock_of(
+            &self.wallet,
+            &self.signer,
+            IdentityRegistration,
+            EARLIER_SLOT,
+            needed - 1,
+            Built,
+        )
+        .await;
+        let mut wallets = self.wallet.wallet_manager().write().await;
+        let info = wallets.info_mut(&self.wallet.wallet_id());
+        // What the earlier process had reserved is not reserved any more.
+        let transaction = &info.tracked_asset_locks[&out_point].transaction;
+        for account in info.core_wallet.accounts.all_funding_accounts() {
+            account.release_reservation(transaction);
+        }
+        let inputs = transaction.input.iter().map(|input| input.previous_output);
+        info.generation.observe_spent(inputs);
+        let small = small_unsent_locks(&info.core_wallet, &info.tracked_asset_locks);
+        let small = small.iter().map(|lock| &info.tracked_asset_locks[lock]);
+        info.unsent_locks = keep_coins_of(&mut info.core_wallet, small);
+        self.relaying
+            .identity()
+            .asset_locks
+            .set_asset_lock_stuck_reason_for_test(out_point, AssetLockStuckReason::BelowMinimum);
+        out_point
+    }
+
     /// Send the lock of `payment` and stop there, as a process that dies does. The network
     /// chain-locks it afterwards. Only on a channel that accepts it.
     async fn interrupted(&self, payment: Payment) -> OutPoint {
@@ -337,6 +374,75 @@ async fn should_build_nothing_beside_an_unfinished_lock_until_the_user_acknowled
             assert_eq!(payer.sends(), 1);
         }
     }
+}
+
+/// The wallet's one coin is kept for a lock it does not send, until the user gives that lock up.
+#[tokio::test]
+async fn should_pay_with_the_coins_of_an_unsent_lock_once_the_user_gave_it_up() {
+    let payer = Payer::new().await;
+    let unsent = payer.left_unsent().await;
+    let identity = payer.relaying.identity();
+    let refused = payer.pay(PAYMENTS[0], exact_amount()).await;
+    payer.assert_refused(&refused, PAYMENTS[0], &[unsent]);
+    // To pay beside it is not to give it up.
+    identity.acknowledge_unfinished_lock(&unsent).await.unwrap();
+    let without_coins = payer.pay(PAYMENTS[0], exact_amount()).await;
+    assert_eq!(without_coins.payment_delivery(), PaymentDelivery::NotSent);
+    assert_eq!(payer.sends(), 0);
+
+    payer.store.fail_next_store(PersistenceErrorKind::Fatal);
+    assert_matches!(
+        identity.asset_locks.give_up_unsent_lock(&unsent).await,
+        Err(PlatformWalletError::PersisterStore(_))
+    );
+    assert_eq!(payer.tracked().await.len(), 1, "it stays as it was");
+    payer.store.clear_stored();
+
+    identity
+        .asset_locks
+        .give_up_unsent_lock(&unsent)
+        .await
+        .unwrap();
+
+    assert!(payer.tracked().await.is_empty());
+    let stored = payer.store.stored_changesets().into_iter();
+    let removed = stored.flat_map(|changes| changes.asset_locks.unwrap_or_default().removed);
+    assert_eq!(removed.collect::<Vec<_>>(), [unsent]);
+    let sent = payer.pay(PAYMENTS[0], exact_amount()).await;
+    payer.assert_sent(&sent, 1);
+    assert_matches!(
+        identity.asset_locks.give_up_unsent_lock(&unsent).await,
+        Err(PlatformWalletError::AssetLockNotTracked(_))
+    );
+}
+
+#[tokio::test]
+async fn should_not_give_up_a_lock_that_may_still_pay() {
+    let payer = Payer::new().await;
+    let unsent = payer.left_unsent().await;
+    let locks = &payer.relaying.identity().asset_locks;
+    let refuses = async |why: &str| {
+        let refused = locks.give_up_unsent_lock(&unsent).await;
+        assert_matches!(
+            refused,
+            Err(PlatformWalletError::InvalidParameter(_)),
+            "{why}"
+        );
+        assert_eq!(payer.tracked().await.len(), 1, "{why}");
+    };
+
+    let resume = locks.claim_resume_dispatch(unsent);
+    refuses("a resume has it").await;
+    drop(resume);
+
+    locks.set_asset_lock_stuck_reason_for_test(unsent, AssetLockStuckReason::SendUnconfirmed);
+    refuses("the wallet still tries to send it").await;
+    locks.set_asset_lock_stuck_reason_for_test(unsent, AssetLockStuckReason::BelowMinimum);
+
+    let transaction = payer.tracked().await[0].transaction.clone();
+    let ledger = payer.relaying.identity().core.ledger();
+    fixtures::observe(ledger, &transaction, TransactionContext::Mempool).await;
+    refuses("the wallet saw it on the network").await;
 }
 
 /// Both are let through before either has built its lock, so only the check at the build can

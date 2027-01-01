@@ -1,6 +1,11 @@
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
-use crate::execution::validation::state_transition::batch::validate_token_pool_anchor_exists;
+#[cfg(test)]
+use crate::execution::platform_events::state_transition_processing::process_batch::v0::tests::check_tx::OMIT_POOL_READ_COST;
+use crate::execution::types::state_transition_execution_context::StateTransitionExecutionContext;
+use crate::execution::validation::state_transition::batch::{
+    charge_drive_operations, validate_token_pool_anchor_exists,
+};
 use crate::execution::validation::state_transition::authorization::{
     ExecutionInput, SplitAuthorizationOutcome, StateTransitionAuthorization, TransitionForm,
 };
@@ -8,6 +13,7 @@ use crate::execution::validation::state_transition::state_transitions::shielded_
     reconstruct_and_verify_bundle, reconstruct_bundle, verify_bundle, FLAGS_OUTPUTS_ONLY,
     FLAGS_SPENDS_AND_OUTPUTS, ShieldedBundleVerificationFailure,
 };
+use dpp::block::block_info::BlockInfo;
 use dpp::consensus::state::shielded::invalid_shielded_proof_error::InvalidShieldedProofError;
 use dpp::consensus::basic::identity::{
     ContractGroupBoundKeyNotAllowedInShieldedIdentityCreationError,
@@ -1189,6 +1195,63 @@ pub(crate) fn validate_batch_token_pool_nullifiers_unspent(
         }
     }
 
+    Ok(SimpleConsensusValidationResult::new())
+}
+
+/// The token pool reads check tx makes for a batch whose state it leaves to the block: the
+/// anchor of every spend, then every nullifier, the order a pool action's state validation
+/// reads them in, so a batch failing both is refused for the reason a block names.
+///
+/// A block refuses a stale anchor or a spent nullifier with a fee. Check tx refuses the same
+/// batch here, with the same error and without one, before the fee estimate and before any
+/// Halo 2 verification: the first check keeps it out of the mempool, and the recheck after
+/// every block evicts one whose anchor was pruned or whose note was spent while it waited.
+///
+/// The reads of a batch that passes are charged to `execution_context`, the context its
+/// execution event is built from. So the fee estimate, the balance the payer is held to and
+/// the gas reported to Tenderdash include them, as the block bills them whenever it processes
+/// the batch. A refusal charges nothing: it is unpaid.
+///
+/// Mempool admission only, at every protocol version: `Platform::check_tx` is the only
+/// caller, and a block reads the pool for itself in each pool action's state validation.
+///
+/// # Parameters
+/// * `batch`: The batch, or the single-item view of one item of it.
+/// * `form`: The form the batch arrived in.
+/// * `block_info`: The block whose epoch prices the reads.
+/// * `execution_context`: The context the batch's execution event is built from.
+///
+/// # Returns
+/// The unpaid refusal, or a valid result once the reads are charged.
+pub(crate) fn validate_batch_token_pool_state_for_check_tx(
+    batch: &BatchTransition,
+    form: TransitionForm,
+    drive: &Drive,
+    block_info: &BlockInfo,
+    execution_context: &mut StateTransitionExecutionContext,
+    platform_version: &PlatformVersion,
+) -> Result<SimpleConsensusValidationResult, Error> {
+    let mut reads = vec![];
+    let anchors = check_batch_anchors(batch, form, drive, &mut reads, platform_version)?;
+    if !anchors.is_valid() {
+        return Ok(anchors);
+    }
+    let nullifiers =
+        validate_batch_token_pool_nullifiers_unspent(batch, drive, &mut reads, platform_version)?;
+    if !nullifiers.is_valid() {
+        return Ok(nullifiers);
+    }
+    #[cfg(test)]
+    if OMIT_POOL_READ_COST.get() {
+        reads.clear();
+    }
+    charge_drive_operations(
+        drive,
+        block_info,
+        execution_context,
+        reads,
+        platform_version,
+    )?;
     Ok(SimpleConsensusValidationResult::new())
 }
 

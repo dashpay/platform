@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -19,6 +20,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -38,6 +40,7 @@ import androidx.navigation.NavHostController
 import java.time.ZoneId
 import org.dashfoundation.dashsdk.Sdk
 import org.dashfoundation.example.di.LocalAppState
+import org.dashfoundation.example.navigation.EmergencySwitchVote
 import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.theme.appStatusColors
 
@@ -52,7 +55,7 @@ import org.dashfoundation.example.ui.theme.appStatusColors
  * switch is paused is Rust's answer for the block that answered the read, whose height and
  * time are shown with the summary; the device clock decides nothing. A Refresh keeps the last
  * read, with its block, on screen until the new one returns. Flipping a switch is an evonode's
- * vote and is not offered here.
+ * vote, cast on [EmergencySwitchVoteScreen].
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -117,6 +120,10 @@ fun EmergencySwitchesScreen(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            OutlinedButton(
+                onClick = { navController.navigate(EmergencySwitchVote) },
+                modifier = Modifier.fillMaxWidth().testTag("emergencySwitches.vote"),
+            ) { Text("Vote as an Evonode…") }
             when (state) {
                 EmergencySwitchesState.Loading -> FormSection {
                     Row(

@@ -53,13 +53,13 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
-import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.wallet.shieldedShieldWithP2pqkh
 import org.dashfoundation.example.services.shielded.ShieldedIdentityPaymentCoordinator
 import org.dashfoundation.example.services.shielded.ShieldedTransferCoordinator
 import org.dashfoundation.dashsdk.Sdk
 import org.dashfoundation.dashsdk.funding.ShieldedProver
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
+import org.dashfoundation.dashsdk.wallet.ShieldedSpendKind
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.di.LocalAppState
 import org.dashfoundation.example.navigation.QrScanner
@@ -72,17 +72,22 @@ import org.dashfoundation.example.ui.components.WithdrawalCoreFeeNote
 import org.dashfoundation.example.ui.components.WithdrawalPayoutRows
 import org.dashfoundation.example.ui.components.WithdrawalPayoutText
 import org.dashfoundation.example.ui.components.rememberWithdrawalPayout
+import org.dashfoundation.example.ui.credits.paymentFormViewModel
 import org.dashfoundation.example.ui.credits.rememberPlatformAccountFunds
 import org.dashfoundation.example.ui.dashpay.ContactRequestReads
 import org.dashfoundation.example.ui.dashpay.confirmedPrivateAddress
 import org.dashfoundation.example.ui.dashpay.latestContactRequests
 import org.dashfoundation.example.ui.shielded.IdentityShieldMessages
 import org.dashfoundation.example.ui.shielded.ShieldedPaymentOutcome
+import org.dashfoundation.example.ui.shielded.ShieldedPlanRequest
+import org.dashfoundation.example.ui.shielded.ShieldedPlanRows
+import org.dashfoundation.example.ui.shielded.rememberShieldedPlan
 import org.dashfoundation.example.ui.shielded.rememberProverReady
 import org.dashfoundation.example.ui.tokens.displayLabel
 import org.dashfoundation.example.util.Base58
 import org.dashfoundation.example.util.DashAddress
 import org.dashfoundation.example.util.DashAddressType
+import org.dashfoundation.example.util.KeyLimitsFormatting
 import org.dashfoundation.example.util.PaymentFailure
 import org.dashfoundation.example.util.ScannedPayment
 import org.dashfoundation.example.util.formatCredits
@@ -184,8 +189,14 @@ private const val PLATFORM_SHIELD_ACCOUNT = 0
  *   identity's TRANSFER key, into this wallet's own shielded address. Rust
  *   reads the identity's proved balance and refuses an amount plus fee it
  *   does not cover before anything is saved; a call that returns is only
- *   "submitted", and one that may have gone through is listed under
- *   In-Progress Identity Shields in Shielded Activity (SH-23).
+ *   "submitted", and one that may have gone through is listed on
+ *   [PendingOperationsScreen] (SH-23).
+ *
+ * A shield whose recipient is not this wallet's own default shielded address
+ * pays that address directly (SH-35): `shieldedShieldToRecipient` from the
+ * Platform account's P2PKH addresses, or `shieldedShieldFromIdentityToRecipient`,
+ * with an optional memo. The form says so before it can be sent
+ * ([ShieldRecipient]).
  *
  * The shielded flows settle in credits (1 DASH = 1e11) and block through a
  * ~30s Halo 2 proof; their consensus-pinned fee comes from
@@ -225,6 +236,10 @@ fun SendTransactionScreen(
     var recipient by rememberSaveable { mutableStateOf("") }
     var amountText by rememberSaveable { mutableStateOf("") }
     var memoText by rememberSaveable { mutableStateOf("") }
+    // The flow "the most the notes allow" was asked for: it is planned as that,
+    // not as the amount it filled in, until the amount is edited or the flow
+    // is another one.
+    var sweepFlow by rememberSaveable { mutableStateOf<String?>(null) }
     // Extra Core outputs beyond the primary recipient (CORE_TO_CORE only, ←
     // SendViewModel.additionalCoreRecipients). Empty until "Add recipient".
     val additionalRecipients = remember { mutableStateListOf<AdditionalRecipient>() }
@@ -240,12 +255,16 @@ fun SendTransactionScreen(
     var error by remember { mutableStateOf<String?>(null) }
     var isSending by remember { mutableStateOf(false) }
     var sentTxidHex by remember { mutableStateOf<String?>(null) }
-    var successMessage by remember { mutableStateOf<String?>(null) }
     // A send that failed in the SDK, presented by its payment class: never
     // shown as a success, and "failed" only where nothing was sent. One that
     // holds its slot stays stored after its alert, so Send stays refused
     // (sendPermittedAfter) until the user leaves the form.
     var paymentFailure by remember { mutableStateOf<PaymentFailure?>(null) }
+    // A shield from the Platform balance, an unshield and a withdrawal run in
+    // this form's view model: a rotation or a tab switch neither drops their
+    // outcome nor lets the restored form pay again, and a payment the process
+    // ended in comes back as one that may have gone through.
+    val formPayment = paymentFormViewModel()
     // The identity an identity shield debits (its id is public, not key
     // material) (← SendViewModel.selectedIdentityId).
     var selectedIdentityHex by rememberSaveable { mutableStateOf<String?>(null) }
@@ -264,7 +283,10 @@ fun SendTransactionScreen(
                         error = "The scanned code doesn't contain a Dash address."
                     } else {
                         recipient = parsed.address
-                        parsed.amount?.let { amountText = it }
+                        parsed.amount?.let {
+                            amountText = it
+                            sweepFlow = null
+                        }
                     }
                     savedStateHandle[QrScanner.RESULT_KEY] = null
                 }
@@ -328,8 +350,9 @@ fun SendTransactionScreen(
 
     // Credits of the Platform payment account a shield (Type 15) spends from,
     // on P2PKH and post-quantum addresses alike.
-    val platformBalance = rememberPlatformAccountFunds(walletId)
-        .firstOrNull { it.accountIndex == PLATFORM_SHIELD_ACCOUNT }?.total ?: 0L
+    val platformFunds = rememberPlatformAccountFunds(walletId)
+        .firstOrNull { it.accountIndex == PLATFORM_SHIELD_ACCOUNT }
+    val platformBalance = platformFunds?.total ?: 0L
 
     // This wallet's identities with a balance: one of them funds an identity
     // shield (← SendTransactionView.eligibleIdentities).
@@ -370,7 +393,7 @@ fun SendTransactionScreen(
     val transferCoordinator = container.shieldedTransferCoordinator
     val transfers by transferCoordinator.states.collectAsStateWithLifecycle()
     val transfer = transfers[walletKeyHex]
-    val isBusy = isSending || identityShieldRunning || transfer is ShieldedTransferCoordinator.State.InFlight
+    val isBusy = isSending || formPayment.isSubmitting || identityShieldRunning || transfer is ShieldedTransferCoordinator.State.InFlight
     val transferHold = rememberShieldedTransferHold(manager, walletId, transfer, isBusy)
     val earlierVersionHold = rememberEarlierVersionHold(walletId)
 
@@ -468,13 +491,39 @@ fun SendTransactionScreen(
     }
     val isShieldedFlow = flow != null && flow != SendFlow.CORE_TO_CORE
 
+    // Whose the shielded recipient of a shield is. The two calls differ: one
+    // takes no recipient and credits this wallet, the other pays someone else.
+    val recipientRaw = (addressType as? DashAddressType.Orchard)?.raw43
+    val isShieldFlow = flow == SendFlow.PLATFORM_TO_SHIELDED || flow == SendFlow.IDENTITY_TO_SHIELDED
+    // Asked again once the wallet's shielded account is ready and on resume.
+    val isShieldedBound by container.shieldedService.isBound.collectAsStateWithLifecycle()
+    var feeReadEpoch by remember { mutableIntStateOf(0) }
+    LifecycleResumeEffect(Unit) {
+        feeReadEpoch++
+        onPauseOrDispose {}
+    }
+    val shownShieldRecipient by produceState(
+        ShieldRecipient.NOT_KNOWN, manager, trimmedRecipient, isShieldFlow, isShieldedBound, feeReadEpoch,
+    ) {
+        value = if (isShieldFlow) shieldRecipient(manager, walletId, recipientRaw) else ShieldRecipient.NOT_KNOWN
+        // A wallet whose shielded account is still being set up cannot say yet, and nothing tells
+        // the form when a wallet other than the first one can.
+        while (isShieldFlow && manager != null && value == ShieldRecipient.NOT_KNOWN) {
+            delay(2_000)
+            value = shieldRecipient(manager, walletId, recipientRaw)
+        }
+    }
+    val shieldsToSomeoneElse = isShieldFlow && shownShieldRecipient == ShieldRecipient.SOMEONE_ELSE
+
     // Amount in the flow's settlement unit: Core/L1 settles in duffs (1e8),
     // every shielded flow settles in credits (1e11) — mirroring
     // `SendViewModel.amount` vs `amountCredits`.
     val amountDuffs = parseDashToDuffs(amountText)
     val amountCredits = parseDashToCredits(amountText)
 
-    // Memo (shielded → shielded only): UTF-8 BYTE length, like Rust.
+    // Memo of a payment to somebody: UTF-8 BYTE length, like Rust. A shield
+    // into this wallet takes none.
+    val carriesMemo = flow == SendFlow.SHIELDED_TO_SHIELDED || shieldsToSomeoneElse
     val trimmedMemo = memoText.trim()
     val memoByteCount = trimmedMemo.toByteArray(Charsets.UTF_8).size
     val memoOverLimit = memoByteCount > MEMO_BYTE_LIMIT
@@ -496,14 +545,10 @@ fun SendTransactionScreen(
     // fails, and the SDK independently ratchets its version from ANY
     // proof-verified query's response metadata without publishing at all.
     // The estimate is a pure handle lookup, so re-reading is free.
-    var feeReadEpoch by remember { mutableIntStateOf(0) }
-    LifecycleResumeEffect(Unit) {
-        feeReadEpoch++
-        onPauseOrDispose {}
-    }
     val shieldedFeeEstimate by produceState<Long?>(
         initialValue = null,
         flow,
+        shieldsToSomeoneElse,
         manager,
         protocolVersion,
         feeReadEpoch,
@@ -515,8 +560,11 @@ fun SendTransactionScreen(
             SendFlow.SHIELDED_TO_CORE -> ShieldedProver.FeeKind.Withdrawal
             // The fee floor the identity must hold on top of the amount.
             SendFlow.IDENTITY_TO_SHIELDED -> ShieldedProver.FeeKind.ShieldFromIdentity
-            // A shield from the Platform balance has its own preflight below.
-            SendFlow.CORE_TO_CORE, SendFlow.PLATFORM_TO_SHIELDED, null -> null
+            // A shield from the Platform balance into this wallet has its own
+            // preflight below; the SDK has none for one to someone else.
+            SendFlow.PLATFORM_TO_SHIELDED ->
+                if (shieldsToSomeoneElse) ShieldedProver.FeeKind.TransferOrShield else null
+            SendFlow.CORE_TO_CORE, null -> null
         }
         value = if (activeManager != null && kind != null) {
             runCatching { activeManager.estimateShieldedFee(kind, 2) }.getOrNull()
@@ -528,14 +576,14 @@ fun SendTransactionScreen(
     // What Rust says the Platform account can shield now, read again when its
     // balance changes and after a refused shield. Cached balances only: no
     // mnemonic is read (← SendViewModel.resolvePlatformShieldQuote).
-    var shieldQuoteEpoch by remember { mutableIntStateOf(0) }
     val shieldQuote by produceState<PlatformShieldQuote?>(
         initialValue = null,
         flow == SendFlow.PLATFORM_TO_SHIELDED,
         manager,
         platformBalance,
         protocolVersion,
-        shieldQuoteEpoch,
+        // A refused shield may have been refused for a new fee.
+        formPayment.attempts,
     ) {
         val m = manager
         value = null
@@ -577,19 +625,48 @@ fun SendTransactionScreen(
     // derived from the selection, so it must not be sendable until the
     // source is offered again.
     val sourceOffered = selectedSource in availableSources
-    val canSend = sendPermittedAfter(paymentFailure) && sourceOffered && when (flow) {
+    // The exact fee and notes of a spend from the shielded balance, which runs
+    // that plan only. Asked again when the balance moved or an attempt ended.
+    val sweepsAll = sweepFlow != null && sweepFlow == flow?.name
+    val planRequest = if (!sourceOffered || isBusy || (amountCredits == null && !sweepsAll)) null else {
+        val credits = amountCredits.takeUnless { sweepsAll }
+        when (flow) {
+            SendFlow.SHIELDED_TO_SHIELDED ->
+                ShieldedPlanRequest(walletKeyHex, ShieldedSpendKind.Transfer, credits, SHIELDED_SEND_ACCOUNT)
+            SendFlow.SHIELDED_TO_PLATFORM ->
+                ShieldedPlanRequest(walletKeyHex, ShieldedSpendKind.Unshield, credits, SHIELDED_SEND_ACCOUNT)
+            SendFlow.SHIELDED_TO_CORE -> ShieldedPlanRequest(
+                walletKeyHex, ShieldedSpendKind.Withdrawal, credits, SHIELDED_SEND_ACCOUNT,
+                toCoreAddress = trimmedRecipient,
+            )
+            SendFlow.CORE_TO_CORE, SendFlow.PLATFORM_TO_SHIELDED, SendFlow.IDENTITY_TO_SHIELDED, null -> null
+        }
+    }
+    val shieldedPlan =
+        rememberShieldedPlan(planRequest, manager, shieldedSpendable, protocolVersion, formPayment.attempts)
+    val spendPlan = shieldedPlan.planFor(planRequest)
+    LaunchedEffect(spendPlan, sweepsAll) {
+        if (sweepsAll && spendPlan != null) amountText = KeyLimitsFormatting.dashNumber(spendPlan.amount.toULong())
+    }
+    val canSend = sendPermittedAfter(paymentFailure) && formPayment.permitsPayment && sourceOffered && when (flow) {
         SendFlow.CORE_TO_CORE -> coreRecipients != null
         SendFlow.SHIELDED_TO_SHIELDED ->
             shieldedTransferOffered(transfer, transferHold, earlierVersionHold) &&
-                (amountCredits ?: 0) > 0 && !memoOverLimit
-        SendFlow.PLATFORM_TO_SHIELDED -> (amountCredits ?: 0) > 0 &&
-            shieldQuote is PlatformShieldQuote.Known && shieldQuote?.refusal(amountCredits) == null
-        SendFlow.SHIELDED_TO_PLATFORM, SendFlow.SHIELDED_TO_CORE -> (amountCredits ?: 0) > 0
+                spendPlan != null && !memoOverLimit
+        SendFlow.PLATFORM_TO_SHIELDED -> (amountCredits ?: 0) > 0 && when (shownShieldRecipient) {
+            ShieldRecipient.OWN ->
+                shieldQuote is PlatformShieldQuote.Known && shieldQuote?.refusal(amountCredits) == null
+            // Paid from the account's P2PKH addresses.
+            ShieldRecipient.SOMEONE_ELSE -> (platformFunds?.classical ?: 0) > 0 && !memoOverLimit
+            ShieldRecipient.NOT_KNOWN -> false
+        }
+        SendFlow.SHIELDED_TO_PLATFORM, SendFlow.SHIELDED_TO_CORE -> spendPlan != null
         // An identity is picked and the fee floor is known. Whether the
         // identity covers amount plus fee is Rust's check against its
         // proved balance, made before anything is saved.
         SendFlow.IDENTITY_TO_SHIELDED ->
-            selectedIdentity != null && (amountCredits ?: 0) > 0 && shieldedFeeEstimate != null
+            selectedIdentity != null && (amountCredits ?: 0) > 0 && shieldedFeeEstimate != null &&
+                shownShieldRecipient != ShieldRecipient.NOT_KNOWN && !(shieldsToSomeoneElse && memoOverLimit)
         null -> false
     }
 
@@ -670,7 +747,10 @@ fun SendTransactionScreen(
             FormSection(title = "Amount") {
                 OutlinedTextField(
                     value = amountText,
-                    onValueChange = { amountText = it },
+                    onValueChange = {
+                        amountText = it
+                        sweepFlow = null
+                    },
                     label = { Text("Amount (DASH)") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
@@ -830,10 +910,10 @@ fun SendTransactionScreen(
                 }
             }
 
-            // Memo (shielded → shielded only, ← SendTransactionView's Memo
-            // section): the on-chain note carries an optional 32-byte UTF-8
-            // memo. Gated on the FLOW, not the recipient family.
-            if (flow == SendFlow.SHIELDED_TO_SHIELDED) {
+            // Memo (← SendTransactionView's Memo section): the on-chain note
+            // carries an optional 32-byte UTF-8 memo. Not for a shield into
+            // this wallet, which would drop it.
+            if (carriesMemo) {
                 FormSection(title = "Memo (optional)") {
                     OutlinedTextField(
                         value = memoText,
@@ -863,11 +943,21 @@ fun SendTransactionScreen(
                 flow?.let {
                     LabeledContent("Transaction type", it.displayName)
                 }
+                if (shieldsToSomeoneElse) {
+                    Text(
+                        shieldToSomeoneElseNotice(fromIdentity = flow == SendFlow.IDENTITY_TO_SHIELDED),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.testTag("shieldToRecipient.notice"),
+                    )
+                }
                 LabeledContent(
                     "Spendable",
                     when (selectedSource) {
                         FundSource.CORE -> balance?.let { formatDuffs(it.confirmed) } ?: "—"
-                        FundSource.PLATFORM -> formatCredits(platformBalance)
+                        FundSource.PLATFORM -> formatCredits(
+                            if (shieldsToSomeoneElse) platformFunds?.classical ?: 0L else platformBalance,
+                        )
                         FundSource.SHIELDED ->
                             shieldedSpendable?.let { formatCredits(it) } ?: "—"
                         FundSource.IDENTITY ->
@@ -891,16 +981,20 @@ fun SendTransactionScreen(
                         formatDuffs(coreSendTotalDuffs),
                     )
                 }
-                if (flow == SendFlow.PLATFORM_TO_SHIELDED) {
+                if (flow == SendFlow.PLATFORM_TO_SHIELDED && !shieldsToSomeoneElse) {
                     PlatformShieldQuoteRows(shieldQuote, amountCredits)
                     LabeledContent("Halo 2 prover", if (proverReady) "Ready" else "Preparing…")
                 } else if (isShieldedFlow) {
                     // Consensus-pinned flat shielded fee in credits (2-action
-                    // single-note spend with change), from the Rust estimator.
-                    LabeledContent(
-                        if (flow == SendFlow.IDENTITY_TO_SHIELDED) "Fee (at least)" else "Estimated fee",
-                        shieldedFeeEstimate?.let { formatCredits(it) } ?: "—",
-                    )
+                    // single-note spend with change), from the Rust estimator:
+                    // what is known before a spend of the pool is planned.
+                    if (spendPlan == null) {
+                        LabeledContent(
+                            if (isShieldFlow) "Fee (at least)" else "Estimated fee",
+                            shieldedFeeEstimate?.let { formatCredits(it) } ?: "—",
+                        )
+                    }
+                    if (!isShieldFlow) ShieldedPlanRows(shieldedPlan, planRequest, onMax = { sweepFlow = flow?.name })
                     LabeledContent(
                         "Halo 2 prover",
                         if (proverReady) "Ready" else "Preparing…",
@@ -957,7 +1051,7 @@ fun SendTransactionScreen(
             ) {
                 // A failure that may have left the wallet or holds a lock
                 // stays stored: never pay again from this form.
-                if (!sendPermittedAfter(paymentFailure)) return@SubmitButton
+                if (!sendPermittedAfter(paymentFailure) || !formPayment.permitsPayment) return@SubmitButton
                 val activeManager = manager
                 if (activeManager == null || flow == null || !sourceOffered) {
                     error = "Wallet is not ready. Try again in a moment."
@@ -968,30 +1062,13 @@ fun SendTransactionScreen(
                 val tappedIdentityHex = selectedIdentityHex
                 // The fee on screen at the tap is the one the user approved.
                 val tappedShieldQuote = (shieldQuote as? PlatformShieldQuote.Known)?.preflight
+                // So is the plan: it is spent as it was shown, or not at all.
+                val tappedPlan = spendPlan
                 isSending = true
                 paymentFailure = null
-                // Why the typed recipient is not this wallet's own default
-                // shielded address, or null. Rust always shields into that
-                // address, so another one would read as a payment to it while
-                // nothing reaches it (← SendViewModel.selfShieldRecipientProblem).
-                suspend fun selfShieldRecipientProblem(): String? {
-                    val recipientRaw = (addressType as? DashAddressType.Orchard)?.raw43
-                        ?: return "Invalid recipient"
-                    val ownShielded = runCatching {
-                        activeManager.shieldedDefaultAddress(walletId)
-                    }.getOrNull()
-                        // Unreadable is not "matches": without this wallet's
-                        // own address the recipient cannot be checked.
-                        ?: return "This wallet's shielded address could not be " +
-                            "read, so the recipient could not be checked. " +
-                            "Nothing was sent."
-                    if (!ownShielded.contentEquals(recipientRaw)) {
-                        return "Shield always sends to your own shielded " +
-                            "address; enter this wallet's own shielded " +
-                            "address as the recipient."
-                    }
-                    return null
-                }
+                // What the form said of the recipient at the tap; the wallet is
+                // asked again before the shield (← SendViewModel.shieldRecipient).
+                val tappedShieldRecipient = shownShieldRecipient
                 scope.launch {
                     try {
                         // The values this handler captured are those of the
@@ -1031,12 +1108,26 @@ fun SendTransactionScreen(
                                     error = "Invalid recipient or amount"
                                     return@launch
                                 }
-                                // Shield from Platform balance (Type 15, SH-03):
-                                // Rust always shields into THIS wallet's own
-                                // default Orchard pool, so constrain to
-                                // self-shield (← iOS platformToShielded guard).
-                                selfShieldRecipientProblem()?.let {
+                                // Shield from Platform balance (Type 15): into
+                                // this wallet (SH-03), or straight to someone
+                                // else's shielded address (SH-35).
+                                val to = shieldRecipient(activeManager, walletId, recipientRaw)
+                                shieldRecipientRefusal(to, tappedShieldRecipient)?.let {
                                     error = it
+                                    return@launch
+                                }
+                                if (to == ShieldRecipient.SOMEONE_ELSE && recipientRaw != null) {
+                                    val memo = trimmedMemo.ifEmpty { null }
+                                    formPayment.submitWithNote(failureOf = ShieldedTransferHoldText::poolPaymentFailure) {
+                                        activeManager.shieldedShieldToRecipient(
+                                            walletId = walletId,
+                                            recipientRaw43 = recipientRaw,
+                                            amount = credits,
+                                            paymentAccount = PLATFORM_SHIELD_ACCOUNT,
+                                            memo = memo,
+                                        )
+                                        SHIELDED_TO_SOMEONE_ELSE
+                                    }
                                     return@launch
                                 }
                                 // The fee the screen shows is the limit: Rust
@@ -1046,27 +1137,20 @@ fun SendTransactionScreen(
                                     error = "The fee of this shield is not known yet, so nothing was sent."
                                     return@launch
                                 }
-                                try {
+                                // A refusal shows the new fee; a second tap accepts it.
+                                formPayment.submitWithNote(failureOf = ShieldedTransferHoldText::poolPaymentFailure) {
                                     activeManager.shieldedShieldWithP2pqkh(
                                         walletId = walletId,
                                         amount = credits,
                                         paymentAccount = PLATFORM_SHIELD_ACCOUNT,
                                         maxFeeCredits = tappedShieldQuote.feeReserveCredits,
                                     )
-                                } catch (e: DashSdkError.PlatformWallet.AddressFeeAboveLimit) {
-                                    // Show the new fee; a second tap accepts it.
-                                    shieldQuoteEpoch++
-                                    error = feeAboveLimitText(e)
-                                    return@launch
+                                    "Shielding complete"
                                 }
-                                successMessage = "Shielding complete"
                             }
 
                             SendFlow.SHIELDED_TO_SHIELDED -> {
-                                val recipientRaw =
-                                    (addressType as? DashAddressType.Orchard)?.raw43
-                                val credits = amountCredits
-                                if (recipientRaw == null || credits == null) {
+                                if (recipientRaw == null || tappedPlan == null) {
                                     error = "Invalid recipient or amount"
                                     return@launch
                                 }
@@ -1083,44 +1167,50 @@ fun SendTransactionScreen(
                                     activeManager.shieldedTransfer(
                                         walletId = walletId,
                                         recipientRaw43 = recipientRaw,
-                                        amount = credits,
+                                        amount = tappedPlan.amount,
                                         account = SHIELDED_SEND_ACCOUNT,
                                         memo = trimmedMemo.ifEmpty { null },
+                                        plan = tappedPlan,
                                     )
                                 }
                                 if (!started) error = ShieldedTransferHoldText.NOT_STARTED
                             }
 
                             SendFlow.SHIELDED_TO_PLATFORM -> {
-                                val credits = amountCredits
-                                if (credits == null) {
+                                if (tappedPlan == null) {
                                     error = "Invalid amount"
                                     return@launch
                                 }
                                 // The bech32m string is forwarded as-is —
                                 // Rust parses + network-checks it.
-                                activeManager.shieldedUnshield(
-                                    walletId = walletId,
-                                    toPlatformAddress = trimmedRecipient,
-                                    amount = credits,
-                                    account = SHIELDED_SEND_ACCOUNT,
-                                )
-                                successMessage = "Unshield complete"
+                                formPayment.submitWithNote {
+                                    activeManager.shieldedUnshield(
+                                        walletId = walletId,
+                                        toPlatformAddress = trimmedRecipient,
+                                        amount = tappedPlan.amount,
+                                        account = SHIELDED_SEND_ACCOUNT,
+                                        plan = tappedPlan,
+                                    )
+                                    "Unshield complete"
+                                }
                             }
 
                             SendFlow.SHIELDED_TO_CORE -> {
-                                val credits = amountCredits
-                                if (credits == null) {
+                                if (tappedPlan == null) {
                                     error = "Invalid amount"
                                     return@launch
                                 }
-                                activeManager.shieldedWithdraw(
-                                    walletId = walletId,
-                                    toCoreAddress = trimmedRecipient,
-                                    amount = credits,
-                                    account = SHIELDED_SEND_ACCOUNT,
-                                )
-                                successMessage = WithdrawalPayoutText.submitted(credits, activeManager)
+                                formPayment.submitWithNote {
+                                    activeManager.shieldedWithdraw(
+                                        walletId = walletId,
+                                        toCoreAddress = trimmedRecipient,
+                                        amount = tappedPlan.amount,
+                                        coreFeePerByte = tappedPlan.coreFeePerByte,
+                                        account = SHIELDED_SEND_ACCOUNT,
+                                        plan = tappedPlan,
+                                    )
+                                    WithdrawalPayoutText.submitted(tappedPlan.amount, activeManager)
+                                }
                             }
 
                             SendFlow.IDENTITY_TO_SHIELDED -> {
@@ -1129,10 +1219,12 @@ fun SendTransactionScreen(
                                     error = "Invalid amount"
                                     return@launch
                                 }
-                                selfShieldRecipientProblem()?.let {
+                                val to = shieldRecipient(activeManager, walletId, recipientRaw)
+                                shieldRecipientRefusal(to, tappedShieldRecipient)?.let {
                                     error = it
                                     return@launch
                                 }
+                                val other = recipientRaw.takeIf { to == ShieldRecipient.SOMEONE_ELSE }
                                 val identityHex = tappedIdentityHex
                                 if (identityHex == null || identityHex != selectedIdentityHex) {
                                     error = IdentityShieldMessages.IDENTITY_CHANGED
@@ -1149,11 +1241,21 @@ fun SendTransactionScreen(
                                 )
                                 val started = paymentCoordinator.start(key, credits) {
                                     try {
-                                        activeManager.shieldedShieldFromIdentity(
-                                            walletId = walletId,
-                                            identityId = identityHex.hexToBytes(),
-                                            amount = credits,
-                                        )
+                                        if (other != null) {
+                                            activeManager.shieldedShieldFromIdentityToRecipient(
+                                                walletId = walletId,
+                                                identityId = identityHex.hexToBytes(),
+                                                recipientRaw43 = other,
+                                                amount = credits,
+                                                memo = trimmedMemo.ifEmpty { null },
+                                            )
+                                        } else {
+                                            activeManager.shieldedShieldFromIdentity(
+                                                walletId = walletId,
+                                                identityId = identityHex.hexToBytes(),
+                                                amount = credits,
+                                            )
+                                        }
                                         IdentityShieldMessages.outcome(null)
                                     } catch (e: Exception) {
                                         IdentityShieldMessages.outcome(e)
@@ -1166,12 +1268,7 @@ fun SendTransactionScreen(
                         // Every flow (Core, Platform, shielded) presents an SDK
                         // failure by its payment class (← SendViewModel.swift);
                         // anything else is this screen's own input check.
-                        // A shield from the Platform balance pays into the
-                        // pool: the wallet's refusal for an unsettled
-                        // transfer to its recipient says so.
-                        val failure = PaymentFailure.ofPayment(t)?.let {
-                            if (flow == SendFlow.PLATFORM_TO_SHIELDED) ShieldedTransferHoldText.poolPaymentFailure(t) else it
-                        }
+                        val failure = PaymentFailure.ofPayment(t)
                         if (failure != null) {
                             paymentFailure = failure
                         } else {
@@ -1211,22 +1308,17 @@ fun SendTransactionScreen(
 
     // Shielded-flow outcome (no txid to show — the transition settles on
     // Platform; the note/balance change arrives on the next shielded sync).
-    successMessage?.let { message ->
+    val doneMessage = if (formPayment.isDone) formPayment.doneNote ?: "The payment went through." else null
+    doneMessage?.let { message ->
         androidx.compose.material3.AlertDialog(
-            onDismissRequest = {
-                successMessage = null
-                navController.popBackStack()
-            },
+            onDismissRequest = { navController.popBackStack() },
             title = { Text("Success") },
             text = {
                 Text(message, modifier = Modifier.testTag("send.successMessage"))
             },
             confirmButton = {
                 androidx.compose.material3.TextButton(
-                    onClick = {
-                        successMessage = null
-                        navController.popBackStack()
-                    },
+                    onClick = { navController.popBackStack() },
                 ) { Text("Done") }
             },
         )
@@ -1244,7 +1336,7 @@ fun SendTransactionScreen(
         }
     }
 
-    paymentFailure?.let { failure ->
+    (paymentFailure ?: formPayment.failure)?.let { failure ->
         // A failure that holds its slot closes the form and stays stored (it
         // may have left the wallet, or holds a lock); a NOT_SENT one is
         // cleared, leaving the form open for a corrected request.
@@ -1253,13 +1345,19 @@ fun SendTransactionScreen(
                 navController.popBackStack()
             } else {
                 paymentFailure = null
+                formPayment.dismissError()
+                formPayment.release()
             }
         }
         androidx.compose.material3.AlertDialog(
             onDismissRequest = acknowledge,
             title = { Text(failure.title) },
             text = {
-                Text(failure.message, modifier = Modifier.testTag("send.paymentFailure"))
+                // The view model words a fee above the shown limit itself.
+                Text(
+                    formPayment.error?.takeIf { paymentFailure == null } ?: failure.message,
+                    modifier = Modifier.testTag("send.paymentFailure"),
+                )
             },
             confirmButton = {
                 androidx.compose.material3.TextButton(onClick = acknowledge) { Text("OK") }
@@ -1305,7 +1403,14 @@ fun SendTransactionScreen(
             }
         }
 
-    ErrorAlertDialog(message = error, onDismiss = { error = null })
+    ErrorAlertDialog(
+        // A failure of the payment itself has its own alert above.
+        message = error ?: formPayment.error?.takeIf { formPayment.failure == null },
+        onDismiss = {
+            error = null
+            formPayment.dismissError()
+        },
+    )
 }
 
 /**

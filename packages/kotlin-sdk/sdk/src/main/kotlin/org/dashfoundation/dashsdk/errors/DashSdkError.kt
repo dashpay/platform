@@ -979,9 +979,11 @@ sealed class DashSdkError(
 
         /**
          * `ErrorShieldedIdentityDebitPending` (native code 55). An earlier
-         * identity-funded shield is unresolved. This request was not built
-         * or broadcast. Wait for shielded sync to reconcile the earlier
-         * debit before starting another shield from this identity.
+         * debit of this identity is unresolved: a shield of credits that an
+         * older build of the app sent (one this build sent is
+         * [PendingOperationInProgress]), or a deposit into a token's shielded
+         * pool. This request was not built or broadcast. Wait for shielded
+         * sync to reconcile the earlier debit before starting another.
          * Mirrors Swift's `PlatformWalletError.shieldedIdentityDebitPending`
          * in `PlatformWalletResult.swift`.
          */

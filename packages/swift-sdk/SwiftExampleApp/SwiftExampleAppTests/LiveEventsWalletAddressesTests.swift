@@ -53,33 +53,48 @@ final class LiveEventsWalletAddressesTests: XCTestCase {
         XCTAssertNotEqual(saved, "Devnet/addresses/\(walletId.toHexString())")
     }
 
-    @MainActor
-    func testShouldReadUntilEveryStoredAddressIsListed() async {
-        let first = (hash: Data([1]), bech32m: "used", isUsed: true)
-        let second = (hash: Data([2]), bech32m: "unused", isUsed: false)
-        var reads = 0
-        let list = await PostQuantumAddressList.readUntilComplete(
-            stored: [Data([1]), Data([2])], interval: .milliseconds(1)
-        ) {
-            reads += 1
-            return reads < 3 ? [first] : [first, second]
-        }
-        XCTAssertEqual(list, .read(["unused", "used"]))
-        XCTAssertEqual(reads, 3)
+    private func row(
+        _ hash: UInt8, keyType: UInt8 = 5, index: UInt32 = 0, isUsed: Bool = false
+    ) -> PersistentPlatformP2pqkhAddress {
+        PersistentPlatformP2pqkhAddress(
+            networkRaw: 0, walletId: walletId, accountIndex: 0, keyClass: 0, keyType: keyType,
+            addressIndex: index, addressHash: Data(repeating: hash, count: 32), isUsed: isUsed)
     }
 
-    @MainActor
-    func testShouldFailInsteadOfWatchingAnIncompleteList() async {
-        let incomplete = await PostQuantumAddressList.readUntilComplete(
-            stored: [Data([1])], attempts: 2, interval: .milliseconds(1)
-        ) { [] }
-        guard case .failed = incomplete else { return XCTFail("\(String(describing: incomplete))") }
+    /// The addresses written out as Rust does, whatever the wallet lists.
+    private func toWatch(_ stored: [PersistentPlatformP2pqkhAddress]) -> PostQuantumAddressList {
+        PostQuantumAddressList.toWatch(stored: stored) { $0.map { "q\($0[0])" } }
+    }
 
-        let failed = await PostQuantumAddressList.readUntilComplete(stored: []) {
+    /// Of a key type a search found unused the wallet stores one address, which it does not
+    /// list. The screen used to wait for the wallet to list it, so it could never start.
+    func testShouldWatchAWalletThatStoresAddressesItDoesNotList() {
+        let listed = [row(1, index: 0, isUsed: true), row(2, index: 1)]
+        let onlyWatched = [row(8, keyType: 6), row(9, keyType: 7)]
+
+        XCTAssertEqual(toWatch(listed + onlyWatched), .read(["q2", "q8", "q9", "q1"]), "unused ones first")
+    }
+
+    /// It is stored before the wallet's own list has it.
+    func testShouldWatchAnAddressDerivedAMomentAgo() {
+        let derived = row(2, index: 1)
+
+        XCTAssertEqual(toWatch([row(1), derived]), .read(["q1", "q2"]))
+        XCTAssertEqual(toWatch([row(1), derived, row(8, keyType: 6)]), .read(["q1", "q2", "q8"]))
+    }
+
+    func testShouldSayWhyTheAddressesCouldNotBeRead() {
+        let failed = PostQuantumAddressList.toWatch(stored: [row(1)]) { _ in
             throw PlatformWalletError.walletOperation("no handle")
         }
-        guard case .failed(let message) = failed else { return XCTFail("\(String(describing: failed))") }
+        guard case .failed(let message) = failed else { return XCTFail("\(failed)") }
         XCTAssertTrue(message.contains("no handle"), message)
+
+        // Not a wallet without post-quantum addresses.
+        let notFetched = PostQuantumAddressList.toWatch(
+            stored: [], fetchError: PlatformWalletError.walletOperation("no store")) { _ in [] }
+        guard case .failed(let reason) = notFetched else { return XCTFail("\(notFetched)") }
+        XCTAssertTrue(reason.contains("no store"), reason)
     }
 
     func testShouldSayWhatTheListedAddressesDoNotCover() {

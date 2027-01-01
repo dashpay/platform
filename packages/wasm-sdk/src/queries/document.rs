@@ -1,4 +1,4 @@
-use crate::queries::utils::deserialize_required_query;
+use crate::queries::utils::{deserialize_required_query, documents_map};
 use crate::queries::ProofMetadataResponseWasm;
 use crate::sdk::WasmSdk;
 use crate::WasmSdkError;
@@ -1194,24 +1194,11 @@ impl WasmSdk {
             documents_result = Document::fetch_many(self.as_ref(), query).await?;
         }
 
-        let documents_map = Map::new();
-        let doc_type_name = document_type_name;
-
-        for (doc_id, doc_opt) in documents_result {
-            let key: JsValue = IdentifierWasm::from(doc_id).to_base58().into();
-
-            match doc_opt {
-                Some(doc) => {
-                    let wasm_doc = DocumentWasm::new(doc, contract_id, doc_type_name.clone(), None);
-                    documents_map.set(&key, &JsValue::from(wasm_doc));
-                }
-                None => {
-                    documents_map.set(&key, &JsValue::NULL);
-                }
-            }
-        }
-
-        Ok(documents_map)
+        Ok(documents_map(
+            documents_result,
+            contract_id,
+            &document_type_name,
+        ))
     }
 
     #[wasm_bindgen(
@@ -1235,25 +1222,8 @@ impl WasmSdk {
                 Document::fetch_many_with_metadata_and_proof(self.as_ref(), query, None).await?;
         }
 
-        let documents_map = Map::new();
-        let doc_type_name = document_type_name;
-
-        for (doc_id, doc_opt) in documents_result {
-            let key: JsValue = IdentifierWasm::from(doc_id).to_base58().into();
-
-            match doc_opt {
-                Some(doc) => {
-                    let wasm_doc = DocumentWasm::new(doc, contract_id, doc_type_name.clone(), None);
-                    documents_map.set(&key, &JsValue::from(wasm_doc));
-                }
-                None => {
-                    documents_map.set(&key, &JsValue::NULL);
-                }
-            }
-        }
-
         Ok(ProofMetadataResponseWasm::from_sdk_parts(
-            documents_map,
+            documents_map(documents_result, contract_id, &document_type_name),
             metadata,
             proof,
         ))

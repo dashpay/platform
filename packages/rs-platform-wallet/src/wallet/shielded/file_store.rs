@@ -15,6 +15,7 @@ use dash_sdk::platform::dashpay::PRIVATE_CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME;
 use dpp::data_contracts::SystemDataContract;
 use dpp::serialization::{PlatformDeserializableTrusted, PlatformSerializable};
 use dpp::state_transition::private_document_create_from_shielded_pool_transition::accessors::PrivateDocumentCreateFromShieldedPoolTransitionAccessorsV0;
+use dpp::state_transition::split_form::StateTransitionInForm;
 use dpp::state_transition::StateTransition;
 use grovedb_commitment_tree::{ClientPersistentCommitmentTree, Position, Retention};
 use rusqlite::OptionalExtension;
@@ -2735,7 +2736,7 @@ impl PendingBatchStore for tokio::sync::RwLock<FileBackedShieldedStore> {
     async fn store_signed_batch(
         &self,
         batch: &PendingBatch,
-        transitions: &[&StateTransition],
+        transitions: &[&StateTransitionInForm],
     ) -> Result<(), PlatformWalletError> {
         let store = self.read().await;
         let mut conn = store.pending_conn.lock().map_err(|e| {

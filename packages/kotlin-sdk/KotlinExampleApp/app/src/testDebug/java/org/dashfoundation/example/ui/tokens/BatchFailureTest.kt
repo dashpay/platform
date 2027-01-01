@@ -68,6 +68,15 @@ class BatchFailureTest {
     }
 
     @Test
+    fun should_say_that_a_batch_without_a_readable_outcome_was_sent_and_why_it_does_not_read() {
+        compose.setContent { UnreadableOutcome("items is missing") }
+
+        compose.onNodeWithTag("batch.result.unreadable").assertIsDisplayed()
+        compose.onNodeWithText("Platform did not refuse it", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("items is missing").assertIsDisplayed()
+    }
+
+    @Test
     fun should_show_the_stored_record_and_resolve_only_on_tap() {
         val record = BatchIntent(
             "aa", listOf(BatchIntent.Attempt("bb", "legacy")), BatchIntent.State.Unresolved,

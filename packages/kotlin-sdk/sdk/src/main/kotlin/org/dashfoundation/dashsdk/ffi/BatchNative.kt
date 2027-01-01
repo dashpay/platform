@@ -1,6 +1,9 @@
 package org.dashfoundation.dashsdk.ffi
 
-/** On failure JNI fills errorJson[0] before throwing [DashSDKException]. */
+/**
+ * On failure JNI fills errorJson[0] before throwing [DashSDKException]. The two submissions never
+ * throw once the batch went through: they return null for an outcome that cannot be handed over.
+ */
 internal object BatchNative {
     external fun executeSdk(
         sdkHandle: Long,
@@ -11,7 +14,7 @@ internal object BatchNative {
         userFeeIncrease: Int,
         proveStateBeforeBlock: Boolean,
         errorJson: Array<String?>,
-    ): String
+    ): String?
 
     external fun executeWallet(
         walletHandle: Long,
@@ -20,7 +23,7 @@ internal object BatchNative {
         userFeeIncrease: Int,
         signerHandle: Long,
         errorJson: Array<String?>,
-    ): String
+    ): String?
 
     external fun listPendingBatches(walletHandle: Long, identityId: ByteArray): String
 

@@ -44,6 +44,33 @@ class PendingOperationTextTest {
             "Identity credit withdrawal ← 11111111…",
             PendingOperationText.kindLabel(PendingOperationKind.IdentityCreditWithdrawal(identity)),
         )
+        // 32 bytes of 0x02 start with "8qbHbw2B" in Base58.
+        assertEquals(
+            "Identity credit transfer → 8qbHbw2B… (from 11111111…)",
+            PendingOperationText.kindLabel(
+                PendingOperationKind.IdentityCreditTransfer(identity, recipientId = ByteArray(32) { 2 }),
+            ),
+        )
+        assertEquals(
+            "Identity credit transfer to Platform address ← 11111111…",
+            PendingOperationText.kindLabel(PendingOperationKind.IdentityCreditTransferToAddresses(identity)),
+        )
+        assertEquals(
+            "Shield from identity ← 11111111…",
+            PendingOperationText.kindLabel(PendingOperationKind.ShieldFromIdentity(identity)),
+        )
+        assertEquals(
+            "Platform address transfer",
+            PendingOperationText.kindLabel(PendingOperationKind.PlatformAddressTransfer),
+        )
+        assertEquals(
+            "Platform address withdrawal to Core",
+            PendingOperationText.kindLabel(PendingOperationKind.PlatformAddressWithdrawal),
+        )
+        assertEquals(
+            "Shield from Platform addresses",
+            PendingOperationText.kindLabel(PendingOperationKind.ShieldFromAddresses),
+        )
         assertEquals(
             "Unknown operation (kind 9)",
             PendingOperationText.kindLabel(PendingOperationKind.Unknown(9)),

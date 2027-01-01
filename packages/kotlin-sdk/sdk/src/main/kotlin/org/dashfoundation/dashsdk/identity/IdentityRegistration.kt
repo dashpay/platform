@@ -131,6 +131,17 @@ internal fun interface IdentityNeedsKeysNativeCall {
     fun call(walletHandle: Long, identityId: ByteArray): Boolean
 }
 
+/** The `IdentityNative.registerIdentityFromAddresses` call, a seam for the JVM tests. */
+internal fun interface RegisterFromAddressesNativeCall {
+    fun call(
+        walletHandle: Long,
+        identityIndex: Int,
+        pubkeysBlob: ByteArray,
+        signerHandle: Long,
+        inputsBlob: ByteArray,
+    ): ByteArray
+}
+
 /** The `IdentityNative.registerIdentityFromAddressesAuto` call, a seam for the JVM tests. */
 internal fun interface RegisterFromAddressesAutoNativeCall {
     fun call(
@@ -194,8 +205,8 @@ internal fun interface RegisterFromAccountAddressesNativeCall {
  * before registering again.
  *
  * The native call cannot observe cancellation, so a registration can complete
- * after its caller was cancelled. Each registration with a twin, plain form
- * and twin alike, then still returns the identity id to the immediate caller
+ * after its caller was cancelled. Every registration, plain form and twin
+ * alike, then still returns the identity id to the immediate caller
  * ([opReturningCompletedResult][org.dashfoundation.dashsdk.wallet.opReturningCompletedResult]);
  * the calling coroutine stays cancelled, so record the id before suspending
  * again.
@@ -231,6 +242,8 @@ class IdentityRegistration internal constructor(
         AddedIdentityKeysNativeCall(IdentityNative::classicalDashPayKeys),
     private val identityNeedsClassicalDashPayKeysNative: IdentityNeedsKeysNativeCall =
         IdentityNeedsKeysNativeCall(IdentityNative::identityNeedsClassicalDashPayKeys),
+    private val registerFromAddressesNative: RegisterFromAddressesNativeCall =
+        RegisterFromAddressesNativeCall(IdentityNative::registerIdentityFromAddresses),
     private val registerFromAddressesAutoNative: RegisterFromAddressesAutoNativeCall =
         RegisterFromAddressesAutoNativeCall(IdentityNative::registerIdentityFromAddressesAuto),
     private val registerFromAccountAddressesNative: RegisterFromAccountAddressesNativeCall =
@@ -1183,6 +1196,8 @@ class IdentityRegistration internal constructor(
      * both the identity-key and platform-address signing roles. Nonces are
      * auto-fetched Rust-side.
      *
+     * Cancellation: as for [registerFromAddressesAuto].
+     *
      * @return the 32-byte identity id.
      */
     suspend fun registerFromAddresses(
@@ -1191,11 +1206,11 @@ class IdentityRegistration internal constructor(
         keys: List<IdentityPubkey>,
         signerHandle: Long,
         inputs: List<FundingInput>,
-    ): ByteArray = gate.op {
+    ): ByteArray = gate.opReturningCompletedResult {
         require(identityIndex >= 0) { "identityIndex must be non-negative, got $identityIndex" }
         require(inputs.isNotEmpty()) { "inputs must not be empty" }
         mapNativeErrors {
-            IdentityNative.registerIdentityFromAddresses(
+            registerFromAddressesNative.call(
                 walletHandle,
                 identityIndex,
                 IdentityPubkeyCodec.encode(keys),

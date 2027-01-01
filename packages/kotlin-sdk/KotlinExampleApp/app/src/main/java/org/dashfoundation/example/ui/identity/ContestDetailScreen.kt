@@ -1,5 +1,6 @@
 package org.dashfoundation.example.ui.identity
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -15,6 +16,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Scaffold
@@ -30,6 +32,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.createSavedStateHandle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavHostController
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -39,6 +43,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import org.dashfoundation.dashsdk.voting.ContestedIndexValue
 import org.dashfoundation.dashsdk.voting.VoteChoice
+import org.dashfoundation.dashsdk.wallet.castMasternodeContestedResourceVote
 import org.dashfoundation.example.BuildConfig
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.di.LocalAppState
@@ -47,11 +52,13 @@ import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.components.HoldSecureWindow
 import org.dashfoundation.example.ui.components.LabeledContent
 import org.dashfoundation.example.ui.components.SubmitButton
+import org.dashfoundation.example.ui.voting.HeldVoteViewModel
 import org.dashfoundation.example.ui.voting.MasternodeVoteCall
 import org.dashfoundation.example.ui.voting.MasternodeVoteCallException
 import org.dashfoundation.example.ui.voting.MasternodeVoter
 import org.dashfoundation.example.ui.voting.MasternodeVoterSection
 import org.dashfoundation.example.ui.voting.NO_WALLET_MANAGER_MESSAGE
+import org.dashfoundation.example.ui.voting.VoteReleaseButton
 import org.dashfoundation.example.util.Base58
 import org.dashfoundation.example.util.LenientJson
 import org.dashfoundation.example.util.hexToBytes
@@ -98,7 +105,14 @@ fun ContestDetailScreen(
     var voteResultMessage by remember { mutableStateOf<String?>(null) }
     var voteResultIsError by remember { mutableStateOf(false) }
 
-    LaunchedEffect(sdk, contestName, refreshTick) {
+    // A vote signed inside the wallet with its own masternode voting key.
+    val manager by container.walletManagerStore.activeManager.collectAsStateWithLifecycle()
+    val walletVote: HeldVoteViewModel = viewModel { HeldVoteViewModel(createSavedStateHandle()) }
+    var showWalletVoteDialog by remember { mutableStateOf(false) }
+    BackHandler(enabled = walletVote.isBusy) {}
+
+    // Fresh tallies after a vote of the wallet's that is, or may be, recorded.
+    LaunchedEffect(sdk, contestName, refreshTick, walletVote.recorded) {
         val currentSdk = sdk ?: return@LaunchedEffect
         isRefreshing = true
         try {
@@ -128,7 +142,7 @@ fun ContestDetailScreen(
             TopAppBar(
                 title = { Text("Contest Details") },
                 navigationIcon = {
-                    IconButton(onClick = { navController.popBackStack() }) {
+                    IconButton(onClick = { navController.popBackStack() }, enabled = !walletVote.isBusy) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 },
@@ -235,12 +249,34 @@ fun ContestDetailScreen(
                 SubmitButton(
                     text = "Cast Vote…",
                     isLoading = isCastingVote,
-                    enabled = sdk != null && !isCastingVote,
+                    // Held too while a vote of the wallet's may have been recorded.
+                    enabled = sdk != null && !isCastingVote && walletVote.permitsVote,
                     modifier = Modifier.fillMaxWidth().testTag("contestDetail.castVote"),
                 ) {
                     voteResultMessage = null
                     showVoteSheet = true
                 }
+                OutlinedButton(
+                    onClick = {
+                        voteResultMessage = null
+                        showWalletVoteDialog = true
+                    },
+                    enabled = manager != null && !isCastingVote && walletVote.permitsVote,
+                    modifier = Modifier.fillMaxWidth().testTag("contestVote.walletMasternode"),
+                ) { Text("Vote with a Wallet Masternode…") }
+                walletVote.message?.let { message ->
+                    Text(
+                        message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (walletVote.messageIsError) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.primary
+                        },
+                        modifier = Modifier.testTag("walletMasternodeVote.result"),
+                    )
+                }
+                if (walletVote.isHeld) VoteReleaseButton("walletMasternodeVote", walletVote)
                 Text(
                     "Only masternodes can vote on contested names, using a masternode " +
                         "voting key tied to a pro_tx_hash. Load a masternode or evonode " +
@@ -261,6 +297,43 @@ fun ContestDetailScreen(
                 )
             }
         }
+    }
+
+    if (showWalletVoteDialog) {
+        // Closed by the end of the vote it cast, not before.
+        val endedBefore = remember { walletVote.ended }
+        LaunchedEffect(walletVote.ended) {
+            if (walletVote.ended != endedBefore) showWalletVoteDialog = false
+        }
+        WalletMasternodeVoteDialog(
+            contestName = contestName,
+            options = voteSelections(voteState?.sortedContenders().orEmpty()),
+            optionLabel = { voteSelectionLabel(it, viewerBase58) },
+            manager = manager,
+            isCasting = walletVote.isBusy,
+            onDismiss = { if (!walletVote.isBusy) showWalletVoteDialog = false },
+            onSubmit = { selection, voter ->
+                val currentManager = manager
+                val currentSdk = sdk
+                if (currentManager != null && currentSdk != null) {
+                    walletVote.submit {
+                        val keyIndex = currentManager.castMasternodeContestedResourceVote(
+                            walletId = voter.walletIdHex.hexToBytes(),
+                            proTxHash = voter.masternode.proTxHash,
+                            dataContractId = DPNS_CONTRACT_ID_BASE58,
+                            documentTypeName = DPNS_DOCUMENT_TYPE,
+                            indexName = DPNS_INDEX_NAME,
+                            indexValues = listOf(
+                                "dash",
+                                ContestedIndexValue.text(currentSdk.dpns.normalizeLabel(contestName)),
+                            ),
+                            choice = selection.toVoteChoice(),
+                        )
+                        "Vote accepted by Platform, signed with the wallet's voting key $keyIndex."
+                    }
+                }
+            },
+        )
     }
 
     if (showVoteSheet) {
@@ -361,8 +434,7 @@ private fun CastVoteDialog(
     var selection by remember { mutableStateOf<VoteSelection>(VoteSelection.Abstain) }
     var voter by remember { mutableStateOf<MasternodeVoter?>(null) }
 
-    val options = contenders.map { VoteSelection.Contender(it.identityIdBase58) } +
-        listOf(VoteSelection.Abstain, VoteSelection.Lock)
+    val options = voteSelections(contenders)
 
     // Only a debug build can show a raw voting key field (typed test credentials).
     if (BuildConfig.DEBUG) HoldSecureWindow()
@@ -379,18 +451,7 @@ private fun CastVoteDialog(
                     label = "Vote",
                     options = options,
                     selected = selection,
-                    optionLabel = { option ->
-                        when (option) {
-                            is VoteSelection.Contender ->
-                                if (option.identityIdBase58 == viewerBase58) {
-                                    "You"
-                                } else {
-                                    truncateMiddle(option.identityIdBase58, 8, 6)
-                                }
-                            VoteSelection.Abstain -> "Abstain"
-                            VoteSelection.Lock -> "Lock (no winner)"
-                        }
-                    },
+                    optionLabel = { voteSelectionLabel(it, viewerBase58) },
                     testTag = "contestDetail.votePicker",
                     onSelected = { selection = it },
                 )
@@ -406,13 +467,7 @@ private fun CastVoteDialog(
                 enabled = !isCasting && voter?.canCast == true,
                 onClick = {
                     val picked = voter ?: return@TextButton
-                    val choice = when (val current = selection) {
-                        is VoteSelection.Contender ->
-                            VoteChoice.TowardsIdentity(current.identityIdBase58)
-                        VoteSelection.Abstain -> VoteChoice.Abstain
-                        VoteSelection.Lock -> VoteChoice.Lock
-                    }
-                    onSubmit(choice, picked)
+                    onSubmit(selection.toVoteChoice(), picked)
                 },
                 modifier = Modifier.testTag("contestDetail.submitVote"),
             ) { Text(if (isCasting) "Broadcasting…" else "Submit Vote") }
@@ -423,10 +478,29 @@ private fun CastVoteDialog(
     )
 }
 
-private sealed interface VoteSelection {
+internal sealed interface VoteSelection {
     data class Contender(val identityIdBase58: String) : VoteSelection
     data object Abstain : VoteSelection
     data object Lock : VoteSelection
+
+    fun toVoteChoice(): VoteChoice = when (this) {
+        is Contender -> VoteChoice.TowardsIdentity(identityIdBase58)
+        Abstain -> VoteChoice.Abstain
+        Lock -> VoteChoice.Lock
+    }
+}
+
+/** What a vote can be for: each of [contenders], in their order, then abstain and lock. */
+internal fun voteSelections(contenders: List<ContestContender>): List<VoteSelection> =
+    contenders.map { VoteSelection.Contender(it.identityIdBase58) } +
+        listOf(VoteSelection.Abstain, VoteSelection.Lock)
+
+/** [option] in words; the contender [viewerBase58] is "You". */
+internal fun voteSelectionLabel(option: VoteSelection, viewerBase58: String?): String = when (option) {
+    is VoteSelection.Contender ->
+        if (option.identityIdBase58 == viewerBase58) "You" else truncateMiddle(option.identityIdBase58, 8, 6)
+    VoteSelection.Abstain -> "Abstain"
+    VoteSelection.Lock -> "Lock (no winner)"
 }
 
 // ── Vote-state model + JSON parsing ─────────────────────────────────────
