@@ -475,7 +475,7 @@ fn refuse_funding_below_the_keys_minimum<'a>(
 
 /// Refuses a lock a resume would send that cannot pay for the first submission of the create
 /// ([`identity_funding_minimum`]). Its amount is fixed, so unlike a new one it is not asked for the
-/// room a ChainLock retry may need: it can still succeed without a retry.
+/// room further attempts may need: it can still succeed without one.
 fn refuse_a_lock_below_the_keys_minimum<'a>(
     amount_duffs: u64,
     keys: impl IntoIterator<Item = &'a IdentityPublicKey>,
@@ -1129,10 +1129,7 @@ fn apply_top_up_minimum(
     funding: AssetLockFunding,
     settings: Option<PutSettings>,
 ) -> WalletResult<AssetLockFunding> {
-    let user_fee_increase = settings
-        .and_then(|settings| settings.user_fee_increase)
-        .unwrap_or_default();
-    let min_duffs = min_top_up_duffs(user_fee_increase)?;
+    let min_duffs = min_top_up_duffs(PutSettings::effective_user_fee_increase(settings.as_ref()))?;
     let floor = |minimum: Option<u64>| Some(minimum.unwrap_or(0).max(min_duffs));
     match funding {
         AssetLockFunding::FromWalletBalance { amount_duffs, .. } if amount_duffs < min_duffs => {

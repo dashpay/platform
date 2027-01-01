@@ -14,7 +14,6 @@ use dash_sdk::platform::key_exchange::{
     key_exchange_initiator_keys, key_exchange_recipient_keys, key_exchange_recipient_public_key,
     key_exchange_signing_public_key,
 };
-use dash_sdk::platform::transition::asset_lock_submission::highest_cl_height_retry_fee_increase;
 use dash_sdk::Sdk;
 use dashcore::OutPoint;
 use dpp::data_contracts::SystemDataContract;
@@ -35,6 +34,7 @@ use key_wallet::Network;
 use zeroize::Zeroizing;
 
 use crate::error::PlatformWalletError;
+use crate::outbox::policy::highest_attempt_fee_increase;
 use crate::util::now_ms;
 use crate::wallet::core::WalletGeneration;
 use crate::wallet::identity::crypto::{identity_key_derivation, takes_a_derivation_breadcrumb};
@@ -302,7 +302,7 @@ pub struct NewIdentityKeys {
     pub network_version: u32,
     /// The credits an asset lock funding an identity create with these keys must hold, by the
     /// estimate at `network_version` (`IdentityCreateTransition::estimated_funding_for_keys`):
-    /// the processing floor, with room for the SDK's retries, or the fee, whichever is larger.
+    /// the processing floor, with room for further attempts, or the fee, whichever is larger.
     pub funding_minimum_credits: Credits,
 }
 
@@ -578,27 +578,32 @@ pub(crate) fn funding_minimum_for(
 }
 
 /// The credits a new asset lock must hold to fund an identity create with `keys`, submitted with
-/// `user_fee_increase`, at `network_version`: [`identity_funding_minimum`], and never less than the
-/// processing floor of the last ChainLock retry. Each retry raises the fee increase by a percent
-/// ([`highest_cl_height_retry_fee_increase`]), and the floor with it from protocol version 16. The
-/// margin of the estimate covers what the retries add to the fee itself.
+/// `user_fee_increase`, at `network_version`: the estimate of [`identity_funding_minimum`], and
+/// never less than the processing floor of the last attempt its pending operation may make. Each
+/// attempt after the first raises the fee increase by a percent ([`highest_attempt_fee_increase`]),
+/// and the floor with it from protocol version 16. The margin of the estimate covers what the
+/// attempts add to the fee itself.
 pub(crate) fn new_lock_funding_minimum<'a>(
     keys: impl IntoIterator<Item = &'a IdentityPublicKey>,
     network_version: u32,
     user_fee_increase: UserFeeIncrease,
 ) -> WalletResult<Credits> {
+    let platform_version = known_network_version(network_version)?;
     let keys: Vec<&IdentityPublicKey> = keys.into_iter().collect();
-    let floor_of_the_last_retry = IdentityCreateTransition::from(IdentityCreateTransitionV0 {
+    let floor_of_the_last_attempt = IdentityCreateTransition::from(IdentityCreateTransitionV0 {
         public_keys: keys.iter().copied().map(Into::into).collect(),
-        user_fee_increase: highest_cl_height_retry_fee_increase(user_fee_increase),
+        user_fee_increase: highest_attempt_fee_increase(user_fee_increase),
         ..Default::default()
     })
-    .calculate_min_required_fee_with_user_fee_increase(known_network_version(network_version)?)
+    .calculate_min_required_fee_with_user_fee_increase(platform_version)
     .map_err(funding_estimate_error)?;
-    Ok(
-        identity_funding_minimum(keys, network_version, user_fee_increase)?
-            .max(floor_of_the_last_retry),
+    let estimate = IdentityCreateTransition::estimated_funding_for_keys(
+        keys,
+        user_fee_increase,
+        platform_version,
     )
+    .map_err(funding_estimate_error)?;
+    Ok(estimate.max(floor_of_the_last_attempt))
 }
 
 /// The estimate of the credits an asset lock funding an identity create with `keys`, submitted

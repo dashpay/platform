@@ -618,9 +618,7 @@ impl PlatformAddressWallet {
         validate_funding_structure(&addresses, &fee_strategy, self.sdk.version())
             .map_err(|error| funding.refused_before_funding(error))?;
 
-        let user_fee_increase = settings
-            .and_then(|settings| settings.user_fee_increase)
-            .unwrap_or_default();
+        let user_fee_increase = PutSettings::effective_user_fee_increase(settings.as_ref());
         let funding = enforce_asset_lock_amount_covers_address_funding_floor(
             funding,
             &addresses,

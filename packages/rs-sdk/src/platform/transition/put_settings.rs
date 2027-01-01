@@ -29,6 +29,13 @@ pub struct PutSettings {
 }
 
 impl PutSettings {
+    /// The fee increase a transition is signed with at these settings: none unless one is set.
+    pub fn effective_user_fee_increase(settings: Option<&Self>) -> UserFeeIncrease {
+        settings
+            .and_then(|settings| settings.user_fee_increase)
+            .unwrap_or_default()
+    }
+
     /// Whether a wait with these settings asks for the state before the transition's block,
     /// where the network proves it.
     pub(crate) fn asks_state_before_block(settings: Option<&Self>) -> bool {

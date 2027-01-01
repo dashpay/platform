@@ -1,4 +1,5 @@
 use super::*;
+use crate::outbox::policy::{highest_attempt_fee_increase, MAX_ATTEMPTS};
 use crate::test_support::signing::wallet_with_signing_keys_on;
 use crate::test_support::RecordingPersister;
 use crate::write_evidence::test_waits::full_wait;
@@ -16,6 +17,8 @@ use crate::{
 
 use dashcore::{BlockHash, InstantLock, Txid};
 use dpp::identity::state_transition::asset_lock_proof::InstantAssetLockProof;
+use dpp::state_transition::identity_create_transition::v0::IdentityCreateTransitionV0;
+use dpp::state_transition::StateTransitionEstimatedFeeValidation;
 use key_wallet::managed_account::transaction_record::{TransactionDirection, TransactionRecord};
 use key_wallet::transaction_checking::TransactionType;
 
@@ -1045,9 +1048,9 @@ fn should_hold_a_lock_to_the_minimum_its_fee_increase_raises() {
     };
     let default_minimum = minimum_at(0);
     // The estimate is the processing floor at such an increase, and a new lock also has room for
-    // the 14 percent the retries may add to it.
+    // what further attempts add to it.
     let resumed_minimum = minimum_at(INCREASE);
-    let raised_minimum = minimum_at(INCREASE + 14);
+    let raised_minimum = minimum_at(highest_attempt_fee_increase(INCREASE));
     assert!(raised_minimum > resumed_minimum && resumed_minimum > default_minimum);
 
     let refused = refuse_funding_below_the_keys_minimum(
@@ -1114,12 +1117,29 @@ fn should_hold_a_lock_to_the_minimum_its_fee_increase_raises() {
 }
 
 /// The processing floor of a create with secp256k1 keys is above its fee, so a lock of the
-/// smallest size has to leave room for what a ChainLock retry adds to the floor.
+/// smallest size has to leave room for what every attempt its operation may make adds to the floor.
 #[test]
-fn should_leave_room_for_the_retries_in_a_new_lock_for_classical_keys() {
+fn should_leave_room_for_every_attempt_in_a_new_lock_for_classical_keys() {
     let keys = crate::classical_new_identity_keys(&[0x5A; 64], Network::Testnet, 0, 4).unwrap();
     let keys: Vec<IdentityPublicKey> = keys.into_iter().map(|key| key.key).collect();
-    for (version, new_lock) in [(15, 228_000), (16, 259_920)] {
+    let attempts = MAX_ATTEMPTS as UserFeeIncrease;
+    let floor_of_attempt = |attempt: UserFeeIncrease, version| {
+        IdentityCreateTransition::from(IdentityCreateTransitionV0 {
+            public_keys: keys.iter().map(Into::into).collect(),
+            user_fee_increase: attempt,
+            ..Default::default()
+        })
+        .calculate_min_required_fee_with_user_fee_increase(PlatformVersion::get(version).unwrap())
+        .unwrap()
+        .div_ceil(CREDITS_PER_DUFF)
+    };
+    for version in [15, 16] {
+        // The attempts are signed with increases of 0, 1, 2 and so on.
+        let new_lock = (0..attempts)
+            .map(|attempt| floor_of_attempt(attempt, version))
+            .max()
+            .unwrap();
+        assert_eq!(new_lock > 228_000, version == 16);
         let from_wallet = |amount_duffs| AssetLockFunding::FromWalletBalance {
             amount_duffs,
             account_index: 0,

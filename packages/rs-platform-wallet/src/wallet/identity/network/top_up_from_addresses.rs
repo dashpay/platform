@@ -57,7 +57,10 @@ mod external_identity_tests;
 /// of inputs a selection may have: `fee_reserve`, the credits the caller names, and never
 /// less than the fee `platform_version` requires the paying input to afford for a top-up with
 /// `user_fee_increase` (`calculate_min_required_fee_with_user_fee_increase`, the version's own
-/// rule), below which the network refuses the top-up outright.
+/// rule), below which the network refuses the top-up outright. The newest version this build knows
+/// counts beside `platform_version`, the SDK's: an SDK pinned to an older one, or not told of the
+/// upgrade yet, can meet a network that raises its minimum by the increase, as it does from
+/// protocol version 16.
 ///
 /// The caller names the reserve because nothing here can work the fee out: Drive charges the
 /// paying input what it meters for the operations it runs, storage included, which the
@@ -82,7 +85,7 @@ pub(crate) fn top_up_fee_for_inputs(
     let max_inputs = usize::from(platform_version.dpp.state_transitions.max_address_inputs);
     let fees: Vec<Credits> = (0..=max_inputs)
         .map(|input_count| {
-            let floor = IdentityTopUpFromAddressesTransition::from(
+            let top_up = IdentityTopUpFromAddressesTransition::from(
                 IdentityTopUpFromAddressesTransitionV0 {
                     inputs: (0..input_count)
                         .map(|index| (placeholder(index), (0, 0)))
@@ -90,9 +93,15 @@ pub(crate) fn top_up_fee_for_inputs(
                     user_fee_increase,
                     ..Default::default()
                 },
-            )
-            .calculate_min_required_fee_with_user_fee_increase(platform_version);
-            floor.map_or(Credits::MAX, |floor| fee_reserve.max(floor))
+            );
+            [platform_version, PlatformVersion::latest()]
+                .into_iter()
+                .map(|version| {
+                    top_up
+                        .calculate_min_required_fee_with_user_fee_increase(version)
+                        .unwrap_or(Credits::MAX)
+                })
+                .fold(fee_reserve, Credits::max)
         })
         .collect();
     move |input_count| {

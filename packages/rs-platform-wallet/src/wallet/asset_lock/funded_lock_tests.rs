@@ -629,8 +629,7 @@ async fn should_refuse_a_new_lock_below_what_the_keys_need_at_the_settings_fee_i
     let public_keys: Vec<IdentityPublicKey> = keys.keys.iter().map(|key| key.key.clone()).collect();
     let raised_minimum = IdentityCreateTransition::estimated_funding_for_keys(
         &public_keys,
-        // The chosen increase and the 14 percent the SDK's retries may add.
-        2_014,
+        crate::outbox::policy::highest_attempt_fee_increase(2_000),
         PlatformVersion::latest(),
     )
     .unwrap()

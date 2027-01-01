@@ -82,9 +82,11 @@ mod tests {
         .into();
         let bytes = signed.serialize_to_bytes().unwrap().len() as u64;
         let archive = archive_fee(ArchiveBytes::legacy(bytes), pv).unwrap();
-        // The minimum of 50,500,000 credits raised by the chosen increase and by the 14 percent
-        // the retries may add. The archive fee is not raised.
-        for (user_fee_increase, floor) in [(0, 57_570_000), (100, 108_070_000)] {
+        // The minimum of 50,500,000 credits is raised by the chosen increase and by what the
+        // retries may add, the archive fee is not.
+        for user_fee_increase in [0, 100] {
+            let highest = u64::from(highest_cl_height_retry_fee_increase(user_fee_increase));
+            let floor = 50_500_000 + 505_000 * highest;
             let expected = (floor + archive).div_ceil(CREDITS_PER_DUFF);
             assert_eq!(
                 min_top_up_duffs_at(user_fee_increase, pv).unwrap(),

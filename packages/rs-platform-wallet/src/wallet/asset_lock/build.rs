@@ -123,6 +123,11 @@ struct ReleasedFundingAddress {
 pub type AssetLockBuiltObserver<'a> = dyn Fn(OutPoint) + Send + Sync + 'a;
 
 /// Amount semantics of a funded asset-lock build.
+///
+/// The builder holds a lock for an identity top-up to [`min_top_up_duffs`] without a chosen fee
+/// increase, as it is not told of one. A caller that will submit the top-up with a
+/// `user_fee_increase` passes at least the minimum of that increase, or Platform refuses the
+/// top-up after the lock is on Core.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AssetLockBuildAmount {
     /// Lock exactly this many duffs; funding UTXOs are coin-selected and
@@ -164,7 +169,8 @@ pub enum AssetLockBuildAmount {
 /// top up from it, stranding its funds. An exact amount below the minimum is
 /// refused, with or without a fee ceiling; a drain gets it as its floor, which the build enforces on the
 /// built lock's value. Other funding types pass through unchanged. The builder is not told the fee
-/// increase of the top-up; the top-up itself asks for the larger minimum of a chosen one first.
+/// increase of the top-up, so this is the minimum without a chosen one. The top-ups of
+/// [`IdentityWallet`](crate::IdentityWallet) ask for the larger minimum of a chosen one first.
 fn hold_top_up_to_minimum(
     funding_type: AssetLockFundingType,
     amount: AssetLockBuildAmount,
@@ -277,7 +283,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     ///
     /// # Arguments
     ///
-    /// * `amount_duffs` — Amount to lock in duffs.
+    /// * `amount_duffs` — Amount to lock in duffs. For a top-up with a chosen fee increase, at
+    ///   least its [`min_top_up_duffs`] (see [`AssetLockBuildAmount`]).
     /// * `account_index` — Index addressing the standard (BIP44/BIP32)
     ///   families; DashPay contact accounts span their own indices and are
     ///   pooled in regardless.
@@ -982,7 +989,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     ///
     /// ## Parameters
     ///
-    /// * `amount_duffs` — Amount to lock.
+    /// * `amount_duffs` — Amount to lock. For a top-up with a chosen fee increase, at least its
+    ///   [`min_top_up_duffs`] (see [`AssetLockBuildAmount`]).
     /// * `account_index` — Index addressing the standard (BIP44/BIP32)
     ///   families of [`ASSET_LOCK_FUNDING_SOURCES`]; DashPay contact accounts
     ///   span their own indices and are pooled in regardless.

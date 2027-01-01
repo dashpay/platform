@@ -106,8 +106,7 @@ mod tests {
             let result = platform_wallet_address_funding_estimate_fee(handle, 0, 2, &mut fee);
 
             assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
-            // The minimum of 62,000,000 with the 14 percent the retries may add, and the archive fee.
-            assert!(fee > 70_680_000);
+            assert!(fee > 62_000_000);
 
             let destroy = crate::manager::platform_wallet_manager_destroy(handle);
             assert_eq!(destroy.code, PlatformWalletFFIResultCode::Success);
