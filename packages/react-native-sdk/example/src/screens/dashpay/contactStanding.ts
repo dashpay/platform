@@ -69,7 +69,7 @@ export type ContactStanding =
   /** A request to the contact, of any kind, is on its way or may still arrive. */
   | { kind: 'unsettled'; request: UnsettledRequest }
   /** Nothing is on its way as far as the wallet has read, and it has not read everything. */
-  | { kind: 'notReadYet' }
+  | { kind: 'notReadYet'; latest: LatestContactRequests }
   /** Nothing is on its way, and everything is read. */
   | { kind: 'settled'; latest: LatestContactRequests };
 
@@ -112,7 +112,7 @@ export function standingFrom(
     return { kind: 'settled', latest };
   }
   if (latest?.rotation === 'notReadYet') {
-    return { kind: 'notReadYet' };
+    return { kind: 'notReadYet', latest };
   }
   return latest?.rotation === 'earlierUnsettled'
     ? { kind: 'unsettled', request: unsettled }
@@ -127,6 +127,22 @@ export function standingFrom(
 export const offersSubmission = ({ kind }: ContactStanding): boolean =>
   kind === 'settled' || kind === 'notReadYet';
 
+/**
+ * Whether the wallet has a request of the identity to the contact, of any kind. Also where
+ * it has not read everything yet: what it has by then, no later read takes away.
+ */
+export const hasOurRequest = (standing: ContactStanding): boolean =>
+  (standing.kind === 'settled' || standing.kind === 'notReadYet') &&
+  standing.latest.sent !== 'none';
+
+/**
+ * Whether an accept of the contact's request may be offered. Not once the wallet has one of
+ * ours to them, whichever came first and of whatever kind: the two are contacts then, and the
+ * wallet takes ours for the reply and sends nothing.
+ */
+export const offersAccept = (standing: ContactStanding): boolean =>
+  offersSubmission(standing) && !hasOurRequest(standing);
+
 /** Whether another request may follow the latest one. */
 export const offersRotation = (standing: ContactStanding): boolean =>
   standing.kind === 'settled' && standing.latest.rotation === 'possible';
@@ -137,10 +153,6 @@ export const offersRotation = (standing: ContactStanding): boolean =>
  */
 export const speaksForEarlierRequest = ({ kind }: ContactStanding): boolean =>
   kind === 'unsettled' || kind === 'restoring';
-
-/** Whether the wallet has a request of the identity to the contact. */
-export const hasOurRequest = (standing: ContactStanding): boolean =>
-  standing.kind === 'settled' && standing.latest.sent !== 'none';
 
 /** What a contact waits for. */
 export interface ContactWait {

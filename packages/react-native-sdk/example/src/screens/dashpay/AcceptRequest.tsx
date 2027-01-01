@@ -6,6 +6,9 @@
  * only after the requests were read and the request still waits: one answered
  * before is not paid for again. The reply runs in `contactRequests`, past this
  * screen. A request answered with one of the older kinds keeps its own button.
+ *
+ * Once the wallet has a request of ours to the sender, also one that an earlier
+ * start of the app sent, the page says so and offers no accept.
  */
 import React, { useState } from 'react';
 import { ActivityIndicator, View } from 'react-native';
@@ -22,7 +25,7 @@ import {
   useUntilRead,
   useWait,
 } from './ContactRequestParts';
-import { leftToSay } from './contactRequestNotices';
+import { leftToSay, oursToSay } from './contactRequestNotices';
 import type { Said } from './contactRequestNotices';
 import { errorText, nothingSent } from './contactRequestOutcomes';
 import {
@@ -52,7 +55,11 @@ import {
   REQUEST_MISSING_MESSAGE,
   sendReply,
 } from './contactRequestRuns';
-import { speaksForEarlierRequest, waitOf } from './contactStanding';
+import {
+  hasOurRequest,
+  speaksForEarlierRequest,
+  waitOf,
+} from './contactStanding';
 
 export function AcceptRequest({ pair }: { pair: ContactPair }) {
   const key = pairKey(pair);
@@ -62,11 +69,10 @@ export function AcceptRequest({ pair }: { pair: ContactPair }) {
   const requestSync = useRequestSync(pair);
   useAsksWallet(pair);
   const scope = `${pair.managerId}\n${pair.walletId}\n${key}`;
-  const [message, setMessage] = useUntilRead<Said & { isUnread?: boolean }>(
-    scope,
-    pair,
-    ({ isUnread }) => isUnread === true,
-  );
+  // `isAnswered`: it says that the contact has a request of ours.
+  const [message, setMessage] = useUntilRead<
+    Said & { isUnread?: boolean; isAnswered?: boolean }
+  >(scope, pair, ({ isUnread }) => isUnread === true);
   const [isAsking, setIsAsking] = useScoped<boolean>(scope);
   const [isChecking, setIsChecking] = useState(false);
 
@@ -108,6 +114,7 @@ export function AcceptRequest({ pair }: { pair: ContactPair }) {
         setMessage({
           text: 'This request was answered before. Nothing new was sent, and nothing was paid.',
           tone: 'plain',
+          isAnswered: true,
         });
         await contactRequestReads
           .loadRows(pair.managerId, pair.walletId, pair.identityId)
@@ -130,7 +137,7 @@ export function AcceptRequest({ pair }: { pair: ContactPair }) {
         });
       } else if (step.kind === 'go') {
         setMessage({ text: OLDER_ACCEPT_NOTE, tone: 'plain' });
-      } else if (offersOf(contactRequests.current(), key).submit) {
+      } else if (offersOf(contactRequests.current(), key).accept) {
         setIsAsking(true);
       }
     } catch (failure) {
@@ -146,15 +153,20 @@ export function AcceptRequest({ pair }: { pair: ContactPair }) {
   };
 
   const wait = isWorking ? null : waitOf(standing);
-  const left = leftToSay(ended, standing, requestSync.failure);
+  const isSentShown = running === undefined && isDelivered;
+  const hasOurs = hasOurRequest(standing);
+  const left = hasOurs
+    ? oursToSay(ended, requestSync.failure, isSentShown)
+    : leftToSay(ended, standing, requestSync.failure);
   // What the contact waits for says enough beside an accept that sent nothing.
   const answer = speaksForEarlierRequest(standing)
     ? left?.offersSync === true
       ? left
       : null
+    : hasOurs && message?.isAnswered !== true
+    ? left
     : message ?? left;
   const shown = isWorking ? null : answer;
-  const isSentShown = running === undefined && isDelivered;
   const offersSync =
     wait?.offersSync === true || (!isWorking && left?.offersSync === true);
   const { wait: waitText, view: waitView } = useWait(
@@ -173,7 +185,7 @@ export function AcceptRequest({ pair }: { pair: ContactPair }) {
           <Button
             testID="dashpay.request.accept"
             title="Accept"
-            disabled={isChecking || !offers.submit}
+            disabled={isChecking || !offers.accept}
             onPress={accept}
           />
         </Buttons>
@@ -218,7 +230,7 @@ export function AcceptRequest({ pair }: { pair: ContactPair }) {
           }}
         />
       ) : null}
-      {isAsking === true && offers.submit ? (
+      {isAsking === true && offers.accept ? (
         <AcceptQuestion
           testID="dashpay.request.keyExchange"
           contactName={contactName}

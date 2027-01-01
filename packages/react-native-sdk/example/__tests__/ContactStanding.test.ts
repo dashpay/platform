@@ -83,6 +83,8 @@ function names(held: 'public' | 'keyExchange' | 'older' | 'nothing') {
   );
 }
 
+const NOTHING = { submit: false, accept: false, rotation: false };
+
 const ask = () => contactRequests.ask(pair);
 const state = () => contactRequests.current();
 const offers = () => offersOf(state(), KEY);
@@ -161,19 +163,23 @@ describe('the controls', () => {
       for (const sent of SENTS) {
         answers(rotation, sent);
         await ask();
-        expect(offers()).toStrictEqual({ submit, rotation: rotates });
+        expect(offers()).toStrictEqual({
+          submit,
+          // The wallet takes one of ours of any kind for the reply, and sends nothing.
+          accept: submit && sent === 'none',
+          rotation: rotates,
+        });
       }
     },
   );
 
   test('should offer nothing where the wallet was not asked, or could not say', async () => {
-    const nothing = { submit: false, rotation: false };
     expect(standing().kind).toBe('notAsked');
-    expect(offers()).toStrictEqual(nothing);
+    expect(offers()).toStrictEqual(NOTHING);
     nativeModule.latestContactRequests.mockRejectedValue(new Error('closed'));
     await ask();
     expect(standing().kind).toBe('unknown');
-    expect(offers()).toStrictEqual(nothing);
+    expect(offers()).toStrictEqual(NOTHING);
   });
 
   test('should offer nothing while a call runs, and say only that', async () => {
@@ -184,7 +190,7 @@ describe('the controls', () => {
       () => new Promise(() => undefined),
     );
     await ask();
-    expect(offers()).toStrictEqual({ submit: false, rotation: false });
+    expect(offers()).toStrictEqual(NOTHING);
     expect(page()).toMatchObject({ kind: 'running', offersSync: false });
     await expect(
       contactRequests.unlessBusy(pair, async () => 'made'),
@@ -311,14 +317,18 @@ describe('the sentence beside them', () => {
         tone: 'waiting',
         offersSync: true,
       });
-      expect(offers()).toStrictEqual({ submit: false, rotation: false });
+      expect(offers()).toStrictEqual(NOTHING);
 
       // The wallet can keep a hold for a payment that never landed.
       answers('possible', 'keyExchange');
       await ask();
       expect(waitOf(standing())).toBeNull();
       expect(page().text).toBeNull();
-      expect(offers()).toStrictEqual({ submit: true, rotation: true });
+      expect(offers()).toStrictEqual({
+        submit: true,
+        accept: false,
+        rotation: true,
+      });
     },
   );
 
@@ -356,7 +366,7 @@ describe('the sentence beside them', () => {
       isRestored(false, 'disk full');
       await ask();
       expect(waitOf(standing())?.text).toBe(restoreFailedMessage('disk full'));
-      expect(offers()).toStrictEqual({ submit: false, rotation: false });
+      expect(offers()).toStrictEqual(NOTHING);
       // The wallet refuses such a call itself, and tries again to restore them.
       await expect(
         contactRequests.unlessBusy(pair, async () => 'made'),
@@ -441,7 +451,7 @@ describe('how the last call ended', () => {
           expect(isUnsettled(ended)).toBe(true);
           const { text } = ended.end as { text: string };
           expect(beside()).toMatchObject({ text, tone: 'waiting' });
-          expect(offers()).toStrictEqual({ submit: false, rotation: false });
+          expect(offers()).toStrictEqual(NOTHING);
 
           answers(rotation, sent);
           await ask();

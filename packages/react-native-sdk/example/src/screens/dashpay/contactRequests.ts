@@ -36,6 +36,7 @@ import type { ContactRequestOutcome } from './contactRequestOutcomes';
 import type { ContactPair, RouteRead } from './contactRequestRoutes';
 import {
   askWallet,
+  offersAccept,
   offersRotation,
   offersSubmission,
   standingFrom,
@@ -282,8 +283,10 @@ function settledBy(
 }
 
 export interface RequestOffers {
-  /** A first request or an accept. */
+  /** A first request, or a reply that was agreed to. It finds one of ours and pays nothing then. */
   submit: boolean;
+  /** To accept the contact's request. */
+  accept: boolean;
   rotation: boolean;
 }
 
@@ -299,6 +302,7 @@ export function offersOf(
   const isIdle = current.running[key] === undefined;
   return {
     submit: isIdle && offersSubmission(standing),
+    accept: isIdle && offersAccept(standing),
     rotation: isIdle && offersRotation(standing),
   };
 }

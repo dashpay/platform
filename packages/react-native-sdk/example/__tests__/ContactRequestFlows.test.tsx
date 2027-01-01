@@ -45,7 +45,13 @@ const OURS = '11'.repeat(32);
 const BOB = '22'.repeat(32);
 /** The first 12 characters of Bob's base58 id. */
 const NAME = '3JF3sEqM796h…';
-const KEY = pairKey({ walletId: 'w', identityId: OURS, contactId: BOB });
+const PAIR = {
+  managerId: 'm',
+  walletId: 'w',
+  identityId: OURS,
+  contactId: BOB,
+};
+const KEY = pairKey(PAIR);
 
 const COMPLETE = {
   newRequestCount: 0,
@@ -214,6 +220,17 @@ function requestWaits() {
     established: [],
   });
 }
+
+/** The wallet has a request each way. */
+function isContact() {
+  nativeModule.contactLists.mockResolvedValue({
+    incoming: [],
+    outgoing: [],
+    established: [BOB],
+  });
+}
+
+const HAS_OURS = 'This contact already has a request from you.';
 
 beforeEach(async () => {
   resetNativeModule();
@@ -3766,6 +3783,129 @@ describe('after a restart', () => {
       expect(isOff('dashpay.request.accept')).toBe(true);
     },
   );
+
+  test('should say on the page of their request that ours was sent, once a sync read it back', async () => {
+    heldThroughKeyExchange();
+    requestWaits();
+    await openRequest();
+    expect(text('dashpay.request.message')).toContain('still settling');
+
+    nativeModule.privatePairHeld.mockResolvedValue(false);
+    nativeModule.keyExchangeRequestPending.mockResolvedValue(false);
+    isContact();
+    latestRequest('keyExchange');
+    await press('dashpay.request.syncPrivate');
+    expect(text('dashpay.request.message')).toBe(HAS_OURS);
+    expect(colourOf('dashpay.request.message')).toBe('text');
+    expect(isOff('dashpay.request.accept')).toBe(true);
+    expect(isShown('dashpay.request.syncPrivate')).toBe(false);
+    expect(accepts()).toHaveLength(0);
+  });
+});
+
+describe('the page of their request, where the wallet has one of ours', () => {
+  // The two are contacts then, whichever request came first, and an accept sends nothing.
+  test.each([
+    [
+      'our reply, or our first one that crossed theirs',
+      'keyExchange',
+      'possible',
+    ],
+    ['the last one that could be sent', 'keyExchange', 'referencesUsedUp'],
+    [
+      'one of an older kind, before theirs of any kind',
+      'olderType',
+      'nothingToFollow',
+    ],
+    ['one it knows before it read everything', 'keyExchange', 'notReadYet'],
+    [
+      'an older one it knows before it read everything',
+      'olderType',
+      'notReadYet',
+    ],
+  ] as const)(
+    'should say so and offer no accept: %s',
+    async (_what, sent, rotation) => {
+      isContact();
+      latestRequest(sent, rotation);
+      await openRequest();
+      expect(text('dashpay.request.message')).toBe(HAS_OURS);
+      expect(isOff('dashpay.request.accept')).toBe(true);
+    },
+  );
+
+  test.each([
+    ['sent nothing', rejection(6, 'notSent', 'connection refused')],
+    ['did not arrive and can be sent again', rejection(18, 'maybeSent')],
+  ])(
+    'should say so in place of a text that the last reply %s',
+    async (_what, error) => {
+      requestWaits();
+      nativeModule.acceptContactRequestThroughKeyExchange.mockRejectedValue(
+        error,
+      );
+      await openRequest();
+      await press('dashpay.request.accept');
+      await press('dashpay.request.keyExchange.accept');
+
+      // Another device sent one of an older kind.
+      latestRequest('olderType');
+      await settle(() => contactRequests.ask(PAIR));
+      expect(text('dashpay.request.message')).toBe(HAS_OURS);
+      expect(isOff('dashpay.request.accept')).toBe(true);
+    },
+  );
+
+  test('should say so on Add contact too before everything is read, where a send stays on', async () => {
+    latestRequest('keyExchange', 'notReadYet');
+    await openAddContact();
+    expect(text('dashpay.addContact.arrived')).toBe(HAS_OURS);
+    expect(isOff('dashpay.addContact.send')).toBe(false);
+  });
+
+  test('should take back the question once ours is known', async () => {
+    requestWaits();
+    await openRequest();
+    await press('dashpay.request.accept');
+    expect(isShown('dashpay.request.keyExchange.accept')).toBe(true);
+
+    latestRequest('keyExchange');
+    await settle(() => contactRequests.ask(PAIR));
+    expect(isShown('dashpay.request.keyExchange.accept')).toBe(false);
+    expect(text('dashpay.request.message')).toBe(HAS_OURS);
+  });
+
+  test('should say what became of a reply of this start by its name, and only once', async () => {
+    requestWaits();
+    nativeModule.acceptContactRequestThroughKeyExchange.mockImplementation(
+      async () => {
+        latestRequest('keyExchange');
+      },
+    );
+    await openRequest();
+    await press('dashpay.request.accept');
+    await press('dashpay.request.keyExchange.accept');
+    expect(text('dashpay.request.sent')).toBe(
+      `Your private reply to ${NAME} was sent.`,
+    );
+    expect(isShown('dashpay.request.message')).toBe(false);
+    expect(isOff('dashpay.request.accept')).toBe(true);
+  });
+
+  test('should keep what the last sync left below it', async () => {
+    isUnsettled();
+    await openRequest();
+    latestRequest('keyExchange');
+    nativeModule.syncKeyExchangeContactRequests.mockRejectedValue(
+      rejection(6, 'notSent', 'no node answered'),
+    );
+    await press('dashpay.request.syncPrivate');
+    expect(text('dashpay.request.message')).toMatch(
+      new RegExp(`^${HAS_OURS}\\n[^]*no node answered`),
+    );
+    expect(isShown('dashpay.request.syncPrivate')).toBe(true);
+    expect(isOff('dashpay.request.accept')).toBe(true);
+  });
 });
 
 /** Whether the contact's page has the section, by its title. Another section names it in its note. */
