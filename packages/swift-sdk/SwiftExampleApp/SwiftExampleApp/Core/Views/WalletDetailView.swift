@@ -321,6 +321,26 @@ struct WalletDetailView: View {
                     .onChange(of: walletManager.lastResolvedPendingOperation) { _, _ in
                         readOpenPendingOperations()
                     }
+
+                    // Coin Locks row: which coins no send may spend.
+                    NavigationLink(value: CoinLocksRoute(walletId: wallet.walletId)) {
+                        HStack {
+                            Label("Coin Locks", systemImage: "lock")
+                                .font(.subheadline)
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                        .padding(.horizontal)
+                        .padding(.vertical, 12)
+                        .background(Color(UIColor.secondarySystemBackground))
+                        .cornerRadius(10)
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.horizontal)
+                    .padding(.top, 8)
+                    .accessibilityIdentifier("walletDetail.coinLocksLink")
                 }
 
                 Divider()
