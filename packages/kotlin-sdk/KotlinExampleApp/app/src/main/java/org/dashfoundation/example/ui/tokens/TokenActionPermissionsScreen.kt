@@ -95,6 +95,9 @@ fun TokenActionPermissionsScreen(
     val contract by (contractFlow
         ?: remember { kotlinx.coroutines.flow.flowOf<DataContractEntity?>(null) })
         .collectEachAsStateWithLifecycle(initialValue = null)
+    val minimumPoolNotesRules = remember(contract?.serializedContract, token?.position) {
+        GroupActionRuleEvaluator.minimumPoolNotesRules(contract, token?.position)
+    }
 
     // Identity candidates: wallet-owned on the contract's network
     // (falls back to any wallet-owned when the contract isn't loaded —
@@ -243,7 +246,7 @@ fun TokenActionPermissionsScreen(
 
             val identity = resolvedIdentity
             if (identity != null &&
-                GroupActionRuleEvaluator.relevantGroupPositions(currentToken).isNotEmpty()
+                GroupActionRuleEvaluator.relevantGroupPositions(currentToken, minimumPoolNotesRules).isNotEmpty()
             ) {
                 FormSection {
                     ListItem(

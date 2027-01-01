@@ -1,9 +1,12 @@
 package org.dashfoundation.example.services.tokens
 
+import kotlinx.serialization.json.JsonObject
+import org.dashfoundation.dashsdk.persistence.entities.DataContractEntity
 import org.dashfoundation.dashsdk.persistence.tokens.ChangeControlRules
 import org.dashfoundation.dashsdk.persistence.tokens.TokenDistributionChangeRules
 import org.dashfoundation.dashsdk.persistence.tokens.AuthorizedActionTakers
 import org.dashfoundation.dashsdk.persistence.entities.TokenEntity
+import org.dashfoundation.example.util.LenientJson
 
 /**
  * Group-gating inference for token action forms — the Kotlin port of
@@ -73,10 +76,11 @@ object GroupActionRuleEvaluator {
      * deduped in first-hit order — port of
      * `TokenGroupRuleResolver.relevantGroupPositions(for:)`. Drives both
      * the "Pending Group Actions" section visibility and the per-position
-     * discovery loop.
+     * discovery loop. [minimumPoolNotesRules] is the one rule the token's row
+     * does not hold; read it with the function of that name.
      */
-    fun relevantGroupPositions(token: TokenEntity): List<Int> {
-        val rules = groupCapableRules(token).filterNotNull()
+    fun relevantGroupPositions(token: TokenEntity, minimumPoolNotesRules: ChangeControlRules?): List<Int> {
+        val rules = groupCapableRules(token).plus(minimumPoolNotesRules).filterNotNull()
         // Who may act first, then who may change a rule: a change of the rule
         // itself is a configuration update its administrators propose.
         val takers = rules.map { it.authorizedToMakeChange } + rules.map { it.adminActionTakers } +
@@ -85,7 +89,21 @@ object GroupActionRuleEvaluator {
     }
 
     /**
-     * Every rule under which a group can hold an open proposal that this app
+     * Who may change the fewest notes the shielded pool of the token at
+     * [position] must hold, from the stored [contract]. Null when the
+     * contract does not state it, which means no one may.
+     */
+    fun minimumPoolNotesRules(contract: DataContractEntity?, position: Int?): ChangeControlRules? {
+        if (contract == null || position == null) return null
+        return runCatching {
+            val root = LenientJson.parseToJsonElement(contract.serializedContract.decodeToString()) as? JsonObject
+            val token = (root?.get("tokens") as? JsonObject)?.get("$position") as? JsonObject
+            (token?.get("minimumPoolNotesForOutgoingChangeRules") as? JsonObject)?.let(ChangeControlRules::parse)
+        }.getOrNull()
+    }
+
+    /**
+     * Every rule in the token's row under which a group can hold an open proposal that this app
      * shows: the token actions it proposes itself, and the configuration
      * updates it co-signs, which another app may have proposed. Wider than
      * Swift's `TokenGroupRuleResolver.groupCapableRules`.

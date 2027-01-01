@@ -67,7 +67,12 @@ fun PendingGroupActionsScreen(
     val token = context?.token
     val wallet = context?.wallet
 
-    LaunchedEffect(token?.id?.contentHashCode(), wallet, reloadKey) {
+    val contract = context?.contract
+    val minimumPoolNotesRules = remember(contract?.serializedContract, token?.position) {
+        GroupActionRuleEvaluator.minimumPoolNotesRules(contract, token?.position)
+    }
+
+    LaunchedEffect(token?.id?.contentHashCode(), wallet, reloadKey, minimumPoolNotesRules) {
         val currentToken = token ?: return@LaunchedEffect
         if (wallet == null) {
             loadError = "Wallet not loaded"
@@ -76,7 +81,7 @@ fun PendingGroupActionsScreen(
         isLoading = true
         loadError = null
         try {
-            val positions = GroupActionRuleEvaluator.relevantGroupPositions(currentToken)
+            val positions = GroupActionRuleEvaluator.relevantGroupPositions(currentToken, minimumPoolNotesRules)
             val collected = ArrayList<Pair<Int, GroupActionProposal>>()
             for (position in positions) {
                 val json = wallet.groups.pendingActions(
