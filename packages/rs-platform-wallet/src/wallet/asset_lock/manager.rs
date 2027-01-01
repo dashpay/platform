@@ -60,6 +60,10 @@ pub(super) struct AssetLockOperations {
     /// Locks a refusal has named since they were built: the ones the user can agree to pay beside.
     /// In memory only, as the agreement is.
     pub(super) refused_beside: std::sync::Mutex<BTreeSet<OutPoint>>,
+    /// Locks a node reported used when this wallet submitted them, without a proof. Their rows are
+    /// [`RecoveredFromChain`](super::AssetLockStatus::RecoveredFromChain) since, as those of locks
+    /// rebuilt from the chain are, and nothing stored tells the two apart. In memory only.
+    pub(super) reported_used: std::sync::Mutex<BTreeSet<OutPoint>>,
     pub(super) drain_operations:
         Arc<std::sync::Mutex<BTreeMap<[u8; 16], Arc<super::AssetLockOperationContext>>>>,
     /// Outpoints whose resume gave up on the broadcast transport and now has a readiness-deferred

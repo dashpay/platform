@@ -542,8 +542,9 @@ pub enum PlatformWalletError {
     /// A new identity registration or top-up was refused because the check before it found earlier
     /// asset locks of this wallet for the same purpose used on Platform, which the wallet had not
     /// known. The payment they were built for has most likely gone through, and the user may be
-    /// repeating it without knowing. Nothing was built, signed or sent. A lock recovered from the
-    /// chain is not told of: it is a past payment of a restored wallet, or one of another device.
+    /// repeating it without knowing. Nothing was built, signed or sent. A lock the wallet
+    /// knows only from the chain is not told of: it is a past payment of a restored wallet, or one
+    /// of another device.
     ///
     /// What the earlier payment did is in the wallet by now where it could be read: the identity a
     /// registration created, the balance of the identity a top-up pays. The refusal is made once:
