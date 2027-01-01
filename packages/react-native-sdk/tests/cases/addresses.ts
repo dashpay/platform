@@ -86,6 +86,18 @@ export const cases: ForwardCase[] = [
 
   // Withdrawals to Core
   forward('defaultWithdrawalCoreFeePerByte', [], 'defaultWithdrawalCoreFeePerByte', [], 1),
+  forward('withdrawalPayout', [M, '28360000'], 'withdrawalPayout', [M, '28360000', null], {
+    coreFee: '27360000',
+    payout: '1000000',
+  }),
+  forward(
+    'withdrawalPayout',
+    [M, '27000000', 144],
+    'withdrawalPayout',
+    [M, '27000000', 144],
+    { coreFee: '27360000', payout: '0' },
+    'an amount that does not cover the Core fee',
+  ),
   forward('nextCoreReceiveAddress', [M, W, 0], 'nextCoreReceiveAddress', [M, W, 0], 'yAddress'),
   forward('preflightPlatformWithdrawal', [M, W, 0, 1], 'preflightPlatformWithdrawal', [M, W, 0, 1], preflight),
   forward(

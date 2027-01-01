@@ -189,6 +189,27 @@ public final class DashSdkAddressesImpl: NSObject, Sendable {
         }
     }
 
+    @objc(withdrawalPayout:amountCredits:coreFeePerByte:resolve:reject:)
+    public func withdrawalPayout(
+        _ managerId: Any?, amountCredits: Any?, coreFeePerByte: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            (manager: try DashSdkArguments.string(managerId, "managerId"),
+             amount: try Args.uint64(amountCredits, "amountCredits"),
+             fee: try DashSdkArguments.optionalNumber(coreFeePerByte, "coreFeePerByte"))
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let payout = try DashSdkCalls.entry(input.manager).manager.withdrawalPayout(
+                ofAmount: input.amount,
+                coreFeePerByte: input.fee ?? WithdrawalFees.defaultCoreFeePerByte)
+            return [
+                "coreFee": DashSdkMarshal.decimal(payout.coreFee),
+                "payout": DashSdkMarshal.decimal(payout.payout),
+            ]
+        }
+    }
+
     @objc(nextCoreReceiveAddress:walletId:accountIndex:resolve:reject:)
     public func nextCoreReceiveAddress(
         _ managerId: Any?, walletId: Any?, accountIndex: Any?,

@@ -1,7 +1,8 @@
 /**
  * Withdraw an identity's credits to a Core address, and list its
  * withdrawals, as the reference apps' withdraw and withdrawals screens.
- * Neither app offers a fee rate for an identity withdrawal.
+ * Neither app offers a fee rate for an identity withdrawal. The Core fee and
+ * what arrives show under the amount and follow it.
  */
 import React, { useState } from 'react';
 import {
@@ -16,6 +17,7 @@ import type { ScreenProps } from '../../navigation/types';
 import { useSession } from '../../session';
 import { shortId } from './format';
 import { RowList } from './rows';
+import { CORE_FEE_NOTE, submittedText, useWithdrawalPayout, WithdrawalPayoutRows } from './withdrawalPayout';
 
 export function WithdrawScreen({ params }: ScreenProps) {
   const session = useSession();
@@ -25,6 +27,7 @@ export function WithdrawScreen({ params }: ScreenProps) {
   const [amount, setAmount] = useState('');
   const [toAddress, setToAddress] = useState('');
   const [rows, setRows] = useState<IdentityWithdrawal[]>([]);
+  const payout = useWithdrawalPayout(managerId, amount);
 
   return (
     <>
@@ -34,10 +37,12 @@ export function WithdrawScreen({ params }: ScreenProps) {
 
       <Action
         call="withdrawCredits"
-        note="Uses managerId, walletId and identityId."
+        note={`Uses managerId, walletId and identityId. ${CORE_FEE_NOTE}`}
         run={() => withdrawCredits(managerId, walletId, { identityId, amount, toAddress })}
+        noteOf={() => (payout === null ? null : submittedText(amount, payout))}
       >
         <TextField testID="withdrawCredits-amount-input" label="amount (credits)" value={amount} onChangeText={setAmount} />
+        <WithdrawalPayoutRows payout={payout} prefix="withdrawCredits-" />
         <TextField testID="withdrawCredits-toAddress-input" label="toAddress (Core)" value={toAddress} onChangeText={setToAddress} />
       </Action>
 
@@ -45,6 +50,7 @@ export function WithdrawScreen({ params }: ScreenProps) {
         call="withdrawCreditsWithWaitResult"
         note="The same withdrawal with the fields above, returning the evidence of its wait alone (the withdrawal returns nothing). It is a withdrawal of its own: press one of the two."
         run={() => withdrawCreditsWithWaitResult(managerId, walletId, { identityId, amount, toAddress })}
+        noteOf={() => (payout === null ? null : submittedText(amount, payout))}
       />
 
       <Action

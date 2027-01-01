@@ -10,6 +10,7 @@ import org.dashfoundation.dashsdk.wallet.MasternodeKeyVerification
 import org.dashfoundation.dashsdk.wallet.MasternodeLocateResult
 import org.dashfoundation.dashsdk.wallet.PlatformMasternode
 import org.dashfoundation.dashsdk.wallet.PlatformWalletManager
+import org.dashfoundation.dashsdk.wallet.WithdrawalPayout
 import org.dashfoundation.dashsdk.wallet.identityWithdrawalAmounts
 import org.dashfoundation.dashsdk.wallet.locateMasternode
 import org.dashfoundation.dashsdk.wallet.refreshTrackedMasternode
@@ -20,6 +21,7 @@ import org.dashfoundation.dashsdk.wallet.trackedMasternodes
 import org.dashfoundation.dashsdk.wallet.trackedMasternodesAreDurable
 import org.dashfoundation.dashsdk.wallet.untrackMasternode
 import org.dashfoundation.dashsdk.wallet.verifyMasternodeKey
+import org.dashfoundation.dashsdk.wallet.withdrawalPayout
 import org.dashfoundation.example.util.Base58
 import org.dashfoundation.example.util.KeyLimitsFormatting
 import org.dashfoundation.example.util.PaymentFailure
@@ -56,6 +58,9 @@ internal interface TrackedMasternodeCalls {
 
     /** What Rust says a withdrawal from a balance of [balance] credits may be. */
     suspend fun withdrawalAmounts(balance: Long): IdentityWithdrawalAmounts
+
+    /** The Core fee of a withdrawal of [amount] credits and what arrives. */
+    suspend fun withdrawalPayout(amount: Long): WithdrawalPayout
 
     suspend fun withdraw(
         proTxHash: ByteArray,
@@ -98,6 +103,8 @@ internal class ManagerTrackedMasternodeCalls(private val manager: PlatformWallet
 
     override suspend fun withdrawalAmounts(balance: Long): IdentityWithdrawalAmounts =
         manager.identityWithdrawalAmounts(balance)
+
+    override suspend fun withdrawalPayout(amount: Long): WithdrawalPayout = manager.withdrawalPayout(amount)
 
     override suspend fun withdraw(
         proTxHash: ByteArray,

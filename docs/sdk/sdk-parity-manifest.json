@@ -361,6 +361,7 @@
     "platform_wallet_masternode_capabilities": "packages/rs-platform-wallet-ffi/src/tracked_masternode.rs",
     "platform_wallet_manager_tracked_masternode_withdraw": "packages/rs-platform-wallet-ffi/src/tracked_masternode.rs",
     "platform_wallet_manager_identity_withdrawal_amounts": "packages/rs-platform-wallet-ffi/src/identity_withdrawal.rs",
+    "platform_wallet_manager_withdrawal_payout": "packages/rs-platform-wallet-ffi/src/identity_withdrawal.rs",
     "platform_wallet_manager_locate_masternode": "packages/rs-platform-wallet-ffi/src/masternode_locator.rs",
     "platform_wallet_manager_free_masternode_matches": "packages/rs-platform-wallet-ffi/src/masternode_locator.rs",
     "platform_wallet_manager_masternode_verify_key": "packages/rs-platform-wallet-ffi/src/masternode_locator.rs"
@@ -7767,6 +7768,85 @@
           "kind": "manual",
           "file": "packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md",
           "id": "ID-20",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "identity.withdrawal_payout",
+      "title": "The Core fee of a withdrawal and what arrives on Core, named before it is sent",
+      "area": "example_app",
+      "shared_apis": [
+        "platform_wallet_manager_withdrawal_payout"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "supported",
+          "example_app": "partial",
+          "restart": "not_applicable",
+          "reason": "PlatformWalletManager.withdrawalPayout(ofAmount:coreFeePerByte:) wraps the call. WithdrawCreditsView, the two masternode withdrawal sheets, WithdrawPlatformAddressView and the send screen's withdrawal from the private balance show both amounts under the amount, and the result of each but the Platform address one names them. Partial because the screens were compiled but not run on a simulator or device. Nothing is stored."
+        },
+        "kotlin": {
+          "sdk": "supported",
+          "example_app": "partial",
+          "restart": "not_applicable",
+          "reason": "PlatformWalletManager.withdrawalPayout marshals one JNI export (WalletManagerNative.withdrawalPayout). WithdrawCreditsScreen, the tracked masternode's withdrawal sheet, WithdrawPlatformAddressScreen and the send screen's withdrawal from the private balance show both amounts under the amount, and the result of each but the Platform address one names them. Partial because the screens were not run on an emulator. Nothing is stored."
+        }
+      },
+      "verification": [
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-dpp/src/withdrawal/mod.rs",
+          "id": "should_pay_out_what_an_amount_leaves_after_the_core_fee",
+          "command": "cargo test -p dpp --all-features --lib withdrawal::",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/identity_withdrawal.rs",
+          "id": "should_hand_over_the_core_fee_and_what_arrives",
+          "command": "cargo test -p platform-wallet-ffi --lib identity_withdrawal",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftExampleApp/SwiftExampleAppTests/WithdrawalPayoutTextTests.swift",
+          "id": "testShouldNameBothAmountsOfTheSmallestWithdrawal",
+          "command": "xcodebuild test -project packages/swift-sdk/SwiftExampleApp/SwiftExampleApp.xcodeproj -scheme SwiftExampleApp -only-testing:SwiftExampleAppTests/WithdrawalPayoutTextTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "ID-10",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/ui/components/WithdrawalPayoutTextTest.kt",
+          "id": "should name both amounts of the smallest withdrawal",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest --tests '*WithdrawalPayoutTextTest*'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "device",
+          "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/FfiSmokeTest.kt",
+          "id": "shouldBindTheWithdrawalPayoutAndRejectInvalidInput",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "manual",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md",
+          "id": "ID-10",
           "covers_restart": false
         }
       ]

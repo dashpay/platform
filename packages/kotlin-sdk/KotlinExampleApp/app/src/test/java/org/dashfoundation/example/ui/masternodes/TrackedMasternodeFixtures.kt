@@ -10,6 +10,7 @@ import org.dashfoundation.dashsdk.wallet.MasternodeLocatorMatchKind
 import org.dashfoundation.dashsdk.wallet.MasternodePlatformLookup
 import org.dashfoundation.dashsdk.wallet.MasternodeSource
 import org.dashfoundation.dashsdk.wallet.PlatformMasternode
+import org.dashfoundation.dashsdk.wallet.WithdrawalPayout
 
 /** A wire-order proTxHash of one repeated byte. */
 internal fun hash(fill: Int): ByteArray = ByteArray(32) { fill.toByte() }
@@ -128,6 +129,9 @@ internal class FakeCalls(
     }
     val amountReads = mutableListOf<Long>()
 
+    /** What a withdrawal pays out: the amount less a Core fee of 0.0002736 DASH. */
+    var payout: (Long) -> WithdrawalPayout = { WithdrawalPayout(coreFee = 27_360_000L, payout = it - 27_360_000L) }
+
     /** The local key check: its verdict, or a throw. Each check is recorded as role and key. */
     var verifyKey: (MasternodeKeyRole, String) -> MasternodeKeyVerification = { _, _ -> MasternodeKeyVerification.MATCHES }
     val keyChecks = mutableListOf<Pair<MasternodeKeyRole, String>>()
@@ -194,6 +198,8 @@ internal class FakeCalls(
         amountReads += balance
         return amounts(balance)
     }
+
+    override suspend fun withdrawalPayout(amount: Long): WithdrawalPayout = payout(amount)
 
     override suspend fun withdraw(
         proTxHash: ByteArray,

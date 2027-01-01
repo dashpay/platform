@@ -49,6 +49,12 @@ import { Section, TextField } from '../../components/fields';
 import { useNavigation, useScreenShown } from '../../navigation/Navigator';
 import type { ScreenProps } from '../../navigation/types';
 import { useSession } from '../../session';
+import {
+  CORE_FEE_NOTE,
+  submittedText,
+  useWithdrawalPayout,
+  WithdrawalPayoutRows,
+} from '../identities/withdrawalPayout';
 import { creditsAsDash } from '../names/Rows';
 import { rowsOf } from '../wallet/parts';
 import { masternodeStatus } from './MasternodesScreen';
@@ -442,6 +448,10 @@ function TrackedMasternodeDetail({
   };
 
   const amountCredits = withdrawalAmount(amountText, balance);
+  const payout = useWithdrawalPayout(
+    managerId,
+    formOpen ? amountCredits : null,
+  );
   const withdrawalBlocked = outcomeUnconfirmed || balanceLoading || withdrawing;
   const canSubmit =
     hasManager &&
@@ -512,7 +522,7 @@ function TrackedMasternodeDetail({
       setBalance(newBalance);
       setBalanceError(null);
       setWithdrawResult(
-        `Withdrawal submitted. New balance: ${creditsAsDash(newBalance)}`,
+        `${submittedText(amountCredits, payout)} New balance: ${creditsAsDash(newBalance)}`,
       );
       setFormOpen(false);
     } catch (error) {
@@ -754,6 +764,11 @@ function TrackedMasternodeDetail({
                 : `≈ ${creditsAsDash(amountCredits)}`
             }
           />
+          <WithdrawalPayoutRows
+            payout={payout}
+            prefix="trackedMasternode.withdraw."
+          />
+          <Note text={CORE_FEE_NOTE} />
 
           {roles.length === 0 ? null : (
             <View

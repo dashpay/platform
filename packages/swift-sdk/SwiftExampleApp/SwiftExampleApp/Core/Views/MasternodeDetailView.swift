@@ -23,6 +23,8 @@ struct MasternodeDetailView: View {
     @State private var claimDestinationText = ""
     @State private var claiming = false
     @State private var claimError: String?
+    /// What the last claim that was submitted comes to.
+    @State private var claimResult: String?
     /// Set when a claim's outcome is ambiguous (its failure holds the slot):
     /// it may have executed and the nonce was consumed, so no claim is
     /// submitted, from this sheet or a reopened one, until a balance read
@@ -285,6 +287,12 @@ struct MasternodeDetailView: View {
                         }
                         .accessibilityIdentifier("masternode.claimButton")
                     }
+                    if let claimResult {
+                        Text(claimResult)
+                            .font(.caption)
+                            .foregroundColor(.green)
+                            .accessibilityIdentifier("masternode.claim.result")
+                    }
                     if let keys = withdrawalKeys {
                         Text(keys.canChooseDestination
                             ? "Payout address key in this wallet — withdraw to any address."
@@ -359,6 +367,7 @@ struct MasternodeDetailView: View {
         // An unconfirmed claim keeps its hold and its warning: reopening the
         // sheet is not a reconciliation.
         if !claimOutcomeUnconfirmed { claimError = nil }
+        claimResult = nil
         claimAmountText = claimAmounts?.maximum.map(KeyLimitsFormatting.dashNumber) ?? ""
         claimDestinationText = withdrawalKeys?.payoutAddress ?? ""
         showClaimSheet = true
@@ -404,12 +413,17 @@ struct MasternodeDetailView: View {
                         .accessibilityIdentifier("masternode.claim.amountField")
                     if let credits = parsedClaimCredits {
                         MasternodeDetailRow(label: "Credits", value: "\(credits)")
+                        WithdrawalPayoutRows(amount: credits, identifier: "masternode.claim")
                     } else if let claimAmounts {
                         Text(MasternodeCredits.amountNote(claimAmounts))
                             .font(.caption)
                             .foregroundColor(.secondary)
                             .accessibilityIdentifier("masternode.claim.amountNote")
                     }
+                    Text(WithdrawalPayoutText.coreFeeNote(
+                        coreFeePerByte: WithdrawalFees.defaultCoreFeePerByte))
+                        .font(.caption)
+                        .foregroundColor(.secondary)
                 }
 
                 Section("Destination") {
@@ -485,6 +499,8 @@ struct MasternodeDetailView: View {
                 ownerKeyIndexHint: masternode.ownerInWallet ? masternode.ownerKeyIndex : nil
             )
             claiming = false
+            claimResult = WithdrawalPayoutText.submitted(
+                amount: credits, payout: try? walletManager.withdrawalPayout(ofAmount: credits))
             showClaimSheet = false
             // Reflect the new (reduced) balance.
             await fetchClaimableBalance()

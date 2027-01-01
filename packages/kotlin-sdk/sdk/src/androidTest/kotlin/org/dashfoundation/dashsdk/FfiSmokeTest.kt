@@ -504,6 +504,20 @@ class FfiSmokeTest {
         assertEquals(144, WithdrawalFees.defaultCoreFeePerByte)
     }
 
+    /** The withdrawal payout binds, refuses a negative amount itself and a missing manager in Rust. */
+    @Test
+    fun shouldBindTheWithdrawalPayoutAndRejectInvalidInput() {
+        NativeLoader.ensureLoaded()
+        val negativeAmount = assertThrows(DashSDKException::class.java) {
+            WalletManagerNative.withdrawalPayout(0L, -1L, 144)
+        }
+        assertEquals(1, negativeAmount.code)
+        val noManager = assertThrows(DashSDKException::class.java) {
+            WalletManagerNative.withdrawalPayout(0L, 28_360_000L, 144)
+        }
+        assertEquals(1001, noManager.code)
+    }
+
     @Test
     fun nativeLibraryLoadsAndReportsVersion() {
         NativeLoader.ensureLoaded()

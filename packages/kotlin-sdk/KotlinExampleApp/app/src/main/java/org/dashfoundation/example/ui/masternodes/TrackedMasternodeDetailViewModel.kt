@@ -12,6 +12,8 @@ import kotlinx.coroutines.launch
 import org.dashfoundation.dashsdk.wallet.IdentityWithdrawalAmounts
 import org.dashfoundation.dashsdk.wallet.MasternodeKeyRole
 import org.dashfoundation.dashsdk.wallet.PlatformMasternode
+import org.dashfoundation.dashsdk.wallet.WithdrawalPayout
+import org.dashfoundation.example.ui.components.WithdrawalPayoutText
 import org.dashfoundation.example.util.KeyLimitsFormatting
 import org.dashfoundation.example.util.PaymentFailure
 import org.dashfoundation.example.util.PaymentRecovery
@@ -437,6 +439,18 @@ internal class TrackedMasternodeDetailViewModel(private val saved: SavedStateHan
         }
     }
 
+    /** The Core fee of a withdrawal of [amount] credits and what arrives; null when Rust cannot say. */
+    suspend fun withdrawalPayout(amount: Long): WithdrawalPayout? = calls?.let { payoutOf(it, amount) }
+
+    private suspend fun payoutOf(calls: TrackedMasternodeCalls, amount: Long): WithdrawalPayout? =
+        try {
+            calls.withdrawalPayout(amount)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+
     /** Close the form, unless a withdrawal runs: its outcome must land on a form that is there. */
     fun closeWithdrawForm() {
         if (withdrawing) return
@@ -504,10 +518,12 @@ internal class TrackedMasternodeDetailViewModel(private val saved: SavedStateHan
                 }
                 val newBalance = calls.withdraw(proTxHash, amount, signingRole, key, destination)
                 clearSavedHold(submittedOn)
+                // Null when Rust cannot say: never in the way of the outcome.
+                val payout = payoutOf(calls, amount)
                 if (started != generation) return@launch
                 balance = newBalance
                 balanceError = null
-                withdrawResult = "Withdrawal submitted. New balance: " +
+                withdrawResult = WithdrawalPayoutText.submitted(amount, payout) + " New balance: " +
                     KeyLimitsFormatting.dash(newBalance.toULong())
                 withdrawFormOpen = false
             } catch (e: CancellationException) {

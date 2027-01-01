@@ -8,6 +8,8 @@ use std::str::FromStr;
 
 use dash_sdk::platform::transition::DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE;
 use dashcore::Address as DashAddress;
+use dpp::withdrawal::withdrawal_reserve;
+use dpp::ProtocolError;
 use rs_sdk_ffi::{SignerHandle, VTableSigner};
 
 use crate::check_ptr;
@@ -86,6 +88,58 @@ pub unsafe extern "C" fn platform_wallet_manager_identity_withdrawal_amounts(
         maximum: amounts.maximum.unwrap_or_default(),
         has_maximum: amounts.maximum.is_some(),
         fee_reserve: amounts.fee_reserve,
+    };
+    PlatformWalletFFIResult::ok()
+}
+
+/// What a credit withdrawal pays out on Core
+/// ([`platform_wallet_manager_withdrawal_payout`]), in credits.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WithdrawalPayoutFFI {
+    /// The Core fee taken out of the amount. 0 before protocol version 14,
+    /// where the payout keeps the whole amount.
+    pub core_fee: u64,
+    /// What arrives at the Core address, a whole number of duffs. 0 when the
+    /// amount does not cover `core_fee`.
+    pub payout: u64,
+}
+
+/// What a withdrawal of `amount_credits` at `core_fee_per_byte` pays out on
+/// Core, by the rules of the protocol version the SDK runs at. The same for an
+/// identity's credits, a masternode's, a Platform address's and the private
+/// balance's. An identity withdrawal and a masternode claim always pay
+/// `platform_wallet_default_withdrawal_core_fee_per_byte`. Local.
+///
+/// It does not say whether Platform accepts the amount or the rate:
+/// `platform_wallet_manager_identity_withdrawal_amounts` and the preflights of
+/// the other withdrawals do. Platform's own fee is not part of it.
+///
+/// # Safety
+/// `out` must be writable.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_manager_withdrawal_payout(
+    manager_handle: Handle,
+    amount_credits: u64,
+    core_fee_per_byte: u32,
+    out: *mut WithdrawalPayoutFFI,
+) -> PlatformWalletFFIResult {
+    check_ptr!(out);
+    *out = WithdrawalPayoutFFI::default();
+    let Some(platform_version) = PLATFORM_WALLET_MANAGER_STORAGE
+        .with_item(manager_handle, |manager| manager.sdk().version())
+    else {
+        return invalid_manager_handle();
+    };
+    let reserve = unwrap_result_or_return!(withdrawal_reserve(
+        amount_credits,
+        core_fee_per_byte,
+        platform_version
+    )
+    .map_err(ProtocolError::from));
+    *out = WithdrawalPayoutFFI {
+        core_fee: reserve.core_fee_credits(),
+        payout: reserve.output_credits(),
     };
     PlatformWalletFFIResult::ok()
 }
@@ -235,7 +289,69 @@ unsafe fn withdraw_credits(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_fixtures::mock_manager;
+    use crate::test_fixtures::{mock_manager, mock_manager_over, noop_persister};
+    use dpp::version::PlatformVersion;
+
+    /// The payout of `amount` at the default rate, by the rules of `protocol_version`.
+    fn payout_at(protocol_version: u32, amount: u64) -> WithdrawalPayoutFFI {
+        let sdk = dash_sdk::SdkBuilder::new_mock()
+            .with_version(PlatformVersion::get(protocol_version).expect("protocol version"))
+            .build()
+            .expect("mock sdk");
+        let manager =
+            PLATFORM_WALLET_MANAGER_STORAGE.insert(mock_manager_over(sdk, noop_persister()));
+        let mut out = WithdrawalPayoutFFI::default();
+        let result = unsafe {
+            platform_wallet_manager_withdrawal_payout(
+                manager,
+                amount,
+                platform_wallet_default_withdrawal_core_fee_per_byte(),
+                &mut out,
+            )
+        };
+        assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
+        drop(PLATFORM_WALLET_MANAGER_STORAGE.remove(manager));
+        out
+    }
+
+    #[test]
+    fn should_hand_over_the_core_fee_and_what_arrives() {
+        let latest = PlatformVersion::latest().protocol_version;
+        for (amount, payout) in [
+            // The smallest withdrawal: 0.0002836 DASH withdrawn, 0.00001 DASH arrives.
+            (28_360_000, 1_000_000),
+            (1_000_000_999, 972_640_000),
+            // Too small to pay the fee.
+            (27_359_999, 0),
+        ] {
+            let expected = WithdrawalPayoutFFI {
+                core_fee: 27_360_000,
+                payout,
+            };
+            assert_eq!(payout_at(latest, amount), expected, "{amount}");
+        }
+    }
+
+    #[test]
+    fn should_pay_out_the_whole_amount_before_the_core_fee_comes_out_of_it() {
+        let expected = WithdrawalPayoutFFI {
+            core_fee: 0,
+            payout: 1_000_000_000,
+        };
+        assert_eq!(payout_at(13, 1_000_000_000), expected);
+    }
+
+    #[test]
+    fn should_refuse_a_payout_without_a_manager() {
+        let mut out = WithdrawalPayoutFFI {
+            core_fee: 7,
+            payout: 7,
+        };
+        let result =
+            unsafe { platform_wallet_manager_withdrawal_payout(0, 28_360_000, 144, &mut out) };
+        assert_eq!(result.code, PlatformWalletFFIResultCode::ErrorInvalidHandle);
+        assert_eq!(out, WithdrawalPayoutFFI::default());
+    }
 
     #[test]
     fn should_hand_over_what_a_balance_can_withdraw() {

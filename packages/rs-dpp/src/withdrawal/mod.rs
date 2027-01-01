@@ -223,11 +223,11 @@ pub fn asset_unlock_core_fee_duffs(
         .ok_or_else(|| ProtocolError::Generic("asset unlock fee overflow".to_string()))
 }
 
-/// What a shielded withdrawal's reserve for Core pays out, as the withdrawal document
-/// conversion turns it into the asset unlock output.
+/// What a withdrawal's reserve for Core pays out, as the withdrawal document conversion turns it
+/// into the asset unlock output.
 #[cfg(feature = "state-transitions")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ShieldedWithdrawalReserve {
+pub struct WithdrawalReserve {
     /// The Core fee carved out of the reserve, in duffs. 0 before protocol version 14, where
     /// Core draws the fee from its credit pool on top of the reserve.
     pub core_fee_duffs: u64,
@@ -236,12 +236,57 @@ pub struct ShieldedWithdrawalReserve {
 }
 
 #[cfg(feature = "state-transitions")]
-impl ShieldedWithdrawalReserve {
+impl WithdrawalReserve {
+    /// The Core fee in credits.
+    pub fn core_fee_credits(&self) -> Credits {
+        self.core_fee_duffs.saturating_mul(CREDITS_PER_DUFF)
+    }
+
     /// The output in credits: at most the reserve, without its sub-duff remainder and the Core
     /// fee.
     pub fn output_credits(&self) -> Credits {
         self.output_duffs.saturating_mul(CREDITS_PER_DUFF)
     }
+}
+
+/// What an identity, address or shielded withdrawal that reserves `reserved_amount` for Core at
+/// `core_fee_per_byte` pays out. All three become the same withdrawal document, so the accounting
+/// is the one of its conversion, by the generation of
+/// `try_into_asset_unlock_base_transaction_info`.
+///
+/// It does not check that Platform accepts the amount or the rate. An amount that does not cover
+/// the Core fee has an output of 0.
+#[cfg(feature = "state-transitions")]
+pub fn withdrawal_reserve(
+    reserved_amount: Credits,
+    core_fee_per_byte: u32,
+    platform_version: &PlatformVersion,
+) -> Result<WithdrawalReserve, ConsensusError> {
+    // Whole duffs first, then the fee: the order the withdrawal document conversion uses.
+    let core_fee_duffs = match platform_version
+        .dpp
+        .document_versions
+        .document_method_versions
+        .try_into_asset_unlock_base_transaction_info
+    {
+        0 => 0,
+        // A table that selects the carving generation without a cap cannot account for it.
+        1 => asset_unlock_core_fee_duffs(core_fee_per_byte, platform_version).map_err(|_| {
+            ConsensusError::from(BasicError::UnsupportedVersionError(
+                UnsupportedVersionError::new(1, 0, 0),
+            ))
+        })?,
+        version => {
+            return Err(
+                BasicError::UnsupportedVersionError(UnsupportedVersionError::new(version, 0, 1))
+                    .into(),
+            )
+        }
+    };
+    Ok(WithdrawalReserve {
+        core_fee_duffs,
+        output_duffs: (reserved_amount / CREDITS_PER_DUFF).saturating_sub(core_fee_duffs),
+    })
 }
 
 /// Checks a shielded withdrawal that reserves `reserved_amount` for Core at `core_fee_per_byte`
@@ -260,7 +305,7 @@ pub fn preflight_shielded_withdrawal(
     reserved_amount: Credits,
     core_fee_per_byte: u32,
     platform_version: &PlatformVersion,
-) -> Result<ShieldedWithdrawalReserve, ConsensusError> {
+) -> Result<WithdrawalReserve, ConsensusError> {
     let limits = &platform_version.system_limits;
     let maximum_reserved_amount =
         max_withdrawal_amount_with_core_fee_or_unsupported(core_fee_per_byte, platform_version)?;
@@ -303,32 +348,7 @@ pub fn preflight_shielded_withdrawal(
         return Err(error);
     }
 
-    // Whole duffs first, then the fee: the order the withdrawal document conversion uses.
-    let core_fee_duffs = match platform_version
-        .dpp
-        .document_versions
-        .document_method_versions
-        .try_into_asset_unlock_base_transaction_info
-    {
-        0 => 0,
-        // A table that selects the carving generation without a cap cannot account for it.
-        1 => asset_unlock_core_fee_duffs(core_fee_per_byte, platform_version).map_err(|_| {
-            ConsensusError::from(BasicError::UnsupportedVersionError(
-                UnsupportedVersionError::new(1, 0, 0),
-            ))
-        })?,
-        version => {
-            return Err(
-                BasicError::UnsupportedVersionError(UnsupportedVersionError::new(version, 0, 1))
-                    .into(),
-            )
-        }
-    };
-    Ok(ShieldedWithdrawalReserve {
-        core_fee_duffs,
-        // A reserve in range exceeds the fee: the minimum adds the fee to the floor.
-        output_duffs: (reserved_amount / CREDITS_PER_DUFF).saturating_sub(core_fee_duffs),
-    })
+    withdrawal_reserve(reserved_amount, core_fee_per_byte, platform_version)
 }
 
 /// Serde helper for `Pooling` fields exposed through the JS surface.
@@ -578,7 +598,7 @@ mod core_fee_tests {
         assert!(validate_core_fee_per_byte_cap(u32::MAX, platform_version).is_valid());
     }
 
-    fn rate_error(result: Result<ShieldedWithdrawalReserve, ConsensusError>, rate: u32) {
+    fn rate_error(result: Result<WithdrawalReserve, ConsensusError>, rate: u32) {
         assert_matches!(
             result,
             Err(ConsensusError::BasicError(
@@ -616,6 +636,29 @@ mod core_fee_tests {
             preflight_shielded_withdrawal(1_000_000_999, 1, version_13).expect("in range");
         assert_eq!(reserve.core_fee_duffs, 0);
         assert_eq!(reserve.output_credits(), 1_000_000_000);
+    }
+
+    #[test]
+    fn should_pay_out_what_an_amount_leaves_after_the_core_fee() {
+        let platform_version = PlatformVersion::latest();
+        let rate = 144;
+        let core_fee = core_fee_in_credits(rate).expect("core fee");
+        let minimum = min_withdrawal_amount_with_core_fee(rate, platform_version);
+
+        for (amount, output) in [
+            (
+                minimum,
+                platform_version.system_limits.min_withdrawal_amount,
+            ),
+            (core_fee + CREDITS_PER_DUFF - 1, 0),
+            (core_fee - 1, 0),
+            (0, 0),
+        ] {
+            let reserve =
+                withdrawal_reserve(amount, rate, platform_version).expect("known generation");
+            assert_eq!(reserve.core_fee_credits(), core_fee, "{amount}");
+            assert_eq!(reserve.output_credits(), output, "{amount}");
+        }
     }
 
     #[test]

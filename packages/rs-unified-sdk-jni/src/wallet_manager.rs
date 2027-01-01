@@ -58,6 +58,7 @@ use crate::persistence::{
     slice_or_empty, KotlinPersistenceCtx,
 };
 use crate::platform_address_amounts::with_address_wallet;
+use crate::platform_address_p2pqkh::long_array;
 use crate::support::{
     guard, paid_byte_array, paid_jstring, read_jcstring, read_jcstring_zeroizing, read_jstring,
     take_pwffi_error, throw_handback_failure, throw_pwffi_result, throw_sdk_exception,
@@ -75,6 +76,9 @@ use platform_wallet_ffi::error::{
 };
 use platform_wallet_ffi::event_handler::{EventHandlerCallbacks, EventHandlerCallbacksExtension};
 use platform_wallet_ffi::handle::Handle;
+use platform_wallet_ffi::identity_withdrawal::{
+    platform_wallet_manager_withdrawal_payout, WithdrawalPayoutFFI,
+};
 use platform_wallet_ffi::manager::{
     effective_persistence_capabilities, PlatformWalletManagerOptionsFFI,
 };
@@ -1080,6 +1084,47 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_d
                 0
             }
         }
+    })
+}
+
+/// `WalletManagerNative.withdrawalPayout(managerHandle, amountCredits,
+/// coreFeePerByte): LongArray`, over `platform_wallet_manager_withdrawal_payout`:
+/// `[coreFee, payout]` in credits. A negative argument is refused here.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_withdrawalPayout(
+    mut env: JNIEnv,
+    _class: JClass,
+    manager_handle: jlong,
+    amount_credits: jlong,
+    core_fee_per_byte: jint,
+) -> jlongArray {
+    guard(&mut env, ptr::null_mut(), |env| {
+        let (Ok(amount), Ok(rate)) = (
+            u64::try_from(amount_credits),
+            u32::try_from(core_fee_per_byte),
+        ) else {
+            throw_sdk_exception(
+                env,
+                1,
+                "amountCredits and coreFeePerByte must be non-negative",
+            );
+            return ptr::null_mut();
+        };
+        let mut out = WithdrawalPayoutFFI::default();
+        let result = unsafe {
+            platform_wallet_manager_withdrawal_payout(
+                manager_handle as Handle,
+                amount,
+                rate,
+                &mut out,
+            )
+        };
+        if take_pwffi_error(env, result) {
+            return ptr::null_mut();
+        }
+        // Neither exceeds the amount, which came in as a jlong, or the fee of
+        // a 190-byte transaction at the capped rate.
+        long_array(env, &[out.core_fee as jlong, out.payout as jlong])
     })
 }
 

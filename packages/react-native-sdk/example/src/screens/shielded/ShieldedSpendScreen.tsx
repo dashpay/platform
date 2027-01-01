@@ -83,7 +83,7 @@ export function ShieldedSpendScreen() {
       />
       <Action
         call="shieldedWithdraw"
-        note="Uses managerId and walletId. The Core fee is taken from the amount."
+        note="Uses managerId and walletId. The Core fee is taken from the amount (withdrawalPayout on Withdraw to Core says how much)."
         run={() =>
           shieldedWithdraw(
             managerId,

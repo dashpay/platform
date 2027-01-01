@@ -17,11 +17,12 @@ import {
   preflightPlatformWithdrawalReason,
   withdrawPlatformCredits,
   withdrawPlatformCreditsAmount,
+  withdrawalPayout,
 } from '@dashevo/react-native-sdk';
 import type { PlatformWithdrawalPreflight } from '@dashevo/react-native-sdk';
 import { Action } from '../../components/Action';
 import { ChoiceField, Section, TextField } from '../../components/fields';
-import { requiredNumberArg } from '../../inputs';
+import { numberArg, requiredNumberArg } from '../../inputs';
 import type { ScreenProps } from '../../navigation/types';
 import { useSession } from '../../session';
 import { fibonacciFeeRates, Field, MAX_FEE_PER_BYTE } from './common';
@@ -127,6 +128,12 @@ export function WithdrawScreen({ params }: ScreenProps) {
         call="preflightPlatformWithdrawalReason"
         note="Why the account cannot withdraw at coreFeePerByte. Android only; iOS returns it with the preflight."
         run={() => preflightPlatformWithdrawalReason(managerId, walletId, account(), fee())}
+      />
+
+      <Action
+        call="withdrawalPayout"
+        note="Uses managerId. What a withdrawal of amount at coreFeePerByte pays out on Core: the Core fee, which comes out of the amount from protocol version 14, and what arrives at the address. Empty coreFeePerByte: the SDK's default."
+        run={() => withdrawalPayout(managerId, amount, numberArg(feePerByte))}
       />
 
       <Action

@@ -21,6 +21,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -33,7 +34,9 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import org.dashfoundation.dashsdk.wallet.identityWithdrawalAmounts
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.di.LocalAppState
 import org.dashfoundation.example.navigation.IdentityWithdrawals
@@ -41,7 +44,11 @@ import org.dashfoundation.example.ui.components.ErrorAlertDialog
 import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.components.LabeledContent
 import org.dashfoundation.example.ui.components.SubmitButton
+import org.dashfoundation.example.ui.components.WithdrawalCoreFeeNote
+import org.dashfoundation.example.ui.components.WithdrawalPayoutRows
+import org.dashfoundation.example.ui.components.WithdrawalPayoutText
 import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
+import org.dashfoundation.example.ui.components.rememberWithdrawalPayout
 import org.dashfoundation.example.util.DashAddress
 import org.dashfoundation.example.util.DashAddressType
 import org.dashfoundation.example.util.hexToBytes
@@ -78,7 +85,8 @@ fun WithdrawCreditsScreen(identityIdHex: String, navController: NavHostControlle
     var isSubmitting by remember { mutableStateOf(false) }
     var submitGeneration by remember { mutableStateOf(0) }
     var error by remember { mutableStateOf<String?>(null) }
-    var done by remember { mutableStateOf(false) }
+    // What the submitted withdrawal comes to; null until one was submitted.
+    var submitted by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
     val amount = amountText.toLongOrNull()
@@ -88,6 +96,20 @@ fun WithdrawCreditsScreen(identityIdHex: String, navController: NavHostControlle
         DashAddress.parse(trimmedAddr, network) is DashAddressType.Core
     }
     val balance = identity?.balance ?: 0L
+    val payout = rememberWithdrawalPayout(amount, manager)
+    // The smallest withdrawal Platform accepts, the Core fee included; null
+    // when the SDK cannot say. Only explained here: the wallet refuses a
+    // smaller one before it signs.
+    var minimum by remember(manager) { mutableStateOf<Long?>(null) }
+    LaunchedEffect(manager) {
+        minimum = try {
+            manager?.identityWithdrawalAmounts(balanceCredits = 0L)?.minimum
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+    }
     val canSubmit = wallet != null && addressLooksValid && amount != null && amount > 0 && amount <= balance
 
     Scaffold(
@@ -139,11 +161,13 @@ fun WithdrawCreditsScreen(identityIdHex: String, navController: NavHostControlle
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier.fillMaxWidth().testTag("withdrawCredits.amount"),
                 )
+                WithdrawalPayoutRows(amount, payout, testTagPrefix = "withdrawCredits", minimum = minimum)
+                WithdrawalCoreFeeNote()
             }
 
-            if (done) {
+            submitted?.let {
                 Text(
-                    "Withdrawal submitted. The L1 payout is processed asynchronously " +
+                    "$it The L1 payout is processed asynchronously " +
                         "by the network and may take a while to appear on-chain. View " +
                         "withdrawals opens this identity's withdrawal history, where this " +
                         "withdrawal appears once Platform has recorded it.",
@@ -176,7 +200,8 @@ fun WithdrawCreditsScreen(identityIdHex: String, navController: NavHostControlle
                             toAddress = trimmedAddr,
                             signerHandle = mgr.signerHandle,
                         )
-                        if (generation == submitGeneration) done = true
+                        val result = WithdrawalPayoutText.submitted(amt, mgr)
+                        if (generation == submitGeneration) submitted = result
                     } catch (e: Exception) {
                         if (generation == submitGeneration) error = e.message ?: "Withdrawal failed"
                     } finally {

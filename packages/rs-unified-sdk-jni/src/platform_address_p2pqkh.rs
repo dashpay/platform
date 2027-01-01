@@ -241,7 +241,7 @@ fn json_or_throw<T: Serialize>(env: &mut JNIEnv, value: Result<T, Failure>) -> j
     }
 }
 
-fn long_array(env: &mut JNIEnv, values: &[jlong]) -> jlongArray {
+pub(crate) fn long_array(env: &mut JNIEnv, values: &[jlong]) -> jlongArray {
     let Ok(array) = env.new_long_array(values.len() as i32) else {
         return ptr::null_mut();
     };

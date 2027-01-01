@@ -57,6 +57,9 @@ import org.dashfoundation.example.ui.components.GatedBottomSheet
 import org.dashfoundation.example.ui.components.LabeledContent
 import org.dashfoundation.example.ui.components.ReleasePaymentHoldButton
 import org.dashfoundation.example.ui.components.SubmitButton
+import org.dashfoundation.example.ui.components.WithdrawalCoreFeeNote
+import org.dashfoundation.example.ui.components.WithdrawalPayoutRows
+import org.dashfoundation.example.ui.components.rememberWithdrawalPayout
 import org.dashfoundation.example.util.KeyLimitsFormatting
 import org.dashfoundation.example.util.hexToBytes
 import org.dashfoundation.example.util.toHex
@@ -358,6 +361,11 @@ private fun WithdrawSheet(model: TrackedMasternodeDetailViewModel, payoutAddress
                 val credits = model.amountCredits
                 if (credits != null) {
                     LabeledContent("Credits", credits.toString())
+                    WithdrawalPayoutRows(
+                        credits,
+                        rememberWithdrawalPayout(credits, source = model, read = model::withdrawalPayout),
+                        testTagPrefix = "trackedMasternode.withdraw",
+                    )
                 } else {
                     model.withdrawalAmounts?.let {
                         Note(
@@ -366,6 +374,7 @@ private fun WithdrawSheet(model: TrackedMasternodeDetailViewModel, payoutAddress
                         )
                     }
                 }
+                WithdrawalCoreFeeNote()
             }
 
             FormSection(title = "Signing Key") {

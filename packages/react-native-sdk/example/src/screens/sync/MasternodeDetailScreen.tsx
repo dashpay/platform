@@ -406,7 +406,7 @@ export function MasternodeDetailScreen({ params }: ScreenProps) {
 
       <Action
         call="masternodeWithdraw"
-        note="Uses managerId, walletId, proTxHash and ownerKeyIndexHint. Pays: the destination is sent only with the transfer key, as SwiftExampleApp does; left empty, the SDK pays the registered payout address."
+        note="Uses managerId, walletId, proTxHash and ownerKeyIndexHint. Pays: the destination is sent only with the transfer key, as SwiftExampleApp does; left empty, the SDK pays the registered payout address. From protocol version 14 the Core fee comes out of the amount (withdrawalPayout on Withdraw to Core says how much)."
         run={() => withdraw(args => masternodeWithdraw(managerId, walletId, proTxHash, args))}
       >
         <TextField

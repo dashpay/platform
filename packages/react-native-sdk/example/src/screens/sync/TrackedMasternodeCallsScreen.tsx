@@ -321,7 +321,7 @@ function TrackedMasternodeCalls({
 
       <Action
         call="trackedMasternodeWithdraw"
-        note="Uses managerId, proTxHash, the role and the key. Pays. owner pays the registered payout address; ownerPayout pays the destination, or the payout address without one. Only after a rejection with delivery notSent may another withdrawal be submitted without a check: wallet code 42, delivery maybeSent and a rejection without a delivery may have executed, and hold further withdrawals of this masternode until released below. The hold is in memory only: a reload or a restart drops it. The key is cleared after every press."
+        note="Uses managerId, proTxHash, the role and the key. Pays; from protocol version 14 the Core fee comes out of the amount. owner pays the registered payout address; ownerPayout pays the destination, or the payout address without one. Only after a rejection with delivery notSent may another withdrawal be submitted without a check: wallet code 42, delivery maybeSent and a rejection without a delivery may have executed, and hold further withdrawals of this masternode until released below. The hold is in memory only: a reload or a restart drops it. The key is cleared after every press."
         run={() => withdraw(args => trackedMasternodeWithdraw(managerId, args))}
       >
         <TextField

@@ -26,6 +26,7 @@ import org.dashfoundation.dashsdk.wallet.P2pqkhFunds
 import org.dashfoundation.dashsdk.wallet.P2pqkhWithdrawalPreflight
 import org.dashfoundation.dashsdk.wallet.PlatformAddressDestination
 import org.dashfoundation.dashsdk.wallet.WithdrawalAmountPreflight
+import org.dashfoundation.dashsdk.wallet.WithdrawalPayout
 import org.dashfoundation.dashsdk.wallet.PlatformAddressBalanceHistory
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -113,6 +114,10 @@ class AddressesResultsTest {
         assertEquals(
             mapOf("minInput" to "100000", "minOutput" to "500000"),
             AddressesResults.minAmounts(ManagedPlatformWallet.MinAmounts(100_000L, 500_000L)),
+        )
+        assertEquals(
+            mapOf("coreFee" to "27360000", "payout" to "1000000"),
+            AddressesResults.withdrawalPayout(WithdrawalPayout(coreFee = 27_360_000L, payout = 1_000_000L)),
         )
     }
 
