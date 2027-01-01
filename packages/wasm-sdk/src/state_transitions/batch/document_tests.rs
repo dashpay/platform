@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::context_provider::WasmTrustedContext;
-use dash_sdk::dpp::dashcore::Network;
+use dash_sdk::dpp::dashcore::{Network, PrivateKey};
 use dash_sdk::dpp::data_contract::accessors::v0::DataContractV0Setters;
 use dash_sdk::dpp::document::DocumentV0;
 use dash_sdk::dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
@@ -29,6 +29,7 @@ use wasm_bindgen_test::wasm_bindgen_test;
 const OWNER: Identifier = Identifier::new([2; 32]);
 const CONTRACT: Identifier = Identifier::new([3; 32]);
 const RECIPIENT: Identifier = Identifier::new([4; 32]);
+const SECRET: [u8; 32] = [43; 32];
 const PRICE: u64 = 9_007_199_254_740_993;
 
 fn object(fields: &[(&str, JsValue)]) -> JsValue {
@@ -60,14 +61,13 @@ fn options(item: JsValue) -> BatchOptionsJs {
 }
 
 fn options_signed_with(item: JsValue, key_type: KeyType) -> BatchOptionsJs {
-    let secret = [43; 32];
     let key: IdentityPublicKey = IdentityPublicKeyV0 {
         id: 17,
         key_type,
         purpose: Purpose::AUTHENTICATION,
         security_level: SecurityLevel::CRITICAL,
         data: key_type
-            .public_key_data_from_private_key_data(&secret, Network::Testnet)
+            .public_key_data_from_private_key_data(&SECRET, Network::Testnet)
             .unwrap()
             .into(),
         ..Default::default()
@@ -75,7 +75,7 @@ fn options_signed_with(item: JsValue, key_type: KeyType) -> BatchOptionsJs {
     .into();
     let key = IdentityPublicKeyWasm::from(key);
     let mut signer = IdentitySignerWasm::default();
-    signer.add_identity_key(&key, secret.to_vec()).unwrap();
+    signer.add_identity_key(&key, SECRET.to_vec()).unwrap();
     object(&[
         ("ownerId", IdentifierWasm::from(OWNER).into()),
         ("balance", u64::MAX.into()),
@@ -149,6 +149,22 @@ async fn should_never_give_a_hash_of_the_batch_that_is_not_its_id() {
                     .err()
                     .unwrap();
                 assert_eq!(error.name(), "InvalidArgument");
+
+                // Signed again by hand, it carries its signature inside.
+                let mut transition = transition;
+                let sent = transition
+                    .sign_by_private_key(
+                        &PrivateKey::from_byte_array(&SECRET, Network::Testnet)
+                            .unwrap()
+                            .into(),
+                        Some(17),
+                        JsValue::UNDEFINED,
+                    )
+                    .unwrap();
+                assert_eq!(
+                    transition.get_hash(false).unwrap(),
+                    hex::encode(RawStateTransitionWasm::new(sent, None).id())
+                );
             }
         }
     }

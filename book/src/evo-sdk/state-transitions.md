@@ -370,6 +370,10 @@ id depends on how the write was signed:
 `hash(false)` gives hex, the others give bytes. `hash(false)` throws on
 `intent.transition` and on an event's `stateTransition` when the signature
 travels beside them, because their own bytes are not the ones that were sent.
+Only the object the SDK handed out knows this: a copy made with
+`StateTransition.fromBytes`, or through a typed class such as
+`BatchTransition.fromStateTransition(t).toStateTransition()`, hashes to a value
+that is not an id.
 
 ## Nonces
 

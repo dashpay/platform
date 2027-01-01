@@ -308,8 +308,10 @@ transition whose signature travels beside it (`batchIntent.transition`, and the
 `stateTransition` of a subscription event, whose id is `stateTransitionHash`) it
 throws an `InvalidArgument` error, and so do the calls that would send that
 transition or wait for it: pass them the `RawStateTransition` instead
-(`waitForRawStateTransition`). Its bytes do not show how it was signed, so do not
-take an id from one you read back with `StateTransition.fromBytes`.
+(`waitForRawStateTransition`). Only the object the SDK gave you knows this. A copy
+made with `StateTransition.fromBytes`, or through a typed class
+(`BatchTransition.fromStateTransition(t).toStateTransition()`), hashes to a value
+that is not an id, so do not take one from it.
 
 ## The state before the block
 

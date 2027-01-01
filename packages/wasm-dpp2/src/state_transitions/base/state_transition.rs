@@ -381,8 +381,8 @@ impl StateTransitionWasm {
     /// `RawStateTransition.id()` of the attempt that is sent, and for a subscription event from
     /// `stateTransitionHash`. `hash(false)` throws an `InvalidArgument` error on such a
     /// transition when the SDK handed it out (`BatchIntent.transition`, the `stateTransition` of
-    /// an event). Its bytes do not show it, so one read back with `fromBytes` gives a hash no
-    /// node knows.
+    /// an event). Only that object knows: a copy made with `fromBytes`, or through a typed class
+    /// (`BatchTransition.fromStateTransition(t).toStateTransition()`), gives a hash no node knows.
     ///
     /// `hash(true)` hashes the signable bytes. It is never the id.
     #[wasm_bindgen(js_name = "hash")]
@@ -570,9 +570,13 @@ impl StateTransitionWasm {
 
     #[wasm_bindgen(setter = "signature")]
     pub fn set_signature(&mut self, signature: Vec<u8>) -> bool {
-        // A signature the caller puts in is the caller's, made for the bytes it goes into.
-        self.1 = StateTransitionForm::Legacy;
-        self.0.set_signature(BinaryData::from(signature))
+        let replaced = self.0.set_signature(BinaryData::from(signature));
+        // A signature the caller puts in is the caller's, made for the bytes it goes into. A
+        // kind that has no signature field keeps what it had.
+        if replaced {
+            self.1 = StateTransitionForm::Legacy;
+        }
+        replaced
     }
 
     #[wasm_bindgen(setter = "signaturePublicKeyId")]
@@ -1093,9 +1097,11 @@ mod sign_with_private_key_bytes_tests {
 #[cfg(test)]
 mod hash_tests {
     use super::*;
+    use dpp::dashcore::{Network, PrivateKey};
     use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
     use dpp::identity::{IdentityPublicKey, Purpose, SecurityLevel};
     use dpp::state_transition::GetDataContractSecurityLevelRequirementFn;
+    use dpp::state_transition::address_funds_transfer_transition::v0::AddressFundsTransferTransitionV0;
     use dpp::state_transition::identity_credit_transfer_transition::v0::IdentityCreditTransferTransitionV0;
     use dpp::state_transition::split_form::{
         DecodedStateTransition, RawStateTransition, SplitStateTransition,
@@ -1124,10 +1130,7 @@ mod hash_tests {
             key_type,
             read_only: false,
             data: key_type
-                .public_key_data_from_private_key_data(
-                    &PRIVATE_KEY,
-                    dpp::dashcore::Network::Testnet,
-                )
+                .public_key_data_from_private_key_data(&PRIVATE_KEY, Network::Testnet)
                 .expect("expected the public key")
                 .into(),
             disabled_at: None,
@@ -1200,16 +1203,58 @@ mod hash_tests {
         }
     }
 
-    #[test]
-    fn should_give_the_id_again_once_the_signature_is_replaced_by_one_inside() {
-        let key = transfer_key(KeyType::ML_DSA_44);
-        let (_, mut transition) = signed_beside(KeyType::ML_DSA_44);
-        let sent = transition
-            .sign_with_private_key_bytes(PRIVATE_KEY.to_vec(), &key.into())
-            .expect("expected the transition to be signed");
+    /// The bytes that would now be sent, and whether the hash is their id.
+    fn assert_gives_the_id_of_its_bytes(transition: &StateTransitionWasm) {
+        let sent = transition.to_bytes().expect("expected bytes");
         assert_eq!(
             transition.get_hash(false).expect("expected the id"),
-            hex::encode(hash_single(&sent))
+            hex::encode(hash_single(sent))
         );
+    }
+
+    /// `signByPrivateKey` takes a JavaScript value, so it is covered on wasm32, in wasm-sdk.
+    #[test]
+    fn should_give_the_id_again_once_the_signature_is_replaced_by_one_inside() {
+        let (_, mut transition) = signed_beside(KeyType::ML_DSA_44);
+        transition
+            .sign_with_private_key_bytes(
+                PRIVATE_KEY.to_vec(),
+                &transfer_key(KeyType::ML_DSA_44).into(),
+            )
+            .expect("expected the transition to be signed");
+        assert_gives_the_id_of_its_bytes(&transition);
+
+        let (_, mut transition) = signed_beside(KeyType::ECDSA_SECP256K1);
+        let private_key = PrivateKey::from_byte_array(&PRIVATE_KEY, Network::Testnet)
+            .expect("expected a private key")
+            .into();
+        transition
+            .sign(&private_key, &transfer_key(KeyType::ECDSA_SECP256K1).into())
+            .expect("expected the transition to be signed");
+        assert_gives_the_id_of_its_bytes(&transition);
+
+        let (_, mut transition) = signed_beside(KeyType::ECDSA_SECP256K1);
+        assert!(transition.set_signature(vec![9; 65]));
+        assert_gives_the_id_of_its_bytes(&transition);
+    }
+
+    #[test]
+    fn should_still_refuse_to_give_an_id_when_no_signature_was_replaced() {
+        // Signing with a private key that is not the key's.
+        let (_, mut transition) = signed_beside(KeyType::ML_DSA_44);
+        transition
+            .sign_with_private_key_bytes(vec![8; 32], &transfer_key(KeyType::ML_DSA_44).into())
+            .expect_err("expected another key's private key to be refused");
+        assert!(transition.get_hash(false).is_err());
+
+        // A kind authorized by its inputs has no signature field to set.
+        let mut transition = StateTransitionWasm::in_form(
+            StateTransition::AddressFundsTransfer(
+                AddressFundsTransferTransitionV0::default().into(),
+            ),
+            StateTransitionForm::Split,
+        );
+        assert!(!transition.set_signature(vec![9; 65]));
+        assert!(transition.get_hash(false).is_err());
     }
 }

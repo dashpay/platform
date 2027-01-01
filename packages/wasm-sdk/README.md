@@ -514,7 +514,9 @@ transaction bytes, the id the network knows the transition by;
 `waitForStateTransitionResult` takes it as hex. `StateTransition.hash(false)` is
 that id only for a transition that carries its signature inside, and throws on
 one the SDK hands out whose signature travels beside it
-(`BatchIntent.transition`, an event's `stateTransition`).
+(`BatchIntent.transition`, an event's `stateTransition`). A copy made with
+`fromBytes` or through a typed class (`fromStateTransition`, `toStateTransition`)
+no longer knows that, and its hash is not an id.
 
 `broadcastRawStateTransition(raw, settings?)` sends the stored bytes.
 `waitForRawStateTransition(raw, guarantee?, settings?)` and
