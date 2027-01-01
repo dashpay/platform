@@ -67,10 +67,29 @@ final class SignedPaymentModel: ObservableObject {
     /// Forget the signed payment of a deleted wallet, and give its coins back:
     /// the same wallet imported again has the same id. One that may have been
     /// sent stays, since the imported wallet could pay a second time.
+    /// Work still running is waited for first, by the work itself.
     static func forget(_ walletId: Data) async {
-        guard let model = byWallet[walletId], model.failure == nil, model.work == nil else { return }
-        byWallet[walletId] = nil
-        await model.release()
+        guard let model = byWallet[walletId] else { return }
+        model.walletWasDeleted = true
+        await model.forgetIfWalletWasDeleted()
+    }
+
+    private var walletWasDeleted = false
+
+    private func forgetIfWalletWasDeleted() async {
+        guard walletWasDeleted, work == nil else { return }
+        walletWasDeleted = false
+        guard failure == nil else { return }
+        if let entry = Self.byWallet.first(where: { $0.value === self }) { Self.byWallet[entry.key] = nil }
+        if stage == .signed { await release() }
+    }
+
+    private func run(_ kind: Work, _ body: () async -> Void) async {
+        work = kind
+        errorText = nil
+        await body()
+        work = nil
+        await forgetIfWalletWasDeleted()
     }
 
     /// A signed payment is broadcast or released before the next is built.
@@ -107,51 +126,48 @@ final class SignedPaymentModel: ObservableObject {
 
     func build(_ perform: @escaping () async throws -> SignedPayment) async {
         guard canBuild else { return }
-        work = .building
-        errorText = nil
-        defer { work = nil }
-        do {
-            payment = try await perform()
-            stage = .signed
-        } catch {
-            // Building sends nothing.
-            payment = nil
-            stage = .none
-            errorText = "Nothing was signed. \(error.localizedDescription)"
+        await run(.building) {
+            do {
+                payment = try await perform()
+                stage = .signed
+            } catch {
+                // Building sends nothing.
+                payment = nil
+                stage = .none
+                errorText = "Nothing was signed. \(error.localizedDescription)"
+            }
         }
     }
 
     func broadcast() async {
         guard canBroadcast, let payment else { return }
         let wasSigned = stage == .signed
-        work = .broadcasting
-        errorText = nil
-        defer { work = nil }
-        do {
-            _ = try await payment.broadcast()
-            stage = .sent
-        } catch {
-            guard wasSigned else {
-                errorText = "Refused. \(error.localizedDescription)"
-                return
+        await run(.broadcasting) {
+            do {
+                _ = try await payment.broadcast()
+                stage = .sent
+            } catch {
+                guard wasSigned else {
+                    errorText = "Refused. \(error.localizedDescription)"
+                    return
+                }
+                let failure = PaymentFailure(error)
+                self.failure = failure.holdsSlot ? failure : nil
+                stage = failure.holdsSlot ? .unconfirmed : .notSent
+                errorText = failure.holdsSlot ? nil : failure.message
             }
-            let failure = PaymentFailure(error)
-            self.failure = failure.holdsSlot ? failure : nil
-            stage = failure.holdsSlot ? .unconfirmed : .notSent
-            errorText = failure.holdsSlot ? nil : failure.message
         }
     }
 
     func release() async {
         guard canRelease, let payment else { return }
-        work = .releasing
-        errorText = nil
-        defer { work = nil }
-        do {
-            try await payment.release()
-            stage = .released
-        } catch {
-            errorText = "The coins could not be released: \(error.localizedDescription)"
+        await run(.releasing) {
+            do {
+                try await payment.release()
+                stage = .released
+            } catch {
+                errorText = "The coins could not be released: \(error.localizedDescription)"
+            }
         }
     }
 

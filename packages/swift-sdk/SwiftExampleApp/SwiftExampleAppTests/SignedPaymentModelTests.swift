@@ -113,6 +113,20 @@ final class SignedPaymentModelTests: XCTestCase {
         XCTAssertTrue(SignedPaymentModel.of(walletId).canBuild)
     }
 
+    func testShouldReleaseAPaymentThatIsSignedAfterItsWalletWasDeleted() async {
+        let walletId = Data(repeating: 0xD3, count: 32)
+        let calls = Calls()
+        let model = SignedPaymentModel.of(walletId)
+        await model.build {
+            await SignedPaymentModel.forget(walletId)
+            return self.payment(release: { _ = await calls.next() })
+        }
+        let released = await calls.count
+        XCTAssertEqual(released, 1)
+        XCTAssertFalse(SignedPaymentModel.of(walletId) === model)
+        XCTAssertTrue(model.canBuild)
+    }
+
     func testShouldKeepAnUnconfirmedBroadcastOfADeletedWallet() async {
         let walletId = Data(repeating: 0xD2, count: 32)
         let model = SignedPaymentModel.of(walletId)
