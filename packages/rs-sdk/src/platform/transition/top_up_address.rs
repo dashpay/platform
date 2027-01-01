@@ -65,8 +65,8 @@ pub trait TopUpAddress<S: Signer<PlatformAddress>> {
     /// changes the ST's signable bytes, which the upstream CL-height
     /// retry path in `platform-wallet` relies on to bypass
     /// Tenderdash's invalid-tx hash cache
-    /// (`keep-invalid-txs-in-cache = true` in dashmate's
-    /// mainnet/testnet templates). `None` / unset = unaltered fees.
+    /// (`keep-invalid-txs-in-cache = true` on nodes still on a dashmate
+    /// before 5.2). `None` / unset = unaltered fees.
     #[cfg(feature = "core_key_wallet")]
     #[allow(clippy::too_many_arguments)]
     async fn top_up_with_signers<AS>(

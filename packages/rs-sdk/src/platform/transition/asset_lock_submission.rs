@@ -43,10 +43,9 @@ use crate::Error;
 
 /// Delay between retries when Platform rejected with CL-height-too-low.
 /// Each retry bumps `PutSettings::user_fee_increase` so the ST hash
-/// changes (Tenderdash caches rejected ST hashes for ~24h on
-/// mainnet/testnet — `keep-invalid-txs-in-cache = true` in dashmate's
-/// tenderdash template, hardcoded at
-/// `packages/dashmate/templates/platform/drive/tenderdash/config.toml.dot:355`).
+/// changes: a node still on a dashmate before 5.2 remembers the STs it
+/// rejected (`keep-invalid-txs-in-cache = true` in its Tenderdash config)
+/// and answers the same bytes with the old rejection.
 const CL_HEIGHT_RETRY_DELAY: Duration = Duration::from_secs(15);
 
 /// Total time we'll keep retrying before surfacing the error. Sized to
@@ -114,9 +113,9 @@ pub fn is_asset_lock_already_consumed(error: &Error, out_point: &OutPoint) -> bo
 ///
 /// Returns `None` for everything else. The check is stateless and
 /// re-evaluated on every CheckTx, so a resubmit after Platform
-/// catches up will pass — but Tenderdash's mempool caches rejected-tx
-/// hashes for ~24h on mainnet/testnet (`keep-invalid-txs-in-cache =
-/// true` in dashmate's tenderdash template), so the resubmit must
+/// catches up will pass — but on a node still on a dashmate before 5.2
+/// Tenderdash's mempool remembers rejected-tx hashes
+/// (`keep-invalid-txs-in-cache = true`), so the resubmit must
 /// carry a *different* signable-bytes hash to bypass the cache. The
 /// submission layer handles that by bumping
 /// `PutSettings::user_fee_increase` before re-issuing.
@@ -294,10 +293,10 @@ fn encoded_len(proof: &AssetLockProof) -> Option<u64> {
 /// `InvalidAssetLockProofCoreChainHeightError` (consensus code 10506).
 ///
 /// Each retry bumps `settings.user_fee_increase` so the resubmitted ST
-/// hashes differently — Tenderdash caches rejected ST hashes for ~24h
-/// on mainnet/testnet (`keep-invalid-txs-in-cache = true`), so an
-/// identical-bytes resubmit would get the cached CheckTx rejection back
-/// without reaching Platform's CheckTx again.
+/// hashes differently — on a node still on a dashmate before 5.2
+/// (`keep-invalid-txs-in-cache = true`) an identical-bytes resubmit would
+/// get the cached CheckTx rejection back without reaching Platform's
+/// CheckTx again.
 ///
 /// **Retry scope.** This wrapper retries ONLY consensus code 10506
 /// (CL-height-too-low). Every other `Error` — including
