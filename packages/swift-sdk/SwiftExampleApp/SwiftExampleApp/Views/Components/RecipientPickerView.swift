@@ -31,6 +31,8 @@ struct RecipientPickerView: View {
     /// Optional identity id to exclude (e.g. the sender — you can't
     /// transfer to yourself).
     let exclude: Data?
+    /// By which a test finds the field for a pasted id.
+    let pasteIdentifier: String
 
     @Query private var localIdentities: [PersistentIdentity]
 
@@ -40,12 +42,14 @@ struct RecipientPickerView: View {
         selection: Binding<RecipientSelection?>,
         wallet: ManagedPlatformWallet,
         network: Network,
-        exclude: Data? = nil
+        exclude: Data? = nil,
+        pasteIdentifier: String = "recipient.pastedId"
     ) {
         self._selection = selection
         self.wallet = wallet
         self.network = network
         self.exclude = exclude
+        self.pasteIdentifier = pasteIdentifier
         self._localIdentities = Query(
             filter: PersistentIdentity.walletOwnedIdentitiesPredicate(network: network),
             sort: [SortDescriptor(\.identityIndex), SortDescriptor(\.alias)]
@@ -144,6 +148,7 @@ struct RecipientPickerView: View {
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .font(.system(.body, design: .monospaced))
+                .accessibilityIdentifier(pasteIdentifier)
             if !entry.pastedId.isEmpty && selection == nil {
                 Text(pasteValidationMessage)
                     .font(.caption)
