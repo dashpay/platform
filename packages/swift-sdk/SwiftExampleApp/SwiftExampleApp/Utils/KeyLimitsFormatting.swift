@@ -3,7 +3,7 @@ import SwiftDashSDK
 
 /// Renders a key's protocol 14 limits and contract bounds for the key
 /// screens: credits as DASH, expiry as a date plus how far away it is,
-/// and bounds as the contract they point at.
+/// and bounds as the contract or contract group they point at.
 enum KeyLimitsFormatting {
     /// 1 DASH = 100 000 000 duffs = 100 000 000 000 credits.
     static let creditsPerDash: UInt64 = 100_000_000_000
@@ -114,6 +114,8 @@ enum KeyLimitsFormatting {
             return "Contract \(shortId(id))"
         case .singleContractDocumentType(let id, let documentTypeName):
             return "Contract \(shortId(id)), type \(documentTypeName)"
+        case .contractGroup(let id):
+            return "Contract group \(shortId(id))"
         }
     }
 
