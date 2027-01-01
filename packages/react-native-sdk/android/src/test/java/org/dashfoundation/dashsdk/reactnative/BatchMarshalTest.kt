@@ -273,7 +273,7 @@ class BatchMarshalTest {
                 "attempts" to listOf(mapOf("id" to actionHex, "form" to "split")),
                 "state" to mapOf("type" to "unresolved"),
                 "mayStillExecute" to true,
-                "neverSent" to null,
+                "neverSent" to false,
                 "wallet" to mapOf(
                     "identityId" to identityHex,
                     "firstContract" to contractHex,

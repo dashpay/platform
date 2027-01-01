@@ -2,15 +2,20 @@ package org.dashfoundation.example.ui.tokens
 
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Column
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.dashfoundation.dashsdk.batch.BatchError
 import org.dashfoundation.dashsdk.batch.BatchIntent
+import org.dashfoundation.dashsdk.batch.VerifiedTransactionReceipt
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -80,6 +85,30 @@ class BatchFailureTest {
         assertEquals(emptyList<String>(), requests)
         compose.onNodeWithText("Resolve").performClick()
         assertEquals(listOf("aa"), requests)
+    }
+
+    @Test
+    fun should_offer_a_new_batch_only_once_the_last_one_can_no_longer_execute() {
+        val open = BatchIntent("aa", emptyList(), BatchIntent.State.Unresolved)
+        val refused = open.copy(
+            state = BatchIntent.State.Included("aa", VerifiedTransactionReceipt(42uL, 40105u, 9)),
+        )
+        var last by mutableStateOf<BatchIntent?>(null)
+        var presses = 0
+        compose.setContent { NewBatchButton(last, true) { presses++ } }
+        val blocked = listOf(null, open, open.copy(state = BatchIntent.State.Other(9, buildJsonObject {})))
+        for (record in blocked) {
+            compose.runOnIdle { last = record }
+            compose.onNodeWithTag("batch.newBatch").assertDoesNotExist()
+        }
+        val settled = listOf(
+            refused, open.copy(state = BatchIntent.State.FirstNonceConsumed), open.copy(neverSent = true),
+        )
+        for (record in settled) {
+            compose.runOnIdle { last = record }
+            compose.onNodeWithTag("batch.newBatch").performClick()
+        }
+        compose.runOnIdle { assertEquals(settled.size, presses) }
     }
 
     @Test
