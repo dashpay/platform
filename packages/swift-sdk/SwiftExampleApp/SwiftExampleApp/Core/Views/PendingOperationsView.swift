@@ -109,7 +109,7 @@ struct PendingOperationsView: View {
         "This is not a cancel. The operation was handed to the network, or may have been: "
         + "it may already have executed, and it may still execute later. "
         + "Stopping only makes the wallet forget it and stop holding the addresses or the "
-        + "identity it spends from. "
+        + "identity it spends from, or the asset lock that pays for it. "
         + "It does not make sending again safe: if the operation executed, or executes later, "
         + "a new one can execute too, and you would pay twice. "
         + "Check the balance before you send again."
@@ -178,6 +178,8 @@ struct PendingOperationsView: View {
             return "Identity top-up from addresses → \(identityId.toBase58String().prefix(8))…"
         case .identityCreditWithdrawal(let identityId):
             return "Identity credit withdrawal ← \(identityId.toBase58String().prefix(8))…"
+        case .identityTopUpFromAssetLock(let identityId):
+            return "Identity top-up from asset lock → \(identityId.toBase58String().prefix(8))…"
         case .identityCreditTransfer(let identityId, let recipientId):
             return "Identity credit transfer → \(recipientId.toBase58String().prefix(8))… "
                 + "(from \(identityId.toBase58String().prefix(8))…)"
@@ -203,6 +205,17 @@ struct PendingOperationsView: View {
     /// request can be made again.
     static func resolvedNotice(_ operation: PendingOperation) -> String? {
         let what = kindLabel(operation.kind)
+        switch (operation.status, operation.kind) {
+        // Something else used the lock, so the same top-up cannot be made again from it.
+        case (.cannotLand, .identityTopUpFromAssetLock):
+            return "\(what) did not execute and never will: its asset lock was used by something else."
+        // The height alone does not say whether the lock was used.
+        case (.unattributed, .identityTopUpFromAssetLock):
+            return "\(what) could not be confirmed. The identity's balance is up to date: if the "
+                + "credits are missing, the asset lock waits among the unfinished ones to be resumed."
+        default:
+            break
+        }
         switch operation.status {
         case .landed(let height):
             return "\(what) executed by block \(height). It went through: do not send it again."
@@ -239,7 +252,11 @@ struct PendingOperationsView: View {
         case .landed(let height): return "Executed by block \(height)"
         case .failedPaid(let height, let code): return "Failed (code \(code)) at block \(height)"
         case .cannotLand: return "Did not execute"
-        case .unattributed(let height): return "Inputs used by block \(height)"
+        case .unattributed(let height):
+            if case .identityTopUpFromAssetLock = operation.kind {
+                return "Could not be confirmed"
+            }
+            return "Inputs used by block \(height)"
         case .abandoned: return "Stopped by you"
         case .unreadable: return "Unreadable by this version"
         }

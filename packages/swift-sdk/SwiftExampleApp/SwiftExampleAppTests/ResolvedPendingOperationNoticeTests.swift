@@ -53,6 +53,33 @@ final class ResolvedPendingOperationNoticeTests: XCTestCase {
         XCTAssertTrue(notice.contains("do not send it again"), notice)
     }
 
+    /// What is left of a top-up from an asset lock is the lock: it is resumed, not sent again.
+    func testShouldSayWhereTheAssetLockOfATopUpIsLeft() throws {
+        let identityId = Data(repeating: 5, count: 32)
+        let topUp = PendingOperationKind.identityTopUpFromAssetLock(identityId: identityId)
+
+        let label = PendingOperationsView.kindLabel(topUp)
+        XCTAssertEqual(
+            label, "Identity top-up from asset lock → \(identityId.toBase58String().prefix(8))…")
+        let executed = try XCTUnwrap(PendingOperationsView.resolvedNotice(
+            operation(.landed(height: 77), kind: topUp)))
+        XCTAssertTrue(executed.hasPrefix(label), executed)
+        XCTAssertTrue(executed.contains("do not send it again"), executed)
+        let never = try XCTUnwrap(PendingOperationsView.resolvedNotice(
+            operation(.cannotLand, kind: topUp)))
+        XCTAssertTrue(never.hasPrefix(label), never)
+        XCTAssertFalse(never.contains("sent again"), never)
+        let unclear = try XCTUnwrap(PendingOperationsView.resolvedNotice(
+            operation(.unattributed(height: 9), kind: topUp)))
+        XCTAssertTrue(unclear.hasPrefix(label), unclear)
+        XCTAssertTrue(unclear.contains("could not be confirmed"), unclear)
+        XCTAssertTrue(unclear.contains("the asset lock waits among the unfinished ones"), unclear)
+        XCTAssertFalse(unclear.contains("block 9"), unclear)
+        let status = PendingOperationsView.statusLabel(
+            operation(.unattributed(height: 9), kind: topUp))
+        XCTAssertEqual(status, "Could not be confirmed")
+    }
+
     func testShouldNameTheRecipientAndTheSenderOfACreditTransferInItsNotice() throws {
         let sender = Data(repeating: 5, count: 32)
         let recipient = Data(repeating: 6, count: 32)
@@ -121,6 +148,7 @@ final class ResolvedPendingOperationNoticeTests: XCTestCase {
         let warning = PendingOperationsView.abandonWarning
         XCTAssertTrue(warning.contains("This is not a cancel"), warning)
         XCTAssertTrue(warning.contains("the addresses or the identity it spends from"), warning)
+        XCTAssertTrue(warning.contains("the asset lock that pays for it"), warning)
         XCTAssertTrue(warning.contains("you would pay twice"), warning)
     }
 

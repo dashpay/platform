@@ -280,11 +280,13 @@ pub enum OperationState {
         /// Why.
         reason: CannotLandReason,
     },
-    /// Its inputs are consumed, so it can no longer execute, and for as long
-    /// as the wallet kept asking nothing showed whether it was the one that
-    /// consumed them.
+    /// For as long as the wallet kept asking, nothing showed whether it
+    /// executed. Its inputs are consumed, so it can no longer execute, unless
+    /// its kind could not show even that
+    /// ([`Attribution::CannotTell`](super::kind::Attribution::CannotTell)).
     Unattributed {
-        /// The height by which its inputs were consumed.
+        /// The height by which its inputs were consumed, or the height of the
+        /// state that showed nothing of them.
         consumed_by_height: u64,
     },
     /// The user gave up on a dispatched operation whose outcome was not
@@ -298,7 +300,8 @@ impl OperationState {
     /// Whether the wallet is done finding the operation's outcome: every
     /// state but [`Self::Recorded`], [`Self::Dispatched`] and
     /// [`Self::AttemptFailedPaid`]. Of these, only [`Self::Abandoned`] may
-    /// still execute on the network.
+    /// still execute on the network, and [`Self::Unattributed`] when nothing
+    /// showed its inputs consumed.
     pub fn is_final(&self) -> bool {
         match self {
             OperationState::Recorded

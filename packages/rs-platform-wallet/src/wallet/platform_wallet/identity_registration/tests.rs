@@ -40,7 +40,10 @@ use tokio::time::timeout;
 use super::*;
 use crate::broadcast_outcome::BroadcastDelivery;
 use crate::error::PaymentDelivery;
-use crate::outbox::kind::{Attribution, DurablyApplied, IdentityCreateOrigin, Probe};
+use crate::outbox::kind::{
+    AssetLockIdentityTopUp, Attribution, DurablyApplied, IdentityCreateOrigin, Probe,
+    TopUpLockOrigin,
+};
 use crate::outbox::now;
 use crate::outbox::policy::{ResumePolicy, ResumeSchedule};
 use crate::outbox::record::{
@@ -1876,6 +1879,51 @@ async fn should_refuse_a_top_up_from_an_invitation_whose_reclaim_may_still_regis
         top_up().await.payment_delivery(),
         PaymentDelivery::MaybeSent
     );
+}
+
+/// A voucher taken back as a top-up is spent by that top-up, or may still be. No registration is
+/// signed from it, and the top-up is not returned as if it had registered an identity.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_register_nothing_from_an_invitation_that_a_recorded_top_up_takes_back() {
+    let fixture = Fixture::with_an_invitation().await;
+    let topped_up = Identifier::from([0xB2; 32]);
+    let top_up = OperationKind::IdentityTopUpFromAssetLock(AssetLockIdentityTopUp {
+        out_point: fixture.out_point,
+        identity_id: topped_up,
+        origin: TopUpLockOrigin::InvitationReclaim,
+        unused_before_send: true,
+    });
+    let id = fixture.wallet.outbox().dispatched_for_test(
+        fixture.wallet.wallet_id(),
+        top_up,
+        IntentKey::new("top-up"),
+        vec![Gate::AssetLockOutPoint(fixture.out_point)],
+        fixtures::top_up_bytes(fixture.out_point, topped_up, PROOF_HEIGHT),
+    );
+
+    let refused = fixture.reclaim_at(SLOT).await.unwrap_err();
+
+    assert_holds(&refused, fixture.out_point);
+    assert_matches!(refused.dispatched_source(),
+        PlatformWalletError::PendingOperationInProgress { operation }
+            if *operation == id.to_string());
+
+    let landed = OperationState::Landed {
+        height: EXECUTED_AT,
+        by: LandedBy::Hash,
+    };
+    fixture
+        .wallet
+        .outbox()
+        .close_applied(id, landed, DurablyApplied::nothing_to_store())
+        .unwrap();
+
+    let refused = fixture.reclaim_at(SLOT).await.unwrap_err();
+
+    assert_matches!(refused.dispatched_source(),
+        PlatformWalletError::AssetLockAlreadyConsumed(used) if *used == fixture.out_point);
+    assert_eq!(fixture.recorded().len(), 1, "no registration is recorded");
+    assert_eq!(fixture.identity_at_the_slot().await, None);
 }
 
 /// Nothing was signed, so the lock is there to be resumed, though the reason is one that elsewhere

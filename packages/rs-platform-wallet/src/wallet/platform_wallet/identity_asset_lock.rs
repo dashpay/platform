@@ -1,10 +1,12 @@
-//! A registration of an identity paid by an asset lock, as a pending operation: what tells its
-//! own outcome, and what writes that outcome to the wallet.
+//! A registration and a top-up of an identity paid by an asset lock, as pending operations: what
+//! tells the outcome of each, and what writes that outcome to the wallet.
 //!
 //! The SDK gives no generic answer for a transition an asset lock pays for, so without a receipt
-//! only proved reads of the lock's outpoint and of the identity it creates decide.
+//! only proved reads of the lock's outpoint, and of the identity a registration creates, decide.
 
 use dash_sdk::platform::transition::outcome::asset_lock_records_paid_failure;
+use dash_sdk::platform::Fetch;
+use dash_sdk::query_types::IdentityBalance;
 use dpp::asset_lock::StoredAssetLockInfo;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::KeyID;
@@ -18,7 +20,8 @@ use dpp::version::PlatformVersion;
 use super::*;
 use crate::changeset::{KeyWithBreadcrumb, Merge, PersistenceCapabilities};
 use crate::outbox::kind::{
-    ApplyError, AssetLockIdentityCreate, Attribution, DurablyApplied, Evidence,
+    ApplyError, AssetLockIdentityCreate, AssetLockIdentityTopUp, Attribution, DurablyApplied,
+    Evidence,
 };
 use crate::outbox::record::{Attempt, DispatchState, OperationState, PendingOperation};
 use crate::wallet::asset_lock::unfinished::{OutpointRead, RegisteredIdentity};
@@ -271,6 +274,163 @@ impl PlatformWallet {
             managed.fold_fetched_identity_keys(identity, keys, block_time),
         ))
     }
+
+    /// Whether `evidence` shows that the top-up `top_up` executed.
+    ///
+    /// A top-up leaves nothing on Platform that names it: the identity's balance changes with every
+    /// other transition too. So only its lock decides, and only when it is proved used up. One of
+    /// the wallet's own that held all its value before the first send was then used by this top-up.
+    /// Of any other, something else may have used it. The block result of the top-up is the stronger
+    /// proof, and the engine looks for it before it asks here.
+    pub(crate) async fn attribute_asset_lock_identity_top_up(
+        &self,
+        top_up: &AssetLockIdentityTopUp,
+        evidence: Evidence<'_>,
+    ) -> Attribution {
+        match evidence {
+            // It proves the identity's balance, whatever changed it. The engine asks for the block
+            // result next, and when there is none, this kind for the lock.
+            Evidence::WaitProof { .. } => Attribution::Unknown,
+            // The SDK reads no asset lock, so it never finds this one consumed.
+            Evidence::GatesConsumed { .. } => Attribution::Unknown,
+            Evidence::NoGenericAnswer => {
+                let lock = self.asset_locks().read_outpoint(&top_up.out_point).await;
+                self.attribute_top_up_from_lock(top_up, lock).await
+            }
+        }
+    }
+
+    /// Whether the top-up `top_up` executed, now that a read of its lock gave `lock`.
+    ///
+    /// A lock that still holds value can still pay, and a network that does not serve the read of
+    /// it has nothing more to say. Neither changes by asking again, unlike a read that failed.
+    async fn attribute_top_up_from_lock(
+        &self,
+        top_up: &AssetLockIdentityTopUp,
+        lock: OutpointRead,
+    ) -> Attribution {
+        match lock {
+            OutpointRead::Proved {
+                state: StoredAssetLockInfo::FullyConsumed,
+                height,
+                ..
+            } => attribute_used_lock(top_up, height),
+            OutpointRead::Proved {
+                state: StoredAssetLockInfo::NotPresent | StoredAssetLockInfo::PartiallyConsumed(_),
+                height,
+                ..
+            } => Attribution::CannotTell {
+                read_at_height: height,
+            },
+            OutpointRead::Failed => Attribution::Unknown,
+            // That the network refuses the read is no proof that it answers at all. The balance,
+            // read again when the record is closed, shows that it does, and at which height.
+            OutpointRead::NotServed => {
+                match IdentityBalance::fetch_with_metadata(self.sdk(), top_up.identity_id, None)
+                    .await
+                {
+                    Ok((Some(_), metadata)) => Attribution::CannotTell {
+                        read_at_height: metadata.height,
+                    },
+                    Ok((None, _)) => Attribution::Unknown,
+                    Err(error) => {
+                        tracing::debug!(outpoint = %top_up.out_point, identity = %top_up.identity_id,
+                            %error, "the balance of a topped up identity could not be read");
+                        Attribution::Unknown
+                    }
+                }
+            }
+        }
+    }
+
+    /// Write the outcome of the top-up `top_up` to the wallet's state: the identity's balance, if
+    /// the wallet holds the identity, then its lock as used.
+    ///
+    /// Each is stored durably before the next one is touched, and a failed one is an error: the
+    /// record stays open and both are written again. A stop in between leaves a record whose
+    /// outcome is known, and the same happens.
+    ///
+    /// A top-up whose outcome nothing proved may not have executed, and its lock then still holds
+    /// the value: the lock is recorded as used only when a proved read made now shows it. Otherwise
+    /// its row stays as it is, and the user can resume it.
+    pub(crate) async fn apply_asset_lock_identity_top_up_outcome(
+        &self,
+        top_up: &AssetLockIdentityTopUp,
+        outcome: &OperationState,
+        lifecycle: &RwLockReadGuard<'_, ()>,
+    ) -> Result<DurablyApplied, ApplyError> {
+        match outcome {
+            OperationState::Landed { .. } => {
+                self.apply_identity_balance_outcome(&top_up.identity_id, outcome, lifecycle)
+                    .await?;
+            }
+            // The lock is read first: the balance stored beside a used one must come from a block
+            // no older than the one that proves it used.
+            OperationState::Unattributed { consumed_by_height } => {
+                let used_by = match self.asset_locks().read_outpoint(&top_up.out_point).await {
+                    OutpointRead::Proved {
+                        state: StoredAssetLockInfo::FullyConsumed,
+                        height,
+                        ..
+                    } => Some(height),
+                    OutpointRead::Proved {
+                        state:
+                            StoredAssetLockInfo::NotPresent | StoredAssetLockInfo::PartiallyConsumed(_),
+                        ..
+                    }
+                    | OutpointRead::NotServed => None,
+                    OutpointRead::Failed => {
+                        let not_read = dash_sdk::Error::Generic(format!(
+                            "whether asset lock {} is used up could not be read",
+                            top_up.out_point
+                        ));
+                        return Err(ApplyError::Handler(Box::new(not_read.into())));
+                    }
+                };
+                let no_older_than = OperationState::Unattributed {
+                    consumed_by_height: used_by
+                        .map_or(*consumed_by_height, |used| used.max(*consumed_by_height)),
+                };
+                let applied = self
+                    .apply_identity_balance_outcome(&top_up.identity_id, &no_older_than, lifecycle)
+                    .await?;
+                if used_by.is_none() {
+                    return Ok(applied);
+                }
+            }
+            // Something else used the lock up.
+            OperationState::CannotLand { .. } => {}
+            // Platform charges a lock only for a registration.
+            OperationState::FailedPaid { .. } | OperationState::Abandoned => {
+                return Ok(DurablyApplied::nothing_to_store())
+            }
+            // Not outcomes: nothing to write, and nothing to close.
+            OperationState::Recorded
+            | OperationState::Dispatched
+            | OperationState::AttemptFailedPaid { .. } => return Err(ApplyError::NotStored),
+        }
+        let mut info = self
+            .core()
+            .write_info()
+            .await
+            .map_err(|_| ApplyError::WalletRemoved)?;
+        match self
+            .asset_locks()
+            .consume_used_lock(&mut info, &top_up.out_point)
+        {
+            Some(changes) => DurablyApplied::from_store(self.persister(), changes),
+            None => Ok(DurablyApplied::nothing_to_store()),
+        }
+    }
+}
+
+/// What a lock proved used up at `height` shows of the top-up `top_up` it was to pay for.
+fn attribute_used_lock(top_up: &AssetLockIdentityTopUp, height: u64) -> Attribution {
+    if top_up.unused_before_send && !top_up.origin.lock_key_is_shared() {
+        Attribution::Landed { height }
+    } else {
+        Attribution::InputConsumed { by_height: height }
+    }
 }
 
 /// Store the identity and its used lock durably: as one changeset when the store takes one whole
@@ -394,3 +554,6 @@ fn is_same_key(signed: &IdentityPublicKeyInCreation, key: &IdentityPublicKey) ->
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod top_up_tests;

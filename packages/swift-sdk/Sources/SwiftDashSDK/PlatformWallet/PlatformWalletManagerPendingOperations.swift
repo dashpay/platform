@@ -68,6 +68,8 @@ public enum PendingOperationKind: Sendable, Equatable {
     case identityTopUpFromAddresses(identityId: Data)
     /// A withdrawal of an identity's credits to a Core address.
     case identityCreditWithdrawal(identityId: Data)
+    /// A top-up of the identity `identityId` paid by an asset lock.
+    case identityTopUpFromAssetLock(identityId: Data)
     /// A transfer of the credits of the identity `identityId` to the
     /// identity `recipientId`.
     case identityCreditTransfer(identityId: Data, recipientId: Data)
@@ -101,8 +103,10 @@ public enum PendingOperationStatus: Sendable, Equatable {
     case failedPaid(height: UInt64, code: UInt32)
     /// It did not execute and never will.
     case cannotLand
-    /// Its inputs were used up by `height`, and the wallet could not tell
-    /// whether this operation was the one that used them.
+    /// The wallet could not tell whether it executed, and stopped asking. Its
+    /// inputs were used up by `height`, except for an
+    /// `identityTopUpFromAssetLock`: that ends so too when nothing showed by
+    /// `height` whether its lock was used.
     case unattributed(height: UInt64)
     /// The user gave up on it. It may have executed, or may still execute.
     case abandoned
@@ -136,6 +140,9 @@ extension PendingOperation {
                 identityId: withUnsafeBytes(of: ffi.identity_id) { Data($0) })
         case PENDING_OPERATION_KIND_FFI_IDENTITY_CREDIT_WITHDRAWAL:
             kind = .identityCreditWithdrawal(
+                identityId: withUnsafeBytes(of: ffi.identity_id) { Data($0) })
+        case PENDING_OPERATION_KIND_FFI_IDENTITY_TOP_UP_FROM_ASSET_LOCK:
+            kind = .identityTopUpFromAssetLock(
                 identityId: withUnsafeBytes(of: ffi.identity_id) { Data($0) })
         case PENDING_OPERATION_KIND_FFI_IDENTITY_CREDIT_TRANSFER:
             kind = .identityCreditTransfer(

@@ -23,6 +23,8 @@ use dpp::prelude::{AssetLockProof, Identifier};
 use dpp::serialization::PlatformSerializable;
 use dpp::state_transition::identity_create_transition::v0::IdentityCreateTransitionV0;
 use dpp::state_transition::identity_create_transition::IdentityCreateTransition;
+use dpp::state_transition::identity_topup_transition::v0::IdentityTopUpTransitionV0;
+use dpp::state_transition::identity_topup_transition::IdentityTopUpTransition;
 use dpp::state_transition::StateTransition;
 use dpp::version::PlatformVersion;
 use key_wallet::account::{AccountType, StandardAccountType};
@@ -508,4 +510,25 @@ pub(crate) fn registration_bytes(out_point: OutPoint, proof_height: u32) -> Vec<
     StateTransition::from(IdentityCreateTransition::V0(signed))
         .serialize_to_bytes()
         .unwrap()
+}
+
+/// The bytes of a top-up of the identity `identity_id` paid by the asset lock at `out_point`, with
+/// a ChainLock proof for the Core height `proof_height` and no signature.
+pub(crate) fn top_up_bytes(
+    out_point: OutPoint,
+    identity_id: Identifier,
+    proof_height: u32,
+) -> Vec<u8> {
+    let top_up = IdentityTopUpTransition::V0(IdentityTopUpTransitionV0 {
+        asset_lock_proof: AssetLockProof::Chain(ChainAssetLockProof {
+            core_chain_locked_height: proof_height,
+            out_point,
+        }),
+        identity_id,
+        user_fee_increase: 0,
+        signature: Default::default(),
+    });
+    StateTransition::from(top_up)
+        .serialize_to_bytes()
+        .expect("serialized")
 }

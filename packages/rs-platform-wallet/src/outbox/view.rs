@@ -9,7 +9,8 @@ use super::kind::{
     OperationKind, KIND_ADDRESS_CREDIT_WITHDRAWAL, KIND_ADDRESS_FUNDS_TRANSFER,
     KIND_IDENTITY_CREATE_FROM_ASSET_LOCK, KIND_IDENTITY_CREDIT_TRANSFER,
     KIND_IDENTITY_CREDIT_TRANSFER_TO_ADDRESSES, KIND_IDENTITY_CREDIT_WITHDRAWAL,
-    KIND_IDENTITY_TOP_UP_FROM_ADDRESSES, KIND_SHIELD_FROM_ADDRESSES, KIND_SHIELD_FROM_IDENTITY,
+    KIND_IDENTITY_TOP_UP_FROM_ADDRESSES, KIND_IDENTITY_TOP_UP_FROM_ASSET_LOCK,
+    KIND_SHIELD_FROM_ADDRESSES, KIND_SHIELD_FROM_IDENTITY,
 };
 use super::policy::ResumePolicy;
 use super::record::{OperationState, OperationSummary};
@@ -45,6 +46,11 @@ pub enum PendingOperationKind {
     /// A registration of an identity paid by an asset lock.
     IdentityCreateFromAssetLock {
         /// The identity it creates.
+        identity_id: Identifier,
+    },
+    /// A top-up of an identity paid by an asset lock.
+    IdentityTopUpFromAssetLock {
+        /// The identity topped up.
         identity_id: Identifier,
     },
     /// A transfer of an identity's credits to another identity.
@@ -100,6 +106,9 @@ impl PendingOperationKind {
             PendingOperationKind::IdentityCreateFromAssetLock { .. } => {
                 KIND_IDENTITY_CREATE_FROM_ASSET_LOCK
             }
+            PendingOperationKind::IdentityTopUpFromAssetLock { .. } => {
+                KIND_IDENTITY_TOP_UP_FROM_ASSET_LOCK
+            }
             PendingOperationKind::IdentityCreditTransfer { .. } => KIND_IDENTITY_CREDIT_TRANSFER,
             PendingOperationKind::IdentityCreditTransferToAddresses { .. } => {
                 KIND_IDENTITY_CREDIT_TRANSFER_TO_ADDRESSES
@@ -134,10 +143,13 @@ pub enum PendingOperationStatus {
     },
     /// It did not execute and never will.
     CannotLand,
-    /// Its inputs were used up, so it can no longer execute, and the wallet
-    /// could not tell whether it was the one that used them.
+    /// The wallet could not tell whether it executed, and stopped asking. Its
+    /// inputs were used up, so it can no longer execute, except for a top-up
+    /// from an asset lock: that is closed so too when nothing showed whether
+    /// its lock was used.
     Unattributed {
-        /// The height by which its inputs were used up.
+        /// The height by which its inputs were used up, or the height of the
+        /// state that showed nothing of them.
         height: u64,
     },
     /// The user gave up on it. It may have executed, or may still execute.
@@ -212,6 +224,11 @@ impl PendingOperationInfo {
             Some(OperationKind::IdentityCreateFromAssetLock(create)) => {
                 PendingOperationKind::IdentityCreateFromAssetLock {
                     identity_id: create.identity_id(),
+                }
+            }
+            Some(OperationKind::IdentityTopUpFromAssetLock(top_up)) => {
+                PendingOperationKind::IdentityTopUpFromAssetLock {
+                    identity_id: top_up.identity_id,
                 }
             }
             Some(OperationKind::IdentityCreditTransfer(transfer)) => {

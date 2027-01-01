@@ -37,12 +37,15 @@ use crate::wallet::PlatformWallet;
 /// How long after it was recorded an operation whose inputs are consumed, and
 /// whose handler cannot tell by what ([`Attribution::Unknown`] to consumed
 /// gates, or [`Attribution::InputConsumed`]), is asked about again before it
-/// is closed as [`OperationState::Unattributed`].
+/// is closed as [`OperationState::Unattributed`]. So is one of which nothing
+/// shows even that its inputs are consumed, though every read the network
+/// serves answered ([`Attribution::CannotTell`]).
 ///
 /// Until then it keeps its intent key: it may have executed, and closing it
 /// would let the same payment be made twice and stop the reads that could
 /// still prove it. The wait ends, because a network that does not serve the
-/// lookup by hash would otherwise hold the key forever.
+/// lookup by hash would otherwise hold the key forever, and so would an
+/// operation that never executed and that no read can show to be impossible.
 ///
 /// It is measured from when the operation was recorded, not from the first
 /// look at it, so the first look at an old record may come after it. The wait
@@ -56,7 +59,9 @@ pub(crate) const ATTRIBUTION_WINDOW: Duration = Duration::from_secs(24 * 60 * 60
 
 /// How long after a look first found the inputs of an operation consumed,
 /// with nothing to show by what, another look may close it as
-/// [`OperationState::Unattributed`].
+/// [`OperationState::Unattributed`]. Of an operation whose inputs are not
+/// shown consumed ([`Attribution::CannotTell`]), the first such look past
+/// [`ATTRIBUTION_WINDOW`] counts.
 ///
 /// The bytes of an operation older than [`ATTRIBUTION_WINDOW`] can execute
 /// only now: they are sent again whenever they are due. The node asked for
@@ -68,7 +73,9 @@ pub(crate) const ATTRIBUTION_WINDOW: Duration = Duration::from_secs(24 * 60 * 60
 /// second later.
 ///
 /// The engine notes the first such look in memory. A restart starts the gap
-/// again, which only keeps the record open for longer.
+/// again, which only keeps the record open for longer. So does every send of
+/// the operation's bytes after that look: what it found says nothing of a send
+/// that came later.
 pub(crate) const ATTRIBUTION_RECHECK_GAP: Duration = Duration::from_secs(10 * 60);
 
 /// The proved reads the resolver decides from. The production source is the
@@ -478,14 +485,16 @@ impl Outbox {
             // still be running and end with nothing sent, cannot withdraw the
             // record. A record withdrawn first is not found, and nothing is
             // sent.
+            let at = now();
             self.store()
-                .note_rebroadcast(id, now())
+                .note_rebroadcast(id, at)
                 .map_err(|error| match error {
                     OutboxStoreError::NotFound(id) => ResolveError::NotFound(id),
                     other @ (OutboxStoreError::NotAllowed { .. }
                     | OutboxStoreError::Unreadable(_)
                     | OutboxStoreError::Storage(_)) => ResolveError::Store(other),
                 })?;
+            self.note_sent_again(id, at);
             stored
         };
         let check = || self.check_no_attempt_failed(id);
@@ -571,7 +580,8 @@ impl Outbox {
                 | Attribution::InputConsumed { .. }
                 | Attribution::ReadBehind
                 | Attribution::FailedPaid { .. }
-                | Attribution::AttemptFailedPaid { .. } => {}
+                | Attribution::AttemptFailedPaid { .. }
+                | Attribution::CannotTell { .. } => {}
             }
         }
 
@@ -833,7 +843,8 @@ impl Outbox {
                     // failure of one does not show what consumed them.
                     Attribution::Unknown
                     | Attribution::InputConsumed { .. }
-                    | Attribution::AttemptFailedPaid { .. } => {
+                    | Attribution::AttemptFailedPaid { .. }
+                    | Attribution::CannotTell { .. } => {
                         return Ok(self.consumed_unattributed(record, consumed_by_height, lookups))
                     }
                     // The handler looked at state from before the block that
@@ -873,6 +884,9 @@ impl Outbox {
                     Attribution::InputConsumed { by_height } => {
                         return Ok(self.consumed_unattributed(record, by_height, lookups))
                     }
+                    Attribution::CannotTell { read_at_height } => {
+                        return Ok(self.cannot_tell(record, read_at_height, lookups))
+                    }
                 }
             }
             Err(error) => return Err(ResolveError::Source(error)),
@@ -900,11 +914,9 @@ impl Outbox {
         lookups: HashLookups,
     ) -> Finding {
         let at = now();
-        let first_found = self.note_found_consumed(record.id, at);
-        let wait_is_over = at.saturating_sub(record.created_at) >= ATTRIBUTION_WINDOW.as_secs()
-            && at.saturating_sub(first_found) >= ATTRIBUTION_RECHECK_GAP.as_secs();
+        let gap_is_over = self.recheck_gap_is_over(record.id, at);
         match lookups {
-            HashLookups::Final if wait_is_over => {
+            HashLookups::Final if is_past_the_window(record, at) && gap_is_over => {
                 Finding::Outcome(OperationState::Unattributed { consumed_by_height })
             }
             HashLookups::Final | HashLookups::MayYetAnswer => {
@@ -912,6 +924,49 @@ impl Outbox {
             }
         }
     }
+
+    /// What is found of an operation of which every read the network serves,
+    /// at `read_at_height`, shows neither that it executed nor that it no
+    /// longer can.
+    ///
+    /// It may still execute, and while [`ATTRIBUTION_WINDOW`] lasts nothing
+    /// else is said of it: its bytes are sent again, and it takes a further
+    /// attempt. Past the window it is closed as
+    /// [`OperationState::Unattributed`] by the same rule as one whose inputs
+    /// are consumed ([`Self::consumed_unattributed`]), the gap measured from
+    /// the first look past the window.
+    fn cannot_tell(
+        &self,
+        record: &PendingOperation,
+        read_at_height: u64,
+        lookups: HashLookups,
+    ) -> Finding {
+        let at = now();
+        if !is_past_the_window(record, at) {
+            return Finding::StillPossible;
+        }
+        let gap_is_over = self.recheck_gap_is_over(record.id, at);
+        match lookups {
+            HashLookups::Final if gap_is_over => Finding::Outcome(OperationState::Unattributed {
+                consumed_by_height: read_at_height,
+            }),
+            HashLookups::Final | HashLookups::MayYetAnswer => Finding::StillPossible,
+        }
+    }
+
+    /// Note that a look at `at` could not tell what became of the operation
+    /// `id`, and whether [`ATTRIBUTION_RECHECK_GAP`] has passed since the first
+    /// such look.
+    fn recheck_gap_is_over(&self, id: OperationId, at: u64) -> bool {
+        let first = self.note_found_consumed(id, at);
+        at.saturating_sub(first) >= ATTRIBUTION_RECHECK_GAP.as_secs()
+    }
+}
+
+/// Whether [`ATTRIBUTION_WINDOW`] has passed at `at` since `record` was
+/// recorded.
+fn is_past_the_window(record: &PendingOperation, at: u64) -> bool {
+    at.saturating_sub(record.created_at) >= ATTRIBUTION_WINDOW.as_secs()
 }
 
 /// Whether a lookup by hash failed in a way that asking again does not
