@@ -35,6 +35,8 @@ pub enum OperationKind {
     IdentityCreditWithdrawal(IdentityWithdrawal),
     /// A registration of an identity paid by an asset lock.
     IdentityCreateFromAssetLock(AssetLockIdentityCreate),
+    /// A top-up of an identity paid by an asset lock.
+    IdentityTopUpFromAssetLock(AssetLockIdentityTopUp),
     /// A transfer of an identity's credits to another identity.
     IdentityCreditTransfer(IdentityCreditTransfer),
     /// A transfer of an identity's credits to Platform addresses.
@@ -84,6 +86,7 @@ const KIND_PROBE: u16 = 0;
 pub(super) const KIND_IDENTITY_TOP_UP_FROM_ADDRESSES: u16 = 1;
 pub(super) const KIND_IDENTITY_CREDIT_WITHDRAWAL: u16 = 2;
 pub(super) const KIND_IDENTITY_CREATE_FROM_ASSET_LOCK: u16 = 3;
+pub(super) const KIND_IDENTITY_TOP_UP_FROM_ASSET_LOCK: u16 = 4;
 pub(super) const KIND_IDENTITY_CREDIT_TRANSFER: u16 = 16;
 pub(super) const KIND_IDENTITY_CREDIT_TRANSFER_TO_ADDRESSES: u16 = 17;
 pub(super) const KIND_ADDRESS_FUNDS_TRANSFER: u16 = 19;
@@ -279,6 +282,101 @@ impl AssetLockIdentityCreate {
             identity_index: u32::from_le_bytes(*identity_index),
             origin: IdentityCreateOrigin::from_tag(origin)?,
             seed_verified,
+        })
+    }
+}
+
+/// A top-up of an identity paid by an asset lock.
+///
+/// The asset lock proof is not kept here: it is read from the signed bytes the
+/// record stores. Every attempt of one operation tops up the same identity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AssetLockIdentityTopUp {
+    /// The credit output of the asset lock that pays.
+    pub out_point: OutPoint,
+    /// The identity topped up.
+    pub identity_id: Identifier,
+    /// What the lock was made for, which says who else can spend it.
+    pub origin: TopUpLockOrigin,
+    /// Whether the lock was known to hold all its value before the first
+    /// attempt was signed: this operation's request built it, or Platform
+    /// proved that nothing had spent from it. A lock of the wallet's own that
+    /// is used up later was then used by this top-up.
+    pub unused_before_send: bool,
+}
+
+/// What the asset lock of an identity top-up was made for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TopUpLockOrigin {
+    /// A top-up of an identity of this wallet.
+    OwnLock,
+    /// A top-up of the identity the lock's row records, which need not be one
+    /// of this wallet.
+    RecordedRecipient,
+    /// An invitation this wallet made, and now takes back as credits.
+    InvitationReclaim,
+}
+
+impl TopUpLockOrigin {
+    /// Whether someone without this wallet's seed can spend the lock too: the
+    /// key of an invitation's lock is in its link.
+    pub(crate) fn lock_key_is_shared(self) -> bool {
+        match self {
+            TopUpLockOrigin::OwnLock | TopUpLockOrigin::RecordedRecipient => false,
+            TopUpLockOrigin::InvitationReclaim => true,
+        }
+    }
+
+    fn tag(self) -> u8 {
+        match self {
+            TopUpLockOrigin::OwnLock => 0,
+            TopUpLockOrigin::RecordedRecipient => 1,
+            TopUpLockOrigin::InvitationReclaim => 2,
+        }
+    }
+
+    fn from_tag(tag: u8) -> Option<Self> {
+        match tag {
+            0 => Some(TopUpLockOrigin::OwnLock),
+            1 => Some(TopUpLockOrigin::RecordedRecipient),
+            2 => Some(TopUpLockOrigin::InvitationReclaim),
+            _ => None,
+        }
+    }
+}
+
+impl AssetLockIdentityTopUp {
+    /// The stored payload: version 1, the outpoint as
+    /// [`Gate::AssetLockOutPoint`](super::record::Gate::AssetLockOutPoint)
+    /// stores it, the identity, the origin, then 1 when the lock was unused
+    /// before the first send and 0 otherwise.
+    fn payload(&self) -> Vec<u8> {
+        let mut payload = vec![1];
+        payload.extend_from_slice(&<[u8; 36]>::from(self.out_point));
+        payload.extend_from_slice(self.identity_id.as_slice());
+        payload.push(self.origin.tag());
+        payload.push(u8::from(self.unused_before_send));
+        payload
+    }
+
+    fn decode(payload: &[u8]) -> Option<Self> {
+        let (&1, rest) = payload.split_first()? else {
+            return None;
+        };
+        let (out_point, rest) = rest.split_first_chunk::<36>()?;
+        let (identity_id, rest) = rest.split_first_chunk::<32>()?;
+        let &[origin, unused_before_send] = rest else {
+            return None;
+        };
+        Some(Self {
+            out_point: OutPoint::from(*out_point),
+            identity_id: Identifier::from(*identity_id),
+            origin: TopUpLockOrigin::from_tag(origin)?,
+            unused_before_send: match unused_before_send {
+                0 => false,
+                1 => true,
+                _ => return None,
+            },
         })
     }
 }
@@ -552,6 +650,16 @@ pub enum Attribution {
         /// The height by which it failed.
         by_height: u64,
     },
+    /// The kind read everything the network serves of the operation, and
+    /// nothing shows that it executed, nor that it no longer can. Unlike
+    /// [`Self::Unknown`], no read failed, so the same reads may say the same
+    /// for good: the engine closes the record once it has waited long enough
+    /// ([`OperationState::Unattributed`]). What a kind answers when the engine
+    /// has no generic read of the input ([`Evidence::NoGenericAnswer`]).
+    CannotTell {
+        /// The height of the proved state that was read.
+        read_at_height: u64,
+    },
 }
 
 /// The proof that an outcome is durably in the wallet's state, without which
@@ -633,6 +741,7 @@ impl OperationKind {
             OperationKind::IdentityTopUpFromAddresses(_) => KIND_IDENTITY_TOP_UP_FROM_ADDRESSES,
             OperationKind::IdentityCreditWithdrawal(_) => KIND_IDENTITY_CREDIT_WITHDRAWAL,
             OperationKind::IdentityCreateFromAssetLock(_) => KIND_IDENTITY_CREATE_FROM_ASSET_LOCK,
+            OperationKind::IdentityTopUpFromAssetLock(_) => KIND_IDENTITY_TOP_UP_FROM_ASSET_LOCK,
             OperationKind::IdentityCreditTransfer(_) => KIND_IDENTITY_CREDIT_TRANSFER,
             OperationKind::IdentityCreditTransferToAddresses(_) => {
                 KIND_IDENTITY_CREDIT_TRANSFER_TO_ADDRESSES
@@ -654,6 +763,7 @@ impl OperationKind {
             OperationKind::IdentityTopUpFromAddresses(top_up) => top_up.payload(),
             OperationKind::IdentityCreditWithdrawal(withdrawal) => withdrawal.payload(),
             OperationKind::IdentityCreateFromAssetLock(create) => create.payload(),
+            OperationKind::IdentityTopUpFromAssetLock(top_up) => top_up.payload(),
             OperationKind::IdentityCreditTransfer(transfer) => transfer.payload(),
             OperationKind::IdentityCreditTransferToAddresses(transfer) => transfer.payload(),
             OperationKind::AddressFundsTransfer(AddressFundsTransfer { account_index })
@@ -674,6 +784,7 @@ impl OperationKind {
                     Attribution::ReadBehind => (4, 0),
                     Attribution::FailedPaid { by_height } => (5, by_height),
                     Attribution::AttemptFailedPaid { by_height } => (6, by_height),
+                    Attribution::CannotTell { read_at_height } => (7, read_at_height),
                 };
                 let flags = if probe.stores { PROBE_STORES } else { 0 }
                     | if probe.further_attempts {
@@ -700,6 +811,8 @@ impl OperationKind {
             }
             KIND_IDENTITY_CREATE_FROM_ASSET_LOCK => AssetLockIdentityCreate::decode(payload)
                 .map(OperationKind::IdentityCreateFromAssetLock),
+            KIND_IDENTITY_TOP_UP_FROM_ASSET_LOCK => AssetLockIdentityTopUp::decode(payload)
+                .map(OperationKind::IdentityTopUpFromAssetLock),
             KIND_IDENTITY_CREDIT_TRANSFER => {
                 IdentityCreditTransfer::decode(payload).map(OperationKind::IdentityCreditTransfer)
             }
@@ -739,6 +852,9 @@ impl OperationKind {
                         4 => Attribution::ReadBehind,
                         5 => Attribution::FailedPaid { by_height: height },
                         6 => Attribution::AttemptFailedPaid { by_height: height },
+                        7 => Attribution::CannotTell {
+                            read_at_height: height,
+                        },
                         _ => return None,
                     },
                     stores: flags & PROBE_STORES != 0,
@@ -755,6 +871,7 @@ impl OperationKind {
             OperationKind::IdentityCreateFromAssetLock(create) => Some(create),
             OperationKind::IdentityTopUpFromAddresses(_)
             | OperationKind::IdentityCreditWithdrawal(_)
+            | OperationKind::IdentityTopUpFromAssetLock(_)
             | OperationKind::IdentityCreditTransfer(_)
             | OperationKind::IdentityCreditTransferToAddresses(_)
             | OperationKind::AddressFundsTransfer(_)
@@ -769,8 +886,20 @@ impl OperationKind {
     /// The credit output of the asset lock that pays for the operation. A
     /// closed record is found by it: closing gives up the gates.
     pub(crate) fn asset_lock_out_point(&self) -> Option<OutPoint> {
-        self.asset_lock_identity_create()
-            .map(|create| create.out_point)
+        match self {
+            OperationKind::IdentityCreateFromAssetLock(create) => Some(create.out_point),
+            OperationKind::IdentityTopUpFromAssetLock(top_up) => Some(top_up.out_point),
+            OperationKind::IdentityTopUpFromAddresses(_)
+            | OperationKind::IdentityCreditWithdrawal(_)
+            | OperationKind::IdentityCreditTransfer(_)
+            | OperationKind::IdentityCreditTransferToAddresses(_)
+            | OperationKind::AddressFundsTransfer(_)
+            | OperationKind::AddressCreditWithdrawal(_) => None,
+            #[cfg(feature = "shielded")]
+            OperationKind::ShieldFromIdentity(_) | OperationKind::ShieldFromAddresses(_) => None,
+            #[cfg(any(test, feature = "test-utils"))]
+            OperationKind::Probe(_) => None,
+        }
     }
 
     /// Whether a dispatched operation may record mutually exclusive attempts.
@@ -789,7 +918,8 @@ impl OperationKind {
             // Its attempts spend one asset lock. A node that refuses the
             // InstantSend proof of one can take the ChainLock proof of the
             // next.
-            OperationKind::IdentityCreateFromAssetLock(_) => true,
+            OperationKind::IdentityCreateFromAssetLock(_)
+            | OperationKind::IdentityTopUpFromAssetLock(_) => true,
             OperationKind::IdentityCreditTransfer(_) => false,
             OperationKind::IdentityCreditTransferToAddresses(_) => false,
             OperationKind::AddressFundsTransfer(_) => false,
@@ -809,6 +939,7 @@ impl OperationKind {
             OperationKind::IdentityTopUpFromAddresses(_)
             | OperationKind::IdentityCreditWithdrawal(_)
             | OperationKind::IdentityCreateFromAssetLock(_)
+            | OperationKind::IdentityTopUpFromAssetLock(_)
             | OperationKind::IdentityCreditTransfer(_)
             | OperationKind::IdentityCreditTransferToAddresses(_)
             | OperationKind::AddressFundsTransfer(_)
@@ -850,6 +981,10 @@ impl OperationKind {
             OperationKind::IdentityCreateFromAssetLock(create) => Ok(context
                 .wallet
                 .attribute_asset_lock_identity_create(create, record, evidence)
+                .await),
+            OperationKind::IdentityTopUpFromAssetLock(top_up) => Ok(context
+                .wallet
+                .attribute_asset_lock_identity_top_up(top_up, evidence)
                 .await),
             OperationKind::IdentityCreditTransfer(_)
             | OperationKind::IdentityCreditTransferToAddresses(_) => context
@@ -912,6 +1047,12 @@ impl OperationKind {
                 context
                     .wallet
                     .apply_asset_lock_identity_create_outcome(create, record, outcome, lifecycle)
+                    .await
+            }
+            OperationKind::IdentityTopUpFromAssetLock(top_up) => {
+                context
+                    .wallet
+                    .apply_asset_lock_identity_top_up_outcome(top_up, outcome, lifecycle)
                     .await
             }
             OperationKind::IdentityCreditTransfer(IdentityCreditTransfer {
@@ -985,6 +1126,7 @@ impl OperationKind {
             OperationKind::IdentityTopUpFromAddresses(_)
             | OperationKind::IdentityCreditWithdrawal(_)
             | OperationKind::IdentityCreateFromAssetLock(_)
+            | OperationKind::IdentityTopUpFromAssetLock(_)
             | OperationKind::IdentityCreditTransfer(_)
             | OperationKind::IdentityCreditTransferToAddresses(_)
             | OperationKind::AddressFundsTransfer(_)

@@ -44,6 +44,9 @@ pub enum PendingOperationKindFFI {
     /// A withdrawal of the credits of the identity
     /// `PendingOperationFFI::identity_id` to a Core address.
     IdentityCreditWithdrawal = 2,
+    /// A top-up of the identity `PendingOperationFFI::identity_id` paid by an
+    /// asset lock, which the row does not name.
+    IdentityTopUpFromAssetLock = 4,
     /// A transfer of the credits of the identity
     /// `PendingOperationFFI::identity_id` to the identity
     /// `PendingOperationFFI::counterparty_id`.
@@ -88,8 +91,11 @@ pub enum PendingOperationStatusFFI {
     FailedPaid = 3,
     /// It did not execute and never will.
     CannotLand = 4,
-    /// Its inputs were used up by `height`, so it can no longer execute, and
-    /// the wallet could not tell whether it was the one that used them.
+    /// The wallet could not tell whether it executed, and stopped asking. Its
+    /// inputs were used up by `height`, so it can no longer execute, except for
+    /// an [`PendingOperationKindFFI::IdentityTopUpFromAssetLock`]: that is
+    /// closed so too when nothing showed by `height` whether its lock was used.
+    /// The lock is then still listed among the unfinished ones.
     Unattributed = 5,
     /// The user gave up on it. It may have executed, or may still execute.
     Abandoned = 6,
@@ -113,6 +119,7 @@ pub struct PendingOperationFFI {
     pub kind_tag: u16,
     /// The identity of an
     /// [`PendingOperationKindFFI::IdentityTopUpFromAddresses`], an
+    /// [`PendingOperationKindFFI::IdentityTopUpFromAssetLock`], an
     /// [`PendingOperationKindFFI::IdentityCreditWithdrawal`], an
     /// [`PendingOperationKindFFI::IdentityCreditTransfer`] or an
     /// [`PendingOperationKindFFI::IdentityCreditTransferToAddresses`] (the
@@ -169,6 +176,11 @@ impl From<&PendingOperationInfo> for PendingOperationFFI {
             ),
             PendingOperationKind::IdentityCreditWithdrawal { identity_id } => (
                 PendingOperationKindFFI::IdentityCreditWithdrawal,
+                0,
+                identity_id.to_buffer(),
+            ),
+            PendingOperationKind::IdentityTopUpFromAssetLock { identity_id } => (
+                PendingOperationKindFFI::IdentityTopUpFromAssetLock,
                 0,
                 identity_id.to_buffer(),
             ),
@@ -493,6 +505,26 @@ mod tests {
         let row = PendingOperationFFI::from(&info(withdrawal, PendingOperationStatus::Dispatched));
 
         assert_eq!(row.kind, PendingOperationKindFFI::IdentityCreditWithdrawal);
+        assert_eq!(row.kind_tag, 0);
+        assert_eq!(row.identity_id, [8; 32]);
+        assert_eq!(row.counterparty_id, [0; 32]);
+    }
+
+    #[test]
+    fn should_carry_the_identity_a_top_up_from_an_asset_lock_pays() {
+        let top_up = PendingOperationKind::IdentityTopUpFromAssetLock {
+            identity_id: Identifier::from([8; 32]),
+        };
+
+        let row = PendingOperationFFI::from(&info(top_up, PendingOperationStatus::Dispatched));
+
+        assert_eq!(
+            row.kind,
+            PendingOperationKindFFI::IdentityTopUpFromAssetLock
+        );
+        // The stored tag and the C value are the same number.
+        assert_eq!(row.kind as u16, 4);
+        assert_eq!(top_up.stored_tag(), 4);
         assert_eq!(row.kind_tag, 0);
         assert_eq!(row.identity_id, [8; 32]);
         assert_eq!(row.counterparty_id, [0; 32]);

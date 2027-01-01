@@ -434,8 +434,10 @@ pub(crate) struct Outbox {
     /// identity's next transition. Forgotten in a restart, as the offer is.
     nonce_offered: Mutex<BTreeSet<OperationId>>,
     /// When this process first found the inputs of an open operation consumed
-    /// with nothing to show by what, in seconds since the Unix epoch
-    /// ([`resolve::ATTRIBUTION_RECHECK_GAP`]).
+    /// with nothing to show by what, or first could not tell of one past
+    /// [`resolve::ATTRIBUTION_WINDOW`] whether they are, in seconds since the
+    /// Unix epoch ([`resolve::ATTRIBUTION_RECHECK_GAP`]). Moved on when its
+    /// bytes are sent after that.
     first_found_consumed: Mutex<HashMap<OperationId, u64>>,
 }
 
@@ -618,10 +620,21 @@ impl Outbox {
     }
 
     /// Note that a look at `at` found the inputs of the open operation `id`
-    /// consumed with nothing to show by what. Returns when the first such
-    /// look of this process was.
+    /// consumed with nothing to show by what, or could not tell whether they
+    /// are. Returns when the first such look of this process was, or the last
+    /// send after it ([`Self::note_sent_again`]).
     fn note_found_consumed(&self, id: OperationId, at: u64) -> u64 {
         *self.first_found_consumed().entry(id).or_insert(at)
+    }
+
+    /// Note that bytes of the dispatched operation `id` are handed to the
+    /// network at `at`, after its first send. What a look before that found
+    /// says nothing of them, so the gap to the look that may close the record
+    /// starts over ([`resolve::ATTRIBUTION_RECHECK_GAP`]).
+    fn note_sent_again(&self, id: OperationId, at: u64) {
+        if let Some(first) = self.first_found_consumed().get_mut(&id) {
+            *first = at.max(*first);
+        }
     }
 
     /// Leave the operation `id` as a look `age` seconds ago that found its
@@ -1177,6 +1190,7 @@ impl Outbox {
             self.store
                 .record_attempt(id, submission.attempt(version))
                 .map_err(FurtherAttemptError::Store)?;
+            self.note_sent_again(id, now());
             // `None` while another further attempt is still being sent: its
             // own hold keeps rebroadcasts away for as long.
             self.sending_further.of(id).try_lock_owned().ok()

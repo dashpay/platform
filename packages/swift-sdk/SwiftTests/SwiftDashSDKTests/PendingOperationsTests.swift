@@ -57,6 +57,16 @@ final class PendingOperationsTests: XCTestCase {
         XCTAssertEqual(operation.status, .dispatched)
     }
 
+    /// A kind without a case of its own would fail the whole list.
+    func testShouldCarryTheIdentityATopUpFromAnAssetLockPays() throws {
+        XCTAssertEqual(PENDING_OPERATION_KIND_FFI_IDENTITY_TOP_UP_FROM_ASSET_LOCK.rawValue, 4)
+        let operation = try XCTUnwrap(PendingOperation.decode(
+            row(kind: PENDING_OPERATION_KIND_FFI_IDENTITY_TOP_UP_FROM_ASSET_LOCK)))
+
+        XCTAssertEqual(
+            operation.kind, .identityTopUpFromAssetLock(identityId: Data(repeating: 5, count: 32)))
+    }
+
     func testShouldCarryTheSenderAndTheRecipientOfACreditTransfer() throws {
         var ffi = row(kind: PENDING_OPERATION_KIND_FFI_IDENTITY_CREDIT_TRANSFER)
         withUnsafeMutableBytes(of: &ffi.counterparty_id) {

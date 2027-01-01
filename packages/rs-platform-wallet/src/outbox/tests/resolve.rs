@@ -682,6 +682,186 @@ async fn should_close_as_unattributed_when_the_network_does_not_serve_the_receip
     }
 }
 
+/// What a kind answers that read all the network serves of an operation an
+/// asset lock pays for, and can tell nothing.
+const CANNOT_TELL: Attribution = Attribution::CannotTell { read_at_height: 70 };
+
+/// No generic read judges the operation.
+fn left_to_the_kind() -> Result<TransitionOutcome, dash_sdk::Error> {
+    Err(dash_sdk::Error::InvalidRequest("an asset lock".to_string()))
+}
+
+/// Nothing shows that it can no longer execute, so while the wait lasts it is
+/// one that still may: its bytes are sent again, and another attempt of it can
+/// be signed. Such a look starts no gap.
+#[tokio::test]
+async fn should_take_an_operation_its_kind_cannot_tell_of_for_still_possible_while_the_wait_lasts()
+{
+    let fixture = Fixture::new().await;
+    let id = fixture.dispatched_ago(probe(CANNOT_TELL), ATTRIBUTION_WINDOW.as_secs() - 600);
+
+    let resolution = fixture
+        .resolve(&ScriptedSource::inputs(left_to_the_kind), id)
+        .await
+        .expect("resolved");
+
+    assert!(
+        matches!(resolution, Resolution::StillPossible),
+        "{resolution:?}"
+    );
+    assert!(fixture.is_open_as(id, OperationState::Dispatched));
+    assert!(fixture.outbox.first_found_consumed().is_empty());
+}
+
+/// Otherwise an operation that never executed, and that no read can show to be
+/// impossible, would keep its intent key forever.
+#[tokio::test]
+async fn should_close_as_unattributed_what_its_kind_cannot_tell_of_on_a_look_after_the_recheck_gap()
+{
+    let fixture = Fixture::new().await;
+    let id = fixture.dispatched_ago(probe(CANNOT_TELL), ATTRIBUTION_WINDOW.as_secs() + 1);
+    let source = ScriptedSource::inputs(left_to_the_kind);
+    let stays_open = async || {
+        let resolution = fixture.resolve(&source, id).await.expect("resolved");
+        assert!(
+            matches!(resolution, Resolution::StillPossible),
+            "{resolution:?}"
+        );
+        assert!(fixture.is_open_as(id, OperationState::Dispatched));
+    };
+
+    stays_open().await;
+    stays_open().await;
+    fixture
+        .outbox
+        .found_consumed_ago(id, ATTRIBUTION_RECHECK_GAP.as_secs() / 2);
+    stays_open().await;
+
+    fixture.pass_the_recheck_gap(id);
+    let resolution = fixture.resolve(&source, id).await.expect("resolved");
+
+    // The height is that of the read: nothing was shown to be consumed.
+    let unattributed = OperationState::Unattributed {
+        consumed_by_height: 70,
+    };
+    assert!(
+        matches!(resolution, Resolution::Closed(outcome) if outcome == unattributed),
+        "{resolution:?}"
+    );
+    assert!(fixture.is_closed_as(id, unattributed));
+}
+
+#[tokio::test]
+async fn should_keep_open_what_its_kind_cannot_tell_of_while_a_lookup_by_hash_may_yet_answer() {
+    type Lookup = fn() -> Result<Option<VerifiedTransactionReceipt>, dash_sdk::Error>;
+    let failures: [Lookup; 2] = [unreachable_read, lookup_version_unconfirmed];
+    for failure in failures {
+        let fixture = Fixture::new().await;
+        let id = fixture.dispatched_ago(probe(CANNOT_TELL), ATTRIBUTION_WINDOW.as_secs() + 1);
+        fixture.pass_the_recheck_gap(id);
+
+        let resolution = fixture
+            .resolve(&ScriptedSource::answering(failure, left_to_the_kind), id)
+            .await
+            .expect("resolved");
+
+        assert!(
+            matches!(resolution, Resolution::StillPossible),
+            "{resolution:?}"
+        );
+        assert!(fixture.is_open_as(id, OperationState::Dispatched));
+
+        // A network that does not serve the lookup gives all the answer there is.
+        let resolution = fixture
+            .resolve(
+                &ScriptedSource::answering(lookup_not_served, left_to_the_kind),
+                id,
+            )
+            .await
+            .expect("resolved");
+        assert!(
+            matches!(
+                resolution,
+                Resolution::Closed(OperationState::Unattributed { .. })
+            ),
+            "{resolution:?}"
+        );
+    }
+}
+
+/// An operation that may still execute is sent again after a look that could
+/// not tell. What that look found says nothing of the bytes sent since: closing
+/// seconds later would free the intent key of an operation that is about to
+/// execute.
+#[tokio::test]
+async fn should_start_the_recheck_gap_again_when_the_operation_is_sent_again() {
+    enum Send {
+        SameBytes,
+        FurtherAttempt,
+    }
+    for send in [Send::SameBytes, Send::FurtherAttempt] {
+        let fixture = Fixture::new().await;
+        let id = inserted(
+            &*fixture.store,
+            NewOperation {
+                kind: further_probe(CANNOT_TELL),
+                created_at: now() - ATTRIBUTION_WINDOW.as_secs() - 1,
+                ..operation(fixture.wallet_id, "intent", &[out_point_gate(1)])
+            },
+        );
+        fixture
+            .store
+            .record_attempt(id, asset_lock_attempt(1, 0))
+            .expect("record attempt");
+        fixture.store.claim_dispatch(id, now()).expect("claim");
+        let (sdk, _port) = sdk_refusing_connections();
+        let reads = AttemptReads::default();
+        fixture.pass_the_recheck_gap(id);
+
+        match send {
+            Send::SameBytes => {
+                fixture
+                    .outbox
+                    .rebroadcast_once(&sdk, &fixture.wallet, id)
+                    .await
+                    .expect("rebroadcast");
+            }
+            Send::FurtherAttempt => {
+                // No node takes it. What counts is that it was handed over.
+                let _ = fixture
+                    .outbox
+                    .send_further_attempt(
+                        &sdk,
+                        &fixture.wallet,
+                        id,
+                        &asset_lock_transition(1, 1),
+                        None,
+                        sdk.version(),
+                    )
+                    .await;
+                assert_eq!(stored(&*fixture.store, id).attempts.len(), 2);
+            }
+        }
+
+        let resolution = fixture.resolve_from(&reads, id).await.expect("resolved");
+        assert!(
+            matches!(resolution, Resolution::StillPossible),
+            "{resolution:?}"
+        );
+        assert!(stored(&*fixture.store, id).is_open());
+
+        fixture.pass_the_recheck_gap(id);
+        let resolution = fixture.resolve_from(&reads, id).await.expect("resolved");
+        assert!(
+            matches!(
+                resolution,
+                Resolution::Closed(OperationState::Unattributed { .. })
+            ),
+            "{resolution:?}"
+        );
+    }
+}
+
 /// A kind whose proved read came from a node behind the block that consumed
 /// the inputs saw nothing of the operation either way. That is not a look
 /// the wait may end on, though every lookup by hash answered: the record

@@ -250,7 +250,8 @@ pub(crate) fn signed_identity_nonce(
         #[cfg(feature = "shielded")]
         OperationKind::ShieldFromAddresses(_) => return None,
         // Its asset lock pays, and it spends no nonce.
-        OperationKind::IdentityCreateFromAssetLock(_) => return None,
+        OperationKind::IdentityCreateFromAssetLock(_)
+        | OperationKind::IdentityTopUpFromAssetLock(_) => return None,
         #[cfg(any(test, feature = "test-utils"))]
         OperationKind::Probe(_) => return None,
     };
