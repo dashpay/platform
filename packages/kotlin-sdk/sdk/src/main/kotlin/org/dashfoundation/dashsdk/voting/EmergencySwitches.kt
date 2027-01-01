@@ -1,5 +1,8 @@
 package org.dashfoundation.dashsdk.voting
 
+import org.dashfoundation.dashsdk.batch.WaitEvidenceResult
+import org.dashfoundation.dashsdk.batch.WalletWriteEvidenceResult
+import org.dashfoundation.dashsdk.batch.waitEvidenceResult
 import org.dashfoundation.dashsdk.Sdk
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.errors.mapNativeErrors
@@ -72,7 +75,38 @@ class EmergencySwitches internal constructor(private val sdk: Sdk) {
         flipped: Boolean,
         proTxHash: ByteArray,
         votingPrivateKey: ByteArray,
-    ) = sdk.queryGate.op {
+    ) {
+        sendVote(emergencySwitch, flipped, proTxHash, votingPrivateKey, wantWaitResult = false)
+    }
+
+    /**
+     * [vote], also returning the evidence of the vote's wait: the same vote, refused and failing
+     * exactly as [vote] is. A returned result means the vote went through, whatever it holds:
+     * - [WaitEvidenceResult.Available]: what Rust verified of the wait, the receipt, the proof's
+     *   guarantee and the state before the vote's block;
+     * - [WalletWriteEvidenceResult.NotWritten]: the call returned no evidence, a bug on the Rust
+     *   side, which logs it, or a JVM that could not hold its text;
+     * - [WalletWriteEvidenceResult.Unreadable]: evidence this SDK version cannot read, with what
+     *   did not read.
+     *
+     * Neither of the last two means that the vote failed, so neither is a reason to send it
+     * again.
+     */
+    suspend fun voteWithWaitResult(
+        emergencySwitch: String,
+        flipped: Boolean,
+        proTxHash: ByteArray,
+        votingPrivateKey: ByteArray,
+    ): WaitEvidenceResult =
+        waitEvidenceResult(sendVote(emergencySwitch, flipped, proTxHash, votingPrivateKey, wantWaitResult = true))
+
+    private suspend fun sendVote(
+        emergencySwitch: String,
+        flipped: Boolean,
+        proTxHash: ByteArray,
+        votingPrivateKey: ByteArray,
+        wantWaitResult: Boolean,
+    ): String? = sdk.queryGate.op {
         mapNativeErrors {
             EmergencySwitchesNative.vote(
                 sdk.handle,
@@ -81,6 +115,7 @@ class EmergencySwitches internal constructor(private val sdk: Sdk) {
                 proTxHash,
                 votingPrivateKey,
                 sdk.network.ffiValue,
+                wantWaitResult,
             )
         }
     }
@@ -103,16 +138,48 @@ class EmergencySwitches internal constructor(private val sdk: Sdk) {
         flipped: Boolean,
         proTxHash: ByteArray,
         voter: MasternodeVotingSigner,
-    ): Unit = voter.withSignerHandle { signerHandle ->
+    ) {
+        sendVote(emergencySwitch, flipped, proTxHash, voter, wantWaitResult = false)
+    }
+
+    /**
+     * [vote], also returning the evidence of the vote's wait: the same vote, refused and failing
+     * exactly as [vote] is. A returned result means the vote went through, whatever it holds:
+     * - [WaitEvidenceResult.Available]: what Rust verified of the wait, the receipt, the proof's
+     *   guarantee and the state before the vote's block;
+     * - [WalletWriteEvidenceResult.NotWritten]: the call returned no evidence, a bug on the Rust
+     *   side, which logs it, or a JVM that could not hold its text;
+     * - [WalletWriteEvidenceResult.Unreadable]: evidence this SDK version cannot read, with what
+     *   did not read.
+     *
+     * Neither of the last two means that the vote failed, so neither is a reason to send it
+     * again.
+     */
+    suspend fun voteWithWaitResult(
+        emergencySwitch: String,
+        flipped: Boolean,
+        proTxHash: ByteArray,
+        voter: MasternodeVotingSigner,
+    ): WaitEvidenceResult =
+        waitEvidenceResult(sendVote(emergencySwitch, flipped, proTxHash, voter, wantWaitResult = true))
+
+    private suspend fun sendVote(
+        emergencySwitch: String,
+        flipped: Boolean,
+        proTxHash: ByteArray,
+        voter: MasternodeVotingSigner,
+        wantWaitResult: Boolean,
+    ): String? = voter.withSignerHandle(sdk.network, proTxHash) { signerHandle, checkedHash ->
         sdk.queryGate.op {
             mapNativeErrors {
                 EmergencySwitchesNative.voteWithSigner(
                     sdk.handle,
                     emergencySwitch,
                     flipped,
-                    proTxHash,
+                    checkedHash,
                     voter.votingAddress,
                     signerHandle,
+                    wantWaitResult,
                 )
             }
         }

@@ -17,8 +17,14 @@ use versioned_feature_core::FeatureVersionBounds;
 /// v3.0 HPMNs deserialize.
 pub const DRIVE_ABCI_QUERY_VERSIONS_V0: DriveAbciQueryVersions = DriveAbciQueryVersions {
     max_returned_elements: 100,
+    max_whole_identity_keys: None,
     response_metadata: 0,
     proofs_query: 0,
+    asset_lock_outpoint_info: FeatureVersionBounds {
+        min_version: 0,
+        max_version: 0,
+        default_current_version: 0,
+    },
     document_query: FeatureVersionBounds {
         min_version: 0,
         max_version: 0,
@@ -357,6 +363,21 @@ pub const DRIVE_ABCI_QUERY_VERSIONS_V0: DriveAbciQueryVersions = DriveAbciQueryV
             default_current_version: 0,
         },
         contract_fee_pots: FeatureVersionBounds {
+            min_version: 0,
+            max_version: 0,
+            default_current_version: 0,
+        },
+        contract_fee_share_holding: FeatureVersionBounds {
+            min_version: 0,
+            max_version: 0,
+            default_current_version: 0,
+        },
+        contract_fee_share_holders: FeatureVersionBounds {
+            min_version: 0,
+            max_version: 0,
+            default_current_version: 0,
+        },
+        contract_fee_share_offers: FeatureVersionBounds {
             min_version: 0,
             max_version: 0,
             default_current_version: 0,

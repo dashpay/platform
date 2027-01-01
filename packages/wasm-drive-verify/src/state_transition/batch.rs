@@ -2,7 +2,7 @@
 //! integer encoding, including decimal strings for amounts beyond JS precision.
 
 use dpp::state_transition::proof_result::{
-    BatchItemKind, CellState, StateCell, StateKey, StateValue, VerifiedBatchFinalState,
+    BatchItemKind, EntryState, StateEntry, StateKey, StateValue, VerifiedBatchFinalState,
 };
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -13,8 +13,8 @@ const BATCH_TYPES: &str = r#"
 /** A snapshot under the computed root. The caller must authenticate the root and height. */
 export interface VerifiedBatchFinalState {
     type: 'VerifiedBatchFinalState';
-    items: { itemIndex: number; kind: BatchItemKind; cells: StateCell[] }[];
-    batchCells: StateCell[];
+    items: { itemIndex: number; kind: BatchItemKind; entries: StateEntry[] }[];
+    batchEntries: StateEntry[];
 }
 export type BatchItemKind =
     | { type: 'DocumentCreate' | 'DocumentReplace' | 'DocumentDelete' | 'DocumentTransfer'
@@ -25,7 +25,7 @@ export type BatchItemKind =
         | 'TokenShieldedTransfer' | 'TokenMintToPool' | 'TokenBurnFromPool' | 'TokenClaimToPool'
         | 'TokenDirectPurchaseToPool' }
     | { type: 'other'; tag: number | string };
-export interface StateCell { key: StateKey; state: CellState }
+export interface StateEntry { key: StateKey; state: EntryState }
 export type StateKey =
     | { type: 'Document'; contract_id: string; document_type: string; document_id: string; contested: boolean }
     | { type: 'IndexOnly'; contract_id: string; document_type: string; path: number[][]; key: number[] }
@@ -38,7 +38,7 @@ export type StateKey =
     | { type: 'IdentityCreditBalance'; identity_id: string }
     | { type: 'other'; path: number[][]; key: number[] }
     | { type: 'other'; tag: string; bytes: number[] };
-export type CellState =
+export type EntryState =
     | { type: 'present'; value: StateValue }
     | { type: 'absent' }
     | { type: 'commitment'; stored: number[]; matchesItem: boolean }
@@ -61,9 +61,9 @@ fn variant(value: &impl Serialize) -> Result<(String, Value), serde_json::Error>
     })
 }
 
-fn cell(cell: &StateCell) -> Result<Value, serde_json::Error> {
-    let (name, mut key) = variant(&cell.key)?;
-    match &cell.key {
+fn entry(entry: &StateEntry) -> Result<Value, serde_json::Error> {
+    let (name, mut key) = variant(&entry.key)?;
+    match &entry.key {
         StateKey::Other { .. } => key["type"] = "other".into(),
         StateKey::Document { .. }
         | StateKey::IndexOnly { .. }
@@ -78,13 +78,13 @@ fn cell(cell: &StateCell) -> Result<Value, serde_json::Error> {
         | StateKey::IdentityCreditBalance { .. } => key["type"] = name.into(),
         other => key = json!({"type": "other", "tag": name, "bytes": serde_json::to_vec(other)?}),
     }
-    let state = match &cell.state {
-        CellState::Absent => json!({"type": "absent"}),
-        CellState::Commitment {
+    let state = match &entry.state {
+        EntryState::Absent => json!({"type": "absent"}),
+        EntryState::Commitment {
             stored,
             matches_item,
         } => json!({"type": "commitment", "stored": stored, "matchesItem": matches_item}),
-        CellState::Value(value) => {
+        EntryState::Value(value) => {
             let value = match value {
                 StateValue::Other { tag, bytes } => {
                     json!({"type": "other", "tag": tag, "bytes": bytes})
@@ -106,7 +106,7 @@ fn cell(cell: &StateCell) -> Result<Value, serde_json::Error> {
             };
             json!({"type": "present", "value": value})
         }
-        CellState::Other(bytes) => json!({"type": "other", "bytes": bytes}),
+        EntryState::Other(bytes) => json!({"type": "other", "bytes": bytes}),
         other => json!({"type": "other", "bytes": serde_json::to_vec(other)?}),
     };
     Ok(json!({"key": key, "state": state}))
@@ -145,13 +145,17 @@ pub(super) fn snapshot(state: &VerifiedBatchFinalState) -> Result<Value, serde_j
             | BatchItemKind::TokenDirectPurchaseToPool => json!({"type": item.kind}),
             other => json!({"type": "other", "tag": variant(&other)?.0}),
         };
-        let cells = item.cells.iter().map(cell).collect::<Result<Vec<_>, _>>()?;
-        items.push(json!({"itemIndex": item.item_index, "kind": kind, "cells": cells}));
+        let entries = item
+            .entries
+            .iter()
+            .map(entry)
+            .collect::<Result<Vec<_>, _>>()?;
+        items.push(json!({"itemIndex": item.item_index, "kind": kind, "entries": entries}));
     }
-    let batch_cells = state
-        .batch_cells
+    let batch_entries = state
+        .batch_entries
         .iter()
-        .map(cell)
+        .map(entry)
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(json!({"type": "VerifiedBatchFinalState", "items": items, "batchCells": batch_cells}))
+    Ok(json!({"type": "VerifiedBatchFinalState", "items": items, "batchEntries": batch_entries}))
 }

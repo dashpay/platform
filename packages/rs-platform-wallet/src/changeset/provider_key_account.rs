@@ -67,10 +67,15 @@ pub fn rebuild_provider_key_account(
 
 /// A wallet with both a BLS `ProviderOperatorKeys` account and an EdDSA
 /// `ProviderPlatformKeys` account, for exercising [`rebuild_provider_key_account`].
+///
+/// Exported under `test-utils` so downstream test crates can reuse the same
+/// fixture without carrying a second, drifting copy.
 #[cfg(any(test, feature = "test-utils"))]
 pub fn provider_key_test_wallet() -> key_wallet::wallet::Wallet {
-    key_wallet::wallet::Wallet::from_seed_bytes(
-        [0x42; 64],
+    use key_wallet::Seed;
+
+    key_wallet::wallet::Wallet::from_seed(
+        Seed::new([0x42; 64]),
         Network::Testnet,
         key_wallet::wallet::initialization::WalletAccountCreationOptions::Default,
     )
@@ -87,13 +92,13 @@ mod tests {
         let bls_key = wallet
             .accounts
             .bls_account_of_type(AccountType::ProviderOperatorKeys)
-            .expect("BLS provider account")
+            .unwrap()
             .bls_public_key
             .clone();
         let eddsa_key = wallet
             .accounts
             .eddsa_account_of_type(AccountType::ProviderPlatformKeys)
-            .expect("EdDSA provider account")
+            .unwrap()
             .ed25519_public_key
             .clone();
         let mut accounts = AccountCollection::new();
@@ -106,7 +111,7 @@ mod tests {
             AccountType::ProviderOperatorKeys,
             &ProviderKeyExtendedPubKey::Bls(bls_key),
         )
-        .expect("rebuild BLS provider account");
+        .unwrap();
         rebuild_provider_key_account(
             &mut accounts,
             wallet_id,
@@ -114,7 +119,7 @@ mod tests {
             AccountType::ProviderPlatformKeys,
             &ProviderKeyExtendedPubKey::EdDSA(eddsa_key),
         )
-        .expect("rebuild EdDSA provider account");
+        .unwrap();
 
         assert!(accounts
             .bls_account_of_type(AccountType::ProviderOperatorKeys)
@@ -130,7 +135,7 @@ mod tests {
         let bls_key = wallet
             .accounts
             .bls_account_of_type(AccountType::ProviderOperatorKeys)
-            .expect("BLS provider account")
+            .unwrap()
             .bls_public_key
             .clone();
         let mut accounts = AccountCollection::new();
@@ -144,7 +149,7 @@ mod tests {
         )
         .expect_err("BLS key must not rebuild as a platform-node account");
 
-        assert!(matches!(error, ProviderAccountRebuildError::Rejected(_)));
+        std::assert_matches!(error, ProviderAccountRebuildError::Rejected(_));
         assert!(accounts
             .eddsa_account_of_type(AccountType::ProviderPlatformKeys)
             .is_none());

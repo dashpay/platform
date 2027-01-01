@@ -8,6 +8,9 @@ import SwiftDashSDK
 /// Plain-language text for a durable identity-funded shield (Type 21)
 /// record. The status itself is decided in Rust; this only labels it.
 ///
+/// Only an older build of the app writes these records. A shield this build
+/// sends is one of the wallet's pending operations (`PendingOperationsView`).
+///
 /// A record whose signed bytes do not decode has no `identityId`. The
 /// wallet cannot resend it, and until it is stopped it blocks new identity
 /// shields from every identity in the wallet, so it gets its own wording.
@@ -293,11 +296,6 @@ struct RecoveryReadTracker: Equatable {
         return reads.startSuperseding()
     }
 
-    /// Forget every read started so far (a shielded Clear).
-    mutating func reset() {
-        reads.reset()
-    }
-
     mutating func finish(_ generation: UInt64) -> (apply: Bool, next: UInt64?) {
         reads.finish(generation)
     }
@@ -366,14 +364,6 @@ final class ShieldedIdentityDebitRecoveryModel: ObservableObject {
     func invalidate(walletId: Data) async {
         guard let generation = tracker.invalidate(walletId: walletId) else { return }
         await runReads(from: generation, walletId: walletId)
-    }
-
-    /// Forget the records and every read already started, so none of them
-    /// can apply. Used after a shielded Clear, which purges the records
-    /// without a sync event.
-    func resetSnapshot() {
-        state = ShieldedIdentityDebitRecoveryReadState()
-        tracker.reset()
     }
 
     private var changeSubscription: AnyCancellable?
@@ -465,8 +455,8 @@ final class ShieldedIdentityDebitRecoveryModel: ObservableObject {
 
 // MARK: - Section
 
-/// "In-Progress Identity Shields": the durable Type 21 records, shown above
-/// Pending so an interrupted shield is visible after a restart. Renders
+/// "In-Progress Identity Shields": the durable Type 21 records of an older
+/// build of the app, shown above Pending until each is settled. Renders
 /// nothing when there are no records and nothing failed.
 struct ShieldedIdentityDebitRecoverySection: View {
     @ObservedObject var model: ShieldedIdentityDebitRecoveryModel

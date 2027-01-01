@@ -1,5 +1,5 @@
 use crate::platform::document_history::fetch_document_history_with_lifecycle;
-use crate::platform::transition::broadcast::BroadcastStateTransition;
+use crate::platform::transition::broadcast::TypedWaitResult;
 use crate::platform::transition::put_settings::PutSettings;
 use crate::platform::{DocumentHistoryQuery, Identifier};
 use crate::{Error, Sdk};
@@ -12,7 +12,9 @@ use dpp::prelude::UserFeeIncrease;
 use dpp::state_transition::batch_transition::methods::v0::DocumentsBatchTransitionMethodsV0;
 use dpp::state_transition::batch_transition::methods::StateTransitionCreationOptions;
 use dpp::state_transition::batch_transition::BatchTransition;
-use dpp::state_transition::proof_result::StateTransitionProofResult;
+use dpp::state_transition::proof_result::{
+    StateTransitionProofGuarantee, StateTransitionProofResult,
+};
 use dpp::state_transition::StateTransition;
 use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
@@ -297,18 +299,30 @@ impl Sdk {
         signing_key: &IdentityPublicKey,
         signer: &S,
     ) -> Result<DocumentEraseResult, Error> {
+        self.document_erase_with_wait_result(erase_document_transition_builder, signing_key, signer)
+            .await
+            .map(|waited| waited.value)
+    }
+
+    /// [`Sdk::document_erase`] that returns its result with what the wait established: the
+    /// guarantee, the owner's balance, the metadata, the receipt and the state before the
+    /// transition's block.
+    pub async fn document_erase_with_wait_result<S: Signer<IdentityPublicKey>>(
+        &self,
+        erase_document_transition_builder: DocumentEraseTransitionBuilder,
+        signing_key: &IdentityPublicKey,
+        signer: &S,
+    ) -> Result<TypedWaitResult<DocumentEraseResult>, Error> {
         let platform_version = self.version();
         let put_settings = erase_document_transition_builder.settings;
 
-        let state_transition = erase_document_transition_builder
-            .sign(self, signing_key, signer, platform_version)
-            .await?;
-
-        let proof_result = state_transition
-            .broadcast_and_wait_for_affected_state::<StateTransitionProofResult>(self, put_settings)
-            .await?;
-
-        erase_observation(proof_result)
+        self.sign_and_wait::<StateTransitionProofResult, _, _>(
+            StateTransitionProofGuarantee::AffectedState,
+            put_settings,
+            || erase_document_transition_builder.sign(self, signing_key, signer, platform_version),
+        )
+        .await?
+        .try_map(erase_observation)
     }
 
     /// Reads where a document stands in its lifecycle right now.

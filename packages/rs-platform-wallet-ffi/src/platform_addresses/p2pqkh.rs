@@ -58,7 +58,7 @@ pub struct P2pqkhBalanceFFI {
     pub unproven_addresses: u64,
 }
 
-fn key_type_of(key_type: u8) -> Result<KeyType, PlatformWalletFFIResult> {
+pub(super) fn key_type_of(key_type: u8) -> Result<KeyType, PlatformWalletFFIResult> {
     KeyType::try_from(key_type).map_err(|_| {
         PlatformWalletFFIResult::err(
             PlatformWalletFFIResultCode::ErrorInvalidParameter,
@@ -160,6 +160,12 @@ pub unsafe extern "C" fn platform_address_wallet_p2pqkh_balance(
 /// (`platform_address_wallet_derive_p2pqkh_addresses`) and ask again. Fails
 /// too for a handle kept past the wallet's removal: the wallet registered
 /// under the id now need not watch the addresses that handle holds.
+///
+/// No address is offered where credits could not arrive at one, and the code
+/// says why, apart from the failures above: `ErrorProtocolVersionNotActive`
+/// (70) while the network does not have the address type yet, and
+/// `ErrorSdkPinnedBelowProtocolVersion` (75) when this SDK is pinned below
+/// it. Deriving more does not lift either.
 ///
 /// # Safety
 /// `out_hash` must be valid for a write of 32 bytes.

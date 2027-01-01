@@ -17,6 +17,7 @@ use dpp::version::PlatformVersion;
 use std::sync::Arc;
 
 /// A builder to configure and broadcast token freeze transitions
+#[derive(Clone)]
 pub struct TokenFreezeTransitionBuilder {
     pub data_contract: Arc<DataContract>,
     pub token_position: TokenContractPosition,

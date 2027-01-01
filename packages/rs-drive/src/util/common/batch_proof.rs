@@ -14,11 +14,14 @@ use dpp::data_contract::document_type::accessors::{DocumentTypeV0Getters, Docume
 use dpp::data_contract::document_type::DocumentTypeRef;
 use dpp::prelude::{DataContract, Identifier};
 use dpp::state_transition::batch_transition::batched_transition::document_transition::DocumentTransitionV0Methods;
+use dpp::state_transition::batch_transition::batched_transition::share_transition::ShareTransitionV0Methods;
 use dpp::state_transition::batch_transition::batched_transition::token_transition::TokenTransitionV0Methods;
 use dpp::state_transition::batch_transition::batched_transition::{
-    BatchedTransition, BatchedTransitionRef, DocumentTransition, TokenTransition,
+    BatchedTransition, BatchedTransitionRef, DocumentTransition, ShareTransition, TokenTransition,
 };
 use dpp::state_transition::batch_transition::document_base_transition::v0::v0_methods::DocumentBaseTransitionV0Methods;
+use dpp::state_transition::batch_transition::share_purchase_transition::v0::v0_methods::SharePurchaseTransitionV0Methods;
+use dpp::state_transition::batch_transition::share_transfer_transition::v0::v0_methods::ShareTransferTransitionV0Methods;
 use dpp::state_transition::batch_transition::token_base_transition::v0::v0_methods::TokenBaseTransitionV0Methods;
 use dpp::state_transition::batch_transition::token_mint_transition::v0::v0_methods::TokenMintTransitionV0Methods;
 use dpp::state_transition::batch_transition::{BatchTransition, BatchTransitionV1};
@@ -116,6 +119,15 @@ pub(crate) fn check_wire_bounds(
                     return Err(invalid("a multi-item mint must name its recipient"));
                 }
             }
+            // A transfer of fee shares names three keys: the holdings of the signer and of
+            // the recipient, and the signer's offer of shares for sale
+            BatchedTransition::Share(ShareTransition::Transfer(_)) => expansion += 2,
+            // An offer of fee shares for sale names one: the signer's offer
+            BatchedTransition::Share(ShareTransition::SetPrice(_)) => {}
+            // A purchase names five: the holdings of the buyer and of the seller, the
+            // seller's offer and the seller's balance, and the buyer's balance, which is the
+            // signer's and is counted once for the batch above
+            BatchedTransition::Share(ShareTransition::Purchase(_)) => expansion += 3,
         }
         if let Some(actions) = item.shielded_actions() {
             if has_bundle
@@ -166,6 +178,17 @@ pub(crate) fn batch_item_query(
         BatchedTransitionRef::Token(token) => {
             token.try_transition_into_path_query_with_contract(contract, owner, platform_version)
         }
+        // The keys a fee share item writes. They follow from the item and its signer alone,
+        // so the same keys are proved whether the contract declares fee shares or not: a
+        // contract may gain its fee shares in the block the proof is of, and whoever verifies
+        // holds one copy of it.
+        BatchedTransitionRef::Share(share) => {
+            let queries = fee_share_item_queries(share, owner);
+            Ok(PathQuery::merge(
+                queries.iter().collect(),
+                &platform_version.drive.grove_version,
+            )?)
+        }
         BatchedTransitionRef::Document(doc) => {
             let ty = contract
                 .document_type_for_name(doc.document_type_name())
@@ -203,20 +226,68 @@ pub(crate) fn batch_item_query(
     }
 }
 
+/// The parts of the query the proof of a fee share item is of, by its kind:
+///
+/// * a transfer: the holdings of the signer and of the recipient, and the signer's offer of
+///   shares for sale, which the transfer lowers when it leaves the signer with fewer shares
+///   than it offers;
+/// * the setting of a price: the signer's offer;
+/// * a purchase: the holdings and the credit balances of the buyer and of the seller, and the
+///   seller's offer.
+///
+/// The contract is the one the item names. The prover merges the parts into the query it
+/// proves, and the readers list the keys of the same parts.
+pub(crate) fn fee_share_item_queries(share: &ShareTransition, owner: Identifier) -> Vec<PathQuery> {
+    let contract_id = share.data_contract_id().to_buffer();
+    let owner_id = owner.to_buffer();
+    match share {
+        ShareTransition::Transfer(transfer) => Drive::contract_fee_share_transfer_queries(
+            contract_id,
+            owner_id,
+            transfer.recipient_id().to_buffer(),
+        ),
+        ShareTransition::SetPrice(_) => {
+            vec![Drive::contract_fee_share_offer_query(contract_id, owner_id)]
+        }
+        ShareTransition::Purchase(purchase) => Drive::contract_fee_share_purchase_queries(
+            contract_id,
+            owner_id,
+            purchase.seller_id().to_buffer(),
+        ),
+    }
+}
+
 /// Keep each item's own terminals for partitioning, independently of merge order.
 pub(crate) fn merged_query(
     batch: &BatchTransitionV1,
     lookup: &ContractLookupFn,
     platform_version: &PlatformVersion,
 ) -> Result<BatchQuery, Error> {
+    let items: Vec<_> = batch
+        .transitions
+        .iter()
+        .map(BatchedTransition::borrow_as_ref)
+        .collect();
+    items_query(batch.owner_id, &items, lookup, platform_version)
+}
+
+/// The query of the keys `items` name and of their owner's credit balance, with each item's
+/// own terminals. A batch of one item is proved by this query too, from the generation of
+/// `prove_state_transition` on that proves an owner's balance beside a batch: its one item's
+/// query merged with the balance.
+pub(crate) fn items_query(
+    owner_id: Identifier,
+    batch_items: &[BatchedTransitionRef],
+    lookup: &ContractLookupFn,
+    platform_version: &PlatformVersion,
+) -> Result<BatchQuery, Error> {
     let grove = &platform_version.drive.grove_version;
     let bound = usize::from(platform_version.system_limits.max_batch_proof_keys);
-    let mut queries = Vec::with_capacity(batch.transitions.len() + 1);
-    let mut items = Vec::with_capacity(batch.transitions.len());
+    let mut queries = Vec::with_capacity(batch_items.len() + 1);
+    let mut items = Vec::with_capacity(batch_items.len());
     let mut keys = BTreeSet::new();
     let mut contracts = BTreeMap::<Identifier, Arc<DataContract>>::new();
-    for item in &batch.transitions {
-        let item = item.borrow_as_ref();
+    for &item in batch_items {
         let id = item.data_contract_id();
         let contract = match contracts.entry(id) {
             Entry::Occupied(entry) => entry.get().clone(),
@@ -228,17 +299,19 @@ pub(crate) fn merged_query(
                 )
                 .clone(),
         };
-        let mut query = batch_item_query(item, &contract, batch.owner_id, platform_version)?;
+        let mut query = batch_item_query(item, &contract, owner_id, platform_version)?;
         query.query.limit = None;
         let terminals = query.terminal_keys(bound + 1, grove)?;
         keys.extend(terminals.iter().cloned());
-        if terminals.is_empty() || keys.len() >= bound {
-            return Err(invalid("invalid batch proof key count including signer balance").into());
+        // The signer's balance, one of a purchase's own keys, joins the others below, where
+        // the whole union is held to the limit.
+        if terminals.is_empty() || keys.len() > bound {
+            return Err(invalid("invalid batch proof key count").into());
         }
         items.push((contract, terminals));
         queries.push(query);
     }
-    let mut balance = Drive::identity_balance_query(&batch.owner_id.to_buffer());
+    let mut balance = Drive::identity_balance_query(&owner_id.to_buffer());
     balance.query.limit = None;
     keys.extend(balance.terminal_keys(bound + 1, grove)?);
     queries.push(balance);

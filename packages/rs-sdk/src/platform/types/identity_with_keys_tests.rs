@@ -1,6 +1,8 @@
 use super::identity_with_keys::{
-    fetch_whole_identity_within, IdentityKeysPageQuery, IdentityWithKeysQuery,
+    fetch_large_identity, fetch_whole_identity_within, IdentityKeysPageQuery,
+    IdentityWithKeysQuery, WHOLE_IDENTITY_MAX_KEYS,
 };
+use crate::platform::proved_identity::fetch_proved_identity;
 use crate::platform::types::identity::{IdentityRequest, PublicKeyHash};
 use crate::platform::{Fetch, Query};
 use crate::{Error, Sdk, SdkBuilder};
@@ -272,6 +274,59 @@ async fn should_refuse_an_identity_of_more_keys_than_the_budget_and_not_cut_it()
         .await
         .expect("an identity within the budget is read");
     assert_eq!(fetched, Some(identity));
+}
+
+#[tokio::test]
+async fn should_fetch_a_whole_identity_of_as_many_keys_as_one_answer_holds_and_no_more() {
+    // A network that pages could serve more, but the plain fetch reads the same identities
+    // whole on every network: a caller that means to read a larger one says so.
+    let most_keys = WHOLE_IDENTITY_MAX_KEYS as KeyID;
+    let largest = identity_of(most_keys);
+    let mut sdk = sdk_on(Some(16));
+    register_pages(&mut sdk, &largest, |_| 5).await;
+    assert_eq!(
+        Identity::fetch(&sdk, largest.id())
+            .await
+            .expect("an identity of the most keys is read"),
+        Some(largest)
+    );
+
+    let too_large = identity_of(most_keys + 1);
+    register_pages(&mut sdk, &too_large, |_| 5).await;
+    let error = Identity::fetch(&sdk, too_large.id())
+        .await
+        .expect_err("an identity of more keys is refused");
+    assert!(
+        matches!(&error, Error::InvalidRequest(message) if message.contains("holds more than")),
+        "{error:?}"
+    );
+    let (fetched, _) = fetch_large_identity(&sdk, too_large.id(), None)
+        .await
+        .expect("the larger budget reads it in pages");
+    assert_eq!(fetched, Some(too_large));
+}
+
+/// The number the plain fetch is held to is the one the nodes of the latest version answer with.
+#[test]
+fn should_hold_the_plain_fetch_to_the_keys_one_answer_holds() {
+    let one_answer = PlatformVersion::latest()
+        .drive_abci
+        .query
+        .max_whole_identity_keys
+        .expect("the latest version sets the number");
+    assert_eq!(WHOLE_IDENTITY_MAX_KEYS, usize::from(one_answer));
+}
+
+#[tokio::test]
+async fn should_read_the_identity_an_entry_is_checked_against_past_the_plain_budget() {
+    // The sender of one entry of a page must not hold up the others with its keys.
+    let identity = identity_of(WHOLE_IDENTITY_MAX_KEYS as KeyID + 1);
+    let mut sdk = sdk_on(Some(16));
+    register_pages(&mut sdk, &identity, |_| 5).await;
+    let proved = fetch_proved_identity(&sdk, identity.id(), None)
+        .await
+        .expect("the identity is read in pages");
+    assert_eq!(proved.identity, Some(identity));
 }
 
 #[tokio::test]

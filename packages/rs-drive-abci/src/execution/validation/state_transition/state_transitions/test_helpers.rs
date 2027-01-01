@@ -863,9 +863,7 @@ pub fn build_outputs_only_bundle_bound_with_outputs(
     let (unauthorized, _) = builder.build::<i64>(&mut rng).unwrap().unwrap();
     let bundle_commitment: [u8; 32] = unauthorized.commitment().into();
     let sighash = compute_platform_sighash(&bundle_commitment, extra_sighash_data);
-    let proven = unauthorized
-        .create_proof(get_proving_key(), &mut rng)
-        .unwrap();
+    let proven = orchard_prover::create_proof(unauthorized, get_proving_key(), &mut rng).unwrap();
     let bundle = proven.apply_signatures(rng, sighash, &[]).unwrap();
 
     let (actions, _flags, value_balance, anchor, proof, binding_signature) =

@@ -19,6 +19,7 @@
 
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
+use std::ptr;
 use std::str::FromStr;
 use std::sync::Arc;
 
@@ -32,7 +33,9 @@ use rs_sdk_ffi::{MnemonicResolverCoreSigner, MnemonicResolverHandle};
 use crate::error::*;
 use crate::handle::*;
 use crate::runtime::block_on_worker;
+use crate::wait_result::{guarded_write, keep, WritePanic, WRITE_PANIC_GUIDANCE};
 use crate::{check_ptr, unwrap_result_or_return};
+use rs_sdk_ffi::wait_result::WaitEvidence;
 
 /// Preflight result of [`platform_wallet_manager_masternode_withdrawal_keys`].
 ///
@@ -178,7 +181,8 @@ pub unsafe extern "C" fn platform_wallet_manager_masternode_withdrawal_keys(
 /// handle-storage guard is not held across it.
 ///
 /// Outcome codes of the broadcast: a transition that never left the wallet
-/// (refused before anything was sent) returns an ordinary error (retryable).
+/// (refused before anything was sent, a refusal of the arguments included)
+/// returns an ordinary error whose delivery is `NotSent`.
 /// Once a dispatch may have reached a node, anything short of a proved
 /// result, an endpoint's refusal or consensus verdict included, returns
 /// `ErrorMasternodeWithdrawalUnconfirmed` (42): the claim may have executed,
@@ -205,52 +209,127 @@ pub unsafe extern "C" fn platform_wallet_manager_masternode_withdraw(
     mnemonic_resolver_handle: *mut MnemonicResolverHandle,
     out_new_balance: *mut u64,
 ) -> PlatformWalletFFIResult {
-    check_ptr!(wallet_id);
-    check_ptr!(pro_tx_hash);
-    check_ptr!(mnemonic_resolver_handle);
-    check_ptr!(out_new_balance);
-    *out_new_balance = 0;
-
-    if use_owner_key && !dest_address.is_null() {
-        return PlatformWalletFFIResult::err(
-            PlatformWalletFFIResultCode::ErrorInvalidParameter,
-            "an owner-key withdrawal pays the registered payout address; dest_address must be null",
-        );
-    }
-
-    let (wallet, mn) =
-        unwrap_result_or_return!(resolve_masternode(manager_handle, wallet_id, pro_tx_hash));
-    let network = wallet.network();
-
-    let destination = if dest_address.is_null() {
-        None
-    } else {
-        let text = unwrap_result_or_return!(CStr::from_ptr(dest_address).to_str()).to_string();
-        let unchecked = unwrap_result_or_return!(DashAddress::from_str(&text));
-        Some(unwrap_result_or_return!(unchecked.require_network(network)))
-    };
-
-    // Key resolution is blocking (wallet-manager read lock + seedless
-    // derive-and-compare) — runs here on the caller thread, before the
-    // async claim below.
-    let keys: MasternodeWithdrawalKeys = unwrap_result_or_return!(wallet
-        .masternode_withdrawal_keys(
-            mn.owner_key_hash.as_ref(),
-            mn.payout_script.as_deref(),
-            has_owner_key_index_hint.then_some(owner_key_index_hint),
-        ));
-
-    let request = MasternodeWithdrawalRequest {
-        pro_tx_hash: mn.pro_tx_hash,
-        owner_key_hash: mn.owner_key_hash,
-        amount_credits,
-        signing_key: if use_owner_key {
-            MasternodeWithdrawalKey::Owner
-        } else {
-            MasternodeWithdrawalKey::Transfer
+    guarded_write(
+        "platform_wallet_manager_masternode_withdraw",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            masternode_withdraw(
+                manager_handle,
+                wallet_id,
+                pro_tx_hash,
+                amount_credits,
+                use_owner_key,
+                dest_address,
+                has_owner_key_index_hint,
+                owner_key_index_hint,
+                mnemonic_resolver_handle,
+                out_new_balance,
+                evidence,
+            )
         },
-        destination,
+    )
+}
+
+/// [`platform_wallet_manager_masternode_withdraw`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_manager_masternode_withdraw_with_wait_result(
+    manager_handle: Handle,
+    wallet_id: *const u8,
+    pro_tx_hash: *const u8,
+    amount_credits: u64,
+    use_owner_key: bool,
+    dest_address: *const c_char,
+    has_owner_key_index_hint: bool,
+    owner_key_index_hint: u32,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    out_new_balance: *mut u64,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        "platform_wallet_manager_masternode_withdraw",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            masternode_withdraw(
+                manager_handle,
+                wallet_id,
+                pro_tx_hash,
+                amount_credits,
+                use_owner_key,
+                dest_address,
+                has_owner_key_index_hint,
+                owner_key_index_hint,
+                mnemonic_resolver_handle,
+                out_new_balance,
+                evidence,
+            )
+        },
+    )
+}
+
+/// Body of
+/// [`platform_wallet_manager_masternode_withdraw`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`.
+///
+/// # Safety
+/// The contract of the exports that call it.
+#[allow(clippy::too_many_arguments)]
+unsafe fn masternode_withdraw(
+    manager_handle: Handle,
+    wallet_id: *const u8,
+    pro_tx_hash: *const u8,
+    amount_credits: u64,
+    use_owner_key: bool,
+    dest_address: *const c_char,
+    has_owner_key_index_hint: bool,
+    owner_key_index_hint: u32,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    out_new_balance: *mut u64,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
+    if !out_new_balance.is_null() {
+        *out_new_balance = 0;
+    }
+    for (name, is_null) in [
+        ("wallet_id", wallet_id.is_null()),
+        ("pro_tx_hash", pro_tx_hash.is_null()),
+        (
+            "mnemonic_resolver_handle",
+            mnemonic_resolver_handle.is_null(),
+        ),
+        ("out_new_balance", out_new_balance.is_null()),
+    ] {
+        if is_null {
+            return PlatformWalletFFIResult::err(
+                PlatformWalletFFIResultCode::ErrorNullPointer,
+                format!("{name} ptr is null"),
+            )
+            .refused_before_submission();
+        }
+    }
+    let (wallet, keys, request) = match read_withdrawal_request(
+        manager_handle,
+        wallet_id,
+        pro_tx_hash,
+        amount_credits,
+        use_owner_key,
+        dest_address,
+        has_owner_key_index_hint.then_some(owner_key_index_hint),
+    ) {
+        Ok(read) => read,
+        Err(refusal) => return refusal.refused_before_submission(),
     };
+    let network = wallet.network();
 
     // SAFETY: `signer_addr` came from `mnemonic_resolver_handle`, which the
     // caller keeps alive for this call; the calling thread blocks until the
@@ -266,8 +345,73 @@ pub unsafe extern "C" fn platform_wallet_manager_masternode_withdraw(
         wallet.masternode_withdraw(request, &keys, &signer).await
     }));
 
-    *out_new_balance = new_balance;
+    *out_new_balance = keep(evidence, new_balance);
     PlatformWalletFFIResult::ok()
+}
+
+/// Read the arguments of [`platform_wallet_manager_masternode_withdraw`] into the claim to submit
+/// and the keys that can sign it. Local: it builds and sends nothing, so every refusal it returns
+/// came before the claim.
+///
+/// # Safety
+/// `wallet_id` / `pro_tx_hash` must point at 32 readable bytes; `dest_address` is null or a
+/// NUL-terminated string.
+unsafe fn read_withdrawal_request(
+    manager_handle: Handle,
+    wallet_id: *const u8,
+    pro_tx_hash: *const u8,
+    amount_credits: u64,
+    use_owner_key: bool,
+    dest_address: *const c_char,
+    owner_key_index_hint: Option<u32>,
+) -> Result<
+    (
+        Arc<PlatformWallet>,
+        MasternodeWithdrawalKeys,
+        MasternodeWithdrawalRequest,
+    ),
+    PlatformWalletFFIResult,
+> {
+    if use_owner_key && !dest_address.is_null() {
+        return Err(PlatformWalletFFIResult::err(
+            PlatformWalletFFIResultCode::ErrorInvalidParameter,
+            "an owner-key withdrawal pays the registered payout address; dest_address must be null",
+        ));
+    }
+    let destination = if dest_address.is_null() {
+        None
+    } else {
+        Some(DashAddress::from_str(
+            CStr::from_ptr(dest_address).to_str()?,
+        )?)
+    };
+
+    let (wallet, mn) = resolve_masternode(manager_handle, wallet_id, pro_tx_hash)?;
+    let destination = destination
+        .map(|address| address.require_network(wallet.network()))
+        .transpose()?;
+
+    // Key resolution is blocking (wallet-manager read lock + seedless
+    // derive-and-compare), so it runs on the caller thread, before the async
+    // claim.
+    let keys = wallet.masternode_withdrawal_keys(
+        mn.owner_key_hash.as_ref(),
+        mn.payout_script.as_deref(),
+        owner_key_index_hint,
+    )?;
+
+    let request = MasternodeWithdrawalRequest {
+        pro_tx_hash: mn.pro_tx_hash,
+        owner_key_hash: mn.owner_key_hash,
+        amount_credits,
+        signing_key: if use_owner_key {
+            MasternodeWithdrawalKey::Owner
+        } else {
+            MasternodeWithdrawalKey::Transfer
+        },
+        destination,
+    };
+    Ok((wallet, keys, request))
 }
 
 #[cfg(test)]
@@ -316,6 +460,76 @@ mod tests {
             PlatformWalletFFIResultCode::ErrorInvalidParameter
         );
         assert_eq!(out_balance, 0, "out parameter is initialised on every path");
+        unsafe { dash_sdk_mnemonic_resolver_destroy(resolver) };
+    }
+
+    /// Every check that runs before the wallet is asked to claim. A host holds its form for a
+    /// failure without a class, so a mistyped destination has to say that nothing was sent.
+    #[test]
+    fn should_report_a_claim_refused_at_the_boundary_as_not_sent() {
+        use PlatformWalletFFIResultCode::*;
+
+        let resolver = unsafe {
+            dash_sdk_mnemonic_resolver_create(std::ptr::null_mut(), never_resolve, noop_destroy)
+        };
+        let (wallet_id, pro_tx_hash) = ([0u8; 32], [1u8; 32]);
+        let address = CString::new("yRd4FhXfVGHXpsuZXPNkMrfD9GVj46pnjt").unwrap();
+        let mistyped = CString::new("yRd4FhXfVGHXpsuZXPNkMrfD9GVj46pnjT").unwrap();
+        let null = std::ptr::null();
+        let claim = |wallet_id: *const u8, use_owner_key, destination, resolver| {
+            let mut balance = 0;
+            unsafe {
+                platform_wallet_manager_masternode_withdraw(
+                    Handle::MAX,
+                    wallet_id,
+                    pro_tx_hash.as_ptr(),
+                    1_000_000,
+                    use_owner_key,
+                    destination,
+                    false,
+                    0,
+                    resolver,
+                    &mut balance,
+                )
+            }
+        };
+        let wallet_id = wallet_id.as_ptr();
+
+        for (case, result, code) in [
+            (
+                "no wallet id",
+                claim(std::ptr::null(), true, null, resolver),
+                ErrorNullPointer,
+            ),
+            (
+                "no resolver",
+                claim(wallet_id, true, null, std::ptr::null_mut()),
+                ErrorNullPointer,
+            ),
+            (
+                "a destination for the owner key",
+                claim(wallet_id, true, address.as_ptr(), resolver),
+                ErrorInvalidParameter,
+            ),
+            (
+                "a mistyped destination",
+                claim(wallet_id, false, mistyped.as_ptr(), resolver),
+                ErrorInvalidParameter,
+            ),
+            (
+                "an unknown manager",
+                claim(wallet_id, false, null, resolver),
+                ErrorInvalidHandle,
+            ),
+        ] {
+            assert_eq!(result.code, code, "{case}");
+            assert_eq!(
+                result.payment_delivery,
+                PlatformWalletFFIPaymentDelivery::NotSent,
+                "{case}"
+            );
+            assert!(!result.retryable, "{case}");
+        }
         unsafe { dash_sdk_mnemonic_resolver_destroy(resolver) };
     }
 

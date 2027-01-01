@@ -26,6 +26,8 @@ pub enum StateTransitionExecutionContext {
 pub trait StateTransitionExecutionContextMethodsV0 {
     /// Record the wire lengths before validation can produce a paid refusal.
     fn set_archive_bytes(&mut self, bytes: ArchiveBytes);
+    /// Read the recorded lengths for the signer balance check.
+    fn archive_bytes(&self) -> ArchiveBytes;
     /// Include a witness slot whose size was resolved during validation.
     fn add_declared_witness_bytes(&mut self, bytes: u64) -> Result<(), Error>;
     /// Price the recorded lengths, or return zero when the fee is disabled.
@@ -56,12 +58,32 @@ pub trait StateTransitionExecutionContextMethodsV0 {
     fn signing_key_limits(&self) -> Option<SigningKeyLimits>;
     /// Record the usage limits of the key that signed the state transition
     fn set_signing_key_limits(&mut self, signing_key_limits: SigningKeyLimits);
+
+    /// What the transition has been charged so far for matching texts against patterns
+    fn pattern_match_fee(&self) -> Credits;
+    /// Record what the transition has been charged so far for matching texts against patterns
+    fn set_pattern_match_fee(&mut self, pattern_match_fee: Credits);
 }
 
 impl StateTransitionExecutionContextMethodsV0 for StateTransitionExecutionContext {
+    fn pattern_match_fee(&self) -> Credits {
+        let Self::V0(ctx) = self;
+        ctx.pattern_match_fee
+    }
+
+    fn set_pattern_match_fee(&mut self, pattern_match_fee: Credits) {
+        let Self::V0(ctx) = self;
+        ctx.pattern_match_fee = pattern_match_fee;
+    }
+
     fn set_archive_bytes(&mut self, bytes: ArchiveBytes) {
         let Self::V0(ctx) = self;
         ctx.archive_bytes = bytes;
+    }
+
+    fn archive_bytes(&self) -> ArchiveBytes {
+        let Self::V0(ctx) = self;
+        ctx.archive_bytes
     }
 
     fn add_declared_witness_bytes(&mut self, bytes: u64) -> Result<(), Error> {

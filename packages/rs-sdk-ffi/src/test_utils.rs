@@ -12,6 +12,7 @@ pub mod test_utils {
     use dash_sdk::dpp::platform_value::platform_value;
     use dash_sdk::dpp::platform_value::BinaryData;
     use dash_sdk::dpp::prelude::{DataContract, Identifier};
+    use dash_sdk::dpp::version::PlatformVersion;
     use dash_sdk::platform::transition::put_settings::PutSettings;
     use rs_sdk_trusted_context_provider::LocalContextResolver;
     use std::ffi::CString;
@@ -49,8 +50,31 @@ pub mod test_utils {
         handle
     }
 
+    /// [`create_identity_with_classical_master_key`] with an ECDSA_HASH160 AUTHENTICATION key
+    /// at HIGH as key 1: a classical key Platform refuses for a new identity from protocol
+    /// version 16. A hash key carries no proof of possession, so a put still signs one key.
+    pub fn create_identity_with_a_hash160_key() -> Box<Identity> {
+        let mut identity = create_identity_with_classical_master_key();
+        let Identity::V0(v0) = &mut *identity;
+        v0.public_keys.insert(
+            1,
+            IdentityPublicKey::V0(IdentityPublicKeyV0 {
+                id: 1,
+                purpose: Purpose::AUTHENTICATION,
+                security_level: SecurityLevel::HIGH,
+                key_type: KeyType::ECDSA_HASH160,
+                read_only: false,
+                data: BinaryData::new(vec![1u8; 20]),
+                disabled_at: None,
+                contract_bounds: None,
+            }),
+        );
+        identity
+    }
+
     /// A new identity whose only key is a secp256k1 AUTHENTICATION MASTER key at id 0: a
-    /// classical master key, which Platform refuses for a new identity from protocol version 16.
+    /// classical master key, which Platform still takes for a new identity at protocol version
+    /// 16, as it did before.
     pub fn create_identity_with_classical_master_key() -> Box<Identity> {
         let key = *create_mock_identity_public_key_with_id(0);
         Box::new(Identity::V0(IdentityV0 {
@@ -223,6 +247,7 @@ pub mod test_utils {
             allow_signing_with_any_security_level: false,
             allow_signing_with_any_purpose: false,
             wait_timeout_ms: 0,
+            skip_state_before_block: false,
         }
     }
 
@@ -246,6 +271,7 @@ pub mod test_utils {
             } else {
                 None
             },
+            prove_state_before_block: None,
         }
     }
 
@@ -270,7 +296,7 @@ pub mod test_utils {
 
     // Helper function to create a mock data contract
     pub fn create_mock_data_contract() -> Box<DataContract> {
-        let protocol_version = 1;
+        let protocol_version = PlatformVersion::latest().protocol_version;
 
         let documents = platform_value!({
             "testDoc": {

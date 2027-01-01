@@ -145,6 +145,15 @@ Platform.getDataContractsLatestVersions = {
   responseType: platform_pb.GetDataContractsLatestVersionsResponse
 };
 
+Platform.getAssetLockOutpointInfo = {
+  methodName: "getAssetLockOutpointInfo",
+  service: Platform,
+  requestStream: false,
+  responseStream: false,
+  requestType: platform_pb.GetAssetLockOutpointInfoRequest,
+  responseType: platform_pb.GetAssetLockOutpointInfoResponse
+};
+
 Platform.getDataContracts = {
   methodName: "getDataContracts",
   service: Platform,
@@ -251,6 +260,33 @@ Platform.getContractFeePots = {
   responseStream: false,
   requestType: platform_pb.GetContractFeePotsRequest,
   responseType: platform_pb.GetContractFeePotsResponse
+};
+
+Platform.getContractFeeShareHolding = {
+  methodName: "getContractFeeShareHolding",
+  service: Platform,
+  requestStream: false,
+  responseStream: false,
+  requestType: platform_pb.GetContractFeeShareHoldingRequest,
+  responseType: platform_pb.GetContractFeeShareHoldingResponse
+};
+
+Platform.getContractFeeShareHolders = {
+  methodName: "getContractFeeShareHolders",
+  service: Platform,
+  requestStream: false,
+  responseStream: false,
+  requestType: platform_pb.GetContractFeeShareHoldersRequest,
+  responseType: platform_pb.GetContractFeeShareHoldersResponse
+};
+
+Platform.getContractFeeShareOffers = {
+  methodName: "getContractFeeShareOffers",
+  service: Platform,
+  requestStream: false,
+  responseStream: false,
+  requestType: platform_pb.GetContractFeeShareOffersRequest,
+  responseType: platform_pb.GetContractFeeShareOffersResponse
 };
 
 Platform.getDocumentHistory = {
@@ -748,13 +784,13 @@ Platform.getBlocks = {
   responseType: platform_pb.GetBlocksResponse
 };
 
-Platform.subscribeToStateTransitions = {
-  methodName: "subscribeToStateTransitions",
+Platform.subscribeToEvents = {
+  methodName: "subscribeToEvents",
   service: Platform,
   requestStream: false,
   responseStream: true,
-  requestType: platform_pb.SubscribeToStateTransitionsRequest,
-  responseType: platform_pb.SubscribeToStateTransitionsResponse
+  requestType: platform_pb.SubscribeToEventsRequest,
+  responseType: platform_pb.SubscribeToEventsResponse
 };
 
 exports.Platform = Platform;
@@ -1229,6 +1265,37 @@ PlatformClient.prototype.getDataContractsLatestVersions = function getDataContra
   };
 };
 
+PlatformClient.prototype.getAssetLockOutpointInfo = function getAssetLockOutpointInfo(requestMessage, metadata, callback) {
+  if (arguments.length === 2) {
+    callback = arguments[1];
+  }
+  var client = grpc.unary(Platform.getAssetLockOutpointInfo, {
+    request: requestMessage,
+    host: this.serviceHost,
+    metadata: metadata,
+    transport: this.options.transport,
+    debug: this.options.debug,
+    onEnd: function (response) {
+      if (callback) {
+        if (response.status !== grpc.Code.OK) {
+          var err = new Error(response.statusMessage);
+          err.code = response.status;
+          err.metadata = response.trailers;
+          callback(err, null);
+        } else {
+          callback(null, response.message);
+        }
+      }
+    }
+  });
+  return {
+    cancel: function () {
+      callback = null;
+      client.close();
+    }
+  };
+};
+
 PlatformClient.prototype.getDataContracts = function getDataContracts(requestMessage, metadata, callback) {
   if (arguments.length === 2) {
     callback = arguments[1];
@@ -1575,6 +1642,99 @@ PlatformClient.prototype.getContractFeePots = function getContractFeePots(reques
     callback = arguments[1];
   }
   var client = grpc.unary(Platform.getContractFeePots, {
+    request: requestMessage,
+    host: this.serviceHost,
+    metadata: metadata,
+    transport: this.options.transport,
+    debug: this.options.debug,
+    onEnd: function (response) {
+      if (callback) {
+        if (response.status !== grpc.Code.OK) {
+          var err = new Error(response.statusMessage);
+          err.code = response.status;
+          err.metadata = response.trailers;
+          callback(err, null);
+        } else {
+          callback(null, response.message);
+        }
+      }
+    }
+  });
+  return {
+    cancel: function () {
+      callback = null;
+      client.close();
+    }
+  };
+};
+
+PlatformClient.prototype.getContractFeeShareHolding = function getContractFeeShareHolding(requestMessage, metadata, callback) {
+  if (arguments.length === 2) {
+    callback = arguments[1];
+  }
+  var client = grpc.unary(Platform.getContractFeeShareHolding, {
+    request: requestMessage,
+    host: this.serviceHost,
+    metadata: metadata,
+    transport: this.options.transport,
+    debug: this.options.debug,
+    onEnd: function (response) {
+      if (callback) {
+        if (response.status !== grpc.Code.OK) {
+          var err = new Error(response.statusMessage);
+          err.code = response.status;
+          err.metadata = response.trailers;
+          callback(err, null);
+        } else {
+          callback(null, response.message);
+        }
+      }
+    }
+  });
+  return {
+    cancel: function () {
+      callback = null;
+      client.close();
+    }
+  };
+};
+
+PlatformClient.prototype.getContractFeeShareHolders = function getContractFeeShareHolders(requestMessage, metadata, callback) {
+  if (arguments.length === 2) {
+    callback = arguments[1];
+  }
+  var client = grpc.unary(Platform.getContractFeeShareHolders, {
+    request: requestMessage,
+    host: this.serviceHost,
+    metadata: metadata,
+    transport: this.options.transport,
+    debug: this.options.debug,
+    onEnd: function (response) {
+      if (callback) {
+        if (response.status !== grpc.Code.OK) {
+          var err = new Error(response.statusMessage);
+          err.code = response.status;
+          err.metadata = response.trailers;
+          callback(err, null);
+        } else {
+          callback(null, response.message);
+        }
+      }
+    }
+  });
+  return {
+    cancel: function () {
+      callback = null;
+      client.close();
+    }
+  };
+};
+
+PlatformClient.prototype.getContractFeeShareOffers = function getContractFeeShareOffers(requestMessage, metadata, callback) {
+  if (arguments.length === 2) {
+    callback = arguments[1];
+  }
+  var client = grpc.unary(Platform.getContractFeeShareOffers, {
     request: requestMessage,
     host: this.serviceHost,
     metadata: metadata,
@@ -3306,13 +3466,13 @@ PlatformClient.prototype.getBlocks = function getBlocks(requestMessage, metadata
   };
 };
 
-PlatformClient.prototype.subscribeToStateTransitions = function subscribeToStateTransitions(requestMessage, metadata) {
+PlatformClient.prototype.subscribeToEvents = function subscribeToEvents(requestMessage, metadata) {
   var listeners = {
     data: [],
     end: [],
     status: []
   };
-  var client = grpc.invoke(Platform.subscribeToStateTransitions, {
+  var client = grpc.invoke(Platform.subscribeToEvents, {
     request: requestMessage,
     host: this.serviceHost,
     metadata: metadata,

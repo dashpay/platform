@@ -1,151 +1,152 @@
-//! Transfer identity credits to platform addresses.
+//! Sign a transfer of an identity's credits to Platform addresses.
 
 use std::collections::BTreeMap;
-use std::future::ready;
 
-use async_trait::async_trait;
-use dpp::address_funds::AddressWitness;
+use dash_sdk::platform::query::ProtocolRequirement;
+use dash_sdk::platform::transition::put_settings::PutSettings;
+use dpp::address_funds::PlatformAddress;
+use dpp::dashcore::Network;
+use dpp::fee::Credits;
 use dpp::identity::signer::Signer;
 use dpp::identity::IdentityPublicKey;
-use dpp::platform_value::BinaryData;
 use dpp::prelude::Identifier;
+use dpp::state_transition::identity_credit_transfer_to_addresses_transition::methods::IdentityCreditTransferToAddressesTransitionMethodsV0;
+use dpp::state_transition::identity_credit_transfer_to_addresses_transition::v0::IdentityCreditTransferToAddressesTransitionV0;
+use dpp::state_transition::identity_credit_transfer_to_addresses_transition::IdentityCreditTransferToAddressesTransition;
+use dpp::state_transition::{
+    StateTransitionBaseStructureValidation, StateTransitionStructureValidation, StateTransitionType,
+};
+use dpp::validation::SimpleConsensusValidationResult;
+use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
 
-use dash_sdk::platform::transition::put_settings::PutSettings;
-use dash_sdk::platform::transition::transfer_to_addresses::TransferToAddressesWithMetadata;
+use super::credit_spend::{legacy_form, CreditSpend, SignedCreditSpend};
+use super::signing_key::{SignerRef, SigningAttempts};
+use super::IdentityWallet;
+use crate::outbox::admission::Admission;
+use crate::outbox::kind::IdentityCreditTransferToAddresses;
+use crate::wallet::asset_lock::orchestration::refuse_uncreditable_addresses;
+use crate::wallet::platform_addresses::p2pqkh::p2pqkh_addresses_since;
+use crate::WalletResult;
 
-use dpp::address_funds::PlatformAddress;
-use dpp::fee::Credits;
+/// The transfer as [`IdentityWallet::sign_credit_spend`] asks for its structure rules.
+///
+/// `dpp` owns the rules, and a node runs this very function of them for this transition when it
+/// arrives. Only the trait is missing there: `dpp` implements
+/// [`StateTransitionBaseStructureValidation`] for the withdrawal and the transfer to an identity.
+struct StructureRules(IdentityCreditTransferToAddressesTransition);
 
-use crate::error::PlatformWalletError;
-use crate::BlockTime;
-
-use super::signing_key::{wallet_credit_signing_key, SigningAttempts};
-use super::*;
-
-// Borrowed-signer adapter — see `dpns.rs` for the pattern.
-struct SignerRef<'a, S: ?Sized>(&'a S);
-
-impl<'a, S: ?Sized> std::fmt::Debug for SignerRef<'a, S> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("SignerRef")
-    }
-}
-
-#[async_trait]
-impl<'a, K, S> Signer<K> for SignerRef<'a, S>
-where
-    K: Send + Sync,
-    S: Signer<K> + ?Sized + Send + Sync,
-{
-    async fn sign(&self, key: &K, data: &[u8]) -> Result<BinaryData, ProtocolError> {
-        self.0.sign(key, data).await
-    }
-
-    async fn sign_create_witness(
+impl StateTransitionBaseStructureValidation for StructureRules {
+    fn validate_base_structure(
         &self,
-        key: &K,
-        data: &[u8],
-    ) -> Result<AddressWitness, ProtocolError> {
-        self.0.sign_create_witness(key, data).await
-    }
-
-    fn can_sign_with(&self, key: &K) -> bool {
-        self.0.can_sign_with(key)
+        _network: Network,
+        platform_version: &PlatformVersion,
+    ) -> Result<SimpleConsensusValidationResult, ProtocolError> {
+        Ok(self.0.validate_structure(platform_version))
     }
 }
 
 impl IdentityWallet {
-    /// Transfer credits from an identity to multiple platform
-    /// addresses using an externally-supplied signer.
-    pub async fn transfer_credits_to_addresses_with_external_signer<S>(
+    /// Build and sign a transfer of credits of `identity_id` to `recipient_addresses`, each with
+    /// what it receives, and record it as a pending operation before the host is asked to sign
+    /// ([`Self::sign_credit_spend`]).
+    ///
+    /// Its signature is in the transaction at every protocol version: `dpp` builds this
+    /// transition in no other form.
+    pub(crate) async fn sign_credit_transfer_to_addresses<S>(
         &self,
+        admission: Admission,
         identity_id: &Identifier,
-        recipient_addresses: BTreeMap<PlatformAddress, Credits>,
+        recipient_addresses: &BTreeMap<PlatformAddress, Credits>,
         signer: &S,
         settings: Option<PutSettings>,
-    ) -> Result<(dash_sdk::query_types::AddressInfos, Credits, u64), PlatformWalletError>
+    ) -> WalletResult<SignedCreditSpend>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
-        let identity = {
-            let wm = self.wallet_manager.read().await;
-            let info = wm.get_wallet_info(&self.wallet_id).ok_or_else(|| {
-                crate::error::PlatformWalletError::WalletNotFound(
-                    "Wallet info not found in wallet manager".to_string(),
-                )
-            })?;
-            let manager = &info.identity_manager;
-            manager
-                .identity(identity_id)
-                .map(|m| m.identity.clone())
-                .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?
-        };
-
-        let signer = &SigningAttempts::new(signer);
-        let (identity, recipient_addresses) = (&identity, &recipient_addresses);
-        let stopped = &self.sdk.stopped_key_types();
-        let (address_infos, mut new_balance, metadata) = signer
-            .sign_with_a_usable_key(
-                || {
-                    ready(
-                        wallet_credit_signing_key(
-                            identity,
-                            signer,
-                            "a credit transfer to addresses",
-                            stopped,
-                        )
-                        .cloned(),
-                    )
-                },
-                |signing_key| async move {
-                    identity
-                        .transfer_credits_to_addresses_with_metadata(
-                            &self.sdk,
-                            recipient_addresses.clone(),
-                            Some(&signing_key),
-                            &SignerRef(signer),
-                            settings,
-                        )
-                        .await
-                        .map_err(|e| {
-                            // A balance refusal stays typed (FFI code 39) so the host can
-                            // word it; a structured key-unavailable signer failure is
-                            // preserved so the FFI boundary can still restore code 31;
-                            // only other failures get stringified into
-                            // `InvalidIdentityData`.
-                            crate::error::promote_identity_insufficient_balance_or(e, |e| {
-                                PlatformWalletError::InvalidIdentityData(format!(
-                                    "Failed to transfer credits to addresses: {}",
-                                    e
-                                ))
-                            })
-                        })
-                },
-            )
+        let identity = &self.identity_snapshot(identity_id).await?;
+        self.refuse_recipients_the_network_does_not_credit(recipient_addresses)
             .await?;
 
-        let proof_height = metadata.height;
-
-        {
-            let mut wm = self.wallet_manager.write().await;
-            let info_guard = wm.get_wallet_info_mut(&self.wallet_id).ok_or_else(|| {
-                crate::error::PlatformWalletError::WalletNotFound(
-                    "Wallet info not found in wallet manager".to_string(),
+        let signer = &SigningAttempts::new(signer);
+        let user_fee_increase = settings
+            .and_then(|settings| settings.user_fee_increase)
+            .unwrap_or_default();
+        let unsigned = StructureRules(IdentityCreditTransferToAddressesTransition::V0(
+            IdentityCreditTransferToAddressesTransitionV0 {
+                identity_id: *identity_id,
+                recipient_addresses: recipient_addresses.clone(),
+                nonce: 0,
+                user_fee_increase,
+                signature_public_key_id: 0,
+                signature: Default::default(),
+            },
+        ));
+        self.sign_credit_spend(
+            admission,
+            CreditSpend::TransferToAddresses(IdentityCreditTransferToAddresses {
+                identity_id: *identity_id,
+            }),
+            identity,
+            signer,
+            settings,
+            &unsigned,
+            |signing_key, nonce, version| async move {
+                let signed = IdentityCreditTransferToAddressesTransition::try_from_identity(
+                    identity,
+                    recipient_addresses.clone(),
+                    user_fee_increase,
+                    &SignerRef(signer),
+                    Some(&signing_key),
+                    nonce,
+                    version,
+                    None,
                 )
-            })?;
-            if let Some(managed) = info_guard
-                .identity_manager
-                .managed_identity_mut(identity_id)
-            {
-                new_balance = managed.persist_confirmed_balance(
-                    new_balance,
-                    BlockTime::from(metadata),
-                    &self.persister,
-                );
-            }
-        }
+                .await?;
+                legacy_form(&signed, version)
+            },
+        )
+        .await
+    }
 
-        Ok((address_infos, new_balance, proof_height))
+    /// Refuse a recipient of a type the network does not credit, before a key is chosen or the
+    /// signer asked, with the consensus error a node gives the transfer.
+    ///
+    /// It is judged at this SDK's version and at the version the network runs now (one proved
+    /// query). [`Self::sign_credit_spend`] asks for the network's version only when this SDK's
+    /// own refuses, so an SDK that has not learned the network's version yet, or is pinned below
+    /// it, would sign and send what the network refuses.
+    async fn refuse_recipients_the_network_does_not_credit(
+        &self,
+        recipient_addresses: &BTreeMap<PlatformAddress, Credits>,
+    ) -> WalletResult<()> {
+        let sdk = &self.core.sdk;
+        let credited: Vec<&PlatformAddress> = recipient_addresses.keys().collect();
+        // A recipient of a type the network does not have yet is refused first, with the SDK's
+        // own "not active" refusal, as a transfer between Platform addresses that names one is:
+        // it tells a network below that version apart from an SDK pinned below it.
+        let since = p2pqkh_addresses_since();
+        if credited
+            .iter()
+            .any(|address| address.initial_protocol_version() >= since)
+        {
+            sdk.ensure_protocol_requirement(ProtocolRequirement {
+                protocol_version: since,
+                method: "broadcast_state_transition",
+                feature: Some("a credit transfer that names a post-quantum Platform address"),
+            })
+            .await?;
+        }
+        refuse_uncreditable_addresses(
+            &credited,
+            StateTransitionType::IdentityCreditTransferToAddresses,
+            sdk.version(),
+            true,
+            || sdk.network_protocol_version_now(),
+        )
+        .await
     }
 }
+
+#[cfg(test)]
+mod tests;

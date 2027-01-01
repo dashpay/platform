@@ -189,6 +189,10 @@ impl ErrorWithCode for BasicError {
             Self::MultipleBatchShieldedBundlesError(_) => 10430,
             Self::BatchDocumentEraseError(_) => 10431,
             Self::BatchMintMissingRecipientError(_) => 10432,
+            Self::InvalidPrivateDocumentTargetCountError(_) => 10433,
+            Self::DuplicatePrivateDocumentTargetError(_) => 10434,
+            Self::DocumentGeneratedPropertiesTooLargeError(_) => 10435,
+            Self::DocumentPatternMatchFeeLimitExceededError(_) => 10436,
 
             // Token Errors: 10450-10499
             Self::InvalidTokenIdError(_) => 10450,
@@ -247,6 +251,8 @@ impl ErrorWithCode for BasicError {
             Self::IdentityKeyLimitsUpdateEmptyError(_) => 10539,
             Self::IdentityPublicKeyTypeNotAllowedForPurposeError(_) => 10540,
             Self::ClassicalIdentityPublicKeyNotAllowedError(_) => 10541,
+            Self::TemporaryIdentityPublicKeyBudgetError(_) => 10542,
+            Self::IdentityPublicKeyTypeNotAllowedForMasterError(_) => 10543,
 
             // State Transition Errors: 10600-10699
             Self::InvalidStateTransitionTypeError { .. } => 10600,
@@ -297,6 +303,12 @@ impl ErrorWithCode for BasicError {
             Self::ContractModerationReasonTooLongError(_) => 10903,
             Self::InvalidContractModerationReasonDocumentsError(_) => 10904,
             Self::InvalidContractModerationDocumentFieldsError(_) => 10905,
+            Self::InvalidContractFeeSharesError(_) => 10906,
+            Self::InvalidFeeShareAmountError(_) => 10907,
+            Self::FeeShareTransferToOurselfError(_) => 10908,
+            Self::InvalidFeeSharePriceError(_) => 10909,
+            Self::InvalidFeeShareAgreedPriceError(_) => 10910,
+            Self::FeeSharePurchaseFromOurselfError(_) => 10911,
 
             // Moderation Team Errors: 11000-11099
             Self::ModerationCharterMalformedFieldError(_) => 11000,
@@ -421,6 +433,7 @@ impl ErrorWithCode for StateError {
             Self::DocumentSumOverflowError(_) => 40154,
             Self::PrivateDocumentBucketNotFoundError(_) => 40155,
             Self::DocumentActionNotPermittedError(_) => 40156,
+            Self::DocumentReferencesTooManyContractsError(_) => 40157,
 
             // Identity Errors: 40200-40299
             Self::IdentityAlreadyExistsError(_) => 40200,
@@ -445,6 +458,7 @@ impl ErrorWithCode for StateError {
             Self::IdentityPublicKeyLimitNotSetError(_) => 40220,
             Self::IdentityPublicKeyLimitNotRaisedError(_) => 40221,
             Self::GasSponsorInsufficientBalanceError(_) => 40222,
+            Self::TemporaryIdentityPublicKeyLimitExceededError(_) => 40223,
 
             // Voting Errors: 40300-40399
             Self::MasternodeNotFoundError(_) => 40300,
@@ -546,6 +560,14 @@ impl ErrorWithCode for StateError {
             Self::ContractDocumentAlreadyRestoredError(_) => 41122,
             Self::DocumentFieldNotChangeableByModeratorsError(_) => 41123,
             Self::DocumentModeratorFieldNotWritableError(_) => 41124,
+            Self::ContractFeeShareIdentityNotFoundError(_) => 41125,
+            Self::ContractFeeSharesNotDeclaredError(_) => 41126,
+            Self::FeeShareHoldingInsufficientError(_) => 41127,
+            Self::ContractFeeSharesLockedError(_) => 41128,
+            Self::FeeSharesNotReleasedError(_) => 41129,
+            Self::FeeShareOfferNotFoundError(_) => 41130,
+            Self::FeeShareOfferInsufficientError(_) => 41131,
+            Self::FeeSharePurchasePriceTooLowError(_) => 41132,
 
             // Contract moderation team errors: 41200-41299
             Self::ContractModeratedDocumentTypeNotYetUsableError(_) => 41200,

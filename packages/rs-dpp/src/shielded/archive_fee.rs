@@ -124,7 +124,7 @@ pub(crate) fn measured_bytes(
     platform_version: &PlatformVersion,
 ) -> Result<ArchiveBytes, ProtocolError> {
     let mut st = template.clone();
-    fill_proof_lengths(&mut st);
+    fill_proof_lengths(&mut st, form);
     match &mut st {
         StateTransition::ShieldFromAssetLock(lock) => {
             let signature = match lock {

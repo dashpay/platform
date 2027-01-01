@@ -1,10 +1,12 @@
 use crate::test_support::fixtures;
-use std::{assert_matches, sync::Mutex};
-
-use grovedb_commitment_tree::{
-    DashMemo, Domain, ExtractedNoteCommitment, Note, NoteValue, Nullifier, OrchardDomain,
-    RandomSeed, Rho, ValueCommitTrapdoor, ValueCommitment,
+use std::{
+    assert_matches,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
 };
+
 use rand::{rngs::OsRng, RngCore};
 
 use super::*;
@@ -129,72 +131,19 @@ fn views(seed: u8, account: u32) -> AccountViewingKeys {
     fixtures::orchard_keys(&[seed; 64], account).viewing_keys()
 }
 
-fn random_rho() -> ([u8; 32], Rho) {
-    let mut rng = OsRng;
-    loop {
-        let mut b = [0u8; 32];
-        rng.fill_bytes(&mut b);
-        if let (Some(_), Some(rho)) = (
-            Nullifier::from_bytes(&b).into_option(),
-            Rho::from_bytes(&b).into_option(),
-        ) {
-            return (b, rho);
-        }
-    }
-}
-
 fn note_to(
     to: &AccountViewingKeys,
     value: u64,
     spends: Option<[u8; 32]>,
 ) -> (ShieldedEncryptedNote, [u8; 32]) {
-    let mut rng = OsRng;
-    let (nf, rho) = match spends {
-        Some(nf) => (nf, Rho::from_bytes(&nf).into_option().unwrap()),
-        None => random_rho(),
-    };
-    let rseed = loop {
-        let mut b = [0u8; 32];
-        rng.fill_bytes(&mut b);
-        if let Some(rseed) = RandomSeed::from_bytes(b, &rho).into_option() {
-            break rseed;
-        }
-    };
-    let note_value = NoteValue::from_raw(value);
-    let note = Note::from_parts(to.default_address, note_value, rho, rseed)
-        .into_option()
-        .unwrap();
-    let cmx = ExtractedNoteCommitment::from(note.commitment());
-    let rcv = loop {
-        let mut b = [0u8; 32];
-        rng.fill_bytes(&mut b);
-        if let Some(rcv) = ValueCommitTrapdoor::from_bytes(b).into_option() {
-            break rcv;
-        }
-    };
-    let cv = ValueCommitment::derive(note_value - NoteValue::from_raw(0), rcv);
-    let encryption = grovedb_commitment_tree::OrchardNoteEncryption::<DashMemo>::new(
-        Some(to.outgoing_viewing_key.clone()),
-        note,
-        [0; 36],
-    );
-    let epk = OrchardDomain::<DashMemo>::epk_bytes(encryption.epk());
-    let mut encrypted_note = epk.0.to_vec();
-    encrypted_note.extend_from_slice(encryption.encrypt_note_plaintext().as_ref());
-    encrypted_note.extend_from_slice(&encryption.encrypt_outgoing_plaintext(&cv, &cmx, &mut rng));
-    (
-        ShieldedEncryptedNote {
-            cmx: cmx.to_bytes().to_vec(),
-            nullifier: nf.to_vec(),
-            cv_net: cv.to_bytes().to_vec(),
-            encrypted_note,
-        },
-        note.nullifier(&to.full_viewing_key).to_bytes(),
-    )
+    let (wire, note) =
+        fixtures::encrypted_note(to.default_address, &to.outgoing_viewing_key, value, spends);
+    let nullifier = note.nullifier(&to.full_viewing_key).to_bytes();
+    (wire, nullifier)
 }
 
 fn foreign_entry() -> ShieldedEncryptedNote {
-    let (nf, _) = random_rho();
+    let (nf, _) = fixtures::random_rho();
     let mut cmx = [0u8; 32];
     OsRng.fill_bytes(&mut cmx);
     cmx[31] &= 0x3F;
@@ -236,7 +185,14 @@ async fn should_find_a_wallet_s_token_notes_and_drop_the_ones_the_pool_shows_spe
     let pool = TestPool::new(vec![foreign_entry(), first, second]);
     let accounts = vec![(SubwalletId::new(WALLET, 0), mine.clone())];
 
-    let summary = sync_token_pools(&pool, &tables, &accounts, &CancellationToken::new()).await;
+    let summary = sync_token_pools(
+        &pool,
+        &tables,
+        &accounts,
+        &|_| true,
+        &CancellationToken::new(),
+    )
+    .await;
     assert_eq!(summary.new_notes, 2);
     assert!(summary.completed.contains(&token().token_id));
     let row = &balance_rows(&tables, WALLET, &[0]).await[0];
@@ -246,7 +202,14 @@ async fn should_find_a_wallet_s_token_notes_and_drop_the_ones_the_pool_shows_spe
 
     let (change, _) = note_to(&mine, 30, Some(first_nf));
     pool.push(change);
-    let summary = sync_token_pools(&pool, &tables, &accounts, &CancellationToken::new()).await;
+    let summary = sync_token_pools(
+        &pool,
+        &tables,
+        &accounts,
+        &|_| true,
+        &CancellationToken::new(),
+    )
+    .await;
     assert_eq!((summary.new_notes, summary.newly_spent), (1, 1));
     let row = &balance_rows(&tables, WALLET, &[0]).await[0];
     assert_eq!((row.balance, row.unspent_note_count), (32, 2));
@@ -267,7 +230,14 @@ async fn should_end_spent_a_note_received_and_spent_within_one_chunk() {
     let pool = TestPool::new(vec![received, spend]);
     let accounts = vec![(SubwalletId::new(WALLET, 0), mine)];
 
-    let summary = sync_token_pools(&pool, &tables, &accounts, &CancellationToken::new()).await;
+    let summary = sync_token_pools(
+        &pool,
+        &tables,
+        &accounts,
+        &|_| true,
+        &CancellationToken::new(),
+    )
+    .await;
     assert_eq!((summary.new_notes, summary.newly_spent), (1, 1));
     let row = &balance_rows(&tables, WALLET, &[0]).await[0];
     assert_eq!((row.balance, row.unspent_note_count), (0, 0));
@@ -289,13 +259,27 @@ async fn should_not_scan_past_a_short_chunk_and_recover_its_notes_next_pass() {
     pool.behind.lock().unwrap().insert(0, 5);
     let accounts = vec![(SubwalletId::new(WALLET, 0), mine)];
 
-    sync_token_pools(&pool, &tables, &accounts, &CancellationToken::new()).await;
+    sync_token_pools(
+        &pool,
+        &tables,
+        &accounts,
+        &|_| true,
+        &CancellationToken::new(),
+    )
+    .await;
     assert_eq!(pool.requests(), vec![0]);
     let row = &balance_rows(&tables, WALLET, &[0]).await[0];
     assert_eq!(row.scanned_note_count, Some(5));
     assert_eq!(row.balance, 0);
 
-    sync_token_pools(&pool, &tables, &accounts, &CancellationToken::new()).await;
+    sync_token_pools(
+        &pool,
+        &tables,
+        &accounts,
+        &|_| true,
+        &CancellationToken::new(),
+    )
+    .await;
     assert_eq!(pool.requests(), vec![0, CHUNK_SIZE]);
     let row = &balance_rows(&tables, WALLET, &[0]).await[0];
     assert_eq!(row.scanned_note_count, Some(CHUNK_SIZE + 2));
@@ -314,14 +298,28 @@ async fn should_not_count_a_pool_complete_from_a_page_behind_a_larger_one() {
     pool.behind.lock().unwrap().insert(CHUNK_SIZE, 0);
     let accounts = vec![(SubwalletId::new(WALLET, 0), mine)];
 
-    let summary = sync_token_pools(&pool, &tables, &accounts, &CancellationToken::new()).await;
+    let summary = sync_token_pools(
+        &pool,
+        &tables,
+        &accounts,
+        &|_| true,
+        &CancellationToken::new(),
+    )
+    .await;
     assert_eq!(pool.requests(), vec![0, CHUNK_SIZE]);
     assert!(!summary.completed.contains(&token().token_id));
     let row = &balance_rows(&tables, WALLET, &[0]).await[0];
     assert_eq!(row.pool_note_count, Some(CHUNK_SIZE + 2));
     assert_eq!(row.scanned_height, Some(100 + CHUNK_SIZE + 2));
 
-    let summary = sync_token_pools(&pool, &tables, &accounts, &CancellationToken::new()).await;
+    let summary = sync_token_pools(
+        &pool,
+        &tables,
+        &accounts,
+        &|_| true,
+        &CancellationToken::new(),
+    )
+    .await;
     assert!(summary.completed.contains(&token().token_id));
 }
 
@@ -336,12 +334,20 @@ async fn should_scan_an_account_added_later_from_the_start_without_counting_note
     let pool = TestPool::new(vec![to_first, to_second]);
 
     let only_first = vec![(SubwalletId::new(WALLET, 0), first.clone())];
-    sync_token_pools(&pool, &tables, &only_first, &CancellationToken::new()).await;
+    sync_token_pools(
+        &pool,
+        &tables,
+        &only_first,
+        &|_| true,
+        &CancellationToken::new(),
+    )
+    .await;
     let both = vec![
         (SubwalletId::new(WALLET, 0), first),
         (SubwalletId::new(WALLET, 1), second),
     ];
-    let summary = sync_token_pools(&pool, &tables, &both, &CancellationToken::new()).await;
+    let summary =
+        sync_token_pools(&pool, &tables, &both, &|_| true, &CancellationToken::new()).await;
     assert_eq!(summary.new_notes, 1);
     let rows = balance_rows(&tables, WALLET, &[0, 1]).await;
     assert_eq!(rows[0].balance, 3);
@@ -362,7 +368,14 @@ async fn should_scan_only_the_wallets_that_watch_the_pool() {
         (SubwalletId::new(OTHER_WALLET, 0), other),
     ];
 
-    let summary = sync_token_pools(&pool, &tables, &accounts, &CancellationToken::new()).await;
+    let summary = sync_token_pools(
+        &pool,
+        &tables,
+        &accounts,
+        &|_| true,
+        &CancellationToken::new(),
+    )
+    .await;
     assert_eq!(summary.new_notes, 1);
     assert!(balance_rows(&tables, OTHER_WALLET, &[0]).await.is_empty());
 }
@@ -377,7 +390,14 @@ async fn should_keep_a_failed_scan_s_error_until_a_read_succeeds() {
     *pool.failing.lock().unwrap() = true;
     let accounts = vec![(SubwalletId::new(WALLET, 0), mine)];
 
-    let summary = sync_token_pools(&pool, &tables, &accounts, &CancellationToken::new()).await;
+    let summary = sync_token_pools(
+        &pool,
+        &tables,
+        &accounts,
+        &|_| true,
+        &CancellationToken::new(),
+    )
+    .await;
     assert!(summary.failed.contains_key(&token().token_id));
     let row = &balance_rows(&tables, WALLET, &[0]).await[0];
     assert!(row
@@ -387,7 +407,14 @@ async fn should_keep_a_failed_scan_s_error_until_a_read_succeeds() {
     assert_eq!(row.scanned_note_count, None);
 
     *pool.failing.lock().unwrap() = false;
-    sync_token_pools(&pool, &tables, &accounts, &CancellationToken::new()).await;
+    sync_token_pools(
+        &pool,
+        &tables,
+        &accounts,
+        &|_| true,
+        &CancellationToken::new(),
+    )
+    .await;
     let row = &balance_rows(&tables, WALLET, &[0]).await[0];
     assert_eq!((row.balance, row.last_error.clone()), (6, None));
 }
@@ -403,6 +430,7 @@ async fn should_read_nothing_once_cancelled() {
         &pool,
         &tables,
         &[(SubwalletId::new(WALLET, 0), views(1, 0))],
+        &|_| true,
         &cancel,
     )
     .await;
@@ -419,7 +447,14 @@ async fn should_forget_a_wallet_s_notes_and_an_unwatched_pool_s_leaves_on_unwatc
     let (note, _) = note_to(&mine, 6, None);
     let pool = TestPool::new(vec![note]);
     let accounts = vec![(SubwalletId::new(WALLET, 0), mine)];
-    sync_token_pools(&pool, &tables, &accounts, &CancellationToken::new()).await;
+    sync_token_pools(
+        &pool,
+        &tables,
+        &accounts,
+        &|_| true,
+        &CancellationToken::new(),
+    )
+    .await;
 
     let leaf_count = |conn: &mut Connection| {
         conn.query_row(
@@ -459,7 +494,14 @@ async fn should_keep_token_pools_in_the_store_file_until_purged() {
             .await
             .with_token_pool_conn(|conn| insert_watch(conn, WALLET, &token()))
             .unwrap();
-        sync_token_pools(&pool, &store, &accounts, &CancellationToken::new()).await;
+        sync_token_pools(
+            &pool,
+            &store,
+            &accounts,
+            &|_| true,
+            &CancellationToken::new(),
+        )
+        .await;
     }
     let store = RwLock::new(fixtures::open_store(&path));
     let rows = store
@@ -484,14 +526,21 @@ async fn should_keep_token_pools_in_the_store_file_until_purged() {
         (1, 0, None)
     );
 
-    store.write().await.purge_all_subwallets().unwrap();
+    store.write().await.restart_trees().unwrap();
     let watched = store
         .read()
         .await
         .with_token_pool_conn(|conn| watches(conn))
         .unwrap();
     assert_eq!(watched.get(&WALLET).map(Vec::len), Some(1));
-    sync_token_pools(&pool, &store, &accounts, &CancellationToken::new()).await;
+    sync_token_pools(
+        &pool,
+        &store,
+        &accounts,
+        &|_| true,
+        &CancellationToken::new(),
+    )
+    .await;
     let rows = store
         .read()
         .await
@@ -527,7 +576,14 @@ async fn should_not_undo_an_unwatch_that_lands_mid_scan() {
     let id = SubwalletId::new(WALLET, 0);
     let accounts = vec![(id, mine)];
 
-    sync_token_pools(&pool, &*tables, &accounts, &CancellationToken::new()).await;
+    sync_token_pools(
+        &pool,
+        &*tables,
+        &accounts,
+        &|_| true,
+        &CancellationToken::new(),
+    )
+    .await;
     let store = tables.read().await;
     let (notes_left, watermark_left, leaves_left) = store
         .with_token_pool_conn(|conn| {
@@ -548,10 +604,73 @@ async fn should_not_undo_an_unwatch_that_lands_mid_scan() {
     drop(store);
 
     watch(&tables, WALLET).await;
-    sync_token_pools(&pool, &*tables, &accounts, &CancellationToken::new()).await;
+    sync_token_pools(
+        &pool,
+        &*tables,
+        &accounts,
+        &|_| true,
+        &CancellationToken::new(),
+    )
+    .await;
     let row = &balance_rows(&tables, WALLET, &[0]).await[0];
     assert_eq!((row.balance, row.unspent_note_count), (12, 2));
     assert_eq!(row.scanned_note_count, Some(CHUNK_SIZE + 2));
+}
+
+#[tokio::test]
+async fn should_give_nothing_to_an_account_re_keyed_while_its_first_chunk_is_read() {
+    let tables = TestTables::new();
+    watch(&tables, WALLET).await;
+    let old_key = views(1, 0);
+    let (to_old_key, _) = note_to(&old_key, 5, None);
+    let pool = TestPool::new(vec![foreign_entry(), to_old_key]);
+    // The account has no watermark row in the pool, so the watermark check cannot tell that its
+    // state changed while the chunk was read: only `kept` can.
+    let re_keyed = Arc::new(AtomicBool::new(false));
+    let rekey = Arc::clone(&re_keyed);
+    *pool.on_read.lock().unwrap() =
+        Some((0, Box::new(move || rekey.store(true, Ordering::SeqCst))));
+    let id = SubwalletId::new(WALLET, 0);
+    let kept = |_: SubwalletId| !re_keyed.load(Ordering::SeqCst);
+
+    let summary = sync_token_pools(
+        &pool,
+        &tables,
+        &[(id, old_key)],
+        &kept,
+        &CancellationToken::new(),
+    )
+    .await;
+
+    assert_eq!(summary.new_notes, 0);
+    assert!(!summary.completed.contains(&token().token_id));
+    let store = tables.read().await;
+    let (notes_left, watermark_left) = store
+        .with_token_pool_conn(|conn| {
+            Ok((
+                notes(conn, id, token().token_id)?,
+                watermark(conn, id, token().token_id)?,
+            ))
+        })
+        .unwrap();
+    assert!(notes_left.is_empty(), "{notes_left:?}");
+    assert_eq!(watermark_left, None);
+    drop(store);
+
+    let new_key = views(2, 0);
+    let (to_new_key, _) = note_to(&new_key, 7, None);
+    pool.push(to_new_key);
+    sync_token_pools(
+        &pool,
+        &tables,
+        &[(id, new_key)],
+        &|_| true,
+        &CancellationToken::new(),
+    )
+    .await;
+    let row = &balance_rows(&tables, WALLET, &[0]).await[0];
+    assert_eq!((row.balance, row.unspent_note_count), (7, 1));
+    assert_eq!(row.scanned_note_count, Some(3));
 }
 
 fn owned(id: SubwalletId, position: u64, value: u64) -> TokenPoolNote {
@@ -814,7 +933,14 @@ async fn should_give_token_notes_paths_to_the_root_of_the_kept_leaves() {
     let (second, _) = note_to(&mine, 6, None);
     let pool = TestPool::new(vec![foreign_entry(), first, foreign_entry(), second]);
     let id = SubwalletId::new(WALLET, 0);
-    sync_token_pools(&pool, &tables, &[(id, mine)], &CancellationToken::new()).await;
+    sync_token_pools(
+        &pool,
+        &tables,
+        &[(id, mine)],
+        &|_| true,
+        &CancellationToken::new(),
+    )
+    .await;
 
     let store = tables.read().await;
     let owned_notes = store

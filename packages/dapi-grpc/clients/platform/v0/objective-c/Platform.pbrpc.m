@@ -383,6 +383,26 @@
              responseClass:[GetDataContractsLatestVersionsResponse class]];
 }
 
+#pragma mark getAssetLockOutpointInfo(GetAssetLockOutpointInfoRequest) returns (GetAssetLockOutpointInfoResponse)
+
+- (void)getAssetLockOutpointInfoWithRequest:(GetAssetLockOutpointInfoRequest *)request handler:(void(^)(GetAssetLockOutpointInfoResponse *_Nullable response, NSError *_Nullable error))handler{
+  [[self RPCTogetAssetLockOutpointInfoWithRequest:request handler:handler] start];
+}
+// Returns a not-yet-started RPC object.
+- (GRPCProtoCall *)RPCTogetAssetLockOutpointInfoWithRequest:(GetAssetLockOutpointInfoRequest *)request handler:(void(^)(GetAssetLockOutpointInfoResponse *_Nullable response, NSError *_Nullable error))handler{
+  return [self RPCToMethod:@"getAssetLockOutpointInfo"
+            requestsWriter:[GRXWriter writerWithValue:request]
+             responseClass:[GetAssetLockOutpointInfoResponse class]
+        responsesWriteable:[GRXWriteable writeableWithSingleHandler:handler]];
+}
+- (GRPCUnaryProtoCall *)getAssetLockOutpointInfoWithMessage:(GetAssetLockOutpointInfoRequest *)message responseHandler:(id<GRPCProtoResponseHandler>)handler callOptions:(GRPCCallOptions *_Nullable)callOptions {
+  return [self RPCToMethod:@"getAssetLockOutpointInfo"
+                   message:message
+           responseHandler:handler
+               callOptions:callOptions
+             responseClass:[GetAssetLockOutpointInfoResponse class]];
+}
+
 #pragma mark getDataContracts(GetDataContractsRequest) returns (GetDataContractsResponse)
 
 - (void)getDataContractsWithRequest:(GetDataContractsRequest *)request handler:(void(^)(GetDataContractsResponse *_Nullable response, NSError *_Nullable error))handler{
@@ -621,6 +641,117 @@
            responseHandler:handler
                callOptions:callOptions
              responseClass:[GetContractFeePotsResponse class]];
+}
+
+#pragma mark getContractFeeShareHolding(GetContractFeeShareHoldingRequest) returns (GetContractFeeShareHoldingResponse)
+
+/**
+ * What one identity holds of a contract's fee shares, with the owner fee pot
+ * and what was paid out of it, which say what the holding is owed (protocol
+ * version 16 and later)
+ *
+ * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
+ */
+- (void)getContractFeeShareHoldingWithRequest:(GetContractFeeShareHoldingRequest *)request handler:(void(^)(GetContractFeeShareHoldingResponse *_Nullable response, NSError *_Nullable error))handler{
+  [[self RPCTogetContractFeeShareHoldingWithRequest:request handler:handler] start];
+}
+// Returns a not-yet-started RPC object.
+/**
+ * What one identity holds of a contract's fee shares, with the owner fee pot
+ * and what was paid out of it, which say what the holding is owed (protocol
+ * version 16 and later)
+ *
+ * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
+ */
+- (GRPCProtoCall *)RPCTogetContractFeeShareHoldingWithRequest:(GetContractFeeShareHoldingRequest *)request handler:(void(^)(GetContractFeeShareHoldingResponse *_Nullable response, NSError *_Nullable error))handler{
+  return [self RPCToMethod:@"getContractFeeShareHolding"
+            requestsWriter:[GRXWriter writerWithValue:request]
+             responseClass:[GetContractFeeShareHoldingResponse class]
+        responsesWriteable:[GRXWriteable writeableWithSingleHandler:handler]];
+}
+/**
+ * What one identity holds of a contract's fee shares, with the owner fee pot
+ * and what was paid out of it, which say what the holding is owed (protocol
+ * version 16 and later)
+ */
+- (GRPCUnaryProtoCall *)getContractFeeShareHoldingWithMessage:(GetContractFeeShareHoldingRequest *)message responseHandler:(id<GRPCProtoResponseHandler>)handler callOptions:(GRPCCallOptions *_Nullable)callOptions {
+  return [self RPCToMethod:@"getContractFeeShareHolding"
+                   message:message
+           responseHandler:handler
+               callOptions:callOptions
+             responseClass:[GetContractFeeShareHoldingResponse class]];
+}
+
+#pragma mark getContractFeeShareHolders(GetContractFeeShareHoldersRequest) returns (GetContractFeeShareHoldersResponse)
+
+/**
+ * One page of the identities that hold a contract's fee shares (protocol
+ * version 16 and later)
+ *
+ * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
+ */
+- (void)getContractFeeShareHoldersWithRequest:(GetContractFeeShareHoldersRequest *)request handler:(void(^)(GetContractFeeShareHoldersResponse *_Nullable response, NSError *_Nullable error))handler{
+  [[self RPCTogetContractFeeShareHoldersWithRequest:request handler:handler] start];
+}
+// Returns a not-yet-started RPC object.
+/**
+ * One page of the identities that hold a contract's fee shares (protocol
+ * version 16 and later)
+ *
+ * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
+ */
+- (GRPCProtoCall *)RPCTogetContractFeeShareHoldersWithRequest:(GetContractFeeShareHoldersRequest *)request handler:(void(^)(GetContractFeeShareHoldersResponse *_Nullable response, NSError *_Nullable error))handler{
+  return [self RPCToMethod:@"getContractFeeShareHolders"
+            requestsWriter:[GRXWriter writerWithValue:request]
+             responseClass:[GetContractFeeShareHoldersResponse class]
+        responsesWriteable:[GRXWriteable writeableWithSingleHandler:handler]];
+}
+/**
+ * One page of the identities that hold a contract's fee shares (protocol
+ * version 16 and later)
+ */
+- (GRPCUnaryProtoCall *)getContractFeeShareHoldersWithMessage:(GetContractFeeShareHoldersRequest *)message responseHandler:(id<GRPCProtoResponseHandler>)handler callOptions:(GRPCCallOptions *_Nullable)callOptions {
+  return [self RPCToMethod:@"getContractFeeShareHolders"
+                   message:message
+           responseHandler:handler
+               callOptions:callOptions
+             responseClass:[GetContractFeeShareHoldersResponse class]];
+}
+
+#pragma mark getContractFeeShareOffers(GetContractFeeShareOffersRequest) returns (GetContractFeeShareOffersResponse)
+
+/**
+ * One page of the open offers of a contract's fee shares for sale, in seller
+ * id order (protocol version 16 and later)
+ *
+ * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
+ */
+- (void)getContractFeeShareOffersWithRequest:(GetContractFeeShareOffersRequest *)request handler:(void(^)(GetContractFeeShareOffersResponse *_Nullable response, NSError *_Nullable error))handler{
+  [[self RPCTogetContractFeeShareOffersWithRequest:request handler:handler] start];
+}
+// Returns a not-yet-started RPC object.
+/**
+ * One page of the open offers of a contract's fee shares for sale, in seller
+ * id order (protocol version 16 and later)
+ *
+ * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
+ */
+- (GRPCProtoCall *)RPCTogetContractFeeShareOffersWithRequest:(GetContractFeeShareOffersRequest *)request handler:(void(^)(GetContractFeeShareOffersResponse *_Nullable response, NSError *_Nullable error))handler{
+  return [self RPCToMethod:@"getContractFeeShareOffers"
+            requestsWriter:[GRXWriter writerWithValue:request]
+             responseClass:[GetContractFeeShareOffersResponse class]
+        responsesWriteable:[GRXWriteable writeableWithSingleHandler:handler]];
+}
+/**
+ * One page of the open offers of a contract's fee shares for sale, in seller
+ * id order (protocol version 16 and later)
+ */
+- (GRPCUnaryProtoCall *)getContractFeeShareOffersWithMessage:(GetContractFeeShareOffersRequest *)message responseHandler:(id<GRPCProtoResponseHandler>)handler callOptions:(GRPCCallOptions *_Nullable)callOptions {
+  return [self RPCToMethod:@"getContractFeeShareOffers"
+                   message:message
+           responseHandler:handler
+               callOptions:callOptions
+             responseClass:[GetContractFeeShareOffersResponse class]];
 }
 
 #pragma mark getDocumentHistory(GetDocumentHistoryRequest) returns (GetDocumentHistoryResponse)
@@ -1938,46 +2069,46 @@
              responseClass:[GetBlocksResponse class]];
 }
 
-#pragma mark subscribeToStateTransitions(SubscribeToStateTransitionsRequest) returns (stream SubscribeToStateTransitionsResponse)
+#pragma mark subscribeToEvents(SubscribeToEventsRequest) returns (stream SubscribeToEventsResponse)
 
 /**
  * Streams every committed, successfully executed state transition that matches
  * one of the request's filters, block by block, from a chosen height onward.
  * Served by DAPI from the Tenderdash block store; see
- * `SubscribeToStateTransitionsResponse` for the stream contract.
+ * `SubscribeToEventsResponse` for the stream contract.
  *
  * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
  */
-- (void)subscribeToStateTransitionsWithRequest:(SubscribeToStateTransitionsRequest *)request eventHandler:(void(^)(BOOL done, SubscribeToStateTransitionsResponse *_Nullable response, NSError *_Nullable error))eventHandler{
-  [[self RPCTosubscribeToStateTransitionsWithRequest:request eventHandler:eventHandler] start];
+- (void)subscribeToEventsWithRequest:(SubscribeToEventsRequest *)request eventHandler:(void(^)(BOOL done, SubscribeToEventsResponse *_Nullable response, NSError *_Nullable error))eventHandler{
+  [[self RPCTosubscribeToEventsWithRequest:request eventHandler:eventHandler] start];
 }
 // Returns a not-yet-started RPC object.
 /**
  * Streams every committed, successfully executed state transition that matches
  * one of the request's filters, block by block, from a chosen height onward.
  * Served by DAPI from the Tenderdash block store; see
- * `SubscribeToStateTransitionsResponse` for the stream contract.
+ * `SubscribeToEventsResponse` for the stream contract.
  *
  * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
  */
-- (GRPCProtoCall *)RPCTosubscribeToStateTransitionsWithRequest:(SubscribeToStateTransitionsRequest *)request eventHandler:(void(^)(BOOL done, SubscribeToStateTransitionsResponse *_Nullable response, NSError *_Nullable error))eventHandler{
-  return [self RPCToMethod:@"subscribeToStateTransitions"
+- (GRPCProtoCall *)RPCTosubscribeToEventsWithRequest:(SubscribeToEventsRequest *)request eventHandler:(void(^)(BOOL done, SubscribeToEventsResponse *_Nullable response, NSError *_Nullable error))eventHandler{
+  return [self RPCToMethod:@"subscribeToEvents"
             requestsWriter:[GRXWriter writerWithValue:request]
-             responseClass:[SubscribeToStateTransitionsResponse class]
+             responseClass:[SubscribeToEventsResponse class]
         responsesWriteable:[GRXWriteable writeableWithEventHandler:eventHandler]];
 }
 /**
  * Streams every committed, successfully executed state transition that matches
  * one of the request's filters, block by block, from a chosen height onward.
  * Served by DAPI from the Tenderdash block store; see
- * `SubscribeToStateTransitionsResponse` for the stream contract.
+ * `SubscribeToEventsResponse` for the stream contract.
  */
-- (GRPCUnaryProtoCall *)subscribeToStateTransitionsWithMessage:(SubscribeToStateTransitionsRequest *)message responseHandler:(id<GRPCProtoResponseHandler>)handler callOptions:(GRPCCallOptions *_Nullable)callOptions {
-  return [self RPCToMethod:@"subscribeToStateTransitions"
+- (GRPCUnaryProtoCall *)subscribeToEventsWithMessage:(SubscribeToEventsRequest *)message responseHandler:(id<GRPCProtoResponseHandler>)handler callOptions:(GRPCCallOptions *_Nullable)callOptions {
+  return [self RPCToMethod:@"subscribeToEvents"
                    message:message
            responseHandler:handler
                callOptions:callOptions
-             responseClass:[SubscribeToStateTransitionsResponse class]];
+             responseClass:[SubscribeToEventsResponse class]];
 }
 
 @end

@@ -241,6 +241,12 @@ impl LastSwitchesRead {
         }
     }
 
+    /// The snapshot held: the one of the latest block read so far.
+    fn latest(&self) -> Option<EmergencySwitchSnapshot> {
+        let held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        held.as_ref().map(|(snapshot, _)| snapshot.clone())
+    }
+
     /// The key types stopped now, by the snapshot held. The chain's time now is taken as the
     /// block time of the snapshot plus the time passed since it was read, on a monotonic
     /// clock, so a pause ends here without another read, whatever the wall clock says.
@@ -370,6 +376,23 @@ impl Sdk {
         Ok(snapshot)
     }
 
+    /// Where every emergency switch stands, by the latest block this SDK has read them at:
+    /// reads them now ([`Self::emergency_switch_snapshot`]) and answers with the snapshot of
+    /// the latest block among this read and every earlier one, by this SDK or a clone of it.
+    /// A node may serve a read from a block before one this SDK has already seen, and what a
+    /// switch latched in the later block (off, or a pause tier fired) still stands: a caller
+    /// that must not act on older evidence than it has reads the switches this way.
+    pub(crate) async fn latest_emergency_switch_snapshot(
+        &self,
+    ) -> Result<EmergencySwitchSnapshot, Error> {
+        let read = self.emergency_switch_snapshot().await?;
+        Ok(self
+            .last_switches_read
+            .latest()
+            .filter(|kept| kept.block_height() > read.block_height())
+            .unwrap_or(read))
+    }
+
     /// The identity key types an emergency switch stops now, as far as this SDK knows, for
     /// the rules that pick a signing key (as
     /// [`update_signing_key`](crate::platform::transition::update_identity::update_signing_key)
@@ -377,9 +400,8 @@ impl Sdk {
     ///
     /// The SDK knows of none until it has read where the switches stand
     /// ([`Sdk::emergency_switch_snapshot`]). It does not read them before each state
-    /// transition: it reads them, with a proof, when a state transition it broadcast is
-    /// refused by the switch of a key type, by the node that took it or in the result it
-    /// waited for. From a read on, this answers from it: a key
+    /// transition: it reads them, with a proof, when a node refuses the broadcast of a state
+    /// transition by the switch of a key type. From a read on, this answers from it: a key
     /// type that is off stays stopped, and a paused one until its pause ends, by the block
     /// time of the read and the time passed since. Every such refusal reads again, so a
     /// switch flipped later, or a pause made longer, costs one more refused state
@@ -387,23 +409,28 @@ impl Sdk {
     /// decides a pause at the time of the last block, which stands still while no block is
     /// committed. What the refusal claims is not used: only the proved read is.
     ///
+    /// A refusal that arrives in the result the SDK waits for, by a switch that flipped after
+    /// check tx took the state transition, is returned to the caller and reads nothing. The
+    /// next state transition signed with that key type is refused at its broadcast, and the
+    /// SDK reads after that one.
+    ///
     /// The first state transition signed with a key of a stopped type is therefore still
     /// refused, in each run of a client that has not read the switches itself. The refusal
     /// is not charged. The same call made again picks another key when the read that
-    /// followed the refusal succeeded and the signer holds another key that may sign the
-    /// operation, of a type that is not stopped; when the read failed, the call may be
-    /// refused again, and the SDK then reads again. An SDK
-    /// that does not verify proofs does not make the read, which is a proved one, so a
-    /// refusal teaches it no stopped type. Clones of an SDK share what was read.
+    /// followed the refused broadcast succeeded and the signer holds another key that may
+    /// sign the operation, of a type that is not stopped; when the read failed, the call may
+    /// be refused again, and the SDK then reads again. An SDK that does not verify proofs
+    /// does not make the read, which is a proved one, so a refusal teaches it no stopped
+    /// type. Clones of an SDK share what was read.
     pub fn stopped_key_types(&self) -> StoppedKeyTypes {
         self.last_switches_read.stopped_key_types()
     }
 
-    /// Reads where the emergency switches stand when `error`, the failure of a broadcast or
-    /// of the wait for its result, is a refusal by the switch of a key type, for
-    /// [`Sdk::stopped_key_types`]. A
-    /// refusal by another switch reads nothing: no other key would be accepted. A read that
-    /// fails is dropped, and the next such refusal reads again.
+    /// Reads where the emergency switches stand when `error`, the failure of a broadcast, is
+    /// a refusal by the switch of a key type, for [`Sdk::stopped_key_types`]. A refusal by
+    /// another switch reads nothing: no other key would be accepted. A read that fails is
+    /// dropped, and the next such refusal reads again. The wait for a result does not call
+    /// this, so its errors and its time limit do not depend on another request.
     ///
     /// An SDK that does not verify proofs ([`SdkBuilder::with_proofs`](crate::SdkBuilder::with_proofs)`(false)`)
     /// reads nothing: the read is a proved one, which such an SDK cannot make, and a node
@@ -469,23 +496,23 @@ impl Sdk {
 #[cfg(all(test, feature = "mocks"))]
 mod tests {
     use super::*;
-    use crate::platform::transition::broadcast::WaitForOutcome;
+    use crate::platform::transition::broadcast::{default_wait_request, BroadcastStateTransition};
     use crate::platform::transition::broadcast_request::BroadcastRequestForStateTransition;
+    use dpp::state_transition::proof_result::StateTransitionProofGuarantee;
     use crate::platform::transition::put_settings::PutSettings;
     use crate::SdkBuilder;
     use dapi_grpc::platform::v0::wait_for_state_transition_result_response::{
-        self, wait_for_state_transition_result_response_v0, WaitForStateTransitionResultResponseV0,
+        self, wait_for_state_transition_result_response_v1, WaitForStateTransitionResultResponseV1,
     };
-    use dapi_grpc::platform::v0::{
-        StateTransitionBroadcastError as StateTransitionBroadcastErrorProto,
-        WaitForStateTransitionResultResponse,
-    };
+    use dapi_grpc::platform::v0::WaitForStateTransitionResultResponse;
     use dpp::consensus::state::emergency_switch::state_transition_refused_by_emergency_switch_error::StateTransitionRefusedByEmergencySwitchError;
     use dpp::serialization::PlatformSerializableWithPlatformVersion;
     use dpp::state_transition::identity_credit_transfer_transition::v0::IdentityCreditTransferTransitionV0;
     use dpp::state_transition::identity_credit_transfer_transition::IdentityCreditTransferTransition;
     use dpp::state_transition::StateTransition;
-    use rs_dapi_client::ExecutionResponse;
+    use dapi_grpc::tonic::{metadata::MetadataValue, Status};
+    use rs_dapi_client::transport::TransportError;
+    use rs_dapi_client::{DapiClientError, ExecutionError, ExecutionResponse};
 
     fn flips_request(
         query: impl Query<GetEmergencySwitchFlipsRequest>,
@@ -653,12 +680,12 @@ mod tests {
         sdk
     }
 
+    fn switch_refusal(switch: EmergencySwitch) -> ConsensusError {
+        StateTransitionRefusedByEmergencySwitchError::new(switch, Some(1_800_003_600_000)).into()
+    }
+
     fn refusal_by(switch: EmergencySwitch) -> Error {
-        ConsensusError::from(StateTransitionRefusedByEmergencySwitchError::new(
-            switch,
-            Some(1_800_003_600_000),
-        ))
-        .into()
+        switch_refusal(switch).into()
     }
 
     /// Nothing is read, and no key type is stopped, until a node refuses a state transition
@@ -709,34 +736,97 @@ mod tests {
         assert!(sdk.stopped_key_types().is_empty());
     }
 
-    /// The refusal can also come in the result the SDK waits for, when the switch flipped
-    /// after check tx took the state transition: the wait reads the switches too, and gives
-    /// the refusal back.
+    fn credit_transfer() -> StateTransition {
+        StateTransition::IdentityCreditTransfer(IdentityCreditTransferTransition::V0(
+            IdentityCreditTransferTransitionV0 {
+                amount: 11,
+                ..Default::default()
+            },
+        ))
+    }
+
+    /// How many times `sdk` has asked a node where the switches stand.
+    async fn reads_of_the_switches(sdk: &Sdk) -> usize {
+        let request = EmergencySwitchStatusesQuery
+            .query(&QuerySettings {
+                request_settings: &RequestSettings::default(),
+                protocol_version: sdk.version(),
+                verified_protocol_version: 0,
+                prove: true,
+            })
+            .expect("expected a request");
+        sdk.mock_dapi().lock().await.request_count(&request)
+    }
+
+    /// The node that takes the broadcast refuses it by the switch of a key type: the
+    /// broadcast itself reads the switches, once, and gives the refusal back.
     #[tokio::test]
-    async fn should_read_the_switches_when_the_awaited_result_is_such_a_refusal() {
+    async fn should_read_the_switches_when_the_broadcast_is_refused() {
         let sdk =
             sdk_answering_a_pause_of(EmergencySwitch::KeyTypeEcdsaSecp256k1, 1_800_000_000_000)
                 .await;
-        let transition = StateTransition::IdentityCreditTransfer(
-            IdentityCreditTransferTransition::V0(IdentityCreditTransferTransitionV0 {
-                amount: 11,
-                ..Default::default()
-            }),
+        let transition = credit_transfer();
+        let refusal = switch_refusal(EmergencySwitch::KeyTypeEcdsaSecp256k1);
+        let mut status = Status::invalid_argument("refused by an emergency switch");
+        status.metadata_mut().insert_bin(
+            "dash-serialized-consensus-error-bin",
+            MetadataValue::from_bytes(
+                &refusal
+                    .serialize_to_bytes_with_platform_version(sdk.version())
+                    .expect("expected the refusal to serialize"),
+            ),
         );
-        let refusal = ConsensusError::from(StateTransitionRefusedByEmergencySwitchError::new(
-            EmergencySwitch::KeyTypeEcdsaSecp256k1,
-            Some(1_800_003_600_000),
-        ));
+        sdk.mock_dapi()
+            .lock()
+            .await
+            .expect(
+                &transition
+                    .broadcast_request_for_state_transition()
+                    .expect("expected a request"),
+                &Err(ExecutionError {
+                    inner: DapiClientError::Transport(TransportError::Grpc(status)),
+                    possibly_accepted: false,
+                    address: None,
+                    retries: 0,
+                }),
+            )
+            .expect("expected to set the expectation");
+
+        let failure = transition
+            .broadcast(&sdk, None)
+            .await
+            .expect_err("expected the refusal");
+
+        assert_eq!(failure.consensus_error(), Some(&refusal), "{failure:?}");
+        assert_eq!(reads_of_the_switches(&sdk).await, 1);
+        assert_eq!(
+            sdk.stopped_key_types(),
+            StoppedKeyTypes::new([KeyType::ECDSA_SECP256K1])
+        );
+    }
+
+    /// The refusal can also come in the result the SDK waits for, when the switch flipped
+    /// after check tx took the state transition. The wait gives it back and sends nothing
+    /// else: the mock would answer a read of the switches, and none was made.
+    #[tokio::test]
+    async fn should_not_read_the_switches_when_the_awaited_result_is_such_a_refusal() {
+        let sdk =
+            sdk_answering_a_pause_of(EmergencySwitch::KeyTypeEcdsaSecp256k1, 1_800_000_000_000)
+                .await;
+        let transition = credit_transfer();
+        let refusal = switch_refusal(EmergencySwitch::KeyTypeEcdsaSecp256k1);
+        // From protocol version 16 the wait is version 1
         let result = WaitForStateTransitionResultResponse {
-            version: Some(wait_for_state_transition_result_response::Version::V0(
-                WaitForStateTransitionResultResponseV0 {
-                    result: Some(wait_for_state_transition_result_response_v0::Result::Error(
-                        StateTransitionBroadcastErrorProto {
+            version: Some(wait_for_state_transition_result_response::Version::V1(
+                WaitForStateTransitionResultResponseV1 {
+                    result: Some(wait_for_state_transition_result_response_v1::Result::Error(
+                        wait_for_state_transition_result_response_v1::Error {
                             code: 41400,
                             message: "refused by an emergency switch".to_string(),
                             data: refusal
                                 .serialize_to_bytes_with_platform_version(PlatformVersion::latest())
                                 .expect("expected the refusal to serialize"),
+                            item_index: None,
                         },
                     )),
                     metadata: Some(ResponseMetadata::default()),
@@ -744,13 +834,17 @@ mod tests {
                 },
             )),
         };
+        let wait_request = default_wait_request(
+            transition
+                .transaction_id()
+                .expect("expected a transaction id"),
+            sdk.version(),
+        );
         sdk.mock_dapi()
             .lock()
             .await
             .expect(
-                &transition
-                    .wait_for_state_transition_result_request()
-                    .expect("expected a wait request"),
+                &wait_request,
                 &Ok(ExecutionResponse {
                     inner: result,
                     address: "http://127.0.0.1:9000".parse().expect("an address"),
@@ -761,25 +855,38 @@ mod tests {
         assert!(sdk.stopped_key_types().is_empty());
 
         let failure = transition
-            .wait_for_outcome_with_metadata(
+            .wait_for_outcome(
                 &sdk,
+                StateTransitionProofGuarantee::AffectedState,
                 Some(PutSettings {
                     request_settings: RequestSettings {
                         retries: Some(0),
                         ..Default::default()
                     },
-                    // The read is made after the wait's time limit, not inside it.
                     wait_timeout: Some(std::time::Duration::from_secs(5)),
                     ..Default::default()
                 }),
             )
             .await
             .expect_err("expected the refusal");
-        assert_eq!(failure.consensus_error(), Some(&refusal));
-        assert_eq!(
-            sdk.stopped_key_types(),
-            StoppedKeyTypes::new([KeyType::ECDSA_SECP256K1])
+        // A credit transfer's refusal stays unconfirmed, as after a combined broadcast and
+        // wait, with the node's refusal inside
+        assert!(
+            failure.is_state_transition_result_unconfirmed(),
+            "{failure:?}"
         );
+        assert!(
+            matches!(
+                &failure,
+                Error::StateTransitionResultUnconfirmed(inner)
+                    if matches!(inner.as_ref(), Error::StateTransitionBroadcastError(reported)
+                        if reported.cause.as_ref() == Some(&refusal))
+            ),
+            "{failure:?}"
+        );
+        assert_eq!(reads_of_the_switches(&sdk).await, 0);
+        assert_eq!(sdk.mock_dapi().lock().await.request_count(&wait_request), 1);
+        assert!(sdk.stopped_key_types().is_empty());
     }
 
     /// An SDK that does not verify proofs cannot make the proved read, so it does not try:

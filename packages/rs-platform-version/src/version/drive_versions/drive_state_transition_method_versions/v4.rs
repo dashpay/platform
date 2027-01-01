@@ -33,6 +33,9 @@ pub const DRIVE_STATE_TRANSITION_METHOD_VERSIONS_V4: DriveStateTransitionMethodV
                 token_burn_transition: 0,
                 token_mint_transition: 0,
                 token_transfer_transition: 0,
+                share_transfer_transition: None,
+                share_set_price_transition: None,
+                share_purchase_transition: None,
                 documents_batch_transition: 1, // changed: also deletes the lapsed contract suspensions the batch action carries
                 identity_create_transition: 0,
                 identity_create_from_addresses_transition: 0,

@@ -86,11 +86,13 @@ pub const TEST_PLATFORM_V2: PlatformVersion = PlatformVersion {
                 prove_batch_state_transition: None,
             },
             balances: DriveBalancesMethodVersions {
+                prove_total_credits_in_platform: 0,
                 add_to_system_credits: 0,
                 add_to_system_credits_operations: 0,
                 remove_from_system_credits: 0,
                 remove_from_system_credits_operations: 0,
                 calculate_total_credits_balance: 0,
+                fetch_total_system_credits: 0,
             },
             document: DRIVE_DOCUMENT_METHOD_VERSIONS_V1,
             vote: DRIVE_VOTE_METHOD_VERSIONS_V1,
@@ -106,6 +108,7 @@ pub const TEST_PLATFORM_V2: PlatformVersion = PlatformVersion {
                 add_asset_lock_outpoint: 0,
                 add_estimation_costs_for_adding_asset_lock: 0,
                 fetch_asset_lock_outpoint_info: 0,
+                prove_asset_lock_outpoint_info: 0,
             },
             verify: DRIVE_VERIFY_METHOD_VERSIONS_V1,
             identity: DRIVE_IDENTITY_METHOD_VERSIONS_V1,
@@ -166,6 +169,15 @@ pub const TEST_PLATFORM_V2: PlatformVersion = PlatformVersion {
                 has_nullifier: 0,
                 read_total_balance: 0,
                 notes_count: 0,
+                read_latest_recorded_anchor: 0,
+                read_anchors: 0,
+                read_encrypted_notes: 0,
+                prove_notes_count: 0,
+                prove_pool_state: 0,
+                prove_nullifiers: 0,
+                prove_anchors: 0,
+                prove_latest_recorded_anchor: 0,
+                prove_encrypted_notes: 0,
             },
             saved_block_transactions: DriveSavedBlockTransactionsMethodVersions { store_address_balances: 0, fetch_address_balances: 0, prove_compacted_address_balance_changes: 0, compact_address_balances: 0, cleanup_expired_address_balances: 0, max_blocks_before_compaction: 64, max_addresses_before_compaction: 2048 },
         },
@@ -179,8 +191,14 @@ pub const TEST_PLATFORM_V2: PlatformVersion = PlatformVersion {
         withdrawal_constants: DRIVE_ABCI_WITHDRAWAL_CONSTANTS_V1,
         query: DriveAbciQueryVersions {
                         max_returned_elements: 100,
+            max_whole_identity_keys: None,
             response_metadata: 0,
             proofs_query: 0,
+            asset_lock_outpoint_info: FeatureVersionBounds {
+                min_version: 0,
+                max_version: 0,
+                default_current_version: 0,
+            },
             document_query: FeatureVersionBounds {
                 min_version: 0,
                 max_version: 0,
@@ -523,6 +541,21 @@ pub const TEST_PLATFORM_V2: PlatformVersion = PlatformVersion {
                     max_version: 0,
                     default_current_version: 0,
                 },
+                contract_fee_share_holding: FeatureVersionBounds {
+                    min_version: 0,
+                    max_version: 0,
+                    default_current_version: 0,
+                },
+                contract_fee_share_holders: FeatureVersionBounds {
+                    min_version: 0,
+                    max_version: 0,
+                    default_current_version: 0,
+                },
+                contract_fee_share_offers: FeatureVersionBounds {
+                    min_version: 0,
+                    max_version: 0,
+                    default_current_version: 0,
+                },
             },
             shielded_queries: DriveAbciQueryShieldedVersions {
                 encrypted_notes: FeatureVersionBounds {
@@ -618,6 +651,7 @@ pub const TEST_PLATFORM_V2: PlatformVersion = PlatformVersion {
     system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V1,
     fee_version: FEE_VERSION1,
     system_limits: SystemLimits {
+        max_transfer_keys_read_for_withdrawal: None,
         max_document_revisions_erased_per_transition: None,
         max_enum_violation_listed_values: None,
         max_enum_violation_listed_bytes: None,
@@ -641,6 +675,7 @@ pub const TEST_PLATFORM_V2: PlatformVersion = PlatformVersion {
         private_document_store_min_chunk_power: None,
         private_document_store_max_chunk_power: None,
         max_private_document_entries_per_transition: None,
+        max_private_document_targets_per_transition: None,
         max_private_document_buckets: None,
         max_private_document_stores_per_contract: None,
         max_references_per_document: 256,
@@ -659,7 +694,6 @@ pub const TEST_PLATFORM_V2: PlatformVersion = PlatformVersion {
         // SystemLimits::max_transitions_in_documents_batch. Raising it here
         // arms the defect inside drive-abci's own protocol-upgrade suite.
         max_transitions_in_documents_batch: 1,
-        max_paid_rewinds_per_block: None,
         max_batch_proof_keys: 0,
         max_batch_proof_bytes: 0,
         withdrawal_transactions_per_block_limit: 4,
@@ -680,6 +714,13 @@ pub const TEST_PLATFORM_V2: PlatformVersion = PlatformVersion {
         max_contract_group_admins: 16,
         max_contract_group_name_length: 64,
         max_contract_group_description_length: 256,
+        max_contract_keywords: 50,
+        min_contract_keyword_length: 3,
+        max_contract_keyword_length: 50,
+        min_contract_description_length: 3,
+        max_contract_description_length: 100,
+        min_identity_credit_transfer_amount: 100_000,
+        max_keys_disabled_per_identity_update: 10,
         max_contract_moderators: 16,
         max_contract_suspension_until: 9_007_199_254_740_991,
         max_contract_moderation_reason_length: 1024,
@@ -729,6 +770,7 @@ pub const TEST_PLATFORM_V2: PlatformVersion = PlatformVersion {
         max_time_range_overlap_factor: None,
         max_time_range_ttl_seconds: None,
         min_time_range_ttl_drop_operations_per_write: None,
+        max_time_range_ttl_drops_per_block: None,
         min_document_ttl_seconds: None,
         max_document_ttl_seconds: None,
         max_document_expirations_per_block: 0,
@@ -748,6 +790,15 @@ pub const TEST_PLATFORM_V2: PlatformVersion = PlatformVersion {
         max_role_delegation_depth: 4, // read only by validate_permissions 0
         max_role_classification_steps: 2_000_000, // read only by validate_permissions 0
         max_p2pqsh_keys: None, // read only from protocol version 16
+        max_temporary_classical_key_lifetime_ms: None, // read only from protocol version 16
+        max_temporary_classical_key_budget: None, // read only from protocol version 16
+        max_document_generated_bytes: None, // read only from protocol version 16
+        max_state_transition_pattern_match_fee: None, // read only from protocol version 16
+        max_referenced_contracts_per_document: None, // read only from protocol version 16
+        max_contract_fee_shares: 1_000_000, // read only by validate_fee_shares 0
+        max_contract_fee_share_allocations: 64, // read only by validate_fee_shares 0
+        min_contract_fee_share_time_ms: None,
+        max_contract_fee_share_time_ms: None,
     },
     consensus: ConsensusVersions {
         segregated_witness_active: false,

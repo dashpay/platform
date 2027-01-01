@@ -17,6 +17,20 @@ class StorageModelsTest {
     }
 
     @Test
+    fun `a shared transaction row shows no wallet's amount, direction or fee`() {
+        val model = STORAGE_MODELS.single { it.name == "transactions" }
+        val shown = mapOf<String, Any?>("transactionType" to "Standard", "blockHeight" to 7L)
+        val row = StorageRow(1, shown + mapOf("netAmount" to 90L, "direction" to 0L, "fee" to 5L))
+        assertEquals("Standard · height 7", model.subtitle(row))
+        assertEquals(shown, model.detailColumns(row))
+
+        val accounting = STORAGE_MODELS.single { it.name == "transactionAccounting" }
+        val own = StorageRow(1, mapOf("walletId" to ByteArray(32) { 0xAB.toByte() }, "netAmount" to -90L))
+        assertEquals("wallet abababab · net -90", accounting.subtitle(own))
+        assertEquals(own.columns, accounting.detailColumns(own))
+    }
+
+    @Test
     fun `other models retain balance in details`() {
         val row = StorageRow(1, mapOf("balance" to 123L))
         STORAGE_MODELS.filter { it.name != "coreAddresses" }.forEach { model ->
@@ -36,5 +50,20 @@ class StorageModelsTest {
         )
 
         assertEquals("18446744073709551615", model.subtitle(row))
+    }
+
+    @Test
+    fun `pending operation rows are listed per network by id and say only whether they are open`() {
+        val model = STORAGE_MODELS.single { it.name == "pendingOperations" }
+        assertEquals("pending_operations", model.tableName)
+        assertEquals("networkRaw", model.networkColumn)
+        // Rust's times are whole seconds; the detail screen must not read them as milliseconds.
+        assertEquals(setOf("createdAt", "closedAt"), model.secondsColumns)
+        val id = ByteArray(16) { 0xAB.toByte() }
+        // What a row means is Rust's to say; the body is not decoded here.
+        val open = StorageRow(1, mapOf("operationId" to id, "isOpen" to 1L, "body" to byteArrayOf(1)))
+        assertEquals("ab".repeat(16), model.headline(open))
+        assertEquals("open", model.subtitle(open))
+        assertEquals("closed", model.subtitle(StorageRow(2, mapOf("operationId" to id, "isOpen" to 0L))))
     }
 }

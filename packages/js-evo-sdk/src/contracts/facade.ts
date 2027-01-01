@@ -420,13 +420,186 @@ export class ContractsFacade {
   }
 
   /**
-   * Pays out a fee pot of a contract: the `owner` pot whole to the contract owner, who alone
-   * may claim it, and the `moderators` pot in equal shares to the contract's moderation team
-   * (by the proposal's reward split for an elected contract's seated team), any member of
-   * which may claim it for all of them. Signed with a CRITICAL authentication key. A pot is
-   * paid out at most once per epoch, and an empty pot refuses the claim. The result proves
-   * the balance of every recipient the contract names, or of the claimant alone for a seated
-   * elected team, which the contract does not name.
+   * What one identity holds of a contract's fee shares (the config's `feeShares`), with the
+   * credits in the contract's owner fee pot and what the shareholders were paid out of it
+   * (protocol version 16). `state.owed(contract)` is what a claim of the `owner` pot would pay
+   * the identity, `contract` being the contract as `fetch` returns it: any contract but the one
+   * the holding was read for, `state.contractId`, is refused. `holding` is undefined
+   * for an identity that holds none, and so is `paidOut` for a contract that declares no fee
+   * shares.
+   */
+  async feeShareHolding(query: wasm.ContractFeeShareHoldingQuery): Promise<wasm.ContractFeeShareHoldingState> {
+    const w = await this.sdk.getWasmSdkConnected();
+    return w.getContractFeeShareHolding(query);
+  }
+
+  async feeShareHoldingWithProof(
+    query: wasm.ContractFeeShareHoldingQuery,
+  ): Promise<wasm.ProofMetadataResponseTyped<wasm.ContractFeeShareHoldingState>> {
+    const w = await this.sdk.getWasmSdkConnected();
+    return w.getContractFeeShareHoldingWithProofInfo(query);
+  }
+
+  /**
+   * One page of the holders of a contract's fee shares, in identity id order (protocol version
+   * 16). Pass the page's `nextStartAfter` as the next query's `startAfter`; a page without one
+   * (it holds fewer holders than the limit) is the last. A contract that declares no fee shares
+   * has an empty page.
+   */
+  async feeShareHolders(query: wasm.ContractFeeShareHoldersQuery): Promise<wasm.ContractFeeShareHoldersPage> {
+    const w = await this.sdk.getWasmSdkConnected();
+    return w.getContractFeeShareHolders(query);
+  }
+
+  async feeShareHoldersWithProof(
+    query: wasm.ContractFeeShareHoldersQuery,
+  ): Promise<wasm.ProofMetadataResponseTyped<wasm.ContractFeeShareHoldersPage>> {
+    const w = await this.sdk.getWasmSdkConnected();
+    return w.getContractFeeShareHoldersWithProofInfo(query);
+  }
+
+  /**
+   * One page of the open offers of a contract's fee shares for sale (protocol version 16),
+   * each with its seller, the shares offered and the price of one share in credits. The page
+   * is in seller id order, the only order the offers are stored in: it is not sorted by price,
+   * so the cheapest offer is found by reading every page. Pass the page's `nextStartAfter` as
+   * the next query's `startAfter`; a page without one (it holds fewer offers than the limit)
+   * is the last. A contract that declares no fee shares has an empty page.
+   */
+  async feeShareOffers(query: wasm.ContractFeeShareOffersQuery): Promise<wasm.ContractFeeShareOffersPage> {
+    const w = await this.sdk.getWasmSdkConnected();
+    return w.getContractFeeShareOffers(query);
+  }
+
+  async feeShareOffersWithProof(
+    query: wasm.ContractFeeShareOffersQuery,
+  ): Promise<wasm.ProofMetadataResponseTyped<wasm.ContractFeeShareOffersPage>> {
+    const w = await this.sdk.getWasmSdkConnected();
+    return w.getContractFeeShareOffersWithProofInfo(query);
+  }
+
+  /**
+   * The offer one identity has open of a contract's fee shares (protocol version 16), or
+   * undefined when it has none, proved either way. It is what the network held when it
+   * answered: whoever buys from it names the price it agrees to itself.
+   */
+  async feeShareOffer(query: wasm.ContractFeeShareOfferQuery): Promise<wasm.ContractFeeShareOpenOffer | undefined> {
+    const w = await this.sdk.getWasmSdkConnected();
+    return w.getContractFeeShareOffer(query);
+  }
+
+  async feeShareOfferWithProof(
+    query: wasm.ContractFeeShareOfferQuery,
+  ): Promise<wasm.ProofMetadataResponseTyped<wasm.ContractFeeShareOpenOffer | undefined>> {
+    const w = await this.sdk.getWasmSdkConnected();
+    return w.getContractFeeShareOfferWithProofInfo(query);
+  }
+
+  /**
+   * Hands fee shares of a contract from the signer to another identity (protocol version 16).
+   * The sender keeps what the shares earned up to the transfer, to claim whenever it likes.
+   * Signed with a CRITICAL authentication or transfer key. Platform refuses, with a fee, more
+   * shares than the sender holds or than its release rule has freed, a recipient that is no
+   * identity, and a contract that declares no fee shares or is locked.
+   *
+   * Resolves to the wait's result. `result` is the state the proof shows at
+   * `metadata.height`: the holdings of both identities and the sender's offer, which a
+   * transfer lowers when it leaves the sender with fewer free shares than it offers. It is
+   * the affected state, not evidence that the transfer executed: `executionProved` says
+   * whether it did, from the `receipt` of its transaction.
+   *
+   * Like the other writes of fee shares, it asks the network for protocol version 16 before
+   * anything is signed, and it fails with `isResultUnconfirmed` set when the transfer was
+   * sent and nothing proved what became of it: read the holding before sending another.
+   */
+  async transferFeeShares(
+    options: wasm.ContractTransferFeeSharesOptions,
+  ): Promise<wasm.ContractTransferFeeSharesResult> {
+    const w = await this.sdk.getWasmSdkConnected();
+    return w.contractTransferFeeShares(options);
+  }
+
+  /**
+   * Offers some of the signer's fee shares of a contract for sale, at `pricePerShare` credits
+   * each (protocol version 16). It takes the place of the offer the signer has: a seller has
+   * one offer for a contract. The offered shares stay in the seller's holding and keep
+   * earning. Signed with a CRITICAL authentication key. Platform refuses, with a fee, more
+   * shares than the seller holds or than its release rule has freed.
+   *
+   * Resolves to the wait's result, whose `result` is the seller's offer as the proof shows
+   * it: the affected state, with `executionProved` saying whether the offer was set.
+   */
+  async offerFeeShares(
+    options: wasm.ContractOfferFeeSharesOptions,
+  ): Promise<wasm.ContractFeeShareOfferResult> {
+    const w = await this.sdk.getWasmSdkConnected();
+    return w.contractOfferFeeShares(options);
+  }
+
+  /**
+   * Withdraws the offer the signer has of a contract's fee shares (protocol version 16).
+   * Platform refuses it, with a fee, when the signer has none.
+   *
+   * Resolves to the wait's result, whose `result.offer` is undefined once the offer is gone.
+   */
+  async withdrawFeeShareOffer(
+    options: wasm.ContractWithdrawFeeShareOfferOptions,
+  ): Promise<wasm.ContractFeeShareOfferResult> {
+    const w = await this.sdk.getWasmSdkConnected();
+    return w.contractWithdrawFeeShareOffer(options);
+  }
+
+  /**
+   * Buys fee shares of a contract from another identity's offer (protocol version 16), for no
+   * more than `totalAgreedPrice` credits in all. Signed with a CRITICAL authentication key.
+   *
+   * The total is the buyer's own limit and is always the caller's number: read the offer with
+   * `feeShareOffer`, decide, and pass `BigInt(shares) * offer.pricePerShare` or any other
+   * limit. Nothing fills it in from what a node says the offer is. Platform charges the
+   * shares at the seller's price when that comes to less, and refuses the purchase, with a
+   * fee, when it comes to more, when the seller has no offer, or when the offer covers fewer
+   * shares.
+   *
+   * Resolves to the wait's result. `result` is the state the proof shows: the holdings and
+   * the credit balances of the buyer and of the seller, and the seller's offer. It is the
+   * affected state and does not say what was charged. `executionProved` says whether the
+   * purchase executed, and `stateBeforeBlock.verified`, when the node proved it, is the state
+   * its block started from.
+   */
+  async purchaseFeeShares(
+    options: wasm.ContractPurchaseFeeSharesOptions,
+  ): Promise<wasm.ContractPurchaseFeeSharesResult> {
+    const w = await this.sdk.getWasmSdkConnected();
+    return w.contractPurchaseFeeShares(options);
+  }
+
+  /**
+   * Claims a fee pot of a contract, signed with a CRITICAL authentication key.
+   *
+   * - The `moderators` pot is paid out in equal shares to the contract's moderation team (by
+   *   the proposal's reward split for an elected contract's seated team), any member of which
+   *   may claim it for all of them.
+   * - The `owner` pot of a contract without fee shares is paid out whole to the contract
+   *   owner, who alone may claim it.
+   * - The `owner` pot of a contract that declares fee shares (protocol version 16) belongs to
+   *   the holders of the shares: a claim pays the identity that signs it what its own holding
+   *   is owed, whenever it is owed something. `feeShareHolding` tells what that is before the
+   *   claim is sent (`state.owed(contract)`).
+   *
+   * A pot is paid out whole at most once per epoch, and a claim of nothing is refused.
+   *
+   * The result is one of two shapes, told apart by `result.sharedOwnerPot`. A pot paid out
+   * whole proves the balance of every recipient the contract names, or of the claimant alone
+   * for a seated elected team. A contract that shares its owner pot gives the state of that
+   * pot and of the claimant's holding (`ContractSharedOwnerPotClaimResult`), with
+   * `sharedOwnerPot.payout` saying what the wait established about the payout: `'holding'`,
+   * `'wholePotOrHolding'` or `'notEstablished'`. Its three `lastClaim` fields are absent when
+   * the pot was never paid out whole. Which shape it is follows from what the network held
+   * when it took the claim, not from the contract the caller read.
+   *
+   * No result names an amount the claim paid: no proof gives one. It is the state the claim
+   * left, and `sharedOwnerPot.owed` is what the holding is owed in that state, 0 right after
+   * a claim.
    */
   async claimFees(options: wasm.ContractClaimFeesOptions): Promise<wasm.ContractClaimFeesResult> {
     const w = await this.sdk.getWasmSdkConnected();

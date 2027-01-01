@@ -1,5 +1,5 @@
-use super::super::signing_key::tests::{available, KeyFilter};
 use super::*;
+use crate::test_support::signing::{available, KeyFilter};
 use crate::wallet::identity::network::new_identity_keys;
 use crate::{error::SIGNER_KEY_UNAVAILABLE_PREFIX, test_support::prelude::*, util::now_ms};
 use dpp::{
@@ -11,7 +11,7 @@ use dpp::{
         KeyID,
     },
 };
-use std::collections::VecDeque;
+use std::{collections::VecDeque, marker::PhantomData, rc::Rc};
 
 thread_local! {
     pub(super) static SCRIPTED_CLOCK: std::cell::RefCell<VecDeque<Option<u64>>> =
@@ -20,11 +20,16 @@ thread_local! {
 
 /// The clock readings a test scripted for its thread; dropped, even by an unwinding
 /// test, it puts back the readings it replaced.
-pub(crate) struct ScriptedClock(VecDeque<Option<u64>>);
+///
+/// Not `Send`: it restores the readings of the thread that installed it.
+pub(crate) struct ScriptedClock(VecDeque<Option<u64>>, PhantomData<Rc<()>>);
 
 impl ScriptedClock {
     pub(crate) fn install(readings: impl IntoIterator<Item = Option<u64>>) -> Self {
-        Self(SCRIPTED_CLOCK.with(|clock| clock.replace(readings.into_iter().collect())))
+        Self(
+            SCRIPTED_CLOCK.with(|clock| clock.replace(readings.into_iter().collect())),
+            PhantomData,
+        )
     }
 
     pub(crate) fn remaining(&self) -> usize {
@@ -105,7 +110,7 @@ fn pick(identity: &Identity) -> Option<&IdentityPublicKey> {
 }
 
 const LEVELS: [SecurityLevel; 2] = [SecurityLevel::HIGH, SecurityLevel::CRITICAL];
-const TYPES: [KeyType; 7] = WALLET_SIGNING_KEY_TYPES;
+const TYPES: [KeyType; 9] = WALLET_SIGNING_KEY_TYPES;
 
 fn hash160(mut key: IdentityPublicKey) -> IdentityPublicKey {
     key.set_key_type(KeyType::ECDSA_HASH160);
@@ -900,13 +905,18 @@ fn should_keep_platform_signing_key_types_in_step_with_the_types_drive_verifies(
     for key_type in KeyType::all_key_types() {
         assert_eq!(
             PLATFORM_SIGNING_KEY_TYPES.contains(&key_type),
-            key_type.signs_identity_signed_transitions()
+            key_type.signs_state_transitions()
         );
     }
+    let rank = |key_type| {
+        PLATFORM_SIGNING_KEY_TYPES
+            .iter()
+            .position(|listed| *listed == key_type)
+    };
     for key_type in WALLET_SIGNING_KEY_TYPES {
         assert!(
-            PLATFORM_SIGNING_KEY_TYPES.contains(&key_type),
-            "{key_type:?}"
+            rank(key_type) < rank(KeyType::BLS12_381),
+            "credit selection takes {key_type:?} before BLS12_381"
         );
     }
 }
@@ -914,7 +924,7 @@ fn should_keep_platform_signing_key_types_in_step_with_the_types_drive_verifies(
 #[test]
 fn should_refuse_a_key_type_platform_does_not_verify_even_when_the_caller_allows_it() {
     for key_type in KeyType::all_key_types() {
-        if key_type.signs_identity_signed_transitions() {
+        if key_type.signs_state_transitions() {
             continue;
         }
         let mut subject = key(1, SecurityLevel::HIGH);
@@ -1278,6 +1288,21 @@ fn should_prefer_the_smallest_signature_when_the_types_are_taken_in_order() {
         ]),
         Some(KeyType::ML_DSA_65_HASH256)
     );
+    // The signature of a hashed composite key, 5,406 bytes, lies between those two.
+    assert_eq!(
+        pick_preferring(vec![
+            key_of_type(1, KeyType::SLH_DSA_SHA2_128S),
+            key_of_type(2, KeyType::ML_DSA_65_ECDSA_P384_HASH256),
+        ]),
+        Some(KeyType::ML_DSA_65_ECDSA_P384_HASH256)
+    );
+    assert_eq!(
+        pick_preferring(vec![
+            key_of_type(1, KeyType::ML_DSA_65_ECDSA_P384_HASH256),
+            key_of_type(2, KeyType::ML_DSA_65_HASH256),
+        ]),
+        Some(KeyType::ML_DSA_65_HASH256)
+    );
 }
 
 #[test]
@@ -1532,7 +1557,7 @@ fn should_list_only_key_types_a_private_key_signs_for() {
 }
 
 /// The keys a new identity registers where the network has key exchanges: its composite
-/// MASTER key (0) signs identity updates, and the composite HIGH key bound to `keyExchange`
+/// MASTER key (0) signs identity updates, and the P-384 MEDIUM key bound to `keyExchange`
 /// (5) never does. Key 5 signs no transition the wallet picks a key for (a document, a
 /// contract, a token): the HIGH ML-DSA-44 key (1) does, and without it no HIGH key is taken,
 /// key 5 not in its place. Key 5 alone signs an exchange, never the MASTER key, and key 4 is
@@ -1560,7 +1585,7 @@ fn should_keep_the_bound_signing_key_to_key_exchanges_and_the_master_key_to_upda
             KeyType::ML_DSA_65,
             KeyType::ML_DSA_65,
             KeyType::ML_KEM_768_ECDH_P384,
-            KeyType::ML_DSA_65_ECDSA_P384,
+            KeyType::ECDSA_P384,
         ]
     );
     let mut signer = SimpleSigner::default();

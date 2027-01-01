@@ -6,7 +6,7 @@ set -euo pipefail
 # Address Sanitizer, always tears the devnet down afterwards, and exits
 # with the test runner's status so CI fails on a test failure.
 #
-# One-time setup: `yarn dashmate setup --preset local`.
+# One-time setup: `yarn dashmate setup local`.
 
 SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 REPO_ROOT="$( cd "$SCRIPT_DIR/../.." && pwd )"

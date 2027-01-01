@@ -35,6 +35,7 @@ impl WalletInfoInterface for PlatformWalletInfo {
             tracked_asset_locks: std::collections::BTreeMap::new(),
             observed_input_conflicts: Default::default(),
             finalized_spends: Default::default(),
+            replayed_lock_spends: Default::default(),
             dpns_name_states: std::collections::BTreeMap::new(),
             dashpay_backfill: Default::default(),
             rewind_barrier: Default::default(),
@@ -54,6 +55,7 @@ impl WalletInfoInterface for PlatformWalletInfo {
             tracked_asset_locks: std::collections::BTreeMap::new(),
             observed_input_conflicts: Default::default(),
             finalized_spends: Default::default(),
+            replayed_lock_spends: Default::default(),
             dpns_name_states: std::collections::BTreeMap::new(),
             dashpay_backfill: Default::default(),
             rewind_barrier: Default::default(),
@@ -180,12 +182,14 @@ impl WalletInfoInterface for PlatformWalletInfo {
     }
 
     /// Forwarded, then noted like any other in-memory rewind (see
-    /// `note_in_memory_rewind`) when it lowered the scan cursor: the persister
-    /// does not mirror `ChainTruncated`, so the host still holds the replaced
-    /// branch's cursor. A refused truncation changes nothing and notes nothing.
+    /// `note_in_memory_rewind`) when it lowered the scan cursor: a store that
+    /// cannot follow a fork still holds the replaced branch's cursor, and one
+    /// that can follows it only once the event is drained. A refused truncation
+    /// changes nothing and notes nothing.
     fn truncate_above(&mut self, height: CoreBlockHeight) -> Result<Truncation, key_wallet::Error> {
         let before = self.core_wallet.metadata.synced_height;
         let truncation = self.core_wallet.truncate_above(height)?;
+        self.rewind_barrier.note_truncated();
         self.note_in_memory_rewind(before);
         Ok(truncation)
     }
@@ -213,6 +217,14 @@ impl WalletInfoInterface for PlatformWalletInfo {
             .map(|record| (record.account_type, record.context.clone()))
             .collect();
         let changed = self.core_wallet.mark_instant_send_utxos(txid, lock);
+        // key-wallet names no transaction that the lock beats, and reports no change for a lock on
+        // one that is in a block already.
+        let accounts = self.core_wallet.accounts.all_accounts();
+        let locked = accounts.iter().find_map(|it| it.transactions().get(txid));
+        if let Some(locked) = locked {
+            let sends = self.generation.sends_in_flight();
+            sends.note_locked(&locked.transaction);
+        }
         if confirmed.is_empty() {
             return changed;
         }
@@ -303,6 +315,7 @@ impl WalletTransactionChecker for PlatformWalletInfo {
         update_state: bool,
         update_balance: bool,
     ) -> TransactionCheckResult {
+        let locked = matches!(context, TransactionContext::InstantSend(_));
         // TODO: some logic must here - restore
         let mut result = self
             .core_wallet
@@ -310,6 +323,12 @@ impl WalletTransactionChecker for PlatformWalletInfo {
             .await;
         if update_state {
             self.lock_arrived_tracked_collaterals(tx, &mut result);
+            // A winner in a block sweeps as well, but that block can still be replaced.
+            if locked {
+                let sends = self.generation.sends_in_flight();
+                sends.note_swept(&result.swept_transactions, tx.txid());
+                sends.note_locked(tx);
+            }
         }
         if DROPS_FINALIZED_RECORDS && update_state && result.is_relevant {
             self.finalized_spends.extend(owned_spends(
@@ -409,12 +428,12 @@ impl ManagedAccountOperations for PlatformWalletInfo {
 impl PlatformWalletInfo {
     /// key-wallet lowers the scan cursor on its own: an account add rewinds it to just below wallet
     /// birth (the new account has no filter coverage), a chain truncation to the fork height.
-    /// Neither lowering reaches the persister (an account add emits nothing, and `ChainTruncated`
-    /// projects to an empty changeset), so treat it like any other in-memory rewind: advances
+    /// An account add emits nothing, and a truncation reaches the store later, or not at all where
+    /// the store cannot follow one, so treat both like any other in-memory rewind: advances
     /// emitted before it must not be stored after it, and the next DashPay backfill record round
     /// owes the host the lowered cursor — otherwise a round could store coverage beside a host
     /// cursor that never came down.
-    fn note_in_memory_rewind(&mut self, before: u32) {
+    pub(crate) fn note_in_memory_rewind(&mut self, before: u32) {
         let after = self.core_wallet.metadata.synced_height;
         if after < before {
             self.rewind_barrier.arm();

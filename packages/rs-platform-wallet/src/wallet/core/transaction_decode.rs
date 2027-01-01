@@ -72,7 +72,7 @@ mod tests {
     use dashcore::consensus::serialize;
 
     fn decode(tx: &Transaction, network: Network) -> DecodedTransaction {
-        decode_transaction(&serialize(tx), network).expect("decodes")
+        decode_transaction(&serialize(tx), network).unwrap()
     }
 
     #[test]
@@ -99,10 +99,7 @@ mod tests {
         let (tx, _) = p2pkh_spend_tx();
         let op_return = &decode(&tx, Network::Testnet).outputs[1];
         assert!(op_return.address.is_none());
-        assert!(
-            !op_return.script_pubkey.is_empty(),
-            "script bytes still present"
-        );
+        assert!(!op_return.script_pubkey.is_empty());
     }
 
     #[test]

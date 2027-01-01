@@ -38,6 +38,7 @@ pub use private_document::{
 };
 pub(crate) use private_document::{
     ensure_private_document_stores_within_limit, PRIVATE_DOCUMENT_TYPE_KEYWORDS,
+    PRIVATE_DOCUMENT_TYPE_KEYWORDS_V1,
 };
 
 #[cfg(feature = "random-documents")]
@@ -85,6 +86,9 @@ pub const STORAGE_FLAGS_SIZE: usize = 2;
 /// Worst-case byte length of the contract-version stamp written by document
 /// serialization format 3: a u32 varint.
 pub const CONTRACT_VERSION_STAMP_MAX_SIZE: u16 = 5;
+/// Byte length of the `$editorId` document serialization format 3 writes, on a document type with
+/// permissions, for a revision an identity other than the document's owner wrote.
+pub const EDITOR_ID_SIZE: u16 = DEFAULT_HASH_SIZE as u16;
 
 pub(crate) mod property_names {
     pub const DOCUMENTS_KEEP_HISTORY: &str = "documentsKeepHistory";

@@ -23,18 +23,27 @@
 //! # Derivation path
 //!
 //! `m/9'/coin'/16'/timestamp'` (all segments hardened)
+//!
+//! # Requests through a key exchange
+//!
+//! All of the above is for DashPay's older request types. A request through a key exchange has a
+//! code and a proof of its own, both 38 bytes that start with `0x80`: a key derived from the private
+//! key at the hardened child `0'` of that path ([`contact_code_key_derivation_path`]) for the one
+//! identity that shows the code, and an HMAC keyed with it (`platform_encryption::AutoAcceptKey`). A
+//! code holds one kind of key ([`ContactCodeKind`]), and neither kind of proof is taken on the other
+//! kind of request.
 
+use crate::WalletResult;
+use dash_sdk::platform::dashpay::{contact_code_key_path, older_contact_code_path};
 use dashcore::crypto::ecdsa::{
     EcdsaError, EcdsaPublicKey, EcdsaSecretKey as SecretKey, EcdsaSignature,
 };
 use dashcore::hashes::{sha256, HashEngine};
 use dpp::prelude::Identifier;
-use key_wallet::bip32::{ChildIndex, ChildNumber, DerivationPath};
-use key_wallet::dip9::{
-    DASH_COIN_TYPE, DASH_TESTNET_COIN_TYPE, FEATURE_PURPOSE, FEATURE_PURPOSE_DASHPAY_AUTO_ACCEPT,
-};
+use key_wallet::bip32::DerivationPath;
 use key_wallet::wallet::Wallet;
 use key_wallet::Network;
+use platform_encryption::{AutoAcceptKey, AUTO_ACCEPT_KEY_TYPE};
 
 use crate::error::PlatformWalletError;
 
@@ -76,26 +85,25 @@ fn build_message_hash(
 }
 
 /// The DIP-15 auto-accept derivation path `m/9'/coin'/16'/expiry'` (all
-/// hardened). The owner derives the key here (for the QR / verify); `expiry`
-/// is the hardened leaf, so it must be ≤ 2^31−1 (rejected otherwise).
-pub fn auto_accept_derivation_path(
+/// hardened, [`older_contact_code_path`]). The owner derives the key here (for
+/// the QR / verify); `expiry` is the hardened leaf, so it must be ≤ 2^31−1
+/// (rejected otherwise).
+pub fn auto_accept_derivation_path(network: Network, expiry: u32) -> WalletResult<DerivationPath> {
+    older_contact_code_path(network, expiry).map_err(PlatformWalletError::identity_failure(
+        "Invalid expiry index",
+    ))
+}
+
+/// The path of the private key that the key of a contact code for requests through a key exchange is
+/// made from: `m/9'/coin'/16'/expiry'/0'` ([`contact_code_key_path`]), a step the older code of the
+/// same second does not lead to.
+pub fn contact_code_key_derivation_path(
     network: Network,
     expiry: u32,
-) -> Result<DerivationPath, PlatformWalletError> {
-    let coin_type = ChildIndex::new_const(match network {
-        Network::Mainnet => DASH_COIN_TYPE,
-        _ => DASH_TESTNET_COIN_TYPE,
-    });
-    Ok(DerivationPath::from(vec![
-        ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE)),
-        ChildNumber::Hardened(coin_type),
-        ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE_DASHPAY_AUTO_ACCEPT)),
-        ChildIndex::new(expiry)
-            .map(ChildNumber::Hardened)
-            .map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!("Invalid expiry index: {}", e))
-            })?,
-    ]))
+) -> WalletResult<DerivationPath> {
+    contact_code_key_path(network, expiry).map_err(PlatformWalletError::identity_failure(
+        "Invalid expiry index",
+    ))
 }
 
 /// Derive the auto-accept private key at `m/9'/coin'/16'/timestamp'`.
@@ -103,21 +111,18 @@ pub fn derive_auto_accept_private_key(
     wallet: &Wallet,
     network: Network,
     timestamp: u32,
-) -> Result<SecretKey, PlatformWalletError> {
+) -> WalletResult<SecretKey> {
     let path = auto_accept_derivation_path(network, timestamp)?;
 
-    let ext_priv = wallet.derive_extended_private_key(&path).map_err(|e| {
-        PlatformWalletError::InvalidIdentityData(format!("Failed to derive auto-accept key: {}", e))
-    })?;
+    let ext_priv = wallet.derive_extended_private_key(&path).map_err(
+        PlatformWalletError::identity_failure("Failed to derive auto-accept key"),
+    )?;
 
     let secret_bytes = ext_priv.private_key.to_bytes();
 
-    SecretKey::from_bytes(&secret_bytes).map_err(|e| {
-        PlatformWalletError::InvalidIdentityData(format!(
-            "Invalid derived auto-accept private key: {}",
-            e
-        ))
-    })
+    SecretKey::from_bytes(&secret_bytes).map_err(PlatformWalletError::identity_failure(
+        "Invalid derived auto-accept private key",
+    ))
 }
 
 /// Sign an auto-accept proof with the `secret_key` handed out in the QR.
@@ -167,7 +172,7 @@ pub fn generate_auto_accept_proof(
     recipient_id: &Identifier,
     account_reference: u32,
     timestamp: u32,
-) -> Result<Vec<u8>, PlatformWalletError> {
+) -> WalletResult<Vec<u8>> {
     let secret_key = derive_auto_accept_private_key(wallet, network, timestamp)?;
     Ok(sign_auto_accept_proof(
         &secret_key,
@@ -192,6 +197,21 @@ pub fn auto_accept_proof_expiry(proof_bytes: &[u8]) -> Option<u32> {
         proof_bytes[3],
         proof_bytes[4],
     ]))
+}
+
+/// [`auto_accept_proof_expiry`] of bytes that have the form of a proof: its key type, the size of its
+/// signature and at least that many bytes. `None` for any others, the proof of a contact code for
+/// requests through a key exchange among them.
+///
+/// Every release signs exactly 70 bytes. [`verify_auto_accept_proof_with_pubkey`] takes bytes after the
+/// signature too, so they do not count against a proof here either.
+pub(crate) fn formed_auto_accept_proof_expiry(proof_bytes: &[u8]) -> Option<u32> {
+    let formed = proof_bytes.len() >= 6 + usize::from(ECDSA_SIG_SIZE)
+        && proof_bytes[0] == KEY_TYPE_ECDSA
+        && proof_bytes[5] == ECDSA_SIG_SIZE;
+    formed
+        .then(|| auto_accept_proof_expiry(proof_bytes))
+        .flatten()
 }
 
 /// Verify an auto-accept proof against a known auto-accept **public** key.
@@ -244,7 +264,7 @@ pub fn verify_auto_accept_proof(
     sender_id: &Identifier,
     recipient_id: &Identifier,
     account_reference: u32,
-) -> Result<bool, PlatformWalletError> {
+) -> WalletResult<bool> {
     let Some(timestamp) = auto_accept_proof_expiry(proof_bytes) else {
         return Ok(false);
     };
@@ -279,7 +299,7 @@ pub fn encode_auto_accept_key_blob(secret_key: &SecretKey, expiry: u32) -> Vec<u
 /// # Errors
 /// Rejects a blob that is not exactly 38 bytes, has a non-ECDSA key type,
 /// a key size other than 32, or an invalid scalar.
-pub fn decode_auto_accept_key_blob(blob: &[u8]) -> Result<(SecretKey, u32), PlatformWalletError> {
+pub fn decode_auto_accept_key_blob(blob: &[u8]) -> WalletResult<(SecretKey, u32)> {
     if blob.len() != KEY_BLOB_LEN {
         return Err(invalid(format!(
             "auto-accept key blob must be {KEY_BLOB_LEN} bytes, got {}",
@@ -318,7 +338,7 @@ pub fn encode_dashpay_contact_uri(username: &str, key_blob: &[u8]) -> String {
 /// # Errors
 /// Rejects a non-`dash:` scheme or a URI missing either parameter / with a
 /// non-base58 `dapk`.
-pub fn parse_dashpay_contact_uri(uri: &str) -> Result<(String, Vec<u8>), PlatformWalletError> {
+pub fn parse_dashpay_contact_uri(uri: &str) -> WalletResult<(String, Vec<u8>)> {
     let rest = uri
         .strip_prefix("dash:")
         .ok_or_else(|| invalid("not a dash: URI"))?;
@@ -355,6 +375,117 @@ pub fn parse_dashpay_contact_uri(uri: &str) -> Result<(String, Vec<u8>), Platfor
         .into_vec()
         .map_err(|e| invalid(format!("dapk is not valid base58: {e}")))?;
     Ok((username, key_blob))
+}
+
+/// Which kind of contact request a contact code holds a key for. A request of that kind, sent from
+/// the code, carries a proof made with the key. One of the other kind carries none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContactCodeKind {
+    /// One of DashPay's older types: the key is DIP-15's, a private key.
+    OlderRequest,
+    /// One through a key exchange: the key is a `platform_encryption::AutoAcceptKey`.
+    KeyExchangeRequest,
+}
+
+/// The key of a contact code for requests through a key exchange, with the expiry it is for. Only a
+/// build that can pay for such a request makes a proof with it.
+#[cfg_attr(not(feature = "shielded"), allow(dead_code))]
+pub(crate) struct KeyExchangeCodeKey {
+    key: AutoAcceptKey,
+    expiry: u32,
+}
+
+impl KeyExchangeCodeKey {
+    /// The proof for the request of `account_reference` from `sender_id`, who scanned the code, to
+    /// `recipient_id`, who showed it.
+    #[cfg(feature = "shielded")]
+    pub(crate) fn proof(
+        &self,
+        sender_id: &Identifier,
+        recipient_id: &Identifier,
+        account_reference: u32,
+    ) -> Vec<u8> {
+        self.key
+            .proof(
+                self.expiry,
+                sender_id.as_bytes(),
+                recipient_id.as_bytes(),
+                account_reference,
+            )
+            .to_vec()
+    }
+}
+
+/// The key a contact code holds.
+pub(crate) enum ContactCodeKey {
+    /// DIP-15's, for DashPay's older request types.
+    Older {
+        /// The private key a proof is signed with.
+        secret_key: SecretKey,
+        /// Its expiry, in Unix seconds.
+        expiry: u32,
+    },
+    /// For requests through a key exchange.
+    KeyExchange(#[cfg_attr(not(feature = "shielded"), allow(dead_code))] KeyExchangeCodeKey),
+}
+
+impl ContactCodeKey {
+    /// Reads the `dapk` bytes of a code. Their first byte says which kind they are.
+    ///
+    /// # Errors
+    /// Those of [`decode_auto_accept_key_blob`], also for a type that is of neither kind.
+    fn decode(blob: &[u8]) -> WalletResult<Self> {
+        if blob.first() == Some(&AUTO_ACCEPT_KEY_TYPE) {
+            let (key, expiry) = AutoAcceptKey::from_code(blob).ok_or_else(|| {
+                invalid("the auto-accept key for requests through a key exchange is malformed")
+            })?;
+            return Ok(Self::KeyExchange(KeyExchangeCodeKey { key, expiry }));
+        }
+        let (secret_key, expiry) = decode_auto_accept_key_blob(blob)?;
+        Ok(Self::Older { secret_key, expiry })
+    }
+
+    fn kind(&self) -> ContactCodeKind {
+        match self {
+            Self::Older { .. } => ContactCodeKind::OlderRequest,
+            Self::KeyExchange(_) => ContactCodeKind::KeyExchangeRequest,
+        }
+    }
+}
+
+/// What a scanned contact code holds: the username it names, and the key a request to them is
+/// proved with. The one parser of a code, whichever kind it is.
+///
+/// # Errors
+/// Those of [`parse_dashpay_contact_uri`] and [`decode_auto_accept_key_blob`], and an empty username.
+pub(crate) fn read_contact_code(code: &str) -> WalletResult<(String, ContactCodeKey)> {
+    let (username, key_blob) = parse_dashpay_contact_uri(code)?;
+    if username.is_empty() {
+        return Err(invalid("contact URI has an empty username"));
+    }
+    Ok((username, ContactCodeKey::decode(&key_blob)?))
+}
+
+/// The username a scanned contact code names, for a host to show and look up before anything is
+/// sent. Signs, sends and looks up nothing, and tells nothing of the key the code holds. It reads
+/// the code as the sends from it do (`DashPayView::send_contact_request_from_qr`), so a code
+/// refused here is one they refuse.
+///
+/// # Errors
+/// [`PlatformWalletError::InvalidIdentityData`] for a text that is no contact code, or one whose
+/// key does not read.
+pub fn contact_code_username(code: &str) -> WalletResult<String> {
+    read_contact_code(code).map(|(username, _)| username)
+}
+
+/// Which kind of request a scanned contact code holds a key for. Read as
+/// [`contact_code_username`] reads it, with the same errors.
+///
+/// It says nothing of the kind a request to them is sent as: that is
+/// `IdentityWallet::contact_request_route`'s to say, and where the two differ the request goes
+/// without a proof.
+pub fn contact_code_kind(code: &str) -> WalletResult<ContactCodeKind> {
+    read_contact_code(code).map(|(_, key)| key.kind())
 }
 
 #[cfg(test)]

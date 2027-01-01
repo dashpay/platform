@@ -26,6 +26,8 @@
 @class GetAddressesPublicKeysResponse;
 @class GetAddressesTrunkStateRequest;
 @class GetAddressesTrunkStateResponse;
+@class GetAssetLockOutpointInfoRequest;
+@class GetAssetLockOutpointInfoResponse;
 @class GetBlocksRequest;
 @class GetBlocksResponse;
 @class GetConsensusParamsRequest;
@@ -42,6 +44,12 @@
 @class GetContractDocumentRemovalsResponse;
 @class GetContractFeePotsRequest;
 @class GetContractFeePotsResponse;
+@class GetContractFeeShareHoldersRequest;
+@class GetContractFeeShareHoldersResponse;
+@class GetContractFeeShareHoldingRequest;
+@class GetContractFeeShareHoldingResponse;
+@class GetContractFeeShareOffersRequest;
+@class GetContractFeeShareOffersResponse;
 @class GetContractGroupInfoRequest;
 @class GetContractGroupInfoResponse;
 @class GetContractGroupMembersRequest;
@@ -174,8 +182,8 @@
 @class GetVotePollsByEndDateResponse;
 @class GetYesNoVotePollStateRequest;
 @class GetYesNoVotePollStateResponse;
-@class SubscribeToStateTransitionsRequest;
-@class SubscribeToStateTransitionsResponse;
+@class SubscribeToEventsRequest;
+@class SubscribeToEventsResponse;
 @class WaitForStateTransitionResultRequest;
 @class WaitForStateTransitionResultResponse;
 
@@ -271,6 +279,10 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (GRPCUnaryProtoCall *)getDataContractsLatestVersionsWithMessage:(GetDataContractsLatestVersionsRequest *)message responseHandler:(id<GRPCProtoResponseHandler>)handler callOptions:(GRPCCallOptions *_Nullable)callOptions;
 
+#pragma mark getAssetLockOutpointInfo(GetAssetLockOutpointInfoRequest) returns (GetAssetLockOutpointInfoResponse)
+
+- (GRPCUnaryProtoCall *)getAssetLockOutpointInfoWithMessage:(GetAssetLockOutpointInfoRequest *)message responseHandler:(id<GRPCProtoResponseHandler>)handler callOptions:(GRPCCallOptions *_Nullable)callOptions;
+
 #pragma mark getDataContracts(GetDataContractsRequest) returns (GetDataContractsResponse)
 
 - (GRPCUnaryProtoCall *)getDataContractsWithMessage:(GetDataContractsRequest *)message responseHandler:(id<GRPCProtoResponseHandler>)handler callOptions:(GRPCCallOptions *_Nullable)callOptions;
@@ -318,6 +330,31 @@ NS_ASSUME_NONNULL_BEGIN
 #pragma mark getContractFeePots(GetContractFeePotsRequest) returns (GetContractFeePotsResponse)
 
 - (GRPCUnaryProtoCall *)getContractFeePotsWithMessage:(GetContractFeePotsRequest *)message responseHandler:(id<GRPCProtoResponseHandler>)handler callOptions:(GRPCCallOptions *_Nullable)callOptions;
+
+#pragma mark getContractFeeShareHolding(GetContractFeeShareHoldingRequest) returns (GetContractFeeShareHoldingResponse)
+
+/**
+ * What one identity holds of a contract's fee shares, with the owner fee pot
+ * and what was paid out of it, which say what the holding is owed (protocol
+ * version 16 and later)
+ */
+- (GRPCUnaryProtoCall *)getContractFeeShareHoldingWithMessage:(GetContractFeeShareHoldingRequest *)message responseHandler:(id<GRPCProtoResponseHandler>)handler callOptions:(GRPCCallOptions *_Nullable)callOptions;
+
+#pragma mark getContractFeeShareHolders(GetContractFeeShareHoldersRequest) returns (GetContractFeeShareHoldersResponse)
+
+/**
+ * One page of the identities that hold a contract's fee shares (protocol
+ * version 16 and later)
+ */
+- (GRPCUnaryProtoCall *)getContractFeeShareHoldersWithMessage:(GetContractFeeShareHoldersRequest *)message responseHandler:(id<GRPCProtoResponseHandler>)handler callOptions:(GRPCCallOptions *_Nullable)callOptions;
+
+#pragma mark getContractFeeShareOffers(GetContractFeeShareOffersRequest) returns (GetContractFeeShareOffersResponse)
+
+/**
+ * One page of the open offers of a contract's fee shares for sale, in seller
+ * id order (protocol version 16 and later)
+ */
+- (GRPCUnaryProtoCall *)getContractFeeShareOffersWithMessage:(GetContractFeeShareOffersRequest *)message responseHandler:(id<GRPCProtoResponseHandler>)handler callOptions:(GRPCCallOptions *_Nullable)callOptions;
 
 #pragma mark getDocumentHistory(GetDocumentHistoryRequest) returns (GetDocumentHistoryResponse)
 
@@ -592,15 +629,15 @@ NS_ASSUME_NONNULL_BEGIN
  */
 - (GRPCUnaryProtoCall *)getBlocksWithMessage:(GetBlocksRequest *)message responseHandler:(id<GRPCProtoResponseHandler>)handler callOptions:(GRPCCallOptions *_Nullable)callOptions;
 
-#pragma mark subscribeToStateTransitions(SubscribeToStateTransitionsRequest) returns (stream SubscribeToStateTransitionsResponse)
+#pragma mark subscribeToEvents(SubscribeToEventsRequest) returns (stream SubscribeToEventsResponse)
 
 /**
  * Streams every committed, successfully executed state transition that matches
  * one of the request's filters, block by block, from a chosen height onward.
  * Served by DAPI from the Tenderdash block store; see
- * `SubscribeToStateTransitionsResponse` for the stream contract.
+ * `SubscribeToEventsResponse` for the stream contract.
  */
-- (GRPCUnaryProtoCall *)subscribeToStateTransitionsWithMessage:(SubscribeToStateTransitionsRequest *)message responseHandler:(id<GRPCProtoResponseHandler>)handler callOptions:(GRPCCallOptions *_Nullable)callOptions;
+- (GRPCUnaryProtoCall *)subscribeToEventsWithMessage:(SubscribeToEventsRequest *)message responseHandler:(id<GRPCProtoResponseHandler>)handler callOptions:(GRPCCallOptions *_Nullable)callOptions;
 
 @end
 
@@ -725,6 +762,13 @@ NS_ASSUME_NONNULL_BEGIN
 - (GRPCProtoCall *)RPCTogetDataContractsLatestVersionsWithRequest:(GetDataContractsLatestVersionsRequest *)request handler:(void(^)(GetDataContractsLatestVersionsResponse *_Nullable response, NSError *_Nullable error))handler;
 
 
+#pragma mark getAssetLockOutpointInfo(GetAssetLockOutpointInfoRequest) returns (GetAssetLockOutpointInfoResponse)
+
+- (void)getAssetLockOutpointInfoWithRequest:(GetAssetLockOutpointInfoRequest *)request handler:(void(^)(GetAssetLockOutpointInfoResponse *_Nullable response, NSError *_Nullable error))handler;
+
+- (GRPCProtoCall *)RPCTogetAssetLockOutpointInfoWithRequest:(GetAssetLockOutpointInfoRequest *)request handler:(void(^)(GetAssetLockOutpointInfoResponse *_Nullable response, NSError *_Nullable error))handler;
+
+
 #pragma mark getDataContracts(GetDataContractsRequest) returns (GetDataContractsResponse)
 
 - (void)getDataContractsWithRequest:(GetDataContractsRequest *)request handler:(void(^)(GetDataContractsResponse *_Nullable response, NSError *_Nullable error))handler;
@@ -807,6 +851,65 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)getContractFeePotsWithRequest:(GetContractFeePotsRequest *)request handler:(void(^)(GetContractFeePotsResponse *_Nullable response, NSError *_Nullable error))handler;
 
 - (GRPCProtoCall *)RPCTogetContractFeePotsWithRequest:(GetContractFeePotsRequest *)request handler:(void(^)(GetContractFeePotsResponse *_Nullable response, NSError *_Nullable error))handler;
+
+
+#pragma mark getContractFeeShareHolding(GetContractFeeShareHoldingRequest) returns (GetContractFeeShareHoldingResponse)
+
+/**
+ * What one identity holds of a contract's fee shares, with the owner fee pot
+ * and what was paid out of it, which say what the holding is owed (protocol
+ * version 16 and later)
+ *
+ * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
+ */
+- (void)getContractFeeShareHoldingWithRequest:(GetContractFeeShareHoldingRequest *)request handler:(void(^)(GetContractFeeShareHoldingResponse *_Nullable response, NSError *_Nullable error))handler;
+
+/**
+ * What one identity holds of a contract's fee shares, with the owner fee pot
+ * and what was paid out of it, which say what the holding is owed (protocol
+ * version 16 and later)
+ *
+ * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
+ */
+- (GRPCProtoCall *)RPCTogetContractFeeShareHoldingWithRequest:(GetContractFeeShareHoldingRequest *)request handler:(void(^)(GetContractFeeShareHoldingResponse *_Nullable response, NSError *_Nullable error))handler;
+
+
+#pragma mark getContractFeeShareHolders(GetContractFeeShareHoldersRequest) returns (GetContractFeeShareHoldersResponse)
+
+/**
+ * One page of the identities that hold a contract's fee shares (protocol
+ * version 16 and later)
+ *
+ * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
+ */
+- (void)getContractFeeShareHoldersWithRequest:(GetContractFeeShareHoldersRequest *)request handler:(void(^)(GetContractFeeShareHoldersResponse *_Nullable response, NSError *_Nullable error))handler;
+
+/**
+ * One page of the identities that hold a contract's fee shares (protocol
+ * version 16 and later)
+ *
+ * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
+ */
+- (GRPCProtoCall *)RPCTogetContractFeeShareHoldersWithRequest:(GetContractFeeShareHoldersRequest *)request handler:(void(^)(GetContractFeeShareHoldersResponse *_Nullable response, NSError *_Nullable error))handler;
+
+
+#pragma mark getContractFeeShareOffers(GetContractFeeShareOffersRequest) returns (GetContractFeeShareOffersResponse)
+
+/**
+ * One page of the open offers of a contract's fee shares for sale, in seller
+ * id order (protocol version 16 and later)
+ *
+ * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
+ */
+- (void)getContractFeeShareOffersWithRequest:(GetContractFeeShareOffersRequest *)request handler:(void(^)(GetContractFeeShareOffersResponse *_Nullable response, NSError *_Nullable error))handler;
+
+/**
+ * One page of the open offers of a contract's fee shares for sale, in seller
+ * id order (protocol version 16 and later)
+ *
+ * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
+ */
+- (GRPCProtoCall *)RPCTogetContractFeeShareOffersWithRequest:(GetContractFeeShareOffersRequest *)request handler:(void(^)(GetContractFeeShareOffersResponse *_Nullable response, NSError *_Nullable error))handler;
 
 
 #pragma mark getDocumentHistory(GetDocumentHistoryRequest) returns (GetDocumentHistoryResponse)
@@ -1356,27 +1459,27 @@ NS_ASSUME_NONNULL_BEGIN
 - (GRPCProtoCall *)RPCTogetBlocksWithRequest:(GetBlocksRequest *)request handler:(void(^)(GetBlocksResponse *_Nullable response, NSError *_Nullable error))handler;
 
 
-#pragma mark subscribeToStateTransitions(SubscribeToStateTransitionsRequest) returns (stream SubscribeToStateTransitionsResponse)
+#pragma mark subscribeToEvents(SubscribeToEventsRequest) returns (stream SubscribeToEventsResponse)
 
 /**
  * Streams every committed, successfully executed state transition that matches
  * one of the request's filters, block by block, from a chosen height onward.
  * Served by DAPI from the Tenderdash block store; see
- * `SubscribeToStateTransitionsResponse` for the stream contract.
+ * `SubscribeToEventsResponse` for the stream contract.
  *
  * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
  */
-- (void)subscribeToStateTransitionsWithRequest:(SubscribeToStateTransitionsRequest *)request eventHandler:(void(^)(BOOL done, SubscribeToStateTransitionsResponse *_Nullable response, NSError *_Nullable error))eventHandler;
+- (void)subscribeToEventsWithRequest:(SubscribeToEventsRequest *)request eventHandler:(void(^)(BOOL done, SubscribeToEventsResponse *_Nullable response, NSError *_Nullable error))eventHandler;
 
 /**
  * Streams every committed, successfully executed state transition that matches
  * one of the request's filters, block by block, from a chosen height onward.
  * Served by DAPI from the Tenderdash block store; see
- * `SubscribeToStateTransitionsResponse` for the stream contract.
+ * `SubscribeToEventsResponse` for the stream contract.
  *
  * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
  */
-- (GRPCProtoCall *)RPCTosubscribeToStateTransitionsWithRequest:(SubscribeToStateTransitionsRequest *)request eventHandler:(void(^)(BOOL done, SubscribeToStateTransitionsResponse *_Nullable response, NSError *_Nullable error))eventHandler;
+- (GRPCProtoCall *)RPCTosubscribeToEventsWithRequest:(SubscribeToEventsRequest *)request eventHandler:(void(^)(BOOL done, SubscribeToEventsResponse *_Nullable response, NSError *_Nullable error))eventHandler;
 
 
 @end

@@ -2,6 +2,7 @@ use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use crate::execution::types::state_transition_execution_context::StateTransitionExecutionContext;
 use super::asset_actions::{carry_purchased_document, BatchTransitionJudgedAssetActionTransformerV1};
+use super::index_only::refuse_action_on_an_index_only_type;
 use crate::execution::validation::state_transition::state_transitions::batch::transformer::v0::moderator_fields::judge_moderator_field_write;
 use crate::execution::validation::state_transition::state_transitions::batch::transformer::v0::property_constraint_aggregates::attach_property_constraint_reads;
 use crate::execution::validation::state_transition::state_transitions::batch::transformer::v0::retraction::judge_barred_replace;
@@ -53,7 +54,7 @@ pub(in crate::execution::validation::state_transition::state_transitions::batch:
     /// `permissions`:
     ///
     /// - a replace is not held to the stored owner: it is written in the stored owner's name,
-    ///   its storage with whoever `storage_holders` says holds it, and carries what the
+    ///   and carries who holds the document's storage, as `storage_holders` says, and what the
     ///   permission decision reads (the change set and the stored document). A barred signer's
     ///   replace passes only for its own document. The read-free part of the decision refuses a
     ///   replace no rule could permit.
@@ -68,11 +69,14 @@ pub(in crate::execution::validation::state_transition::state_transitions::batch:
     ///
     /// - a transfer or a price update is not held to the stored owner, and a purchase is judged
     ///   by the type's purchase rules: each is refused before any read when no rule could
-    ///   permit it, and carries the stored document; a price update keeps the document's
-    ///   storage with whoever holds it.
+    ///   permit it, and carries the stored document; a price update also carries who holds the
+    ///   document's storage.
     ///
-    /// Every other type is transformed by generation 0, its replace naming the signer, its
-    /// owner, as the stored owner.
+    /// On an indexOnly type a replace, a transfer, a price update and a purchase are refused: the
+    /// type stores no document for them to act on.
+    ///
+    /// Everything else is transformed by generation 0, a replace naming the signer, its owner, as
+    /// the stored owner.
     #[allow(clippy::too_many_arguments)]
     fn transform_document_transition_v1(
         drive: &Drive,
@@ -109,6 +113,11 @@ impl BatchTransitionDocumentTransformerV1 for BatchTransition {
     ) -> Result<ConsensusValidationResult<BatchedTransitionAction>, Error> {
         let fetch_info = data_contract_fetch_info.clone();
         let contract = &fetch_info.contract;
+        if let Some(refusal) =
+            refuse_action_on_an_index_only_type(contract, transition, owner_id, platform_version)?
+        {
+            return Ok(refusal);
+        }
         let permissions = contract
             .document_types()
             .get(transition.base().document_type_name())
@@ -408,7 +417,9 @@ impl BatchTransitionJudgedReplaceTransformerV1 for BatchTransition {
                 original_document,
                 owner_id,
                 bar,
-            ) {
+                execution_context,
+                platform_version,
+            )? {
                 return Self::failed_per_transition_action(
                     document_replace_transition.base(),
                     owner_id,

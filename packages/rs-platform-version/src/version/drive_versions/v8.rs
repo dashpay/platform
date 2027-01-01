@@ -48,11 +48,13 @@ pub const DRIVE_VERSION_V8: DriveVersion = DriveVersion {
             prove_batch_state_transition: None,
         },
         balances: DriveBalancesMethodVersions {
+            prove_total_credits_in_platform: 0,
             add_to_system_credits: 0,
             add_to_system_credits_operations: 0,
             remove_from_system_credits: 0,
             remove_from_system_credits_operations: 0,
             calculate_total_credits_balance: 2, // ShieldedBalances root tree adds a fifth term to the equation
+            fetch_total_system_credits: 0,
         },
         document: DRIVE_DOCUMENT_METHOD_VERSIONS_V3,
         vote: DRIVE_VOTE_METHOD_VERSIONS_V2,
@@ -68,6 +70,7 @@ pub const DRIVE_VERSION_V8: DriveVersion = DriveVersion {
             add_asset_lock_outpoint: 0,
             add_estimation_costs_for_adding_asset_lock: 0,
             fetch_asset_lock_outpoint_info: 0,
+            prove_asset_lock_outpoint_info: 0,
         },
         verify: DRIVE_VERIFY_METHOD_VERSIONS_V2, // changed in v8: compacted address-balance proof envelope (verify v1)
         identity: DRIVE_IDENTITY_METHOD_VERSIONS_V1,
@@ -128,6 +131,15 @@ pub const DRIVE_VERSION_V8: DriveVersion = DriveVersion {
             has_nullifier: 0,
             read_total_balance: 0,
             notes_count: 0,
+            read_latest_recorded_anchor: 0,
+            read_anchors: 0,
+            read_encrypted_notes: 0,
+            prove_notes_count: 0,
+            prove_pool_state: 0,
+            prove_nullifiers: 0,
+            prove_anchors: 0,
+            prove_latest_recorded_anchor: 0,
+            prove_encrypted_notes: 0,
         },
         saved_block_transactions: DriveSavedBlockTransactionsMethodVersions {
             store_address_balances: 0,

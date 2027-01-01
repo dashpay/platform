@@ -97,6 +97,38 @@ where
     rt.block_on(async move { rt.spawn(future).await.expect("tokio worker panicked") })
 }
 
+/// Run `work`, which keeps the processor busy for a while, from inside an
+/// async call, and hand this worker's other tasks to another thread for as
+/// long. It ends on the calling thread, so it may borrow what the call borrows.
+/// On a runtime with one thread, or on none, it just runs.
+pub(crate) fn keeping_other_tasks_running<T>(work: impl FnOnce() -> T) -> T {
+    use tokio::runtime::{Handle, RuntimeFlavor};
+    match Handle::try_current().map(|runtime| runtime.runtime_flavor()) {
+        Ok(RuntimeFlavor::MultiThread) => tokio::task::block_in_place(work),
+        _ => work(),
+    }
+}
+
+/// Run `work` on a blocking thread of the runtime, whose stack is the
+/// large one, and return once it ended: `true` when it finished, `false`
+/// when it panicked. Where panics unwind (Android and host builds) the
+/// panic stays on that thread, so an `extern "C"` caller does not abort the
+/// host with it. The iOS profiles build with `panic = "abort"`: there any
+/// panic ends the process and nothing is returned.
+///
+/// Parks the calling thread on a channel and not on the runtime, so it is
+/// safe on any thread, one inside a Tokio runtime included.
+#[cfg(feature = "shielded")]
+pub(crate) fn run_blocking_to_end(work: impl FnOnce() + Send + 'static) -> bool {
+    let (ended, end) = std::sync::mpsc::channel();
+    runtime().spawn_blocking(move || {
+        work();
+        let _ = ended.send(());
+    });
+    // An error is the sender dropped without sending: `work` panicked
+    end.recv().is_ok()
+}
+
 /// Run `f` to completion on a freshly spawned scoped OS thread with the
 /// same 8 MB stack the runtime workers get, blocking the caller until it
 /// returns. Errors (instead of panicking) if the OS refuses to spawn
@@ -143,6 +175,30 @@ pub(crate) fn big_stack_spawn_failed(
 mod tests {
     use super::*;
 
+    /// A host enables a send button when the prover warm-up returns, so the
+    /// call must not return while the work still runs.
+    #[cfg(feature = "shielded")]
+    #[test]
+    fn should_return_only_once_the_blocking_work_ended() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+
+        let done = Arc::new(AtomicBool::new(false));
+        let work_done = done.clone();
+        assert!(run_blocking_to_end(move || {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            work_done.store(true, Ordering::SeqCst);
+        }));
+        assert!(done.load(Ordering::SeqCst));
+    }
+
+    #[cfg(feature = "shielded")]
+    #[test]
+    fn should_report_blocking_work_that_panicked_also_inside_a_runtime() {
+        assert!(!run_blocking_to_end(|| panic!("injected")));
+        assert!(!runtime().block_on(async { run_blocking_to_end(|| panic!("injected")) }));
+    }
+
     #[test]
     fn run_on_big_stack_thread_round_trips_return_value() {
         let out = run_on_big_stack_thread(|| 41 + 1).expect("spawn should succeed");
@@ -175,6 +231,21 @@ mod tests {
 
     /// A blocking-pool thread has a runtime handle too: it is refused with a
     /// remedy that names the runtime, as it runs no wallet callback.
+    /// Work that borrows from its caller ends on a worker of the shared runtime, on a runtime with
+    /// one thread, where handing its tasks on would panic, and outside any runtime.
+    #[test]
+    fn should_run_busy_work_wherever_it_is_called_from() {
+        async fn doubled(value: &u32) -> u32 {
+            keeping_other_tasks_running(|| value * 2)
+        }
+        assert_eq!(block_on_worker(async { doubled(&4).await }), 8);
+        let one_thread = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("a runtime");
+        assert_eq!(one_thread.block_on(doubled(&5)), 10);
+        assert_eq!(keeping_other_tasks_running(|| 6 * 2), 12);
+    }
+
     #[test]
     fn ensure_not_on_runtime_refuses_a_blocking_pool_thread() {
         let refused = runtime().block_on(async {

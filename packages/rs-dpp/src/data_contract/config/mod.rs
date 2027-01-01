@@ -1,3 +1,4 @@
+pub mod fee_shares;
 mod fields;
 mod methods;
 pub mod moderation;
@@ -7,6 +8,7 @@ pub mod v1;
 pub mod v2;
 pub mod v3;
 
+use crate::data_contract::config::fee_shares::ContractFeeShares;
 use crate::data_contract::config::moderation::ContractModerationConfig;
 use crate::data_contract::config::role::ContractRole;
 use crate::data_contract::config::v1::{
@@ -30,10 +32,10 @@ use std::collections::BTreeMap;
 use v0::{DataContractConfigGettersV0, DataContractConfigSettersV0, DataContractConfigV0};
 
 /// A contract's config, by format version. Every serde read of one goes through
-/// [`DataContractConfigWire`], which refuses a non-null `roles` key below format 3, as the
-/// contract's value readers do, rather than reading the config without its roles. Consensus
-/// never reaches this guard: transitions, stored contracts and proofs decode configs through
-/// bincode, whose format 0 to 2 structs have no `roles` field.
+/// [`DataContractConfigWire`], which refuses a non-null `roles` or `feeShares` key below format
+/// 3, as the contract's value readers do, rather than reading the config without them.
+/// Consensus never reaches this guard: transitions, stored contracts and proofs decode configs
+/// through bincode, whose format 0 to 2 structs have neither field.
 #[cfg_attr(feature = "json-conversion", derive(JsonConvertible))]
 #[cfg_attr(feature = "value-conversion", derive(ValueConvertible))]
 #[derive(
@@ -54,44 +56,55 @@ pub enum DataContractConfig {
 }
 
 /// A config as serde reads it: below format 3 the config and whether its form named a non-null
-/// `roles` key, which a config of that format has no place for.
+/// `roles` or `feeShares` key, which a config of that format has no place for.
 #[derive(Deserialize)]
 #[serde(tag = "$formatVersion")]
 enum DataContractConfigWire {
     #[serde(rename = "0")]
-    V0(WithoutRoles<DataContractConfigV0>),
+    V0(BelowVersion3<DataContractConfigV0>),
     #[serde(rename = "1")]
-    V1(WithoutRoles<DataContractConfigV1>),
+    V1(BelowVersion3<DataContractConfigV1>),
     #[serde(rename = "2")]
-    V2(WithoutRoles<DataContractConfigV2>),
+    V2(BelowVersion3<DataContractConfigV2>),
     #[serde(rename = "3")]
     V3(DataContractConfigV3),
 }
 
-/// A config of a format below 3, read with the `roles` key its format does not have, which the
-/// config's own reader would pass over.
+/// A config of a format below 3, read with the `roles` and `feeShares` keys its format does not
+/// have, which the config's own reader would pass over.
 #[derive(Deserialize)]
-struct WithoutRoles<T> {
+struct BelowVersion3<T> {
     #[serde(flatten)]
     config: T,
     #[serde(default, rename = "roles")]
     roles: Option<serde::de::IgnoredAny>,
+    #[serde(default, rename = "feeShares")]
+    fee_shares: Option<serde::de::IgnoredAny>,
 }
 
 impl TryFrom<DataContractConfigWire> for DataContractConfig {
     type Error = String;
 
     fn try_from(wire: DataContractConfigWire) -> Result<Self, Self::Error> {
-        let (format_version, roles, config) = match wire {
-            DataContractConfigWire::V0(read) => (0, read.roles, read.config.into()),
-            DataContractConfigWire::V1(read) => (1, read.roles, read.config.into()),
-            DataContractConfigWire::V2(read) => (2, read.roles, read.config.into()),
+        let (format_version, roles, fee_shares, config) = match wire {
+            DataContractConfigWire::V0(read) => {
+                (0, read.roles, read.fee_shares, read.config.into())
+            }
+            DataContractConfigWire::V1(read) => {
+                (1, read.roles, read.fee_shares, read.config.into())
+            }
+            DataContractConfigWire::V2(read) => {
+                (2, read.roles, read.fee_shares, read.config.into())
+            }
             DataContractConfigWire::V3(config) => return Ok(config.into()),
         };
-        match roles {
-            Some(_) => Err(v3::roles_not_supported(format_version)),
-            None => Ok(config),
+        if roles.is_some() {
+            return Err(v3::roles_not_supported(format_version));
         }
+        if fee_shares.is_some() {
+            return Err(v3::fee_shares_not_supported(format_version));
+        }
+        Ok(config)
     }
 }
 
@@ -142,6 +155,25 @@ impl DataContractConfig {
         DataContractConfig::V2(v2)
     }
 
+    /// The same config declaring `fee_shares`, raised to V3 when it is lower and declares
+    /// some, since only V3 holds them. A V0 config keeps V0's defaults for the V1 fields, and a
+    /// config below V3 given no fee shares stays as it is.
+    pub fn with_fee_shares(self, fee_shares: Option<ContractFeeShares>) -> Self {
+        let v2: DataContractConfigV2 = match self {
+            DataContractConfig::V3(mut v3) => {
+                v3.fee_shares = fee_shares;
+                return DataContractConfig::V3(v3);
+            }
+            lower if fee_shares.is_none() => return lower,
+            DataContractConfig::V0(v0) => v1_keeping_integers_unsized(v0).into(),
+            DataContractConfig::V1(v1) => v1.into(),
+            DataContractConfig::V2(v2) => v2,
+        };
+        let mut v3: DataContractConfigV3 = v2.into();
+        v3.fee_shares = fee_shares;
+        DataContractConfig::V3(v3)
+    }
+
     /// Refuses a config that declares moderation where the platform version cannot carry the
     /// declaration (before protocol version 14). Lowering it would quietly store an unmoderated
     /// contract, and moderation can never be turned on by an update.
@@ -167,7 +199,11 @@ impl DataContractConfig {
                 platform_version.protocol_version
             )));
         }
-        Ok(())
+        // The same for fee shares, which only a config of version 3 holds
+        Self::refuse_fee_shares_the_version_can_not_parse(
+            self.fee_shares().is_some(),
+            platform_version,
+        )
     }
 
     /// Whether `platform_version` cannot carry the config's `sizedIntegerTypes`
@@ -244,12 +280,12 @@ impl DataContractConfig {
     ///   generation, on, a patch that never named it would size every integer property.
     /// * The result is in this config's generation, or in the earliest later one that holds
     ///   what the result declares: generation 1 for `sizedIntegerTypes: true`, 2 for a
-    ///   moderation declaration, 3 for roles. A `$formatVersion` in `patch` is passed over:
-    ///   the generation follows what the config declares.
+    ///   moderation declaration, 3 for roles or fee shares. A `$formatVersion` in `patch` is
+    ///   passed over: the generation follows what the config declares.
     /// * A null clears a field that may be absent (the moderation declaration, a bounded key
-    ///   requirement, the roles), and so does an empty map of roles, which declares none: it
-    ///   does not take the config to generation 3, and in a generation 3 config either leaves
-    ///   an empty map of roles.
+    ///   requirement, the roles, the fee shares), and so does an empty map of roles, which
+    ///   declares none: it does not take the config to generation 3, and in a generation 3
+    ///   config either leaves an empty map of roles.
     /// * A value of the wrong type for its field is refused, `sizedIntegerTypes` included
     ///   whatever the generation.
     ///
@@ -282,10 +318,13 @@ impl DataContractConfig {
                 Value::Map(roles) => !roles.is_empty(),
                 _ => true,
             });
+        let declares_fee_shares = config
+            .get_optional_value(property::FEE_SHARES)?
+            .is_some_and(|fee_shares| !fee_shares.is_null());
         let declares_moderation = config
             .get_optional_value(property::MODERATION)?
             .is_some_and(|moderation| !moderation.is_null());
-        let needed = if declares_roles {
+        let needed = if declares_roles || declares_fee_shares {
             3
         } else if declares_moderation {
             2
@@ -339,7 +378,7 @@ impl DataContractConfig {
 
     /// The config's values in the newest generation, for comparing what two configs of
     /// different generations declare: a generation that lacks a field holds what the field is
-    /// when absent (`sizedIntegerTypes` off, no moderation, no roles).
+    /// when absent (`sizedIntegerTypes` off, no moderation, no roles, no fee shares).
     pub(in crate::data_contract) fn values_in_newest_generation(self) -> DataContractConfigV3 {
         let v1 = match self {
             DataContractConfig::V0(v0) => v1_keeping_integers_unsized(v0),
@@ -366,6 +405,24 @@ impl DataContractConfig {
         Ok(())
     }
 
+    /// The same for fee shares: a config version below 3 has no `feeShares` key and would
+    /// parse a value around one, dropping it. Where the platform version admits no config of
+    /// version 3, a config declaring fee shares is refused instead. Whether the platform
+    /// version selects fee shares is another question, answered where a transition carrying
+    /// the contract is decoded ([`ContractFeeShares::is_active_at`]).
+    fn refuse_fee_shares_the_version_can_not_parse(
+        declares_fee_shares: bool,
+        platform_version: &PlatformVersion,
+    ) -> Result<(), ProtocolError> {
+        if declares_fee_shares && platform_version.dpp.contract_versions.config.max_version < 3 {
+            return Err(ProtocolError::NotSupported(format!(
+                "contract fee shares are not supported at protocol version {}",
+                platform_version.protocol_version
+            )));
+        }
+        Ok(())
+    }
+
     /// The config version a config without a format version is read as at `platform_version`:
     /// the platform version's default, or 3, the version carrying shared roles, for one
     /// declaring them (`declares_roles`: its `roles` is present and not null). A platform
@@ -375,13 +432,26 @@ impl DataContractConfig {
         declares_roles: bool,
         platform_version: &PlatformVersion,
     ) -> Result<u16, ProtocolError> {
+        Self::version_to_read_declaring(declares_roles, false, platform_version)
+    }
+
+    /// [`Self::version_to_read`] for a config that may also declare fee shares
+    /// (`declares_fee_shares`: its `feeShares` is present and not null), which only version 3
+    /// carries either. The readers of this module ask it, and so does a client that tags a
+    /// config it assembles: a lower tag would parse the config around its declaration.
+    pub fn version_to_read_declaring(
+        declares_roles: bool,
+        declares_fee_shares: bool,
+        platform_version: &PlatformVersion,
+    ) -> Result<u16, ProtocolError> {
         Self::refuse_roles_the_version_can_not_parse(declares_roles, platform_version)?;
+        Self::refuse_fee_shares_the_version_can_not_parse(declares_fee_shares, platform_version)?;
         let default = platform_version
             .dpp
             .contract_versions
             .config
             .default_current_version;
-        Ok(if declares_roles {
+        Ok(if declares_roles || declares_fee_shares {
             default.max(3)
         } else {
             default
@@ -417,9 +487,9 @@ impl DataContractConfig {
     /// canonical `ValueConvertible::from_object` cannot replace it.
     ///
     /// A config is read as the platform version's default config version, except one declaring
-    /// shared roles, which is read as version 3, the version carrying them, where the platform
-    /// version admits it: from protocol version 16 the default stays 2, and a contract carries
-    /// a version 3 config only where it declares roles.
+    /// shared roles or fee shares, which is read as version 3, the version carrying them, where
+    /// the platform version admits it: from protocol version 16 the default stays 2, and a
+    /// contract carries a version 3 config only where it declares one of them.
     pub fn from_value(
         value: Value,
         platform_version: &PlatformVersion,
@@ -440,7 +510,14 @@ impl DataContractConfig {
             let declares_roles = map
                 .iter()
                 .any(|(key, value)| key.as_text() == Some(property::ROLES) && !value.is_null());
-            read_as = Self::version_to_read(declares_roles, platform_version)?;
+            let declares_fee_shares = map.iter().any(|(key, value)| {
+                key.as_text() == Some(property::FEE_SHARES) && !value.is_null()
+            });
+            read_as = Self::version_to_read_declaring(
+                declares_roles,
+                declares_fee_shares,
+                platform_version,
+            )?;
             v3::refuse_unread_roles(&value, read_as)?;
         }
         match read_as {
@@ -497,9 +574,12 @@ impl DataContractConfig {
                 .is_some_and(|value| !value.is_null()),
             platform_version,
         )?;
-        let read_as = Self::version_to_read(
+        let read_as = Self::version_to_read_declaring(
             contract
                 .get(property::ROLES)
+                .is_some_and(|value| !value.is_null()),
+            contract
+                .get(property::FEE_SHARES)
                 .is_some_and(|value| !value.is_null()),
             platform_version,
         )?;
@@ -736,6 +816,15 @@ impl DataContractConfigGettersV3 for DataContractConfig {
                 None
             }
             DataContractConfig::V3(v3) => Some(&v3.roles),
+        }
+    }
+
+    fn fee_shares(&self) -> Option<&ContractFeeShares> {
+        match self {
+            DataContractConfig::V0(_) | DataContractConfig::V1(_) | DataContractConfig::V2(_) => {
+                None
+            }
+            DataContractConfig::V3(v3) => v3.fee_shares.as_ref(),
         }
     }
 }

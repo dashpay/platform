@@ -57,6 +57,27 @@ jobs:
             swift-example-app
             kotlin-sdk
             kotlin-example-app
+            react-native-sdk
+            react-native-example-app
+            platform-wallet-ffi
+            unified-sdk-jni
+            js-evo-sdk
+            wasm-dpp
+            wasm-dpp2
+            wasm-drive-verify
+            dapi-client
+            rs-dapi-client
+            platform-version
+            platform-value
+            platform-serialization
+            dash-platform-queries
+            drive-proof-verifier
+            context-provider
+            dash-spv
+            book
+            skills
+            docker
+            deps
           requireScope: false
           # Configure additional validation for the subject based on a regex.
           # This example ensures the subject doesn't start with an uppercase character.

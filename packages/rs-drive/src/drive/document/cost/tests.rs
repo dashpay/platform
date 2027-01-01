@@ -7,6 +7,7 @@ use crate::drive::document::fixture_contracts::{
 };
 use crate::drive::document::{make_document_reference, uses_current_document_history_layout};
 use crate::drive::{Drive, RootTree};
+use crate::fees::op::LowLevelDriveOperation;
 use crate::util::grove_operations::DirectQueryType;
 use crate::util::object_size_info::DocumentInfo::DocumentRefInfo;
 use crate::util::object_size_info::{DocumentAndContractInfo, OwnedDocumentInfo};
@@ -15,12 +16,23 @@ use crate::util::test_helpers::setup::setup_drive_with_initial_state_structure;
 use crate::util::test_helpers::setup_contract;
 use dpp::block::block_info::BlockInfo;
 use dpp::block::epoch::Epoch;
+use dpp::data_contract::document_type::action_fees::agreement::v0::DocumentActionFeeAgreementV0;
 use dpp::data_contract::document_type::random_document::CreateRandomDocument;
 use dpp::data_contract::DataContractFactory;
 use dpp::document::document_methods::DocumentMethodsV0;
 use dpp::document::{DocumentV0Getters, DocumentV0Setters};
 use dpp::fee::fee_result::FeeResult;
 use dpp::platform_value::{platform_value, Identifier};
+use dpp::serialization::{PlatformSerializable, Signable};
+use dpp::state_transition::batch_transition::batched_transition::document_transition::{
+    DocumentTransition, DocumentTransitionV0Methods,
+};
+use dpp::state_transition::batch_transition::batched_transition::{
+    BatchedTransition, DocumentCreateTransition,
+};
+use dpp::state_transition::batch_transition::BatchTransitionV1;
+use dpp::state_transition::StateTransition;
+use dpp::tokens::token_payment_info::v0::TokenPaymentInfoV0;
 use std::borrow::Cow;
 
 /// The elements inserting `document` writes.
@@ -362,6 +374,11 @@ fn should_include_the_retained_history_root_when_estimating_processing_paths() {
         &vec![false; writes.len()],
         Scenarios::default(),
         0,
+        0,
+        RuleListFee {
+            credits: 0,
+            exact: true,
+        },
         &assumptions,
         version,
     )
@@ -474,6 +491,724 @@ fn note_document(contract: &DataContract) -> Document {
     document.set("code", Value::Text("n-1".to_string()));
     document.set("text", Value::Text("a note about a trip".to_string()));
     document
+}
+
+#[test]
+fn should_price_transient_fields_in_archive_without_storing_them() {
+    let platform_version = PlatformVersion::latest();
+    let contract = contract_with(platform_value!({
+        "note": {
+            "type": "object",
+            "properties": {
+                "text": { "type": "string", "maxLength": 60, "position": 0 },
+                "hint": { "type": "string", "maxLength": 60, "position": 1 }
+            },
+            "transient": ["hint"],
+            "required": ["text", "hint"],
+            "additionalProperties": false
+        }
+    }));
+    let note = contract.document_type_for_name("note").expect("note");
+    let assumptions = CostAssumptions::new(platform_version);
+    let quote = |length| {
+        document_type_create_cost_with_archive(
+            &contract,
+            note,
+            &BTreeMap::from([(
+                "hint".to_string(),
+                FieldChoice {
+                    length: Some(length),
+                    ..Default::default()
+                },
+            )]),
+            &assumptions,
+            platform_version,
+        )
+        .expect("document create quote")
+    };
+    let short = quote(10);
+    let long = quote(20);
+    assert_eq!(long.cost.document_bytes, short.cost.document_bytes);
+    assert_eq!(long.cost.storage_bytes, short.cost.storage_bytes);
+    assert_eq!(
+        long.archive_credits.expect("long archive quote"),
+        short.archive_credits.expect("short archive quote") + 10 * 6_750
+    );
+}
+
+/// A create pays for the list elements the rules of its type look through from protocol
+/// version 16: two quotes of a document holding the same two lists the other way round
+/// store the same bytes and differ by the elements of the list its rule looks in, once for
+/// each `contains` of the rule.
+#[test]
+fn should_price_the_lists_the_rules_look_through_from_protocol_version_16() {
+    let labels = |position: u32| {
+        platform_value!({
+            "type": "array",
+            "maxItems": 64,
+            "items": { "type": "string", "maxLength": 4 },
+            "position": position
+        })
+    };
+    let contract = contract_with(platform_value!({
+        "note": {
+            "type": "object",
+            "properties": { "ruled": labels(0), "free": labels(1) },
+            "propertyConstraints": {
+                "plain": {
+                    "not": {
+                        "anyOf": [
+                            { "contains": ["ruled", { "const": "used" }] },
+                            { "contains": ["ruled", { "const": "aged" }] }
+                        ]
+                    }
+                }
+            },
+            "required": ["ruled", "free"],
+            "additionalProperties": false
+        }
+    }));
+    let note = contract.document_type_for_name("note").expect("note");
+    let quote = |ruled, free, platform_version| {
+        let choice = |length| FieldChoice {
+            length: Some(length),
+            ..Default::default()
+        };
+        document_type_create_cost(
+            &contract,
+            note,
+            &BTreeMap::from([
+                ("ruled".to_string(), choice(ruled)),
+                ("free".to_string(), choice(free)),
+            ]),
+            &CostAssumptions::new(platform_version),
+            platform_version,
+        )
+        .expect("document create quote")
+    };
+    let lists = |cost: &DocumentCreateCost| {
+        cost.processing
+            .iter()
+            .find(|part| part.code == "ruleLists")
+            .cloned()
+    };
+    let latest = PlatformVersion::latest();
+    let long = quote(60, 3, latest);
+    let short = quote(3, 60, latest);
+    assert_eq!(long.document_bytes, short.document_bytes);
+    assert_eq!(long.storage_bytes, short.storage_bytes);
+    let long_lists = lists(&long).expect("the lists of the long quote");
+    let short_lists = lists(&short).expect("the lists of the short quote");
+    assert!(long_lists.exact);
+    assert_eq!(long_lists.credits.new_values, 2 * 60 * 100);
+    assert_eq!(short_lists.credits.new_values, 2 * 3 * 100);
+
+    // A document whose rules look through no element pays nothing for them
+    assert_eq!(lists(&quote(0, 3, latest)), None);
+    let version_15 = PlatformVersion::get(15).expect("protocol version 15");
+    assert_eq!(lists(&quote(60, 3, version_15)), None);
+}
+
+/// The estimate counts the document's own lists for every rule that may judge a create: one
+/// that also reads a referenced document, whose own list is not counted, and the `when` of a
+/// permission rule granting a create, not of one granting another action. A part that leaves
+/// a list out, or counts a condition a create may not be judged by, is not exact, and one is
+/// there also when the only list looked through is left out. None at protocol version 15.
+#[test]
+fn should_price_the_lists_of_referencing_rules_and_permission_conditions() {
+    let labels = |position: u32| {
+        platform_value!({
+            "type": "array",
+            "maxItems": 64,
+            "items": { "type": "string", "maxLength": 4 },
+            "position": position
+        })
+    };
+    let reference = platform_value!({
+        "type": "array",
+        "byteArray": true,
+        "minItems": 32,
+        "maxItems": 32,
+        "contentMediaType": "application/x.dash.dpp.identifier",
+        "refersTo": { "type": "permanentDocument", "documentType": "topic" },
+        "position": 1
+    });
+    let contract = contract_with(platform_value!({
+        "topic": {
+            "type": "object",
+            "canBeDeleted": false,
+            "documentsMutable": false,
+            "properties": {
+                "open": { "type": "boolean", "position": 0 },
+                "banned": labels(1)
+            },
+            "required": ["open", "banned"],
+            "additionalProperties": false
+        },
+        // Looks through its own list beside a value of the topic
+        "reply": {
+            "type": "object",
+            "properties": { "ruled": labels(0), "topicId": reference.clone() },
+            "propertyConstraints": {
+                "openOrPlain": {
+                    "anyOf": [
+                        { "equal": [{ "referenced": ["topicId", "open"] }, 1] },
+                        { "not": { "contains": ["ruled", { "const": "used" }] } }
+                    ]
+                }
+            },
+            "required": ["ruled", "topicId"],
+            "additionalProperties": false
+        },
+        // Looks through its own list and the topic's
+        "report": {
+            "type": "object",
+            "properties": { "ruled": labels(0), "topicId": reference.clone() },
+            "propertyConstraints": {
+                "plain": {
+                    "not": {
+                        "anyOf": [
+                            { "contains": ["ruled", { "const": "used" }] },
+                            { "contains": [
+                                { "referenced": ["topicId", "banned"] },
+                                { "const": "used" }
+                            ] }
+                        ]
+                    }
+                }
+            },
+            "required": ["ruled", "topicId"],
+            "additionalProperties": false
+        },
+        // Looks through the topic's list alone
+        "remark": {
+            "type": "object",
+            "properties": { "ruled": labels(0), "topicId": reference.clone() },
+            "propertyConstraints": {
+                "allowed": {
+                    "not": {
+                        "contains": [{ "referenced": ["topicId", "banned"] }, { "const": "used" }]
+                    }
+                }
+            },
+            "required": ["ruled", "topicId"],
+            "additionalProperties": false
+        },
+        "pass": {
+            "type": "object",
+            "canBeDeleted": true,
+            "properties": { "ruled": labels(0) },
+            "permissions": {
+                "anyoneCreates": {
+                    "roles": "$authenticated",
+                    "actions": ["create"],
+                    "fields": ["*"],
+                    "when": { "not": { "contains": ["ruled", { "const": "used" }] } }
+                },
+                "contractOwnerDeletes": {
+                    "roles": "$contractOwner",
+                    "actions": ["delete"],
+                    "when": { "not": { "contains": ["ruled", { "const": "pins" }] } }
+                }
+            },
+            "required": ["ruled"],
+            "additionalProperties": false
+        }
+    }));
+    let latest = PlatformVersion::latest();
+    let lists = |name: &str, length: u32, platform_version: &PlatformVersion| {
+        document_type_create_cost(
+            &contract,
+            contract.document_type_for_name(name).expect("the type"),
+            &BTreeMap::from([(
+                "ruled".to_string(),
+                FieldChoice {
+                    length: Some(length),
+                    ..Default::default()
+                },
+            )]),
+            &CostAssumptions::new(platform_version),
+            platform_version,
+        )
+        .expect("document create quote")
+        .processing
+        .into_iter()
+        .find(|part| part.code == "ruleLists")
+        .map(|part| (part.credits.new_values, part.exact))
+    };
+    assert_eq!(lists("reply", 60, latest), Some((60 * 100, true)));
+    assert_eq!(lists("report", 60, latest), Some((60 * 100, false)));
+    assert_eq!(lists("remark", 60, latest), Some((0, false)));
+    assert_eq!(lists("pass", 60, latest), Some((60 * 100, false)));
+    // Nothing to look through, whoever signs
+    assert_eq!(lists("pass", 0, latest), None);
+
+    let version_15 = PlatformVersion::get(15).expect("protocol version 15");
+    for name in ["reply", "report", "remark"] {
+        assert_eq!(lists(name, 60, version_15), None, "{name}");
+    }
+}
+
+/// A create pays for matching its texts against patterns from protocol version 16, whether
+/// the text is stored or transient: two quotes that store the same bytes differ by the bytes
+/// matched, and a fee increase raises that part with the rest.
+#[test]
+fn should_price_matching_texts_against_patterns_from_protocol_version_16() {
+    let contract = contract_with(platform_value!({
+        "note": {
+            "type": "object",
+            "properties": {
+                "text": { "type": "string", "maxLength": 60, "position": 0 },
+                "hint": {
+                    "type": "string", "pattern": "^[a-z]*$", "maxLength": 60, "position": 1
+                }
+            },
+            "transient": ["hint"],
+            "required": ["text", "hint"],
+            "additionalProperties": false
+        }
+    }));
+    let note = contract.document_type_for_name("note").expect("note");
+    let quote = |length, user_fee_increase, platform_version| {
+        let mut assumptions = CostAssumptions::new(platform_version);
+        assumptions.user_fee_increase = user_fee_increase;
+        document_type_create_cost_with_archive(
+            &contract,
+            note,
+            &BTreeMap::from([(
+                "hint".to_string(),
+                FieldChoice {
+                    length: Some(length),
+                    ..Default::default()
+                },
+            )]),
+            &assumptions,
+            platform_version,
+        )
+        .expect("document create quote")
+        .cost
+    };
+    let matching = |cost: &DocumentCreateCost| {
+        cost.processing
+            .iter()
+            .find(|part| part.code == "patternMatching")
+            .cloned()
+    };
+    let latest = PlatformVersion::latest();
+    let version_15 = PlatformVersion::get(15).expect("protocol version 15");
+    assert_eq!(matching(&quote(10, 0, version_15)), None);
+
+    // The estimate without the archive fee samples the transient text too
+    let choices = BTreeMap::from([(
+        "hint".to_string(),
+        FieldChoice {
+            length: Some(10),
+            ..Default::default()
+        },
+    )]);
+    let without_archive = document_type_create_cost(
+        &contract,
+        note,
+        &choices,
+        &CostAssumptions::new(latest),
+        latest,
+    )
+    .expect("document create quote");
+    assert_eq!(
+        matching(&without_archive).expect("the matching").credits,
+        Scenarios {
+            new_values: 11 * 132,
+            known_values: 11 * 132,
+        }
+    );
+    // It lists the fields that are stored
+    let paths: Vec<_> = without_archive.fields.iter().map(|f| &f.path).collect();
+    assert_eq!(paths, vec!["text"]);
+
+    // 3 steps and a class: 100 + 4 * 8 credits a byte, the end of the text counted as one
+    let short = quote(10, 0, latest);
+    let long = quote(20, 0, latest);
+    assert_eq!(short.storage_bytes, long.storage_bytes);
+    let part = matching(&short).expect("the matching");
+    assert!(part.exact);
+    assert_eq!(part.credits.new_values, 11 * 132);
+    assert_eq!(part.credits.known_values, 11 * 132);
+    assert_eq!(
+        matching(&long).expect("the matching").credits.new_values,
+        21 * 132
+    );
+
+    let doubled = quote(10, 100, latest);
+    let increase = doubled
+        .processing
+        .iter()
+        .find(|part| part.code == "feeIncrease")
+        .expect("the fee increase");
+    assert_eq!(
+        increase.credits.new_values,
+        short.processing_credits().new_values
+    );
+}
+
+/// A create carries what a `generatedFrom` text is generated to, so that is what both
+/// estimates price, store and report, not a text of the property's own middle size.
+#[test]
+fn should_price_a_generated_text_as_what_it_is_generated_to() {
+    let platform_version = PlatformVersion::latest();
+    let contract = contract_with(platform_value!({
+        "note": {
+            "type": "object",
+            "properties": {
+                "label": { "type": "string", "maxLength": 60, "position": 0 },
+                "lowerLabel": {
+                    "type": "string",
+                    "pattern": "^[a-z]*$",
+                    "maxLength": 60,
+                    "generatedFrom": {
+                        "function": "sys.stringTransformations.lowercase",
+                        "params": ["label"]
+                    },
+                    "position": 1
+                }
+            },
+            "required": ["label", "lowerLabel"],
+            "additionalProperties": false
+        }
+    }));
+    let note = contract.document_type_for_name("note").expect("note");
+    let assumptions = CostAssumptions::new(platform_version);
+    for length in [7, 41] {
+        let choice = |length| FieldChoice {
+            length: Some(length),
+            ..Default::default()
+        };
+        // A length named for the generated text itself changes nothing
+        let choices = BTreeMap::from([
+            ("label".to_string(), choice(length)),
+            ("lowerLabel".to_string(), choice(3)),
+        ]);
+        let with_archive = document_type_create_cost_with_archive(
+            &contract,
+            note,
+            &choices,
+            &assumptions,
+            platform_version,
+        )
+        .expect("document create quote")
+        .cost;
+        let without =
+            document_type_create_cost(&contract, note, &choices, &assumptions, platform_version)
+                .expect("document create quote");
+        for cost in [with_archive, without] {
+            let matching = cost
+                .processing
+                .iter()
+                .find(|part| part.code == "patternMatching")
+                .expect("the matching");
+            assert_eq!(matching.credits.new_values, u64::from(length + 1) * 132);
+            let generated = cost
+                .fields
+                .iter()
+                .find(|field| field.path == "lowerLabel")
+                .expect("the generated field");
+            assert_eq!(generated.length, Some(length));
+        }
+    }
+}
+
+/// The platform stores a token's decimals beside every token id a document holds, so an
+/// estimate prices them exactly where the document holds the id, whatever was asked for the
+/// generated field itself.
+#[test]
+fn should_price_a_state_generated_value_where_its_parameter_is_present() {
+    let platform_version = PlatformVersion::latest();
+    let contract = contract_with(platform_value!({
+        "price": {
+            "type": "object",
+            "properties": {
+                "tokenId": {
+                    "type": "array",
+                    "byteArray": true,
+                    "minItems": 32,
+                    "maxItems": 32,
+                    "contentMediaType": "application/x.dash.dpp.identifier",
+                    "position": 0
+                },
+                "decimals": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 255,
+                    "generatedFrom": {
+                        "function": "sys.tokens.decimals",
+                        "params": ["tokenId"]
+                    },
+                    "position": 1
+                }
+            },
+            "additionalProperties": false
+        }
+    }));
+    let price = contract.document_type_for_name("price").expect("price");
+    let sized = |token_id, decimals| {
+        let choice = |present| FieldChoice {
+            present: Some(present),
+            ..Default::default()
+        };
+        let choices = BTreeMap::from([
+            ("tokenId".to_string(), choice(token_id)),
+            ("decimals".to_string(), choice(decimals)),
+        ]);
+        let (document, fields) =
+            sized_document(&contract, price, &choices, platform_version).expect("sized document");
+        let listed = fields
+            .iter()
+            .find(|field| field.path == "decimals")
+            .expect("the generated field")
+            .present;
+        (document.properties().contains_key("decimals"), listed)
+    };
+    for decimals in [false, true] {
+        assert_eq!(sized(true, decimals), (true, true));
+        assert_eq!(sized(false, decimals), (false, false));
+    }
+}
+
+#[test]
+fn should_refuse_an_archive_quote_for_an_unmodeled_default_batch_version() {
+    let contract = contract_with(platform_value!({ "note": note_schema() }));
+    let note = contract.document_type_for_name("note").expect("note");
+    let mut platform_version = PlatformVersion::latest().clone();
+    platform_version
+        .dpp
+        .state_transition_serialization_versions
+        .batch_state_transition
+        .default_current_version = 0;
+
+    let result = document_type_create_cost_with_archive(
+        &contract,
+        note,
+        &BTreeMap::new(),
+        &CostAssumptions::new(&platform_version),
+        &platform_version,
+    );
+    assert!(matches!(
+        result,
+        Err(Error::Drive(DriveError::UnknownVersionMismatch {
+            received: 0,
+            ..
+        }))
+    ));
+}
+
+#[test]
+fn should_include_signed_batch_archive_cost_in_the_document_create_total() {
+    let contract = contract_with(platform_value!({ "note": note_schema() }));
+    let note = contract.document_type_for_name("note").expect("note");
+    let quote_archive = |key_type, platform_version| {
+        let mut assumptions = CostAssumptions::new(platform_version);
+        assumptions.signature_key_type = key_type;
+        let quote = document_type_create_cost_with_archive(
+            &contract,
+            note,
+            &BTreeMap::new(),
+            &assumptions,
+            platform_version,
+        )
+        .expect("document create quote");
+        let total = quote.total_credits();
+        let subtotal = quote.cost.total_credits();
+        let new_values = total.new_values - subtotal.new_values;
+        let known_values = total.known_values - subtotal.known_values;
+        assert_eq!(new_values, known_values);
+        assert_eq!(quote.archive_credits, Some(new_values));
+        new_values
+    };
+
+    let version_15 = PlatformVersion::get(15).expect("protocol version 15");
+    assert_eq!(quote_archive(KeyType::ECDSA_SECP256K1, version_15), 0);
+
+    let latest = PlatformVersion::latest();
+    let (document, _) =
+        sized_document(&contract, note, &BTreeMap::new(), latest).expect("sized document");
+    let create = DocumentCreateTransition::from_document(
+        document.clone(),
+        note,
+        [0; 32],
+        None,
+        1,
+        latest,
+        None,
+        None,
+    )
+    .expect("document create transition");
+    for (key_type, signature_bytes) in [
+        (KeyType::ECDSA_SECP256K1, 65),
+        (KeyType::ML_DSA_65, 3309),
+        (KeyType::ML_DSA_65_HASH256, 3309 + 1952),
+        (KeyType::ML_DSA_65_ECDSA_P384_HASH256, 3405 + 2001),
+        (KeyType::SLH_DSA_SHA2_128S, 7856),
+    ] {
+        let signed: StateTransition = BatchTransitionV1 {
+            owner_id: document.owner_id(),
+            transitions: vec![BatchedTransition::Document(create.clone().into())],
+            signature: vec![1; signature_bytes].into(),
+            ..Default::default()
+        }
+        .into();
+        let bytes = signed.serialize_to_bytes().expect("signed legacy batch");
+        assert_eq!(quote_archive(key_type, latest), bytes.len() as u64 * 6_750);
+    }
+}
+
+/// From protocol version 16 the node charges an identity signature for hashing the signable
+/// bytes it is checked over: a double SHA-256 of their whole 64-byte blocks. The estimate
+/// prices it exactly, from the batch it builds, and a fee increase raises it with the rest of
+/// the processing. Protocol version 15 charges no such hash.
+#[test]
+fn should_price_the_hash_of_the_signed_bytes_from_protocol_version_16() {
+    let contract = contract_with(platform_value!({ "note": note_schema() }));
+    let note = contract.document_type_for_name("note").expect("note");
+    let quote = |user_fee_increase, platform_version| {
+        let mut assumptions = CostAssumptions::new(platform_version);
+        assumptions.user_fee_increase = user_fee_increase;
+        document_type_create_cost_with_archive(
+            &contract,
+            note,
+            &BTreeMap::new(),
+            &assumptions,
+            platform_version,
+        )
+        .expect("document create quote")
+        .cost
+    };
+    let hash_part = |cost: &DocumentCreateCost| {
+        cost.processing
+            .iter()
+            .find(|part| part.code == "signedBytesHash")
+            .cloned()
+    };
+
+    let version_15 = PlatformVersion::get(15).expect("protocol version 15");
+    assert_eq!(hash_part(&quote(0, version_15)), None);
+
+    let latest = PlatformVersion::latest();
+    let (document, _) =
+        sized_document(&contract, note, &BTreeMap::new(), latest).expect("sized document");
+    let create = DocumentCreateTransition::from_document(
+        document.clone(),
+        note,
+        [0; 32],
+        None,
+        1,
+        latest,
+        None,
+        None,
+    )
+    .expect("document create transition");
+    let signable_len = StateTransition::from(BatchTransitionV1 {
+        owner_id: document.owner_id(),
+        transitions: vec![BatchedTransition::Document(create.into())],
+        ..Default::default()
+    })
+    .signable_bytes()
+    .expect("signable bytes")
+    .len() as u64;
+    let hashing = &latest.fee_version.hashing;
+    let expected = hashing.single_sha256_base + hashing.sha256_per_block * (signable_len / 64);
+    assert!(signable_len >= 64);
+
+    let plain = quote(0, latest);
+    let part = hash_part(&plain).expect("the hash of the signed bytes");
+    assert!(part.exact);
+    assert_eq!(part.credits.new_values, expected);
+    assert_eq!(part.credits.known_values, expected);
+
+    // A 100% fee increase adds the same again, in the fee increase part.
+    let doubled = quote(100, latest);
+    assert_eq!(hash_part(&doubled), Some(part));
+    let increase = |cost: &DocumentCreateCost| {
+        cost.processing
+            .iter()
+            .find(|part| part.code == "feeIncrease")
+            .expect("the fee increase")
+            .credits
+            .new_values
+    };
+    assert_eq!(increase(&doubled), plain.processing_credits().new_values);
+}
+
+#[test]
+fn should_price_required_token_payment_and_action_fee_agreement_bytes() {
+    let platform_version = PlatformVersion::latest();
+    let token_contract_id = [8u8; 32];
+    let mut schema = note_schema();
+    schema
+        .insert(
+            "tokenCost".to_string(),
+            platform_value!({
+                "create": { "contractId": token_contract_id.to_vec(), "tokenPosition": 2, "amount": 10 }
+            }),
+        )
+        .expect("token cost");
+    schema
+        .insert(
+            "actionFees".to_string(),
+            platform_value!({ "pricing": "fixed", "create": { "owner": 1000u64, "moderators": 500u64 } }),
+        )
+        .expect("action fees");
+    let contract = contract_with(platform_value!({ "note": schema }));
+    let note = contract.document_type_for_name("note").expect("note");
+    let choices = BTreeMap::new();
+    let quote = document_type_create_cost_with_archive(
+        &contract,
+        note,
+        &choices,
+        &CostAssumptions::new(platform_version),
+        platform_version,
+    )
+    .expect("document create quote");
+    let (document, _) =
+        sized_document(&contract, note, &choices, platform_version).expect("sized document");
+
+    let mut create: DocumentTransition = DocumentCreateTransition::from_document(
+        document.clone(),
+        note,
+        [0; 32],
+        Some(
+            TokenPaymentInfoV0 {
+                payment_token_contract_id: Some(token_contract_id.into()),
+                token_contract_position: 2,
+                ..Default::default()
+            }
+            .into(),
+        ),
+        1,
+        platform_version,
+        None,
+        None,
+    )
+    .expect("document create transition")
+    .into();
+    create
+        .base_mut()
+        .try_set_action_fee_agreement(
+            DocumentActionFeeAgreementV0 {
+                owner: 1000,
+                moderators: 500,
+                fee_multiplier: None,
+            }
+            .into(),
+        )
+        .expect("action fee agreement");
+    let signed: StateTransition = BatchTransitionV1 {
+        owner_id: document.owner_id(),
+        transitions: vec![BatchedTransition::Document(create)],
+        signature: vec![1; 65].into(),
+        ..Default::default()
+    }
+    .into();
+    let bytes = signed.serialize_to_bytes().expect("signed legacy batch");
+    assert_eq!(quote.archive_credits, Some(bytes.len() as u64 * 6_750));
 }
 
 /// A key type that does not exist at the version priced signs nothing there, so its signature
@@ -1301,6 +2036,95 @@ fn should_price_a_time_window_with_a_ttl_without_flags_as_processing() {
         .processing
         .iter()
         .any(|part| part.code == "timeWindowTtl" && part.credits.new_values > 0));
+    // The removal of every tree the first document of its windows creates, and of each
+    // window's queue entry, is prepaid, exactly as Drive charges it; a document whose
+    // values are stored creates none.
+    let prepaid: Credits = drive
+        .add_document_for_contract_operations(
+            DocumentAndContractInfo {
+                owned_document_info: OwnedDocumentInfo {
+                    document_info: DocumentRefInfo((&document, None)),
+                    owner_id: None,
+                },
+                contract: &contract,
+                document_type: ping,
+            },
+            false,
+            &BlockInfo::default_with_time(document.created_at().expect("created at")),
+            &mut None,
+            &mut None,
+            Some(&drive.grove.start_transaction()),
+            platform_version,
+        )
+        .expect("expected the operations")
+        .into_iter()
+        .map(|operation| match operation {
+            LowLevelDriveOperation::PreCalculatedFeeResult(fee) => fee.processing_fee,
+            _ => 0,
+        })
+        .sum();
+    let cleanup = cost
+        .processing
+        .iter()
+        .find(|part| part.code == "timeWindowCleanup")
+        .expect("expected the prepaid removal");
+    assert!(prepaid > 0);
+    assert_eq!(cleanup.credits.new_values, prepaid);
+    assert_eq!(cleanup.credits.known_values, 0);
+    assert!(cleanup.exact);
+    // Protocol version 15 charges nobody for the removal and keeps no queue.
+    let before = PlatformVersion::get(15).expect("protocol version 15 exists");
+    let cost_before = document_create_cost(
+        &contract,
+        ping,
+        &document,
+        &CostAssumptions::new(before),
+        before,
+    )
+    .expect("expected a cost");
+    assert!(cost_before
+        .processing
+        .iter()
+        .all(|part| part.code != "timeWindowCleanup"));
+    // From protocol version 16 each of the four windows also writes its queue entry: a key
+    // of the expiry time, the contract id, `ping`, a zero byte and the index's level key,
+    // and an empty item, priced like the windows' other elements.
+    let window_bytes = |cost: &DocumentCreateCost| {
+        cost.processing
+            .iter()
+            .find(|part| part.code == "timeWindowTtl")
+            .expect("expected the time window part")
+            .credits
+    };
+    let level_key = ping.indexes()["recent"]
+        .time_range
+        .as_ref()
+        .expect("a window")
+        .storage_key("$createdAt");
+    let entry_key_len = (8 + 32 + "ping".len() + 1 + level_key.len()) as u32;
+    let entry_value_len = grovedb::Element::Item(vec![], None)
+        .serialized_size(&platform_version.drive.grove_version)
+        .expect("expected the entry's size") as u32;
+    let entry_bytes = u64::from(new_element_bytes(
+        entry_key_len,
+        PricedElement::Serialized {
+            serialized_len: entry_value_len,
+        },
+        NodeKind::Normal,
+    ));
+    assert_eq!(
+        window_bytes(&cost).new_values - window_bytes(&cost_before).new_values,
+        4 * entry_bytes
+            * platform_version
+                .fee_version
+                .storage
+                .ttl_ephemeral_disk_usage_credit_per_byte
+    );
+    assert_eq!(
+        window_bytes(&cost).known_values,
+        window_bytes(&cost_before).known_values,
+        "a document whose windows stand writes no entry"
+    );
     // What is not ephemeral is storage, exactly as Drive charges it.
     let fee = insert_at(
         &drive,
@@ -1365,6 +2189,76 @@ fn should_price_every_window_of_an_integer_range_and_match_what_drive_charges() 
     )
     .expect("expected a cost");
     let fee = insert(&drive, &contract, listing, &document).expect("expected to insert");
+    assert_eq!(fee.storage_fee, cost.storage_credits.new_values);
+}
+
+/// An integer-range source the platform generates from its state is priced in every window
+/// too: the stand-in for a token's decimals is sampled clear of the bottom of the grid, and
+/// the estimate is what Drive charges for such a document.
+#[test]
+fn should_price_every_window_of_an_integer_range_over_a_state_generated_value() {
+    let platform_version = PlatformVersion::latest();
+    let drive = setup_drive_with_initial_state_structure(Some(platform_version));
+    let contract = contract_with(platform_value!({ "price": {
+        "type": "object",
+        "properties": {
+            "tokenId": {
+                "type": "array",
+                "byteArray": true,
+                "minItems": 32,
+                "maxItems": 32,
+                "contentMediaType": "application/x.dash.dpp.identifier",
+                "position": 0
+            },
+            "decimals": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 255,
+                "generatedFrom": {
+                    "function": "sys.tokens.decimals",
+                    "params": ["tokenId"]
+                },
+                "position": 1
+            },
+            "category": { "type": "string", "maxLength": 20, "position": 2 }
+        },
+        "indices": [{
+            "name": "byDecimals",
+            "properties": [{ "decimals": "asc" }, { "category": "asc" }],
+            "integerRange": { "on": "decimals", "range": 6, "step": 2 },
+        }],
+        "required": ["tokenId", "decimals", "category"],
+        "additionalProperties": false,
+    }}));
+    drive
+        .apply_contract(
+            &contract,
+            BlockInfo::default(),
+            true,
+            StorageFlags::optional_default_as_cow(),
+            None,
+            platform_version,
+        )
+        .expect("expected to apply the contract");
+    let price = contract.document_type_for_name("price").expect("price");
+    let (document, _) = sized_document(&contract, price, &Default::default(), platform_version)
+        .expect("expected a sized document");
+    let references = writes_of(&contract, price, &document)
+        .into_iter()
+        .filter(|write| write.role == LayoutRole::Member)
+        .count();
+    assert_eq!(references, 3, "one reference per window");
+
+    let assumptions = CostAssumptions::new(platform_version);
+    let cost = document_type_create_cost(
+        &contract,
+        price,
+        &Default::default(),
+        &assumptions,
+        platform_version,
+    )
+    .expect("expected a cost");
+    let fee = insert(&drive, &contract, price, &document).expect("expected to insert");
     assert_eq!(fee.storage_fee, cost.storage_credits.new_values);
 }
 

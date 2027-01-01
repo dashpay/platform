@@ -339,6 +339,29 @@ describe('IdentityPublicKey', () => {
       expect(pubKey.keyType).to.equal('ML_DSA_65_ECDSA_P384');
     });
 
+    it('should read ML_DSA_65_ECDSA_P384_HASH256 from its name and from the number 14', () => {
+      const pubKey = new wasm.IdentityPublicKey({
+        keyId,
+        purpose,
+        securityLevel,
+        keyType,
+        isReadOnly: false,
+        data: binaryData,
+      });
+
+      pubKey.keyType = 14;
+      expect(pubKey.keyType).to.equal('ML_DSA_65_ECDSA_P384_HASH256');
+
+      pubKey.keyType = keyTypeSet;
+      pubKey.keyType = 'ml_dsa_65_ecdsa_p384_hash256';
+      expect(pubKey.keyType).to.equal('ML_DSA_65_ECDSA_P384_HASH256');
+
+      // The next number names no key type.
+      expect(() => {
+        pubKey.keyType = 15 as never;
+      }).to.throw(/unsupported key type/);
+    });
+
     it('should read ML_DSA_44 from its name and from the number 12', () => {
       const pubKey = new wasm.IdentityPublicKey({
         keyId,
@@ -375,11 +398,6 @@ describe('IdentityPublicKey', () => {
       pubKey.keyType = keyTypeSet;
       pubKey.keyType = 'ml_kem_768_ecdh_p384';
       expect(pubKey.keyType).to.equal('ML_KEM_768_ECDH_P384');
-
-      // The next number names no key type.
-      expect(() => {
-        pubKey.keyType = 14 as never;
-      }).to.throw(/unsupported key type/);
     });
 
     it('should refuse a number that is not a key type value', () => {

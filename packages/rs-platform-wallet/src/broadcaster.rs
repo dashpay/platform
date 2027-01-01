@@ -10,8 +10,8 @@ use dashcore::{Transaction, Txid};
 use crate::error::PlatformWalletError;
 use crate::spv::SpvRuntime;
 
-/// A failed broadcast, classified by whether the transaction definitively
-/// never entered the network or its acceptance remains unknown.
+/// A failed broadcast, classified by whether the transaction definitively never entered the
+/// network, lost to another one, or its acceptance remains unknown.
 #[derive(Debug, thiserror::Error)]
 pub enum BroadcastError {
     /// The network definitively did not take the transaction — a rejection from the submitting
@@ -24,6 +24,24 @@ pub enum BroadcastError {
     /// reservation-TTL backstop reconciles it.
     #[error("transaction broadcast outcome unknown — the network may already have accepted it: {reason}")]
     MaybeSent { reason: String },
+
+    /// An InstantSend-locked transaction won an input of this one, so this one can never confirm.
+    /// The wallet's own finding: a [`TransactionBroadcaster`] does not report it.
+    #[error(
+        "transaction {txid} can never confirm: transaction {by} already spent a coin it depends on"
+    )]
+    Superseded { txid: Txid, by: Txid },
+}
+
+impl BroadcastError {
+    /// Whether the transaction holds its inputs no longer, so that the caller gives back what it
+    /// reserved for it.
+    pub(crate) fn frees_inputs(&self) -> bool {
+        match self {
+            Self::Rejected { .. } | Self::Superseded { .. } => true,
+            Self::MaybeSent { .. } => false,
+        }
+    }
 }
 
 impl From<BroadcastError> for PlatformWalletError {
@@ -34,6 +52,9 @@ impl From<BroadcastError> for PlatformWalletError {
             }
             BroadcastError::MaybeSent { reason } => {
                 PlatformWalletError::TransactionBroadcastUnconfirmed(reason)
+            }
+            BroadcastError::Superseded { txid, by } => {
+                PlatformWalletError::TransactionSuperseded { txid, by }
             }
         }
     }
@@ -69,6 +90,14 @@ pub trait TransactionBroadcaster: Send + Sync + 'static {
     /// ceiling there is a deadlock, not a delay.
     async fn wait_until_ready(&self, _timeout: Duration) -> bool {
         true
+    }
+
+    /// The run of a transport that keeps announcing a transaction once it was given one. A second
+    /// [`broadcast`](Self::broadcast) in the same run sends nothing new, and waits for a verdict
+    /// that does not come, until the transport stops announcing it after about a day. `None` for a
+    /// transport that forgets what it sent.
+    fn sending_run(&self) -> Option<u64> {
+        None
     }
 }
 
@@ -133,6 +162,11 @@ pub(crate) trait SpvChannel: Send + Sync {
     /// conditions whose absence makes `broadcast_and_wait` fail before any send.
     async fn wait_until_ready(&self, timeout: Duration) -> bool;
 
+    /// See [`TransactionBroadcaster::sending_run`].
+    fn sending_run(&self) -> Option<u64> {
+        None
+    }
+
     /// What the SPV header store holds at `height`. A channel with no header
     /// store answers `NoSource`.
     async fn header_hash_at(
@@ -156,6 +190,12 @@ impl SpvChannel for SpvRuntime {
 
     async fn wait_until_ready(&self, timeout: Duration) -> bool {
         SpvRuntime::wait_until_ready(self, timeout).await
+    }
+
+    /// dash-spv announces a transaction again every ten minutes, for a day or until the client
+    /// stops.
+    fn sending_run(&self) -> Option<u64> {
+        Some(self.run_session())
     }
 
     async fn header_hash_at(
@@ -208,6 +248,10 @@ impl TransactionBroadcaster for SpvBroadcaster {
     async fn wait_until_ready(&self, timeout: Duration) -> bool {
         self.spv.wait_until_ready(timeout).await
     }
+
+    fn sending_run(&self) -> Option<u64> {
+        self.spv.sending_run()
+    }
 }
 
 #[async_trait]
@@ -251,18 +295,11 @@ mod tests {
             _timeout: Option<Duration>,
         ) -> Result<BroadcastResult, BroadcastError> {
             self.calls.fetch_add(1, Ordering::SeqCst);
-            self.verdict
-                .lock()
-                .expect("verdict mutex")
-                .take()
-                .expect("one acceptance check")
+            self.verdict.lock().unwrap().take().unwrap()
         }
 
         async fn wait_until_ready(&self, timeout: Duration) -> bool {
-            self.readiness_budgets
-                .lock()
-                .expect("readiness budget mutex")
-                .push(timeout);
+            self.readiness_budgets.lock().unwrap().push(timeout);
             true
         }
     }
@@ -305,12 +342,14 @@ mod tests {
             assert_eq!(spv.calls.load(Ordering::SeqCst), 1, "{label}");
             match label {
                 "accepted" => assert!(result.is_ok(), "{label}: got {result:?}"),
-                "never-sent" => assert!(
-                    matches!(result, Err(BroadcastError::Rejected { .. })),
+                "never-sent" => std::assert_matches!(
+                    result,
+                    Err(BroadcastError::Rejected { .. }),
                     "{label}: never-sent must release the reservation, got {result:?}"
                 ),
-                _ => assert!(
-                    matches!(result, Err(BroadcastError::MaybeSent { .. })),
+                _ => std::assert_matches!(
+                    result,
+                    Err(BroadcastError::MaybeSent { .. }),
                     "{label}: got {result:?}"
                 ),
             }
@@ -330,8 +369,7 @@ mod tests {
             *spv.readiness_budgets
                 .lock()
                 .expect("readiness budget mutex"),
-            vec![Duration::from_secs(7)],
-            "readiness must reach the SPV channel with the caller's budget"
+            vec![Duration::from_secs(7)]
         );
     }
 }

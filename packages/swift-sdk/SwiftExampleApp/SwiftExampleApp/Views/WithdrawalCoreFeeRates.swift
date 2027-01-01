@@ -3,7 +3,7 @@
 //
 // Pure, testable source of truth for the Core L1 fee rates the protocol
 // accepts on an address credit withdrawal. Kept out of the SwiftUI view
-// (mirroring `KeyDisableGate`) so the offered set can be unit-tested.
+// so the offered set can be unit-tested.
 //
 // DPP's `AddressCreditWithdrawalTransitionV0::validate_structure` rejects
 // any `core_fee_per_byte` that is not a NON-ZERO Fibonacci number

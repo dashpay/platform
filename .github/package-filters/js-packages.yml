@@ -78,6 +78,7 @@
   - packages/rs-platform-versioning/**
   - packages/rs-dpp/**
   - packages/rs-dpp-json-convertible-derive/**
+  - packages/rs-orchard-prover/**
 
 '@dashevo/wasm-dpp2': &wasm-dpp2
   - .github/workflows/tests*
@@ -129,11 +130,6 @@ dashmate:
   - *token-history-contract
   - *wallet-lib
   - *dapi-client
-
-'@dashevo/platform-test-suite':
-  - .github/workflows/tests*
-  - packages/platform-test-suite/**
-  - *dash
 
 '@dashevo/wasm-sdk': &wasm-sdk
   - .github/workflows/tests*

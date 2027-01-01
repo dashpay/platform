@@ -2119,7 +2119,7 @@
             "presence": "always",
             "source": "packages/rs-drive/src/drive/contract/paths.rs",
             "book": "fees/overview.md",
-            "description": "The owner parts of every contract's document action fees, until the contract owner claims them.",
+            "description": "The owner parts of every contract's document action fees, until the contract owner claims them, or, on a contract that declares fee shares, the holders of its shares.",
             "children": [
               {
                 "id": "prefunded_balances.owner_fee_pots.pot",
@@ -2140,7 +2140,7 @@
                 "since": 14,
                 "presence": "lazy",
                 "source": "packages/rs-drive/src/drive/contract/paths.rs",
-                "description": "What the contract's owner can claim, at most once per epoch.",
+                "description": "What the contract's owner can claim, at most once per epoch. On a contract that declares fee shares, what the holders of its shares claim their holdings from, each for itself.",
                 "children": []
               }
             ]
@@ -4011,6 +4011,143 @@
                     "children": []
                   },
                   {
+                    "id": "contracts.contract.other.fee_shares",
+                    "key": {
+                      "type": "fixed",
+                      "hex": "50",
+                      "label": "FeeShares",
+                      "constant": "CONTRACT_FEE_SHARES_KEY"
+                    },
+                    "kinds": [
+                      "Tree"
+                    ],
+                    "flags": [
+                      "EpochOwned",
+                      "None"
+                    ],
+                    "flags_note": "The contract's flags. Only the system contracts the upgrades to protocol versions 6, 9 and 13 registered carry them (wallet utils, token history, keyword search and document history), owned by the all-zero system owner in the epoch of the upgrade. Genesis, state transitions and later upgrades write none.",
+                    "since": 16,
+                    "presence": "lazy",
+                    "source": "packages/rs-drive/src/drive/contract/paths.rs",
+                    "description": "The shares of the contract's owner fee pot: who holds how many, what is offered for sale and what the shareholders were paid out. Only for a contract whose config declares fee shares (`config.feeShares`), created with the contract or by the update that adds the declaration. The pot itself stays where it is, in the prefunded specialized balances. Never read by a document transition, so it sorts below the banlist.",
+                    "children": [
+                      {
+                        "id": "contracts.contract.other.fee_shares.holdings",
+                        "key": {
+                          "type": "fixed",
+                          "hex": "48",
+                          "label": "FeeShareHoldings",
+                          "constant": "CONTRACT_FEE_SHARE_HOLDINGS_KEY",
+                          "ascii": true
+                        },
+                        "kinds": [
+                          "Tree"
+                        ],
+                        "flags": [
+                          "EpochOwned",
+                          "None"
+                        ],
+                        "flags_note": "The contract's flags. Only the system contracts the upgrades to protocol versions 6, 9 and 13 registered carry them (wallet utils, token history, keyword search and document history), owned by the all-zero system owner in the epoch of the upgrade. Genesis, state transitions and later upgrades write none.",
+                        "since": 16,
+                        "presence": "always",
+                        "source": "packages/rs-drive/src/drive/contract/paths.rs",
+                        "description": "Who holds the contract's shares. Starts as one holding per allocation of the declaration.",
+                        "children": [
+                          {
+                            "id": "contracts.contract.other.fee_shares.holdings.holder",
+                            "key": {
+                              "type": "dynamic",
+                              "name": "identity_id",
+                              "matcher": {
+                                "type": "len",
+                                "len": 32
+                              },
+                              "encoding": "identifier32",
+                              "description": "The identity holding the shares"
+                            },
+                            "kinds": [
+                              "Item"
+                            ],
+                            "flags_note": "None: every holding has the same size, so a replacement adds no bytes for anyone to own.",
+                            "value": "28 bytes: the shares, u32 big endian; the settled index, u128 big endian; the unclaimed credits, u64 big endian",
+                            "since": 16,
+                            "presence": "always",
+                            "source": "packages/rs-drive/src/drive/contract/paths.rs",
+                            "description": "One holding: how many shares the identity holds, the credits one share had earned when the holding was last settled, and what it earned up to then and has not claimed. The settled index counts the pot's whole life, so it is 128 bits. It stores no dates: what a release rule still locks is read from the contract.",
+                            "children": []
+                          }
+                        ]
+                      },
+                      {
+                        "id": "contracts.contract.other.fee_shares.offers",
+                        "key": {
+                          "type": "fixed",
+                          "hex": "4f",
+                          "label": "FeeShareOffers",
+                          "constant": "CONTRACT_FEE_SHARE_OFFERS_KEY",
+                          "ascii": true
+                        },
+                        "kinds": [
+                          "Tree"
+                        ],
+                        "flags": [
+                          "EpochOwned",
+                          "None"
+                        ],
+                        "flags_note": "The contract's flags. Only the system contracts the upgrades to protocol versions 6, 9 and 13 registered carry them (wallet utils, token history, keyword search and document history), owned by the all-zero system owner in the epoch of the upgrade. Genesis, state transitions and later upgrades write none.",
+                        "since": 16,
+                        "presence": "always",
+                        "source": "packages/rs-drive/src/drive/contract/paths.rs",
+                        "description": "The shares offered for sale, one offer per seller. Empty until a holder offers shares.",
+                        "children": [
+                          {
+                            "id": "contracts.contract.other.fee_shares.offers.seller",
+                            "key": {
+                              "type": "dynamic",
+                              "name": "identity_id",
+                              "matcher": {
+                                "type": "len",
+                                "len": 32
+                              },
+                              "encoding": "identifier32",
+                              "description": "The identity offering the shares"
+                            },
+                            "kinds": [
+                              "Item"
+                            ],
+                            "flags_note": "None: every offer has the same size, so a replacement adds no bytes for anyone to own, and a removal refunds nobody.",
+                            "value": "12 bytes: the shares, u32 big endian; the price of one share in credits, u64 big endian",
+                            "since": 16,
+                            "presence": "always",
+                            "source": "packages/rs-drive/src/drive/contract/paths.rs",
+                            "description": "One offer: how many of the seller's shares are for sale and what a buyer pays for each. The offered shares stay in the seller's holding and keep earning. It never covers more shares than the seller has free: a transfer or a purchase that leaves the seller with fewer lowers it, and it is removed when nothing is left of it or the seller withdraws it.",
+                            "children": []
+                          }
+                        ]
+                      },
+                      {
+                        "id": "contracts.contract.other.fee_shares.paid_out",
+                        "key": {
+                          "type": "fixed",
+                          "hex": "50",
+                          "label": "FeeSharesPaidOut",
+                          "constant": "CONTRACT_FEE_SHARES_PAID_OUT_KEY",
+                          "ascii": true
+                        },
+                        "kinds": [
+                          "Item"
+                        ],
+                        "flags_note": "None: the item has one size for good, so a replacement adds no bytes for anyone to own.",
+                        "value": "16 bytes: credits, u128 big endian",
+                        "since": 16,
+                        "presence": "always",
+                        "source": "packages/rs-drive/src/drive/contract/paths.rs",
+                        "description": "What the shareholders were ever paid out of the contract's owner fee pot. Written as 0 with the tree; with what the pot holds it says what the pot ever took in for the shares. It counts the pot's whole life, and the same credits come back as fees, so it is 128 bits.",
+                        "children": []
+                      }
+                    ]
+                  },
+                  {
                     "id": "contracts.contract.other.last_moderators_fee_claim",
                     "key": {
                       "type": "fixed",
@@ -4830,7 +4967,7 @@
         "since": 1,
         "presence": "always",
         "source": "packages/rs-drive/src/drive/mod.rs",
-        "description": "Chain wide values: total credits, total token supplies, the genesis core height, the Core forks Platform has seen active, and the documents waiting to expire.",
+        "description": "Chain wide values: total credits, total token supplies, the genesis core height, the Core forks Platform has seen active, the documents waiting to expire, and the windows of time range indexes waiting to expire.",
         "children": [
           {
             "id": "misc.genesis_core_height",
@@ -4990,6 +5127,47 @@
                 "presence": "always",
                 "source": "packages/rs-drive/src/drive/balances/mod.rs",
                 "description": "The supply of one token. Must equal the sum of its balances.",
+                "children": []
+              }
+            ]
+          },
+          {
+            "id": "misc.time_range_ttl_windows",
+            "key": {
+              "type": "fixed",
+              "hex": "57",
+              "label": "TimeRangeTtlWindows",
+              "constant": "TIME_RANGE_TTL_WINDOWS_KEY",
+              "ascii": true
+            },
+            "kinds": [
+              "Tree"
+            ],
+            "since": 16,
+            "presence": "always",
+            "source": "packages/rs-drive/src/drive/document/time_range_ttl_windows/paths.rs",
+            "book": "drive/time-range-ttl.md",
+            "description": "Every window a write created under a `timeRange` index that declares a `ttl`, by the time it expires. After each block's state transitions the platform drops the expired windows, oldest first, a versioned number of trees per block.",
+            "children": [
+              {
+                "id": "misc.time_range_ttl_windows.window",
+                "key": {
+                  "type": "dynamic",
+                  "name": "expires_at_and_grid",
+                  "matcher": {
+                    "type": "any"
+                  },
+                  "encoding": "raw",
+                  "description": "When the window expires, in ms as a big endian u64, then the contract id (32 bytes), the document type name, a zero byte and the key of the index level the window is under"
+                },
+                "kinds": [
+                  "Item"
+                ],
+                "value": "empty",
+                "since": 16,
+                "presence": "always",
+                "source": "packages/rs-drive/src/drive/document/time_range_ttl_windows/paths.rs",
+                "description": "One window. Removed once no expired window is left under its index level. No flags: the write that created the window paid for the entry's removal.",
                 "children": []
               }
             ]
@@ -6534,6 +6712,18 @@
         }
       }
     },
+    "contracts.contract.other.fee_shares": {
+      "origin": "fixture contract_with_fee_shares@16",
+      "tree": {
+        "hex": "4f",
+        "left": {
+          "hex": "48"
+        },
+        "right": {
+          "hex": "50"
+        }
+      }
+    },
     "contracts.contract.other.team_actions": {
       "origin": "fixture contract_with_team_actions@16",
       "tree": {
@@ -6727,7 +6917,10 @@
           "hex": "44"
         },
         "right": {
-          "hex": "54"
+          "hex": "54",
+          "right": {
+            "hex": "57"
+          }
         }
       }
     },

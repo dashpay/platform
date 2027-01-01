@@ -178,9 +178,8 @@ fn wrapper_debug_is_redacted() {
     assert!(!format!("{s:?}").contains("PLAINTEXT"));
 }
 
-/// SECRETS.md (the on-disk vault is "explicitly attacker-controllable",
-/// defenses must "fail closed", error doc: "malformed vault file ...
-/// truncated header"). A garbage / truncated / empty / non-UTF-8 vault
+/// The on-disk vault is attacker-controllable, so defenses must fail
+/// closed. A garbage / truncated / empty / non-UTF-8 vault
 /// fed through the FULL `EncryptedFileStore::open` integration path
 /// (`read_vault_at` -> `Vec::with_capacity(len)` -> `format::deserialize`)
 /// must surface a clean typed `MalformedVault` and NEVER panic. The
@@ -224,7 +223,7 @@ fn garbage_vault_file_fails_closed_at_open_no_panic() {
     }
 }
 
-/// SECRETS.md: an unknown/rolled-forward `format_version` is refused
+/// An unknown/rolled-forward `format_version` is refused
 /// fail-closed through the file-open seam, distinct from a malformed
 /// body. The format.rs unit test proves the parser; this proves the
 /// `open()` path preserves the distinction end to end.

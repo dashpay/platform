@@ -90,7 +90,7 @@ use dapi_grpc::platform::v0::{
     GetDataContractRequest, GetDataContractResponse,
 };
 use dapi_grpc::tonic::{Code, Status};
-use dapi_grpc::Message;
+use dapi_grpc::{Message, WHOLE_IDENTITY_TOO_LARGE};
 use dash_context_provider::{ContextProvider, ContextProviderError};
 use dash_platform_queries::subscriptions::{subscribe_request, Role, StateTransitionFilter};
 use dpp::address_funds::PlatformAddress;
@@ -125,12 +125,13 @@ use drive::query::{
     SelectProjection, TimeRangeSelector, WhereClause as DriveWhereClause, WhereOperator,
 };
 use drive_proof_verifier::types::{
-    ContestedResource, Documents, IdentityWithKeys, MostRecentShieldedAnchor, ShieldedAnchors,
-    ShieldedEncryptedNotes, ShieldedNotesCount, ShieldedNullifierStatuses, ShieldedPoolState,
+    ContestedResource, Documents, ExtendedEpochInfos, IdentityWithKeys, MostRecentShieldedAnchor,
+    ShieldedAnchors, ShieldedEncryptedNotes, ShieldedNotesCount, ShieldedNullifierStatuses,
+    ShieldedPoolState,
 };
 use drive_proof_verifier::{
     DocumentAverage, DocumentCount, DocumentHavingEntries, DocumentRankedEntries,
-    DocumentSplitAverages, DocumentSplitCounts, DocumentSplitSums, DocumentSum,
+    DocumentSplitAverages, DocumentSplitCounts, DocumentSplitSums, DocumentSum, FromProof,
 };
 use rs_dapi_client::transport::{TransportError, TransportRequest};
 use rs_dapi_client::CanRetry;
@@ -1720,6 +1721,14 @@ fn too_large() -> Status {
     )
 }
 
+/// The status of a node that does not answer with every key of an identity that holds more keys
+/// than one answer does.
+fn too_many_keys() -> Status {
+    Status::invalid_argument(format!(
+        "{WHOLE_IDENTITY_TOO_LARGE}ask for its keys in pages"
+    ))
+}
+
 /// An identity of one key, the request answered with it whole, and the request for the
 /// first page of its keys.
 fn identity_and_its_requests(sdk: &Sdk) -> (Identity, IdentityRequest, IdentityRequest) {
@@ -1762,11 +1771,21 @@ fn identity_and_its_requests(sdk: &Sdk) -> (Identity, IdentityRequest, IdentityR
 #[tokio::test]
 async fn should_read_an_identity_in_pages_when_one_answer_is_too_large_and_the_network_serves_pages(
 ) {
+    assert_read_in_pages_after(too_large()).await;
+}
+
+/// The same when the node refuses to answer with that many keys.
+#[tokio::test]
+async fn should_read_an_identity_in_pages_when_a_node_refuses_it_for_its_keys_and_serves_pages() {
+    assert_read_in_pages_after(too_many_keys()).await;
+}
+
+async fn assert_read_in_pages_after(refusal: Status) {
     let latest = PlatformVersion::latest().protocol_version;
     let mut sdk = mock_sdk(latest, false, PROTOCOL_VERSION_15);
     let (identity, whole, first_page) = identity_and_its_requests(&sdk);
     answer_probe(&sdk, "newer").await;
-    answer(&sdk, &whole, Err(too_large())).await;
+    answer(&sdk, &whole, Err(refusal)).await;
     sdk.mock()
         .expect_fetch(
             first_page.clone(),
@@ -1815,7 +1834,8 @@ async fn should_return_the_failure_of_one_answer_when_the_network_serves_no_page
     assert_eq!(probes(&sdk).await, 1, "asked the network after it");
     assert_eq!(sent(&sdk, &first_page).await, 0);
 
-    // Another failure says nothing about the size of the answer: the network is not asked.
+    // Another failure says nothing about the size of the answer, also one of the code a node
+    // refuses an identity for its keys with: the network is not asked.
     let sdk = mock_sdk(latest, false, PROTOCOL_VERSION_15);
     answer_probe(&sdk, "newer").await;
     answer(&sdk, &whole, Err(Status::invalid_argument("refused"))).await;
@@ -1841,12 +1861,25 @@ fn version_0<R: dapi_grpc::Message + Default>() -> R {
     R::decode(&[0x0a, 0x00][..]).expect("version 0 of the request")
 }
 
+/// [`version_0`] of the request `$module::$request`, asking for a proof: the SDK refuses a
+/// proved fetch of a request that asks for none.
+macro_rules! proved_version_0 {
+    ($module:ident :: $request:ident) => {{
+        let mut request = version_0::<dapi_grpc::platform::v0::$request>();
+        let Some(dapi_grpc::platform::v0::$module::Version::V0(v0)) = &mut request.version else {
+            panic!("version 0 of the request");
+        };
+        v0.prove = true;
+        request
+    }};
+}
+
 /// Fetches each method protocol 14 added, from a node that answers UNIMPLEMENTED as a 4.x
 /// node does; returns, per method, the result and how many times the request reached it.
 async fn fetch_new_methods(sdk: &Sdk) -> Vec<(&'static str, Result<(), Error>, usize)> {
     macro_rules! fetch {
-        ($object:ty, $request:ty) => {{
-            let request = version_0::<$request>();
+        ($object:ty, $module:ident :: $request:ident) => {{
+            let request = proved_version_0!($module::$request);
             answer(sdk, &request, Err(Status::unimplemented("unknown method"))).await;
             let result = <$object>::fetch_with_settings(sdk, request.clone(), once())
                 .await
@@ -1855,7 +1888,9 @@ async fn fetch_new_methods(sdk: &Sdk) -> Vec<(&'static str, Result<(), Error>, u
         }};
     }
     let latest_versions = {
-        let request = version_0::<GetDataContractsLatestVersionsRequest>();
+        let request = proved_version_0!(
+            get_data_contracts_latest_versions_request::GetDataContractsLatestVersionsRequest
+        );
         answer(sdk, &request, Err(Status::unimplemented("unknown method"))).await;
         let result =
             DataContractLatestVersion::fetch_many_with_metadata(sdk, request.clone(), Some(once()))
@@ -1866,35 +1901,53 @@ async fn fetch_new_methods(sdk: &Sdk) -> Vec<(&'static str, Result<(), Error>, u
     vec![
         fetch!(
             IdentityKeysRemainingBudgets,
-            GetIdentityKeysRemainingBudgetsRequest
+            get_identity_keys_remaining_budgets_request::GetIdentityKeysRemainingBudgetsRequest
         ),
         latest_versions,
-        fetch!(DataContractsByRange, GetDataContractsByRangeRequest),
-        fetch!(ContractGroupInfo, GetContractGroupInfoRequest),
-        fetch!(ContractGroupMembersPage, GetContractGroupMembersRequest),
+        fetch!(
+            DataContractsByRange,
+            get_data_contracts_by_range_request::GetDataContractsByRangeRequest
+        ),
+        fetch!(
+            ContractGroupInfo,
+            get_contract_group_info_request::GetContractGroupInfoRequest
+        ),
+        fetch!(
+            ContractGroupMembersPage,
+            get_contract_group_members_request::GetContractGroupMembersRequest
+        ),
         fetch!(
             ContractGroupMembershipsForContract,
-            GetContractGroupsForContractRequest
+            get_contract_groups_for_contract_request::GetContractGroupsForContractRequest
         ),
         fetch!(
             ContractModerationListStatuses,
-            GetContractModerationStatusRequest
+            get_contract_moderation_status_request::GetContractModerationStatusRequest
         ),
         fetch!(
             ContractModerationEntries,
-            GetContractModerationEntriesRequest
+            get_contract_moderation_entries_request::GetContractModerationEntriesRequest
         ),
-        fetch!(ContractDocumentRemovals, GetContractDocumentRemovalsRequest),
-        fetch!(ContractTeamActions, GetContractTeamActionsRequest),
+        fetch!(
+            ContractDocumentRemovals,
+            get_contract_document_removals_request::GetContractDocumentRemovalsRequest
+        ),
+        fetch!(
+            ContractTeamActions,
+            get_contract_team_actions_request::GetContractTeamActionsRequest
+        ),
         fetch!(
             ContractTeamActionSigners,
-            GetContractTeamActionSignersRequest
+            get_contract_team_action_signers_request::GetContractTeamActionSignersRequest
         ),
         fetch!(
             ContractModerationActionCounts,
-            GetContractModerationActionCountsRequest
+            get_contract_moderation_action_counts_request::GetContractModerationActionCountsRequest
         ),
-        fetch!(ContractFeePots, GetContractFeePotsRequest),
+        fetch!(
+            ContractFeePots,
+            get_contract_fee_pots_request::GetContractFeePotsRequest
+        ),
     ]
 }
 
@@ -2165,10 +2218,12 @@ fn should_learn_nothing_from_metadata_it_did_not_verify() {
             &ResponseMetadata {
                 protocol_version: V14,
                 height: 10,
+                time_ms: 123,
                 ..Default::default()
             },
         )
         .expect("fresh");
+        assert_eq!(sdk.verified_block_time_ms(), None);
         assert_eq!(sdk.protocol_version_number(), V13, "pinned {pinned}");
         assert_eq!(verified(&sdk), 0, "pinned {pinned}");
     }
@@ -2603,6 +2658,93 @@ async fn should_ask_again_once_the_probed_epoch_can_have_ended() {
     assert_eq!(sent(&sdk, &current_epoch_request()).await, 2);
 }
 
+/// The confirmation the SDK sends when the probe answer names epoch 27,391, the last one before
+/// the root key `l` of the pools: three epochs, since the key takes a row of the limit.
+fn epoch_before_pool_key_request() -> GetEpochsInfoRequest {
+    GetEpochsInfoRequest {
+        version: Some(get_epochs_info_request::Version::V0(
+            get_epochs_info_request::GetEpochsInfoRequestV0 {
+                start_epoch: Some(27_391),
+                count: 3,
+                ascending: true,
+                prove: true,
+            },
+        )),
+    }
+}
+
+/// An SDK at 14 that asks for a method protocol 15 added twice, on a network that answers the
+/// probe in epoch 27,391 and the confirmation with `confirmation`. Returns how many probes the
+/// two calls took and the epoch the SDK holds further probes for.
+async fn probes_beside_a_pool_key(confirmation: GetEpochsInfoResponse) -> (usize, Option<u16>) {
+    let sdk = mock_sdk(V14, false, 0);
+    answer(
+        &sdk,
+        &probe_request(),
+        Ok(vector("epoch-probe-pv14-before-pool-key.bin")),
+    )
+    .await;
+    answer(&sdk, &epoch_before_pool_key_request(), Ok(confirmation)).await;
+    let request =
+        proved_version_0!(get_masternode_yes_no_vote_request::GetMasternodeYesNoVoteRequest);
+    for call in 0..2 {
+        let result = MasternodeYesNoVote::fetch(&sdk, request.clone()).await;
+        assert!(
+            matches!(
+                result,
+                Err(Error::ProtocolVersionNotActive {
+                    required: PROTOCOL_VERSION_15,
+                    network: V14,
+                    cause: None,
+                    ..
+                })
+            ),
+            "call {call}: {result:?}"
+        );
+    }
+    let probes = probes(&sdk).await;
+    // An answer the mock does not have sets no hold either, so the request must have been sent.
+    assert_eq!(
+        sent(&sdk, &epoch_before_pool_key_request()).await,
+        probes,
+        "each probe asks for three epochs"
+    );
+    (probes, sdk.probe_hold.get().map(|hold| hold.epoch))
+}
+
+/// The started epochs `response` proves as the answer to [`epoch_before_pool_key_request`].
+fn epochs_from_before_the_pool_key(response: GetEpochsInfoResponse) -> Vec<u16> {
+    let epochs = <ExtendedEpochInfos as FromProof<GetEpochsInfoRequest>>::maybe_from_proof(
+        epoch_before_pool_key_request(),
+        response,
+        dpp::dashcore::Network::Testnet,
+        PlatformVersion::get(V14).unwrap(),
+        &Provider,
+    )
+    .unwrap()
+    .unwrap();
+    epochs
+        .into_iter()
+        .filter_map(|(index, epoch)| epoch.map(|_| index))
+        .collect()
+}
+
+/// An epoch that ends between the probe and the confirmation is not held as the current one,
+/// also when a pool key sorts between it and the epoch after it.
+#[tokio::test]
+async fn should_hold_probes_beside_a_pool_key_only_while_the_probed_epoch_is_current() {
+    let current: GetEpochsInfoResponse = vector("current-epoch-pv14-before-pool-key.bin");
+    assert_eq!(epochs_from_before_the_pool_key(current.clone()), [27_391]);
+    assert_eq!(probes_beside_a_pool_key(current).await, (1, Some(27_391)));
+
+    let rolled_over: GetEpochsInfoResponse = vector("current-epoch-pv14-after-pool-key.bin");
+    assert_eq!(
+        epochs_from_before_the_pool_key(rolled_over.clone()),
+        [27_391, 27_392]
+    );
+    assert_eq!(probes_beside_a_pool_key(rolled_over).await, (2, None));
+}
+
 /// Once the network is proven at 14, a node still at 13 that answers a composite query is
 /// behind its network: its answer is not verified, and the node is banned.
 #[tokio::test]
@@ -2888,72 +3030,42 @@ fn should_keep_the_hold_of_the_newest_epoch_when_probes_finish_out_of_order() {
 async fn fetch_methods_protocol_15_added(
     sdk: &Sdk,
 ) -> Vec<(&'static str, [Result<(), Error>; 2], usize)> {
-    let poll_state = version_0::<GetYesNoVotePollStateRequest>();
-    answer(
-        sdk,
-        &poll_state,
-        Err(Status::unimplemented("unknown method")),
-    )
-    .await;
-    let poll_state_results = [
-        YesNoVotePollState::fetch_with_settings(sdk, poll_state.clone(), once())
-            .await
-            .map(drop),
-        YesNoVotePollState::fetch_unproved_with_settings(sdk, poll_state.clone(), once())
-            .await
-            .map(drop),
-    ];
-    let masternode_vote = version_0::<GetMasternodeYesNoVoteRequest>();
-    answer(
-        sdk,
-        &masternode_vote,
-        Err(Status::unimplemented("unknown method")),
-    )
-    .await;
-    let masternode_vote_results = [
-        MasternodeYesNoVote::fetch_with_settings(sdk, masternode_vote.clone(), once())
-            .await
-            .map(drop),
-        MasternodeYesNoVote::fetch_unproved_with_settings(sdk, masternode_vote.clone(), once())
-            .await
-            .map(drop),
-    ];
-    // A read of the entries says in the request whether it asks a proof, and the SDK refuses
-    // a fetch that disagrees with it: one request for each form.
-    let private_entries = version_0::<GetPrivateDocumentEntriesRequest>();
-    let mut proved_private_entries = private_entries.clone();
-    let Some(dapi_grpc::platform::v0::get_private_document_entries_request::Version::V0(v0)) =
-        &mut proved_private_entries.version
-    else {
-        panic!("version 0 of the request");
-    };
-    v0.prove = true;
-    for request in [&private_entries, &proved_private_entries] {
-        answer(sdk, request, Err(Status::unimplemented("unknown method"))).await;
+    // A request says whether it asks for a proof, and the SDK refuses a proved fetch of one
+    // that asks for none: one request for each form.
+    macro_rules! fetch_both {
+        ($object:ty, $module:ident :: $request:ident) => {{
+            let unproved = version_0::<$request>();
+            let proved = proved_version_0!($module::$request);
+            for request in [&unproved, &proved] {
+                answer(sdk, request, Err(Status::unimplemented("unknown method"))).await;
+            }
+            let results = [
+                <$object>::fetch_with_settings(sdk, proved.clone(), once())
+                    .await
+                    .map(drop),
+                <$object>::fetch_unproved_with_settings(sdk, unproved.clone(), once())
+                    .await
+                    .map(drop),
+            ];
+            (
+                proved.method_name(),
+                results,
+                sent(sdk, &unproved).await + sent(sdk, &proved).await,
+            )
+        }};
     }
-    let private_entries_results = [
-        PrivateDocumentEntries::fetch_with_settings(sdk, proved_private_entries.clone(), once())
-            .await
-            .map(drop),
-        PrivateDocumentEntries::fetch_unproved_with_settings(sdk, private_entries.clone(), once())
-            .await
-            .map(drop),
-    ];
     vec![
-        (
-            poll_state.method_name(),
-            poll_state_results,
-            sent(sdk, &poll_state).await,
+        fetch_both!(
+            YesNoVotePollState,
+            get_yes_no_vote_poll_state_request::GetYesNoVotePollStateRequest
         ),
-        (
-            masternode_vote.method_name(),
-            masternode_vote_results,
-            sent(sdk, &masternode_vote).await,
+        fetch_both!(
+            MasternodeYesNoVote,
+            get_masternode_yes_no_vote_request::GetMasternodeYesNoVoteRequest
         ),
-        (
-            private_entries.method_name(),
-            private_entries_results,
-            sent(sdk, &private_entries).await + sent(sdk, &proved_private_entries).await,
+        fetch_both!(
+            PrivateDocumentEntries,
+            get_private_document_entries_request::GetPrivateDocumentEntriesRequest
         ),
     ]
 }
@@ -3207,6 +3319,14 @@ async fn should_read_the_network_version_now_past_a_probe_hold() {
         );
         assert_eq!(probes(&sdk).await, 1, "{context}");
         assert_eq!(verified(&sdk), V14, "{context}");
+        let probe: GetEpochsInfoResponse = vector("epoch-probe-pv14.bin");
+        let Some(get_epochs_info_response::Version::V0(response)) = probe.version else {
+            panic!("expected the signed epoch probe");
+        };
+        assert_eq!(
+            sdk.clone().verified_block_time_ms(),
+            Some(response.metadata.unwrap().time_ms)
+        );
         let own = if pinned { V13 } else { V14 };
         assert_eq!(sdk.protocol_version_number(), own, "{context}");
     }
@@ -4156,7 +4276,7 @@ mod document_history {
     }
 }
 
-/// A 5.1 node does not know `subscribeToStateTransitions`. An SDK at protocol version 16,
+/// A 5.1 node does not know `subscribeToEvents`. An SDK at protocol version 16,
 /// seeded or pinned, on a network a verified answer shows below it opens no stream; once the
 /// network is verified at 16 it does.
 #[tokio::test]
@@ -4171,12 +4291,12 @@ async fn should_open_no_state_transition_stream_until_the_network_is_verified_at
         let sdk = mock_sdk(PROTOCOL_VERSION_16, pinned, V14);
         answer_probe(&sdk, "pv14").await;
         match sdk
-            .subscribe_to_state_transitions(filters.clone(), Some(42), None)
+            .subscribe_to_events(filters.clone(), Some(42), None)
             .await
             .map(drop)
         {
             Err(Error::ProtocolVersionNotActive {
-                method: "subscribe_to_state_transitions",
+                method: "subscribe_to_events",
                 required: PROTOCOL_VERSION_16,
                 network: V14,
                 pinned: false,
@@ -4193,7 +4313,7 @@ async fn should_open_no_state_transition_stream_until_the_network_is_verified_at
     // The mock holds no stream to answer with, so the open fails, but it was sent.
     let sdk = mock_sdk(PROTOCOL_VERSION_16, false, PROTOCOL_VERSION_16);
     let result = sdk
-        .subscribe_to_state_transitions(filters, Some(42), None)
+        .subscribe_to_events(filters, Some(42), None)
         .await
         .map(drop);
     assert!(
@@ -4219,7 +4339,7 @@ async fn should_start_a_live_subscription_after_the_block_a_proved_read_shows() 
         answer_probe(&sdk, "pv15").await;
         // The mock holds no stream to answer with, so the open fails, but it was sent.
         let result = sdk
-            .subscribe_to_state_transitions(filters.clone(), None, None)
+            .subscribe_to_events(filters.clone(), None, None)
             .await
             .map(drop);
         assert!(

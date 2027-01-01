@@ -14,6 +14,12 @@ package org.dashfoundation.dashsdk.ffi
  *
  * Each function is a thin marshaler over a SINGLE FFI entry point — no
  * orchestration crosses this boundary (see `packages/kotlin-sdk/CLAUDE.md`).
+ *
+ * The wallet writes take the evidence of their waits as `CreditsNative` does
+ * (`rs-unified-sdk-jni/src/wait_result.rs`): a write that returns nothing
+ * takes `wantWaitResult` and returns the text; a write that returns a value
+ * takes `waitResultOut`, null for none or a one-element array that receives
+ * the text on success. No text means none was asked for or none was written.
  */
 internal object TransactionsNative {
 
@@ -32,7 +38,7 @@ internal object TransactionsNative {
      * Add public keys and/or disable existing key ids on an identity,
      * signing the resulting `IdentityUpdateTransition` via [signerHandle]
      * (the identity's MASTER auth key). Bridges
-     * `platform_wallet_update_identity_with_signer` — the exact call Swift
+     * `platform_wallet_update_identity_with_signer_with_wait_result` — the exact call Swift
      * `AddIdentityKeyView.submit` makes through `wallet.updateIdentity(...)`.
      *
      * @param addPubkeysBlob big-endian rows for the keys to add: `u32
@@ -44,6 +50,11 @@ internal object TransactionsNative {
      *   `u64 totalBudget` (bit 0) and `u64 expiresAt` (bit 1). May be empty.
      * @param disablePublicKeyIds key ids to disable; may be empty. At least
      *   one of add / disable must be non-empty.
+     * @param externalKeyIds ids of the added keys the wallet does not derive
+     *   at their slot, stored without derivation coordinates; may be empty.
+     * @param mnemonicResolverHandle lets Rust read the wallet's seed, after
+     *   Platform accepted, to check an added post-quantum key against its
+     *   slot and store it with the slot's coordinates; 0 for none.
      */
     external fun updateIdentity(
         walletHandle: Long,
@@ -51,7 +62,21 @@ internal object TransactionsNative {
         addPubkeysBlob: ByteArray,
         disablePublicKeyIds: IntArray,
         signerHandle: Long,
-    )
+        externalKeyIds: IntArray,
+        mnemonicResolverHandle: Long,
+        wantWaitResult: Boolean,
+    ): String?
+
+    /**
+     * Why the wallet does not let key [keyId] of [identityId] be disabled on its own, or null
+     * when it may be. Bridges `platform_wallet_identity_key_disable_refusal`. Throws
+     * [DashSDKException] when the wallet or the identity is unknown.
+     */
+    external fun identityKeyDisableRefusal(
+        walletHandle: Long,
+        identityId: ByteArray,
+        keyId: Int,
+    ): String?
 
     /**
      * Raise the limits of key [keyId] of [identityId] (protocol version 14):
@@ -79,7 +104,7 @@ internal object TransactionsNative {
      * [price] credits, with [purchaserId] as the buyer — signed via
      * [signerHandle] with the purchaser's AUTHENTICATION key the Rust side
      * selects for the document type. Bridges
-     * `platform_wallet_document_purchase`. Returns the confirmed document's
+     * `platform_wallet_document_purchase_with_wait_result`. Returns the confirmed document's
      * canonical JSON (the confirmed 32-byte id is its `$id` field).
      */
     external fun documentPurchase(
@@ -90,13 +115,14 @@ internal object TransactionsNative {
         documentId: ByteArray,
         price: Long,
         signerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): String
 
     /**
      * Set the trade price of [documentId] on [contractId]'s [documentType],
      * owned by [ownerId], to [price] credits — signed via [signerHandle] with
      * the owner's AUTHENTICATION key the Rust side selects for the document
-     * type. Bridges `platform_wallet_document_set_price`.
+     * type. Bridges `platform_wallet_document_set_price_with_wait_result`.
      * Returns the confirmed document's canonical JSON (now carrying
      * `$price`).
      */
@@ -108,12 +134,13 @@ internal object TransactionsNative {
         documentId: ByteArray,
         price: Long,
         signerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): String
 
     /**
      * Create + broadcast a new document on [contractId]'s [documentType],
      * owned by [ownerId], signed via [signerHandle]. Bridges
-     * `platform_wallet_create_document_with_signer` (Swift
+     * `platform_wallet_create_document_with_signer_with_wait_result` (Swift
      * `ManagedPlatformWallet.createDocument`). Like every document write
      * here there is no key id — the Rust side selects an AUTHENTICATION +
      * ECDSA key satisfying the document type's security level from the
@@ -136,6 +163,7 @@ internal object TransactionsNative {
         propertiesJson: String,
         maxContestFund: Long,
         signerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): String
 
     /**
@@ -143,7 +171,7 @@ internal object TransactionsNative {
      * [contractId]'s [documentType], owned by [ownerId], signed via
      * [signerHandle] with the owner's AUTHENTICATION key the Rust side
      * selects for the document type. Bridges
-     * `platform_wallet_document_replace` (Swift
+     * `platform_wallet_document_replace_with_wait_result` (Swift
      * `ManagedPlatformWallet.replaceDocument`). The revision is bumped on
      * the Rust side — the caller does not pass a revision.
      *
@@ -161,13 +189,14 @@ internal object TransactionsNative {
         documentId: ByteArray,
         propertiesJson: String,
         signerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): String
 
     /**
      * Delete + broadcast [documentId] on [contractId]'s [documentType],
      * owned by [ownerId], signed via [signerHandle] with the owner's
      * AUTHENTICATION key the Rust side selects for the document type.
-     * Bridges `platform_wallet_document_delete` (Swift
+     * Bridges `platform_wallet_document_delete_with_wait_result` (Swift
      * `ManagedPlatformWallet.deleteDocument`). Delete returns no document
      * body, so this returns the deleted document's 32-byte id for
      * confirmation.
@@ -179,6 +208,7 @@ internal object TransactionsNative {
         documentType: String,
         documentId: ByteArray,
         signerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): ByteArray
 
     /**
@@ -210,13 +240,14 @@ internal object TransactionsNative {
         documentType: String,
         documentId: ByteArray,
         signerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): String
 
     /**
      * Transfer + broadcast [documentId] on [contractId]'s [documentType],
      * from [ownerId] to [recipientId], signed via [signerHandle] with the
      * owner's AUTHENTICATION key the Rust side selects for the document type.
-     * Bridges `platform_wallet_document_transfer` (Swift
+     * Bridges `platform_wallet_document_transfer_with_wait_result` (Swift
      * `ManagedPlatformWallet.transferDocument`). Only valid for document
      * types whose schema is `transferable`.
      *
@@ -231,11 +262,12 @@ internal object TransactionsNative {
         documentId: ByteArray,
         recipientId: ByteArray,
         signerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): String
 
     /**
      * Cast a masternode contested-resource vote and wait for the response.
-     * Bridges `dash_sdk_contested_resource_cast_vote` (Swift
+     * Bridges `dash_sdk_contested_resource_cast_vote_with_wait_result` (Swift
      * `SDK.castContestedResourceVote`).
      *
      * @param voteChoice `0` TowardsIdentity (requires [contenderIdentityId]),
@@ -260,12 +292,13 @@ internal object TransactionsNative {
         voterProTxHash: ByteArray,
         votingPrivateKey: ByteArray,
         networkOrd: Int,
-    )
+        wantWaitResult: Boolean,
+    ): String?
 
     /**
      * Cast a masternode contested-resource vote signed by [signerHandle] and
      * wait for the response. Bridges
-     * `dash_sdk_contested_resource_cast_vote_with_signer` (Swift
+     * `dash_sdk_contested_resource_cast_vote_with_signer_with_wait_result` (Swift
      * `SDK.castContestedResourceVote(..., votingAddress:, signer:)` in
      * `PlatformQueryExtensions.swift`). Rust builds the ECDSA_HASH160 voting
      * key from [votingAddress] and asks the signer to sign with it, so the
@@ -290,5 +323,6 @@ internal object TransactionsNative {
         voterProTxHash: ByteArray,
         votingAddress: ByteArray,
         signerHandle: Long,
-    )
+        wantWaitResult: Boolean,
+    ): String?
 }

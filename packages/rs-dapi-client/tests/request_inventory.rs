@@ -52,6 +52,8 @@ const ADDITIONS: &[(&str, Verdict)] = &[
     ("rpc getContractTeamActionSigners GetContractTeamActionSignersRequest", Verdict::Gate(14)),
     ("rpc getContractModerationActionCounts GetContractModerationActionCountsRequest", Verdict::Gate(14)),
     ("rpc getContractFeePots GetContractFeePotsRequest", Verdict::Gate(14)),
+    // Added in 5.2: protocol-15 nodes do not uniformly implement this method.
+    ("rpc getAssetLockOutpointInfo GetAssetLockOutpointInfoRequest", Verdict::Gate(16)),
     // Added in 5.1: a 5.0 node does not know the methods.
     ("rpc getYesNoVotePollState GetYesNoVotePollStateRequest", Verdict::Gate(15)),
     ("rpc getMasternodeYesNoVote GetMasternodeYesNoVoteRequest", Verdict::Gate(15)),
@@ -59,6 +61,9 @@ const ADDITIONS: &[(&str, Verdict)] = &[
     ("rpc getEmergencySwitches GetEmergencySwitchesRequest", Verdict::Gate(16)),
     ("rpc getEmergencySwitchFlips GetEmergencySwitchFlipsRequest", Verdict::Gate(16)),
     ("rpc getAddressesPublicKeys GetAddressesPublicKeysRequest", Verdict::Gate(16)),
+    ("rpc getContractFeeShareHolding GetContractFeeShareHoldingRequest", Verdict::Gate(16)),
+    ("rpc getContractFeeShareHolders GetContractFeeShareHoldersRequest", Verdict::Gate(16)),
+    ("rpc getContractFeeShareOffers GetContractFeeShareOffersRequest", Verdict::Gate(16)),
     ("rpc getPrivateDocumentEntries GetPrivateDocumentEntriesRequest", Verdict::Gate(15)),
     // Added in 5.2 inside a method 5.1 added: request V1 names a bucket, and a node before
     // protocol 16 refuses it as a version it does not take, which gets it banned.
@@ -131,7 +136,7 @@ const ADDITIONS: &[(&str, Verdict)] = &[
     ),
     // Added in 5.2: a 5.1 node does not know the method.
     (
-        "rpc subscribeToStateTransitions SubscribeToStateTransitionsRequest",
+        "rpc subscribeToEvents SubscribeToEventsRequest",
         Verdict::Gate(16),
     ),
     // Added in 5.2: the identity requests that say which keys they want, and the keys
@@ -157,6 +162,8 @@ const ADDITIONS: &[(&str, Verdict)] = &[
         "field WaitForStateTransitionResultRequest.WaitForStateTransitionResultRequestV0.prove_state_before_block = 4 bool",
         Verdict::NoGate("a node that drops it answers with a proof of current state and no state_before_block, which the result allows"),
     ),
+    // A 5.1 gateway drops the witness and forwards the transaction alone.
+    ("field BroadcastStateTransitionRequest.witness = 2 bytes", Verdict::Gate(16)),
     // Added in 5.2: version 1 wait carries multi-item batch proofs and item-level refusals.
     // A node before protocol 16 refuses V1, which gets it banned.
     (
@@ -212,6 +219,7 @@ requests!(
     GetDataContractRequest,
     GetDataContractHistoryRequest,
     GetDataContractsLatestVersionsRequest,
+    GetAssetLockOutpointInfoRequest,
     GetDataContractsRequest,
     GetDataContractsByRangeRequest,
     GetContractGroupInfoRequest,
@@ -224,6 +232,9 @@ requests!(
     GetContractTeamActionSignersRequest,
     GetContractModerationActionCountsRequest,
     GetContractFeePotsRequest,
+    GetContractFeeShareHoldingRequest,
+    GetContractFeeShareHoldersRequest,
+    GetContractFeeShareOffersRequest,
     GetDocumentHistoryRequest,
     GetDocumentsRequest,
     GetIdentityByPublicKeyHashRequest,
@@ -279,7 +290,7 @@ requests!(
     GetShieldedPoolStateRequest,
     GetShieldedNotesCountRequest,
     GetShieldedNullifiersRequest,
-    SubscribeToStateTransitionsRequest,
+    SubscribeToEventsRequest,
 );
 
 // ---------------------------------------------------------------------------------------

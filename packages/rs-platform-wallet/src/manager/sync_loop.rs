@@ -8,11 +8,75 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use dash_async::{ThreadRegistry, WorkerConfig};
 use tokio::sync::Notify;
+use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
 
 use crate::manager::{
     coordinator_worker_config, drain_pass, QuiesceGate, QuiesceGuard, SyncSlotGuard, WalletWorker,
     LATCHED_RETRY_INTERVAL,
 };
+
+macro_rules! sync_controls {
+    () => {
+        /// Set the polling interval. Clamped to a minimum of 1s.
+        ///
+        /// The running loop picks this up on its next sleep.
+        pub fn set_interval(&self, interval: Duration) {
+            self.sync.set_interval(interval);
+        }
+
+        /// Current polling interval.
+        pub fn interval(&self) -> Duration {
+            self.sync.interval()
+        }
+
+        /// Whether the background loop is currently running.
+        pub fn is_running(&self) -> bool {
+            self.sync.is_running()
+        }
+
+        /// Whether a sync pass is in flight right now.
+        pub fn is_syncing(&self) -> bool {
+            self.sync.is_syncing()
+        }
+
+        /// Unix seconds of the last completed pass, or `None` if no pass
+        /// has ever completed.
+        pub fn last_sync_unix_seconds(&self) -> Option<u64> {
+            self.sync.last_sync_unix_seconds()
+        }
+
+        /// Cancel the background loop **and wait for any in-flight sync pass to fully drain** before
+        /// returning — a real quiescence barrier, unlike cancel-only [`stop`](Self::stop).
+        #[must_use = "a false return means the pass did NOT drain; the caller must fail closed"]
+        pub async fn quiesce(&self) -> bool {
+            self.quiesce_within(COORDINATOR_DRAIN_BUDGET).await
+        }
+
+        pub(crate) async fn quiesce_within(&self, budget: Duration) -> bool {
+            self.quiesce_held_within(budget).await.is_some()
+        }
+
+        #[cfg(test)]
+        pub(crate) fn wedge_sync_slot_for_test(&self) -> bool {
+            self.sync.wedge_slot_for_test()
+        }
+
+        #[cfg(test)]
+        pub(crate) fn release_sync_slot_for_test(&self) {
+            self.sync.release_slot_for_test();
+        }
+
+        #[cfg(test)]
+        pub(crate) fn sync_admission_closed(&self) -> bool {
+            self.sync.admission_closed()
+        }
+    };
+}
+pub(super) use sync_controls;
+
+/// How often a pass that waits on the network looks whether a drain waits for it.
+const DRAIN_CHECK_INTERVAL: Duration = Duration::from_millis(50);
 
 pub(crate) const STREAMED_SYNC_INTERVAL: Duration = Duration::from_secs(120);
 
@@ -25,13 +89,41 @@ const PASSES_PER_WAKE: u8 = 2;
 #[derive(Default)]
 pub(crate) struct StreamTrigger {
     wake: Notify,
+    /// Whether a wake since the loop last looked asked for a whole pass.
+    whole: AtomicBool,
+    /// Whether one asked for what is due.
+    due: AtomicBool,
     streamed: AtomicBool,
     on_loop_start: OnceLock<Box<dyn Fn() + Send + Sync>>,
 }
 
 impl StreamTrigger {
+    /// Run a whole pass now.
     pub(crate) fn wake(&self) {
+        self.whole.store(true, Ordering::Release);
         self.wake.notify_one();
+    }
+
+    /// Run only [`SyncCoordinator::due_pass`]: the caller has marked what is due.
+    pub(crate) fn wake_for_due(&self) {
+        self.due.store(true, Ordering::Release);
+        self.wake.notify_one();
+    }
+
+    /// What the wakes since the last call asked for, as `Some(whole)`: a whole pass does the
+    /// due work too, so it stands for both.
+    fn take_asked(&self) -> Option<bool> {
+        let due = self.due.swap(false, Ordering::AcqRel);
+        let whole = self.whole.swap(false, Ordering::AcqRel);
+        (whole || due).then_some(whole)
+    }
+
+    /// Test-only: the wake that is waiting for the loop, as `Some(whole)`, taken.
+    #[cfg(test)]
+    pub(crate) fn take_wake_for_test(&self) -> Option<bool> {
+        use futures::FutureExt;
+        self.wake.notified().now_or_never();
+        self.take_asked()
     }
 
     pub(crate) fn set_streamed(&self, streamed: bool) -> bool {
@@ -125,6 +217,11 @@ impl SyncLoop {
         Duration::from_secs(self.interval_secs.load(Ordering::Acquire))
     }
 
+    /// Whether `worker`, another worker of the same registry, is running.
+    pub(crate) fn worker_is_running(&self, worker: WalletWorker) -> bool {
+        self.registry.is_running(worker)
+    }
+
     pub(crate) fn is_running(&self) -> bool {
         self.registry.is_running(self.worker)
     }
@@ -145,13 +242,7 @@ impl SyncLoop {
     }
 
     pub(crate) fn admit(&self) -> Admission<'_> {
-        // A drained timeout latch is cleared here as well as in
-        // `start_sync_loop`: with no loop running, a one-shot pass after a
-        // timed-out drain would otherwise bail on the stale latch until
-        // something restarted the loop. Safe before the CAS — a false
-        // `is_syncing` means no pass is in flight — and the gate check
-        // after the CAS still honors a live hold or the seal.
-        self.gate.reopen_if_drained(&self.is_syncing);
+        let mut gate = self.gate.lock();
         if self
             .is_syncing
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
@@ -161,10 +252,8 @@ impl SyncLoop {
         }
         let slot = SyncSlotGuard(&self.is_syncing);
 
-        // A drain may have closed the gate between our CAS and here; if
-        // so, release the slot and bail without running a pass so the
-        // drain can complete and its caller gets a true barrier.
-        if self.gate.is_closed() {
+        gate.latched = false;
+        if gate.should_close() {
             return Admission::Closed;
         }
         Admission::Admitted(PassPermit { _slot: slot })
@@ -180,6 +269,14 @@ impl SyncLoop {
 
     pub(crate) fn admission_closed(&self) -> bool {
         self.gate.is_closed()
+    }
+
+    /// Resolve once a drain waits for the pass in flight. A drain waits for less time than an
+    /// unreachable network takes to fail, so a pass that waits on the network races this.
+    pub(crate) async fn drain_begins(&self) {
+        while !self.admission_closed() {
+            tokio::time::sleep(DRAIN_CHECK_INTERVAL).await;
+        }
     }
 
     pub(crate) fn latch_admission_closed(&self) {
@@ -212,11 +309,16 @@ impl SyncLoop {
     /// [`drain`](Self::drain) that **seals** the gate: admission never reopens on this coordinator
     /// instance. Returns whether the pass drained.
     pub(crate) async fn drain_sealed(&self, stop: impl FnOnce(), budget: Duration) -> bool {
-        let guard = self.drain(stop, budget).await;
-        let drained = guard.is_some();
         self.seal_admission();
-        drop(guard);
-        drained
+        self.drain(stop, budget).await.is_some()
+    }
+
+    /// Test-only: stop the loop and join its thread, leaving admission open. A drain alone waits
+    /// for a pass in flight, not for a thread that is about to start one.
+    #[cfg(test)]
+    pub(crate) async fn join_loop_for_test(&self) {
+        self.registry.quiesce(self.worker).await;
+        assert!(!self.is_syncing(), "no pass outlives the loop thread");
     }
 
     #[cfg(test)]
@@ -240,6 +342,13 @@ pub(crate) trait SyncCoordinator: Send + Sync + 'static {
     /// One pass at the background cadence; its result is discarded. The
     /// future is polled on the loop thread, so it need not be `Send`.
     fn background_pass(&self) -> impl Future<Output = ()>;
+
+    /// The pass a [`StreamTrigger::wake_for_due`] asks for: only what was marked as due, taking
+    /// its slot with [`SyncLoop::admit_sweep`] as a whole pass does. A whole pass must do this
+    /// work too. A coordinator with nothing to mark runs a whole pass.
+    fn due_pass(&self) -> impl Future<Output = ()> {
+        self.background_pass()
+    }
 }
 
 /// Start `this` coordinator's background loop. Idempotent — a no-op if the
@@ -258,51 +367,90 @@ pub(crate) fn start_sync_loop<C: SyncCoordinator>(
         stack_size,
         ..coordinator_worker_config()
     };
-    // A timed-out drain latched the gate; reopen it once the wedged pass
-    // has drained (now, or after each pass below).
-    if !sync.gate.reopen_if_drained(&sync.is_syncing) {
+    if !sync.gate.clear_latch_if_drained(&sync.is_syncing) {
         tracing::debug!(
             "{label} sync loop started behind a wedged pass; passes resume once it drains"
         );
     }
     registry.start_thread(worker, cfg, move |cancel| {
-        handle.block_on(async move {
-            let sync = this.sync_loop();
-            let mut owed: u8 = 0;
-            loop {
-                if cancel.is_cancelled() {
-                    break;
-                }
-
-                let swept = sync.sweeps.load(Ordering::Acquire);
-                this.background_pass().await;
-                if sync.sweeps.load(Ordering::Acquire) != swept {
-                    owed = owed.saturating_sub(1);
-                }
-
-                // The pass clears a drained latch itself before its slot CAS.
-                // Sample the latch AFTER the pass, so a latch raised or cleared
-                // while it ran is what picks the cadence: behind a still-wedged
-                // pass the call above bailed, so poll the slot briskly instead of
-                // sleeping a full interval and passes resume promptly once that
-                // pass drains.
-                let gate_open = sync.gate.reopen_if_drained(&sync.is_syncing);
-                let interval = if !gate_open {
-                    sync.interval().min(LATCHED_RETRY_INTERVAL)
-                } else if owed > 0 {
-                    sync.interval().min(STREAM_FOLLOW_UP_DELAY)
-                } else {
-                    sync.pace()
-                };
-                tokio::select! {
-                    _ = tokio::time::sleep(interval) => {}
-                    _ = sync.trigger.wake.notified() => owed = PASSES_PER_WAKE,
-                    _ = cancel.cancelled() => break,
-                }
-            }
-        });
+        handle.block_on(run_sync_loop(this.as_ref(), &cancel));
     });
     started.sync_loop().trigger.loop_started();
+}
+
+/// The loop itself: a whole pass at the start, at every [`SyncLoop::pace`] and on a
+/// [`StreamTrigger::wake`], and a [`SyncCoordinator::due_pass`] on a
+/// [`StreamTrigger::wake_for_due`]. Either wake is owed [`PASSES_PER_WAKE`] passes.
+///
+/// A pass a wake asked for keeps [`STREAM_FOLLOW_UP_DELAY`] from the one before it that a wake
+/// asked for: the second of a wake's two passes, and the pass of a wake that comes sooner than
+/// that. So wakes that come faster share a pass, and what is woken often still rests between
+/// its passes. A due pass does not move the next timed pass.
+async fn run_sync_loop<C: SyncCoordinator>(this: &C, cancel: &CancellationToken) {
+    let sync = this.sync_loop();
+    let mut owed_whole: u8 = 0;
+    let mut owed_due: u8 = 0;
+    let mut whole = true;
+    let mut last_whole = Instant::now();
+    // When the last pass a wake asked for ended.
+    let mut last_woken: Option<Instant> = None;
+    loop {
+        if cancel.is_cancelled() {
+            return;
+        }
+
+        let woken = owed_whole > 0 || owed_due > 0;
+        let swept = sync.sweeps.load(Ordering::Acquire);
+        if whole {
+            this.background_pass().await;
+        } else {
+            this.due_pass().await;
+        }
+        let pass_done = Instant::now();
+        if whole {
+            last_whole = pass_done;
+        }
+        if woken {
+            last_woken = Some(pass_done);
+        }
+        if sync.sweeps.load(Ordering::Acquire) != swept {
+            // A whole pass does the due work too.
+            owed_due = owed_due.saturating_sub(1);
+            if whole {
+                owed_whole = owed_whole.saturating_sub(1);
+            }
+        }
+
+        let latch_clear = sync.gate.clear_latch_if_drained(&sync.is_syncing);
+        whole = loop {
+            let rested = last_woken.map_or(pass_done, |at| {
+                at + sync.interval().min(STREAM_FOLLOW_UP_DELAY)
+            });
+            let timer = last_whole + sync.pace();
+            let (at, next_is_whole) = if !latch_clear {
+                (
+                    pass_done + sync.interval().min(LATCHED_RETRY_INTERVAL),
+                    true,
+                )
+            } else if owed_whole > 0 {
+                (rested.min(timer), true)
+            } else if owed_due > 0 && rested < timer {
+                (rested, false)
+            } else {
+                (timer, true)
+            };
+            tokio::select! {
+                _ = tokio::time::sleep_until(at) => break next_is_whole,
+                _ = sync.trigger.wake.notified() => match sync.trigger.take_asked() {
+                    Some(true) => owed_whole = PASSES_PER_WAKE,
+                    Some(false) => owed_due = PASSES_PER_WAKE,
+                    // A wake an earlier look already took.
+                    None => {}
+                },
+                _ = cancel.cancelled() => return,
+            }
+        };
+    }
 }
 
 #[cfg(test)]

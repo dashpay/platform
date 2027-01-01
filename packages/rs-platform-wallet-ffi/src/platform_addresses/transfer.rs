@@ -4,7 +4,6 @@ use std::collections::BTreeMap;
 
 use dpp::address_funds::PlatformAddress;
 use dpp::fee::Credits;
-use platform_wallet::panicked_payment_class;
 use platform_wallet::wallet::platform_addresses::InputSelection;
 
 use crate::check_ptr;
@@ -17,6 +16,10 @@ use rs_sdk_ffi::{MnemonicResolverHandle, SignerHandle, VTableSigner};
 
 use super::parse_input_selection;
 use crate::runtime::{block_on_worker, ensure_not_on_runtime};
+use crate::wait_result::{guarded_write, keep, WritePanic};
+use rs_sdk_ffi::wait_result::WaitEvidence;
+use std::os::raw::c_char;
+use std::ptr;
 
 /// Transfer credits between platform addresses.
 ///
@@ -33,6 +36,43 @@ use crate::runtime::{block_on_worker, ensure_not_on_runtime};
 /// this entry point then pays to no accepted address. Use
 /// [`platform_address_wallet_transfer_typed`], whose outputs carry an
 /// address of any type; it also serves P2PKH outputs before 16.
+///
+/// The transfer is a pending operation of the wallet
+/// (`platform_wallet_manager_pending_operations`): its signed bytes are
+/// kept before they are first sent, the same bytes are sent again after a
+/// restart, and the host hears through `on_pending_operation_resolved_fn`
+/// when its outcome is proved. While its outcome is not known it holds its
+/// account, against another transfer, and the addresses it takes from,
+/// against every spend of the wallet. So besides its own errors a transfer
+/// answers:
+///
+/// - `ErrorPendingOperationInProgress` (101): an earlier transfer from this
+///   account, or an earlier spend from one of the named inputs, was sent and
+///   its outcome is not known yet. With `Auto` inputs an earlier spend from
+///   any address of the account counts, so that the same payment made again
+///   does not go out from other addresses. Nothing was signed.
+/// - `ErrorEarlierOperationExecuted` (102): an earlier transfer from this
+///   account turns out to have executed. Nothing was signed; calling again
+///   transfers again.
+/// - `ErrorPendingOperationStore` (103): the operation could not be
+///   recorded, so nothing was sent.
+/// - `ErrorUnknown` (99), classed as not sent and not retryable, with a
+///   message that says to check the balance: an earlier transfer from this
+///   account was closed by this call with nothing to show whether it
+///   executed. Nothing was signed. The refusal is made once; calling again
+///   transfers.
+///
+/// An error whose delivery class is "maybe sent" usually leaves the
+/// operation open, a node's own refusal included: the host must not transfer
+/// again on its own, and a second call is refused with 101 until the first
+/// is resolved. The class does not say whether the record is open; the
+/// pending-operations list does.
+///
+/// On success `out_changeset` is empty when the result of the transfer
+/// brought no balances and a proved block that holds its own transition
+/// showed that it executed (`proved_by_later_read` in the evidence of the
+/// `_with_wait_result` form: nothing else shows this write executed).
+/// The wallet's own balances are then right, or become so with the next sync.
 ///
 /// Free result with `platform_address_wallet_free_changeset`.
 #[no_mangle]
@@ -52,6 +92,110 @@ pub unsafe extern "C" fn platform_address_wallet_transfer(
     signer_address_handle: *mut SignerHandle,
     out_changeset: *mut PlatformAddressChangeSetFFI,
 ) -> PlatformWalletFFIResult {
+    guarded_write(
+        TRANSFER_OPERATION,
+        WritePanic::maybe_sent(TRANSFER_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            transfer_to_p2pkh_outputs(
+                handle,
+                account_index,
+                input_type,
+                explicit_inputs,
+                explicit_inputs_count,
+                nonce_inputs,
+                nonce_inputs_count,
+                outputs,
+                outputs_count,
+                fee_strategy,
+                fee_strategy_count,
+                signer_address_handle,
+                out_changeset,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_address_wallet_transfer`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// Where the write's wait returned no verified result, its step carries no wait and
+/// `proved_by_later_read`: only a proved block that holds the write's own transition, with
+/// result code 0, shows that it executed, so the read pins this call's transition.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_address_wallet_transfer_with_wait_result(
+    handle: Handle,
+    account_index: u32,
+    input_type: InputSelectionType,
+    explicit_inputs: *const ExplicitInputFFI,
+    explicit_inputs_count: usize,
+    nonce_inputs: *const ExplicitInputWithNonceFFI,
+    nonce_inputs_count: usize,
+    outputs: *const AddressBalanceEntryFFI,
+    outputs_count: usize,
+    fee_strategy: *const FeeStrategyStepFFI,
+    fee_strategy_count: usize,
+    signer_address_handle: *mut SignerHandle,
+    out_changeset: *mut PlatformAddressChangeSetFFI,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        TRANSFER_OPERATION,
+        WritePanic::maybe_sent(TRANSFER_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            transfer_to_p2pkh_outputs(
+                handle,
+                account_index,
+                input_type,
+                explicit_inputs,
+                explicit_inputs_count,
+                nonce_inputs,
+                nonce_inputs_count,
+                outputs,
+                outputs_count,
+                fee_strategy,
+                fee_strategy_count,
+                signer_address_handle,
+                out_changeset,
+                evidence,
+            )
+        },
+    )
+}
+
+/// Body of
+/// [`platform_address_wallet_transfer`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`.
+///
+/// # Safety
+/// The contract of the exports that call it.
+#[allow(clippy::too_many_arguments)]
+unsafe fn transfer_to_p2pkh_outputs(
+    handle: Handle,
+    account_index: u32,
+    input_type: InputSelectionType,
+    explicit_inputs: *const ExplicitInputFFI,
+    explicit_inputs_count: usize,
+    nonce_inputs: *const ExplicitInputWithNonceFFI,
+    nonce_inputs_count: usize,
+    outputs: *const AddressBalanceEntryFFI,
+    outputs_count: usize,
+    fee_strategy: *const FeeStrategyStepFFI,
+    fee_strategy_count: usize,
+    signer_address_handle: *mut SignerHandle,
+    out_changeset: *mut PlatformAddressChangeSetFFI,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
     transfer(
         handle,
         account_index,
@@ -69,7 +213,9 @@ pub unsafe extern "C" fn platform_address_wallet_transfer(
         fee_strategy_count,
         signer_address_handle,
         None,
+        None,
         out_changeset,
+        evidence,
     )
 }
 
@@ -84,10 +230,18 @@ pub unsafe extern "C" fn platform_address_wallet_transfer(
 /// selected or signed. Whether an address of the decoded type may be
 /// credited is the wallet's and the protocol's decision: from protocol
 /// version 16 a P2PKH or P2SH output is refused with consensus error 10830.
+/// Below it a P2PQKH or P2PQSH output is refused before anything is asked
+/// or built, with `payment_delivery` `NotSent`:
+/// `ErrorProtocolVersionNotActive` (70) when the network does not have the
+/// address types yet, and `ErrorSdkPinnedBelowProtocolVersion` (75) when
+/// this SDK is pinned below them.
 ///
 /// The inputs are spent as on [`platform_address_wallet_transfer`]: from
 /// P2PKH addresses only. To spend from the wallet's own P2PQKH addresses use
 /// [`platform_address_wallet_transfer_typed_with_mnemonic_resolver`].
+///
+/// It is a pending operation of the wallet, and answers for it, as
+/// [`platform_address_wallet_transfer`] does.
 ///
 /// Free result with `platform_address_wallet_free_changeset`.
 ///
@@ -115,6 +269,110 @@ pub unsafe extern "C" fn platform_address_wallet_transfer_typed(
     signer_address_handle: *mut SignerHandle,
     out_changeset: *mut PlatformAddressChangeSetFFI,
 ) -> PlatformWalletFFIResult {
+    guarded_write(
+        TRANSFER_OPERATION,
+        WritePanic::maybe_sent(TRANSFER_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            transfer_to_typed_outputs(
+                handle,
+                account_index,
+                input_type,
+                explicit_inputs,
+                explicit_inputs_count,
+                nonce_inputs,
+                nonce_inputs_count,
+                outputs,
+                outputs_count,
+                fee_strategy,
+                fee_strategy_count,
+                signer_address_handle,
+                out_changeset,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_address_wallet_transfer_typed`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// Where the write's wait returned no verified result, its step carries no wait and
+/// `proved_by_later_read`: only a proved block that holds the write's own transition, with
+/// result code 0, shows that it executed, so the read pins this call's transition.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_address_wallet_transfer_typed_with_wait_result(
+    handle: Handle,
+    account_index: u32,
+    input_type: InputSelectionType,
+    explicit_inputs: *const ExplicitInputFFI,
+    explicit_inputs_count: usize,
+    nonce_inputs: *const ExplicitInputWithNonceFFI,
+    nonce_inputs_count: usize,
+    outputs: *const PlatformAddressDestinationCreditFFI,
+    outputs_count: usize,
+    fee_strategy: *const FeeStrategyStepFFI,
+    fee_strategy_count: usize,
+    signer_address_handle: *mut SignerHandle,
+    out_changeset: *mut PlatformAddressChangeSetFFI,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        TRANSFER_OPERATION,
+        WritePanic::maybe_sent(TRANSFER_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            transfer_to_typed_outputs(
+                handle,
+                account_index,
+                input_type,
+                explicit_inputs,
+                explicit_inputs_count,
+                nonce_inputs,
+                nonce_inputs_count,
+                outputs,
+                outputs_count,
+                fee_strategy,
+                fee_strategy_count,
+                signer_address_handle,
+                out_changeset,
+                evidence,
+            )
+        },
+    )
+}
+
+/// Body of
+/// [`platform_address_wallet_transfer_typed`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`.
+///
+/// # Safety
+/// The contract of the exports that call it.
+#[allow(clippy::too_many_arguments)]
+unsafe fn transfer_to_typed_outputs(
+    handle: Handle,
+    account_index: u32,
+    input_type: InputSelectionType,
+    explicit_inputs: *const ExplicitInputFFI,
+    explicit_inputs_count: usize,
+    nonce_inputs: *const ExplicitInputWithNonceFFI,
+    nonce_inputs_count: usize,
+    outputs: *const PlatformAddressDestinationCreditFFI,
+    outputs_count: usize,
+    fee_strategy: *const FeeStrategyStepFFI,
+    fee_strategy_count: usize,
+    signer_address_handle: *mut SignerHandle,
+    out_changeset: *mut PlatformAddressChangeSetFFI,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
     transfer(
         handle,
         account_index,
@@ -132,7 +390,9 @@ pub unsafe extern "C" fn platform_address_wallet_transfer_typed(
         fee_strategy_count,
         signer_address_handle,
         None,
+        None,
         out_changeset,
+        evidence,
     )
 }
 
@@ -172,17 +432,21 @@ pub unsafe extern "C" fn platform_address_wallet_transfer_typed(
 /// On success `out_changeset` lists the wallet's P2PKH addresses the
 /// transfer changed, as on the other transfer exports, and is empty when it
 /// changed none. It never lists a P2PQKH address, which does not fit its
-/// rows. The wallet has recorded the new balances and nonces of its P2PQKH
-/// addresses by then: read them with
+/// rows: read the new balances and nonces of those with
 /// `platform_address_wallet_p2pqkh_addresses` (no network call, no seed)
-/// after every transfer through this export.
+/// after every transfer through this export. The wallet has recorded them by
+/// then, unless the node asked for them was behind the block that holds the
+/// transfer: they are recorded later, and the pending operation stays open
+/// until they are.
 ///
 /// Refused with nothing sent, and `payment_delivery` `NotSent`, when
 /// `explicit_inputs` names a P2PQKH address the wallet does not hold or the
 /// network does not have the address type for, when the mnemonic is not this
 /// wallet's, and when the wallet was removed before the transfer was sent:
 /// before the call, while the mnemonic was read or while the host signed. A
-/// removal after the last signature waits for the transfer to finish. A
+/// removal that comes during the send waits for the send, and not for its
+/// result. The transfer is a pending operation of the wallet, and answers for
+/// it, as [`platform_address_wallet_transfer`] does. A
 /// mnemonic that cannot be read stops the transfer as well, with `Unknown`,
 /// as every failure at this boundary. For a P2PQKH input where the address
 /// type is missing the code says why: `ErrorProtocolVersionNotActive` (70)
@@ -219,6 +483,106 @@ pub unsafe extern "C" fn platform_address_wallet_transfer_typed_with_mnemonic_re
     mnemonic_resolver_handle: *mut MnemonicResolverHandle,
     out_changeset: *mut PlatformAddressChangeSetFFI,
 ) -> PlatformWalletFFIResult {
+    guarded_write(
+        TRANSFER_OPERATION,
+        WritePanic::maybe_sent(TRANSFER_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            transfer_typed_with_resolver(
+                handle,
+                account_index,
+                input_type,
+                explicit_inputs,
+                explicit_inputs_count,
+                outputs,
+                outputs_count,
+                fee_strategy,
+                fee_strategy_count,
+                signer_address_handle,
+                mnemonic_resolver_handle,
+                out_changeset,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_address_wallet_transfer_typed_with_mnemonic_resolver`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// Where the write's wait returned no verified result, its step carries no wait and
+/// `proved_by_later_read`: only a proved block that holds the write's own transition, with
+/// result code 0, shows that it executed, so the read pins this call's transition.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_address_wallet_transfer_typed_with_mnemonic_resolver_with_wait_result(
+    handle: Handle,
+    account_index: u32,
+    input_type: InputSelectionType,
+    explicit_inputs: *const PlatformAddressDestinationCreditFFI,
+    explicit_inputs_count: usize,
+    outputs: *const PlatformAddressDestinationCreditFFI,
+    outputs_count: usize,
+    fee_strategy: *const FeeStrategyStepFFI,
+    fee_strategy_count: usize,
+    signer_address_handle: *mut SignerHandle,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    out_changeset: *mut PlatformAddressChangeSetFFI,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        TRANSFER_OPERATION,
+        WritePanic::maybe_sent(TRANSFER_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            transfer_typed_with_resolver(
+                handle,
+                account_index,
+                input_type,
+                explicit_inputs,
+                explicit_inputs_count,
+                outputs,
+                outputs_count,
+                fee_strategy,
+                fee_strategy_count,
+                signer_address_handle,
+                mnemonic_resolver_handle,
+                out_changeset,
+                evidence,
+            )
+        },
+    )
+}
+
+/// Body of
+/// [`platform_address_wallet_transfer_typed_with_mnemonic_resolver`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`.
+///
+/// # Safety
+/// The contract of the exports that call it.
+#[allow(clippy::too_many_arguments)]
+unsafe fn transfer_typed_with_resolver(
+    handle: Handle,
+    account_index: u32,
+    input_type: InputSelectionType,
+    explicit_inputs: *const PlatformAddressDestinationCreditFFI,
+    explicit_inputs_count: usize,
+    outputs: *const PlatformAddressDestinationCreditFFI,
+    outputs_count: usize,
+    fee_strategy: *const FeeStrategyStepFFI,
+    fee_strategy_count: usize,
+    signer_address_handle: *mut SignerHandle,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    out_changeset: *mut PlatformAddressChangeSetFFI,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
     check_ptr!(out_changeset);
     *out_changeset = PlatformAddressChangeSetFFI::empty();
     check_ptr!(mnemonic_resolver_handle);
@@ -234,47 +598,43 @@ pub unsafe extern "C" fn platform_address_wallet_transfer_typed_with_mnemonic_re
             "this transfer fetches the nonces of its inputs: use Explicit or Auto",
         )),
     };
-    // `block_on_worker` re-raises a worker's panic here, inside the
-    // `extern "C"` frame, where it would abort the host.
-    catch_panic_to_code(
-        "platform address transfer",
-        PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed,
-        Some(panicked_payment_class()),
-        TRANSFER_PANIC_GUIDANCE,
-        || {
-            transfer(
-                handle,
-                account_index,
-                decode_inputs,
-                || {
-                    parse_destination_credits(outputs, outputs_count)
-                        .map_err(PlatformWalletFFIResult::from)
-                },
-                fee_strategy,
-                fee_strategy_count,
-                signer_address_handle,
-                Some(mnemonic_resolver_handle),
-                out_changeset,
-            )
-        },
+    transfer(
+        handle,
+        account_index,
+        decode_inputs,
+        || parse_destination_credits(outputs, outputs_count).map_err(PlatformWalletFFIResult::from),
+        fee_strategy,
+        fee_strategy_count,
+        signer_address_handle,
+        Some(mnemonic_resolver_handle),
+        None,
+        out_changeset,
+        evidence,
     )
 }
 
+/// What the transfer exports are called in a refusal and in the report of a
+/// panic: one name, for the guard at each export and for the body they share.
+pub(crate) const TRANSFER_OPERATION: &str = "platform address transfer";
+
 /// What a host does after a transfer panicked: the panic may have come after
 /// the broadcast.
-const TRANSFER_PANIC_GUIDANCE: &str = "The transfer may have been sent. Do not retry it: sync \
+pub(super) const TRANSFER_PANIC_GUIDANCE: &str =
+    "The transfer may have been sent. Do not retry it: sync \
      the platform addresses and check their balances first.";
 
-/// Body of the transfer exports; `decode_inputs` and `decode_outputs` marshal
+/// Body of the transfer exports, which keeps the evidence of the transfer's wait in
+/// `evidence`; `decode_inputs` and `decode_outputs` marshal
 /// the export's inputs and outputs into what the wallet takes. With a
 /// `mnemonic_resolver_handle` the transfer also signs for the `P2pqkh`
-/// addresses the wallet holds.
+/// addresses the wallet holds, and with `max_fee_credits` it is refused
+/// before anything is signed when it would keep more than that for its fee.
 ///
 /// # Safety
 /// As [`platform_address_wallet_transfer`], and a `mnemonic_resolver_handle`
 /// as on [`platform_address_wallet_transfer_typed_with_mnemonic_resolver`].
 #[allow(clippy::too_many_arguments)]
-unsafe fn transfer(
+pub(super) unsafe fn transfer(
     handle: Handle,
     account_index: u32,
     decode_inputs: impl FnOnce() -> Result<InputSelection, PlatformWalletFFIResult>,
@@ -283,7 +643,9 @@ unsafe fn transfer(
     fee_strategy_count: usize,
     signer_address_handle: *mut SignerHandle,
     mnemonic_resolver_handle: Option<*mut MnemonicResolverHandle>,
+    max_fee_credits: Option<Credits>,
     out_changeset: *mut PlatformAddressChangeSetFFI,
+    evidence: &mut WaitEvidence,
 ) -> PlatformWalletFFIResult {
     check_ptr!(out_changeset);
     // Sentinel first: output/input parsing, the wallet lookup, and the async
@@ -295,7 +657,7 @@ unsafe fn transfer(
     // Blocking on the runtime panics inside a Tokio context (a wallet
     // callback runs on it), and the panic cannot unwind through `extern "C"`:
     // refused before anything is decoded or signed, the changeset left empty.
-    if let Err(result) = ensure_not_on_runtime("platform address transfer") {
+    if let Err(result) = ensure_not_on_runtime(TRANSFER_OPERATION) {
         return result;
     }
 
@@ -317,19 +679,22 @@ unsafe fn transfer(
     let option = PLATFORM_ADDRESS_WALLET_STORAGE.with_item(handle, |wallet| wallet.clone());
     let wallet = unwrap_option_or_return!(option);
 
-    let signs_for_p2pqkh = mnemonic_resolver_handle.is_some();
-    let (input_selection, seed) = match mnemonic_resolver_handle {
-        None => (input_selection, None),
+    // The first step, before the seed question and the host's keychain are waited for: another
+    // transfer that is sent and settled meanwhile counts as an earlier one.
+    let begun = unwrap_result_or_return!(wallet.begin_transfer(
+        account_index,
+        input_selection,
+        output_map,
+        fee,
+        max_fee_credits,
+    ));
+
+    let (begun, seed) = match mnemonic_resolver_handle {
+        None => (begun, None),
         Some(resolver) => {
-            // Before the seed is read: a transfer that needs none, or is
-            // refused, leaves the host's keychain alone.
-            let asked = wallet.clone();
-            let (needed, input_selection) = block_on_worker(async move {
-                let needed = asked
-                    .transfer_needs_p2pqkh_seed(account_index, &input_selection)
-                    .await;
-                (needed, input_selection)
-            });
+            // Let the wallet refuse known invalid destinations before accessing the keychain.
+            let (needed, begun) =
+                block_on_worker(async move { (begun.needs_p2pqkh_seed().await, begun) });
             let seed = if unwrap_result_or_return!(needed) {
                 Some(unwrap_result_or_return!(resolve_seed_from_resolver(
                     resolver,
@@ -338,36 +703,15 @@ unsafe fn transfer(
             } else {
                 None
             };
-            (input_selection, seed)
+            (begun, seed)
         }
     };
     let signer_addr = signer_address_handle as usize;
     let result = block_on_worker(async move {
         let address_signer: &VTableSigner = unsafe { &*(signer_addr as *const VTableSigner) };
-        if signs_for_p2pqkh {
-            return wallet
-                .transfer_with_p2pqkh_seed(
-                    account_index,
-                    input_selection,
-                    output_map,
-                    fee,
-                    seed,
-                    address_signer,
-                )
-                .await;
-        }
-        wallet
-            .transfer(
-                account_index,
-                input_selection,
-                output_map,
-                fee,
-                None, // platform_version -> wallet SDK version
-                address_signer,
-            )
-            .await
+        begun.send_with_p2pqkh_seed(seed, address_signer).await
     });
-    let changeset = unwrap_result_or_return!(result);
+    let changeset = keep(evidence, unwrap_result_or_return!(result));
     *out_changeset = PlatformAddressChangeSetFFI::from(&changeset);
     PlatformWalletFFIResult::ok()
 }
@@ -377,17 +721,37 @@ mod tests {
     use super::*;
     use crate::runtime::runtime;
     use crate::test_fixtures::{
-        expect_balances, message, mock_sdk, noop_persister, p2pqkh_storing_persister, wallet_over,
+        assert_overtaken, expect_balances, message, mock_manager_over,
+        mock_sdk as unseeded_mock_sdk, noop_persister, p2pqkh_storing_persister, wallet_over,
         CountingResolver, HostSigner,
     };
     use dpp::version::PlatformVersion;
     use platform_wallet::test_support::TEST_PLATFORM_WALLET_MNEMONIC;
     use platform_wallet::wallet::platform_addresses::PlatformAddressWallet;
 
-    /// A platform-address wallet handle over a mock SDK whose account holds
-    /// no credits, and the call `transfer_typed` makes with `outputs`.
-    fn transfer_typed(outputs: &[PlatformAddressDestinationCreditFFI]) -> PlatformWalletFFIResult {
-        let manager = crate::test_fixtures::mock_manager();
+    /// A mock SDK on a network at protocol version `network`. A transfer asks
+    /// which version the network runs before it pays to an address, and a
+    /// mock SDK answers that only with a version a test gave it.
+    fn mock_sdk_on_network_at(network: u32) -> dash_sdk::Sdk {
+        let sdk = unseeded_mock_sdk();
+        sdk.mock_verified_protocol_version(network)
+            .expect("a mock SDK takes a verified version");
+        sdk
+    }
+
+    /// [`mock_sdk_on_network_at`] the latest protocol version.
+    fn mock_sdk() -> dash_sdk::Sdk {
+        mock_sdk_on_network_at(PlatformVersion::latest().protocol_version)
+    }
+
+    /// A platform-address wallet handle over a mock SDK, on a network at
+    /// protocol version `network`, whose account holds no credits, and the
+    /// call `transfer_typed` makes with `outputs`.
+    fn transfer_typed(
+        network: u32,
+        outputs: &[PlatformAddressDestinationCreditFFI],
+    ) -> PlatformWalletFFIResult {
+        let manager = mock_manager_over(mock_sdk_on_network_at(network), noop_persister());
         let wallet = runtime().block_on(async {
             manager
                 .create_wallet_from_seed_bytes(
@@ -439,15 +803,17 @@ mod tests {
     /// marshalling and reaches the wallet's transfer builder: its AUTO input
     /// selection, which takes the outputs, asks Platform for the account's
     /// balances (and the mock SDK, holding no expectation, fails that
-    /// request). A P2PKH destination reaches it too: refusing it from
-    /// protocol version 16 is the protocol's job, not the export's. A
-    /// malformed destination never gets that far: the export refuses it.
+    /// request). A P2PKH destination reaches it too, on a network that still
+    /// credits one: refusing it from protocol version 16 is the wallet's
+    /// job, with the protocol's rule, not the export's. A malformed
+    /// destination never gets that far: the export refuses it.
     #[test]
     fn should_hand_a_p2pqkh_destination_to_the_transfer_builder() {
+        let since = PlatformAddress::P2pqkh([0; 32]).initial_protocol_version();
         let p2pqkh = PlatformAddress::P2pqkh([0x33; 32]).to_bytes();
         let p2pkh = PlatformAddress::P2pkh([0x11; 20]).to_bytes();
-        for destination in [&p2pqkh, &p2pkh] {
-            let result = transfer_typed(&[output(destination)]);
+        for (network, destination) in [(since, &p2pqkh), (since - 1, &p2pkh)] {
+            let result = transfer_typed(network, &[output(destination)]);
             assert_ne!(
                 result.code,
                 PlatformWalletFFIResultCode::ErrorInvalidParameter
@@ -458,7 +824,7 @@ mod tests {
 
         let mut padded = p2pqkh.clone();
         padded.push(0);
-        let result = transfer_typed(&[output(&padded)]);
+        let result = transfer_typed(since, &[output(&padded)]);
         assert_eq!(
             result.code,
             PlatformWalletFFIResultCode::ErrorInvalidParameter
@@ -604,13 +970,18 @@ mod tests {
         result
     }
 
-    /// The mock SDK answers the nonce lookup and no broadcast, so a transfer
-    /// that was signed for every input fails at the broadcast.
-    fn assert_signed_and_broadcast(result: &PlatformWalletFFIResult) {
+    /// The mock SDK answers the nonce lookup, and neither the broadcast nor
+    /// the result wait, so a transfer that was signed for every input is sent
+    /// and its outcome stays unknown.
+    fn assert_signed_and_sent(result: &PlatformWalletFFIResult) {
         let message = message(result);
         assert!(
-            message.contains("BroadcastStateTransitionRequest"),
+            message.contains("WaitForStateTransitionResultRequest"),
             "{message}"
+        );
+        assert_eq!(
+            result.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::MaybeSent
         );
     }
 
@@ -628,9 +999,76 @@ mod tests {
         let signer = HostSigner::default();
         let resolver = CountingResolver::new(Some(TEST_PLATFORM_WALLET_MNEMONIC));
         let result = transfer_with_resolver(&wallet, Some(&[own, classical]), &signer, &resolver);
-        assert_signed_and_broadcast(&result);
+        assert_signed_and_sent(&result);
         assert_eq!(resolver.asked(), 1);
         assert_eq!(signer.asked(), vec![vec![0x11; 20]]);
+    }
+
+    /// While the outcome of a transfer is not known, the next one from the
+    /// account answers with the code of a pending operation, as not sent, and
+    /// the host is not asked to sign it.
+    #[test]
+    fn should_refuse_a_second_transfer_while_the_outcome_of_the_first_is_not_known() {
+        let sdk = mock_sdk();
+        let wallet = wallet_over(sdk.clone(), p2pqkh_storing_persister());
+        let classical = PlatformAddress::P2pkh([0x11; 20]);
+        let other = PlatformAddress::P2pkh([0x12; 20]);
+        for address in [classical, other] {
+            expect_balances(&sdk, &[(address, FUNDED)]);
+        }
+        let resolver = CountingResolver::new(None);
+        let sent = transfer_with_resolver(
+            &wallet,
+            Some(&[classical]),
+            &HostSigner::default(),
+            &resolver,
+        );
+        assert_signed_and_sent(&sent);
+
+        let signer = HostSigner::default();
+        let refused = transfer_with_resolver(&wallet, Some(&[other]), &signer, &resolver);
+
+        assert_eq!(
+            refused.code,
+            PlatformWalletFFIResultCode::ErrorPendingOperationInProgress,
+            "{}",
+            message(&refused)
+        );
+        assert_eq!(
+            refused.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::NotSent
+        );
+        assert!(signer.asked().is_empty());
+    }
+
+    /// Another transfer of the account is recorded, executes and is closed
+    /// while the host looks up the recovery phrase: this one was asked for
+    /// before, so it is told and not paid as well.
+    #[test]
+    fn should_refuse_a_transfer_overtaken_while_the_mnemonic_was_read() {
+        let sdk = mock_sdk();
+        let wallet = wallet_over(sdk.clone(), p2pqkh_storing_persister());
+        let own = wallet.p2pqkh_addresses()[2].address();
+        let classical = PlatformAddress::P2pkh([0x11; 20]);
+        expect_balances(&sdk, &[(classical, FUNDED), (own, FUNDED)]);
+        let other = wallet.clone();
+        let resolver =
+            CountingResolver::new(Some(TEST_PLATFORM_WALLET_MNEMONIC)).meanwhile(move || {
+                let begun = other
+                    .begin_transfer(
+                        0,
+                        InputSelection::Explicit([(classical, 1_000_000)].into()),
+                        [(PlatformAddress::P2pqkh([0x33; 32]), 1_000_000)].into(),
+                        unsafe { parse_fee_strategy(ptr::null(), 0) },
+                        None,
+                    )
+                    .expect("begun");
+                runtime().block_on(begun.execute_for_test());
+            });
+
+        let signer = HostSigner::default();
+        let refused = transfer_with_resolver(&wallet, Some(&[own, classical]), &signer, &resolver);
+        assert_overtaken(&refused, &signer, &resolver);
     }
 
     /// With the inputs left to the wallet, its `P2pqkh` addresses are
@@ -651,7 +1089,7 @@ mod tests {
         let signer = HostSigner::default();
         let resolver = CountingResolver::new(Some(TEST_PLATFORM_WALLET_MNEMONIC));
         let result = transfer_with_resolver(&wallet, None, &signer, &resolver);
-        assert_signed_and_broadcast(&result);
+        assert_signed_and_sent(&result);
         assert_eq!(resolver.asked(), 1);
         assert!(signer.asked().is_empty());
     }
@@ -670,7 +1108,7 @@ mod tests {
             let signer = HostSigner::default();
             let resolver = CountingResolver::new(None);
             let result = transfer_with_resolver(&wallet, Some(&[classical]), &signer, &resolver);
-            assert_signed_and_broadcast(&result);
+            assert_signed_and_sent(&result);
             assert_eq!(resolver.asked(), 0);
             assert_eq!(signer.asked(), vec![vec![0x11; 20]]);
         }
@@ -715,6 +1153,8 @@ mod tests {
             .with_version(PlatformVersion::get(since - 1).expect("the version before"))
             .build()
             .expect("mock sdk");
+        sdk.mock_verified_protocol_version(since - 1)
+            .expect("a mock SDK takes a verified version");
         let wallet = wallet_over(sdk, p2pqkh_storing_persister());
         assert!(!wallet.p2pqkh_addresses().is_empty());
 
@@ -770,6 +1210,88 @@ mod tests {
         assert_eq!(resolver.asked(), 0);
     }
 
+    /// A payment to a post-quantum address of either type, from inputs the
+    /// wallet chooses, is refused on a network that does not have the types
+    /// yet with the same code, and as not sent: the host may let the person
+    /// pay another address at once.
+    #[test]
+    fn should_say_nothing_was_sent_to_a_post_quantum_address_the_network_does_not_have() {
+        let since = PlatformAddress::P2pqkh([0; 32]).initial_protocol_version();
+        for destination in [
+            PlatformAddress::P2pqkh([0x33; 32]),
+            PlatformAddress::P2pqsh([0x33; 32]),
+        ] {
+            // Without proofs the mock does not ask for the version it was given.
+            let sdk = dash_sdk::SdkBuilder::new_mock()
+                .with_network(dashcore::Network::Testnet)
+                .with_proofs(false)
+                .build()
+                .expect("mock sdk");
+            sdk.mock_verified_protocol_version(since - 1)
+                .expect("a mock SDK takes a verified version");
+            let wallet = wallet_over(sdk, p2pqkh_storing_persister());
+
+            let signer = HostSigner::default();
+            let resolver = CountingResolver::new(None);
+            let refused = transfer_to_with_resolver(destination, &wallet, None, &signer, &resolver);
+            assert_eq!(
+                refused.code,
+                PlatformWalletFFIResultCode::ErrorProtocolVersionNotActive,
+                "{destination}"
+            );
+            assert_eq!(
+                refused.payment_delivery,
+                PlatformWalletFFIPaymentDelivery::NotSent,
+                "{destination}"
+            );
+            assert_eq!(resolver.asked(), 0);
+            assert!(signer.asked().is_empty());
+        }
+    }
+
+    #[test]
+    fn should_refuse_a_deprecated_output_before_reading_the_mnemonic_for_a_held_p2pqkh_input() {
+        let latest = PlatformVersion::latest();
+        let pinned = dash_sdk::SdkBuilder::new_mock()
+            .with_network(dashcore::Network::Testnet)
+            .with_version(latest)
+            .build()
+            .unwrap();
+        pinned
+            .mock_verified_protocol_version(latest.protocol_version)
+            .unwrap();
+        let cold = mock_sdk();
+        assert!(cold.protocol_version_number() < latest.protocol_version);
+        for sdk in [cold, pinned] {
+            let version = sdk.protocol_version_number();
+            let wallet = wallet_over(sdk, p2pqkh_storing_persister());
+            let own = [wallet.p2pqkh_addresses()[0].address()];
+            for destination in [
+                PlatformAddress::P2pkh([0x33; 20]),
+                PlatformAddress::P2sh([0x33; 20]),
+            ] {
+                for inputs in [Some(own.as_slice()), None] {
+                    let signer = HostSigner::default();
+                    let resolver = CountingResolver::new(None);
+                    let refused =
+                        transfer_to_with_resolver(destination, &wallet, inputs, &signer, &resolver);
+                    assert_eq!(
+                        resolver.asked(),
+                        0,
+                        "SDK {version}, {destination}: {}",
+                        message(&refused)
+                    );
+                    assert_eq!(refused.consensus_code, 10830);
+                    assert_eq!(
+                        refused.payment_delivery,
+                        PlatformWalletFFIPaymentDelivery::NotSent
+                    );
+                    assert!(signer.asked().is_empty());
+                }
+            }
+        }
+    }
+
     /// A mnemonic the host cannot give, and one of another wallet, stop the
     /// transfer before the input balances and nonces are fetched or anything
     /// is sent.
@@ -799,7 +1321,7 @@ mod tests {
     fn should_refuse_malformed_arguments_before_the_mnemonic_is_read() {
         let wallet = wallet_over(mock_sdk(), p2pqkh_storing_persister());
         let own = wallet.p2pqkh_addresses()[0].address().to_bytes();
-        let handle = PLATFORM_ADDRESS_WALLET_STORAGE.insert(wallet);
+        let handle = PLATFORM_ADDRESS_WALLET_STORAGE.insert(wallet.clone());
         let host = HostSigner::default();
         let signer = host.handle();
         let counting = CountingResolver::new(Some(TEST_PLATFORM_WALLET_MNEMONIC));

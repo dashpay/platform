@@ -1,5 +1,6 @@
 package org.dashfoundation.example.ui.dashpay
 
+import android.util.Log
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -14,16 +15,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -32,6 +29,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -43,18 +41,36 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
+import java.text.DateFormat
+import java.util.Date
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import org.dashfoundation.dashsdk.Network
 import org.dashfoundation.dashsdk.persistence.entities.DashpayPaymentEntity
 import org.dashfoundation.dashsdk.tokens.ContactInfoPublishOutcome
+import org.dashfoundation.dashsdk.wallet.LatestContactRequest
+import org.dashfoundation.dashsdk.wallet.ReceivedShieldedPayment
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.di.LocalAppState
 import org.dashfoundation.example.navigation.DashPaySendShieldedTip
+import org.dashfoundation.example.navigation.SendTransaction
 import org.dashfoundation.example.ui.components.FormSection
+import org.dashfoundation.example.ui.components.GatedBottomSheet
 import org.dashfoundation.example.ui.components.LabeledContent
+import org.dashfoundation.example.ui.components.LocalFieldEditor
+import org.dashfoundation.example.ui.components.ScreenLeftEffect
 import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
+import org.dashfoundation.example.ui.shielded.ContactPayment
+import org.dashfoundation.example.ui.shielded.NEEDS_OTHERS_NOTE
+import org.dashfoundation.example.ui.shielded.ReceivedPaymentsRead
+import org.dashfoundation.example.ui.shielded.SENT_PRIVATELY_NOTE
+import org.dashfoundation.example.ui.shielded.contactPayments
+import org.dashfoundation.example.ui.shielded.rememberReceivedPayments
 import org.dashfoundation.example.ui.theme.appStatusColors
+import org.dashfoundation.example.ui.wallet.formatCreditsExact
 import org.dashfoundation.example.util.Base58
 import org.dashfoundation.example.util.formatDuffs
 import org.dashfoundation.example.util.hexToBytes
@@ -63,10 +79,14 @@ import org.dashfoundation.example.util.toHex
 /**
  * One contact's detail — port of `ContactDetailView.swift`: profile header,
  * Send Dash (via [SendDashPayPaymentSheet]), Room-driven payment history
- * (refreshed through the durable `refreshDashPayPayments` path), and the
+ * (Rust stores it again for `refreshDashPayPayments`), and the
  * device-synced alias / note / hide controls backed by
  * `dashpay.setContactInfo` — surfacing the DIP-15 deferred / watch-only
  * publish outcomes as notices.
+ *
+ * A contact this identity's request went to through a key exchange can be given
+ * a new shielded address ([KeyExchangeRotationSection]), and one whose latest
+ * request carries a private address can be paid there ([PayPrivatelySection]).
  *
  * Below the header, the contact's last known payment addresses from its
  * cached profile row (`DashPayPublishedPaymentAddressesSection`, hidden when
@@ -120,7 +140,6 @@ fun ContactDetailScreen(
     val payments by remember(idBytes, contactBytes) {
         container.database.dashpayDao().observePayments(idBytes, contactBytes)
     }.collectAsStateWithLifecycle(emptyList())
-    val sortedPayments = remember(payments) { payments.sortedByDescending { it.createdAt.time } }
 
     val channelBroken = pairRows.any { it.paymentChannelBroken }
     val localAlias = pairRows.firstNotNullOfOrNull { it.contactAlias }
@@ -202,7 +221,7 @@ fun ContactDetailScreen(
     // refreshPayments() no-ops until both `manager` and `walletId` are
     // non-null, and the Room identity emits null first (initialValue), so a
     // one-shot LaunchedEffect(Unit) runs the initial refresh too early, skips
-    // the durable refreshDashPayPayments load, and never retries once the
+    // the refreshDashPayPayments call, and never retries once the
     // wallet association arrives. Re-firing when they become available drives
     // the refresh at the right moment. (Keyed on `walletId != null` rather
     // than the ByteArray so an identity-row re-emit with the same wallet
@@ -213,6 +232,63 @@ fun ContactDetailScreen(
     val syncingFlow = remember(manager) { manager?.dashPaySyncIsSyncing ?: MutableStateFlow(false) }
     val isSyncing by syncingFlow.collectAsStateWithLifecycle(false)
     LaunchedEffect(isSyncing) { if (!isSyncing) refreshPayments() }
+
+    // How the wallet says that the requests between the two stand. What the page shows of the
+    // past keeps its last answer where a later question fails.
+    val contactWallet = remember(manager, walletId) {
+        walletId?.let { manager?.wallet(forWalletId = it) }
+    }
+    val pairKey = remember(identityIdHex, contactIdHex) { ContactRequestCoordinator.Key(identityIdHex, contactIdHex) }
+    val answers = rememberContactRequestAnswers(if (contactWallet == null) emptyList() else listOf(pairKey), manager) {
+        contactWallet
+    }
+    val latestKnown = answers.lastKnown(pairKey)
+    val sentThroughKeyExchange = latestKnown?.isSentThroughKeyExchange == true
+    ScreenLeftEffect(navController) { container.contactRequestCoordinator.leftContactPage(pairKey) }
+    val isShieldedBound by container.shieldedService.isBound.collectAsStateWithLifecycle()
+
+    // How the contact can be paid: whether its latest request came through a key
+    // exchange, and so gives no Core address, and whether it carries a private
+    // one. The wallet stores both. A newer request never gives a Core address
+    // either, but it can give another private one, so that one counts only once
+    // the requests were read since the start. Looked at again when a read or a sync
+    // ends, when a stored row changes and when the wallet's answer above does. While the wallet cannot say, the private
+    // payment is not offered, and the line of the Core one keeps the last answer.
+    val reads by container.contactRequestReads.state.collectAsStateWithLifecycle()
+    val requestsRead = identity?.let { reads.of(ContactRequestReads.Key.of(it)) } ?: ContactRequestReadState.NotRead
+    var payPrivately by remember(contactWallet, contactIdHex) { mutableStateOf<PayPrivatelyState?>(null) }
+    LaunchedEffect(contactWallet, contactIdHex, isSyncing, pairRows, requestsRead, isShieldedBound, latestKnown) {
+        val wallet = contactWallet ?: return@LaunchedEffect
+        try {
+            val latest = latestContactRequests(manager, wallet, idBytes, contactBytes)
+            payPrivately =
+                PayPrivatelyState.of(requestsRead, latest, wallet.dashpay.privateContact(idBytes, contactBytes))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("DashPay", "Could not read how a contact can be paid", e)
+        }
+    }
+    val nameInText = dashPayContactNameInText(
+        contactId = contactBytes,
+        alias = localAlias,
+        profileDisplayName = contactProfile?.displayName,
+        dpnsLabel = dpnsHint,
+    )
+
+    // The private payments, read again when a shielded sync ends or the contact
+    // requests, which tell whose address each was paid to, were read further
+    val shieldedSyncs by remember {
+        container.shieldedService.state.map { it.syncCountSinceLaunch }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = 0)
+    var privatePaymentReads by remember { mutableIntStateOf(0) }
+    val received = rememberReceivedPayments(
+        manager.takeIf { container.shieldedService.isAvailable }, walletId, identityIdHex,
+        shieldedSyncs, isSyncing, requestsRead, isShieldedBound, privatePaymentReads,
+    )
+    val allPayments = remember(payments, received, contactIdHex) {
+        contactPayments(payments, received.received, contactBytes)
+    }
 
     var paymentSending by remember { mutableStateOf(false) }
 
@@ -284,18 +360,11 @@ fun ContactDetailScreen(
 
             // Send
             FormSection {
-                ListItem(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable(enabled = !channelBroken) { showPaymentSheet = true }
-                        .testTag("dashpay.detail.sendDash"),
-                    leadingContent = { Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null) },
-                    headlineContent = {
-                        Text(
-                            "Send Dash",
-                            color = if (channelBroken) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
-                        )
-                    },
+                SendDashEntry(
+                    receivedThroughKeyExchange = latestKnown?.let { it.received == LatestContactRequest.KEY_EXCHANGE },
+                    payPrivately = payPrivately.takeIf { container.shieldedService.isAvailable },
+                    isEnabled = !channelBroken,
+                    onSend = { showPaymentSheet = true },
                 )
                 if (container.shieldedService.isAvailable) {
                     // The wallet refuses the tip if the contact's saved name
@@ -338,21 +407,67 @@ fun ContactDetailScreen(
                 }
                 if (channelBroken) {
                     Text(
-                        "Payment channel broken — ask the contact to send a new request",
+                        "Payment channel broken — ask the contact to send you another request: Add Contact, Send Request, and Send again if it was sent already",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.tertiary,
                     )
                 }
             }
 
+            if (contactWallet != null && container.shieldedService.isAvailable) {
+                PayPrivatelySection(
+                    payPrivately,
+                    onPay = {
+                        navController.navigate(
+                            SendTransaction(contactWallet.walletIdHex, identityIdHex, contactIdHex, nameInText),
+                        )
+                    },
+                    onRead = { scope.launch { identity?.let { container.refreshContactRequests(it, manager) } } },
+                )
+            }
+
+            // Another request through a key exchange follows one that went that
+            // way, so it is offered only then.
+            val hasSentRequest = pairRows.any { it.isOutgoing && it.contactIdentityId.contentEquals(contactBytes) }
+            val hasShielded = container.shieldedService.isAvailable
+            if (contactWallet != null && answers.showsRotation(pairKey, hasSentRequest, hasShielded)) {
+                KeyExchangeRotationSection(
+                    manager = manager!!,
+                    wallet = contactWallet,
+                    key = pairKey,
+                    contactName = nameInText,
+                    hasPrivateAddress = sentThroughKeyExchange,
+                    lastSentAt = lastPrivateAddressSentAt(pairRows, contactBytes, sentThroughKeyExchange),
+                    answers = answers,
+                    coordinator = container.contactRequestCoordinator,
+                    hasShielded = hasShielded,
+                    isSyncing = requestsRead == ContactRequestReadState.Reading,
+                    onSync = {
+                        identity?.let {
+                            scope.launch {
+                                container.settleContactRequests(
+                                    it,
+                                    manager,
+                                    listOf(pairKey),
+                                    ContactRequestCoordinator.Place.CONTACT_PAGE,
+                                )
+                            }
+                        }
+                    },
+                )
+            }
+
             // Payments
-            FormSection(title = "Payments (${sortedPayments.size})") {
+            FormSection(title = "Payments (${allPayments.size})") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.End,
                 ) {
                     IconButton(
-                        onClick = { refreshPayments() },
+                        onClick = {
+                            refreshPayments()
+                            privatePaymentReads++
+                        },
                         enabled = !isRefreshingPayments,
                         modifier = Modifier.testTag("dashpay.detail.refreshPayments"),
                     ) {
@@ -363,14 +478,31 @@ fun ContactDetailScreen(
                         }
                     }
                 }
-                if (sortedPayments.isEmpty()) {
-                    Text(
-                        if (isRefreshingPayments) "Loading payments…" else "No payments yet",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                if (allPayments.isEmpty()) {
+                    // Not said while a private one can be missing, which the note below says
+                    val isAll = !container.shieldedService.isAvailable || received.hasEveryPayment
+                    if (isRefreshingPayments || isAll) {
+                        Text(
+                            if (isRefreshingPayments) "Loading payments…" else "No payments yet",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 } else {
-                    sortedPayments.forEach { PaymentHistoryRow(it) }
+                    allPayments.forEach { payment ->
+                        when (payment) {
+                            is ContactPayment.Core -> PaymentHistoryRow(payment.payment)
+                            is ContactPayment.Private -> PrivatePaymentRow(payment.payment)
+                        }
+                    }
+                }
+                if (container.shieldedService.isAvailable) {
+                    PrivatePaymentsNotes(
+                        received,
+                        payPrivately,
+                        requestsRead,
+                        onRead = { scope.launch { identity?.let { container.refreshContactRequests(it, manager) } } },
+                    )
                 }
                 paymentsError?.let {
                     Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
@@ -425,11 +557,7 @@ fun ContactDetailScreen(
         // Block interactive dismissal (swipe / scrim / back) while a send is
         // in flight, so the sheet can't be torn down mid-broadcast (the send
         // itself is also NonCancellable — defense in depth).
-        val sheetState = rememberModalBottomSheetState(confirmValueChange = { !paymentSending })
-        ModalBottomSheet(
-            onDismissRequest = { if (!paymentSending) showPaymentSheet = false },
-            sheetState = sheetState,
-        ) {
+        GatedBottomSheet(busy = { paymentSending }, onDismiss = { showPaymentSheet = false }) {
             SendDashPayPaymentSheet(
                 manager = manager!!,
                 walletId = walletId!!,
@@ -506,6 +634,105 @@ private fun PaymentHistoryRow(payment: DashpayPaymentEntity) {
     }
 }
 
+/** A payment to the private address this contact was given. */
+@Composable
+internal fun PrivatePaymentRow(payment: ReceivedShieldedPayment) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp).testTag("dashpay.detail.privatePayment"),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                "Received privately",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+            )
+            Text(
+                payment.firstSeenMs?.let { "Seen ${DateFormat.getDateTimeInstance().format(Date(it))}" }
+                    ?: "Date not known",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (payment.needsOthersToSpend && !payment.isSpent) {
+                Text(
+                    NEEDS_OTHERS_NOTE,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("dashpay.detail.privatePayment.belowFee"),
+                )
+            }
+        }
+        Column(horizontalAlignment = Alignment.End) {
+            Text(
+                formatCreditsExact(payment.credits),
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+            // Not said of the others that they are not: a payment that is not settled may be spending one
+            if (payment.isSpent) {
+                Text(
+                    "Spent",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * What the list does not have: private payments not read yet or of a contact that is not known, with
+ * the read of the contact requests ([requests], [onRead]) that can tell, and those that were sent. The
+ * latter is said also while the contact's address was not read since the start: an earlier run can have
+ * paid it.
+ */
+@Composable
+internal fun PrivatePaymentsNotes(
+    received: ReceivedPaymentsRead,
+    payPrivately: PayPrivatelyState?,
+    requests: ContactRequestReadState,
+    onRead: () -> Unit,
+) {
+    received.busyText?.let {
+        Text(
+            it,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.testTag("dashpay.detail.privatePayments.busy"),
+        )
+    }
+    received.note?.let {
+        Text(
+            it,
+            style = MaterialTheme.typography.bodySmall,
+            color = if (received.failure != null) {
+                MaterialTheme.colorScheme.error
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
+            modifier = Modifier.testTag("dashpay.detail.privatePayments.note"),
+        )
+    }
+    if (received.missesAContact) ReadRequestsButton(requests, onRead, "dashpay.detail.privatePayments.readRequests")
+    if (payPrivately is PayPrivatelyState.Payable || payPrivately is PayPrivatelyState.NotRead) {
+        Text(
+            SENT_PRIVATELY_NOTE,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.testTag("dashpay.detail.sentPrivatelyNote"),
+        )
+    }
+}
+
+/** Offers the read of the contact requests, where it was not made or did not go to the end. */
+@Composable
+internal fun ReadRequestsButton(requests: ContactRequestReadState, onRead: () -> Unit, testTag: String) {
+    requests.control(isListEmpty = true)?.let {
+        TextButton(onClick = onRead, modifier = Modifier.testTag(testTag)) { Text(it) }
+    }
+}
+
 @Composable
 private fun statusColor(statusRaw: Int) = when (statusRaw) {
     1 -> appStatusColors.success
@@ -517,40 +744,4 @@ private fun statusLabel(statusRaw: Int) = when (statusRaw) {
     1 -> "Confirmed"
     2 -> "Failed"
     else -> "Pending"
-}
-
-@Composable
-private fun LocalFieldEditor(
-    title: String,
-    prompt: String,
-    initialValue: String,
-    identifierPrefix: String,
-    onDismiss: () -> Unit,
-    onSave: (String?) -> Unit,
-) {
-    var value by remember { mutableStateOf(initialValue) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(title) },
-        text = {
-            OutlinedTextField(
-                value = value,
-                onValueChange = { value = it },
-                modifier = Modifier.fillMaxWidth().testTag("$identifierPrefix.field"),
-                placeholder = { Text(prompt) },
-                singleLine = true,
-            )
-        },
-        confirmButton = {
-            TextButton(
-                onClick = { onSave(value.trim().ifEmpty { null }) },
-                modifier = Modifier.testTag("$identifierPrefix.save"),
-            ) { Text("Save") }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss, modifier = Modifier.testTag("$identifierPrefix.cancel")) {
-                Text("Cancel")
-            }
-        },
-    )
 }

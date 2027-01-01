@@ -4,8 +4,10 @@ package org.dashfoundation.dashsdk.identity
  * Rich registration rows tied to the identity HD slot that produced them.
  *
  * The row wire format deliberately contains only consensus key metadata; the
- * derivation index is host-side provenance and must travel beside the rows so
- * asset-lock resume can verify it still matches the tracked lock.
+ * derivation index is host-side provenance that travels beside the rows. An
+ * asset-lock resume does not trust it: Rust checks the rows themselves
+ * against the keys the wallet derives at the tracked lock's slot
+ * (`IdentityRegistration.resumeWithExistingAssetLock`).
  */
 class RegistrationKeySet(
     val identityIndex: Int,
@@ -26,6 +28,10 @@ class RegistrationKeySet(
  * contract bounds) are Rust's, decided from the network's protocol version
  * ([IdentityRegistration.newIdentityKeys]); their rows are registered as they
  * come and nothing here stamps or counts them.
+ *
+ * A lower-level helper for a host that adds the pair to a key set of its own:
+ * a new identity the wallet provisions ([IdentityRegistration.provisionNewIdentity])
+ * gets the pair from Rust, already in its rows, and needs nothing here.
  *
  * The pair is for networks without the key exchange contract (below protocol
  * version 16). Where the network has it, Rust's own keys already include the

@@ -14,7 +14,9 @@ use crate::validation::SimpleConsensusValidationResult;
 use crate::version::PlatformVersion;
 use crate::ProtocolError;
 
-use crate::consensus::basic::document::DocumentPropertyNotGeneratedError;
+use crate::consensus::basic::document::{
+    DocumentGeneratedPropertiesTooLargeError, DocumentPropertyNotGeneratedError,
+};
 #[cfg(feature = "validation")]
 use crate::consensus::basic::document::{
     DocumentPropertyMaxBytesExceededError, InvalidEncryptedPropertyShapeError,
@@ -268,18 +270,43 @@ pub trait DocumentTypeBasicMethods: DocumentTypeV0Getters {
     /// transformers of document create, replace and indexOnly delete, and the proof
     /// verification that rebuilds the document a transition wrote.
     ///
+    /// Returns the refusal of a document the platform writes nothing into: from generation 1
+    /// (protocol version 16), one whose left-out values take more than
+    /// `max_document_generated_bytes` bytes together, each counted as the longer of itself and
+    /// the text it is generated from (`DocumentGeneratedPropertiesTooLargeError`). `data` is then as it arrived, and the
+    /// caller refuses the document. `None` when every left-out value was written.
+    ///
     /// Versioned on `fill_generated_properties` in the document type method versions:
     /// `None` before protocol version 14 leaves `data` untouched, which keeps the shipped
-    /// transformers and proof verification that call it inert.
+    /// transformers and proof verification that call it inert. Generation 0 (protocol
+    /// versions 14 and 15) writes every left-out value and never refuses.
     fn fill_generated_properties(
         &self,
         data: &mut BTreeMap<String, Value>,
         platform_version: &PlatformVersion,
-    ) -> Result<(), ProtocolError>
+    ) -> Result<Option<ConsensusError>, ProtocolError>
     where
         Self: DocumentTypeV2Getters,
     {
-        self.generate_properties(data, false, platform_version)
+        match platform_version
+            .dpp
+            .contract_versions
+            .document_type_versions
+            .methods
+            .fill_generated_properties
+        {
+            None => Ok(None),
+            Some(0) => {
+                self.generate_properties_v0(data, false);
+                Ok(None)
+            }
+            Some(1) => self.fill_generated_properties_v1(data, platform_version),
+            Some(version) => Err(ProtocolError::UnknownVersionMismatch {
+                method: "fill_generated_properties".to_string(),
+                known_versions: vec![0, 1],
+                received: version,
+            }),
+        }
     }
 
     /// Sets every `generatedFrom` property of `data` (a document a client is about to
@@ -290,7 +317,9 @@ pub trait DocumentTypeBasicMethods: DocumentTypeV0Getters {
     /// so the transition carries the values the platform would generate.
     ///
     /// Versioned on `fill_generated_properties` like it: `None` before protocol version 14
-    /// leaves `data` untouched.
+    /// leaves `data` untouched. Generation 1 limits what the platform writes on arrival and
+    /// changes nothing here: the values a client sets travel in its transition, whose size
+    /// holds them.
     fn regenerate_generated_properties(
         &self,
         data: &mut BTreeMap<String, Value>,
@@ -299,7 +328,24 @@ pub trait DocumentTypeBasicMethods: DocumentTypeV0Getters {
     where
         Self: DocumentTypeV2Getters,
     {
-        self.generate_properties(data, true, platform_version)
+        match platform_version
+            .dpp
+            .contract_versions
+            .document_type_versions
+            .methods
+            .fill_generated_properties
+        {
+            None => Ok(()),
+            Some(0) | Some(1) => {
+                self.generate_properties_v0(data, true);
+                Ok(())
+            }
+            Some(version) => Err(ProtocolError::UnknownVersionMismatch {
+                method: "regenerate_generated_properties".to_string(),
+                known_versions: vec![0, 1],
+                received: version,
+            }),
+        }
     }
 
     /// `data` (a created or replaced document's properties, or an indexOnly delete's
@@ -308,7 +354,8 @@ pub trait DocumentTypeBasicMethods: DocumentTypeV0Getters {
     /// Borrowed as it is when the document type declares none, which covers every type
     /// parsed before protocol version 14; copied otherwise. For a reader of a transition
     /// outside its execution, such as a subscription filter, that must see what the
-    /// platform stores.
+    /// platform stores. An error for data the platform refuses to fill, of which it stores
+    /// nothing (`fill_generated_properties`).
     fn data_as_stored<'a>(
         &self,
         data: &'a BTreeMap<String, Value>,
@@ -321,7 +368,10 @@ pub trait DocumentTypeBasicMethods: DocumentTypeV0Getters {
             return Ok(Cow::Borrowed(data));
         }
         let mut stored = data.clone();
-        self.fill_generated_properties(&mut stored, platform_version)?;
+        // The platform stores no document it refuses to fill
+        if let Some(refusal) = self.fill_generated_properties(&mut stored, platform_version)? {
+            return Err(ProtocolError::ConsensusError(Box::new(refusal)));
+        }
         Ok(Cow::Owned(stored))
     }
 
@@ -498,37 +548,8 @@ pub trait DocumentTypeBasicMethods: DocumentTypeV0Getters {
                 })
     }
 
-    /// `fill_generated_properties` (`replace_present` false) and
-    /// `regenerate_generated_properties` (`replace_present` true).
-    fn generate_properties(
-        &self,
-        data: &mut BTreeMap<String, Value>,
-        replace_present: bool,
-        platform_version: &PlatformVersion,
-    ) -> Result<(), ProtocolError>
-    where
-        Self: DocumentTypeV2Getters,
-    {
-        match platform_version
-            .dpp
-            .contract_versions
-            .document_type_versions
-            .methods
-            .fill_generated_properties
-        {
-            None => Ok(()),
-            Some(0) => {
-                self.generate_properties_v0(data, replace_present);
-                Ok(())
-            }
-            Some(version) => Err(ProtocolError::UnknownVersionMismatch {
-                method: "fill_generated_properties".to_string(),
-                known_versions: vec![0],
-                received: version,
-            }),
-        }
-    }
-
+    /// Generation 0 of `fill_generated_properties` (`replace_present` false), and
+    /// `regenerate_generated_properties` (`replace_present` true) in every generation.
     fn generate_properties_v0(&self, data: &mut BTreeMap<String, Value>, replace_present: bool)
     where
         Self: DocumentTypeV2Getters,
@@ -560,6 +581,94 @@ pub trait DocumentTypeBasicMethods: DocumentTypeV0Getters {
             // would stay absent and the generatedFrom check would refuse the document.
             let _ = data.insert_at_path(path, Value::Text(generated));
         }
+    }
+
+    /// Generation 1 of `fill_generated_properties` (protocol version 16): generation 0's
+    /// values, written only when together they count at most
+    /// `max_document_generated_bytes` UTF-8 bytes. A value counts as the longer of itself and the text it is generated from: a
+    /// function reads all of that text whatever it returns, so the count holds the work as
+    /// well as what is written. The walk follows the document type's order and stops at the
+    /// first property that takes the total past the limit, before generating it when the text
+    /// it reads already does. Nothing is written then, and the refusal names the property. So
+    /// the platform reads and holds at most the limit and one value more before it refuses,
+    /// however many properties the type generates from one parameter.
+    ///
+    /// Writing after the walk gives what generation 0 gives by writing during it: no
+    /// parameter is generated itself, so no value read is one written here.
+    fn fill_generated_properties_v1(
+        &self,
+        data: &mut BTreeMap<String, Value>,
+        platform_version: &PlatformVersion,
+    ) -> Result<Option<ConsensusError>, ProtocolError>
+    where
+        Self: DocumentTypeV2Getters,
+    {
+        // A type that generates nothing has nothing to limit: the limit is read only where
+        // it applies
+        if self.generated_from_fields().is_empty() {
+            return Ok(None);
+        }
+        let max_generated_bytes = platform_version
+            .system_limits
+            .max_document_generated_bytes
+            .ok_or_else(|| {
+                ProtocolError::CorruptedCodeExecution(
+                    "fill_generated_properties 1 is selected without \
+                     max_document_generated_bytes"
+                        .to_string(),
+                )
+            })?;
+        let max_generated_bytes_total = u64::from(max_generated_bytes);
+        let too_large = |path: &String| -> ConsensusError {
+            DocumentGeneratedPropertiesTooLargeError::new(
+                self.name().clone(),
+                path.clone(),
+                max_generated_bytes,
+            )
+            .into()
+        };
+        let mut generated_values: Vec<(&str, String)> = Vec::new();
+        let mut counted_bytes: u64 = 0;
+        for (path, generated_from) in self.generated_from_fields() {
+            if !matches!(data.get_optional_at_path(path), Ok(None)) {
+                // Supplied, or unreadable (an intermediate that is not a map, which the
+                // schema validation refuses on its own): either way not the platform's to
+                // write
+                continue;
+            }
+            let arguments: Option<Vec<&str>> = generated_from
+                .property_params()
+                .map(|param| match data.get_optional_at_path(param) {
+                    Ok(Some(Value::Text(value))) => Some(value.as_str()),
+                    _ => None,
+                })
+                .collect();
+            // What `SystemFunction::apply` generates from: a string transformation of its one
+            // parameter. Any other function, or number of parameters, writes nothing here
+            let (SystemFunction::StringTransformation(transformation), Some([source])) =
+                (generated_from.function, arguments.as_deref())
+            else {
+                continue;
+            };
+            let read_bytes = source.len() as u64;
+            if counted_bytes.saturating_add(read_bytes) > max_generated_bytes_total {
+                return Ok(Some(too_large(path)));
+            }
+            let generated = transformation.apply(source);
+            counted_bytes = counted_bytes.saturating_add(read_bytes.max(generated.len() as u64));
+            if counted_bytes > max_generated_bytes_total {
+                return Ok(Some(too_large(path)));
+            }
+            generated_values.push((path.as_str(), generated));
+        }
+        for (path, generated) in generated_values {
+            // Registration puts every parameter inside every object that holds the
+            // property, so the objects on the way are present and are maps: the parameters
+            // were read through them. The insert cannot fail; if it ever did, the property
+            // would stay absent and the generatedFrom check would refuse the document.
+            let _ = data.insert_at_path(path, Value::Text(generated));
+        }
+        Ok(None)
     }
 
     /// Checks every `generatedFrom` property of `properties` (the document's properties
@@ -1573,6 +1682,154 @@ pub trait DocumentTypeV0Methods: DocumentTypeV0Getters + DocumentTypeV0MethodsVe
         }
     }
 
+    /// The list elements the `contains` conditions of the rules
+    /// [`Self::validate_property_constraints`] judges a document against may look through:
+    /// for every `contains` of every such rule, the elements of the array it looks in, as
+    /// `data` holds it, or, through `$old.`, as the stored version `system` gives holds it
+    /// (`PropertyConstraint::list_elements_read`). The same `data` and `system` select the
+    /// same rules, so a write is charged for the lists of exactly the rules that judge it
+    /// (`FeeDocumentValidationVersion::rule_list_credits_per_element`), before they do. Of
+    /// `system`, the count reads what selects the rules and the stored version alone
+    /// (`stored`, `changed_fields`, `referenced_documents`, `decided_by_moderation` and
+    /// `consensus`). 0 for a type none of whose rules holds a `contains`, whose data is not
+    /// copied. An array counts at most `max_typed_array_items` elements: a longer one is
+    /// refused by the schema check, so no rule looks through it.
+    ///
+    /// `None` in the version table (protocol versions before 16) counts nothing: no write is
+    /// charged for its lists there.
+    fn property_constraint_list_reads(
+        &self,
+        data: &BTreeMap<String, Value>,
+        system: &DocumentSystemValues,
+        platform_version: &PlatformVersion,
+    ) -> Result<u64, ProtocolError>
+    where
+        Self: DocumentTypeV2Getters,
+    {
+        match platform_version
+            .dpp
+            .contract_versions
+            .document_type_versions
+            .methods
+            .property_constraint_list_reads
+        {
+            None => Ok(0),
+            Some(0) => Ok(self.property_constraint_list_reads_v0(
+                data,
+                system,
+                u64::from(platform_version.system_limits.max_typed_array_items),
+            )),
+            Some(version) => Err(ProtocolError::UnknownVersionMismatch {
+                method: "property_constraint_list_reads".to_string(),
+                known_versions: vec![0],
+                received: version,
+            }),
+        }
+    }
+
+    /// [`Self::property_constraint_list_reads`] for the rules
+    /// [`Self::validate_referencing_property_constraints`] judges: those reading a document
+    /// one of the type's references points at, counted over the document's own lists, the
+    /// stored version's and, in `referenced`, those of the documents referenced. Versioned
+    /// with it.
+    fn referencing_property_constraint_list_reads(
+        &self,
+        data: &BTreeMap<String, Value>,
+        referenced: &BTreeMap<String, Value>,
+        system: &DocumentSystemValues,
+        platform_version: &PlatformVersion,
+    ) -> Result<u64, ProtocolError>
+    where
+        Self: DocumentTypeV2Getters,
+    {
+        match platform_version
+            .dpp
+            .contract_versions
+            .document_type_versions
+            .methods
+            .property_constraint_list_reads
+        {
+            None => Ok(0),
+            Some(0) => self.referencing_property_constraint_list_reads_v0(
+                data,
+                referenced,
+                system,
+                u64::from(platform_version.system_limits.max_typed_array_items),
+            ),
+            Some(version) => Err(ProtocolError::UnknownVersionMismatch {
+                method: "referencing_property_constraint_list_reads".to_string(),
+                known_versions: vec![0],
+                received: version,
+            }),
+        }
+    }
+
+    /// [`Self::property_constraint_list_reads`] for the rules
+    /// [`Self::validate_property_constraints_for_system_change`] judges: those `change` can
+    /// break. Versioned with it.
+    fn property_constraint_list_reads_for_system_change(
+        &self,
+        data: &BTreeMap<String, Value>,
+        system: &DocumentSystemValues,
+        change: SystemChange,
+        platform_version: &PlatformVersion,
+    ) -> Result<u64, ProtocolError>
+    where
+        Self: DocumentTypeV2Getters,
+    {
+        match platform_version
+            .dpp
+            .contract_versions
+            .document_type_versions
+            .methods
+            .property_constraint_list_reads
+        {
+            None => Ok(0),
+            Some(0) => Ok(self.property_constraint_list_reads_for_system_change_v0(
+                data,
+                system,
+                change,
+                u64::from(platform_version.system_limits.max_typed_array_items),
+            )),
+            Some(version) => Err(ProtocolError::UnknownVersionMismatch {
+                method: "property_constraint_list_reads_for_system_change".to_string(),
+                known_versions: vec![0],
+                received: version,
+            }),
+        }
+    }
+
+    /// [`Self::property_constraint_list_reads`] for the rules
+    /// [`Self::validate_delete_constraints`] judges: every rule of `deleteConstraints`,
+    /// counted over the stored document's `data` (a map). Versioned with it.
+    fn delete_constraint_list_reads(
+        &self,
+        data: &Value,
+        platform_version: &PlatformVersion,
+    ) -> Result<u64, ProtocolError>
+    where
+        Self: DocumentTypeV2Getters,
+    {
+        match platform_version
+            .dpp
+            .contract_versions
+            .document_type_versions
+            .methods
+            .property_constraint_list_reads
+        {
+            None => Ok(0),
+            Some(0) => Ok(self.delete_constraint_list_reads_v0(
+                data,
+                u64::from(platform_version.system_limits.max_typed_array_items),
+            )),
+            Some(version) => Err(ProtocolError::UnknownVersionMismatch {
+                method: "delete_constraint_list_reads".to_string(),
+                known_versions: vec![0],
+                received: version,
+            }),
+        }
+    }
+
     fn sanitize_document_properties(&self, properties: &mut BTreeMap<String, Value>) {
         // Iterate through each property in the document
         for (field_name, field_value) in properties.iter_mut() {
@@ -1588,11 +1845,16 @@ pub trait DocumentTypeV0Methods: DocumentTypeV0Getters + DocumentTypeV0MethodsVe
 }
 
 #[cfg(test)]
+mod list_reads_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::data_contract::config::DataContractConfig;
+    use crate::data_contract::document_type::permissions::DocumentTypePermissionsGetters;
     use crate::data_contract::document_type::{
-        DocumentType, CONTRACT_VERSION_STAMP_MAX_SIZE, MAX_BASE58_INDEX_KEY_LENGTH, MAX_INDEX_SIZE,
+        DocumentType, CONTRACT_VERSION_STAMP_MAX_SIZE, EDITOR_ID_SIZE, MAX_BASE58_INDEX_KEY_LENGTH,
+        MAX_INDEX_SIZE,
     };
     use crate::data_contract::errors::DataContractError;
     use platform_value::{platform_value, Identifier};
@@ -1933,6 +2195,54 @@ mod tests {
         );
         // The title alone is 400 bytes, and nothing comes near the cap
         assert!(size > 400 && size < 1024, "{size}");
+    }
+
+    /// A type with permissions records `$editorId` on a revision another identity wrote, so
+    /// both sizes count its bytes there, and on no other type. Protocol version 15 selects the
+    /// same generations and its parser reads no permissions, so every type is sized there as it
+    /// was before the bytes were counted.
+    #[test]
+    fn should_count_the_editor_id_only_on_a_type_with_permissions() {
+        let schema = |permissions: bool| {
+            let mut schema =
+                note_schema(platform_value!({"type": "string", "maxLength": 100, "position": 0}));
+            if permissions {
+                schema
+                    .insert(
+                        "permissions".to_string(),
+                        platform_value!({
+                            "anyoneEdits": {
+                                "roles": "$authenticated",
+                                "actions": ["replace"],
+                                "fields": ["*"],
+                            }
+                        }),
+                    )
+                    .expect("the schema is a map");
+            }
+            schema
+        };
+        let sizes = |permissions: bool, platform_version: &PlatformVersion| {
+            let note = build_doc_type_at("note", schema(permissions), platform_version);
+            (
+                note.permissions().is_some(),
+                note.max_size(platform_version).expect("sized"),
+                note.estimated_size(platform_version).expect("estimated"),
+            )
+        };
+        // 100 characters of up to 4 bytes; half of them, and the contract-version stamp
+        let (max, estimated) = (400, 200 + CONTRACT_VERSION_STAMP_MAX_SIZE);
+
+        let latest = PlatformVersion::latest();
+        assert_eq!(sizes(false, latest), (false, max, estimated));
+        assert_eq!(
+            sizes(true, latest),
+            (true, max + EDITOR_ID_SIZE, estimated + EDITOR_ID_SIZE)
+        );
+        let version_15 = PlatformVersion::get(15).expect("expected version 15");
+        for permissions in [false, true] {
+            assert_eq!(sizes(permissions, version_15), (false, max, estimated));
+        }
     }
 
     // --------------------------------------------------------------

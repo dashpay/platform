@@ -148,12 +148,12 @@ impl ValidateStateTransitionIdentitySignatureV0<'_> for StateTransition {
         };
 
         // Needed: the signature check passes an EdDSA or script hash key without verifying it.
-        // In place: dpp's `signs_identity_signed_transitions` answers for every key type as this
+        // In place: dpp's `signs_state_transitions` answers for every key type as this
         // generation's own list did before the refactor, pinned by a test below, so the outcome
-        // is the same at every protocol version that runs this generation. v5.1.1 (protocol 15)
-        // shipped only the first three of those types; the other six were added in place before
-        // any release, and no identity holds such a key before protocol 16.
-        if !public_key.key_type().signs_identity_signed_transitions() {
+        // is the same at every protocol version that runs this generation. Protocol version 15,
+        // the last shipped, has only the first three of those types; the other seven were added
+        // in place for protocol version 16, and no identity holds such a key before it.
+        if !public_key.key_type().signs_state_transitions() {
             validation_result.add_error(SignatureError::InvalidIdentityPublicKeyTypeError(
                 InvalidIdentityPublicKeyTypeError::new(public_key.key_type()),
             ));
@@ -263,9 +263,9 @@ mod tests {
     use std::collections::HashSet;
 
     /// The key types this generation verified identity signatures by before the refactor: the
-    /// three v5.1.1 (protocol 15) shipped, plus the six added in place for protocol 16. dpp's
-    /// `KeyType::signs_identity_signed_transitions`, which it reads, answers exactly so for every
-    /// key type, at every protocol version: the answer takes none.
+    /// three protocol version 15, the last shipped, has, plus the seven added in place for
+    /// protocol version 16. dpp's `KeyType::signs_state_transitions`, which it reads, answers
+    /// exactly so for every key type, at every protocol version: the answer takes none.
     #[test]
     fn should_verify_identity_signatures_by_the_pre_refactor_key_types() {
         let pre_refactor = HashSet::from([
@@ -278,10 +278,11 @@ mod tests {
             KeyType::SLH_DSA_SHA2_128S,
             KeyType::ECDSA_P384,
             KeyType::ML_DSA_65_ECDSA_P384,
+            KeyType::ML_DSA_65_ECDSA_P384_HASH256,
         ]);
         for key_type in KeyType::all_key_types() {
             assert_eq!(
-                key_type.signs_identity_signed_transitions(),
+                key_type.signs_state_transitions(),
                 pre_refactor.contains(&key_type),
                 "{key_type}"
             );

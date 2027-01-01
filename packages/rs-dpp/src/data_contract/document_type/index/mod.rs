@@ -25,6 +25,8 @@ use crate::ProtocolError;
 use anyhow::anyhow;
 
 use crate::data_contract::document_type::property_names;
+#[cfg(feature = "validation")]
+use crate::data_contract::document_type::schema::validation_schema::pattern_size::PatternSize;
 use crate::data_contract::document_type::ContestedIndexResolution::MasternodeVote;
 #[cfg(feature = "validation")]
 use crate::data_contract::errors::DataContractError::RegexError;
@@ -401,6 +403,10 @@ pub enum ContestedPatterns {
 pub struct LazyRegex {
     /// The compiled pattern, or `None` for a pattern that does not compile.
     regex: OnceLock<Option<Regex>>,
+    /// How large the pattern is, read from its syntax the first time it is asked for, or
+    /// `None` for a pattern that does not parse. Reading it compiles nothing.
+    #[cfg(feature = "validation")]
+    size: OnceLock<Option<PatternSize>>,
     regex_str: String,
 }
 
@@ -422,8 +428,19 @@ impl LazyRegex {
     pub fn new(regex_str: String) -> Self {
         LazyRegex {
             regex: OnceLock::new(),
+            #[cfg(feature = "validation")]
+            size: OnceLock::new(),
             regex_str,
         }
+    }
+
+    /// How large the pattern is, which matching a text against it is charged by, or `None`
+    /// for one that does not parse and so matches nothing.
+    #[cfg(feature = "validation")]
+    pub(in crate::data_contract) fn size(&self) -> Option<PatternSize> {
+        *self
+            .size
+            .get_or_init(|| PatternSize::of_index_pattern(&self.regex_str))
     }
 
     /// Whether `string` matches the pattern, compiled on first use. A pattern that does not
@@ -1574,6 +1591,21 @@ impl Index {
             (None, None) => None,
         }
     }
+
+    /// The first property named a second time, comparing whole paths exactly.
+    /// An index has at most ten properties, so the scan needs no allocation.
+    pub fn repeated_property(&self) -> Option<&str> {
+        for (position, property) in self.properties.iter().enumerate() {
+            if self.properties[..position]
+                .iter()
+                .any(|earlier| earlier.name == property.name)
+            {
+                return Some(&property.name);
+            }
+        }
+        None
+    }
+
     /// The field names of the index
     pub fn property_names(&self) -> Vec<String> {
         self.properties
@@ -5127,6 +5159,20 @@ mod tests {
     // -----------------------------------------------------------------------
     // Index::property_names() tests
     // -----------------------------------------------------------------------
+
+    #[test]
+    fn should_compare_whole_paths_when_checking_index_shape() {
+        let mut index = make_index(
+            "byCity",
+            vec![("billing.city", true), ("shipping.city", true)],
+            false,
+        );
+        assert_eq!(index.repeated_property(), None);
+        index
+            .properties
+            .push(make_index_property("billing.city", true));
+        assert_eq!(index.repeated_property(), Some("billing.city"));
+    }
 
     #[test]
     fn test_property_names() {

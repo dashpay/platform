@@ -27,9 +27,10 @@ extension ManagedPlatformWallet {
     /// (``SDK/multipleChoiceProposalProcessingFee()``, 0.2 Dash) on top of
     /// the fees; the create does not state it. The wallet signs with the
     /// owner's first AUTHENTICATION + ECDSA key at a security level the
-    /// `multipleChoiceProposal` type accepts that `signer` holds. Platform
-    /// judges the title, the description document and the url; nothing is
-    /// checked here. A network below protocol version 15 has no decision
+    /// `multipleChoiceProposal` type accepts that `signer` holds. The
+    /// wallet refuses a title, a description document or a url outside the
+    /// contract's limits before it signs, as not sent; nothing is checked
+    /// here. A network below protocol version 15 has no decision
     /// proposals, which is an error.
     ///
     /// Lifetime contract: as `createDocument`, the `signer` is pinned with
@@ -49,6 +50,35 @@ extension ManagedPlatformWallet {
         params: MultipleChoiceProposalParams,
         signer: KeychainSigner
     ) async throws -> (Identifier, String) {
+        try await createMultipleChoiceProposal(
+            ownerIdentityId: ownerIdentityId, params: params, signer: signer, waitEvidence: .discard
+        ).value
+    }
+
+    /// ``createMultipleChoiceProposal(ownerIdentityId:params:signer:)`` with
+    /// the evidence of its wait (``WalletWriteEvidence``) beside the
+    /// proposal's id and canonical JSON. Refuses, fails and succeeds exactly
+    /// as the plain call does.
+    ///
+    /// Its one step, ``WalletWriteStep/documentCreate``, always holds what
+    /// the wait established: this write gives no absent reason.
+    public func createMultipleChoiceProposalWithWaitResult(
+        ownerIdentityId: Identifier,
+        params: MultipleChoiceProposalParams,
+        signer: KeychainSigner
+    ) async throws -> WalletWriteResult<(Identifier, String)> {
+        let (value, evidence) = try await createMultipleChoiceProposal(
+            ownerIdentityId: ownerIdentityId, params: params, signer: signer,
+            waitEvidence: .keepWalletWrite)
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func createMultipleChoiceProposal<Evidence>(
+        ownerIdentityId: Identifier,
+        params: MultipleChoiceProposalParams,
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: (Identifier, String), evidence: Evidence) {
         // The FFI reads exactly 32 bytes of the identifier.
         guard ownerIdentityId.count == 32 else {
             throw PlatformWalletError.invalidParameter("ownerIdentityId must be exactly 32 bytes")
@@ -56,7 +86,8 @@ extension ManagedPlatformWallet {
         let handle = self.handle
         let signerHandle = signer.handle
         let ownerBytes = [UInt8](ownerIdentityId)
-        return try await Task.detached(priority: .userInitiated) { [self] in
+        return try await Task.detached(priority: .userInitiated) {
+            [self] () -> (value: (Identifier, String), evidence: Evidence) in
             var proposalIdBytes = [UInt8](repeating: 0, count: 32)
             // Receives an owned canonical-document JSON C string on success;
             // freed with `platform_wallet_string_free` below.
@@ -68,33 +99,35 @@ extension ManagedPlatformWallet {
             // under -O): a wallet deinit mid-call would destroy the handle
             // the FFI is still using. Rust reads the params synchronously
             // inside the call, so the `withFFI` scope is long enough.
-            let result = try withExtendedLifetime((self, signer)) {
-                try ownerBytes.withUnsafeBufferPointer { ownerBp -> PlatformWalletFFIResult in
-                    try params.withFFI { paramsPtr in
-                        proposalIdBytes.withUnsafeMutableBufferPointer { outBp in
-                            platform_wallet_multiple_choice_proposal_create(
-                                handle,
-                                ownerBp.baseAddress!,
-                                paramsPtr,
-                                signerHandle,
-                                outBp.baseAddress!,
-                                &documentJsonPtr
-                            )
+            return try waitEvidence.walletCall({ waitResultOut in
+                try withExtendedLifetime((self, signer)) {
+                    try ownerBytes.withUnsafeBufferPointer { ownerBp -> PlatformWalletFFIResult in
+                        try params.withFFI { paramsPtr in
+                            proposalIdBytes.withUnsafeMutableBufferPointer { outBp in
+                                platform_wallet_multiple_choice_proposal_create_with_wait_result(
+                                    handle,
+                                    ownerBp.baseAddress!,
+                                    paramsPtr,
+                                    signerHandle,
+                                    outBp.baseAddress!,
+                                    &documentJsonPtr,
+                                    waitResultOut
+                                )
+                            }
                         }
                     }
                 }
-            }
-
-            try result.check()
-            // On success the Rust side always writes the JSON; a null pointer
-            // is an FFI contract violation, not an empty proposal.
-            guard let jsonPtr = documentJsonPtr else {
-                throw PlatformWalletError.walletOperation(
-                    "multiple_choice_proposal_create returned no canonical document JSON",
-                    payment: .handbackFailure
-                )
-            }
-            return (Data(proposalIdBytes), String(cString: jsonPtr))
+            }, value: {
+                // On success the Rust side always writes the JSON; a null pointer
+                // is an FFI contract violation, not an empty proposal.
+                guard let jsonPtr = documentJsonPtr else {
+                    throw PlatformWalletError.walletOperation(
+                        "multiple_choice_proposal_create returned no canonical document JSON",
+                        payment: .handbackFailure
+                    )
+                }
+                return (Data(proposalIdBytes), String(cString: jsonPtr))
+            })
         }.value
     }
 
@@ -112,8 +145,9 @@ extension ManagedPlatformWallet {
     /// overwriting it (consensus code 40106, `InvalidDocumentRevisionError`),
     /// and the caller reads the proposal again before offering the edit anew.
     /// Platform also refuses an edit more than two hours after the proposal
-    /// was created, and one that leaves it with neither a description
-    /// document nor a url.
+    /// was created. One outside the contract's limits, or that leaves it with
+    /// neither a description document nor a url, the wallet refuses before it
+    /// signs, as not sent.
     ///
     /// Lifetime contract: the wallet and the `signer` are pinned with
     /// `withExtendedLifetime` across the synchronous FFI call, as the create
@@ -135,6 +169,38 @@ extension ManagedPlatformWallet {
         edit: MultipleChoiceProposalEdit,
         signer: KeychainSigner
     ) async throws -> String {
+        try await editMultipleChoiceProposal(
+            ownerIdentityId: ownerIdentityId, proposalId: proposalId, edit: edit, signer: signer,
+            waitEvidence: .discard
+        ).value
+    }
+
+    /// ``editMultipleChoiceProposal(ownerIdentityId:proposalId:edit:signer:)``
+    /// with the evidence of its wait (``WalletWriteEvidence``) beside the
+    /// proposal's canonical JSON. Refuses, fails and succeeds exactly as the
+    /// plain call does.
+    ///
+    /// Its one step, ``WalletWriteStep/documentReplace``, always holds what
+    /// the wait established: this write gives no absent reason.
+    public func editMultipleChoiceProposalWithWaitResult(
+        ownerIdentityId: Identifier,
+        proposalId: Identifier,
+        edit: MultipleChoiceProposalEdit,
+        signer: KeychainSigner
+    ) async throws -> WalletWriteResult<String> {
+        let (value, evidence) = try await editMultipleChoiceProposal(
+            ownerIdentityId: ownerIdentityId, proposalId: proposalId, edit: edit, signer: signer,
+            waitEvidence: .keepWalletWrite)
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func editMultipleChoiceProposal<Evidence>(
+        ownerIdentityId: Identifier,
+        proposalId: Identifier,
+        edit: MultipleChoiceProposalEdit,
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: String, evidence: Evidence) {
         // The FFI reads exactly 32 bytes of each identifier.
         guard ownerIdentityId.count == 32 else {
             throw PlatformWalletError.invalidParameter("ownerIdentityId must be exactly 32 bytes")
@@ -146,37 +212,40 @@ extension ManagedPlatformWallet {
         let signerHandle = signer.handle
         let ownerBytes = [UInt8](ownerIdentityId)
         let proposalBytes = [UInt8](proposalId)
-        return try await Task.detached(priority: .userInitiated) { [self] in
+        return try await Task.detached(priority: .userInitiated) {
+            [self] () -> (value: String, evidence: Evidence) in
             var documentJsonPtr: UnsafeMutablePointer<CChar>? = nil
             defer { if let p = documentJsonPtr { platform_wallet_string_free(p) } }
 
             // Pin the wallet and `signer` for the whole FFI call, as the
             // create does.
-            let result = try withExtendedLifetime((self, signer)) {
-                try ownerBytes.withUnsafeBufferPointer { ownerBp -> PlatformWalletFFIResult in
-                    try proposalBytes.withUnsafeBufferPointer { proposalBp -> PlatformWalletFFIResult in
-                        try edit.withFFI { editPtr in
-                            platform_wallet_multiple_choice_proposal_edit(
-                                handle,
-                                ownerBp.baseAddress!,
-                                proposalBp.baseAddress!,
-                                editPtr,
-                                signerHandle,
-                                &documentJsonPtr
-                            )
+            return try waitEvidence.walletCall({ waitResultOut in
+                try withExtendedLifetime((self, signer)) {
+                    try ownerBytes.withUnsafeBufferPointer { ownerBp -> PlatformWalletFFIResult in
+                        try proposalBytes.withUnsafeBufferPointer { proposalBp -> PlatformWalletFFIResult in
+                            try edit.withFFI { editPtr in
+                                platform_wallet_multiple_choice_proposal_edit_with_wait_result(
+                                    handle,
+                                    ownerBp.baseAddress!,
+                                    proposalBp.baseAddress!,
+                                    editPtr,
+                                    signerHandle,
+                                    &documentJsonPtr,
+                                    waitResultOut
+                                )
+                            }
                         }
                     }
                 }
-            }
-
-            try result.check()
-            guard let jsonPtr = documentJsonPtr else {
-                throw PlatformWalletError.walletOperation(
-                    "multiple_choice_proposal_edit returned no canonical document JSON",
-                    payment: .handbackFailure
-                )
-            }
-            return String(cString: jsonPtr)
+            }, value: {
+                guard let jsonPtr = documentJsonPtr else {
+                    throw PlatformWalletError.walletOperation(
+                        "multiple_choice_proposal_edit returned no canonical document JSON",
+                        payment: .handbackFailure
+                    )
+                }
+                return String(cString: jsonPtr)
+            })
         }.value
     }
 
@@ -213,6 +282,38 @@ extension ManagedPlatformWallet {
         params: ProposalChoiceParams,
         signer: KeychainSigner
     ) async throws -> (Identifier, String) {
+        try await enterMultipleChoiceProposalChoice(
+            ownerIdentityId: ownerIdentityId, proposalId: proposalId, params: params,
+            signer: signer, waitEvidence: .discard
+        ).value
+    }
+
+    /// ``enterMultipleChoiceProposalChoice(ownerIdentityId:proposalId:params:signer:)``
+    /// with the evidence of its wait (``WalletWriteEvidence``) beside the
+    /// choice's id and canonical JSON. Refuses, fails and succeeds exactly
+    /// as the plain call does.
+    ///
+    /// Its one step, ``WalletWriteStep/documentCreate``, always holds what
+    /// the wait established: this write gives no absent reason.
+    public func enterMultipleChoiceProposalChoiceWithWaitResult(
+        ownerIdentityId: Identifier,
+        proposalId: Identifier,
+        params: ProposalChoiceParams,
+        signer: KeychainSigner
+    ) async throws -> WalletWriteResult<(Identifier, String)> {
+        let (value, evidence) = try await enterMultipleChoiceProposalChoice(
+            ownerIdentityId: ownerIdentityId, proposalId: proposalId, params: params,
+            signer: signer, waitEvidence: .keepWalletWrite)
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func enterMultipleChoiceProposalChoice<Evidence>(
+        ownerIdentityId: Identifier,
+        proposalId: Identifier,
+        params: ProposalChoiceParams,
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: (Identifier, String), evidence: Evidence) {
         // The FFI reads exactly 32 bytes of each identifier.
         guard ownerIdentityId.count == 32 else {
             throw PlatformWalletError.invalidParameter("ownerIdentityId must be exactly 32 bytes")
@@ -224,41 +325,44 @@ extension ManagedPlatformWallet {
         let signerHandle = signer.handle
         let ownerBytes = [UInt8](ownerIdentityId)
         let proposalBytes = [UInt8](proposalId)
-        return try await Task.detached(priority: .userInitiated) { [self] in
+        return try await Task.detached(priority: .userInitiated) {
+            [self] () -> (value: (Identifier, String), evidence: Evidence) in
             var choiceIdBytes = [UInt8](repeating: 0, count: 32)
             var documentJsonPtr: UnsafeMutablePointer<CChar>? = nil
             defer { if let p = documentJsonPtr { platform_wallet_string_free(p) } }
 
             // Pin the wallet and `signer` for the whole FFI call, as the
             // create does.
-            let result = try withExtendedLifetime((self, signer)) {
-                try ownerBytes.withUnsafeBufferPointer { ownerBp -> PlatformWalletFFIResult in
-                    try proposalBytes.withUnsafeBufferPointer { proposalBp -> PlatformWalletFFIResult in
-                        try params.withFFI { paramsPtr in
-                            choiceIdBytes.withUnsafeMutableBufferPointer { outBp in
-                                platform_wallet_multiple_choice_proposal_enter_choice(
-                                    handle,
-                                    ownerBp.baseAddress!,
-                                    proposalBp.baseAddress!,
-                                    paramsPtr,
-                                    signerHandle,
-                                    outBp.baseAddress!,
-                                    &documentJsonPtr
-                                )
+            return try waitEvidence.walletCall({ waitResultOut in
+                try withExtendedLifetime((self, signer)) {
+                    try ownerBytes.withUnsafeBufferPointer { ownerBp -> PlatformWalletFFIResult in
+                        try proposalBytes.withUnsafeBufferPointer { proposalBp -> PlatformWalletFFIResult in
+                            try params.withFFI { paramsPtr in
+                                choiceIdBytes.withUnsafeMutableBufferPointer { outBp in
+                                    platform_wallet_multiple_choice_proposal_enter_choice_with_wait_result(
+                                        handle,
+                                        ownerBp.baseAddress!,
+                                        proposalBp.baseAddress!,
+                                        paramsPtr,
+                                        signerHandle,
+                                        outBp.baseAddress!,
+                                        &documentJsonPtr,
+                                        waitResultOut
+                                    )
+                                }
                             }
                         }
                     }
                 }
-            }
-
-            try result.check()
-            guard let jsonPtr = documentJsonPtr else {
-                throw PlatformWalletError.walletOperation(
-                    "multiple_choice_proposal_enter_choice returned no canonical document JSON",
-                    payment: .handbackFailure
-                )
-            }
-            return (Data(choiceIdBytes), String(cString: jsonPtr))
+            }, value: {
+                guard let jsonPtr = documentJsonPtr else {
+                    throw PlatformWalletError.walletOperation(
+                        "multiple_choice_proposal_enter_choice returned no canonical document JSON",
+                        payment: .handbackFailure
+                    )
+                }
+                return (Data(choiceIdBytes), String(cString: jsonPtr))
+            })
         }.value
     }
 }

@@ -1,8 +1,6 @@
 package org.dashfoundation.example.ui.dashpay
 
 import android.graphics.Bitmap
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -11,7 +9,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -33,8 +30,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
@@ -45,6 +40,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
@@ -57,23 +54,28 @@ import kotlinx.coroutines.withContext
 import org.dashfoundation.dashsdk.Network
 import org.dashfoundation.dashsdk.tokens.DashPayPaymentAddressKind
 import org.dashfoundation.dashsdk.tokens.DashPayPaymentAddressUpdate
+import org.dashfoundation.dashsdk.tokens.ShownContactCode
+import org.dashfoundation.dashsdk.wallet.DashPaySyncSummary
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.components.LabeledContent
 import org.dashfoundation.example.ui.components.SubmitButton
 import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
 import org.dashfoundation.example.util.Base58
+import org.dashfoundation.example.util.avatarUrlProblem
+import org.dashfoundation.example.util.downloadAvatar
 import org.dashfoundation.example.util.generateQrBitmap
 import org.dashfoundation.example.util.hexToBytes
 import org.dashfoundation.example.util.mayHaveGoneThroughMessage
 import org.dashfoundation.example.util.paymentMayHaveGoneThrough
 import java.util.concurrent.atomic.AtomicLong
+import org.dashfoundation.example.util.errorMessageWithCode
 
 /**
  * Own DashPay profile — port of `DashPayProfileView.swift` plus its companion
  * editor: read-only display (avatar / name / DPNS / public message / id), the
- * DIP-15 auto-accept QR (via `buildAutoAcceptQr`, rendered with the ZXing
- * `generateQrBitmap` helper), and an inline edit mode calling
+ * contact code (`showContactCode`, rendered with the ZXing
+ * `generateQrBitmap` helper; [ShownContactCodeContent]), and an inline edit mode calling
  * `createOrUpdateProfile` (doCreate when no profile exists yet).
  *
  * The profile's public payment addresses show read-only below the header
@@ -100,8 +102,9 @@ fun DashPayProfileScreen(identityIdHex: String, navController: NavHostController
     // The profile as the wallet holds it in memory. Only a wallet read is
     // trusted to say whether a profile exists: [profileChecked] is true once
     // it holds the profile, or once a DashPay sync pass has completed with
-    // none. The screen does not sync profiles itself: a second sync racing
-    // the app's DashPay sync could store an older read over a newer one.
+    // none. The screen asks for that pass itself on a miss, since the app's
+    // DashPay sync may be two minutes from its next one. The wallet runs one
+    // pass at a time, so the two cannot race.
     var profile by remember { mutableStateOf<DashPayProfile?>(null) }
     var profileExists by remember { mutableStateOf(false) }
     var profileChecked by remember { mutableStateOf(false) }
@@ -112,12 +115,12 @@ fun DashPayProfileScreen(identityIdHex: String, navController: NavHostController
     // The profile Edit started from: an update sends only the text fields
     // the user changed from it, so it cannot write back stale text.
     var editSnapshot by remember { mutableStateOf<DashPayProfile?>(null) }
-    var qrUri by remember { mutableStateOf<String?>(null) }
+    var shownCode by remember { mutableStateOf<ShownContactCode?>(null) }
     var qrError by remember { mutableStateOf<String?>(null) }
 
     // Encode the QR off the main thread (ZXing is CPU work).
-    val qrBitmap by produceState<Bitmap?>(initialValue = null, qrUri) {
-        val uri = qrUri
+    val qrBitmap by produceState<Bitmap?>(initialValue = null, shownCode) {
+        val uri = shownCode?.code
         value = if (uri != null) withContext(Dispatchers.Default) { generateQrBitmap(uri) } else null
     }
 
@@ -178,6 +181,7 @@ fun DashPayProfileScreen(identityIdHex: String, navController: NavHostController
                 readProfile = { w.dashpay.getProfile(idBytes) },
                 // A failed read is unknown, never a recorded "no pass yet".
                 readLastSync = { runCatching { m.dashPayLastSyncUnixSeconds() }.getOrNull() },
+                runPass = { runDashPaySync(m) },
             )
         }
     }
@@ -262,10 +266,12 @@ fun DashPayProfileScreen(identityIdHex: String, navController: NavHostController
     LaunchedEffect(wallet) {
         val w = wallet ?: return@LaunchedEffect
         val m = manager
-        if (m != null && qrUri == null && qrError == null) {
+        if (m != null && shownCode == null && qrError == null) {
             val username = (identity?.mainDpnsName ?: identity?.dpnsName)?.trim().orEmpty()
             try {
-                qrUri = w.dashpay.buildAutoAcceptQr(idBytes, username, m.mnemonicResolverHandle)
+                shownCode = w.dashpay.showContactCode(idBytes, username, m.mnemonicResolverHandle)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 qrError = "Couldn't build the QR: ${e.message ?: "unknown error"}"
             }
@@ -351,8 +357,18 @@ fun DashPayProfileScreen(identityIdHex: String, navController: NavHostController
                         onValueChange = { avatarUrlField = it },
                         modifier = Modifier.fillMaxWidth(),
                         label = { Text("Avatar URL") },
+                        supportingText = { Text("An https:// link to a PNG, JPEG or GIF image of at most 1 MiB") },
                         singleLine = true,
                     )
+                    if (editSnapshot != null) {
+                        Text(
+                            "A published text can be replaced, but not removed: a field you empty keeps " +
+                                "what is published.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.testTag("dashpay.profile.textsNotRemovable"),
+                        )
+                    }
                 }
                 addressEditor?.let { model ->
                     DashPayPaymentAddressEditorSection(
@@ -385,13 +401,13 @@ fun DashPayProfileScreen(identityIdHex: String, navController: NavHostController
                     saveError?.let {
                         Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                     }
-                    // An update with nothing changed would still be a paid
-                    // document replacement, so Save needs a change.
-                    val hasChanges = !profileExists ||
-                        profileTextFieldUpdate(displayNameField, editSnapshot, editSnapshot?.displayName) != null ||
-                        profileTextFieldUpdate(publicMessageField, editSnapshot, editSnapshot?.publicMessage) != null ||
-                        profileTextFieldUpdate(avatarUrlField, editSnapshot, editSnapshot?.avatarUrl) != null ||
-                        addressEditor?.hasChanges == true
+                    val hasChanges = profileSaveHasChanges(
+                        snapshot = editSnapshot,
+                        displayName = displayNameField,
+                        publicMessage = publicMessageField,
+                        avatarUrl = avatarUrlField,
+                        addressesChanged = addressEditor?.hasChanges == true,
+                    )
                     SubmitButton(
                         text = if (profileExists) "Save" else "Create",
                         isLoading = isSaving,
@@ -422,6 +438,10 @@ fun DashPayProfileScreen(identityIdHex: String, navController: NavHostController
                         val displayNameUpdate = profileTextFieldUpdate(displayNameField, snapshot, snapshot?.displayName)
                         val publicMessageUpdate = profileTextFieldUpdate(publicMessageField, snapshot, snapshot?.publicMessage)
                         val avatarUrlUpdate = profileTextFieldUpdate(avatarUrlField, snapshot, snapshot?.avatarUrl)
+                        avatarUrlUpdate?.let(::avatarUrlProblem)?.let {
+                            saveError = it
+                            return@SubmitButton
+                        }
                         // Reserved before the first suspension, so no other
                         // save of this identity can start meanwhile.
                         val running = ProfileSaveHolds.reserve(identityIdHex) ?: return@SubmitButton
@@ -430,6 +450,9 @@ fun DashPayProfileScreen(identityIdHex: String, navController: NavHostController
                         // The wallet this save writes to: answers read for it
                         // are dropped once another wallet is shown.
                         val issuing = checker
+                        // The download can take a while: an edit cancelled or a
+                        // wallet switched meanwhile sends nothing.
+                        val stillWanted = { addressEditor === model && currentChecker === issuing }
                         // Atomic start: a screen closed before the body runs
                         // still reaches `finally`, which releases the reservation.
                         scope.launch(start = CoroutineStart.ATOMIC) {
@@ -437,6 +460,12 @@ fun DashPayProfileScreen(identityIdHex: String, navController: NavHostController
                             // nothing and releases the reservation.
                             var dispatched = false
                             try {
+                                // A new avatar URL needs the image itself: the
+                                // wallet computes the hash and fingerprint the
+                                // contract wants beside it.
+                                val avatarBytes = avatarUrlUpdate?.let { url ->
+                                    runWhile(stillWanted) { downloadAvatar(url) } ?: return@launch
+                                }
                                 // Before a create, ask the wallet again: a sync
                                 // pass may have found the profile while the form
                                 // was open, and a second create is rejected.
@@ -477,6 +506,7 @@ fun DashPayProfileScreen(identityIdHex: String, navController: NavHostController
                                 // A screen closed before this point sends
                                 // nothing: `finally` releases the reservation.
                                 ensureActive()
+                                if (!stillWanted()) return@launch
                                 dispatched = true
                                 try {
                                     // Not cancelled by leaving the screen, so
@@ -487,6 +517,7 @@ fun DashPayProfileScreen(identityIdHex: String, navController: NavHostController
                                             displayName = displayNameUpdate,
                                             publicMessage = publicMessageUpdate,
                                             avatarUrl = avatarUrlUpdate,
+                                            avatarBytes = avatarBytes,
                                             doCreate = !profileExists,
                                             signerHandle = m.signerHandle,
                                             corePaymentAddress = updates.getValue(DashPayPaymentAddressKind.CORE),
@@ -532,7 +563,7 @@ fun DashPayProfileScreen(identityIdHex: String, navController: NavHostController
                                     editSnapshot = null
                                     isEditing = false
                                 } else {
-                                    saveError = e.message ?: "Save failed"
+                                    saveError = errorMessageWithCode(e) ?: "Save failed"
                                 }
                             } finally {
                                 if (!dispatched) ProfileSaveHolds.release(identityIdHex, running)
@@ -607,40 +638,9 @@ fun DashPayProfileScreen(identityIdHex: String, navController: NavHostController
             }
 
             FormSection(title = "Add me (DIP-15 QR)") {
-                val uri = qrUri
+                val shown = shownCode
                 when {
-                    uri != null -> {
-                        val bitmap = qrBitmap
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            if (bitmap != null) {
-                                Image(
-                                    bitmap = bitmap.asImageBitmap(),
-                                    contentDescription = "Auto-accept QR",
-                                    modifier = Modifier
-                                        .size(200.dp)
-                                        .background(Color.White, RoundedCornerShape(12.dp))
-                                        .padding(8.dp),
-                                )
-                            }
-                            Text(
-                                "Scan to send me a contact request — auto-accepted for 1 hour.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center,
-                            )
-                            Text(
-                                uri,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 2,
-                                modifier = Modifier.testTag("dashpay.profile.qrURI"),
-                            )
-                        }
-                    }
+                    shown != null -> ShownContactCodeContent(shown, qrBitmap)
                     qrError != null -> Text(
                         qrError!!,
                         style = MaterialTheme.typography.bodySmall,
@@ -659,6 +659,26 @@ fun DashPayProfileScreen(identityIdHex: String, navController: NavHostController
     }
 }
 
+/**
+ * The result of [work], or null when [wanted], read from snapshot state,
+ * turned false first: [work] is cancelled then.
+ */
+internal suspend fun <T : Any> runWhile(wanted: () -> Boolean, work: suspend () -> T): T? = coroutineScope {
+    val result = async { work() }
+    val watch = launch {
+        snapshotFlow { wanted() }.first { !it }
+        result.cancel()
+    }
+    try {
+        result.await().takeIf { wanted() }
+    } catch (e: CancellationException) {
+        ensureActive() // the caller itself was cancelled
+        null
+    } finally {
+        watch.cancel()
+    }
+}
+
 /** What Your Profile shows when the wallet cannot read its cached profile. */
 internal const val PROFILE_UNREADABLE_MESSAGE =
     "Your profile could not be read from this wallet, so it cannot be edited here."
@@ -669,13 +689,30 @@ internal const val PROFILE_UNREADABLE_MESSAGE =
  * text only when it differs from [before], the field in the profile Edit
  * started from, and null otherwise, which keeps the published value: an
  * update that left the field alone cannot write back text another device
- * changed since. An emptied field also sends null, as before.
+ * changed since. An emptied field also sends null: the SDK cannot remove a
+ * published text, and the form says so.
  */
 internal fun profileTextFieldUpdate(value: String, snapshot: DashPayProfile?, before: String?): String? {
     val typed = value.trim().ifEmpty { null }
     if (snapshot == null) return typed
     return if (typed != before?.trim()?.ifEmpty { null }) typed else null
 }
+
+/**
+ * Whether a save would send anything. An update that changes nothing would
+ * still be a paid document replacement, and a create ([snapshot] null) with
+ * no field filled in is a profile Platform refuses.
+ */
+internal fun profileSaveHasChanges(
+    snapshot: DashPayProfile?,
+    displayName: String,
+    publicMessage: String,
+    avatarUrl: String,
+    addressesChanged: Boolean,
+): Boolean = addressesChanged ||
+    profileTextFieldUpdate(displayName, snapshot, snapshot?.displayName) != null ||
+    profileTextFieldUpdate(publicMessage, snapshot, snapshot?.publicMessage) != null ||
+    profileTextFieldUpdate(avatarUrl, snapshot, snapshot?.avatarUrl) != null
 
 /**
  * Whether Edit may open a new draft. It waits for the wallet's check (until
@@ -695,6 +732,8 @@ internal fun profileEditCanOpen(checked: Boolean, held: Boolean, reloadingAfterH
 internal class OwnProfileChecker(
     private val readProfile: suspend () -> String?,
     private val readLastSync: suspend () -> Long?,
+    /** Runs one DashPay sync pass now; null when that failed. */
+    private val runPass: suspend () -> DashPaySyncSummary? = { null },
 ) {
     /**
      * The cached profile JSON, and whether the screen may act on it (a hit,
@@ -711,6 +750,15 @@ internal class OwnProfileChecker(
     )
 
     private val gate = OwnProfileCheckGate()
+
+    /** This checker had its own pass run, so none is asked for again. */
+    @Volatile private var ranPass = false
+
+    /** While it runs, its time stamp is not for the gate: it may have failed. */
+    @Volatile private var runningPass = false
+
+    /** That pass had no error, so a miss read after it counts as "no profile". */
+    @Volatile private var ownPassCompleted = false
     private val readsStarted = AtomicLong(0)
     private var newestTaken = 0L
     private var takenChecked = false
@@ -742,6 +790,8 @@ internal class OwnProfileChecker(
      */
     suspend fun read(): Answer {
         val order = readsStarted.incrementAndGet()
+        // Taken before the read: a miss read while the pass still ran is no answer.
+        val afterOwnPass = ownPassCompleted
         val raw = try {
             readProfile()
         } catch (e: CancellationException) {
@@ -749,14 +799,38 @@ internal class OwnProfileChecker(
         } catch (e: Exception) {
             return Answer(null, checked = false, unreadable = true, readOrder = order)
         }
-        val passed = gate.observe(readLastSync())
-        return Answer(raw, raw != null || passed, readOrder = order)
+        val passed = if (runningPass) gate.passed else gate.observe(readLastSync())
+        return Answer(raw, raw != null || afterOwnPass || passed, readOrder = order)
+    }
+
+    /**
+     * Have a sync pass run, once per checker: it starts after the screen
+     * opened, so nothing has to wait for the app's own passes, which are two
+     * minutes apart while the state transition stream works. True when it
+     * ended without an error; otherwise [OwnProfileCheckGate] still decides,
+     * without counting this pass.
+     */
+    private suspend fun runOwnPass(): Boolean {
+        if (ranPass) return false
+        runningPass = true
+        val summary = try {
+            runPass()
+        } finally {
+            runningPass = false
+        } ?: return false
+        // No time stamp: the wallet was already in a pass and ran none for us.
+        if (summary.syncUnixSeconds == 0L) return false
+        ranPass = true
+        ownPassCompleted = summary.errors == 0
+        if (!ownPassCompleted) gate.skipFailed(summary.syncUnixSeconds)
+        return ownPassCompleted
     }
 
     /**
      * Read now and every [intervalMs], handing each answer to [onAnswer],
      * until the answer shown is checked ([shownChecked]; by default the
-     * newest one [take]n). Not until this read's own answer is: a newer,
+     * newest one [take]n), asking once for a sync pass after a miss
+     * ([runOwnPass]). Not until this read's own answer is: a newer,
      * unchecked one may have been taken in its place, and with the poll gone
      * nothing would read again.
      */
@@ -766,8 +840,11 @@ internal class OwnProfileChecker(
         onAnswer: (Answer) -> Unit,
     ) {
         while (true) {
-            onAnswer(read())
+            val answer = read()
+            onAnswer(answer)
             if (shownChecked()) return
+            // A sync does not make an unreadable profile readable.
+            if (!answer.unreadable && runOwnPass()) continue
             delay(intervalMs)
         }
     }
@@ -870,9 +947,23 @@ internal class OwnProfileCheckGate {
     private var lastSeen: Long? = null
     private var changes = 0
 
+    /** Whether a pass started after the first read has completed. */
+    val passed: Boolean get() = changes >= 2
+
+    /**
+     * The pass that ended at [syncUnixSeconds] ran for this screen and failed,
+     * so it is not counted, though the wallet records its time like any other.
+     * Passes run one at a time, so the next one surely starts after the
+     * screen opened, and is enough.
+     */
+    fun skipFailed(syncUnixSeconds: Long) {
+        lastSeen = syncUnixSeconds
+        changes = maxOf(changes, 1)
+    }
+
     /** Record [lastSyncUnixSeconds]; true once a pass started after the first read has completed. */
     fun observe(lastSyncUnixSeconds: Long?): Boolean {
-        if (lastSyncUnixSeconds == null) return changes >= 2
+        if (lastSyncUnixSeconds == null) return passed
         val seen = lastSeen
         when {
             seen == null -> lastSeen = lastSyncUnixSeconds
@@ -881,6 +972,6 @@ internal class OwnProfileCheckGate {
                 changes++
             }
         }
-        return changes >= 2
+        return passed
     }
 }

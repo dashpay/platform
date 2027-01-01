@@ -85,6 +85,7 @@ data-contracts: &data-contracts
 dpp: &dpp
   - packages/rs-dpp/**
   - packages/rs-dpp-json-convertible-derive/**
+  - packages/rs-orchard-prover/**
   - *data-contracts
   - *json-schema-compatibility-validator
   - packages/rs-platform-serialization/**
@@ -221,6 +222,11 @@ rs-unified-sdk-jni:
   - *platform_wallet_ffi
   - *sdk_ffi
 
+shielded-wallet-ffi:
+  - packages/rs-shielded-wallet-ffi/**
+  - *platform_wallet
+  - packages/rs-platform-wallet-storage/**
+
 wasm-drive-verify:
   - packages/wasm-drive-verify/**
   - *drive
@@ -235,6 +241,16 @@ check-features:
 sdk-address-scan-tests:
   - packages/rs-sdk-address-scan-tests/**
   - *sdk
+
+platform-test-suite:
+  - packages/rs-test-suite/**
+  - *sdk
+
+platform-wallet-admission-tests:
+  - packages/rs-platform-wallet-admission-tests/**
+  - packages/rs-drive-abci/**
+  - *drive
+  - *platform_wallet
 
 dash-platform-balance-checker:
   - packages/dash-platform-balance-checker/**

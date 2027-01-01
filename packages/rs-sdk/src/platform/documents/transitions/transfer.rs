@@ -1,4 +1,4 @@
-use crate::platform::transition::broadcast::BroadcastStateTransition;
+use crate::platform::transition::broadcast::TypedWaitResult;
 use crate::platform::transition::put_settings::PutSettings;
 use crate::platform::Identifier;
 use crate::{Error, Sdk};
@@ -12,7 +12,9 @@ use dpp::prelude::UserFeeIncrease;
 use dpp::state_transition::batch_transition::methods::v0::DocumentsBatchTransitionMethodsV0;
 use dpp::state_transition::batch_transition::methods::StateTransitionCreationOptions;
 use dpp::state_transition::batch_transition::BatchTransition;
-use dpp::state_transition::proof_result::StateTransitionProofResult;
+use dpp::state_transition::proof_result::{
+    StateTransitionProofGuarantee, StateTransitionProofResult,
+};
 use dpp::state_transition::StateTransition;
 use dpp::tokens::token_payment_info::TokenPaymentInfo;
 use dpp::version::PlatformVersion;
@@ -324,22 +326,45 @@ impl Sdk {
         signing_key: &IdentityPublicKey,
         signer: &S,
     ) -> Result<DocumentTransferResult, Error> {
+        self.document_transfer_with_wait_result(
+            transfer_document_transition_builder,
+            signing_key,
+            signer,
+        )
+        .await
+        .map(|waited| waited.value)
+    }
+
+    /// [`Sdk::document_transfer`] that returns its result with what the wait established: the
+    /// guarantee, the owner's balance, the metadata, the receipt and the state before the
+    /// transition's block.
+    pub async fn document_transfer_with_wait_result<S: Signer<IdentityPublicKey>>(
+        &self,
+        transfer_document_transition_builder: DocumentTransferTransitionBuilder,
+        signing_key: &IdentityPublicKey,
+        signer: &S,
+    ) -> Result<TypedWaitResult<DocumentTransferResult>, Error> {
         let platform_version = self.version();
 
         let put_settings = transfer_document_transition_builder.settings;
 
-        let state_transition = transfer_document_transition_builder
-            .sign(self, signing_key, signer, platform_version)
-            .await?;
-
         // The verifier tags the outcome with the guarantee the proof gives this write
-        // (`TransitionSubmission::wait_for_document` explains the rule), and it is accepted
+        // (`waitable::wait_for_document_and_owner_balance` explains the rule), and it is accepted
         // as tagged
-        let proof_result = state_transition
-            .broadcast_and_wait_for_affected_state::<StateTransitionProofResult>(self, put_settings)
-            .await?;
-
-        match proof_result {
+        self.sign_and_wait::<StateTransitionProofResult, _, _>(
+            StateTransitionProofGuarantee::AffectedState,
+            put_settings,
+            || {
+                transfer_document_transition_builder.sign(
+                    self,
+                    signing_key,
+                    signer,
+                    platform_version,
+                )
+            },
+        )
+        .await?
+        .try_map(|proof_result| match proof_result {
             StateTransitionProofResult::VerifiedDocuments(documents) => {
                 if let Some((_, Some(document))) = documents.into_iter().next() {
                     Ok(DocumentTransferResult::Document(document))
@@ -361,6 +386,6 @@ impl Sdk {
                 vec![],
                 Default::default(),
             )),
-        }
+        })
     }
 }

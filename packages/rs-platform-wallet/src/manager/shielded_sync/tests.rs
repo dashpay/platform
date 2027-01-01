@@ -395,7 +395,10 @@ async fn should_skip_sync_now_while_slot_is_held() {
 async fn should_bail_sync_now_while_admission_is_shut() {
     let (mgr, counter) = make_manager();
 
-    let gate_hold = mgr.quiesce_held().await.unwrap();
+    let gate_hold = mgr
+        .quiesce_held_within(Duration::from_secs(5))
+        .await
+        .unwrap();
 
     let summary = mgr.sync_now(true).await;
 
@@ -430,7 +433,10 @@ async fn should_time_out_quiesce_and_leave_gate_latched_when_pass_never_drains()
 async fn should_bar_passes_until_the_quiesce_guard_drops() {
     let (mgr, counter) = make_manager();
 
-    let guard = mgr.quiesce_held().await.unwrap();
+    let guard = mgr
+        .quiesce_held_within(Duration::from_secs(5))
+        .await
+        .unwrap();
     assert!(mgr.sync_admission_closed());
 
     assert!(mgr.sync_now(true).await.is_empty());
@@ -447,8 +453,14 @@ async fn should_bar_passes_until_the_quiesce_guard_drops() {
 async fn should_reopen_admission_only_after_the_last_quiesce_guard_drops() {
     let (mgr, _counter) = make_manager();
 
-    let outer = mgr.quiesce_held().await.unwrap();
-    let inner = mgr.quiesce_held().await.unwrap();
+    let outer = mgr
+        .quiesce_held_within(Duration::from_secs(5))
+        .await
+        .unwrap();
+    let inner = mgr
+        .quiesce_held_within(Duration::from_secs(5))
+        .await
+        .unwrap();
 
     drop(inner);
     assert!(mgr.sync_admission_closed());
@@ -548,7 +560,10 @@ async fn should_return_none_when_admission_is_shut() {
     let dir = tempfile::tempdir().unwrap();
     *parts.coordinator_slot.write().await = Some(empty_coordinator(dir.path()));
     let mgr = parts.manager;
-    let _guard = mgr.quiesce_held().await.unwrap();
+    let _guard = mgr
+        .quiesce_held_within(Duration::from_secs(5))
+        .await
+        .unwrap();
 
     let outcome = mgr.sync_wallet(&[7u8; 32], true).await.unwrap();
 

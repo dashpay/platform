@@ -126,6 +126,7 @@ fn average_proof_plan<'a>(
         &request.order_by_clauses,
         (request.limit != 0).then_some(request.limit),
         None,
+        platform_version,
     )
     .map_err(unverifiable)?;
     plan.path_query(

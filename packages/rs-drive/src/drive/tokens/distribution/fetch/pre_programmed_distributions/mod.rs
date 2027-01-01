@@ -1,4 +1,5 @@
 mod v0;
+mod v1;
 
 use crate::drive::tokens::distribution::queries::QueryPreProgrammedDistributionStartAt;
 use crate::drive::Drive;
@@ -71,6 +72,12 @@ impl Drive {
     /// # Returns
     ///
     /// A `Result` containing a nested `BTreeMap` on success or an `Error` on failure.
+    ///
+    /// # Versions
+    ///
+    /// - 0: refuses a token one of whose recipients has claimed, as the query also reads the
+    ///   token's last-claim tree, whose key is not a release time.
+    /// - 1: runs the same query and leaves the last-claim tree's items out of the result.
     pub(crate) fn fetch_token_pre_programmed_distributions_operations(
         &self,
         token_id: [u8; 32],
@@ -96,9 +103,17 @@ impl Drive {
                 transaction,
                 platform_version,
             ),
+            1 => self.fetch_token_pre_programmed_distributions_operations_v1(
+                token_id,
+                start_at,
+                limit,
+                drive_operations,
+                transaction,
+                platform_version,
+            ),
             version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
                 method: "fetch_token_pre_programmed_distributions_operations".to_string(),
-                known_versions: vec![0],
+                known_versions: vec![0, 1],
                 received: version,
             })),
         }

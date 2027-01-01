@@ -4,8 +4,10 @@
 //! (`CheckedIdentityCreate`), so keys Platform would refuse, and charge the asset lock for, are
 //! refused with `IdentityCreateKeysRefused` before anything is signed or sent.
 
+use crate::wait_result::{with_wait_result, WaitEvidence};
 use dash_sdk::dpp::prelude::Identity;
 use dash_sdk::platform::transition::checked_identity_create::CheckedIdentityCreate;
+use std::os::raw::c_char;
 
 use crate::identity::helpers::{
     convert_put_settings, create_chain_asset_lock_proof, create_instant_asset_lock_proof,
@@ -137,6 +139,76 @@ pub unsafe extern "C" fn dash_sdk_identity_put_to_platform_with_instant_lock_and
     signer_handle: *const crate::types::SignerHandle,
     put_settings: *const DashSDKPutSettings,
 ) -> DashSDKResult {
+    identity_put_to_platform_with_instant_lock_and_wait(
+        sdk_handle,
+        identity_handle,
+        instant_lock_bytes,
+        instant_lock_len,
+        transaction_bytes,
+        transaction_len,
+        output_index,
+        private_key,
+        signer_handle,
+        put_settings,
+        &mut WaitEvidence::discard(),
+    )
+}
+
+/// The same as [`dash_sdk_identity_put_to_platform_with_instant_lock_and_wait`], and on success it also writes the evidence of the wait
+/// (`crate::wait_result`) to `wait_result_json_out`, to be freed with
+/// `dash_sdk_string_free`. On failure `wait_result_json_out` is left null.
+///
+/// For a create, the evidence's `state_before_block` shows the keys the create names as
+/// absent before its block (`verified_entries`), not a whole identity.
+///
+/// # Safety
+/// - As for [`dash_sdk_identity_put_to_platform_with_instant_lock_and_wait`].
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+pub unsafe extern "C" fn dash_sdk_identity_put_to_platform_with_instant_lock_and_wait_with_wait_result(
+    sdk_handle: *mut SDKHandle,
+    identity_handle: *const IdentityHandle,
+    instant_lock_bytes: *const u8,
+    instant_lock_len: usize,
+    transaction_bytes: *const u8,
+    transaction_len: usize,
+    output_index: u32,
+    private_key: *const [u8; 32],
+    signer_handle: *const crate::types::SignerHandle,
+    put_settings: *const DashSDKPutSettings,
+    wait_result_json_out: *mut *mut c_char,
+) -> DashSDKResult {
+    with_wait_result(wait_result_json_out, |evidence| {
+        identity_put_to_platform_with_instant_lock_and_wait(
+            sdk_handle,
+            identity_handle,
+            instant_lock_bytes,
+            instant_lock_len,
+            transaction_bytes,
+            transaction_len,
+            output_index,
+            private_key,
+            signer_handle,
+            put_settings,
+            evidence,
+        )
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn identity_put_to_platform_with_instant_lock_and_wait(
+    sdk_handle: *mut SDKHandle,
+    identity_handle: *const IdentityHandle,
+    instant_lock_bytes: *const u8,
+    instant_lock_len: usize,
+    transaction_bytes: *const u8,
+    transaction_len: usize,
+    output_index: u32,
+    private_key: *const [u8; 32],
+    signer_handle: *const crate::types::SignerHandle,
+    put_settings: *const DashSDKPutSettings,
+    evidence: &mut WaitEvidence,
+) -> DashSDKResult {
     // Validate parameters
     if sdk_handle.is_null()
         || identity_handle.is_null()
@@ -176,7 +248,7 @@ pub unsafe extern "C" fn dash_sdk_identity_put_to_platform_with_instant_lock_and
             .await
             .map_err(FFIError::IdentityCreateKeysRefused)?;
         let confirmed_identity = checked
-            .put_to_platform_and_wait_for_response_with_private_key(
+            .put_to_platform_and_wait_for_response_with_private_key_with_wait_result(
                 asset_lock_proof,
                 &private_key,
                 signer,
@@ -186,6 +258,7 @@ pub unsafe extern "C" fn dash_sdk_identity_put_to_platform_with_instant_lock_and
             .map_err(|e| {
                 FFIError::sdk_call_failed("Failed to put identity to platform and wait", e)
             })?;
+        let confirmed_identity = evidence.keep(confirmed_identity);
 
         Ok(confirmed_identity)
     });
@@ -309,6 +382,64 @@ pub unsafe extern "C" fn dash_sdk_identity_put_to_platform_with_chain_lock_and_w
     signer_handle: *const crate::types::SignerHandle,
     put_settings: *const DashSDKPutSettings,
 ) -> DashSDKResult {
+    identity_put_to_platform_with_chain_lock_and_wait(
+        sdk_handle,
+        identity_handle,
+        core_chain_locked_height,
+        out_point,
+        private_key,
+        signer_handle,
+        put_settings,
+        &mut WaitEvidence::discard(),
+    )
+}
+
+/// The same as [`dash_sdk_identity_put_to_platform_with_chain_lock_and_wait`], and on success it also writes the evidence of the wait
+/// (`crate::wait_result`) to `wait_result_json_out`, to be freed with
+/// `dash_sdk_string_free`. On failure `wait_result_json_out` is left null.
+///
+/// For a create, the evidence's `state_before_block` shows the keys the create names as
+/// absent before its block (`verified_entries`), not a whole identity.
+///
+/// # Safety
+/// - As for [`dash_sdk_identity_put_to_platform_with_chain_lock_and_wait`].
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+pub unsafe extern "C" fn dash_sdk_identity_put_to_platform_with_chain_lock_and_wait_with_wait_result(
+    sdk_handle: *mut SDKHandle,
+    identity_handle: *const IdentityHandle,
+    core_chain_locked_height: u32,
+    out_point: *const [u8; 36],
+    private_key: *const [u8; 32],
+    signer_handle: *const crate::types::SignerHandle,
+    put_settings: *const DashSDKPutSettings,
+    wait_result_json_out: *mut *mut c_char,
+) -> DashSDKResult {
+    with_wait_result(wait_result_json_out, |evidence| {
+        identity_put_to_platform_with_chain_lock_and_wait(
+            sdk_handle,
+            identity_handle,
+            core_chain_locked_height,
+            out_point,
+            private_key,
+            signer_handle,
+            put_settings,
+            evidence,
+        )
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn identity_put_to_platform_with_chain_lock_and_wait(
+    sdk_handle: *mut SDKHandle,
+    identity_handle: *const IdentityHandle,
+    core_chain_locked_height: u32,
+    out_point: *const [u8; 36],
+    private_key: *const [u8; 32],
+    signer_handle: *const crate::types::SignerHandle,
+    put_settings: *const DashSDKPutSettings,
+    evidence: &mut WaitEvidence,
+) -> DashSDKResult {
     // Validate parameters
     if sdk_handle.is_null()
         || identity_handle.is_null()
@@ -341,7 +472,7 @@ pub unsafe extern "C" fn dash_sdk_identity_put_to_platform_with_chain_lock_and_w
             .await
             .map_err(FFIError::IdentityCreateKeysRefused)?;
         let confirmed_identity = checked
-            .put_to_platform_and_wait_for_response_with_private_key(
+            .put_to_platform_and_wait_for_response_with_private_key_with_wait_result(
                 asset_lock_proof,
                 &private_key,
                 signer,
@@ -351,6 +482,7 @@ pub unsafe extern "C" fn dash_sdk_identity_put_to_platform_with_chain_lock_and_w
             .map_err(|e| {
                 FFIError::sdk_call_failed("Failed to put identity to platform and wait", e)
             })?;
+        let confirmed_identity = evidence.keep(confirmed_identity);
 
         Ok(confirmed_identity)
     });
@@ -373,8 +505,9 @@ mod tests {
     use crate::error::dash_sdk_error_free;
     use crate::signer::VTableSigner;
     use crate::test_utils::test_utils::{
-        create_counting_signer, create_identity_with_classical_master_key,
-        create_mock_sdk_handle_on_network, destroy_mock_sdk_handle,
+        create_counting_signer, create_identity_with_a_hash160_key,
+        create_identity_with_classical_master_key, create_mock_sdk_handle_on_network,
+        destroy_mock_sdk_handle,
     };
     use crate::types::SignerHandle;
     use dash_sdk::dpp::dashcore::consensus::serialize;
@@ -457,13 +590,13 @@ mod tests {
         .collect()
     }
 
-    /// From protocol version 16 Platform refuses a new classical master key and charges the
+    /// From protocol version 16 Platform refuses a new ECDSA_HASH160 key and charges the
     /// asset lock for it: every put refuses it first, before it signs anything, with a code no
     /// sent transition gives and no consensus code of Platform's.
     #[test]
-    fn should_refuse_a_classical_master_key_before_signing_on_a_network_at_16() {
+    fn should_refuse_a_hash160_key_before_signing_on_a_network_at_16() {
         let sdk = create_mock_sdk_handle_on_network(16);
-        let identity = create_identity_with_classical_master_key();
+        let identity = create_identity_with_a_hash160_key();
         let (signer, signed) = create_counting_signer();
         let outcomes = unsafe {
             put_with_each_proof(
@@ -490,32 +623,38 @@ mod tests {
         destroy_mock_sdk_handle(sdk);
     }
 
-    /// The network's proved version decides: while it runs 15, the same key passes the check
-    /// and every put goes on to sign the identity's keys.
+    /// The network's proved version decides: while it runs 15, the same keys pass the check
+    /// and every put goes on to sign the master key. A secp256k1 master key by itself passes
+    /// at 16 too.
     #[test]
-    fn should_go_on_to_the_put_while_the_network_runs_15() {
-        let sdk = create_mock_sdk_handle_on_network(15);
-        let identity = create_identity_with_classical_master_key();
-        let (signer, signed) = create_counting_signer();
-        let outcomes = unsafe {
-            put_with_each_proof(
-                sdk,
-                &*identity as *const Identity as *const IdentityHandle,
-                &*signer as *const VTableSigner as *const SignerHandle,
-            )
-        };
-        for (code, _, message) in outcomes {
-            assert_ne!(
-                code,
-                DashSDKErrorCode::IdentityCreateKeysRefused,
-                "{message}"
+    fn should_go_on_to_the_put_with_keys_the_network_takes() {
+        for (network, identity) in [
+            (15, create_identity_with_a_hash160_key()),
+            (15, create_identity_with_classical_master_key()),
+            (16, create_identity_with_classical_master_key()),
+        ] {
+            let sdk = create_mock_sdk_handle_on_network(network);
+            let (signer, signed) = create_counting_signer();
+            let outcomes = unsafe {
+                put_with_each_proof(
+                    sdk,
+                    &*identity as *const Identity as *const IdentityHandle,
+                    &*signer as *const VTableSigner as *const SignerHandle,
+                )
+            };
+            for (code, _, message) in outcomes {
+                assert_ne!(
+                    code,
+                    DashSDKErrorCode::IdentityCreateKeysRefused,
+                    "at {network}: {message}"
+                );
+            }
+            assert_eq!(
+                signed.load(Ordering::SeqCst),
+                4,
+                "at {network}: each put signed the master key"
             );
+            destroy_mock_sdk_handle(sdk);
         }
-        assert_eq!(
-            signed.load(Ordering::SeqCst),
-            4,
-            "each put signed the identity's one key"
-        );
-        destroy_mock_sdk_handle(sdk);
     }
 }

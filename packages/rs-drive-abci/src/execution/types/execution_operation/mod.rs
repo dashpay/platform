@@ -82,6 +82,13 @@ pub enum ValidationOperation {
     /// Reading the public keys stored for this many platform addresses, to verify the
     /// witnesses that leave their key out (protocol version 16).
     RetrieveAddressPublicKeys(u16),
+    /// The threshold signature the validator quorum makes on a withdrawal's asset unlock
+    /// transaction (`fee_version.processing.perform_network_threshold_signing`). Every
+    /// withdrawal that goes on pays it once: the identity withdrawal and, from protocol version
+    /// 16, the address withdrawal add this operation in their `transform_into_action`, and
+    /// the shielded withdrawal pays the same number inside its flat fee
+    /// (`dpp::shielded::compute_shielded_withdrawal_fee`). A new kind of withdrawal must pay
+    /// it too.
     PerformNetworkThresholdSigning,
     SingleSha256(HashBlockCount),
     DoubleSha256(HashBlockCount),

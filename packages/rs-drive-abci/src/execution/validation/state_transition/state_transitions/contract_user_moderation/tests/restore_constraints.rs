@@ -494,7 +494,9 @@ async fn should_preserve_the_rule_free_restore_fee_and_document() {
     // contracts tree the restore's path crosses. From protocol version 16 the contract is
     // stored as its typed definitions alone (format version 3), with no schema and no compiled
     // document type: far fewer bytes to read.
-    run_rule_free_restore_at(PlatformVersion::latest(), 1_411_120).await;
+    // From protocol version 16 an identity signature also pays for hashing the
+    // transition's signable bytes (+10_100 in fees).
+    run_rule_free_restore_at(PlatformVersion::latest(), 1_421_220).await;
 }
 
 /// PROTOCOL_VERSION_15: the genesis contracts tree without the key exchange contract. Pinned
@@ -578,4 +580,84 @@ async fn should_judge_a_restore_by_the_rules_reading_a_total_with_the_restored_d
     assert!(setup
         .stored_document(POST, second.id(), Some(&tx))
         .is_none());
+}
+
+/// What a restore of a post holding lists of these many labels is charged. The post's rule
+/// reads a total, so a restore judges it, and looks through `ruled` once, never through `free`.
+async fn labelled_restore_fees(
+    platform_version: &PlatformVersion,
+    ruled: usize,
+    free: usize,
+) -> FeeResult {
+    let list = |position: u32| {
+        platform_value!({
+            "type": "array",
+            "maxItems": 64,
+            "items": {"type": "string", "maxLength": 4},
+            "position": position
+        })
+    };
+    let schema = post_schema_with(platform_value!({
+        "properties": {
+            "text": {"type": "string", "maxLength": 50, "position": 0},
+            "ruled": list(1),
+            "free": list(2)
+        },
+        "documentsCountable": true,
+        "propertyConstraints": {"fewOrFeatured": {"anyOf": [
+            {"contains": ["ruled", {"const": "star"}]},
+            {"lessThanOrEqual": [{"countOf": ["post"]}, 100]}
+        ]}}
+    }));
+    let labels = |count: usize| {
+        Value::Array(
+            (0..count)
+                .map(|label| Value::Text(format!("{label:04}")))
+                .collect(),
+        )
+    };
+    let setup = setup_with_schema_at(schema, platform_version).await;
+    let tx = setup.platform.drive.grove.start_transaction();
+    let (post, create) = setup
+        .create_document_of_type_with(&setup.user, POST, |document| {
+            document.properties_mut().clear();
+            document.set("text", Value::Text("labelled".to_string()));
+            document.set("ruled", labels(ruled));
+            document.set("free", labels(free));
+        })
+        .await;
+    assert_success(&setup.process(&create, &tx));
+    let post = setup
+        .stored_document(POST, post.id(), Some(&tx))
+        .expect("expected the created post");
+    let bytes = remove_post(&setup, &post, &tx).await;
+    let restore = setup
+        .moderate(&setup.moderator, restore_action(POST, bytes))
+        .await;
+    match setup.process(&restore, &tx) {
+        StateTransitionExecutionResult::SuccessfulExecution { fee_result, .. } => fee_result,
+        other => panic!("expected a successful execution, got {other:?}"),
+    }
+}
+
+/// A restore is charged for the list elements the rules judging it look through: two posts
+/// holding the same two lists the other way round differ by the elements of the list the rule
+/// looks in, once. Nothing is charged at protocol version 15.
+#[tokio::test]
+async fn should_charge_a_restore_for_the_list_elements_its_rules_look_through() {
+    let latest = PlatformVersion::latest();
+    let element = latest
+        .fee_version
+        .document_validation
+        .rule_list_credits_per_element;
+    let ruled = labelled_restore_fees(latest, 60, 3).await;
+    let free = labelled_restore_fees(latest, 3, 60).await;
+    assert_eq!(ruled.storage_fee, free.storage_fee);
+    assert_eq!(ruled.processing_fee - free.processing_fee, 57 * element);
+
+    let version_15 = PlatformVersion::get(15).expect("expected protocol version 15");
+    assert_eq!(
+        labelled_restore_fees(version_15, 60, 3).await,
+        labelled_restore_fees(version_15, 3, 60).await
+    );
 }

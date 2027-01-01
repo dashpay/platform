@@ -53,6 +53,10 @@ pub struct DriveAbciEngineMethodVersions {
 pub struct DriveAbciCoreBasedUpdatesMethodVersions {
     pub update_core_info: FeatureVersion,
     pub update_masternode_list: FeatureVersion,
+    /// The step of `update_masternode_list` that applies Core's diff to the masternode lists of
+    /// the platform state and returns the diff the masternode identities are updated from. Every
+    /// generation of `update_masternode_list` runs the generation selected here.
+    pub update_state_masternode_list: FeatureVersion,
     pub update_quorum_info: FeatureVersion,
     pub masternode_updates: DriveAbciMasternodeIdentitiesUpdatesMethodVersions,
 }
@@ -73,6 +77,8 @@ pub struct DriveAbciMasternodeIdentitiesUpdatesMethodVersions {
     pub update_operator_identity: FeatureVersion,
     pub update_owner_withdrawal_address: FeatureVersion,
     pub update_voter_identity: FeatureVersion,
+    /// Reconciles masternode TRANSFER keys with the payout reported by Core from protocol version 16.
+    pub reconcile_payout_keys: OptionalFeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -166,6 +172,10 @@ pub struct DriveAbciBlockEndMethodVersions {
     /// Deletes documents whose type declares a `ttl` once it has passed, after the block's
     /// state transitions. `None` before protocol version 14, where the keyword does not parse.
     pub expire_documents: OptionalFeatureVersion,
+    /// Removes the expired windows of `timeRange` indexes with a `ttl`, after the block's
+    /// state transitions and the expired documents. `None` before protocol version 16, where
+    /// the writes that follow remove them.
+    pub drain_expired_time_range_windows: OptionalFeatureVersion,
     /// Records the anchor of every token shielded pool a block touched and prunes that
     /// pool's anchors older than the retention window. `None` before token pools exist.
     pub record_token_shielded_pool_anchors: OptionalFeatureVersion,
@@ -234,7 +244,8 @@ pub struct DriveAbciProtocolUpgradeMethodVersions {
 pub struct DriveAbciStateTransitionProcessingMethodVersions {
     pub execute_event: FeatureVersion,
     pub process_raw_state_transitions: FeatureVersion,
-    /// Separate executor for multi-item batches, disabled when absent.
+    /// Separate executor for multi-item batches, disabled when absent. Only generation 1 of
+    /// `process_raw_state_transitions` and of `check_tx` reaches it: generation 0 knows no batches.
     pub process_batch: OptionalFeatureVersion,
     /// Version of `process_validation_result`, the helper that turns a validated execution event into
     /// a `StateTransitionExecutionResult`. v0 records nothing for paid-invalid / unsuccessful-paid

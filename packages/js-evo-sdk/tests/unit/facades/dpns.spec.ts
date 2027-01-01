@@ -29,8 +29,9 @@ describe('DPNSFacade', () => {
   const identityKey = {} as wasmSDKPackage.IdentityPublicKey;
   const signer = {} as wasmSDKPackage.IdentitySigner;
 
+  before(() => init());
+
   beforeEach(async function setup() {
-    await init();
     const builder = wasmSDKPackage.WasmSdkBuilder.testnet();
     wasmSdk = await builder.build();
     client = EvoSDK.fromWasm(wasmSdk);

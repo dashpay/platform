@@ -35,7 +35,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -66,6 +65,7 @@ import org.dashfoundation.example.ui.components.SubmitButton
 import org.dashfoundation.example.ui.shielded.CheckNowStatus
 import org.dashfoundation.example.ui.shielded.CheckNowStatusLine
 import org.dashfoundation.example.ui.shielded.ShieldedPaymentOutcome
+import org.dashfoundation.example.ui.shielded.rememberIdentityBalance
 import org.dashfoundation.example.ui.wallet.formatCreditsExact
 import org.dashfoundation.example.util.Base58
 import org.dashfoundation.example.util.DashAddress
@@ -145,8 +145,8 @@ fun SendShieldedTipScreen(
     val finished = paymentState as? ShieldedIdentityPaymentCoordinator.State.Done
     val busy = sending || reviewing || preparing || checkStatus == CheckNowStatus.Checking
 
-    // Balances, as the wallet reports them. A failed or busy read keeps the
-    // last state; a resume, a preparation or a finished shielded sync reads again.
+    // Balances, as the wallet reports them. A resume, a preparation or a finished
+    // shielded sync reads again, and so does a busy wallet after a pause.
     val syncPasses by remember {
         container.shieldedService.state.map { it.syncCountSinceLaunch }.distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = 0)
@@ -155,19 +155,7 @@ fun SendShieldedTipScreen(
         balanceEpoch++
         onPauseOrDispose {}
     }
-    val identityBalanceRead by produceState(
-        ShieldedIdentityBalanceRead(), manager, walletIdHex, balanceEpoch, syncPasses,
-    ) {
-        val m = manager ?: return@produceState
-        val wid = walletId ?: return@produceState
-        value = try {
-            value.applySuccess(m.shieldedIdentityBalance(wid, idBytes))
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            value.applyFailure(e)
-        }
-    }
+    val identityBalanceRead = rememberIdentityBalance(manager, walletId, identityIdHex, balanceEpoch, syncPasses)
     val identityBalance = identityBalanceRead.balance
     val mainBalance by remember(walletIdHex) {
         if (walletId != null) {
@@ -185,15 +173,17 @@ fun SendShieldedTipScreen(
         val m = manager ?: return
         val wid = walletId ?: return
         if (reviewing) return
-        val draft = ShieldedTipDraft(username, amountText)
+        val draft = ShieldedTipDraft(username, amountText, sourceChoice)
         reviewing = true
         formError = null
         if (!recheck) holdEnded = false
         scope.launch {
             try {
                 val credits = m.parseShieldedTipAmount(draft.amountText)
-                val tip = ReviewedShieldedTip(draft.username, credits, m.reviewShieldedTip(wid, draft.username, contactIdentityId))
-                when (val step = shieldedTipReviewStep(draft, ShieldedTipDraft(username, amountText), recheck, tip)) {
+                val review = m.reviewShieldedTip(wid, draft.source.source(idBytes), draft.username, contactIdentityId)
+                val tip = ReviewedShieldedTip(draft.username, credits, draft.source, review)
+                val now = ShieldedTipDraft(username, amountText, sourceChoice)
+                when (val step = shieldedTipReviewStep(draft, now, recheck, tip)) {
                     ShieldedTipReviewStep.Discard -> Unit
                     ShieldedTipReviewStep.HoldEnded -> {
                         reviewed = null
@@ -208,7 +198,7 @@ fun SendShieldedTipScreen(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (draft == ShieldedTipDraft(username, amountText)) {
+                if (draft == ShieldedTipDraft(username, amountText, sourceChoice)) {
                     reviewed = null
                     formError = ShieldedTipMessages.reviewError(e)
                 }
@@ -267,7 +257,8 @@ fun SendShieldedTipScreen(
         val wid = walletId ?: return
         val key = paymentKey ?: return
         val tip = reviewed ?: return
-        val source = sourceChoice.source(idBytes)
+        // From the payer the review was made for, never the one picked now.
+        val source = tip.source.source(idBytes)
         val memoText = memo.ifEmpty { null }
         // Whatever the outcome, the next tip is reviewed again.
         reviewed = null
@@ -386,7 +377,15 @@ fun SendShieldedTipScreen(
                     ShieldedTipSourceChoice.entries.forEachIndexed { index, choice ->
                         SegmentedButton(
                             selected = sourceChoice == choice,
-                            onClick = { sourceChoice = choice },
+                            // A review is read for its payer: another payer is reviewed again.
+                            onClick = {
+                                if (choice != sourceChoice) {
+                                    reviewed = null
+                                    changedReview = null
+                                    holdEnded = false
+                                }
+                                sourceChoice = choice
+                            },
                             enabled = !sending,
                             shape = SegmentedButtonDefaults.itemShape(index, ShieldedTipSourceChoice.entries.size),
                             modifier = Modifier.testTag(choice.tag),
@@ -400,6 +399,14 @@ fun SendShieldedTipScreen(
                             identityBalanceRead.text,
                             modifier = Modifier.testTag("dashpay.tip.balance"),
                         )
+                        identityBalanceRead.busyText?.let {
+                            Text(
+                                it,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.testTag("dashpay.tip.balance.busy"),
+                            )
+                        }
                         if (identityBalance == ShieldedIdentityBalance.Unverified) {
                             TextButton(
                                 onClick = ::prepareIdentityAccount,
@@ -540,7 +547,7 @@ private fun TipReviewSection(
             Text(
                 ShieldedTipMessages.changeText(tip.review.change),
                 style = MaterialTheme.typography.bodySmall,
-                color = if (tip.review.change is ShieldedTipRecipientChange.Changed) {
+                color = if (ShieldedTipMessages.changeIsWarning(tip.review.change)) {
                     MaterialTheme.colorScheme.tertiary
                 } else {
                     MaterialTheme.colorScheme.onSurfaceVariant

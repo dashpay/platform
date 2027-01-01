@@ -2,9 +2,8 @@
 //!
 //! A create revealing a commitment through a `refersTo` lookup with a computed
 //! key declaring `consume` deletes the commitment in the same state
-//! transition (see `ConsumedDocument`). Every transition of a batch is
-//! validated against the same, not yet applied state, and the whole batch is
-//! then applied as ONE grove batch, so the create's lookup sees the commitment
+//! transition (see `ConsumedDocument`). When several actions share one
+//! validation pass and one GroveDB write, a lookup can see a commitment
 //! even when another transition of the batch deletes, replaces, transfers,
 //! reprices or buys it, or another create consumes it too. Applied together,
 //! the second write would meet a document the first removed and fail block
@@ -16,13 +15,10 @@
 //! them (or one document twice) with the `ReferencedEntityNotFoundError` the
 //! lookup gives for a commitment that is not there. Nothing is read.
 //!
-//! Only a protocol version 14 parse produces a lookup that consumes, so the
-//! tracker is a no-op for every historical batch. It is also dormant today for
-//! a second reason: `max_transitions_in_documents_batch` is 1 at every
-//! protocol version, so no batch carries a second transition to collide with,
-//! and two transitions in one block apply as two grove batches (the second's
-//! lookup sees the first's delete). It keeps consumption safe on the day that
-//! cap is raised, as `IndexOnlyBatchEntries` does for indexOnly entries.
+//! Only contracts parsed from PV14 onward can consume a lookup. Through PV15
+//! a batch admits one item. PV16 executes each atomic item separately, so the
+//! next lookup sees any earlier deletion in the transaction. This tracker
+//! protects actions within a single validation pass.
 
 use crate::execution::validation::state_transition::batch::action_validation::document::document_reference_validation::ConsumedLookupDocument;
 use dpp::consensus::state::document::referenced_entity_not_found_error::ReferencedEntityNotFoundError;
@@ -191,6 +187,7 @@ mod tests {
                     data_contract: contract.clone(),
                     token_cost: None,
                     shielded_token_payment: None,
+                    external_token_payment: None,
                     gas_fees_paid_by: GasFeesPaidBy::default(),
                     contract_gas_fees_paid_by: GasFeesPaidBy::default(),
                     declared_action_fee: None,

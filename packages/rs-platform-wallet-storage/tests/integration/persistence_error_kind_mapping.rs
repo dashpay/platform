@@ -64,19 +64,6 @@ fn tc_code_004_b_transient_variants_map_to_transient_kind() {
             sqlite_failure(ErrorCode::SystemIoFailure, 10),
         ),
         ("OutOfMemory", sqlite_failure(ErrorCode::OutOfMemory, 7)),
-        (
-            "FlushRetryable",
-            WalletStorageError::FlushRetryable {
-                wallet_id: [0xAB; 32],
-                source: rusqlite::Error::SqliteFailure(
-                    rusqlite::ffi::Error {
-                        code: ErrorCode::DatabaseBusy,
-                        extended_code: 5,
-                    },
-                    Some("busy".into()),
-                ),
-            },
-        ),
     ];
 
     for (label, err) in transient_cases {
@@ -344,27 +331,21 @@ fn tc_code_004_b_fatal_variants_map_to_fatal_kind() {
 /// payload.
 #[test]
 fn tc_code_004_b_source_preserves_inner_display_chain() {
-    let err = WalletStorageError::FlushRetryable {
-        wallet_id: [0xAB; 32],
-        source: rusqlite::Error::SqliteFailure(
-            rusqlite::ffi::Error {
-                code: ErrorCode::DatabaseBusy,
-                extended_code: 5,
-            },
-            Some("database is locked".into()),
-        ),
-    };
+    let err = WalletStorageError::Sqlite(rusqlite::Error::SqliteFailure(
+        rusqlite::ffi::Error {
+            code: ErrorCode::DatabaseBusy,
+            extended_code: 5,
+        },
+        Some("database is locked".into()),
+    ));
     let pe: PersistenceError = err.into();
     match pe {
         PersistenceError::Backend { kind, source } => {
             assert_eq!(kind, PersistenceErrorKind::Transient);
-            let outer = source.to_string();
-            assert!(outer.contains("FlushRetryable"), "marker missing: {outer}");
             assert!(
-                outer.contains("flush failed transiently"),
-                "body missing: {outer}"
+                source.to_string().contains("sqlite error"),
+                "marker missing: {source}"
             );
-            assert!(outer.contains("abab"), "wallet_id hex missing: {outer}");
 
             // Walk the typed source chain — that's the whole point of
             // boxing the typed error rather than stringifying it.

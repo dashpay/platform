@@ -32,8 +32,9 @@ describe('VotingFacade', () => {
   let emergencySwitchVoteStub: SinonStub;
   let recordedVote: wasmSDKPackage.Vote;
 
+  before(() => init());
+
   beforeEach(async function setup() {
-    await init();
     const builder = wasmSDKPackage.WasmSdkBuilder.testnet();
     wasmSdk = await builder.build();
     client = EvoSDK.fromWasm(wasmSdk);
@@ -199,7 +200,6 @@ describe('VotingFacade', () => {
         endTimeMs: 1706745600000, // 2024-02-01 00:00:00 UTC
         endTimeIncluded: false,
         limit: 100,
-        offset: 0,
         orderAscending: true,
       };
 
@@ -215,7 +215,6 @@ describe('VotingFacade', () => {
         startTimeMs: 1704067200000,
         endTimeMs: 1706745600000,
         limit: 50,
-        offset: 10,
         orderAscending: false,
       };
 

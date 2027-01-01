@@ -9,6 +9,27 @@ import org.dashfoundation.dashsdk.persistence.entities.TxoEntity
 import java.util.Date
 
 /**
+ * Whether a `txos` row of the wallet `:walletId` belongs to its account
+ * `:accountId`: the explicit link, else the account its address is filed
+ * under. The changeset path writes no link, so for nearly every row it is the
+ * address that decides. The rule of `resolveTxoOwnerAccount` in
+ * `PlatformWalletPersistenceHandler`, which files restored coins; keep the
+ * two the same.
+ */
+internal const val ACCOUNT_OWNS_TXO =
+    "(txos.walletId = :walletId AND (txos.accountId = :accountId " +
+        "OR (txos.accountId IS NULL AND COALESCE(txos.coreAddressId, txos.address) IN " +
+        "(SELECT address FROM core_addresses WHERE accountId = :accountId))))"
+
+/** A coin's linked spender and what its `transactions` row says: [TxoDao.getClaims]. */
+class TxoClaim(
+    val outpoint: ByteArray,
+    val spendingTxid: ByteArray,
+    val spenderContext: Int,
+    val spenderBlockHeight: Int,
+)
+
+/**
  * Queries over [TxoEntity], mirroring the Swift call sites:
  * per-wallet scans (`$0.walletId == walletId` — TransactionListView,
  * WalletMemoryExplorer, deleteWalletData), unspent filters
@@ -20,6 +41,14 @@ interface TxoDao {
 
     @Query("SELECT * FROM txos WHERE walletId = :walletId")
     fun observeByWallet(walletId: ByteArray): Flow<List<TxoEntity>>
+
+    /**
+     * The outputs of one account of the wallet, spent and unspent
+     * (AccountDetailView: `account.coreAddresses.flatMap(\.txos)`). Read this
+     * rather than filter on [TxoEntity.accountId], which most rows lack.
+     */
+    @Query("SELECT * FROM txos WHERE $ACCOUNT_OWNS_TXO")
+    fun observeByAccount(walletId: ByteArray, accountId: Long): Flow<List<TxoEntity>>
 
     /**
      * One outpoint-ordered page of a wallet's `isSpent = 0` TXOs, for the
@@ -99,6 +128,19 @@ interface TxoDao {
     suspend fun getByOutpoints(outpoints: List<ByteArray>): List<TxoEntity>
 
     /**
+     * The coins of the wallet among [outpoints] that have a linked spender.
+     * A sweep's stamp alone is no claim: the winner it names need not have
+     * spent the coin. Chunked by the caller like [getByOutpoints].
+     */
+    @Query(
+        "SELECT txos.outpoint, txos.spendingTxid, spender.context AS spenderContext, " +
+            "spender.blockHeight AS spenderBlockHeight " +
+            "FROM txos JOIN transactions spender ON spender.txid = txos.spendingTxid " +
+            "WHERE txos.outpoint IN (:outpoints) AND txos.walletId = :walletId",
+    )
+    suspend fun getClaims(walletId: ByteArray, outpoints: List<ByteArray>): List<TxoClaim>
+
+    /**
      * Which of [outpoints] the store holds a row for — the reconcile heal
      * pass's presence check for one engine page. Callers chunk the list
      * under the 999-variable ceiling.
@@ -128,9 +170,8 @@ interface TxoDao {
      * a link to the winner or to any other surviving record is kept, and
      * the stamp holds the coin regardless.
      *
-     * Global, not wallet-scoped: `supersededBy` is a txid fact, and the
-     * first callback that sees the sweep holds every wallet's rows for the
-     * loser's inputs; only the RELEASE is per wallet ([releaseByOutpoints]).
+     * Not scoped to a wallet here: the caller names coins of the sweeping
+     * wallet alone.
      * A stamped hold only ever comes free through a release or through the
      * wallet re-delivering the unlinked coin unspent. Chunked by the caller.
      */
@@ -162,7 +203,7 @@ interface TxoDao {
      * never be recorded here at all, so the released set is the only
      * authority on which coins came free.
      *
-     * Per wallet, unlike [holdByOutpoints]: a released set is only ever
+     * Per wallet: a released set is only ever
      * true of the wallet that computed it, so it never touches another
      * wallet's row. The caller has already excluded every vetoed outpoint
      * (a row linked to, or stamped with, a stored network-final spender

@@ -4,6 +4,7 @@ use crate::execution::types::state_transition_execution_context::StateTransition
 use crate::execution::validation::state_transition::batch::action_validation::document::document_reference_validation::{
     role_leaf_holds, RoleLeafReads,
 };
+use crate::execution::validation::state_transition::batch::charge_list_reads;
 use crate::execution::validation::state_transition::batch::transformer::v0::property_constraint_aggregates::{
     read_aggregates, VersionData,
 };
@@ -34,14 +35,16 @@ pub(crate) struct ActedOnVersions<'a> {
 
 /// The reads one permission decision makes of state for one document action, each billed to
 /// the transition as it is made and kept for the rest of the decision: whether the actor holds
-/// a role leaf, and the totals a rule's `when` reads at a moment.
+/// a role leaf, and the totals a rule's `when` reads at a moment. The decision is also charged
+/// for the list elements each `when` it judges may look through.
 ///
 /// A leaf in the grammar `ownerRefersTo` takes is resolved by document reference validation's
 /// walk, with the actor as the value the leaf finds by and in its writer positions, and the
 /// stored owner as the lookup owner, which no role reads. A by-id leaf is resolved as the
 /// reference to the document whose id the acted-on document holds. A leaf the actor does not
 /// hold, its found document missing or past its `ttl`, its contract or type missing, or its
-/// `where` unmet, is not held; a failure of Drive is an `Err`.
+/// `where` unmet, is not held. From protocol version 16 a lookup no index can serve
+/// finds no document, so the leaf is not held. Other Drive errors propagate.
 pub(crate) struct DocumentPermissionResolver<'a> {
     platform: &'a PlatformStateRef<'a>,
     block_info: &'a BlockInfo,
@@ -241,5 +244,12 @@ impl SubjectResolver for DocumentPermissionResolver<'_> {
                     .map(|total| (read.clone(), *total))
             })
             .collect())
+    }
+
+    /// The decision is charged for the list elements a `when` may look through, before it is
+    /// judged, as a write is for those of the rules judging it.
+    fn list_elements_read(&mut self, elements: u64) -> Result<(), Self::Error> {
+        charge_list_reads(elements, self.execution_context, self.platform_version);
+        Ok(())
     }
 }

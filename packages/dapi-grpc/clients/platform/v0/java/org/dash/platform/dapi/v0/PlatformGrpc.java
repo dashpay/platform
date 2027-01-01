@@ -480,6 +480,37 @@ public final class PlatformGrpc {
     return getGetDataContractsLatestVersionsMethod;
   }
 
+  private static volatile io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.GetAssetLockOutpointInfoRequest,
+      org.dash.platform.dapi.v0.PlatformOuterClass.GetAssetLockOutpointInfoResponse> getGetAssetLockOutpointInfoMethod;
+
+  @io.grpc.stub.annotations.RpcMethod(
+      fullMethodName = SERVICE_NAME + '/' + "getAssetLockOutpointInfo",
+      requestType = org.dash.platform.dapi.v0.PlatformOuterClass.GetAssetLockOutpointInfoRequest.class,
+      responseType = org.dash.platform.dapi.v0.PlatformOuterClass.GetAssetLockOutpointInfoResponse.class,
+      methodType = io.grpc.MethodDescriptor.MethodType.UNARY)
+  public static io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.GetAssetLockOutpointInfoRequest,
+      org.dash.platform.dapi.v0.PlatformOuterClass.GetAssetLockOutpointInfoResponse> getGetAssetLockOutpointInfoMethod() {
+    io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.GetAssetLockOutpointInfoRequest, org.dash.platform.dapi.v0.PlatformOuterClass.GetAssetLockOutpointInfoResponse> getGetAssetLockOutpointInfoMethod;
+    if ((getGetAssetLockOutpointInfoMethod = PlatformGrpc.getGetAssetLockOutpointInfoMethod) == null) {
+      synchronized (PlatformGrpc.class) {
+        if ((getGetAssetLockOutpointInfoMethod = PlatformGrpc.getGetAssetLockOutpointInfoMethod) == null) {
+          PlatformGrpc.getGetAssetLockOutpointInfoMethod = getGetAssetLockOutpointInfoMethod =
+              io.grpc.MethodDescriptor.<org.dash.platform.dapi.v0.PlatformOuterClass.GetAssetLockOutpointInfoRequest, org.dash.platform.dapi.v0.PlatformOuterClass.GetAssetLockOutpointInfoResponse>newBuilder()
+              .setType(io.grpc.MethodDescriptor.MethodType.UNARY)
+              .setFullMethodName(generateFullMethodName(SERVICE_NAME, "getAssetLockOutpointInfo"))
+              .setSampledToLocalTracing(true)
+              .setRequestMarshaller(io.grpc.protobuf.ProtoUtils.marshaller(
+                  org.dash.platform.dapi.v0.PlatformOuterClass.GetAssetLockOutpointInfoRequest.getDefaultInstance()))
+              .setResponseMarshaller(io.grpc.protobuf.ProtoUtils.marshaller(
+                  org.dash.platform.dapi.v0.PlatformOuterClass.GetAssetLockOutpointInfoResponse.getDefaultInstance()))
+              .setSchemaDescriptor(new PlatformMethodDescriptorSupplier("getAssetLockOutpointInfo"))
+              .build();
+        }
+      }
+    }
+    return getGetAssetLockOutpointInfoMethod;
+  }
+
   private static volatile io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.GetDataContractsRequest,
       org.dash.platform.dapi.v0.PlatformOuterClass.GetDataContractsResponse> getGetDataContractsMethod;
 
@@ -850,6 +881,99 @@ public final class PlatformGrpc {
       }
     }
     return getGetContractFeePotsMethod;
+  }
+
+  private static volatile io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeeShareHoldingRequest,
+      org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeeShareHoldingResponse> getGetContractFeeShareHoldingMethod;
+
+  @io.grpc.stub.annotations.RpcMethod(
+      fullMethodName = SERVICE_NAME + '/' + "getContractFeeShareHolding",
+      requestType = org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeeShareHoldingRequest.class,
+      responseType = org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeeShareHoldingResponse.class,
+      methodType = io.grpc.MethodDescriptor.MethodType.UNARY)
+  public static io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeeShareHoldingRequest,
+      org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeeShareHoldingResponse> getGetContractFeeShareHoldingMethod() {
+    io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeeShareHoldingRequest, org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeeShareHoldingResponse> getGetContractFeeShareHoldingMethod;
+    if ((getGetContractFeeShareHoldingMethod = PlatformGrpc.getGetContractFeeShareHoldingMethod) == null) {
+      synchronized (PlatformGrpc.class) {
+        if ((getGetContractFeeShareHoldingMethod = PlatformGrpc.getGetContractFeeShareHoldingMethod) == null) {
+          PlatformGrpc.getGetContractFeeShareHoldingMethod = getGetContractFeeShareHoldingMethod =
+              io.grpc.MethodDescriptor.<org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeeShareHoldingRequest, org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeeShareHoldingResponse>newBuilder()
+              .setType(io.grpc.MethodDescriptor.MethodType.UNARY)
+              .setFullMethodName(generateFullMethodName(SERVICE_NAME, "getContractFeeShareHolding"))
+              .setSampledToLocalTracing(true)
+              .setRequestMarshaller(io.grpc.protobuf.ProtoUtils.marshaller(
+                  org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeeShareHoldingRequest.getDefaultInstance()))
+              .setResponseMarshaller(io.grpc.protobuf.ProtoUtils.marshaller(
+                  org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeeShareHoldingResponse.getDefaultInstance()))
+              .setSchemaDescriptor(new PlatformMethodDescriptorSupplier("getContractFeeShareHolding"))
+              .build();
+        }
+      }
+    }
+    return getGetContractFeeShareHoldingMethod;
+  }
+
+  private static volatile io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeeShareHoldersRequest,
+      org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeeShareHoldersResponse> getGetContractFeeShareHoldersMethod;
+
+  @io.grpc.stub.annotations.RpcMethod(
+      fullMethodName = SERVICE_NAME + '/' + "getContractFeeShareHolders",
+      requestType = org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeeShareHoldersRequest.class,
+      responseType = org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeeShareHoldersResponse.class,
+      methodType = io.grpc.MethodDescriptor.MethodType.UNARY)
+  public static io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeeShareHoldersRequest,
+      org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeeShareHoldersResponse> getGetContractFeeShareHoldersMethod() {
+    io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeeShareHoldersRequest, org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeeShareHoldersResponse> getGetContractFeeShareHoldersMethod;
+    if ((getGetContractFeeShareHoldersMethod = PlatformGrpc.getGetContractFeeShareHoldersMethod) == null) {
+      synchronized (PlatformGrpc.class) {
+        if ((getGetContractFeeShareHoldersMethod = PlatformGrpc.getGetContractFeeShareHoldersMethod) == null) {
+          PlatformGrpc.getGetContractFeeShareHoldersMethod = getGetContractFeeShareHoldersMethod =
+              io.grpc.MethodDescriptor.<org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeeShareHoldersRequest, org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeeShareHoldersResponse>newBuilder()
+              .setType(io.grpc.MethodDescriptor.MethodType.UNARY)
+              .setFullMethodName(generateFullMethodName(SERVICE_NAME, "getContractFeeShareHolders"))
+              .setSampledToLocalTracing(true)
+              .setRequestMarshaller(io.grpc.protobuf.ProtoUtils.marshaller(
+                  org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeeShareHoldersRequest.getDefaultInstance()))
+              .setResponseMarshaller(io.grpc.protobuf.ProtoUtils.marshaller(
+                  org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeeShareHoldersResponse.getDefaultInstance()))
+              .setSchemaDescriptor(new PlatformMethodDescriptorSupplier("getContractFeeShareHolders"))
+              .build();
+        }
+      }
+    }
+    return getGetContractFeeShareHoldersMethod;
+  }
+
+  private static volatile io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeeShareOffersRequest,
+      org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeeShareOffersResponse> getGetContractFeeShareOffersMethod;
+
+  @io.grpc.stub.annotations.RpcMethod(
+      fullMethodName = SERVICE_NAME + '/' + "getContractFeeShareOffers",
+      requestType = org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeeShareOffersRequest.class,
+      responseType = org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeeShareOffersResponse.class,
+      methodType = io.grpc.MethodDescriptor.MethodType.UNARY)
+  public static io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeeShareOffersRequest,
+      org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeeShareOffersResponse> getGetContractFeeShareOffersMethod() {
+    io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeeShareOffersRequest, org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeeShareOffersResponse> getGetContractFeeShareOffersMethod;
+    if ((getGetContractFeeShareOffersMethod = PlatformGrpc.getGetContractFeeShareOffersMethod) == null) {
+      synchronized (PlatformGrpc.class) {
+        if ((getGetContractFeeShareOffersMethod = PlatformGrpc.getGetContractFeeShareOffersMethod) == null) {
+          PlatformGrpc.getGetContractFeeShareOffersMethod = getGetContractFeeShareOffersMethod =
+              io.grpc.MethodDescriptor.<org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeeShareOffersRequest, org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeeShareOffersResponse>newBuilder()
+              .setType(io.grpc.MethodDescriptor.MethodType.UNARY)
+              .setFullMethodName(generateFullMethodName(SERVICE_NAME, "getContractFeeShareOffers"))
+              .setSampledToLocalTracing(true)
+              .setRequestMarshaller(io.grpc.protobuf.ProtoUtils.marshaller(
+                  org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeeShareOffersRequest.getDefaultInstance()))
+              .setResponseMarshaller(io.grpc.protobuf.ProtoUtils.marshaller(
+                  org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeeShareOffersResponse.getDefaultInstance()))
+              .setSchemaDescriptor(new PlatformMethodDescriptorSupplier("getContractFeeShareOffers"))
+              .build();
+        }
+      }
+    }
+    return getGetContractFeeShareOffersMethod;
   }
 
   private static volatile io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.GetDocumentHistoryRequest,
@@ -2557,35 +2681,35 @@ public final class PlatformGrpc {
     return getGetBlocksMethod;
   }
 
-  private static volatile io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToStateTransitionsRequest,
-      org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToStateTransitionsResponse> getSubscribeToStateTransitionsMethod;
+  private static volatile io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToEventsRequest,
+      org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToEventsResponse> getSubscribeToEventsMethod;
 
   @io.grpc.stub.annotations.RpcMethod(
-      fullMethodName = SERVICE_NAME + '/' + "subscribeToStateTransitions",
-      requestType = org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToStateTransitionsRequest.class,
-      responseType = org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToStateTransitionsResponse.class,
+      fullMethodName = SERVICE_NAME + '/' + "subscribeToEvents",
+      requestType = org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToEventsRequest.class,
+      responseType = org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToEventsResponse.class,
       methodType = io.grpc.MethodDescriptor.MethodType.SERVER_STREAMING)
-  public static io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToStateTransitionsRequest,
-      org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToStateTransitionsResponse> getSubscribeToStateTransitionsMethod() {
-    io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToStateTransitionsRequest, org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToStateTransitionsResponse> getSubscribeToStateTransitionsMethod;
-    if ((getSubscribeToStateTransitionsMethod = PlatformGrpc.getSubscribeToStateTransitionsMethod) == null) {
+  public static io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToEventsRequest,
+      org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToEventsResponse> getSubscribeToEventsMethod() {
+    io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToEventsRequest, org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToEventsResponse> getSubscribeToEventsMethod;
+    if ((getSubscribeToEventsMethod = PlatformGrpc.getSubscribeToEventsMethod) == null) {
       synchronized (PlatformGrpc.class) {
-        if ((getSubscribeToStateTransitionsMethod = PlatformGrpc.getSubscribeToStateTransitionsMethod) == null) {
-          PlatformGrpc.getSubscribeToStateTransitionsMethod = getSubscribeToStateTransitionsMethod =
-              io.grpc.MethodDescriptor.<org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToStateTransitionsRequest, org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToStateTransitionsResponse>newBuilder()
+        if ((getSubscribeToEventsMethod = PlatformGrpc.getSubscribeToEventsMethod) == null) {
+          PlatformGrpc.getSubscribeToEventsMethod = getSubscribeToEventsMethod =
+              io.grpc.MethodDescriptor.<org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToEventsRequest, org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToEventsResponse>newBuilder()
               .setType(io.grpc.MethodDescriptor.MethodType.SERVER_STREAMING)
-              .setFullMethodName(generateFullMethodName(SERVICE_NAME, "subscribeToStateTransitions"))
+              .setFullMethodName(generateFullMethodName(SERVICE_NAME, "subscribeToEvents"))
               .setSampledToLocalTracing(true)
               .setRequestMarshaller(io.grpc.protobuf.ProtoUtils.marshaller(
-                  org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToStateTransitionsRequest.getDefaultInstance()))
+                  org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToEventsRequest.getDefaultInstance()))
               .setResponseMarshaller(io.grpc.protobuf.ProtoUtils.marshaller(
-                  org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToStateTransitionsResponse.getDefaultInstance()))
-              .setSchemaDescriptor(new PlatformMethodDescriptorSupplier("subscribeToStateTransitions"))
+                  org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToEventsResponse.getDefaultInstance()))
+              .setSchemaDescriptor(new PlatformMethodDescriptorSupplier("subscribeToEvents"))
               .build();
         }
       }
     }
-    return getSubscribeToStateTransitionsMethod;
+    return getSubscribeToEventsMethod;
   }
 
   /**
@@ -2746,6 +2870,13 @@ public final class PlatformGrpc {
 
     /**
      */
+    public void getAssetLockOutpointInfo(org.dash.platform.dapi.v0.PlatformOuterClass.GetAssetLockOutpointInfoRequest request,
+        io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetAssetLockOutpointInfoResponse> responseObserver) {
+      io.grpc.stub.ServerCalls.asyncUnimplementedUnaryCall(getGetAssetLockOutpointInfoMethod(), responseObserver);
+    }
+
+    /**
+     */
     public void getDataContracts(org.dash.platform.dapi.v0.PlatformOuterClass.GetDataContractsRequest request,
         io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetDataContractsResponse> responseObserver) {
       io.grpc.stub.ServerCalls.asyncUnimplementedUnaryCall(getGetDataContractsMethod(), responseObserver);
@@ -2826,6 +2957,40 @@ public final class PlatformGrpc {
     public void getContractFeePots(org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeePotsRequest request,
         io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeePotsResponse> responseObserver) {
       io.grpc.stub.ServerCalls.asyncUnimplementedUnaryCall(getGetContractFeePotsMethod(), responseObserver);
+    }
+
+    /**
+     * <pre>
+     * What one identity holds of a contract's fee shares, with the owner fee pot
+     * and what was paid out of it, which say what the holding is owed (protocol
+     * version 16 and later)
+     * </pre>
+     */
+    public void getContractFeeShareHolding(org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeeShareHoldingRequest request,
+        io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeeShareHoldingResponse> responseObserver) {
+      io.grpc.stub.ServerCalls.asyncUnimplementedUnaryCall(getGetContractFeeShareHoldingMethod(), responseObserver);
+    }
+
+    /**
+     * <pre>
+     * One page of the identities that hold a contract's fee shares (protocol
+     * version 16 and later)
+     * </pre>
+     */
+    public void getContractFeeShareHolders(org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeeShareHoldersRequest request,
+        io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeeShareHoldersResponse> responseObserver) {
+      io.grpc.stub.ServerCalls.asyncUnimplementedUnaryCall(getGetContractFeeShareHoldersMethod(), responseObserver);
+    }
+
+    /**
+     * <pre>
+     * One page of the open offers of a contract's fee shares for sale, in seller
+     * id order (protocol version 16 and later)
+     * </pre>
+     */
+    public void getContractFeeShareOffers(org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeeShareOffersRequest request,
+        io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeeShareOffersResponse> responseObserver) {
+      io.grpc.stub.ServerCalls.asyncUnimplementedUnaryCall(getGetContractFeeShareOffersMethod(), responseObserver);
     }
 
     /**
@@ -3271,12 +3436,12 @@ public final class PlatformGrpc {
      * Streams every committed, successfully executed state transition that matches
      * one of the request's filters, block by block, from a chosen height onward.
      * Served by DAPI from the Tenderdash block store; see
-     * `SubscribeToStateTransitionsResponse` for the stream contract.
+     * `SubscribeToEventsResponse` for the stream contract.
      * </pre>
      */
-    public void subscribeToStateTransitions(org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToStateTransitionsRequest request,
-        io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToStateTransitionsResponse> responseObserver) {
-      io.grpc.stub.ServerCalls.asyncUnimplementedUnaryCall(getSubscribeToStateTransitionsMethod(), responseObserver);
+    public void subscribeToEvents(org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToEventsRequest request,
+        io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToEventsResponse> responseObserver) {
+      io.grpc.stub.ServerCalls.asyncUnimplementedUnaryCall(getSubscribeToEventsMethod(), responseObserver);
     }
 
     @java.lang.Override public final io.grpc.ServerServiceDefinition bindService() {
@@ -3387,6 +3552,13 @@ public final class PlatformGrpc {
                 org.dash.platform.dapi.v0.PlatformOuterClass.GetDataContractsLatestVersionsResponse>(
                   this, METHODID_GET_DATA_CONTRACTS_LATEST_VERSIONS)))
           .addMethod(
+            getGetAssetLockOutpointInfoMethod(),
+            io.grpc.stub.ServerCalls.asyncUnaryCall(
+              new MethodHandlers<
+                org.dash.platform.dapi.v0.PlatformOuterClass.GetAssetLockOutpointInfoRequest,
+                org.dash.platform.dapi.v0.PlatformOuterClass.GetAssetLockOutpointInfoResponse>(
+                  this, METHODID_GET_ASSET_LOCK_OUTPOINT_INFO)))
+          .addMethod(
             getGetDataContractsMethod(),
             io.grpc.stub.ServerCalls.asyncUnaryCall(
               new MethodHandlers<
@@ -3470,6 +3642,27 @@ public final class PlatformGrpc {
                 org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeePotsRequest,
                 org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeePotsResponse>(
                   this, METHODID_GET_CONTRACT_FEE_POTS)))
+          .addMethod(
+            getGetContractFeeShareHoldingMethod(),
+            io.grpc.stub.ServerCalls.asyncUnaryCall(
+              new MethodHandlers<
+                org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeeShareHoldingRequest,
+                org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeeShareHoldingResponse>(
+                  this, METHODID_GET_CONTRACT_FEE_SHARE_HOLDING)))
+          .addMethod(
+            getGetContractFeeShareHoldersMethod(),
+            io.grpc.stub.ServerCalls.asyncUnaryCall(
+              new MethodHandlers<
+                org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeeShareHoldersRequest,
+                org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeeShareHoldersResponse>(
+                  this, METHODID_GET_CONTRACT_FEE_SHARE_HOLDERS)))
+          .addMethod(
+            getGetContractFeeShareOffersMethod(),
+            io.grpc.stub.ServerCalls.asyncUnaryCall(
+              new MethodHandlers<
+                org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeeShareOffersRequest,
+                org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeeShareOffersResponse>(
+                  this, METHODID_GET_CONTRACT_FEE_SHARE_OFFERS)))
           .addMethod(
             getGetDocumentHistoryMethod(),
             io.grpc.stub.ServerCalls.asyncUnaryCall(
@@ -3856,12 +4049,12 @@ public final class PlatformGrpc {
                 org.dash.platform.dapi.v0.PlatformOuterClass.GetBlocksResponse>(
                   this, METHODID_GET_BLOCKS)))
           .addMethod(
-            getSubscribeToStateTransitionsMethod(),
+            getSubscribeToEventsMethod(),
             io.grpc.stub.ServerCalls.asyncServerStreamingCall(
               new MethodHandlers<
-                org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToStateTransitionsRequest,
-                org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToStateTransitionsResponse>(
-                  this, METHODID_SUBSCRIBE_TO_STATE_TRANSITIONS)))
+                org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToEventsRequest,
+                org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToEventsResponse>(
+                  this, METHODID_SUBSCRIBE_TO_EVENTS)))
           .build();
     }
   }
@@ -4005,6 +4198,14 @@ public final class PlatformGrpc {
 
     /**
      */
+    public void getAssetLockOutpointInfo(org.dash.platform.dapi.v0.PlatformOuterClass.GetAssetLockOutpointInfoRequest request,
+        io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetAssetLockOutpointInfoResponse> responseObserver) {
+      io.grpc.stub.ClientCalls.asyncUnaryCall(
+          getChannel().newCall(getGetAssetLockOutpointInfoMethod(), getCallOptions()), request, responseObserver);
+    }
+
+    /**
+     */
     public void getDataContracts(org.dash.platform.dapi.v0.PlatformOuterClass.GetDataContractsRequest request,
         io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetDataContractsResponse> responseObserver) {
       io.grpc.stub.ClientCalls.asyncUnaryCall(
@@ -4097,6 +4298,43 @@ public final class PlatformGrpc {
         io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeePotsResponse> responseObserver) {
       io.grpc.stub.ClientCalls.asyncUnaryCall(
           getChannel().newCall(getGetContractFeePotsMethod(), getCallOptions()), request, responseObserver);
+    }
+
+    /**
+     * <pre>
+     * What one identity holds of a contract's fee shares, with the owner fee pot
+     * and what was paid out of it, which say what the holding is owed (protocol
+     * version 16 and later)
+     * </pre>
+     */
+    public void getContractFeeShareHolding(org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeeShareHoldingRequest request,
+        io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeeShareHoldingResponse> responseObserver) {
+      io.grpc.stub.ClientCalls.asyncUnaryCall(
+          getChannel().newCall(getGetContractFeeShareHoldingMethod(), getCallOptions()), request, responseObserver);
+    }
+
+    /**
+     * <pre>
+     * One page of the identities that hold a contract's fee shares (protocol
+     * version 16 and later)
+     * </pre>
+     */
+    public void getContractFeeShareHolders(org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeeShareHoldersRequest request,
+        io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeeShareHoldersResponse> responseObserver) {
+      io.grpc.stub.ClientCalls.asyncUnaryCall(
+          getChannel().newCall(getGetContractFeeShareHoldersMethod(), getCallOptions()), request, responseObserver);
+    }
+
+    /**
+     * <pre>
+     * One page of the open offers of a contract's fee shares for sale, in seller
+     * id order (protocol version 16 and later)
+     * </pre>
+     */
+    public void getContractFeeShareOffers(org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeeShareOffersRequest request,
+        io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeeShareOffersResponse> responseObserver) {
+      io.grpc.stub.ClientCalls.asyncUnaryCall(
+          getChannel().newCall(getGetContractFeeShareOffersMethod(), getCallOptions()), request, responseObserver);
     }
 
     /**
@@ -4597,13 +4835,13 @@ public final class PlatformGrpc {
      * Streams every committed, successfully executed state transition that matches
      * one of the request's filters, block by block, from a chosen height onward.
      * Served by DAPI from the Tenderdash block store; see
-     * `SubscribeToStateTransitionsResponse` for the stream contract.
+     * `SubscribeToEventsResponse` for the stream contract.
      * </pre>
      */
-    public void subscribeToStateTransitions(org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToStateTransitionsRequest request,
-        io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToStateTransitionsResponse> responseObserver) {
+    public void subscribeToEvents(org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToEventsRequest request,
+        io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToEventsResponse> responseObserver) {
       io.grpc.stub.ClientCalls.asyncServerStreamingCall(
-          getChannel().newCall(getSubscribeToStateTransitionsMethod(), getCallOptions()), request, responseObserver);
+          getChannel().newCall(getSubscribeToEventsMethod(), getCallOptions()), request, responseObserver);
     }
   }
 
@@ -4731,6 +4969,13 @@ public final class PlatformGrpc {
 
     /**
      */
+    public org.dash.platform.dapi.v0.PlatformOuterClass.GetAssetLockOutpointInfoResponse getAssetLockOutpointInfo(org.dash.platform.dapi.v0.PlatformOuterClass.GetAssetLockOutpointInfoRequest request) {
+      return io.grpc.stub.ClientCalls.blockingUnaryCall(
+          getChannel(), getGetAssetLockOutpointInfoMethod(), getCallOptions(), request);
+    }
+
+    /**
+     */
     public org.dash.platform.dapi.v0.PlatformOuterClass.GetDataContractsResponse getDataContracts(org.dash.platform.dapi.v0.PlatformOuterClass.GetDataContractsRequest request) {
       return io.grpc.stub.ClientCalls.blockingUnaryCall(
           getChannel(), getGetDataContractsMethod(), getCallOptions(), request);
@@ -4811,6 +5056,40 @@ public final class PlatformGrpc {
     public org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeePotsResponse getContractFeePots(org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeePotsRequest request) {
       return io.grpc.stub.ClientCalls.blockingUnaryCall(
           getChannel(), getGetContractFeePotsMethod(), getCallOptions(), request);
+    }
+
+    /**
+     * <pre>
+     * What one identity holds of a contract's fee shares, with the owner fee pot
+     * and what was paid out of it, which say what the holding is owed (protocol
+     * version 16 and later)
+     * </pre>
+     */
+    public org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeeShareHoldingResponse getContractFeeShareHolding(org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeeShareHoldingRequest request) {
+      return io.grpc.stub.ClientCalls.blockingUnaryCall(
+          getChannel(), getGetContractFeeShareHoldingMethod(), getCallOptions(), request);
+    }
+
+    /**
+     * <pre>
+     * One page of the identities that hold a contract's fee shares (protocol
+     * version 16 and later)
+     * </pre>
+     */
+    public org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeeShareHoldersResponse getContractFeeShareHolders(org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeeShareHoldersRequest request) {
+      return io.grpc.stub.ClientCalls.blockingUnaryCall(
+          getChannel(), getGetContractFeeShareHoldersMethod(), getCallOptions(), request);
+    }
+
+    /**
+     * <pre>
+     * One page of the open offers of a contract's fee shares for sale, in seller
+     * id order (protocol version 16 and later)
+     * </pre>
+     */
+    public org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeeShareOffersResponse getContractFeeShareOffers(org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeeShareOffersRequest request) {
+      return io.grpc.stub.ClientCalls.blockingUnaryCall(
+          getChannel(), getGetContractFeeShareOffersMethod(), getCallOptions(), request);
     }
 
     /**
@@ -5256,13 +5535,13 @@ public final class PlatformGrpc {
      * Streams every committed, successfully executed state transition that matches
      * one of the request's filters, block by block, from a chosen height onward.
      * Served by DAPI from the Tenderdash block store; see
-     * `SubscribeToStateTransitionsResponse` for the stream contract.
+     * `SubscribeToEventsResponse` for the stream contract.
      * </pre>
      */
-    public java.util.Iterator<org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToStateTransitionsResponse> subscribeToStateTransitions(
-        org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToStateTransitionsRequest request) {
+    public java.util.Iterator<org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToEventsResponse> subscribeToEvents(
+        org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToEventsRequest request) {
       return io.grpc.stub.ClientCalls.blockingServerStreamingCall(
-          getChannel(), getSubscribeToStateTransitionsMethod(), getCallOptions(), request);
+          getChannel(), getSubscribeToEventsMethod(), getCallOptions(), request);
     }
   }
 
@@ -5405,6 +5684,14 @@ public final class PlatformGrpc {
 
     /**
      */
+    public com.google.common.util.concurrent.ListenableFuture<org.dash.platform.dapi.v0.PlatformOuterClass.GetAssetLockOutpointInfoResponse> getAssetLockOutpointInfo(
+        org.dash.platform.dapi.v0.PlatformOuterClass.GetAssetLockOutpointInfoRequest request) {
+      return io.grpc.stub.ClientCalls.futureUnaryCall(
+          getChannel().newCall(getGetAssetLockOutpointInfoMethod(), getCallOptions()), request);
+    }
+
+    /**
+     */
     public com.google.common.util.concurrent.ListenableFuture<org.dash.platform.dapi.v0.PlatformOuterClass.GetDataContractsResponse> getDataContracts(
         org.dash.platform.dapi.v0.PlatformOuterClass.GetDataContractsRequest request) {
       return io.grpc.stub.ClientCalls.futureUnaryCall(
@@ -5497,6 +5784,43 @@ public final class PlatformGrpc {
         org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeePotsRequest request) {
       return io.grpc.stub.ClientCalls.futureUnaryCall(
           getChannel().newCall(getGetContractFeePotsMethod(), getCallOptions()), request);
+    }
+
+    /**
+     * <pre>
+     * What one identity holds of a contract's fee shares, with the owner fee pot
+     * and what was paid out of it, which say what the holding is owed (protocol
+     * version 16 and later)
+     * </pre>
+     */
+    public com.google.common.util.concurrent.ListenableFuture<org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeeShareHoldingResponse> getContractFeeShareHolding(
+        org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeeShareHoldingRequest request) {
+      return io.grpc.stub.ClientCalls.futureUnaryCall(
+          getChannel().newCall(getGetContractFeeShareHoldingMethod(), getCallOptions()), request);
+    }
+
+    /**
+     * <pre>
+     * One page of the identities that hold a contract's fee shares (protocol
+     * version 16 and later)
+     * </pre>
+     */
+    public com.google.common.util.concurrent.ListenableFuture<org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeeShareHoldersResponse> getContractFeeShareHolders(
+        org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeeShareHoldersRequest request) {
+      return io.grpc.stub.ClientCalls.futureUnaryCall(
+          getChannel().newCall(getGetContractFeeShareHoldersMethod(), getCallOptions()), request);
+    }
+
+    /**
+     * <pre>
+     * One page of the open offers of a contract's fee shares for sale, in seller
+     * id order (protocol version 16 and later)
+     * </pre>
+     */
+    public com.google.common.util.concurrent.ListenableFuture<org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeeShareOffersResponse> getContractFeeShareOffers(
+        org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeeShareOffersRequest request) {
+      return io.grpc.stub.ClientCalls.futureUnaryCall(
+          getChannel().newCall(getGetContractFeeShareOffersMethod(), getCallOptions()), request);
     }
 
     /**
@@ -6008,74 +6332,78 @@ public final class PlatformGrpc {
   private static final int METHODID_GET_DATA_CONTRACT = 12;
   private static final int METHODID_GET_DATA_CONTRACT_HISTORY = 13;
   private static final int METHODID_GET_DATA_CONTRACTS_LATEST_VERSIONS = 14;
-  private static final int METHODID_GET_DATA_CONTRACTS = 15;
-  private static final int METHODID_GET_DATA_CONTRACTS_BY_RANGE = 16;
-  private static final int METHODID_GET_CONTRACT_GROUP_INFO = 17;
-  private static final int METHODID_GET_CONTRACT_GROUP_MEMBERS = 18;
-  private static final int METHODID_GET_CONTRACT_GROUPS_FOR_CONTRACT = 19;
-  private static final int METHODID_GET_CONTRACT_MODERATION_STATUS = 20;
-  private static final int METHODID_GET_CONTRACT_MODERATION_ENTRIES = 21;
-  private static final int METHODID_GET_CONTRACT_DOCUMENT_REMOVALS = 22;
-  private static final int METHODID_GET_CONTRACT_TEAM_ACTIONS = 23;
-  private static final int METHODID_GET_CONTRACT_TEAM_ACTION_SIGNERS = 24;
-  private static final int METHODID_GET_CONTRACT_MODERATION_ACTION_COUNTS = 25;
-  private static final int METHODID_GET_CONTRACT_FEE_POTS = 26;
-  private static final int METHODID_GET_DOCUMENT_HISTORY = 27;
-  private static final int METHODID_GET_DOCUMENTS = 28;
-  private static final int METHODID_GET_IDENTITY_BY_PUBLIC_KEY_HASH = 29;
-  private static final int METHODID_GET_IDENTITY_BY_NON_UNIQUE_PUBLIC_KEY_HASH = 30;
-  private static final int METHODID_WAIT_FOR_STATE_TRANSITION_RESULT = 31;
-  private static final int METHODID_GET_RECENT_STATE_TRANSITION_STATUS = 32;
-  private static final int METHODID_GET_CONSENSUS_PARAMS = 33;
-  private static final int METHODID_GET_PROTOCOL_VERSION_UPGRADE_STATE = 34;
-  private static final int METHODID_GET_PROTOCOL_VERSION_UPGRADE_VOTE_STATUS = 35;
-  private static final int METHODID_GET_EPOCHS_INFO = 36;
-  private static final int METHODID_GET_FINALIZED_EPOCH_INFOS = 37;
-  private static final int METHODID_GET_CONTESTED_RESOURCES = 38;
-  private static final int METHODID_GET_CONTESTED_RESOURCE_VOTE_STATE = 39;
-  private static final int METHODID_GET_CONTESTED_RESOURCE_VOTERS_FOR_IDENTITY = 40;
-  private static final int METHODID_GET_CONTESTED_RESOURCE_IDENTITY_VOTES = 41;
-  private static final int METHODID_GET_VOTE_POLLS_BY_END_DATE = 42;
-  private static final int METHODID_GET_YES_NO_VOTE_POLL_STATE = 43;
-  private static final int METHODID_GET_MASTERNODE_YES_NO_VOTE = 44;
-  private static final int METHODID_GET_EMERGENCY_SWITCHES = 45;
-  private static final int METHODID_GET_EMERGENCY_SWITCH_FLIPS = 46;
-  private static final int METHODID_GET_PREFUNDED_SPECIALIZED_BALANCE = 47;
-  private static final int METHODID_GET_TOTAL_CREDITS_IN_PLATFORM = 48;
-  private static final int METHODID_GET_PATH_ELEMENTS = 49;
-  private static final int METHODID_GET_STATUS = 50;
-  private static final int METHODID_GET_CURRENT_QUORUMS_INFO = 51;
-  private static final int METHODID_GET_IDENTITY_TOKEN_BALANCES = 52;
-  private static final int METHODID_GET_IDENTITIES_TOKEN_BALANCES = 53;
-  private static final int METHODID_GET_IDENTITY_TOKEN_INFOS = 54;
-  private static final int METHODID_GET_IDENTITIES_TOKEN_INFOS = 55;
-  private static final int METHODID_GET_TOKEN_STATUSES = 56;
-  private static final int METHODID_GET_TOKEN_DIRECT_PURCHASE_PRICES = 57;
-  private static final int METHODID_GET_TOKEN_CONTRACT_INFO = 58;
-  private static final int METHODID_GET_TOKEN_PRE_PROGRAMMED_DISTRIBUTIONS = 59;
-  private static final int METHODID_GET_TOKEN_PERPETUAL_DISTRIBUTION_LAST_CLAIM = 60;
-  private static final int METHODID_GET_TOKEN_TOTAL_SUPPLY = 61;
-  private static final int METHODID_GET_GROUP_INFO = 62;
-  private static final int METHODID_GET_GROUP_INFOS = 63;
-  private static final int METHODID_GET_GROUP_ACTIONS = 64;
-  private static final int METHODID_GET_GROUP_ACTION_SIGNERS = 65;
-  private static final int METHODID_GET_ADDRESS_INFO = 66;
-  private static final int METHODID_GET_ADDRESSES_INFOS = 67;
-  private static final int METHODID_GET_ADDRESSES_PUBLIC_KEYS = 68;
-  private static final int METHODID_GET_ADDRESSES_TRUNK_STATE = 69;
-  private static final int METHODID_GET_ADDRESSES_BRANCH_STATE = 70;
-  private static final int METHODID_GET_RECENT_ADDRESS_BALANCE_CHANGES = 71;
-  private static final int METHODID_GET_RECENT_COMPACTED_ADDRESS_BALANCE_CHANGES = 72;
-  private static final int METHODID_GET_SHIELDED_ENCRYPTED_NOTES = 73;
-  private static final int METHODID_GET_SHIELDED_ANCHORS = 74;
-  private static final int METHODID_GET_MOST_RECENT_SHIELDED_ANCHOR = 75;
-  private static final int METHODID_GET_SHIELDED_POOL_STATE = 76;
-  private static final int METHODID_GET_SHIELDED_NOTES_COUNT = 77;
-  private static final int METHODID_GET_SHIELDED_NULLIFIERS = 78;
-  private static final int METHODID_GET_PRIVATE_DOCUMENT_ENTRIES = 79;
-  private static final int METHODID_GET_OWNER_TRANSACTIONS_IN_BLOCK = 80;
-  private static final int METHODID_GET_BLOCKS = 81;
-  private static final int METHODID_SUBSCRIBE_TO_STATE_TRANSITIONS = 82;
+  private static final int METHODID_GET_ASSET_LOCK_OUTPOINT_INFO = 15;
+  private static final int METHODID_GET_DATA_CONTRACTS = 16;
+  private static final int METHODID_GET_DATA_CONTRACTS_BY_RANGE = 17;
+  private static final int METHODID_GET_CONTRACT_GROUP_INFO = 18;
+  private static final int METHODID_GET_CONTRACT_GROUP_MEMBERS = 19;
+  private static final int METHODID_GET_CONTRACT_GROUPS_FOR_CONTRACT = 20;
+  private static final int METHODID_GET_CONTRACT_MODERATION_STATUS = 21;
+  private static final int METHODID_GET_CONTRACT_MODERATION_ENTRIES = 22;
+  private static final int METHODID_GET_CONTRACT_DOCUMENT_REMOVALS = 23;
+  private static final int METHODID_GET_CONTRACT_TEAM_ACTIONS = 24;
+  private static final int METHODID_GET_CONTRACT_TEAM_ACTION_SIGNERS = 25;
+  private static final int METHODID_GET_CONTRACT_MODERATION_ACTION_COUNTS = 26;
+  private static final int METHODID_GET_CONTRACT_FEE_POTS = 27;
+  private static final int METHODID_GET_CONTRACT_FEE_SHARE_HOLDING = 28;
+  private static final int METHODID_GET_CONTRACT_FEE_SHARE_HOLDERS = 29;
+  private static final int METHODID_GET_CONTRACT_FEE_SHARE_OFFERS = 30;
+  private static final int METHODID_GET_DOCUMENT_HISTORY = 31;
+  private static final int METHODID_GET_DOCUMENTS = 32;
+  private static final int METHODID_GET_IDENTITY_BY_PUBLIC_KEY_HASH = 33;
+  private static final int METHODID_GET_IDENTITY_BY_NON_UNIQUE_PUBLIC_KEY_HASH = 34;
+  private static final int METHODID_WAIT_FOR_STATE_TRANSITION_RESULT = 35;
+  private static final int METHODID_GET_RECENT_STATE_TRANSITION_STATUS = 36;
+  private static final int METHODID_GET_CONSENSUS_PARAMS = 37;
+  private static final int METHODID_GET_PROTOCOL_VERSION_UPGRADE_STATE = 38;
+  private static final int METHODID_GET_PROTOCOL_VERSION_UPGRADE_VOTE_STATUS = 39;
+  private static final int METHODID_GET_EPOCHS_INFO = 40;
+  private static final int METHODID_GET_FINALIZED_EPOCH_INFOS = 41;
+  private static final int METHODID_GET_CONTESTED_RESOURCES = 42;
+  private static final int METHODID_GET_CONTESTED_RESOURCE_VOTE_STATE = 43;
+  private static final int METHODID_GET_CONTESTED_RESOURCE_VOTERS_FOR_IDENTITY = 44;
+  private static final int METHODID_GET_CONTESTED_RESOURCE_IDENTITY_VOTES = 45;
+  private static final int METHODID_GET_VOTE_POLLS_BY_END_DATE = 46;
+  private static final int METHODID_GET_YES_NO_VOTE_POLL_STATE = 47;
+  private static final int METHODID_GET_MASTERNODE_YES_NO_VOTE = 48;
+  private static final int METHODID_GET_EMERGENCY_SWITCHES = 49;
+  private static final int METHODID_GET_EMERGENCY_SWITCH_FLIPS = 50;
+  private static final int METHODID_GET_PREFUNDED_SPECIALIZED_BALANCE = 51;
+  private static final int METHODID_GET_TOTAL_CREDITS_IN_PLATFORM = 52;
+  private static final int METHODID_GET_PATH_ELEMENTS = 53;
+  private static final int METHODID_GET_STATUS = 54;
+  private static final int METHODID_GET_CURRENT_QUORUMS_INFO = 55;
+  private static final int METHODID_GET_IDENTITY_TOKEN_BALANCES = 56;
+  private static final int METHODID_GET_IDENTITIES_TOKEN_BALANCES = 57;
+  private static final int METHODID_GET_IDENTITY_TOKEN_INFOS = 58;
+  private static final int METHODID_GET_IDENTITIES_TOKEN_INFOS = 59;
+  private static final int METHODID_GET_TOKEN_STATUSES = 60;
+  private static final int METHODID_GET_TOKEN_DIRECT_PURCHASE_PRICES = 61;
+  private static final int METHODID_GET_TOKEN_CONTRACT_INFO = 62;
+  private static final int METHODID_GET_TOKEN_PRE_PROGRAMMED_DISTRIBUTIONS = 63;
+  private static final int METHODID_GET_TOKEN_PERPETUAL_DISTRIBUTION_LAST_CLAIM = 64;
+  private static final int METHODID_GET_TOKEN_TOTAL_SUPPLY = 65;
+  private static final int METHODID_GET_GROUP_INFO = 66;
+  private static final int METHODID_GET_GROUP_INFOS = 67;
+  private static final int METHODID_GET_GROUP_ACTIONS = 68;
+  private static final int METHODID_GET_GROUP_ACTION_SIGNERS = 69;
+  private static final int METHODID_GET_ADDRESS_INFO = 70;
+  private static final int METHODID_GET_ADDRESSES_INFOS = 71;
+  private static final int METHODID_GET_ADDRESSES_PUBLIC_KEYS = 72;
+  private static final int METHODID_GET_ADDRESSES_TRUNK_STATE = 73;
+  private static final int METHODID_GET_ADDRESSES_BRANCH_STATE = 74;
+  private static final int METHODID_GET_RECENT_ADDRESS_BALANCE_CHANGES = 75;
+  private static final int METHODID_GET_RECENT_COMPACTED_ADDRESS_BALANCE_CHANGES = 76;
+  private static final int METHODID_GET_SHIELDED_ENCRYPTED_NOTES = 77;
+  private static final int METHODID_GET_SHIELDED_ANCHORS = 78;
+  private static final int METHODID_GET_MOST_RECENT_SHIELDED_ANCHOR = 79;
+  private static final int METHODID_GET_SHIELDED_POOL_STATE = 80;
+  private static final int METHODID_GET_SHIELDED_NOTES_COUNT = 81;
+  private static final int METHODID_GET_SHIELDED_NULLIFIERS = 82;
+  private static final int METHODID_GET_PRIVATE_DOCUMENT_ENTRIES = 83;
+  private static final int METHODID_GET_OWNER_TRANSACTIONS_IN_BLOCK = 84;
+  private static final int METHODID_GET_BLOCKS = 85;
+  private static final int METHODID_SUBSCRIBE_TO_EVENTS = 86;
 
   private static final class MethodHandlers<Req, Resp> implements
       io.grpc.stub.ServerCalls.UnaryMethod<Req, Resp>,
@@ -6154,6 +6482,10 @@ public final class PlatformGrpc {
           serviceImpl.getDataContractsLatestVersions((org.dash.platform.dapi.v0.PlatformOuterClass.GetDataContractsLatestVersionsRequest) request,
               (io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetDataContractsLatestVersionsResponse>) responseObserver);
           break;
+        case METHODID_GET_ASSET_LOCK_OUTPOINT_INFO:
+          serviceImpl.getAssetLockOutpointInfo((org.dash.platform.dapi.v0.PlatformOuterClass.GetAssetLockOutpointInfoRequest) request,
+              (io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetAssetLockOutpointInfoResponse>) responseObserver);
+          break;
         case METHODID_GET_DATA_CONTRACTS:
           serviceImpl.getDataContracts((org.dash.platform.dapi.v0.PlatformOuterClass.GetDataContractsRequest) request,
               (io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetDataContractsResponse>) responseObserver);
@@ -6201,6 +6533,18 @@ public final class PlatformGrpc {
         case METHODID_GET_CONTRACT_FEE_POTS:
           serviceImpl.getContractFeePots((org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeePotsRequest) request,
               (io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeePotsResponse>) responseObserver);
+          break;
+        case METHODID_GET_CONTRACT_FEE_SHARE_HOLDING:
+          serviceImpl.getContractFeeShareHolding((org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeeShareHoldingRequest) request,
+              (io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeeShareHoldingResponse>) responseObserver);
+          break;
+        case METHODID_GET_CONTRACT_FEE_SHARE_HOLDERS:
+          serviceImpl.getContractFeeShareHolders((org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeeShareHoldersRequest) request,
+              (io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeeShareHoldersResponse>) responseObserver);
+          break;
+        case METHODID_GET_CONTRACT_FEE_SHARE_OFFERS:
+          serviceImpl.getContractFeeShareOffers((org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeeShareOffersRequest) request,
+              (io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetContractFeeShareOffersResponse>) responseObserver);
           break;
         case METHODID_GET_DOCUMENT_HISTORY:
           serviceImpl.getDocumentHistory((org.dash.platform.dapi.v0.PlatformOuterClass.GetDocumentHistoryRequest) request,
@@ -6422,9 +6766,9 @@ public final class PlatformGrpc {
           serviceImpl.getBlocks((org.dash.platform.dapi.v0.PlatformOuterClass.GetBlocksRequest) request,
               (io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetBlocksResponse>) responseObserver);
           break;
-        case METHODID_SUBSCRIBE_TO_STATE_TRANSITIONS:
-          serviceImpl.subscribeToStateTransitions((org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToStateTransitionsRequest) request,
-              (io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToStateTransitionsResponse>) responseObserver);
+        case METHODID_SUBSCRIBE_TO_EVENTS:
+          serviceImpl.subscribeToEvents((org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToEventsRequest) request,
+              (io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToEventsResponse>) responseObserver);
           break;
         default:
           throw new AssertionError();
@@ -6502,6 +6846,7 @@ public final class PlatformGrpc {
               .addMethod(getGetDataContractMethod())
               .addMethod(getGetDataContractHistoryMethod())
               .addMethod(getGetDataContractsLatestVersionsMethod())
+              .addMethod(getGetAssetLockOutpointInfoMethod())
               .addMethod(getGetDataContractsMethod())
               .addMethod(getGetDataContractsByRangeMethod())
               .addMethod(getGetContractGroupInfoMethod())
@@ -6514,6 +6859,9 @@ public final class PlatformGrpc {
               .addMethod(getGetContractTeamActionSignersMethod())
               .addMethod(getGetContractModerationActionCountsMethod())
               .addMethod(getGetContractFeePotsMethod())
+              .addMethod(getGetContractFeeShareHoldingMethod())
+              .addMethod(getGetContractFeeShareHoldersMethod())
+              .addMethod(getGetContractFeeShareOffersMethod())
               .addMethod(getGetDocumentHistoryMethod())
               .addMethod(getGetDocumentsMethod())
               .addMethod(getGetIdentityByPublicKeyHashMethod())
@@ -6569,7 +6917,7 @@ public final class PlatformGrpc {
               .addMethod(getGetPrivateDocumentEntriesMethod())
               .addMethod(getGetOwnerTransactionsInBlockMethod())
               .addMethod(getGetBlocksMethod())
-              .addMethod(getSubscribeToStateTransitionsMethod())
+              .addMethod(getSubscribeToEventsMethod())
               .build();
         }
       }

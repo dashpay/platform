@@ -148,9 +148,31 @@ A witness signs the transition's signable bytes as they are, with nothing hashed
 | `P2pqkh`, `store_public_key` true | `DASH_PLATFORM_ADDRESS_STORE_KEY` |
 | `P2pqkhStoredKey` | `DASH_PLATFORM_ADDRESS_STORED_KEY` |
 
-The context string does two things. An identity key of the same key pair signs under the empty context string (`ML_DSA_65`, `SLH_DSA_SHA2_128S`, `ML_DSA_65_ECDSA_P384`) or under `ML_DSA_65_HASH256`, so a signature made for an identity does not verify as a witness, and a witness does not verify as an identity's signature. And it binds the form: the witnesses of a transition are not part of its signable bytes, so whoever relays a transition can rewrite them. Without the binding a relayer could set `store_public_key` on a witness that did not ask and make the spender pay for storage. With it, a witness whose flag was changed, or that was rewritten from one form into another, does not verify.
+The context string does two things. An identity key of the same key pair signs under the empty context string (`ML_DSA_65`, `SLH_DSA_SHA2_128S`, `ML_DSA_65_ECDSA_P384`) or under the name of its hashed key type (`ML_DSA_65_HASH256`, `ML_DSA_65_ECDSA_P384_HASH256`), so a signature made for an identity does not verify as a witness, and a witness does not verify as an identity's signature. And it binds the form: the witnesses of a transition are not part of its signable bytes, so whoever relays a transition can rewrite them. Without the binding a relayer could set `store_public_key` on a witness that did not ask and make the spender pay for storage. With it, a witness whose flag was changed, or that was rewritten from one form into another, does not verify.
 
 For the composite key the context string is the `ctx` of the composite, which sits inside the message both halves sign (`M' = Prefix || Label || len(ctx) || ctx || SHA-512(signable bytes)`): the ML-DSA-65 half and the P-384 half are both bound to the form, so neither half of a witness can be taken from a witness of another form, from a signature made for a key set, or from an identity's signature.
+
+### Why store the key
+
+A platform address is spent from more than once, and its address is only a hash of its key. An ECDSA signature gives the key back, so a P2PKH spend never carries it. A post-quantum signature does not, so without a stored key every spend repeats the whole public key, 1,952 bytes for ML-DSA-65, and each copy takes space in a block. In the legacy form of a transition it stays in the chain's history for good; in the split form nodes drop witnesses after 100,000 blocks. Storing the key puts it in state once, and later spends leave it out. That saves:
+
+- **Bytes.** An ML-DSA-65 input is 1,956 bytes smaller. A transfer has room for 12 inputs that carry their key, and for all 16 of `max_address_inputs` when they use stored keys.
+- **Fees.** Most of the saving is the [archive fee](../fees/overview.md#archive-fee), which charges for the bytes a transition occupies in a block. The check of the witness is cheaper too (see [Fees](#fees)).
+
+Storing has a price, paid once, so it is worth it only for an address that is spent from often enough. These are measured on a transfer from one address to one address at protocol version 16. "Extra to store" is what the spend that stores the key costs above one that only carries it:
+
+| Key type | Form of the transition | Extra to store, once | Saved by each later spend | Later spends to earn it back |
+|----------|------------------------|----------------------|---------------------------|------------------------------|
+| ML-DSA-65 | legacy | 59.4 million credits | 13.3 million credits | 5 |
+| ML-DSA-65 | split | 71.0 million credits | 1.79 million credits | 40 |
+| ML-DSA-65 + ECDSA P-384 | legacy | 60.8 million credits | 13.7 million credits | 5 |
+| ML-DSA-65 + ECDSA P-384 | split | 72.6 million credits | 1.84 million credits | 40 |
+| SLH-DSA-SHA2-128s | legacy | 6.6 million credits | 0.22 million credits | 30 |
+| SLH-DSA-SHA2-128s | split | 6.8 million credits | 0.02 million credits | about 300 |
+
+The split form earns it back more slowly for two reasons. A key that is only carried is a witness byte there, at 844 credits instead of 6,750, so leaving it out saves less. A key to be stored is part of the transaction and pays the full rate. Address transfers made by the SDK are in the legacy form.
+
+No signer in the SDKs or the wallet asks for a key to be stored or makes the short witness yet: each spend they sign carries its key ([#6740](https://github.com/dashpay/platform/issues/6740)). Until one does, a client that wants to use a stored key builds the witness with DPP (`AddressWitness::p2pqkh_from_private_key` and `AddressWitness::p2pqkh_stored_key_from_private_key`).
 
 ### The stored key
 
@@ -189,13 +211,18 @@ A witness that carries its key is checked from the transition alone. One that le
 | Reading a stored key | `fetch_address_public_key_processing_cost`, 10,000 credits |
 | Asking for a key to be stored | the storage it takes, once, and the hash of the key to its address that Drive does before it writes, by its blocks again (155,100 credits for ML-DSA-65), on every request, also when the key is stored already |
 
-A witness that carries an ML-DSA-65 key therefore costs 255,100 credits to check and one that uses the stored key 110,000; for the composite key they cost 660,100 and 510,000. These schemes hash the message themselves, so no hash of the signable bytes is charged, as one is for an ECDSA witness.
+A witness that carries an ML-DSA-65 key therefore costs 255,100 credits to check and one that uses the stored key 110,000; for the composite key they cost 660,100 and 510,000. The [archive fee](../fees/overview.md#archive-fee) on the bytes of the witness comes on top, and is the larger part of what a stored key saves (see [Why store the key](#why-store-the-key)). These schemes hash the message themselves, so no hash of the signable bytes is charged, as one is for an ECDSA witness. That is the rule for address witnesses only: from protocol version 16 the signature of an identity key pays for the hash of the signable bytes whatever its key type (see [Processing Fees](../fees/overview.md#processing-fees)).
 
 ### Emergency switches
 
 A spend from a `P2pqkh` address is gated by the switch of the key type its witness names (`KeyTypeMlDsa65`, `KeyTypeSlhDsaSha2128s`, `KeyTypeMlDsa65EcdsaP384`), the same switch that gates identity keys of that type. The composite key type has its own switch and no other: `KeyTypeMlDsa65` does not stop an address of a composite key. `PlatformAddressSpends` gates spends from P2PKH and P2SH addresses alone, so the ECDSA addresses can be stopped while their credits move to post-quantum ones. See [Emergency Switches](../architecture/emergency-switches.md).
 
 ### Key sets: P2PQSH
+
+> **No shipped app or SDK signer can spend from a P2PQSH address.** From protocol version 16 the network credits one like any other post-quantum address, and the SDKs and the wallet can pay to one. None of their signers signs for one, so credits sent there cannot be moved with any shipped app. Do not send credits to one unless the holders of its keys have a program of their own that spends from it.
+>
+> - **Who can spend today:** a Rust program that uses DPP directly. It makes the witness with `AddressWitness::p2pqsh_from_keys`, which takes the private keys of the `threshold` keys that sign and the public keys of the others, and can hand it to the Rust SDK through a `Signer<PlatformAddress>` of its own. The developer script `protocol-16-features` in `packages/rs-scripts` does this for the key sets it makes itself. The SDKs can broadcast a spend that was signed this way elsewhere; they cannot sign it.
+> - **Why no signer does it:** the keys of a set usually belong to different holders, so a spend is a co-signing flow and not a call to one signer. Each holder signs the same signable bytes with `AddressKeySet::sign`, somebody collects `threshold` signatures into one `AddressWitness::P2pqsh`, and only then can the transition be sent. No format or flow for passing a partly signed transition between holders exists yet ([#6740](https://github.com/dashpay/platform/issues/6740)).
 
 `P2sh` on Platform only ever means a multisig: there is no script. `P2pqsh` is what replaces it, a threshold and a set of keys:
 
@@ -453,7 +480,7 @@ pub struct ShieldedWithdrawalTransitionV0 {
 
 An asset lock proof from the Core chain funds the shielded pool directly. The recipient is an `OrchardAddress` inside the Orchard bundle. No `PlatformAddress` inputs are needed -- the asset lock proof substitutes for them.
 
-The transition also carries an optional `surplus_output: Option<PlatformAddress>`. When the consumed asset lock exceeds `shield_amount + pool_fee`, the leftover *surplus* is credited to this platform address; if it is unset, the surplus folds into the fee pools (bounded by `shielded_implicit_fee_cap`). See [Entry-Transition Fees](../fees/shielded-fees.md#entry-transition-fees-shield-and-shieldfromassetlock). Unlike the transparent recipients of `Unshield`/`ShieldedWithdrawal` (which are bound through the Orchard sighash `extra_data` above), `surplus_output` is bound through the state transition's **own** `platform_signable` signature -- it sits before the `signature` field, so it is part of the signed payload and cannot be substituted or truncated after signing. The Orchard `extra_data` therefore does not carry it; what it binds instead is the asset lock itself (see [below](#the-platform-sighash)).
+The transition also carries an optional `surplus_output: Option<PlatformAddress>`. When the consumed asset lock exceeds `shield_amount + pool_fee`, the leftover *surplus* is credited to this platform address; if it is unset, the surplus folds into the fee pools (bounded by `shielded_implicit_fee_cap`). See [Entry-Transition Fees](../fees/shielded-fees.md#entry-transition-fees-shield-shieldfromassetlock-and-shieldfromidentity). Unlike the transparent recipients of `Unshield`/`ShieldedWithdrawal` (which are bound through the Orchard sighash `extra_data` above), `surplus_output` is bound through the state transition's **own** `platform_signable` signature -- it sits before the `signature` field, so it is part of the signed payload and cannot be substituted or truncated after signing. The Orchard `extra_data` therefore does not carry it; what it binds instead is the asset lock itself (see [below](#the-platform-sighash)).
 
 ## The Platform Sighash
 
@@ -559,6 +586,7 @@ The nullifier is stored alongside the note (rather than separately) specifically
 
 **Do not:**
 - Mix up Bech32m type bytes (`0xb0`, `0x80`, `0x00`, `0xd8`, `0x10`) with bincode variant bytes (`0x00`, `0x01`, `0x02`, `0x03`). They serve different purposes and are not interchangeable, and `0x00` appears in both with a different meaning.
+- Send credits to a P2PQSH address and expect an app to move them. No shipped signer signs for one (see [Key sets: P2PQSH](#key-sets-p2pqsh)).
 - Assume an address is 21 bytes. A P2PQKH or a P2PQSH address is 33. Read bytes from outside with `from_bytes_exact()`.
 - Sign a P2PQKH witness under another context string than its form's, or reuse a signature made for one form in another. It will not verify.
 - Assume Orchard addresses are interoperable with Zcash. The encoding differs (no F4Jumble, no Unified Address wrapper).

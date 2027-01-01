@@ -15,7 +15,7 @@ private final class SendableOpaque: @unchecked Sendable { let p: OpaquePointer; 
 ///
 /// `key.keyType.rawValue` is the dpp `KeyType` discriminant (0–13) the Rust
 /// side expects; identity keys only.
-private func signerCanSign(_ signer: OpaquePointer, _ key: IdentityPublicKey) -> Bool {
+func signerCanSign(_ signer: OpaquePointer, _ key: IdentityPublicKey) -> Bool {
     key.data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> Bool in
         dash_sdk_signer_can_sign(
             signer,
@@ -41,85 +41,40 @@ private func withSignerCreationOptions<T>(
     }
 }
 
-/// Helper to select the appropriate key for signing operations.
+/// The AUTHENTICATION key a document operation signs with: one the supplied
+/// `signer` can sign with (`KeyManager.findDocumentSigningKey`), CRITICAL keys
+/// first, at a level that may sign for a document type requiring
+/// `minimumSecurityLevel`, or for one requiring MEDIUM, the weakest
+/// requirement, when it is not given. No document type can require MASTER (its
+/// schema takes 1 to 3), so leaving out MASTER keys then loses no valid key.
 ///
-/// Key-selection *policy* (rank candidates by purpose / security level) runs
-/// in Swift via `KeyManager.rankSigningCandidates`; the *availability* check
-/// ("does this signer actually hold the private material?") is delegated to
-/// the SUPPLIED `signer` through `dash_sdk_signer_can_sign`. This removes the
-/// old coupling to `KeychainManager.shared`: a signer bound to a different
-/// `KeychainManager`, a raw private-key signer (`KeyManager.createSigner`),
-/// or a hardware-backed callback signer is now consulted directly, so the
-/// preflight matches exactly what will happen at sign time.
-///
-/// When `signer == nil` (no signer available to ask) this falls back to the
-/// shared-Keychain `KeyManager.findSigningKey` path — same behavior as before
-/// the FFI delegation existed.
+/// The order of the keys is Swift's own. The wallet's document calls
+/// (`ManagedPlatformWallet.createDocument` and its siblings) leave the whole
+/// choice to Rust; moving these calls there is dashpay/platform#6505.
 @MainActor
-private func selectSigningKey(
+func selectSigningKey(
     from identity: DPPIdentity,
     operation: String,
-    signer: OpaquePointer?
+    signer: OpaquePointer,
+    minimumSecurityLevel: SecurityLevel? = nil
 ) -> IdentityPublicKey? {
     print("🔑 [\(operation)] Selecting public key for identity \(identity.id.toBase58String())")
-
-    // Contract create/update require a CRITICAL + AUTHENTICATION key;
-    // document ops require any AUTHENTICATION key (prefer CRITICAL).
-    let isContractOp = operation == "CONTRACT CREATE" || operation == "CONTRACT UPDATE"
-    let minimumSecurityLevel: SecurityLevel? = isContractOp ? .critical : nil
-
-    let km = KeyManager.withSharedKeychain()
-
-    // No signer to ask → fall back to the shared-Keychain availability check.
-    guard let signer = signer else {
-        if let k = km.findSigningKey(
-            for: identity,
-            purpose: .authentication,
-            minimumSecurityLevel: minimumSecurityLevel,
-            preferCritical: true
-        ) {
-            if isContractOp {
-                print("📝 [\(operation)] Selected CRITICAL AUTHENTICATION key #\(k.id)")
-            } else {
-                print("📝 [\(operation)] Selected AUTHENTICATION key #\(k.id) (security \(k.securityLevel.name))")
-            }
-            return k
-        }
-        if isContractOp {
-            print("❌ [\(operation)] No CRITICAL AUTHENTICATION key with available private material")
-        } else {
-            print("❌ [\(operation)] No AUTHENTICATION key with available private material")
-        }
+    guard let key = KeyManager.withSharedKeychain().findDocumentSigningKey(
+        for: identity,
+        requirement: minimumSecurityLevel ?? .medium,
+        signer: signer
+    ) else {
+        print("❌ [\(operation)] No AUTHENTICATION key the signer can sign with")
         return nil
     }
+    print("📝 [\(operation)] Selected AUTHENTICATION key #\(key.id) (security \(key.securityLevel.name))")
+    return key
+}
 
-    // Rank candidates by purpose/security in Swift, then delegate the
-    // availability decision to the supplied signer. Prefer a CRITICAL auth
-    // key, but skip any candidate the signer can't actually sign with, so an
-    // identity whose only CRITICAL key is a TRANSFER key (or a CRITICAL auth
-    // key with no stored private material) correctly falls through to its
-    // HIGH auth key.
-    let candidates = km.rankSigningCandidates(
-        for: identity,
-        purpose: .authentication,
-        minimumSecurityLevel: minimumSecurityLevel,
-        preferCritical: true
-    )
-    for k in candidates where signerCanSign(signer, k) {
-        if isContractOp {
-            print("📝 [\(operation)] Selected CRITICAL AUTHENTICATION key #\(k.id)")
-        } else {
-            print("📝 [\(operation)] Selected AUTHENTICATION key #\(k.id) (security \(k.securityLevel.name))")
-        }
-        return k
-    }
-
-    if isContractOp {
-        print("❌ [\(operation)] No CRITICAL AUTHENTICATION key with available private material")
-    } else {
-        print("❌ [\(operation)] No AUTHENTICATION key with available private material")
-    }
-    return nil
+/// Why ``selectSigningKey(from:operation:signer:minimumSecurityLevel:)`` found no key.
+private func noSigningKey(atLeast level: SecurityLevel?) -> SDKError {
+    let required = level.map { " with security \($0.name) or higher" } ?? ""
+    return .invalidParameter("No authentication key\(required) that the signer can sign with")
 }
 
 /// Helper to create a public key handle from an IdentityPublicKey
@@ -236,8 +191,9 @@ extension SDK {
         }
 
         // Convert public keys to C structs
-        let publicKeyData = identity.publicKeys.values.compactMap { key -> DashSDKPublicKeyData? in
+        let publicKeyData = try identity.publicKeys.values.compactMap { key throws -> DashSDKPublicKeyData? in
             let keyData = key.data
+            let keyId: UInt8 = try Self.narrowedFFIArgument(key.id, "identity key id")
 
             // Map Swift enums to C values
             let purpose = key.purpose.ffiValue
@@ -245,7 +201,7 @@ extension SDK {
             let keyType = key.keyType.ffiValue
 
             return DashSDKPublicKeyData(
-                id: UInt8(key.id),
+                id: keyId,
                 purpose: purpose,
                 security_level: securityLevel,
                 key_type: keyType,
@@ -349,6 +305,41 @@ extension SDK {
         publicKeyId: UInt32 = 0,
         signer: OpaquePointer
     ) async throws -> (senderBalance: UInt64, receiverBalance: UInt64) {
+        try await identityTransferCredits(
+            fromIdentity: fromIdentity, toIdentityId: toIdentityId, amount: amount,
+            publicKeyId: publicKeyId, signer: signer, waitEvidence: .discard
+        ).value
+    }
+
+    /// ``identityTransferCredits(fromIdentity:toIdentityId:amount:publicKeyId:signer:)``
+    /// with the evidence of its wait: what Rust verified beside the two balances.
+    ///
+    /// - Returns: The plain method's value and, beside it, the evidence of
+    ///   its wait (`.success`) or the reason there is none: `.notWritten`
+    ///   when the call wrote none, `.unreadable` when this SDK could not read
+    ///   it. The value is there in every case: the write succeeded.
+    /// - Throws: What the plain method throws.
+    public func identityTransferCreditsWithWaitResult(
+        fromIdentity: OpaquePointer,
+        toIdentityId: String,
+        amount: UInt64,
+        publicKeyId: UInt32 = 0,
+        signer: OpaquePointer
+    ) async throws -> TypedWaitResult<(senderBalance: UInt64, receiverBalance: UInt64)> {
+        let (value, evidence) = try await identityTransferCredits(
+            fromIdentity: fromIdentity, toIdentityId: toIdentityId, amount: amount,
+            publicKeyId: publicKeyId, signer: signer, waitEvidence: .keep)
+        return TypedWaitResult(value: value, evidence: evidence)
+    }
+
+    private func identityTransferCredits<Evidence>(
+        fromIdentity: OpaquePointer,
+        toIdentityId: String,
+        amount: UInt64,
+        publicKeyId: UInt32,
+        signer: OpaquePointer,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: (senderBalance: UInt64, receiverBalance: UInt64), evidence: Evidence) {
         let fromBox = SendableOpaque(fromIdentity)
         let signerBox = SendableOpaque(signer)
         return try await withCheckedThrowingContinuation { continuation in
@@ -358,17 +349,23 @@ extension SDK {
                     return
                 }
 
+                var waitEvidenceJSON: UnsafeMutablePointer<CChar>?
+                defer { dash_sdk_string_free(waitEvidenceJSON) }
+
                 // Transfer credits
-                let result = toIdentityId.withCString { toIdCStr in
-                    dash_sdk_identity_transfer_credits(
-                        handle,
-                        fromBox.p,
-                        toIdCStr,
-                        amount,
-                        publicKeyId,
-                        signerBox.p,
-                        nil  // Default put settings
-                    )
+                let result = waitEvidence.passing(&waitEvidenceJSON) { waitResultOut in
+                    toIdentityId.withCString { toIdCStr in
+                        dash_sdk_identity_transfer_credits_with_wait_result(
+                            handle,
+                            fromBox.p,
+                            toIdCStr,
+                            amount,
+                            publicKeyId,
+                            signerBox.p,
+                            nil,  // Default put settings
+                            waitResultOut
+                        )
+                    }
                 }
 
                 if result.error == nil {
@@ -380,7 +377,8 @@ extension SDK {
                         // Free the transfer result
                         dash_sdk_transfer_credits_result_free(transferResultPtr.assumingMemoryBound(to: DashSDKTransferCreditsResult.self))
 
-                        continuation.resume(returning: (senderBalance, receiverBalance))
+                        continuation.resume(returning: waitEvidence.result(
+                            (senderBalance: senderBalance, receiverBalance: receiverBalance), waitEvidenceJSON))
                     } else {
                         continuation.resume(throwing: SDKError.internalError("No data returned"))
                     }
@@ -405,6 +403,43 @@ extension SDK {
         publicKeyId: UInt32 = 0,
         signer: OpaquePointer
     ) async throws -> UInt64 {
+        try await identityWithdraw(
+            identity: identity, amount: amount, toAddress: toAddress, coreFeePerByte: coreFeePerByte,
+            publicKeyId: publicKeyId, signer: signer, waitEvidence: .discard
+        ).value
+    }
+
+    /// ``identityWithdraw(identity:amount:toAddress:coreFeePerByte:publicKeyId:signer:)``
+    /// with the evidence of its wait: what Rust verified beside the new balance.
+    ///
+    /// - Returns: The plain method's value and, beside it, the evidence of
+    ///   its wait (`.success`) or the reason there is none: `.notWritten`
+    ///   when the call wrote none, `.unreadable` when this SDK could not read
+    ///   it. The value is there in every case: the write succeeded.
+    /// - Throws: What the plain method throws.
+    public func identityWithdrawWithWaitResult(
+        identity: OpaquePointer,
+        amount: UInt64,
+        toAddress: String,
+        coreFeePerByte: UInt32 = 0,
+        publicKeyId: UInt32 = 0,
+        signer: OpaquePointer
+    ) async throws -> TypedWaitResult<UInt64> {
+        let (value, evidence) = try await identityWithdraw(
+            identity: identity, amount: amount, toAddress: toAddress, coreFeePerByte: coreFeePerByte,
+            publicKeyId: publicKeyId, signer: signer, waitEvidence: .keep)
+        return TypedWaitResult(value: value, evidence: evidence)
+    }
+
+    private func identityWithdraw<Evidence>(
+        identity: OpaquePointer,
+        amount: UInt64,
+        toAddress: String,
+        coreFeePerByte: UInt32,
+        publicKeyId: UInt32,
+        signer: OpaquePointer,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: UInt64, evidence: Evidence) {
         let idBox = SendableOpaque(identity)
         let signerBox = SendableOpaque(signer)
         return try await withCheckedThrowingContinuation { continuation in
@@ -414,18 +449,24 @@ extension SDK {
                     return
                 }
 
+                var waitEvidenceJSON: UnsafeMutablePointer<CChar>?
+                defer { dash_sdk_string_free(waitEvidenceJSON) }
+
                 // Withdraw credits
-                let result = toAddress.withCString { addressCStr in
-                    dash_sdk_identity_withdraw(
-                        handle,
-                        idBox.p,
-                        addressCStr,
-                        amount,
-                        coreFeePerByte,
-                        publicKeyId,
-                        signerBox.p,
-                        nil  // Default put settings
-                    )
+                let result = waitEvidence.passing(&waitEvidenceJSON) { waitResultOut in
+                    toAddress.withCString { addressCStr in
+                        dash_sdk_identity_withdraw_with_wait_result(
+                            handle,
+                            idBox.p,
+                            addressCStr,
+                            amount,
+                            coreFeePerByte,
+                            publicKeyId,
+                            signerBox.p,
+                            nil,  // Default put settings
+                            waitResultOut
+                        )
+                    }
                 }
 
 
@@ -437,7 +478,7 @@ extension SDK {
                         dash_sdk_string_free(dataPtr.assumingMemoryBound(to: CChar.self))
 
                         if let newBalance = UInt64(balanceString) {
-                            continuation.resume(returning: newBalance)
+                            continuation.resume(returning: waitEvidence.result(newBalance, waitEvidenceJSON))
                         } else {
                             continuation.resume(throwing: SDKError.serializationError("Failed to parse balance"))
                         }
@@ -464,14 +505,62 @@ extension SDK {
     /// contest a contested document joins, and the owner must hold it;
     /// `nil` states the current fund to join, read just before signing. A
     /// document that joins no contest ignores it.
+    ///
+    /// `minimumSecurityLevel` is the document type's signature security level:
+    /// Platform refuses a key below it. `nil` takes an authentication key of any
+    /// level but MASTER, which signs no document.
     public func documentCreate(
         contractId: String,
         documentType: String,
         ownerIdentity: DPPIdentity,
         properties: [String: Any],
         signer: OpaquePointer,
-        maxContestFund: UInt64? = nil
+        maxContestFund: UInt64? = nil,
+        minimumSecurityLevel: SecurityLevel? = nil
     ) async throws -> [String: Any] {
+        try await documentCreate(
+            contractId: contractId, documentType: documentType, ownerIdentity: ownerIdentity,
+            properties: properties, signer: signer, maxContestFund: maxContestFund,
+            minimumSecurityLevel: minimumSecurityLevel,
+            waitEvidence: .discard
+        ).value
+    }
+
+    /// ``documentCreate(contractId:documentType:ownerIdentity:properties:signer:maxContestFund:minimumSecurityLevel:)``
+    /// with the evidence of its wait: what Rust verified beside the created document.
+    ///
+    /// - Returns: The plain method's value and, beside it, the evidence of
+    ///   its wait (`.success`) or the reason there is none: `.notWritten`
+    ///   when the call wrote none, `.unreadable` when this SDK could not read
+    ///   it. The value is there in every case: the write succeeded.
+    /// - Throws: What the plain method throws.
+    public func documentCreateWithWaitResult(
+        contractId: String,
+        documentType: String,
+        ownerIdentity: DPPIdentity,
+        properties: [String: Any],
+        signer: OpaquePointer,
+        maxContestFund: UInt64? = nil,
+        minimumSecurityLevel: SecurityLevel? = nil
+    ) async throws -> TypedWaitResult<[String: Any]> {
+        let (value, evidence) = try await documentCreate(
+            contractId: contractId, documentType: documentType, ownerIdentity: ownerIdentity,
+            properties: properties, signer: signer, maxContestFund: maxContestFund,
+            minimumSecurityLevel: minimumSecurityLevel,
+            waitEvidence: .keep)
+        return TypedWaitResult(value: value, evidence: evidence)
+    }
+
+    private func documentCreate<Evidence>(
+        contractId: String,
+        documentType: String,
+        ownerIdentity: DPPIdentity,
+        properties: [String: Any],
+        signer: OpaquePointer,
+        maxContestFund: UInt64?,
+        minimumSecurityLevel: SecurityLevel?,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: [String: Any], evidence: Evidence) {
         let signerBox = SendableOpaque(signer)
         let startTime = Date()
         print("📝 [DOCUMENT CREATE] Starting at \(startTime)")
@@ -486,11 +575,14 @@ extension SDK {
 
         // Select the signing key on the MainActor (KeyManager is @MainActor)
         // before dispatching the FFI work off-actor.
-        guard let signingKey = selectSigningKey(from: ownerIdentity, operation: "DOCUMENT CREATE", signer: signer) else {
-            throw SDKError.invalidParameter("No public key found for identity")
+        guard let signingKey = selectSigningKey(
+            from: ownerIdentity, operation: "DOCUMENT CREATE", signer: signer,
+            minimumSecurityLevel: minimumSecurityLevel
+        ) else {
+            throw noSigningKey(atLeast: minimumSecurityLevel)
         }
 
-        return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<[String: Any], Error>) in
+        return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<(value: [String: Any], evidence: Evidence), Error>) in
             DispatchQueue.global().async { [weak self] in
                 guard let self = self, let handle = self.handle else {
                     print("❌ [DOCUMENT CREATE] SDK not initialized")
@@ -594,22 +686,27 @@ extension SDK {
                 print("🚀 [DOCUMENT CREATE] This is the NETWORK CALL - using contract from trusted context...")
                 let putStart = Date()
                 var mutableEntropy = entropy  // Create mutable copy for withUnsafePointer
-                let putResult = withUnsafePointer(to: &stateTransitionOptions) { optionsPtr in
-                    withUnsafePointer(to: &mutableEntropy) { entropyPtr in
-                        contractId.withCString { contractIdCStr in
-                            documentType.withCString { docTypeCStr in
-                                dash_sdk_document_put_to_platform_and_wait(
-                                    handle,
-                                    documentHandle,
-                                    contractIdCStr,
-                                    docTypeCStr,
-                                    entropyPtr,
-                                    keyHandle,
-                                    signerBox.p,
-                                    tokenPaymentInfo,
-                                    putSettings,
-                                    maxContestFund == nil ? nil : optionsPtr
-                                )
+                var waitEvidenceJSON: UnsafeMutablePointer<CChar>?
+                defer { dash_sdk_string_free(waitEvidenceJSON) }
+                let putResult = waitEvidence.passing(&waitEvidenceJSON) { waitResultOut in
+                    withUnsafePointer(to: &stateTransitionOptions) { optionsPtr in
+                        withUnsafePointer(to: &mutableEntropy) { entropyPtr in
+                            contractId.withCString { contractIdCStr in
+                                documentType.withCString { docTypeCStr in
+                                    dash_sdk_document_put_to_platform_and_wait_with_wait_result(
+                                        handle,
+                                        documentHandle,
+                                        contractIdCStr,
+                                        docTypeCStr,
+                                        entropyPtr,
+                                        keyHandle,
+                                        signerBox.p,
+                                        tokenPaymentInfo,
+                                        putSettings,
+                                        maxContestFund == nil ? nil : optionsPtr,
+                                        waitResultOut
+                                    )
+                                }
                             }
                         }
                     }
@@ -638,9 +735,10 @@ extension SDK {
 
                     if let data = jsonString.data(using: .utf8),
                        let jsonObject = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                        continuation.resume(returning: jsonObject)
+                        continuation.resume(returning: waitEvidence.result(jsonObject, waitEvidenceJSON))
                     } else {
-                        continuation.resume(returning: ["status": "success", "raw": jsonString])
+                        continuation.resume(returning: waitEvidence.result(
+                            ["status": "success", "raw": jsonString], waitEvidenceJSON))
                     }
                 } else {
                     if putResult.data_type == DashSDKFFI.ResultDocumentHandle,
@@ -648,7 +746,8 @@ extension SDK {
                         dash_sdk_document_free(OpaquePointer(createdHandle))
                     }
                     print("✅ [DOCUMENT CREATE] Success! Total operation time: \(Date().timeIntervalSince(startTime)) seconds")
-                    continuation.resume(returning: ["status": "success", "message": "Document created successfully"])
+                    continuation.resume(returning: waitEvidence.result(
+                        ["status": "success", "message": "Document created successfully"], waitEvidenceJSON))
                 }
             }
         }
@@ -659,14 +758,62 @@ extension SDK {
     /// `ownerIdentity` is the identity that signs: the document's owner, or an identity the
     /// document type's permissions grant the replace (protocol version 16), whose key and
     /// identity contract nonce then sign it while the document keeps its owner.
+    ///
+    /// `minimumSecurityLevel` is the document type's signature security level:
+    /// Platform refuses a key below it. `nil` takes an authentication key of any
+    /// level but MASTER, which signs no document.
     public func documentReplace(
         contractId: String,
         documentType: String,
         documentId: String,
         ownerIdentity: DPPIdentity,
         properties: [String: Any],
-        signer: OpaquePointer
+        signer: OpaquePointer,
+        minimumSecurityLevel: SecurityLevel? = nil
     ) async throws -> [String: Any] {
+        try await documentReplace(
+            contractId: contractId, documentType: documentType, documentId: documentId,
+            ownerIdentity: ownerIdentity, properties: properties, signer: signer,
+            minimumSecurityLevel: minimumSecurityLevel,
+            waitEvidence: .discard
+        ).value
+    }
+
+    /// ``documentReplace(contractId:documentType:documentId:ownerIdentity:properties:signer:minimumSecurityLevel:)``
+    /// with the evidence of its wait: what Rust verified beside the replaced document.
+    ///
+    /// - Returns: The plain method's value and, beside it, the evidence of
+    ///   its wait (`.success`) or the reason there is none: `.notWritten`
+    ///   when the call wrote none, `.unreadable` when this SDK could not read
+    ///   it. The value is there in every case: the write succeeded.
+    /// - Throws: What the plain method throws.
+    public func documentReplaceWithWaitResult(
+        contractId: String,
+        documentType: String,
+        documentId: String,
+        ownerIdentity: DPPIdentity,
+        properties: [String: Any],
+        signer: OpaquePointer,
+        minimumSecurityLevel: SecurityLevel? = nil
+    ) async throws -> TypedWaitResult<[String: Any]> {
+        let (value, evidence) = try await documentReplace(
+            contractId: contractId, documentType: documentType, documentId: documentId,
+            ownerIdentity: ownerIdentity, properties: properties, signer: signer,
+            minimumSecurityLevel: minimumSecurityLevel,
+            waitEvidence: .keep)
+        return TypedWaitResult(value: value, evidence: evidence)
+    }
+
+    private func documentReplace<Evidence>(
+        contractId: String,
+        documentType: String,
+        documentId: String,
+        ownerIdentity: DPPIdentity,
+        properties: [String: Any],
+        signer: OpaquePointer,
+        minimumSecurityLevel: SecurityLevel?,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: [String: Any], evidence: Evidence) {
         let signerBox = SendableOpaque(signer)
         // Pre-serialize properties to avoid capturing non-Sendable dictionary in concurrent closure
         guard let propertiesDataPre = try? JSONSerialization.data(withJSONObject: properties),
@@ -679,8 +826,11 @@ extension SDK {
 
         // Select the signing key on the MainActor (KeyManager is @MainActor)
         // before dispatching the FFI work off-actor.
-        guard let signingKey = selectSigningKey(from: ownerIdentity, operation: "DOCUMENT REPLACE", signer: signer) else {
-            throw SDKError.invalidParameter("No public key found")
+        guard let signingKey = selectSigningKey(
+            from: ownerIdentity, operation: "DOCUMENT REPLACE", signer: signer,
+            minimumSecurityLevel: minimumSecurityLevel
+        ) else {
+            throw noSigningKey(atLeast: minimumSecurityLevel)
         }
         guard ownerIdentity.id.count == 32 else {
             throw SDKError.invalidParameter("The signing identity's id is not 32 bytes")
@@ -807,20 +957,25 @@ extension SDK {
                 print("🚀 [DOCUMENT REPLACE] Submitting document replace to platform...")
                 let replaceStart = Date()
 
-                let replaceResult = withSignerCreationOptions(signerIdentityId: signerIdentityId) { optionsPtr in
-                    contractId.withCString { contractIdCStr in
-                        documentType.withCString { docTypeCStr in
-                            dash_sdk_document_replace_on_platform_and_wait(
-                                handle,
-                                OpaquePointer(documentHandle),
-                                contractIdCStr,
-                                docTypeCStr,
-                                keyHandle,
-                                signerBox.p,
-                                nil, // token payment info
-                                nil, // put settings
-                                optionsPtr
-                            )
+                var waitEvidenceJSON: UnsafeMutablePointer<CChar>?
+                defer { dash_sdk_string_free(waitEvidenceJSON) }
+                let replaceResult = waitEvidence.passing(&waitEvidenceJSON) { waitResultOut in
+                    withSignerCreationOptions(signerIdentityId: signerIdentityId) { optionsPtr in
+                        contractId.withCString { contractIdCStr in
+                            documentType.withCString { docTypeCStr in
+                                dash_sdk_document_replace_on_platform_and_wait_with_wait_result(
+                                    handle,
+                                    OpaquePointer(documentHandle),
+                                    contractIdCStr,
+                                    docTypeCStr,
+                                    keyHandle,
+                                    signerBox.p,
+                                    nil, // token payment info
+                                    nil, // put settings
+                                    optionsPtr,
+                                    waitResultOut
+                                )
+                            }
                         }
                     }
                 }
@@ -842,12 +997,14 @@ extension SDK {
                     let totalTime = Date().timeIntervalSince(startTime)
                     print("✅ [DOCUMENT REPLACE] Document replaced successfully")
                     print("✅ [DOCUMENT REPLACE] Total operation time: \(totalTime) seconds")
-                    continuation.resume(returning: ["status": "success", "message": "Document replaced successfully"])
+                    continuation.resume(returning: waitEvidence.result(
+                        ["status": "success", "message": "Document replaced successfully"], waitEvidenceJSON))
                 } else {
                     let totalTime = Date().timeIntervalSince(startTime)
                     print("✅ [DOCUMENT REPLACE] Document replaced successfully")
                     print("✅ [DOCUMENT REPLACE] Total operation time: \(totalTime) seconds")
-                    continuation.resume(returning: ["status": "success", "message": "Document replaced successfully"])
+                    continuation.resume(returning: waitEvidence.result(
+                        ["status": "success", "message": "Document replaced successfully"], waitEvidenceJSON))
                 }
             }
         }
@@ -865,6 +1022,38 @@ extension SDK {
         ownerIdentity: DPPIdentity,
         signer: OpaquePointer
     ) async throws {
+        try await documentDelete(
+            contractId: contractId, documentType: documentType, documentId: documentId,
+            ownerIdentity: ownerIdentity, signer: signer, waitEvidence: .discard)
+    }
+
+    /// ``documentDelete(contractId:documentType:documentId:ownerIdentity:signer:)``
+    /// with the evidence of its wait: what Rust verified about the deletion.
+    ///
+    /// - Returns: The evidence of its wait (`.success`), or the reason there
+    ///   is none: `.notWritten` when the call wrote none, `.unreadable` when
+    ///   this SDK could not read it. Either way the write succeeded.
+    /// - Throws: What the plain method throws.
+    public func documentDeleteWithWaitResult(
+        contractId: String,
+        documentType: String,
+        documentId: String,
+        ownerIdentity: DPPIdentity,
+        signer: OpaquePointer
+    ) async throws -> Result<WaitEvidence, WaitEvidenceError> {
+        try await documentDelete(
+            contractId: contractId, documentType: documentType, documentId: documentId,
+            ownerIdentity: ownerIdentity, signer: signer, waitEvidence: .keep)
+    }
+
+    private func documentDelete<Evidence>(
+        contractId: String,
+        documentType: String,
+        documentId: String,
+        ownerIdentity: DPPIdentity,
+        signer: OpaquePointer,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> Evidence {
         let signerBox = SendableOpaque(signer)
         let startTime = Date()
         print("🗑️ [DOCUMENT DELETE] Starting at \(startTime)")
@@ -876,12 +1065,15 @@ extension SDK {
             throw SDKError.protocolError("No suitable key found for signing")
         }
 
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+        return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Evidence, Error>) in
             DispatchQueue.global().async { [weak self] in
                 guard let self = self, let handle = self.handle else {
                     continuation.resume(throwing: SDKError.invalidState("SDK not initialized"))
                     return
                 }
+
+                var waitEvidenceJSON: UnsafeMutablePointer<CChar>?
+                defer { dash_sdk_string_free(waitEvidenceJSON) }
 
                 do {
                     // Prepare C strings
@@ -910,18 +1102,21 @@ extension SDK {
                     print("🗑️ [DOCUMENT DELETE] Document ID: \(documentId)")
                     print("🗑️ [DOCUMENT DELETE] Owner ID: \(ownerIdentity.id.toBase58String())")
 
-                    let result = dash_sdk_document_delete_and_wait(
-                        handle,
-                        documentIdCString,
-                        ownerIdCString,
-                        contractIdCString,
-                        documentTypeCString,
-                        keyHandle,
-                        signerBox.p,
-                        nil,  // token_payment_info
-                        nil,  // put_settings
-                        nil   // state_transition_creation_options
-                    )
+                    let result = waitEvidence.passing(&waitEvidenceJSON) { waitResultOut in
+                        dash_sdk_document_delete_and_wait_with_wait_result(
+                            handle,
+                            documentIdCString,
+                            ownerIdCString,
+                            contractIdCString,
+                            documentTypeCString,
+                            keyHandle,
+                            signerBox.p,
+                            nil,  // token_payment_info
+                            nil,  // put_settings
+                            nil,  // state_transition_creation_options
+                            waitResultOut
+                        )
+                    }
 
                     let networkTime = Date().timeIntervalSince(networkStartTime)
                     print("🗑️ [DOCUMENT DELETE] Network call completed in \(networkTime) seconds")
@@ -934,10 +1129,11 @@ extension SDK {
                         throw failure
                     }
 
+                    let evidence = waitEvidence.read(waitEvidenceJSON)
                     let totalTime = Date().timeIntervalSince(startTime)
                     print("✅ [DOCUMENT DELETE] Success! Total time: \(totalTime) seconds")
 
-                    continuation.resume()
+                    continuation.resume(returning: evidence)
                 } catch {
                     let totalTime = Date().timeIntervalSince(startTime)
                     print("❌ [DOCUMENT DELETE] Failed after \(totalTime) seconds: \(error)")
@@ -952,6 +1148,13 @@ extension SDK {
     /// `fromIdentity` is the identity that signs: the document's owner, or an identity the
     /// document type's permissions grant the transfer (protocol version 16), whose key and
     /// identity contract nonce then sign it.
+    ///
+    /// A failure is Rust's classification of the outcome, as for every other write. A
+    /// broadcast the node answers with "already exists" is followed by the wait in Rust,
+    /// which returns the transfer's result or an unconfirmed error. Before, this method
+    /// matched the text "already in chain" or "AlreadyExists" in the error and returned
+    /// `["success": true, "message": "Document transfer already processed", ...]`; it now
+    /// throws that error.
     public func documentTransfer(
         contractId: String,
         documentType: String,
@@ -960,6 +1163,46 @@ extension SDK {
         toIdentityId: String,
         signer: OpaquePointer
     ) async throws -> [String: Any] {
+        try await documentTransfer(
+            contractId: contractId, documentType: documentType, documentId: documentId,
+            fromIdentity: fromIdentity, toIdentityId: toIdentityId, signer: signer,
+            waitEvidence: .discard
+        ).value
+    }
+
+    /// ``documentTransfer(contractId:documentType:documentId:fromIdentity:toIdentityId:signer:)``
+    /// with the evidence of its wait: what Rust verified beside the transferred document.
+    /// It succeeds and fails exactly as the plain method does.
+    ///
+    /// - Returns: The plain method's value and, beside it, the evidence of
+    ///   its wait (`.success`) or the reason there is none: `.notWritten`
+    ///   when the call wrote none, `.unreadable` when this SDK could not read
+    ///   it. The value is there in every case: the write succeeded.
+    /// - Throws: What the plain method throws.
+    public func documentTransferWithWaitResult(
+        contractId: String,
+        documentType: String,
+        documentId: String,
+        fromIdentity: DPPIdentity,
+        toIdentityId: String,
+        signer: OpaquePointer
+    ) async throws -> TypedWaitResult<[String: Any]> {
+        let (value, evidence) = try await documentTransfer(
+            contractId: contractId, documentType: documentType, documentId: documentId,
+            fromIdentity: fromIdentity, toIdentityId: toIdentityId, signer: signer,
+            waitEvidence: .keep)
+        return TypedWaitResult(value: value, evidence: evidence)
+    }
+
+    private func documentTransfer<Evidence>(
+        contractId: String,
+        documentType: String,
+        documentId: String,
+        fromIdentity: DPPIdentity,
+        toIdentityId: String,
+        signer: OpaquePointer,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: [String: Any], evidence: Evidence) {
         let signerBox = SendableOpaque(signer)
         let startTime = Date()
         print("🔁 [DOCUMENT TRANSFER] Starting at \(startTime)")
@@ -976,7 +1219,7 @@ extension SDK {
         }
         let signerIdentityId = fromIdentity.id
 
-        return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<[String: Any], Error>) in
+        return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<(value: [String: Any], evidence: Evidence), Error>) in
             DispatchQueue.global().async { [weak self] in
                 guard let self = self, let handle = self.handle else {
                     continuation.resume(throwing: SDKError.invalidState("SDK not initialized"))
@@ -1071,47 +1314,36 @@ extension SDK {
                 let transferStartTime = Date()
 
                 // Signs the transfer once, broadcasts it and waits for the result.
-                let result = withSignerCreationOptions(signerIdentityId: signerIdentityId) { optionsPtr in
-                    dash_sdk_document_transfer_to_identity_and_wait(
-                        handle,
-                        OpaquePointer(documentHandle),
-                        toIdentityCString,
-                        contractIdCString,
-                        documentTypeCString,
-                        keyHandle,
-                        signerBox.p,
-                        nil,  // token_payment_info
-                        nil,  // put_settings
-                        optionsPtr
-                    )
+                var waitEvidenceJSON: UnsafeMutablePointer<CChar>?
+                defer { dash_sdk_string_free(waitEvidenceJSON) }
+                let result = waitEvidence.passing(&waitEvidenceJSON) { waitResultOut in
+                    withSignerCreationOptions(signerIdentityId: signerIdentityId) { optionsPtr in
+                        dash_sdk_document_transfer_to_identity_and_wait_with_wait_result(
+                            handle,
+                            OpaquePointer(documentHandle),
+                            toIdentityCString,
+                            contractIdCString,
+                            documentTypeCString,
+                            keyHandle,
+                            signerBox.p,
+                            nil,  // token_payment_info
+                            nil,  // put_settings
+                            optionsPtr,
+                            waitResultOut
+                        )
+                    }
                 }
 
                 let transferTime = Date().timeIntervalSince(transferStartTime)
                 print("🔄 [DOCUMENT TRANSFER] Transfer operation took \(transferTime) seconds")
 
-                if result.error != nil {
-                    let error = result.error.pointee
-                    let errorMsg = String(cString: error.message)
-                    dash_sdk_error_free(result.error)
-
-                    // Check if it's the "already in chain" error
-                    if errorMsg.contains("already in chain") || errorMsg.contains("AlreadyExists") {
-                        print("⚠️ [DOCUMENT TRANSFER] State transition already in chain - treating as success")
-                        let totalTime = Date().timeIntervalSince(startTime)
-                        print("✅ [DOCUMENT TRANSFER] Successfully transferred in \(totalTime) seconds")
-
-                        continuation.resume(returning: [
-                            "success": true,
-                            "message": "Document transfer already processed",
-                            "documentId": documentId,
-                            "toIdentity": toIdentityId
-                        ])
-                        return
-                    }
-
+                if let ffiError = result.error {
+                    let errorMsg = String(cString: ffiError.pointee.message)
+                    let failure = SDKError.stateTransitionFailure(
+                        errorMsg, ffiError: ffiError.pointee, otherwise: SDKError.protocolError)
+                    dash_sdk_error_free(ffiError)
                     print("❌ [DOCUMENT TRANSFER] Broadcast failed: \(errorMsg)")
-                    continuation.resume(throwing: SDKError.stateTransitionFailure(
-                        errorMsg, ffiError: error, otherwise: SDKError.protocolError))
+                    continuation.resume(throwing: failure)
                     return
                 }
 
@@ -1125,12 +1357,12 @@ extension SDK {
                 print("✅ [DOCUMENT TRANSFER] Successfully transferred in \(totalTime) seconds")
 
                 // Return a success message
-                continuation.resume(returning: [
+                continuation.resume(returning: waitEvidence.result([
                     "success": true,
                     "message": "Document successfully transferred",
                     "documentId": documentId,
                     "toIdentity": toIdentityId
-                ])
+                ], waitEvidenceJSON))
             }
         }
     }
@@ -1148,6 +1380,45 @@ extension SDK {
         ownerIdentity: DPPIdentity,
         signer: OpaquePointer
     ) async throws -> [String: Any] {
+        try await documentUpdatePrice(
+            contractId: contractId, documentType: documentType, documentId: documentId,
+            newPrice: newPrice, ownerIdentity: ownerIdentity, signer: signer,
+            waitEvidence: .discard
+        ).value
+    }
+
+    /// ``documentUpdatePrice(contractId:documentType:documentId:newPrice:ownerIdentity:signer:)``
+    /// with the evidence of its wait: what Rust verified beside the repriced document.
+    ///
+    /// - Returns: The plain method's value and, beside it, the evidence of
+    ///   its wait (`.success`) or the reason there is none: `.notWritten`
+    ///   when the call wrote none, `.unreadable` when this SDK could not read
+    ///   it. The value is there in every case: the write succeeded.
+    /// - Throws: What the plain method throws.
+    public func documentUpdatePriceWithWaitResult(
+        contractId: String,
+        documentType: String,
+        documentId: String,
+        newPrice: UInt64,
+        ownerIdentity: DPPIdentity,
+        signer: OpaquePointer
+    ) async throws -> TypedWaitResult<[String: Any]> {
+        let (value, evidence) = try await documentUpdatePrice(
+            contractId: contractId, documentType: documentType, documentId: documentId,
+            newPrice: newPrice, ownerIdentity: ownerIdentity, signer: signer,
+            waitEvidence: .keep)
+        return TypedWaitResult(value: value, evidence: evidence)
+    }
+
+    private func documentUpdatePrice<Evidence>(
+        contractId: String,
+        documentType: String,
+        documentId: String,
+        newPrice: UInt64,
+        ownerIdentity: DPPIdentity,
+        signer: OpaquePointer,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: [String: Any], evidence: Evidence) {
         let signerBox = SendableOpaque(signer)
         let startTime = Date()
         print("💰 [DOCUMENT UPDATE PRICE] Starting...")
@@ -1245,32 +1516,37 @@ extension SDK {
 
                 // Step 4: Update price and wait
                 print("💰 [DOCUMENT UPDATE PRICE] Step 4: Updating price...")
-                let updateResult = withSignerCreationOptions(signerIdentityId: signerIdentityId) { optionsPtr in
-                    contractId.withCString { contractIdCStr in
-                        documentType.withCString { documentTypeCStr in
-                            dash_sdk_document_update_price_of_document_and_wait(
-                                handle,
-                                OpaquePointer(documentHandle),
-                                contractIdCStr,
-                                documentTypeCStr,
-                                newPrice,
-                                keyHandle,
-                                signerBox.p,
-                                nil,  // token_payment_info
-                                nil,  // put_settings
-                                optionsPtr
-                            )
+                var waitEvidenceJSON: UnsafeMutablePointer<CChar>?
+                defer { dash_sdk_string_free(waitEvidenceJSON) }
+                let updateResult = waitEvidence.passing(&waitEvidenceJSON) { waitResultOut in
+                    withSignerCreationOptions(signerIdentityId: signerIdentityId) { optionsPtr in
+                        contractId.withCString { contractIdCStr in
+                            documentType.withCString { documentTypeCStr in
+                                dash_sdk_document_update_price_of_document_and_wait_with_wait_result(
+                                    handle,
+                                    OpaquePointer(documentHandle),
+                                    contractIdCStr,
+                                    documentTypeCStr,
+                                    newPrice,
+                                    keyHandle,
+                                    signerBox.p,
+                                    nil,  // token_payment_info
+                                    nil,  // put_settings
+                                    optionsPtr,
+                                    waitResultOut
+                                )
+                            }
                         }
                     }
                 }
 
-                if updateResult.error != nil {
-                    let error = updateResult.error.pointee
-                    let errorMsg = String(cString: error.message)
-                    dash_sdk_error_free(updateResult.error)
+                if let ffiError = updateResult.error {
+                    let errorMsg = String(cString: ffiError.pointee.message)
+                    let failure = SDKError.stateTransitionFailure(
+                        errorMsg, ffiError: ffiError.pointee, otherwise: SDKError.protocolError)
+                    dash_sdk_error_free(ffiError)
                     print("❌ [DOCUMENT UPDATE PRICE] Failed: \(errorMsg)")
-                    continuation.resume(throwing: SDKError.stateTransitionFailure(
-                        errorMsg, ffiError: error, otherwise: SDKError.protocolError))
+                    continuation.resume(throwing: failure)
                     return
                 }
 
@@ -1282,12 +1558,12 @@ extension SDK {
                 let totalTime = Date().timeIntervalSince(startTime)
                 print("✅ [DOCUMENT UPDATE PRICE] Successfully updated in \(totalTime) seconds")
 
-                continuation.resume(returning: [
+                continuation.resume(returning: waitEvidence.result([
                     "success": true,
                     "message": "Document price updated successfully",
                     "documentId": documentId,
                     "newPrice": newPrice
-                ])
+                ], waitEvidenceJSON))
             }
         }
     }
@@ -1301,6 +1577,45 @@ extension SDK {
         price: UInt64,
         signer: OpaquePointer
     ) async throws -> [String: Any] {
+        try await documentPurchase(
+            contractId: contractId, documentType: documentType, documentId: documentId,
+            purchaserIdentity: purchaserIdentity, price: price, signer: signer,
+            waitEvidence: .discard
+        ).value
+    }
+
+    /// ``documentPurchase(contractId:documentType:documentId:purchaserIdentity:price:signer:)``
+    /// with the evidence of its wait: what Rust verified beside the purchased document.
+    ///
+    /// - Returns: The plain method's value and, beside it, the evidence of
+    ///   its wait (`.success`) or the reason there is none: `.notWritten`
+    ///   when the call wrote none, `.unreadable` when this SDK could not read
+    ///   it. The value is there in every case: the write succeeded.
+    /// - Throws: What the plain method throws.
+    public func documentPurchaseWithWaitResult(
+        contractId: String,
+        documentType: String,
+        documentId: String,
+        purchaserIdentity: DPPIdentity,
+        price: UInt64,
+        signer: OpaquePointer
+    ) async throws -> TypedWaitResult<[String: Any]> {
+        let (value, evidence) = try await documentPurchase(
+            contractId: contractId, documentType: documentType, documentId: documentId,
+            purchaserIdentity: purchaserIdentity, price: price, signer: signer,
+            waitEvidence: .keep)
+        return TypedWaitResult(value: value, evidence: evidence)
+    }
+
+    private func documentPurchase<Evidence>(
+        contractId: String,
+        documentType: String,
+        documentId: String,
+        purchaserIdentity: DPPIdentity,
+        price: UInt64,
+        signer: OpaquePointer,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: [String: Any], evidence: Evidence) {
         let signerBox = SendableOpaque(signer)
         let startTime = Date()
         print("🛍️ [DOCUMENT PURCHASE] Starting at \(startTime)")
@@ -1393,19 +1708,24 @@ extension SDK {
                 print("🚀 [DOCUMENT PURCHASE] This will broadcast the state transition to the network")
                 let purchaseStartTime = Date()
 
-                let result = dash_sdk_document_purchase_and_wait(
-                    handle,
-                    OpaquePointer(documentHandle),
-                    contractIdCString,
-                    documentTypeCString,
-                    price,
-                    purchaserIdCString,
-                    keyHandle,
-                    signerBox.p,
-                    nil,  // token_payment_info - null for now
-                    nil,  // put_settings - null for now
-                    nil   // state_transition_creation_options - null for now
-                )
+                var waitEvidenceJSON: UnsafeMutablePointer<CChar>?
+                defer { dash_sdk_string_free(waitEvidenceJSON) }
+                let result = waitEvidence.passing(&waitEvidenceJSON) { waitResultOut in
+                    dash_sdk_document_purchase_and_wait_with_wait_result(
+                        handle,
+                        OpaquePointer(documentHandle),
+                        contractIdCString,
+                        documentTypeCString,
+                        price,
+                        purchaserIdCString,
+                        keyHandle,
+                        signerBox.p,
+                        nil,  // token_payment_info - null for now
+                        nil,  // put_settings - null for now
+                        nil,  // state_transition_creation_options - null for now
+                        waitResultOut
+                    )
+                }
 
                 print("📝 [DOCUMENT PURCHASE] Purchase executed in \(Date().timeIntervalSince(purchaseStartTime)) seconds")
                 print("📝 [DOCUMENT PURCHASE] Result data type: \(result.data_type)")
@@ -1449,6 +1769,10 @@ extension SDK {
                     print("📦 [DOCUMENT PURCHASE] Document successfully purchased and ownership transferred")
                     print("📄 [DOCUMENT PURCHASE] New owner: \(purchasedOwner ?? "unknown")")
 
+                    // Read the evidence now: its string is freed when this
+                    // closure returns, before the hop below runs.
+                    let evidence = waitEvidence.read(waitEvidenceJSON)
+
                     // Return success with the purchased document info on main actor to avoid sending non-Sendable values
                     DispatchQueue.main.async {
                         let purchasedDocInfo: [String: Any] = [
@@ -1456,7 +1780,7 @@ extension SDK {
                             "owner_id": purchasedOwner as Any,
                             "revision": purchasedRevision
                         ]
-                        continuation.resume(returning: [
+                        continuation.resume(returning: ([
                             "success": true,
                             "message": "Document purchased successfully",
                             "transitionType": "documentPurchase",
@@ -1465,7 +1789,7 @@ extension SDK {
                             "documentId": documentId,
                             "price": price,
                             "purchasedDocument": purchasedDocInfo
-                        ])
+                        ], evidence))
                     }
                 } else {
                     print("❌ [DOCUMENT PURCHASE] No data returned from purchase")
@@ -1491,6 +1815,7 @@ extension SDK {
     /// Mint new tokens
     public func tokenMint(
         contractId: String,
+        tokenPosition: UInt16,
         recipientId: String?,
         amount: UInt64,
         ownerIdentity: DPPIdentity,
@@ -1498,7 +1823,51 @@ extension SDK {
         signer: OpaquePointer,
         note: String? = nil
     ) async throws -> [String: Any] {
+        try await tokenMint(
+            contractId: contractId, tokenPosition: tokenPosition, recipientId: recipientId, amount: amount,
+            ownerIdentity: ownerIdentity, keyId: keyId, signer: signer, note: note,
+            waitEvidence: .discard
+        ).value
+    }
+
+    /// ``tokenMint(contractId:tokenPosition:recipientId:amount:ownerIdentity:keyId:signer:note:)``
+    /// with the evidence of its wait: what Rust verified about the mint.
+    ///
+    /// - Returns: The plain method's value and, beside it, the evidence of
+    ///   its wait (`.success`) or the reason there is none: `.notWritten`
+    ///   when the call wrote none, `.unreadable` when this SDK could not read
+    ///   it. The value is there in every case: the write succeeded.
+    /// - Throws: What the plain method throws.
+    public func tokenMintWithWaitResult(
+        contractId: String,
+        tokenPosition: UInt16,
+        recipientId: String?,
+        amount: UInt64,
+        ownerIdentity: DPPIdentity,
+        keyId: KeyID,
+        signer: OpaquePointer,
+        note: String? = nil
+    ) async throws -> TypedWaitResult<[String: Any]> {
+        let (value, evidence) = try await tokenMint(
+            contractId: contractId, tokenPosition: tokenPosition, recipientId: recipientId, amount: amount,
+            ownerIdentity: ownerIdentity, keyId: keyId, signer: signer, note: note,
+            waitEvidence: .keep)
+        return TypedWaitResult(value: value, evidence: evidence)
+    }
+
+    private func tokenMint<Evidence>(
+        contractId: String,
+        tokenPosition: UInt16,
+        recipientId: String?,
+        amount: UInt64,
+        ownerIdentity: DPPIdentity,
+        keyId: KeyID,
+        signer: OpaquePointer,
+        note: String?,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: [String: Any], evidence: Evidence) {
         let signerBox = SendableOpaque(signer)
+        let keyIdByte: UInt8 = try Self.narrowedFFIArgument(keyId, "keyId")
         print("🟦 TOKEN MINT: Starting token mint operation")
         print("🟦 TOKEN MINT: Contract ID: \(contractId)")
         print("🟦 TOKEN MINT: Recipient ID: \(recipientId ?? "owner (default)")")
@@ -1506,7 +1875,7 @@ extension SDK {
         print("🟦 TOKEN MINT: Owner Identity ID: \(ownerIdentity.idString)")
         print("🟦 TOKEN MINT: Note: \(note ?? "none")")
 
-        return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<[String: Any], Error>) in
+        return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<(value: [String: Any], evidence: Evidence), Error>) in
             DispatchQueue.global().async { [weak self] in
                 guard let self = self, let handle = self.handle else {
                     print("❌ TOKEN MINT: SDK not initialized")
@@ -1566,7 +1935,7 @@ extension SDK {
                 print("🟦 TOKEN MINT: Getting public key handle for key ID: \(keyId)")
                 let keyHandleResult = dash_sdk_identity_get_public_key_by_id(
                     ownerIdentityHandle,
-                    UInt8(keyId)
+                    keyIdByte
                 )
 
                 guard keyHandleResult.error == nil,
@@ -1587,6 +1956,9 @@ extension SDK {
                     dash_sdk_identity_public_key_destroy(publicKeyHandle)
                 }
 
+                var waitEvidenceJSON: UnsafeMutablePointer<CChar>?
+                defer { dash_sdk_string_free(waitEvidenceJSON) }
+
                 // Call the FFI function with proper parameters
                 print("🟦 TOKEN MINT: Preparing to call FFI function dash_sdk_token_mint")
                 let result = contractId.withCString { contractIdCStr in
@@ -1596,7 +1968,7 @@ extension SDK {
                             params.token_contract_id = contractIdCStr
                             params.serialized_contract = nil
                             params.serialized_contract_len = 0
-                            params.token_position = 0 // Default position
+                            params.token_position = tokenPosition
                             params.recipient_id = recipientIdBytes.bindMemory(to: UInt8.self).baseAddress
                             params.amount = amount
 
@@ -1616,15 +1988,18 @@ extension SDK {
                                     print("🚀 [TOKEN MINT] Submitting to platform WITH note...")
                                     print("🚀 [TOKEN MINT] This is the NETWORK CALL - monitoring for timeout...")
                                     let mintStart = Date()
-                                    let result = dash_sdk_token_mint(
-                                        handle,
-                                        ownerIdBytes.bindMemory(to: UInt8.self).baseAddress!,
-                                        &params,
-                                        publicKeyHandle,
-                                        signerBox.p,
-                                        nil,  // Default put settings
-                                        nil   // Default state transition options
-                                    )
+                                    let result = waitEvidence.passing(&waitEvidenceJSON) { waitResultOut in
+                                        dash_sdk_token_mint_with_wait_result(
+                                            handle,
+                                            ownerIdBytes.bindMemory(to: UInt8.self).baseAddress!,
+                                            &params,
+                                            publicKeyHandle,
+                                            signerBox.p,
+                                            nil,  // Default put settings
+                                            nil,  // Default state transition options
+                                            waitResultOut
+                                        )
+                                    }
                                     let mintTime = Date().timeIntervalSince(mintStart)
                                     print("⏱️ [TOKEN MINT] Network call took \(mintTime) seconds")
                                     print("✅ [TOKEN MINT] Received response from platform (no timeout!)")
@@ -1634,15 +2009,18 @@ extension SDK {
                                 params.public_note = nil
 
                                 print("🟦 TOKEN MINT: Calling dash_sdk_token_mint WITHOUT note")
-                                return dash_sdk_token_mint(
-                                    handle,
-                                    ownerIdBytes.bindMemory(to: UInt8.self).baseAddress!,
-                                    &params,
-                                    publicKeyHandle,
-                                    signerBox.p,
-                                    nil,  // Default put settings
-                                    nil   // Default state transition options
-                                )
+                                return waitEvidence.passing(&waitEvidenceJSON) { waitResultOut in
+                                    dash_sdk_token_mint_with_wait_result(
+                                        handle,
+                                        ownerIdBytes.bindMemory(to: UInt8.self).baseAddress!,
+                                        &params,
+                                        publicKeyHandle,
+                                        signerBox.p,
+                                        nil,  // Default put settings
+                                        nil,  // Default state transition options
+                                        waitResultOut
+                                    )
+                                }
                             }
                         }
                     }
@@ -1653,10 +2031,10 @@ extension SDK {
                     print("✅ TOKEN MINT: Success! Token minted successfully")
                     // Parse the result
                     // TODO: Parse actual result structure
-                    continuation.resume(returning: [
+                    continuation.resume(returning: waitEvidence.result([
                         "success": true,
                         "message": "Token minted successfully"
-                    ])
+                    ], waitEvidenceJSON))
                 } else {
                     let errorString = result.error?.pointee.message != nil ?
                         String(cString: result.error!.pointee.message) : "Unknown error"
@@ -1674,14 +2052,54 @@ extension SDK {
     /// Freeze tokens for a target identity
     public func tokenFreeze(
         contractId: String,
+        tokenPosition: UInt16,
         targetIdentityId: String,
         ownerIdentity: DPPIdentity,
         keyId: KeyID,
         signer: OpaquePointer,
         note: String? = nil
     ) async throws -> [String: Any] {
+        try await tokenFreeze(
+            contractId: contractId, tokenPosition: tokenPosition, targetIdentityId: targetIdentityId, ownerIdentity: ownerIdentity,
+            keyId: keyId, signer: signer, note: note, waitEvidence: .discard
+        ).value
+    }
+
+    /// ``tokenFreeze(contractId:tokenPosition:targetIdentityId:ownerIdentity:keyId:signer:note:)``
+    /// with the evidence of its wait: what Rust verified about the freeze.
+    ///
+    /// - Returns: The plain method's value and, beside it, the evidence of
+    ///   its wait (`.success`) or the reason there is none: `.notWritten`
+    ///   when the call wrote none, `.unreadable` when this SDK could not read
+    ///   it. The value is there in every case: the write succeeded.
+    /// - Throws: What the plain method throws.
+    public func tokenFreezeWithWaitResult(
+        contractId: String,
+        tokenPosition: UInt16,
+        targetIdentityId: String,
+        ownerIdentity: DPPIdentity,
+        keyId: KeyID,
+        signer: OpaquePointer,
+        note: String? = nil
+    ) async throws -> TypedWaitResult<[String: Any]> {
+        let (value, evidence) = try await tokenFreeze(
+            contractId: contractId, tokenPosition: tokenPosition, targetIdentityId: targetIdentityId, ownerIdentity: ownerIdentity,
+            keyId: keyId, signer: signer, note: note, waitEvidence: .keep)
+        return TypedWaitResult(value: value, evidence: evidence)
+    }
+
+    private func tokenFreeze<Evidence>(
+        contractId: String,
+        tokenPosition: UInt16,
+        targetIdentityId: String,
+        ownerIdentity: DPPIdentity,
+        keyId: KeyID,
+        signer: OpaquePointer,
+        note: String?,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: [String: Any], evidence: Evidence) {
         let signerBox = SendableOpaque(signer)
-        return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<[String: Any], Error>) in
+        return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<(value: [String: Any], evidence: Evidence), Error>) in
             DispatchQueue.global().async { [weak self] in
                 guard let self = self, let handle = self.handle else {
                     continuation.resume(throwing: SDKError.invalidState("SDK not initialized"))
@@ -1723,9 +2141,16 @@ extension SDK {
                 }
 
                 // Get the public key handle for the freezing key
+                let freezingKeyId: UInt8
+                do {
+                    freezingKeyId = try Self.narrowedFFIArgument(freezingKey.id, "the freezing key's id")
+                } catch {
+                    continuation.resume(throwing: error)
+                    return
+                }
                 let keyHandleResult = dash_sdk_identity_get_public_key_by_id(
                     ownerIdentityHandle,
-                    UInt8(freezingKey.id)
+                    freezingKeyId
                 )
 
                 guard keyHandleResult.error == nil,
@@ -1743,6 +2168,9 @@ extension SDK {
                     dash_sdk_identity_public_key_destroy(publicKeyHandle)
                 }
 
+                var waitEvidenceJSON: UnsafeMutablePointer<CChar>?
+                defer { dash_sdk_string_free(waitEvidenceJSON) }
+
                 // Call the FFI function with proper parameters
                 let result = contractId.withCString { contractIdCStr in
                     targetIdData.withUnsafeBytes { targetIdBytes in
@@ -1751,7 +2179,7 @@ extension SDK {
                             params.token_contract_id = contractIdCStr
                             params.serialized_contract = nil
                             params.serialized_contract_len = 0
-                            params.token_position = 0 // Default position
+                            params.token_position = tokenPosition
                             params.target_identity_id = targetIdBytes.bindMemory(to: UInt8.self).baseAddress
 
                             // Handle note
@@ -1759,28 +2187,34 @@ extension SDK {
                                 return note.withCString { noteCStr in
                                     params.public_note = noteCStr
 
-                                    return dash_sdk_token_freeze(
+                                    return waitEvidence.passing(&waitEvidenceJSON) { waitResultOut in
+                                        dash_sdk_token_freeze_with_wait_result(
+                                            handle,
+                                            ownerIdBytes.bindMemory(to: UInt8.self).baseAddress!,
+                                            &params,
+                                            publicKeyHandle,
+                                            signerBox.p,
+                                            nil,  // Default put settings
+                                            nil,  // Default state transition options
+                                            waitResultOut
+                                        )
+                                    }
+                                }
+                            } else {
+                                params.public_note = nil
+
+                                return waitEvidence.passing(&waitEvidenceJSON) { waitResultOut in
+                                    dash_sdk_token_freeze_with_wait_result(
                                         handle,
                                         ownerIdBytes.bindMemory(to: UInt8.self).baseAddress!,
                                         &params,
                                         publicKeyHandle,
                                         signerBox.p,
                                         nil,  // Default put settings
-                                        nil   // Default state transition options
+                                        nil,  // Default state transition options
+                                        waitResultOut
                                     )
                                 }
-                            } else {
-                                params.public_note = nil
-
-                                return dash_sdk_token_freeze(
-                                    handle,
-                                    ownerIdBytes.bindMemory(to: UInt8.self).baseAddress!,
-                                    &params,
-                                    publicKeyHandle,
-                                    signerBox.p,
-                                    nil,  // Default put settings
-                                    nil   // Default state transition options
-                                )
                             }
                         }
                     }
@@ -1789,10 +2223,10 @@ extension SDK {
                 if result.error == nil {
                     // Parse the result
                     // TODO: Parse actual result structure
-                    continuation.resume(returning: [
+                    continuation.resume(returning: waitEvidence.result([
                         "success": true,
                         "message": "Token frozen successfully"
-                    ])
+                    ], waitEvidenceJSON))
                 } else {
                     let errorString = result.error?.pointee.message != nil ?
                         String(cString: result.error!.pointee.message) : "Unknown error"
@@ -1808,14 +2242,54 @@ extension SDK {
     /// Unfreeze tokens for a target identity
     public func tokenUnfreeze(
         contractId: String,
+        tokenPosition: UInt16,
         targetIdentityId: String,
         ownerIdentity: DPPIdentity,
         keyId: KeyID,
         signer: OpaquePointer,
         note: String? = nil
     ) async throws -> [String: Any] {
+        try await tokenUnfreeze(
+            contractId: contractId, tokenPosition: tokenPosition, targetIdentityId: targetIdentityId, ownerIdentity: ownerIdentity,
+            keyId: keyId, signer: signer, note: note, waitEvidence: .discard
+        ).value
+    }
+
+    /// ``tokenUnfreeze(contractId:tokenPosition:targetIdentityId:ownerIdentity:keyId:signer:note:)``
+    /// with the evidence of its wait: what Rust verified about the unfreeze.
+    ///
+    /// - Returns: The plain method's value and, beside it, the evidence of
+    ///   its wait (`.success`) or the reason there is none: `.notWritten`
+    ///   when the call wrote none, `.unreadable` when this SDK could not read
+    ///   it. The value is there in every case: the write succeeded.
+    /// - Throws: What the plain method throws.
+    public func tokenUnfreezeWithWaitResult(
+        contractId: String,
+        tokenPosition: UInt16,
+        targetIdentityId: String,
+        ownerIdentity: DPPIdentity,
+        keyId: KeyID,
+        signer: OpaquePointer,
+        note: String? = nil
+    ) async throws -> TypedWaitResult<[String: Any]> {
+        let (value, evidence) = try await tokenUnfreeze(
+            contractId: contractId, tokenPosition: tokenPosition, targetIdentityId: targetIdentityId, ownerIdentity: ownerIdentity,
+            keyId: keyId, signer: signer, note: note, waitEvidence: .keep)
+        return TypedWaitResult(value: value, evidence: evidence)
+    }
+
+    private func tokenUnfreeze<Evidence>(
+        contractId: String,
+        tokenPosition: UInt16,
+        targetIdentityId: String,
+        ownerIdentity: DPPIdentity,
+        keyId: KeyID,
+        signer: OpaquePointer,
+        note: String?,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: [String: Any], evidence: Evidence) {
         let signerBox = SendableOpaque(signer)
-        return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<[String: Any], Error>) in
+        return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<(value: [String: Any], evidence: Evidence), Error>) in
             DispatchQueue.global().async { [weak self] in
                 guard let self = self, let handle = self.handle else {
                     continuation.resume(throwing: SDKError.invalidState("SDK not initialized"))
@@ -1857,9 +2331,16 @@ extension SDK {
                 }
 
                 // Get the public key handle for the unfreezing key
+                let unfreezingKeyId: UInt8
+                do {
+                    unfreezingKeyId = try Self.narrowedFFIArgument(unfreezingKey.id, "the unfreezing key's id")
+                } catch {
+                    continuation.resume(throwing: error)
+                    return
+                }
                 let keyHandleResult = dash_sdk_identity_get_public_key_by_id(
                     ownerIdentityHandle,
-                    UInt8(unfreezingKey.id)
+                    unfreezingKeyId
                 )
 
                 guard keyHandleResult.error == nil,
@@ -1877,6 +2358,9 @@ extension SDK {
                     dash_sdk_identity_public_key_destroy(publicKeyHandle)
                 }
 
+                var waitEvidenceJSON: UnsafeMutablePointer<CChar>?
+                defer { dash_sdk_string_free(waitEvidenceJSON) }
+
                 // Call the FFI function with proper parameters
                 let result = contractId.withCString { contractIdCStr in
                     targetIdData.withUnsafeBytes { targetIdBytes in
@@ -1885,7 +2369,7 @@ extension SDK {
                             params.token_contract_id = contractIdCStr
                             params.serialized_contract = nil
                             params.serialized_contract_len = 0
-                            params.token_position = 0 // Default position
+                            params.token_position = tokenPosition
                             params.target_identity_id = targetIdBytes.bindMemory(to: UInt8.self).baseAddress
 
                             // Handle note
@@ -1893,28 +2377,34 @@ extension SDK {
                                 return note.withCString { noteCStr in
                                     params.public_note = noteCStr
 
-                                    return dash_sdk_token_unfreeze(
+                                    return waitEvidence.passing(&waitEvidenceJSON) { waitResultOut in
+                                        dash_sdk_token_unfreeze_with_wait_result(
+                                            handle,
+                                            ownerIdBytes.bindMemory(to: UInt8.self).baseAddress!,
+                                            &params,
+                                            publicKeyHandle,
+                                            signerBox.p,
+                                            nil,  // Default put settings
+                                            nil,  // Default state transition options
+                                            waitResultOut
+                                        )
+                                    }
+                                }
+                            } else {
+                                params.public_note = nil
+
+                                return waitEvidence.passing(&waitEvidenceJSON) { waitResultOut in
+                                    dash_sdk_token_unfreeze_with_wait_result(
                                         handle,
                                         ownerIdBytes.bindMemory(to: UInt8.self).baseAddress!,
                                         &params,
                                         publicKeyHandle,
                                         signerBox.p,
                                         nil,  // Default put settings
-                                        nil   // Default state transition options
+                                        nil,  // Default state transition options
+                                        waitResultOut
                                     )
                                 }
-                            } else {
-                                params.public_note = nil
-
-                                return dash_sdk_token_unfreeze(
-                                    handle,
-                                    ownerIdBytes.bindMemory(to: UInt8.self).baseAddress!,
-                                    &params,
-                                    publicKeyHandle,
-                                    signerBox.p,
-                                    nil,  // Default put settings
-                                    nil   // Default state transition options
-                                )
                             }
                         }
                     }
@@ -1923,10 +2413,10 @@ extension SDK {
                 if result.error == nil {
                     // Parse the result
                     // TODO: Parse actual result structure
-                    continuation.resume(returning: [
+                    continuation.resume(returning: waitEvidence.result([
                         "success": true,
                         "message": "Token unfrozen successfully"
-                    ])
+                    ], waitEvidenceJSON))
                 } else {
                     let errorString = result.error?.pointee.message != nil ?
                         String(cString: result.error!.pointee.message) : "Unknown error"
@@ -1942,14 +2432,54 @@ extension SDK {
     /// Burn tokens
     public func tokenBurn(
         contractId: String,
+        tokenPosition: UInt16,
         amount: UInt64,
         ownerIdentity: DPPIdentity,
         keyId: KeyID,
         signer: OpaquePointer,
         note: String? = nil
     ) async throws -> [String: Any] {
+        try await tokenBurn(
+            contractId: contractId, tokenPosition: tokenPosition, amount: amount, ownerIdentity: ownerIdentity,
+            keyId: keyId, signer: signer, note: note, waitEvidence: .discard
+        ).value
+    }
+
+    /// ``tokenBurn(contractId:tokenPosition:amount:ownerIdentity:keyId:signer:note:)``
+    /// with the evidence of its wait: what Rust verified about the burn.
+    ///
+    /// - Returns: The plain method's value and, beside it, the evidence of
+    ///   its wait (`.success`) or the reason there is none: `.notWritten`
+    ///   when the call wrote none, `.unreadable` when this SDK could not read
+    ///   it. The value is there in every case: the write succeeded.
+    /// - Throws: What the plain method throws.
+    public func tokenBurnWithWaitResult(
+        contractId: String,
+        tokenPosition: UInt16,
+        amount: UInt64,
+        ownerIdentity: DPPIdentity,
+        keyId: KeyID,
+        signer: OpaquePointer,
+        note: String? = nil
+    ) async throws -> TypedWaitResult<[String: Any]> {
+        let (value, evidence) = try await tokenBurn(
+            contractId: contractId, tokenPosition: tokenPosition, amount: amount, ownerIdentity: ownerIdentity,
+            keyId: keyId, signer: signer, note: note, waitEvidence: .keep)
+        return TypedWaitResult(value: value, evidence: evidence)
+    }
+
+    private func tokenBurn<Evidence>(
+        contractId: String,
+        tokenPosition: UInt16,
+        amount: UInt64,
+        ownerIdentity: DPPIdentity,
+        keyId: KeyID,
+        signer: OpaquePointer,
+        note: String?,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: [String: Any], evidence: Evidence) {
         let signerBox = SendableOpaque(signer)
-        return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<[String: Any], Error>) in
+        return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<(value: [String: Any], evidence: Evidence), Error>) in
             DispatchQueue.global().async { [weak self] in
                 guard let self = self, let handle = self.handle else {
                     continuation.resume(throwing: SDKError.invalidState("SDK not initialized"))
@@ -1981,9 +2511,16 @@ extension SDK {
                 }
 
                 // Get the public key handle for the burning key
+                let burningKeyId: UInt8
+                do {
+                    burningKeyId = try Self.narrowedFFIArgument(burningKey.id, "the burning key's id")
+                } catch {
+                    continuation.resume(throwing: error)
+                    return
+                }
                 let keyHandleResult = dash_sdk_identity_get_public_key_by_id(
                     ownerIdentityHandle,
-                    UInt8(burningKey.id)
+                    burningKeyId
                 )
 
                 guard keyHandleResult.error == nil,
@@ -2001,6 +2538,9 @@ extension SDK {
                     dash_sdk_identity_public_key_destroy(publicKeyHandle)
                 }
 
+                var waitEvidenceJSON: UnsafeMutablePointer<CChar>?
+                defer { dash_sdk_string_free(waitEvidenceJSON) }
+
                 // Call the FFI function with proper parameters
                 let result = contractId.withCString { contractIdCStr in
                     ownerId.withUnsafeBytes { ownerIdBytes in
@@ -2008,7 +2548,7 @@ extension SDK {
                         params.token_contract_id = contractIdCStr
                         params.serialized_contract = nil
                         params.serialized_contract_len = 0
-                        params.token_position = 0 // Default position
+                        params.token_position = tokenPosition
                         params.amount = amount
 
                         // Handle note
@@ -2016,28 +2556,34 @@ extension SDK {
                             return note.withCString { noteCStr in
                                 params.public_note = noteCStr
 
-                                return dash_sdk_token_burn(
+                                return waitEvidence.passing(&waitEvidenceJSON) { waitResultOut in
+                                    dash_sdk_token_burn_with_wait_result(
+                                        handle,
+                                        ownerIdBytes.bindMemory(to: UInt8.self).baseAddress!,
+                                        &params,
+                                        publicKeyHandle,
+                                        signerBox.p,
+                                        nil,  // Default put settings
+                                        nil,  // Default state transition options
+                                        waitResultOut
+                                    )
+                                }
+                            }
+                        } else {
+                            params.public_note = nil
+
+                            return waitEvidence.passing(&waitEvidenceJSON) { waitResultOut in
+                                dash_sdk_token_burn_with_wait_result(
                                     handle,
                                     ownerIdBytes.bindMemory(to: UInt8.self).baseAddress!,
                                     &params,
                                     publicKeyHandle,
                                     signerBox.p,
                                     nil,  // Default put settings
-                                    nil   // Default state transition options
+                                    nil,  // Default state transition options
+                                    waitResultOut
                                 )
                             }
-                        } else {
-                            params.public_note = nil
-
-                            return dash_sdk_token_burn(
-                                handle,
-                                ownerIdBytes.bindMemory(to: UInt8.self).baseAddress!,
-                                &params,
-                                publicKeyHandle,
-                                signerBox.p,
-                                nil,  // Default put settings
-                                nil   // Default state transition options
-                            )
                         }
                     }
                 }
@@ -2045,10 +2591,10 @@ extension SDK {
                 if result.error == nil {
                     // Parse the result
                     // TODO: Parse actual result structure
-                    continuation.resume(returning: [
+                    continuation.resume(returning: waitEvidence.result([
                         "success": true,
                         "message": "Tokens burned successfully"
-                    ])
+                    ], waitEvidenceJSON))
                 } else {
                     let errorString = result.error?.pointee.message != nil ?
                         String(cString: result.error!.pointee.message) : "Unknown error"
@@ -2064,14 +2610,54 @@ extension SDK {
     /// Destroy frozen funds for a frozen identity
     public func tokenDestroyFrozenFunds(
         contractId: String,
+        tokenPosition: UInt16,
         frozenIdentityId: String,
         ownerIdentity: DPPIdentity,
         keyId: KeyID,
         signer: OpaquePointer,
         note: String? = nil
     ) async throws -> [String: Any] {
+        try await tokenDestroyFrozenFunds(
+            contractId: contractId, tokenPosition: tokenPosition, frozenIdentityId: frozenIdentityId, ownerIdentity: ownerIdentity,
+            keyId: keyId, signer: signer, note: note, waitEvidence: .discard
+        ).value
+    }
+
+    /// ``tokenDestroyFrozenFunds(contractId:tokenPosition:frozenIdentityId:ownerIdentity:keyId:signer:note:)``
+    /// with the evidence of its wait: what Rust verified about the destruction.
+    ///
+    /// - Returns: The plain method's value and, beside it, the evidence of
+    ///   its wait (`.success`) or the reason there is none: `.notWritten`
+    ///   when the call wrote none, `.unreadable` when this SDK could not read
+    ///   it. The value is there in every case: the write succeeded.
+    /// - Throws: What the plain method throws.
+    public func tokenDestroyFrozenFundsWithWaitResult(
+        contractId: String,
+        tokenPosition: UInt16,
+        frozenIdentityId: String,
+        ownerIdentity: DPPIdentity,
+        keyId: KeyID,
+        signer: OpaquePointer,
+        note: String? = nil
+    ) async throws -> TypedWaitResult<[String: Any]> {
+        let (value, evidence) = try await tokenDestroyFrozenFunds(
+            contractId: contractId, tokenPosition: tokenPosition, frozenIdentityId: frozenIdentityId, ownerIdentity: ownerIdentity,
+            keyId: keyId, signer: signer, note: note, waitEvidence: .keep)
+        return TypedWaitResult(value: value, evidence: evidence)
+    }
+
+    private func tokenDestroyFrozenFunds<Evidence>(
+        contractId: String,
+        tokenPosition: UInt16,
+        frozenIdentityId: String,
+        ownerIdentity: DPPIdentity,
+        keyId: KeyID,
+        signer: OpaquePointer,
+        note: String?,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: [String: Any], evidence: Evidence) {
         let signerBox = SendableOpaque(signer)
-        return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<[String: Any], Error>) in
+        return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<(value: [String: Any], evidence: Evidence), Error>) in
             DispatchQueue.global().async { [weak self] in
                 guard let self = self, let handle = self.handle else {
                     continuation.resume(throwing: SDKError.invalidState("SDK not initialized"))
@@ -2113,9 +2699,16 @@ extension SDK {
                 }
 
                 // Get the public key handle for the destroy key
+                let destroyKeyId: UInt8
+                do {
+                    destroyKeyId = try Self.narrowedFFIArgument(destroyKey.id, "the destroy key's id")
+                } catch {
+                    continuation.resume(throwing: error)
+                    return
+                }
                 let keyHandleResult = dash_sdk_identity_get_public_key_by_id(
                     ownerIdentityHandle,
-                    UInt8(destroyKey.id)
+                    destroyKeyId
                 )
 
                 guard keyHandleResult.error == nil,
@@ -2133,6 +2726,9 @@ extension SDK {
                     dash_sdk_identity_public_key_destroy(publicKeyHandle)
                 }
 
+                var waitEvidenceJSON: UnsafeMutablePointer<CChar>?
+                defer { dash_sdk_string_free(waitEvidenceJSON) }
+
                 // Call the FFI function with proper parameters
                 let result = contractId.withCString { contractIdCStr in
                     frozenIdData.withUnsafeBytes { frozenIdBytes in
@@ -2141,7 +2737,7 @@ extension SDK {
                             params.token_contract_id = contractIdCStr
                             params.serialized_contract = nil
                             params.serialized_contract_len = 0
-                            params.token_position = 0 // Default position
+                            params.token_position = tokenPosition
                             params.frozen_identity_id = frozenIdBytes.bindMemory(to: UInt8.self).baseAddress
 
                             // Handle note
@@ -2149,28 +2745,34 @@ extension SDK {
                                 return note.withCString { noteCStr in
                                     params.public_note = noteCStr
 
-                                    return dash_sdk_token_destroy_frozen_funds(
+                                    return waitEvidence.passing(&waitEvidenceJSON) { waitResultOut in
+                                        dash_sdk_token_destroy_frozen_funds_with_wait_result(
+                                            handle,
+                                            ownerIdBytes.bindMemory(to: UInt8.self).baseAddress!,
+                                            &params,
+                                            publicKeyHandle,
+                                            signerBox.p,
+                                            nil,  // Default put settings
+                                            nil,  // Default state transition options
+                                            waitResultOut
+                                        )
+                                    }
+                                }
+                            } else {
+                                params.public_note = nil
+
+                                return waitEvidence.passing(&waitEvidenceJSON) { waitResultOut in
+                                    dash_sdk_token_destroy_frozen_funds_with_wait_result(
                                         handle,
                                         ownerIdBytes.bindMemory(to: UInt8.self).baseAddress!,
                                         &params,
                                         publicKeyHandle,
                                         signerBox.p,
                                         nil,  // Default put settings
-                                        nil   // Default state transition options
+                                        nil,  // Default state transition options
+                                        waitResultOut
                                     )
                                 }
-                            } else {
-                                params.public_note = nil
-
-                                return dash_sdk_token_destroy_frozen_funds(
-                                    handle,
-                                    ownerIdBytes.bindMemory(to: UInt8.self).baseAddress!,
-                                    &params,
-                                    publicKeyHandle,
-                                    signerBox.p,
-                                    nil,  // Default put settings
-                                    nil   // Default state transition options
-                                )
                             }
                         }
                     }
@@ -2179,10 +2781,10 @@ extension SDK {
                 if result.error == nil {
                     // Parse the result
                     // TODO: Parse actual result structure
-                    continuation.resume(returning: [
+                    continuation.resume(returning: waitEvidence.result([
                         "success": true,
                         "message": "Frozen funds destroyed successfully"
-                    ])
+                    ], waitEvidenceJSON))
                 } else {
                     let errorString = result.error?.pointee.message != nil ?
                         String(cString: result.error!.pointee.message) : "Unknown error"
@@ -2198,14 +2800,55 @@ extension SDK {
     /// Claim tokens from a distribution
     public func tokenClaim(
         contractId: String,
+        tokenPosition: UInt16,
         distributionType: String,
         ownerIdentity: DPPIdentity,
         keyId: KeyID,
         signer: OpaquePointer,
         note: String? = nil
     ) async throws -> [String: Any] {
+        try await tokenClaim(
+            contractId: contractId, tokenPosition: tokenPosition, distributionType: distributionType, ownerIdentity: ownerIdentity,
+            keyId: keyId, signer: signer, note: note, waitEvidence: .discard
+        ).value
+    }
+
+    /// ``tokenClaim(contractId:tokenPosition:distributionType:ownerIdentity:keyId:signer:note:)``
+    /// with the evidence of its wait: what Rust verified about the claim.
+    ///
+    /// - Returns: The plain method's value and, beside it, the evidence of
+    ///   its wait (`.success`) or the reason there is none: `.notWritten`
+    ///   when the call wrote none, `.unreadable` when this SDK could not read
+    ///   it. The value is there in every case: the write succeeded.
+    /// - Throws: What the plain method throws.
+    public func tokenClaimWithWaitResult(
+        contractId: String,
+        tokenPosition: UInt16,
+        distributionType: String,
+        ownerIdentity: DPPIdentity,
+        keyId: KeyID,
+        signer: OpaquePointer,
+        note: String? = nil
+    ) async throws -> TypedWaitResult<[String: Any]> {
+        let (value, evidence) = try await tokenClaim(
+            contractId: contractId, tokenPosition: tokenPosition, distributionType: distributionType, ownerIdentity: ownerIdentity,
+            keyId: keyId, signer: signer, note: note, waitEvidence: .keep)
+        return TypedWaitResult(value: value, evidence: evidence)
+    }
+
+    private func tokenClaim<Evidence>(
+        contractId: String,
+        tokenPosition: UInt16,
+        distributionType: String,
+        ownerIdentity: DPPIdentity,
+        keyId: KeyID,
+        signer: OpaquePointer,
+        note: String?,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: [String: Any], evidence: Evidence) {
         let signerBox = SendableOpaque(signer)
-        return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<[String: Any], Error>) in
+        let keyIdByte: UInt8 = try Self.narrowedFFIArgument(keyId, "keyId")
+        return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<(value: [String: Any], evidence: Evidence), Error>) in
             DispatchQueue.global().async { [weak self] in
                 guard let self = self, let handle = self.handle else {
                     continuation.resume(throwing: SDKError.invalidState("SDK not initialized"))
@@ -2232,7 +2875,7 @@ extension SDK {
                 // Get the public key handle for the claiming key
                 let keyHandleResult = dash_sdk_identity_get_public_key_by_id(
                     ownerIdentityHandle,
-                    UInt8(keyId)
+                    keyIdByte
                 )
 
                 guard keyHandleResult.error == nil,
@@ -2264,6 +2907,9 @@ extension SDK {
                     return
                 }
 
+                var waitEvidenceJSON: UnsafeMutablePointer<CChar>?
+                defer { dash_sdk_string_free(waitEvidenceJSON) }
+
                 // Call the FFI function with proper parameters
                 let result = contractId.withCString { contractIdCStr in
                     ownerId.withUnsafeBytes { ownerIdBytes in
@@ -2271,7 +2917,7 @@ extension SDK {
                         params.token_contract_id = contractIdCStr
                         params.serialized_contract = nil
                         params.serialized_contract_len = 0
-                        params.token_position = 0 // Default position
+                        params.token_position = tokenPosition
                         params.distribution_type = distributionTypeEnum
 
                         // Handle note
@@ -2279,28 +2925,34 @@ extension SDK {
                             return note.withCString { noteCStr in
                                 params.public_note = noteCStr
 
-                                return dash_sdk_token_claim(
+                                return waitEvidence.passing(&waitEvidenceJSON) { waitResultOut in
+                                    dash_sdk_token_claim_with_wait_result(
+                                        handle,
+                                        ownerIdBytes.bindMemory(to: UInt8.self).baseAddress!,
+                                        &params,
+                                        publicKeyHandle,
+                                        signerBox.p,
+                                        nil,  // Default put settings
+                                        nil,  // Default state transition options
+                                        waitResultOut
+                                    )
+                                }
+                            }
+                        } else {
+                            params.public_note = nil
+
+                            return waitEvidence.passing(&waitEvidenceJSON) { waitResultOut in
+                                dash_sdk_token_claim_with_wait_result(
                                     handle,
                                     ownerIdBytes.bindMemory(to: UInt8.self).baseAddress!,
                                     &params,
                                     publicKeyHandle,
                                     signerBox.p,
                                     nil,  // Default put settings
-                                    nil   // Default state transition options
+                                    nil,  // Default state transition options
+                                    waitResultOut
                                 )
                             }
-                        } else {
-                            params.public_note = nil
-
-                            return dash_sdk_token_claim(
-                                handle,
-                                ownerIdBytes.bindMemory(to: UInt8.self).baseAddress!,
-                                &params,
-                                publicKeyHandle,
-                                signerBox.p,
-                                nil,  // Default put settings
-                                nil   // Default state transition options
-                            )
                         }
                     }
                 }
@@ -2308,10 +2960,10 @@ extension SDK {
                 if result.error == nil {
                     // Parse the result
                     // TODO: Parse actual result structure
-                    continuation.resume(returning: [
+                    continuation.resume(returning: waitEvidence.result([
                         "success": true,
                         "message": "Tokens claimed successfully"
-                    ])
+                    ], waitEvidenceJSON))
                 } else {
                     let errorString = result.error?.pointee.message != nil ?
                         String(cString: result.error!.pointee.message) : "Unknown error"
@@ -2327,6 +2979,7 @@ extension SDK {
     /// Transfer tokens to another identity
     public func tokenTransfer(
         contractId: String,
+        tokenPosition: UInt16,
         recipientId: String,
         amount: UInt64,
         ownerIdentity: DPPIdentity,
@@ -2334,8 +2987,52 @@ extension SDK {
         signer: OpaquePointer,
         note: String? = nil
     ) async throws -> [String: Any] {
+        try await tokenTransfer(
+            contractId: contractId, tokenPosition: tokenPosition, recipientId: recipientId, amount: amount,
+            ownerIdentity: ownerIdentity, keyId: keyId, signer: signer, note: note,
+            waitEvidence: .discard
+        ).value
+    }
+
+    /// ``tokenTransfer(contractId:tokenPosition:recipientId:amount:ownerIdentity:keyId:signer:note:)``
+    /// with the evidence of its wait: what Rust verified about the transfer.
+    ///
+    /// - Returns: The plain method's value and, beside it, the evidence of
+    ///   its wait (`.success`) or the reason there is none: `.notWritten`
+    ///   when the call wrote none, `.unreadable` when this SDK could not read
+    ///   it. The value is there in every case: the write succeeded.
+    /// - Throws: What the plain method throws.
+    public func tokenTransferWithWaitResult(
+        contractId: String,
+        tokenPosition: UInt16,
+        recipientId: String,
+        amount: UInt64,
+        ownerIdentity: DPPIdentity,
+        keyId: KeyID,
+        signer: OpaquePointer,
+        note: String? = nil
+    ) async throws -> TypedWaitResult<[String: Any]> {
+        let (value, evidence) = try await tokenTransfer(
+            contractId: contractId, tokenPosition: tokenPosition, recipientId: recipientId, amount: amount,
+            ownerIdentity: ownerIdentity, keyId: keyId, signer: signer, note: note,
+            waitEvidence: .keep)
+        return TypedWaitResult(value: value, evidence: evidence)
+    }
+
+    private func tokenTransfer<Evidence>(
+        contractId: String,
+        tokenPosition: UInt16,
+        recipientId: String,
+        amount: UInt64,
+        ownerIdentity: DPPIdentity,
+        keyId: KeyID,
+        signer: OpaquePointer,
+        note: String?,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: [String: Any], evidence: Evidence) {
         let signerBox = SendableOpaque(signer)
-        return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<[String: Any], Error>) in
+        let keyIdByte: UInt8 = try Self.narrowedFFIArgument(keyId, "keyId")
+        return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<(value: [String: Any], evidence: Evidence), Error>) in
             DispatchQueue.global().async { [weak self] in
                 guard let self = self, let handle = self.handle else {
                     continuation.resume(throwing: SDKError.invalidState("SDK not initialized"))
@@ -2372,7 +3069,7 @@ extension SDK {
                 // Get the public key handle for the transfer key
                 let keyHandleResult = dash_sdk_identity_get_public_key_by_id(
                     ownerIdentityHandle,
-                    UInt8(keyId)
+                    keyIdByte
                 )
 
                 guard keyHandleResult.error == nil,
@@ -2390,6 +3087,9 @@ extension SDK {
                     dash_sdk_identity_public_key_destroy(publicKeyHandle)
                 }
 
+                var waitEvidenceJSON: UnsafeMutablePointer<CChar>?
+                defer { dash_sdk_string_free(waitEvidenceJSON) }
+
                 // Call the FFI function with proper parameters
                 let result = contractId.withCString { contractIdCStr in
                     recipientIdData.withUnsafeBytes { recipientIdBytes in
@@ -2398,7 +3098,7 @@ extension SDK {
                             params.token_contract_id = contractIdCStr
                             params.serialized_contract = nil
                             params.serialized_contract_len = 0
-                            params.token_position = 0 // Default position
+                            params.token_position = tokenPosition
                             params.recipient_id = recipientIdBytes.bindMemory(to: UInt8.self).baseAddress
                             params.amount = amount
                             params.private_encrypted_note = nil
@@ -2409,28 +3109,34 @@ extension SDK {
                                 return note.withCString { noteCStr in
                                     params.public_note = noteCStr
 
-                                    return dash_sdk_token_transfer(
+                                    return waitEvidence.passing(&waitEvidenceJSON) { waitResultOut in
+                                        dash_sdk_token_transfer_with_wait_result(
+                                            handle,
+                                            ownerIdBytes.bindMemory(to: UInt8.self).baseAddress!,
+                                            &params,
+                                            publicKeyHandle,
+                                            signerBox.p,
+                                            nil,  // Default put settings
+                                            nil,  // Default state transition options
+                                            waitResultOut
+                                        )
+                                    }
+                                }
+                            } else {
+                                params.public_note = nil
+
+                                return waitEvidence.passing(&waitEvidenceJSON) { waitResultOut in
+                                    dash_sdk_token_transfer_with_wait_result(
                                         handle,
                                         ownerIdBytes.bindMemory(to: UInt8.self).baseAddress!,
                                         &params,
                                         publicKeyHandle,
                                         signerBox.p,
                                         nil,  // Default put settings
-                                        nil   // Default state transition options
+                                        nil,  // Default state transition options
+                                        waitResultOut
                                     )
                                 }
-                            } else {
-                                params.public_note = nil
-
-                                return dash_sdk_token_transfer(
-                                    handle,
-                                    ownerIdBytes.bindMemory(to: UInt8.self).baseAddress!,
-                                    &params,
-                                    publicKeyHandle,
-                                    signerBox.p,
-                                    nil,  // Default put settings
-                                    nil   // Default state transition options
-                                )
             }
         }
     }
@@ -2439,10 +3145,10 @@ extension SDK {
                 if result.error == nil {
                     // Parse the result
                     // TODO: Parse actual result structure
-                    continuation.resume(returning: [
+                    continuation.resume(returning: waitEvidence.result([
                         "success": true,
                         "message": "Tokens transferred successfully"
-                    ])
+                    ], waitEvidenceJSON))
                 } else {
                     let errorString = result.error?.pointee.message != nil ?
                         String(cString: result.error!.pointee.message) : "Unknown error"
@@ -2458,6 +3164,7 @@ extension SDK {
     /// Set token price for direct purchase
     public func tokenSetPrice(
         contractId: String,
+        tokenPosition: UInt16,
         pricingType: String,
         priceData: String?,
         ownerIdentity: DPPIdentity,
@@ -2465,8 +3172,52 @@ extension SDK {
         signer: OpaquePointer,
         note: String? = nil
     ) async throws -> [String: Any] {
+        try await tokenSetPrice(
+            contractId: contractId, tokenPosition: tokenPosition, pricingType: pricingType, priceData: priceData,
+            ownerIdentity: ownerIdentity, keyId: keyId, signer: signer, note: note,
+            waitEvidence: .discard
+        ).value
+    }
+
+    /// ``tokenSetPrice(contractId:tokenPosition:pricingType:priceData:ownerIdentity:keyId:signer:note:)``
+    /// with the evidence of its wait: what Rust verified about the new price.
+    ///
+    /// - Returns: The plain method's value and, beside it, the evidence of
+    ///   its wait (`.success`) or the reason there is none: `.notWritten`
+    ///   when the call wrote none, `.unreadable` when this SDK could not read
+    ///   it. The value is there in every case: the write succeeded.
+    /// - Throws: What the plain method throws.
+    public func tokenSetPriceWithWaitResult(
+        contractId: String,
+        tokenPosition: UInt16,
+        pricingType: String,
+        priceData: String?,
+        ownerIdentity: DPPIdentity,
+        keyId: KeyID,
+        signer: OpaquePointer,
+        note: String? = nil
+    ) async throws -> TypedWaitResult<[String: Any]> {
+        let (value, evidence) = try await tokenSetPrice(
+            contractId: contractId, tokenPosition: tokenPosition, pricingType: pricingType, priceData: priceData,
+            ownerIdentity: ownerIdentity, keyId: keyId, signer: signer, note: note,
+            waitEvidence: .keep)
+        return TypedWaitResult(value: value, evidence: evidence)
+    }
+
+    private func tokenSetPrice<Evidence>(
+        contractId: String,
+        tokenPosition: UInt16,
+        pricingType: String,
+        priceData: String?,
+        ownerIdentity: DPPIdentity,
+        keyId: KeyID,
+        signer: OpaquePointer,
+        note: String?,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: [String: Any], evidence: Evidence) {
         let signerBox = SendableOpaque(signer)
-        return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<[String: Any], Error>) in
+        let keyIdByte: UInt8 = try Self.narrowedFFIArgument(keyId, "keyId")
+        return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<(value: [String: Any], evidence: Evidence), Error>) in
             DispatchQueue.global().async { [weak self] in
                 guard let self = self, let handle = self.handle else {
                     continuation.resume(throwing: SDKError.invalidState("SDK not initialized"))
@@ -2493,7 +3244,7 @@ extension SDK {
                 // Get the public key handle for the pricing key
                 let keyHandleResult = dash_sdk_identity_get_public_key_by_id(
                     ownerIdentityHandle,
-                    UInt8(keyId)
+                    keyIdByte
                 )
 
                 guard keyHandleResult.error == nil,
@@ -2523,6 +3274,9 @@ extension SDK {
                     return
                 }
 
+                var waitEvidenceJSON: UnsafeMutablePointer<CChar>?
+                defer { dash_sdk_string_free(waitEvidenceJSON) }
+
                 // Call the FFI function with proper parameters
                 let result = contractId.withCString { contractIdCStr in
                     ownerId.withUnsafeBytes { ownerIdBytes in
@@ -2530,7 +3284,7 @@ extension SDK {
                         params.token_contract_id = contractIdCStr
                         params.serialized_contract = nil
                         params.serialized_contract_len = 0
-                        params.token_position = 0 // Default position
+                        params.token_position = tokenPosition
                         params.pricing_type = pricingTypeEnum
                         params.price_entries = nil
                         params.price_entries_count = 0
@@ -2552,28 +3306,34 @@ extension SDK {
                             return note.withCString { noteCStr in
                                 params.public_note = noteCStr
 
-                                return dash_sdk_token_set_price(
+                                return waitEvidence.passing(&waitEvidenceJSON) { waitResultOut in
+                                    dash_sdk_token_set_price_with_wait_result(
+                                        handle,
+                                        ownerIdBytes.bindMemory(to: UInt8.self).baseAddress!,
+                                        &params,
+                                        publicKeyHandle,
+                                        signerBox.p,
+                                        nil,  // Default put settings
+                                        nil,  // Default state transition options
+                                        waitResultOut
+                                    )
+                                }
+                            }
+                        } else {
+                            params.public_note = nil
+
+                            return waitEvidence.passing(&waitEvidenceJSON) { waitResultOut in
+                                dash_sdk_token_set_price_with_wait_result(
                                     handle,
                                     ownerIdBytes.bindMemory(to: UInt8.self).baseAddress!,
                                     &params,
                                     publicKeyHandle,
                                     signerBox.p,
                                     nil,  // Default put settings
-                                    nil   // Default state transition options
+                                    nil,  // Default state transition options
+                                    waitResultOut
                                 )
                             }
-                        } else {
-                            params.public_note = nil
-
-                            return dash_sdk_token_set_price(
-                                handle,
-                                ownerIdBytes.bindMemory(to: UInt8.self).baseAddress!,
-                                &params,
-                                publicKeyHandle,
-                                signerBox.p,
-                                nil,  // Default put settings
-                                nil   // Default state transition options
-                            )
                         }
                     }
                 }
@@ -2581,10 +3341,10 @@ extension SDK {
                 if result.error == nil {
                     // Parse the result
                     // TODO: Parse actual result structure
-                    continuation.resume(returning: [
+                    continuation.resume(returning: waitEvidence.result([
                         "success": true,
                         "message": "Token price set successfully"
-                    ])
+                    ], waitEvidenceJSON))
                 } else {
                     let errorString = result.error?.pointee.message != nil ?
                         String(cString: result.error!.pointee.message) : "Unknown error"
@@ -2608,10 +3368,14 @@ extension SDK {
 @MainActor
 extension SDK {
     /// Transfer credits between identities (convenience method with DPPIdentity)
+    ///
+    /// `publicKeyId` is the TRANSFER key to sign with; with 0 Rust takes the
+    /// identity's first one, whether or not `signer` holds it.
     public func transferCredits(
         from identity: DPPIdentity,
         toIdentityId: String,
         amount: UInt64,
+        publicKeyId: KeyID = 0,
         signer: OpaquePointer
     ) async throws -> (senderBalance: UInt64, receiverBalance: UInt64) {
         // Convert DPPIdentity to handle
@@ -2626,7 +3390,7 @@ extension SDK {
             fromIdentity: identityHandle,
             toIdentityId: toIdentityId,
             amount: amount,
-            publicKeyId: 0, // Auto-select TRANSFER key
+            publicKeyId: publicKeyId,
             signer: signer
         )
     }

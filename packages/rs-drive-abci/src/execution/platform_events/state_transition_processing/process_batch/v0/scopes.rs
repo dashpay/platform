@@ -1,0 +1,89 @@
+use crate::error::{execution::ExecutionError, Error};
+use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult as Outcome;
+use drive::drive::Drive;
+use drive::grovedb::Transaction;
+
+pub(super) struct Trial<'a> {
+    pub tx: &'a Transaction<'a>,
+    pub entry_depth: usize,
+    pub drive: &'a Drive,
+    pub proposer: bool,
+    pub witness_budget_exceeded: bool,
+    pub inner: bool,
+    pub clean: bool,
+}
+
+fn fatal() -> Error {
+    Error::Execution(ExecutionError::CandidateStateUnrecoverable)
+}
+
+impl Trial<'_> {
+    pub fn check(&self) -> Result<(), Error> {
+        let poisoned = self.tx.is_poisoned();
+        #[cfg(test)]
+        let poisoned = poisoned || super::tests::REPORT_POISON.replace(false);
+        if poisoned {
+            return Err(fatal());
+        }
+        Ok(())
+    }
+
+    pub fn exit(self, outcome: Outcome) -> Result<Outcome, Error> {
+        self.check()?;
+        // Positional closes can consume a caller's scope or leave one open
+        // without poisoning the transaction.
+        if self.tx.undo_scope_depth() != self.entry_depth {
+            return Err(fatal());
+        }
+        Ok(outcome)
+    }
+
+    pub fn begin(&self) -> Result<(), Error> {
+        self.tx.begin_undo_scope().map_err(|_| fatal())
+    }
+
+    pub fn begin_writes(&mut self) -> Result<(), Error> {
+        if !self.inner {
+            self.begin()?;
+            self.inner = true;
+        }
+        Ok(())
+    }
+
+    pub fn finish(&self) -> Result<(), Error> {
+        #[cfg(test)]
+        {
+            if super::tests::SKIP_FINISH.replace(false) {
+                return Ok(());
+            }
+            if super::tests::EXTRA_FINISH.replace(false) {
+                self.tx.finish_undo_scope().map_err(|_| fatal())?;
+            }
+        }
+        self.tx.finish_undo_scope().map_err(|_| fatal())
+    }
+
+    pub fn rewind(&mut self) -> Result<(), Error> {
+        #[cfg(test)]
+        {
+            super::tests::REWINDS.set(super::tests::REWINDS.get() + 1);
+            if self.inner && super::tests::FAIL_INNER_REWIND.replace(false) {
+                // Consume both nested scopes on a proposer so the real rollback
+                // fails instead of silently rewinding its outer scope.
+                self.finish()?;
+                if self.proposer {
+                    self.finish()?;
+                }
+            }
+        }
+        self.tx.rollback_undo_scope().map_err(|_| fatal())?;
+        self.drive
+            .cache
+            .data_contracts
+            .drop_block_modified_entries();
+        self.check()?;
+        self.inner = false;
+        self.clean = true;
+        Ok(())
+    }
+}

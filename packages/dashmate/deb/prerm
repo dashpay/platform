@@ -1,0 +1,12 @@
+#!/bin/sh
+# Leave enablement intact until purge. During upgrades the service can be running dpkg.
+[ -z "${DPKG_ROOT:-}" ] || exit 0
+if [ "${1:-}" = remove ] && [ -d /run/systemd/system ]; then
+  deb-systemd-invoke stop dashmate-auto-update.timer || true
+  for enabled in /etc/systemd/system/timers.target.wants/dashmate-auto-update@*.timer \
+                 /run/systemd/system/timers.target.wants/dashmate-auto-update@*.timer; do
+    [ -L "$enabled" ] || continue
+    deb-systemd-invoke stop "${enabled##*/}" || true
+  done
+fi
+exit 0

@@ -65,6 +65,28 @@ before each insert.
 
 - **Exact:** verifying the signature (15,000 credits for an ECDSA key, 300,000
   for BLS) and fetching the signing key and the identity's balance (18,000).
+  From protocol version 16 also hashing the batch's signable bytes
+  (`signedBytesHash`): 100 credits and 5,000 for each whole 64-byte block,
+  15,100 for a small document. Only the estimate with the archive fee
+  (`documentCreateCost`) has this part, because it builds the batch. And, for a
+  type with patterns, matching the document's texts, transient ones included,
+  against them (`patternMatching`); see
+  [Matching a document's texts against patterns](overview.md#matching-a-documents-texts-against-patterns).
+  It is exact for the document priced, whose strings are ASCII, a byte for each
+  character; a text with other characters has more bytes and is charged more. A
+  `generatedFrom` text is priced as what its function gives for the texts it
+  reads. In Rust the estimate needs Drive's `document-create-cost` feature
+  outside a node, which the SDKs turn on.
+  And, for a type whose rules hold a `contains`, looking through the document's
+  lists for them (`ruleLists`); see
+  [Looking through a document's lists for its rules](overview.md#looking-through-a-documents-lists-for-its-rules).
+  It counts the lists of the document priced, for the rules of
+  `propertyConstraints` and for the `when` of every permission rule granting a
+  create. It is exact unless a rule also looks through a list of a document one
+  of its references points at, which is not counted (its length is that
+  document's), or a permission rule has such a `when`, since who signs the
+  create decides which of those are judged. The part is there, not exact, also
+  when a referenced document's list is the only one looked through.
 - **Estimated:** the work of the writes (seeks, hashing and rewriting the path
   to each new element in its tree and above), for an assumed number of stored
   documents, each with its own values (1,000 by default); and the small reads
@@ -73,6 +95,16 @@ before each insert.
   `should_estimate_the_processing_of_the_writes_within_a_factor_of_two` holds
   the write estimate to Drive's processing fee. Processing is a few percent of
   a document's cost.
+- **Time windows that expire** (`timeWindowCleanup`, exact, from protocol
+  version 16): under a `timeRange` index with a `ttl`, the removal of every
+  tree the document creates, and of the queue entry of every window it creates,
+  prepaid: 1,800,000 credits each, 50,000 for every tree on the path to where it
+  is created, and 3,200,000 more for every ranking (one for each
+  aggregate a ranked property orders its groups by) that holds a row for the
+  group the tree is or is under. A document
+  whose windows and values are already stored creates none and pays nothing
+  here. See
+  [Time-Range Index TTL](../drive/time-range-ttl.md#cleanup).
 - A `userFeeIncrease` raises the processing fee only.
 
 The per-document "minimum fee" of a batch (`document_batch_sub_transition`) is

@@ -2,6 +2,9 @@ mod archive_settlement;
 
 use super::addresses::script_input;
 use super::*;
+use super::check_tx::{check, unpaid};
+use crate::execution::check_tx::CheckTxInput;
+use crate::execution::check_tx::CheckTxLevel::{FirstTimeCheck, Recheck};
 use crate::execution::types::execution_operation::ValidationOperation;
 use crate::execution::types::state_transition_execution_context::{
     StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
@@ -20,15 +23,21 @@ use crate::execution::validation::state_transition::authorization::{
 use crate::execution::validation::state_transition::processor::v1::address_witness_and_proof_tests::{
     with_tampered_witness, Addresses,
 };
-use crate::execution::validation::state_transition::shielded_common::ShieldedBundleVerificationFailure;
+use crate::execution::validation::state_transition::shielded_common::{
+    ShieldedBundleVerificationFailure, SignedBundles,
+};
 use crate::execution::validation::state_transition::test_helpers::{
     create_output_address_for, get_proving_key, insert_nullifier_into_state, test_orchard_recipient,
     TestOrchardProver,
 };
+use dpp::fee::min_fee_with_user_fee_increase::min_fee_with_user_fee_increase;
 use dpp::address_funds::{
     AddressFundsFeeStrategyStep, AddressKeySet, AddressKeySetKey, P2pqkhWitnessForm, PlatformAddress,
 };
 use dpp::consensus::state::state_error::StateError;
+use dpp::dashcore::consensus::serialize;
+use dpp::dashcore_rpc::{json::GetRawTransactionResult, Error as CoreError};
+use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
 use dpp::serialization::PlatformSerializable;
 use dpp::shielded::builder::{
     build_shield_from_identity_transition, build_split_shield_from_asset_lock_transition,
@@ -50,9 +59,12 @@ use dpp::ProtocolError;
 use dpp::version::DefaultForPlatformVersion;
 use drive::state_transition_action::StateTransitionAction;
 use grovedb_commitment_tree::{Anchor, Builder, BundleType, DashMemo, Flags, NoteValue};
+use platform_version::version::mocks::v9_test::TEST_PLATFORM_V9;
 use platform_version::version::{mocks::v7_test::TEST_PLATFORM_V7, v16::PLATFORM_V16};
 use rand::RngCore;
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 
 fn pool(p: &Platform) -> u64 {
     p.drive
@@ -83,7 +95,7 @@ fn mixed_pair(mut raw: RawStateTransition) -> (SplitStateTransitionV0, SplitStat
     assert_eq!(full.split_transaction_len().unwrap(), raw.transaction.len());
     let structure = full.state_transition().validate_structure(&PLATFORM_V16);
     assert!(structure.is_valid(), "{:?}", structure.errors);
-    for version in [&PLATFORM_V16, &TEST_PLATFORM_V7] {
+    for version in [PlatformVersion::get(15).unwrap(), &TEST_PLATFORM_V7] {
         for split in [&complete, &pruned] {
             assert_matches!(
                 ExecutionInput::from_split_form(split, version),
@@ -313,7 +325,7 @@ enum BundleFixture {
     RepeatedNullifier,
 }
 
-fn signed_bad_proof(transition: StateTransition) -> StateTransition {
+pub(super) fn signed_bad_proof(transition: StateTransition) -> StateTransition {
     with_bundle(transition, BundleFixture::DamagedProof)
 }
 
@@ -355,9 +367,8 @@ fn with_bundle(mut transition: StateTransition, fixture: BundleFixture) -> State
     }
     .unwrap()
     .unwrap()
-    .0
-    .create_proof(get_proving_key(), &mut rng)
-    .unwrap();
+    .0;
+    let proved = orchard_prover::create_proof(proved, get_proving_key(), &mut rng).unwrap();
     let mut sign_bundle = |hash| {
         let mut fields = serialize_authorized_bundle(
             &proved
@@ -434,6 +445,156 @@ fn assert_bad_signature(p: &Platform, split: &SplitStateTransitionV0) {
     let mut bad = copy_pair(split);
     bad.transition.set_signature(vec![0; 65].into());
     assert_matches!(assert_unpaid(p, &bad), ConsensusError::SignatureError(_));
+}
+
+#[test]
+fn should_check_tx_recheck_chain_asset_lock_without_core_and_refuse_a_spent_lock() {
+    let mut p = platform();
+    let (instant, key) = asset_lock(913);
+    let outpoint = instant.out_point().unwrap();
+    let transaction = instant.transaction().unwrap().clone();
+    let raw = build_split_shield_from_asset_lock_transition(
+        &test_orchard_recipient(),
+        dash_to_credits!(0.9),
+        AssetLockProof::Chain(ChainAssetLockProof::new(0, outpoint.into())),
+        &key.try_into().unwrap(),
+        &TestOrchardProver,
+        [0; 36],
+        None,
+        Some(create_output_address_for(91, VERSION)),
+        0,
+        VERSION,
+    )
+    .unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let rpc_calls = calls.clone();
+    p.core_rpc
+        .expect_get_optional_transaction_extended_info()
+        .returning(move |txid| {
+            assert_eq!(*txid, transaction.txid());
+            if rpc_calls.fetch_add(1, Ordering::SeqCst) > 0 {
+                return Err(CoreError::UnexpectedStructure("Core unavailable".into()));
+            }
+            Ok(Some(GetRawTransactionResult {
+                in_active_chain: true,
+                hex: serialize(&transaction),
+                txid: transaction.txid(),
+                size: 0,
+                version: transaction.version as u32,
+                tx_type: 8,
+                locktime: transaction.lock_time,
+                vin: vec![],
+                vout: vec![],
+                extra_payload_size: None,
+                extra_payload: None,
+                blockhash: None,
+                confirmations: Some(1),
+                time: Some(0),
+                blocktime: Some(0),
+                height: Some(0),
+                instantlock: false,
+                instantlock_internal: false,
+                chainlock: true,
+            }))
+        });
+    assert_eq!(check(&p, &raw, FirstTimeCheck, VERSION).code, 0);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    p.check_tx_proof_verifier
+        .evict_split_admission(raw.id(), VERSION.protocol_version);
+    assert_eq!(check(&p, &raw, Recheck, VERSION).code, 0);
+    let tag = Bytes32::new(hash_double(&decode(&raw).signed_part));
+    let script = |proof: AssetLockProof| {
+        let AssetLockProof::Instant(proof) = proof else {
+            panic!("expected an instant fixture")
+        };
+        proof.output().unwrap().script_pubkey.0.clone()
+    };
+    let original = script(instant);
+    let changed = script(asset_lock(914).0);
+    let balance = dash_to_credits!(0.99);
+    for (key_script, remaining, tags, code) in [
+        (original.clone(), balance, vec![], 0),
+        (changed, balance, vec![], 20009),
+        (original.clone(), balance, vec![tag], 10531),
+        (original, 0, vec![tag], 10504),
+    ] {
+        let value =
+            AssetLockValue::new(dash_to_credits!(1.0), key_script, remaining, tags, VERSION)
+                .unwrap();
+        p.drive
+            .apply_drive_operations(
+                vec![DriveOperation::SystemOperation(
+                    SystemOperationType::AddUsedAssetLock {
+                        asset_lock_outpoint: Bytes36::new(outpoint.into()),
+                        asset_lock_value: value,
+                    },
+                )],
+                true,
+                &BlockInfo::default(),
+                None,
+                VERSION,
+            )
+            .unwrap();
+        let rechecked = check(&p, &raw, Recheck, VERSION);
+        assert_eq!(rechecked.code, code);
+        assert_eq!(rechecked.gas_wanted, 0);
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn should_check_tx_an_asset_lock_shield_and_refuse_a_bad_proof_without_consuming_the_lock() {
+    let p = platform();
+    let (proof, key) = asset_lock(912);
+    let raw = build_split_shield_from_asset_lock_transition(
+        &test_orchard_recipient(),
+        dash_to_credits!(0.9),
+        proof,
+        &key.try_into().unwrap(),
+        &TestOrchardProver,
+        [0; 36],
+        None,
+        Some(create_output_address_for(91, VERSION)),
+        0,
+        VERSION,
+    )
+    .unwrap();
+    let bad = sign_lock(signed_bad_proof(decode(&raw).transition), 912);
+    let bad = RawStateTransition::split(&bad, None, VERSION).unwrap();
+    let response = check(&p, &bad, FirstTimeCheck, VERSION);
+    assert_eq!(response.code, 40902);
+    unpaid(response);
+    assert_eq!(check(&p, &raw, FirstTimeCheck, VERSION).code, 0);
+    let _capacity = p.check_tx_proof_verifier.try_acquire(usize::MAX).unwrap();
+    assert_eq!(check(&p, &raw, Recheck, VERSION).code, 0);
+}
+
+#[tokio::test]
+async fn should_check_tx_an_address_shield_and_refuse_a_mismatched_signature() {
+    let mut p = platform();
+    let addresses = Addresses::funded(&mut p);
+    let address = addresses.p2pkh;
+    let raw = build_split_shield_transition(
+        &test_orchard_recipient(),
+        dash_to_credits!(0.01),
+        BTreeMap::from([(address, (1, dash_to_credits!(0.1)))]),
+        &BTreeMap::from([(address, AddressInput::P2pkh(()))]),
+        vec![AddressFundsFeeStrategyStep::DeductFromInput(0)].into(),
+        &addresses.signer,
+        0,
+        &TestOrchardProver,
+        [0; 36],
+        None,
+        VERSION,
+    )
+    .await
+    .unwrap();
+    let bad = with_tampered_witness(decode(&raw).transition);
+    let bad = RawStateTransition::split(&bad, None, VERSION).unwrap();
+    unpaid(check(&p, &bad, FirstTimeCheck, VERSION));
+    assert_eq!(check(&p, &raw, FirstTimeCheck, VERSION).code, 0);
+    let _capacity = p.check_tx_proof_verifier.try_acquire(usize::MAX).unwrap();
+    assert_eq!(check(&p, &raw, Recheck, VERSION).code, 0);
 }
 
 #[test]
@@ -664,6 +825,72 @@ fn check_identity_binding(complete: &SplitStateTransitionV0, key: &IdentityPubli
 }
 
 #[tokio::test]
+async fn should_check_tx_refuse_a_signed_bad_proof_without_charging_the_owner() {
+    let mut p = platform();
+    let owner = sender(&mut p, 919, dash_to_credits!(5.0));
+    let (complete, _) = identity_pair(&owner, dash_to_credits!(0.01), 0, VERSION).await;
+    let honest = RawStateTransition::split(
+        &complete.transition,
+        Some(owner.transfer_key.key_type()),
+        VERSION,
+    )
+    .unwrap();
+    let bad = sign(
+        signed_bad_proof(complete.transition),
+        &owner.signer,
+        &owner.transfer_key,
+    )
+    .await;
+    let raw =
+        RawStateTransition::split(&bad, Some(owner.transfer_key.key_type()), VERSION).unwrap();
+    let before = SignedBundles::verification_counts();
+    assert_eq!(check(&p, &raw, Recheck, VERSION).code, 0);
+    assert_eq!(SignedBundles::verification_counts(), before);
+    let admitted = p
+        .check_tx_proof_verifier
+        .admitted_keys(raw.id(), VERSION.protocol_version);
+    let result = check(&p, &raw, FirstTimeCheck, VERSION);
+    assert_eq!(result.code, 40902);
+    assert!(admitted.is_none());
+    assert_eq!(SignedBundles::verification_counts().1, before.1 + 1);
+    unpaid(result);
+    assert!(p
+        .check_tx_proof_verifier
+        .admitted_keys(raw.id(), VERSION.protocol_version)
+        .is_none());
+    assert!(p
+        .check_tx_proof_verifier
+        .try_acquire_identity_nonce(
+            owner.identity.id().to_buffer(),
+            None,
+            1,
+            raw.id(),
+            1,
+            VERSION.protocol_version,
+        )
+        .is_err());
+    assert_eq!(nonce(&p, owner.identity.id()), 0);
+    // The signed failure holds the same replay key even for a different pair.
+    assert_ne!(honest.id(), raw.id());
+    assert!(matches!(
+        p.check_tx(
+            CheckTxInput::Pair(&honest),
+            FirstTimeCheck,
+            &PlatformRef {
+                drive: &p.drive,
+                state: &p.state.load(),
+                config: &p.config,
+                core_rpc: &p.core_rpc,
+            },
+            VERSION,
+        ),
+        Err(Error::Execution(
+            ExecutionError::CheckTxProofVerificationBusy
+        ))
+    ));
+}
+
+#[tokio::test]
 async fn should_authorize_shield_from_identity_before_a_paid_nullifier_refusal() {
     let amount = dash_to_credits!(0.01);
     let initial = dash_to_credits!(5.0);
@@ -768,7 +995,12 @@ async fn should_charge_shield_from_identity_at_the_balance_floor_and_apply_the_f
         };
         let verification = compute_shielded_verification_fee(st.actions.len(), VERSION).unwrap();
         let floor = amount
-            + compute_shielded_identity_balance_write_fee(st.actions.len(), VERSION).unwrap();
+            + min_fee_with_user_fee_increase(
+                compute_shielded_identity_balance_write_fee(st.actions.len(), VERSION).unwrap(),
+                increase,
+                VERSION,
+            )
+            .unwrap();
         let mut spent = [platform(), platform()];
         for p in &mut spent {
             sender(p, 921, floor);
@@ -821,7 +1053,7 @@ async fn should_only_meter_reads_on_legacy_shield_from_identity_nullifier_refusa
     };
     let ShieldFromIdentityTransition::V0(st) = transition;
     insert_nullifier_into_state(&mut p, &st.actions[0].nullifier);
-    for version in [&PLATFORM_V16, &TEST_PLATFORM_V7] {
+    for version in [&TEST_PLATFORM_V9, &TEST_PLATFORM_V7] {
         let state = state_at(&p, version.protocol_version);
         let platform_ref = PlatformRef {
             drive: &p.drive,

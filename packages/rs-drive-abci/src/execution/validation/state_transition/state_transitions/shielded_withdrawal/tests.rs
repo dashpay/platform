@@ -553,7 +553,7 @@ mod tests {
             let bundle_commitment: [u8; 32] = unauthorized.commitment().into();
             let sighash = compute_platform_sighash(&bundle_commitment, &extra_sighash_data);
 
-            let proven = unauthorized.create_proof(pk, &mut rng).unwrap();
+            let proven = orchard_prover::create_proof(unauthorized, pk, &mut rng).unwrap();
             let bundle = proven.apply_signatures(rng, sighash, &[ask]).unwrap();
 
             // --- Extract serialized fields ---
@@ -670,7 +670,7 @@ mod tests {
             );
             let bundle_commitment: [u8; 32] = unauthorized.commitment().into();
             let sighash = compute_platform_sighash(&bundle_commitment, &extra_sighash_data);
-            let proven = unauthorized.create_proof(pk, &mut rng).unwrap();
+            let proven = orchard_prover::create_proof(unauthorized, pk, &mut rng).unwrap();
             let bundle = proven.apply_signatures(rng, sighash, &[ask]).unwrap();
 
             let (actions, value_balance, anchor_bytes, proof_bytes, binding_sig) =
@@ -796,7 +796,7 @@ mod tests {
             );
             let bundle_commitment: [u8; 32] = unauthorized.commitment().into();
             let sighash = compute_platform_sighash(&bundle_commitment, &extra_sighash_data);
-            let proven = unauthorized.create_proof(pk, &mut rng).unwrap();
+            let proven = orchard_prover::create_proof(unauthorized, pk, &mut rng).unwrap();
             let bundle = proven.apply_signatures(rng, sighash, &[ask]).unwrap();
 
             let (actions, value_balance, anchor_bytes, proof_bytes, binding_sig) =
@@ -950,7 +950,7 @@ mod tests {
             let bundle_commitment: [u8; 32] = unauthorized.commitment().into();
             let sighash = compute_platform_sighash(&bundle_commitment, &extra_sighash_data);
 
-            let proven = unauthorized.create_proof(pk, &mut rng).unwrap();
+            let proven = orchard_prover::create_proof(unauthorized, pk, &mut rng).unwrap();
             let bundle = proven.apply_signatures(rng, sighash, &[ask]).unwrap();
 
             serialize_authorized_bundle_i64(&bundle)
@@ -1327,7 +1327,7 @@ mod tests {
             let bundle_commitment: [u8; 32] = unauthorized.commitment().into();
             let sighash = compute_platform_sighash(&bundle_commitment, &extra_sighash_data);
 
-            let proven = unauthorized.create_proof(pk, &mut rng).unwrap();
+            let proven = orchard_prover::create_proof(unauthorized, pk, &mut rng).unwrap();
             let bundle = proven.apply_signatures(rng, sighash, &[ask]).unwrap();
 
             // --- Extract serialized fields ---
@@ -1567,7 +1567,7 @@ mod tests {
             let bundle_commitment: [u8; 32] = unauthorized.commitment().into();
             let sighash = compute_platform_sighash(&bundle_commitment, &extra_sighash_data);
 
-            let proven = unauthorized.create_proof(pk, &mut rng).unwrap();
+            let proven = orchard_prover::create_proof(unauthorized, pk, &mut rng).unwrap();
             let bundle = proven.apply_signatures(rng, sighash, &[ask]).unwrap();
 
             let (actions, value_balance, anchor_bytes, proof_bytes, binding_sig) =
@@ -1838,7 +1838,7 @@ mod tests {
             );
             let bundle_commitment: [u8; 32] = unauthorized.commitment().into();
             let sighash = compute_platform_sighash(&bundle_commitment, &extra_sighash_data);
-            let proven = unauthorized.create_proof(pk, &mut rng).unwrap();
+            let proven = orchard_prover::create_proof(unauthorized, pk, &mut rng).unwrap();
             let bundle = proven.apply_signatures(rng, sighash, &[ask]).unwrap();
 
             let (actions, value_balance, anchor_bytes, proof_bytes, binding_sig) =
@@ -1905,6 +1905,33 @@ mod tests {
                 fee.storage_fee + fee.processing_fee,
                 expected_total,
                 "storage + processing must equal the carved minimum shielded fee"
+            );
+            // From protocol version 16 the carved fee holds the charge for the quorum's
+            // threshold signature on the asset unlock transaction, booked as processing.
+            let signing = platform_version
+                .fee_version
+                .processing
+                .perform_network_threshold_signing;
+            assert_eq!(
+                expected_total,
+                dpp::shielded::compute_minimum_shielded_fee(num_actions, platform_version)
+                    .expect("base fee")
+                    + dpp::shielded::SHIELDED_WITHDRAWAL_DOCUMENT_STORAGE_BYTES
+                        * (platform_version
+                            .fee_version
+                            .storage
+                            .storage_disk_usage_credit_per_byte
+                            + platform_version
+                                .fee_version
+                                .storage
+                                .storage_processing_credit_per_byte)
+                    + signing,
+                "the withdrawal fee is the base fee, the document's storage and one signature"
+            );
+            assert!(
+                fee.processing_fee >= signing,
+                "processing fee {} must hold the threshold signing charge {signing}",
+                fee.processing_fee
             );
 
             let credits_after = platform

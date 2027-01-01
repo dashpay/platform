@@ -1,0 +1,23 @@
+[package]
+name = "platform-wallet-admission-tests"
+version.workspace = true
+edition = "2021"
+rust-version.workspace = true
+authors = ["Dash Core Group <dev@dash.org>"]
+license = "MIT"
+publish = false
+description = "Tests of what the wallet keeps for a fee against the check Drive admits a transition with"
+
+[dev-dependencies]
+# The reserve the tests hold to Drive's check.
+platform-wallet = { path = "../rs-platform-wallet", features = ["test-utils"] }
+# Drive's check of a transition before it is applied, with Drive's server side. The wallet
+# depends on Drive's verifier only, which is why these tests are not in the wallet's own crate.
+drive-abci = { path = "../rs-drive-abci", features = ["mocks"] }
+dpp = { path = "../rs-dpp" }
+simple-signer = { path = "../simple-signer", features = ["state-transitions"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+zeroize = "1"
+
+[lib]
+doctest = false

@@ -3,8 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
+use std::time::Duration;
 
-use dashcore::blockdata::transaction::{txout::TxOut, OutPoint};
+use dashcore::blockdata::transaction::{txout::TxOut, OutPoint, Transaction};
 use dashcore::ephemerealdata::instant_lock::InstantLock;
 use dashcore::Txid;
 use key_wallet::account::AccountType;
@@ -23,18 +24,27 @@ use tokio_util::sync::CancellationToken;
 
 use crate::changeset::changeset::{
     coalesce_account_records, fold_same_txid_records, merge_payment_overlays, AssetLockChangeSet,
-    CoreChangeSet, HighestUsedIndexes, PaymentOverlay, PlatformWalletChangeSet, SweepBatch,
-    UtxoCreditVerdict,
+    ChainTruncation, CoreChangeSet, HighestUsedIndexes, PaymentOverlay, PlatformWalletChangeSet,
+    SweepBatch, UtxoCreditVerdict,
 };
+use crate::changeset::commit_queue::{CommitQueue, WalletCommits};
 use crate::changeset::merge::Merge;
 use crate::changeset::persistence_capabilities::PersistenceCapabilities;
-use crate::changeset::traits::PlatformWalletPersistence;
+use crate::changeset::traits::{PersistenceError, PlatformWalletPersistence};
+use crate::changeset::wallet_accounting::lacks_an_owned_input;
 use crate::wallet::asset_lock::sync::reconstruction;
+use crate::wallet::core::account_balance::own_account_balances;
+use crate::wallet::core::balance_handler::event_balance;
 use crate::wallet::identity::network::sent_payment_status_for_record;
-use crate::wallet::identity::types::dashpay::payment::{PaymentDirection, PaymentStatus};
+use crate::wallet::identity::types::dashpay::payment::{
+    PaymentDirection, PaymentEntry, PaymentStatus,
+};
 use crate::wallet::platform_wallet::PlatformWalletInfo;
 
 const ADAPTER_STORE_BATCH_LIMIT: usize = 512;
+
+/// How long the adapter waits before it offers the store a fork it refused again.
+const REFUSED_FORK_RETRY_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Session fault state for the durable-watermark guard.
 #[derive(Default)]
@@ -103,6 +113,114 @@ impl std::fmt::Display for BatchDiagnostics {
     }
 }
 
+/// What became of a round.
+#[derive(Debug)]
+pub(crate) enum Round {
+    Stored,
+    Refused(PersistenceError),
+    /// The wallet was removed with events still queued. Nothing of the round is stored, which says
+    /// nothing about the store.
+    WalletRemoved,
+}
+
+/// What became of a fork.
+pub(crate) enum ForkRound {
+    /// The store follows it, and removed these transactions.
+    Stored(Vec<Txid>),
+    /// The store cannot follow forks and keeps the replaced blocks.
+    Unsupported,
+    /// Refused for now. These commits store it before anything later of the wallet.
+    Owed(PersistenceError, Arc<WalletCommits>),
+    /// Refused, and dropped.
+    Refused(PersistenceError),
+    /// As `Refused`, after the wallet was removed.
+    WalletRemoved,
+}
+
+impl From<Result<Option<Vec<Txid>>, PersistenceError>> for ForkRound {
+    fn from(answer: Result<Option<Vec<Txid>>, PersistenceError>) -> Self {
+        match answer {
+            Ok(Some(removed)) => Self::Stored(removed),
+            Ok(None) => Self::Unsupported,
+            Err(error) => Self::Refused(error),
+        }
+    }
+}
+
+/// Where the adapter commits a round: a manager's [`CommitQueue`], or a backend alone.
+pub(crate) trait RoundStore {
+    fn commit_round(&self, wallet_id: WalletId, changeset: PlatformWalletChangeSet) -> Round;
+
+    fn commit_truncation(&self, wallet_id: WalletId, truncation: ChainTruncation) -> ForkRound;
+
+    /// The wallet has followed `txids`. Called with the wallet manager held.
+    fn forget_unmined(&self, _wallet_id: &WalletId, _txids: &BTreeSet<Txid>) {}
+
+    fn capabilities(&self) -> PersistenceCapabilities;
+}
+
+impl<P: PlatformWalletPersistence + ?Sized> RoundStore for P {
+    fn commit_round(&self, wallet_id: WalletId, changeset: PlatformWalletChangeSet) -> Round {
+        match self.store(wallet_id, changeset) {
+            Ok(()) => Round::Stored,
+            Err(error) => Round::Refused(error),
+        }
+    }
+
+    fn commit_truncation(&self, wallet_id: WalletId, truncation: ChainTruncation) -> ForkRound {
+        self.store_chain_truncation(wallet_id, &truncation).into()
+    }
+
+    fn capabilities(&self) -> PersistenceCapabilities {
+        self.persistence_capabilities()
+    }
+}
+
+/// The rows of a round, without the height it proposed: the adapter holds a refused height back
+/// until a rescan, and a rewind may be stored before the rows are.
+fn without_sync_height(mut round: PlatformWalletChangeSet) -> PlatformWalletChangeSet {
+    if let Some(core) = &mut round.core {
+        core.synced_height = None;
+        core.synced_height_is_rewind = false;
+    }
+    round
+}
+
+impl RoundStore for CommitQueue {
+    fn commit_round(&self, wallet_id: WalletId, changeset: PlatformWalletChangeSet) -> Round {
+        let Some(commits) = self.registered(&wallet_id) else {
+            return Round::WalletRemoved;
+        };
+        match commits.commit_or_owe_part(changeset, without_sync_height) {
+            Ok(()) => Round::Stored,
+            Err(_) if commits.is_retired() => Round::WalletRemoved,
+            Err(error) => Round::Refused(error),
+        }
+    }
+
+    fn commit_truncation(&self, wallet_id: WalletId, truncation: ChainTruncation) -> ForkRound {
+        // Also for a removed wallet: the next load of it reads the replaced blocks otherwise.
+        let commits = self
+            .registered(&wallet_id)
+            .unwrap_or_else(|| Arc::new(self.unregistered(wallet_id)));
+        match commits.commit_or_owe_truncation(truncation) {
+            Err(error) if error.is_reissuable() => ForkRound::Owed(error, commits),
+            Err(_) if self.registered(&wallet_id).is_none() => ForkRound::WalletRemoved,
+            answer => answer.into(),
+        }
+    }
+
+    fn forget_unmined(&self, wallet_id: &WalletId, txids: &BTreeSet<Txid>) {
+        if let Some(commits) = self.registered(wallet_id) {
+            commits.forget_unmined(txids);
+        }
+    }
+
+    fn capabilities(&self) -> PersistenceCapabilities {
+        self.backend().persistence_capabilities()
+    }
+}
+
 /// Spawn the wallet-event persistence task.
 ///
 /// The `receiver` is the manager's lossless persistence receiver, taken once via
@@ -142,9 +260,10 @@ where
 /// projected could be stored after the rewind and put the durable cursor back above the range still
 /// to be re-matched, and a rewind could advance the durable cursor past rows the adapter had not
 /// yet persisted (dashpay/platform#4302 review). Both take this lock before they read the wallet's
-/// in-memory cursor and hold it until their `store()` returns; the adapter strips, at commit time,
-/// an advance a rewind has overtaken (see [`RewindBarrier`]) or one above the in-memory cursor, and
-/// the reconcile never writes a cursor at or above the recorded durable one.
+/// in-memory cursor and hold it until their `store()` returns; the adapter takes it before it projects
+/// a batch's first event, and strips, at commit time, an advance a rewind has overtaken (see
+/// [`RewindBarrier`]) or one above the in-memory cursor, and the reconcile never writes a cursor at or
+/// above the recorded durable one.
 ///
 /// Lock order is this mutex, then the wallet manager — never the reverse.
 /// Seeded with the cursor each wallet was loaded or created with.
@@ -162,7 +281,7 @@ pub struct DurableCursorState {
 }
 
 impl DurableCursorState {
-    /// Lock the cursor map for a short, non-blocking critical section.
+    /// Lock the cursor map, and with it every writer of a cursor.
     pub async fn lock(&self) -> tokio::sync::MutexGuard<'_, BTreeMap<WalletId, DurableCursor>> {
         self.cursors.lock().await
     }
@@ -188,6 +307,9 @@ pub struct RetiredBarrier {
     /// filter batch whose scripts were reconciled against the predecessor's account set never
     /// matches the successor's generation and is not certified for it.
     pub account_generation: u64,
+    /// Forks the removed wallet followed that the store has yet to follow. Until it has, it would
+    /// hand a load the replaced blocks.
+    pub forks_in_flight: u64,
 }
 
 /// What one wallet's host holds, as [`DurableCursors`] records it.
@@ -219,6 +341,8 @@ pub struct RewindBarrier {
     epoch: u64,
     generation_base: u64,
     account_registrations: u64,
+    truncations: u64,
+    forks_in_flight: u64,
 }
 
 impl RewindBarrier {
@@ -250,12 +374,14 @@ impl RewindBarrier {
             in_flight: self.in_flight,
             epoch: self.epoch,
             account_generation,
+            forks_in_flight: self.forks_in_flight,
         }
     }
 
     pub(crate) fn inherit(&mut self, retired: RetiredBarrier) {
         self.in_flight = self.in_flight.saturating_add(retired.in_flight);
         self.stale = self.stale.saturating_add(retired.in_flight);
+        self.forks_in_flight = self.forks_in_flight.saturating_add(retired.forks_in_flight);
         self.epoch = self.epoch.wrapping_add(retired.epoch).wrapping_add(1);
         self.generation_base = self
             .generation_base
@@ -264,6 +390,26 @@ impl RewindBarrier {
 
     pub(crate) fn generation_base(&self) -> u64 {
         self.generation_base
+    }
+
+    /// Counts the forks the wallet followed, whether or not one lowered its scan cursor.
+    pub(crate) fn note_truncated(&mut self) {
+        self.truncations = self.truncations.wrapping_add(1);
+        self.forks_in_flight = self.forks_in_flight.saturating_add(1);
+    }
+
+    /// The store has answered a fork the wallet followed.
+    pub(crate) fn note_fork_answered(&mut self) {
+        self.forks_in_flight = self.forks_in_flight.saturating_sub(1);
+    }
+
+    /// Whether the store may still hold blocks of a branch the wallet has left.
+    pub(crate) fn store_is_behind_a_fork(&self) -> bool {
+        self.forks_in_flight > 0
+    }
+
+    pub(crate) fn truncations(&self) -> u64 {
+        self.truncations
     }
 
     pub(crate) fn note_account_registered(&mut self) {
@@ -277,7 +423,7 @@ impl RewindBarrier {
 
 /// [`spawn_wallet_event_adapter`] sharing `durable_cursors` with the other
 /// writer of the durable sync cursor (the DashPay rescan reconcile).
-pub fn spawn_wallet_event_adapter_with_durable_cursors<P>(
+pub(crate) fn spawn_wallet_event_adapter_with_durable_cursors<P>(
     wallet_manager: Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
     persister: Weak<P>,
     receiver: mpsc::UnboundedReceiver<WalletEvent>,
@@ -286,7 +432,7 @@ pub fn spawn_wallet_event_adapter_with_durable_cursors<P>(
     cancel: CancellationToken,
 ) -> JoinHandle<()>
 where
-    P: PlatformWalletPersistence + 'static,
+    P: RoundStore + Send + Sync + 'static,
 {
     tokio::spawn(run_wallet_event_adapter(
         wallet_manager,
@@ -321,6 +467,8 @@ async fn project_event_into_batch(
         _ => None,
     };
     let mut core = build_core_changeset(wallet_manager, event).await;
+    core.records_lacking_inputs =
+        records_lacking_inputs(wallet_manager, &wallet_id, &core.records).await;
     let asset_locks = reconstruct_asset_locks_for_event(wallet_manager, event).await;
     let payments = sent_payment_verdicts(wallet_manager, event).await;
     let entry = batch.entry(wallet_id).or_default();
@@ -346,6 +494,47 @@ async fn project_event_into_batch(
     entry.core.merge(core);
     entry.asset_locks.merge(asset_locks);
     merge_payment_overlays(&mut entry.payments, payments);
+    entry.carries_balance |= event_balance(event).is_some();
+}
+
+/// Give every wallet whose batch holds a balance-bearing event its account
+/// balances ([`CoreChangeSet::account_balances`]), read once, after the batch
+/// is drained.
+///
+/// Upstream's own per-event values cannot serve: they name only the accounts
+/// whose cached balance moved since the cache was last refreshed, and the
+/// cache is also refreshed where no event follows (an outpoint locked or
+/// unlocked, a transaction the wallet checks itself, a restored snapshot), so
+/// a change made there never reaches a stored row. Reading the wallet once the
+/// batch is drained gives the balance after every event in it. It can also hold
+/// the effect of an event emitted after the drain last looked at the channel:
+/// certainly when the drain stopped at [`ADAPTER_STORE_BATCH_LIMIT`], and
+/// possibly otherwise, since the manager can emit while this task waits for its
+/// locks. That event is already queued, and its round stores a newer read.
+async fn snapshot_account_balances(
+    wallet_manager: &Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
+    batch: &mut BTreeMap<WalletId, WalletBatch>,
+) {
+    if !batch
+        .values()
+        .any(|wallet_batch| wallet_batch.carries_balance)
+    {
+        return;
+    }
+    let wm = wallet_manager.read().await;
+    for (wallet_id, wallet_batch) in batch.iter_mut() {
+        if !wallet_batch.carries_balance {
+            continue;
+        }
+        // A wallet the manager no longer holds gets none: there is no row
+        // left for them.
+        if let Some(info) = wm.get_wallet_info(wallet_id) {
+            wallet_batch.core.account_balances = own_account_balances(
+                &info.core_wallet.accounts,
+                info.core_wallet.metadata.last_processed_height,
+            );
+        }
+    }
 }
 
 async fn drop_watermarks_above_the_live_cursor(
@@ -406,7 +595,7 @@ async fn run_wallet_event_adapter<P>(
     durable_cursors: DurableCursors,
     cancel: CancellationToken,
 ) where
-    P: PlatformWalletPersistence + 'static,
+    P: RoundStore + Send + Sync + 'static,
 {
     tracing::debug!("wallet-event adapter task started");
     let fault = Arc::new(Mutex::new(AdapterFaultState::default()));
@@ -416,9 +605,13 @@ async fn run_wallet_event_adapter<P>(
     // back out — and released before the task parks for the next event, since
     // an idle adapter must hold nothing (issue #4133).
     let mut drain_persister: Option<Arc<P>> = None;
+    // The fork the last drain stopped at. What came before it is committed by now.
+    let mut next_fork: Option<WalletEvent> = None;
 
     loop {
-        let first = if cancel.is_cancelled() {
+        let first = if let Some(fork) = next_fork.take() {
+            Some(fork)
+        } else if cancel.is_cancelled() {
             match receiver.try_recv() {
                 Ok(event) => Some(event),
                 Err(_) => break,
@@ -457,13 +650,58 @@ async fn run_wallet_event_adapter<P>(
             },
         };
 
+        // Registering a wallet takes this lock too, so what is projected for a wallet removed
+        // meanwhile is not committed to one registered again under its id.
+        let mut cursors = Arc::clone(&durable_cursors.cursors).lock_owned().await;
+        if let Some((wallet_id, truncation)) = chain_truncation(&event) {
+            let round = commit_truncation(
+                &persister_for_commit,
+                wallet_id,
+                truncation,
+                &fault,
+                &sync_fault,
+                &freeze_logged,
+                &mut cursors,
+            )
+            .await;
+            let removed = match round {
+                ForkRound::Stored(removed) => Some(removed.into_iter().collect()),
+                ForkRound::Owed(_, commits) => {
+                    // Free while the store is offered the fork again: registering any wallet needs
+                    // them.
+                    drop(cursors);
+                    let answered = wait_for_the_store_to_take_a_fork(&commits, &cancel).await;
+                    cursors = Arc::clone(&durable_cursors.cursors).lock_owned().await;
+                    answered.then(|| commits.unmined())
+                }
+                ForkRound::Unsupported | ForkRound::Refused(_) | ForkRound::WalletRemoved => {
+                    Some(BTreeSet::new())
+                }
+            };
+            // Without an answer, at a shutdown, what is left is stored behind the fork if the store
+            // takes it before the end. A payment mined again is then stored as pending, and the
+            // first sweep after the next load confirms it from its record.
+            if let Some(removed) = removed {
+                follow_a_fork(
+                    &wallet_manager,
+                    &durable_cursors,
+                    &*persister_for_commit,
+                    wallet_id,
+                    removed,
+                )
+                .await;
+            }
+        }
         let mut batch: BTreeMap<WalletId, WalletBatch> = BTreeMap::new();
         let mut closed = false;
         project_event_into_batch(&wallet_manager, &durable_cursors, &event, &mut batch).await;
-
         let mut folded = 1usize;
         while folded < ADAPTER_STORE_BATCH_LIMIT {
             match receiver.try_recv() {
+                Ok(fork @ WalletEvent::ChainTruncated { .. }) => {
+                    next_fork = Some(fork);
+                    break;
+                }
                 Ok(event) => {
                     project_event_into_batch(&wallet_manager, &durable_cursors, &event, &mut batch)
                         .await;
@@ -477,8 +715,8 @@ async fn run_wallet_event_adapter<P>(
             }
         }
 
-        let mut cursors = Arc::clone(&durable_cursors.cursors).lock_owned().await;
         drop_watermarks_above_the_live_cursor(&wallet_manager, &mut batch).await;
+        snapshot_account_balances(&wallet_manager, &mut batch).await;
         let batch_wallet_ids: Vec<WalletId> = batch
             .iter()
             .filter(|(_, wallet_batch)| {
@@ -576,6 +814,171 @@ async fn run_wallet_event_adapter<P>(
     tracing::debug!("wallet-event adapter task exiting");
 }
 
+/// The fork `event` reports, as a store follows it.
+fn chain_truncation(event: &WalletEvent) -> Option<(WalletId, ChainTruncation)> {
+    match event {
+        WalletEvent::ChainTruncated {
+            wallet_id,
+            height,
+            txids,
+            unconfirmed_txids,
+            restored_outpoints,
+            ..
+        } => Some((
+            *wallet_id,
+            ChainTruncation {
+                height: *height,
+                txids: txids.clone(),
+                unconfirmed_txids: unconfirmed_txids.clone(),
+                restored_outpoints: restored_outpoints.clone(),
+            },
+        )),
+        _ => None,
+    }
+}
+
+fn lower_durable_cursor(
+    cursors: &mut BTreeMap<WalletId, DurableCursor>,
+    wallet_id: WalletId,
+    height: u32,
+) {
+    if let Some(cursor) = cursors.get_mut(&wallet_id) {
+        if cursor.height > height {
+            *cursor = DurableCursor::at(height);
+        }
+    }
+}
+
+/// Follow in memory what the store did to sent payments when it removed `unmined` with a fork.
+/// Never before the store did: until then it still holds the blocks that confirmed them.
+async fn follow_a_fork<P: RoundStore + ?Sized>(
+    wallet_manager: &Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
+    durable_cursors: &DurableCursors,
+    store: &P,
+    wallet_id: WalletId,
+    unmined: BTreeSet<Txid>,
+) {
+    let mut wm = wallet_manager.write().await;
+    if let Some(info) = wm.get_wallet_info_mut(&wallet_id) {
+        info.rewind_barrier.note_fork_answered();
+        for owner in info.identity_manager.identity_ids() {
+            let Some(managed) = info.identity_manager.managed_identity_mut(&owner) else {
+                continue;
+            };
+            for txid in &unmined {
+                let payment = managed.dashpay_payments_mut().get_mut(&txid.to_string());
+                if payment.is_some_and(PaymentEntry::unconfirm) {
+                    tracing::info!(%owner, %txid, "a fork dropped a sent payment's block");
+                }
+            }
+        }
+    } else if let Some(retired) = durable_cursors.retired().get_mut(&wallet_id) {
+        retired.forks_in_flight = retired.forks_in_flight.saturating_sub(1);
+    }
+    store.forget_unmined(&wallet_id, &unmined);
+}
+
+/// Have the store follow a fork, in a write of its own.
+///
+/// A refusal is treated as for a round of changes: the wallet's sync height is held back, and the
+/// commit queue writes a truncation that may still land before anything later of the wallet.
+async fn commit_truncation<P>(
+    persister: &Arc<P>,
+    wallet_id: WalletId,
+    truncation: ChainTruncation,
+    fault: &Arc<Mutex<AdapterFaultState>>,
+    sync_fault: &AtomicBool,
+    freeze_logged: &AtomicBool,
+    cursors: &mut BTreeMap<WalletId, DurableCursor>,
+) -> ForkRound
+where
+    P: RoundStore + Send + Sync + 'static,
+{
+    let height = truncation.height;
+    tracing::info!(
+        wallet_id = %hex::encode(wallet_id),
+        height,
+        removed = truncation.txids.len(),
+        unconfirmed = truncation.unconfirmed_txids.len(),
+        restored = truncation.restored_outpoints.len(),
+        "storing a chain fork"
+    );
+    let store = Arc::clone(persister);
+    let round = tokio::task::spawn_blocking(move || store.commit_truncation(wallet_id, truncation))
+        .await
+        .unwrap_or_else(|panic| ForkRound::Refused(PersistenceError::backend(panic)));
+    // An owed fork is written before anything later of the wallet, so this is what the store holds
+    // by the time anyone builds on the cursor.
+    if matches!(round, ForkRound::Stored(_) | ForkRound::Owed(..)) {
+        lower_durable_cursor(cursors, wallet_id, height);
+    }
+    let failure = match &round {
+        ForkRound::Stored(_) | ForkRound::WalletRemoved => return round,
+        ForkRound::Unsupported => {
+            tracing::warn!(
+                wallet_id = %hex::encode(wallet_id),
+                height,
+                "the store cannot follow a chain fork; it keeps the replaced blocks until a rescan"
+            );
+            return round;
+        }
+        ForkRound::Owed(error, _) | ForkRound::Refused(error) => error,
+    };
+    fault
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .fault_wallet(wallet_id, sync_fault);
+    if !freeze_logged.swap(true, Ordering::Relaxed) {
+        log::error!(
+            "SYNC WATERMARK FROZEN: the store did not follow a chain fork at height {} for wallet \
+             {} ({}); its sync height is held back (dashpay/platform#5380). syncFaultDetected() \
+             is latched.",
+            height,
+            hex::encode(wallet_id),
+            failure
+        );
+    }
+    tracing::error!(
+        wallet_id = %hex::encode(wallet_id),
+        height,
+        error = %failure,
+        "the store did not follow a chain fork"
+    );
+    round
+}
+
+/// Offer the store a fork it refused for now until it takes it or refuses it for good. `false` when
+/// it still refuses it for now after `cancel`, which brings the next offer forward and makes it the
+/// last.
+///
+/// The adapter looks at no later event before that. One may report that the new branch mined a
+/// payment of the replaced blocks again. If it were read first, the fork would then take that new
+/// confirmation for the old one. Little is lost by waiting: the commit queue stores nothing later
+/// of this wallet before the fork either.
+///
+/// `commits` are the ones that owe the fork, also when the wallet is removed meanwhile.
+async fn wait_for_the_store_to_take_a_fork(
+    commits: &Arc<WalletCommits>,
+    cancel: &CancellationToken,
+) -> bool {
+    loop {
+        tokio::select! {
+            _ = cancel.cancelled() => {}
+            _ = tokio::time::sleep(REFUSED_FORK_RETRY_INTERVAL) => {}
+        }
+        let retried = Arc::clone(commits);
+        match tokio::task::spawn_blocking(move || retried.still_owes_a_fork()).await {
+            Ok(true) if cancel.is_cancelled() => return false,
+            Ok(true) => {}
+            Ok(false) => return true,
+            Err(panic) => {
+                tracing::error!(error = %panic, "the store panicked on a fork it had refused");
+                return true;
+            }
+        }
+    }
+}
+
 #[cfg_attr(not(test), allow(dead_code))]
 fn commit_batch<P>(
     persister: &P,
@@ -587,7 +990,7 @@ fn commit_batch<P>(
     settled: &mut Vec<WalletId>,
 ) -> BatchDiagnostics
 where
-    P: PlatformWalletPersistence + ?Sized,
+    P: RoundStore + ?Sized,
 {
     let mut diag = BatchDiagnostics::new(folded, batch.len());
     for (wallet_id, wallet_batch) in batch {
@@ -618,7 +1021,7 @@ fn commit_batch_under_writer_lock<P>(
     cursors: &mut BTreeMap<WalletId, DurableCursor>,
 ) -> BatchDiagnostics
 where
-    P: PlatformWalletPersistence + ?Sized,
+    P: RoundStore + ?Sized,
 {
     let mut diag = BatchDiagnostics::new(folded, batch.len());
     let advance_epochs: BTreeMap<WalletId, Option<u64>> = batch
@@ -639,8 +1042,7 @@ where
             );
         }
     }));
-    let durable = persister.store_commits_inline();
-    for (wallet_id, height) in diag.persisted_by_wallet.iter().filter(|_| durable) {
+    for (wallet_id, height) in &diag.persisted_by_wallet {
         cursors.insert(
             *wallet_id,
             DurableCursor {
@@ -671,13 +1073,14 @@ fn commit_wallet<P>(
     freeze_logged: &AtomicBool,
     settled: &mut Vec<WalletId>,
 ) where
-    P: PlatformWalletPersistence + ?Sized,
+    P: RoundStore + ?Sized,
 {
     let WalletBatch {
         mut core,
         asset_locks,
         payments,
         advance_epoch: _,
+        carries_balance: _,
     } = wallet_batch;
     {
         // Sent-payment verdicts reach a host only through the payment-overlay
@@ -691,7 +1094,7 @@ fn commit_wallet<P>(
         let payments = if payments.is_empty() {
             None
         } else if persister
-            .persistence_capabilities()
+            .capabilities()
             .contains(PersistenceCapabilities::DASHPAY_PAYMENTS)
         {
             // The overlay is the ONLY carrier. A backend that attests
@@ -734,7 +1137,7 @@ fn commit_wallet<P>(
 
         let sweep_removal_unsupported = !core.sweeps.is_empty()
             && !persister
-                .persistence_capabilities()
+                .capabilities()
                 .contains(PersistenceCapabilities::CORE_SWEEP_REMOVAL);
         if sweep_removal_unsupported {
             // Strip the durable watermark from this round too: the adapter may fold a sweep and
@@ -750,10 +1153,14 @@ fn commit_wallet<P>(
             dashpay_payments_overlay: payments,
             ..PlatformWalletChangeSet::default()
         };
-        let store_result = persister.store(wallet_id, cs);
+        let store_result = persister.commit_round(wallet_id, cs);
         settled.push(wallet_id);
         match store_result {
-            Ok(()) if sweep_removal_unsupported => {
+            Round::WalletRemoved => tracing::debug!(
+                wallet_id = %hex::encode(wallet_id),
+                "a round of a removed wallet is dropped"
+            ),
+            Round::Stored if sweep_removal_unsupported => {
                 if fault_and_freeze(
                     diag,
                     WithheldHeight::Frozen(offered_height),
@@ -778,13 +1185,13 @@ fn commit_wallet<P>(
                      store() success"
                 );
             }
-            Ok(()) => {
+            Round::Stored => {
                 if let Some(h) = offered_height {
                     diag.record_persisted(h);
                     diag.persisted_by_wallet.insert(wallet_id, h);
                 }
             }
-            Err(e) => {
+            Round::Refused(e) => {
                 let withheld = if sweep_removal_unsupported {
                     WithheldHeight::Frozen(offered_height)
                 } else {
@@ -875,6 +1282,10 @@ struct WalletBatch {
     asset_locks: AssetLockChangeSet,
     payments: PaymentOverlay,
     advance_epoch: Option<u64>,
+    /// Whether the batch holds an event upstream sends with a balance
+    /// ([`event_balance`]): such a batch carries the wallet's account
+    /// balances, read by [`snapshot_account_balances`] once it is drained.
+    carries_balance: bool,
 }
 
 async fn reconstruct_asset_locks_for_event(
@@ -996,7 +1407,101 @@ async fn instant_lock_changeset(
     cs.records = cs.account_records.clone();
     fold_same_txid_records(&mut cs.records);
     cs.utxo_credit_verdicts = verdicts;
+    cs.merge(linked_lock_coins(info, [*txid]));
     cs
+}
+
+/// The coins of every tracked asset lock among `txids`, or linked to one of them: a lock whose
+/// change it spends, or that spends one of its coins.
+///
+/// The load replays an unsettled lock from its row, in memory only, so no `TransactionDetected`
+/// told the store of its coins. They go with the first write about a transaction of the chain. All
+/// of them, because the next load replays a lock only while the store has every input unspent: with
+/// the parent stored alone, the change its child spends is gone and the child's other inputs are
+/// offered again. The parent can be any transaction: the block of a coin that a replayed lock took
+/// stores the coin as spent.
+pub(crate) fn linked_lock_coins(
+    info: &PlatformWalletInfo,
+    txids: impl IntoIterator<Item = Txid>,
+) -> CoreChangeSet {
+    if info.tracked_asset_locks.is_empty() {
+        return CoreChangeSet::default();
+    }
+    let locks: BTreeMap<Txid, &Transaction> = info
+        .tracked_asset_locks
+        .iter()
+        .map(|(out_point, lock)| (out_point.txid, &lock.transaction))
+        .collect();
+    let accounts = info.core_wallet.accounts.all_accounts();
+    let parents = |txid: &Txid| -> Vec<Txid> {
+        let recorded = || {
+            accounts
+                .iter()
+                .find_map(|account| account.transactions().get(txid))
+                .map(|record| &record.transaction)
+        };
+        let Some(transaction) = locks.get(txid).copied().or_else(recorded) else {
+            return Vec::new();
+        };
+        transaction
+            .input
+            .iter()
+            .map(|input| input.previous_output.txid)
+            .filter(|parent| locks.contains_key(parent))
+            .collect()
+    };
+    let mut coins = CoreChangeSet::default();
+    let mut seen: BTreeSet<Txid> = BTreeSet::new();
+    let mut next: Vec<Txid> = txids.into_iter().collect();
+    while let Some(txid) = next.pop() {
+        if !seen.insert(txid) {
+            continue;
+        }
+        if locks.contains_key(&txid) {
+            coins.merge(asset_lock_coins(info, &txid));
+        }
+        next.extend(locks.iter().filter_map(|(child, lock)| {
+            lock.input
+                .iter()
+                .any(|input| input.previous_output.txid == txid)
+                .then_some(*child)
+        }));
+        next.extend(parents(&txid));
+    }
+    coins
+}
+
+/// The coins the asset lock transaction `txid` took from the wallet, those of its own the wallet
+/// still holds, and the InstantSend lock that makes these spendable before the block.
+fn asset_lock_coins(info: &PlatformWalletInfo, txid: &Txid) -> CoreChangeSet {
+    let mut coins = CoreChangeSet::default();
+    for account in info.core_wallet.accounts.all_accounts() {
+        if account.managed_account_type().is_contact_owned() {
+            continue;
+        }
+        if let Some(record) = account.transactions().get(txid) {
+            coins.spent_utxos.extend(derive_spent_utxos(record));
+            if let TransactionContext::InstantSend(lock) = &record.context {
+                coins
+                    .instant_locks_for_non_final_records
+                    .insert(*txid, lock.clone());
+            }
+        }
+        if let Some(funds) = account.as_funds() {
+            let held = funds.utxos.values();
+            coins
+                .new_utxos
+                .extend(held.filter(|coin| coin.outpoint.txid == *txid).cloned());
+        }
+    }
+    if coins.spent_utxos.is_empty() {
+        // A ChainLock dropped the record.
+        let replayed = info.replayed_lock_spends.get(txid);
+        coins
+            .spent_utxos
+            .extend(replayed.into_iter().flatten().flat_map(derive_spent_utxos));
+    }
+    coins
 }
 
 fn newly_locked(locked_outpoints: &[OutPoint]) -> BTreeMap<OutPoint, bool> {
@@ -1007,7 +1512,8 @@ fn newly_locked(locked_outpoints: &[OutPoint]) -> BTreeMap<OutPoint, bool> {
 }
 
 /// Project an upstream [`WalletEvent`] into a [`CoreChangeSet`] suitable
-/// for atomic persistence.
+/// for atomic persistence. Account balances are not part of it: they are read
+/// once per batch, by [`snapshot_account_balances`].
 async fn build_core_changeset(
     wallet_manager: &Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
     event: &WalletEvent,
@@ -1040,7 +1546,13 @@ async fn build_core_changeset(
                 collect_usage_deltas(wallet_manager, wallet_id, vec![&**record]).await;
             let mut folded = owned.clone();
             fold_same_txid_records(&mut folded);
-            CoreChangeSet {
+            let linked = wallet_manager
+                .read()
+                .await
+                .get_wallet_info(wallet_id)
+                .map(|info| linked_lock_coins(info, [record.txid]))
+                .unwrap_or_default();
+            let mut cs = CoreChangeSet {
                 new_utxos: owned.iter().flat_map(derive_new_utxos).collect(),
                 spent_utxos: slices.iter().flat_map(derive_spent_utxos).collect(),
                 records: folded,
@@ -1051,7 +1563,9 @@ async fn build_core_changeset(
                 utxo_credit_verdicts,
                 outpoint_locks: newly_locked(locked_outpoints),
                 ..CoreChangeSet::default()
-            }
+            };
+            cs.merge(linked);
+            cs
         }
         WalletEvent::TransactionInstantLocked {
             wallet_id,
@@ -1075,6 +1589,11 @@ async fn build_core_changeset(
             };
             for r in inserted {
                 cs.new_utxos.extend(derive_new_utxos(r));
+            }
+            // An updated record's spends too. The block can be the first event about an asset lock
+            // the load replayed, and a rescan can credit a coin that a known transaction had
+            // already spent: only that transaction's updated record tells the store of the spend.
+            for r in inserted.iter().chain(updated) {
                 cs.spent_utxos.extend(derive_spent_utxos(r));
             }
             cs.account_records.extend(
@@ -1100,6 +1619,10 @@ async fn build_core_changeset(
                     cs.new_utxos.push(utxo);
                 }
             }
+            let mined = inserted.iter().chain(updated).map(|r| r.txid);
+            if let Some(info) = wallet_manager.read().await.get_wallet_info(wallet_id) {
+                cs.merge(linked_lock_coins(info, mined));
+            }
             cs.last_processed_height = Some(*height);
             cs.addresses_derived = addresses_derived.clone();
             let records: Vec<&TransactionRecord> = inserted
@@ -1114,6 +1637,7 @@ async fn build_core_changeset(
             cs
         }
         WalletEvent::TransactionsSwept {
+            wallet_id,
             txids,
             superseded_by,
             winner_block,
@@ -1128,7 +1652,27 @@ async fn build_core_changeset(
                 winner_mined_height = ?winner_mined_height,
                 "Mirroring swept transactions to the persister"
             );
+            // A store reads the inputs of a swept transaction from its record. It may have none of an
+            // asset lock the load replayed, and the winner's record does not name a coin the lock had
+            // already taken. Stores apply the records of a round before its sweeps.
+            let account_records: Vec<TransactionRecord> = wallet_manager
+                .read()
+                .await
+                .get_wallet_info(wallet_id)
+                .into_iter()
+                .flat_map(|info| {
+                    txids
+                        .iter()
+                        .filter_map(|t| info.replayed_lock_spends.get(t))
+                })
+                .flatten()
+                .cloned()
+                .collect();
+            let mut records = account_records.clone();
+            fold_same_txid_records(&mut records);
             CoreChangeSet {
+                records,
+                account_records,
                 sweeps: vec![SweepBatch {
                     txids: txids.clone(),
                     superseded_by: *superseded_by,
@@ -1138,32 +1682,8 @@ async fn build_core_changeset(
                 ..CoreChangeSet::default()
             }
         }
-        WalletEvent::ChainTruncated {
-            height,
-            txids,
-            unconfirmed_txids,
-            restored_outpoints,
-            ..
-        } => {
-            // TODO(#5380): mirror the truncation to the persister. The wallet
-            // has already dropped these records in memory, but `CoreChangeSet`
-            // cannot express it: the heights are monotonic-max on merge, a
-            // `SweepBatch` needs a winning transaction, and nothing demotes a
-            // confirmed record to unconfirmed. Until it can, the stored rows
-            // keep the replaced branch, and this arm does not lower the stored
-            // sync height: `PlatformWalletInfo::truncate_above` notes the
-            // truncation as an in-memory rewind instead, which the next
-            // DashPay backfill record round carries to the host unless a
-            // new-branch advance reaches it first.
-            tracing::warn!(
-                height,
-                removed = txids.len(),
-                unconfirmed = unconfirmed_txids.len(),
-                restored = restored_outpoints.len(),
-                "Chain truncation is not mirrored to the persister; stored wallet state keeps the replaced branch"
-            );
-            CoreChangeSet::default()
-        }
+        // Stored before this, in a write of its own (`commit_truncation`).
+        WalletEvent::ChainTruncated { .. } => CoreChangeSet::default(),
         WalletEvent::SyncHeightAdvanced { wallet_id, height } => {
             // A watermark queued before a rewind must not land after it.
             // `reconcile_dashpay_rescan` lowers the in-memory cursor and
@@ -1262,8 +1782,7 @@ fn sent_payment_evidence(event: &WalletEvent) -> Vec<(String, SentPaymentEvidenc
         WalletEvent::BlockProcessed {
             inserted, updated, ..
         } => finality(inserted.iter().chain(updated.iter())),
-        // TODO(#5380): a payment whose confirmation a truncation undid keeps
-        // the verdict it already has.
+        // What a fork unmined is for the store to say (`unconfirm_sent_payments`).
         WalletEvent::SyncHeightAdvanced { .. }
         | WalletEvent::ChainLockProcessed { .. }
         | WalletEvent::ChainTruncated { .. } => Vec::new(),
@@ -1556,6 +2075,26 @@ fn collect_usage_deltas_from_accounts(
     (marked_used, highest_used)
 }
 
+/// See [`CoreChangeSet::records_lacking_inputs`].
+async fn records_lacking_inputs(
+    wallet_manager: &Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
+    wallet_id: &WalletId,
+    records: &[TransactionRecord],
+) -> BTreeSet<Txid> {
+    if records.is_empty() {
+        return BTreeSet::new();
+    }
+    let guard = wallet_manager.read().await;
+    let Some(info) = guard.get_wallet_info(wallet_id) else {
+        return BTreeSet::new();
+    };
+    records
+        .iter()
+        .filter(|record| lacks_an_owned_input(&info.core_wallet, record))
+        .map(|record| record.txid)
+        .collect()
+}
+
 async fn wallet_slices_and_verdicts_for_txid(
     wallet_manager: &Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
     wallet_id: &WalletId,
@@ -1736,14 +2275,21 @@ impl CoreChangeSet {
             && self.account_highest_used.is_empty()
             && self.utxo_credit_verdicts.is_empty()
             && self.outpoint_locks.is_empty()
+            && self.account_balances.is_empty()
     }
 }
+
+#[cfg(test)]
+mod account_balance_projection_tests;
 
 #[cfg(test)]
 mod swept_transaction_projection_tests;
 
 #[cfg(test)]
 mod sent_payment_verdict_tests;
+
+#[cfg(test)]
+mod chain_truncation_tests;
 
 #[cfg(test)]
 mod contact_watch_only_projection_tests;

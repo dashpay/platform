@@ -14,12 +14,43 @@ use dpp::address_funds::AddressWitness;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::signer::Signer;
-use dpp::identity::{Identity, IdentityPublicKey, KeyID, Purpose, SecurityLevel};
+use dpp::identity::{Identity, IdentityPublicKey, KeyID, KeyType, Purpose, SecurityLevel};
 use dpp::platform_value::BinaryData;
 use dpp::ProtocolError;
 use std::collections::BTreeSet;
 use std::future::Future;
 use std::sync::Mutex;
+
+pub(super) struct SignerRef<'a, S: ?Sized>(pub(super) &'a S);
+
+impl<'a, S: ?Sized> std::fmt::Debug for SignerRef<'a, S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SignerRef")
+    }
+}
+
+#[async_trait]
+impl<'a, K, S> Signer<K> for SignerRef<'a, S>
+where
+    K: Send + Sync,
+    S: Signer<K> + ?Sized + Send + Sync,
+{
+    async fn sign(&self, key: &K, data: &[u8]) -> Result<BinaryData, ProtocolError> {
+        self.0.sign(key, data).await
+    }
+
+    async fn sign_create_witness(
+        &self,
+        key: &K,
+        data: &[u8],
+    ) -> Result<AddressWitness, ProtocolError> {
+        self.0.sign_create_witness(key, data).await
+    }
+
+    fn can_sign_with(&self, key: &K) -> bool {
+        self.0.can_sign_with(key)
+    }
+}
 
 pub(super) fn signing_key_unavailable(key: &IdentityPublicKey) -> dash_sdk::Error {
     ProtocolError::Generic(format!(
@@ -137,6 +168,24 @@ impl<'a, S: ?Sized> SigningAttempts<'a, S> {
         }
     }
 
+    /// `error` of the write these attempts sign for, as a refusal before dispatch
+    /// ([`PlatformWalletError::before_dispatch`]) while the host has returned no signature: a
+    /// transition nobody signed cannot have been sent. Once a signature was returned the error
+    /// is kept as it is, since the SDK broadcasts right after signing.
+    ///
+    /// Only for an error of this write. One that reports an earlier write, whose outcome may
+    /// still be open, says nothing about whether this one was signed.
+    pub(super) fn before_dispatch_unless_signed(
+        &self,
+        error: PlatformWalletError,
+    ) -> PlatformWalletError {
+        if self.keys().signed.is_empty() {
+            error.before_dispatch()
+        } else {
+            error
+        }
+    }
+
     fn passes_over<T, E>(&self, key: &IdentityPublicKey, attempt: &Result<T, E>) -> bool {
         let reported = self.keys().reported.take();
         attempt.is_err() && reported == Some(key.id())
@@ -224,11 +273,6 @@ pub(super) fn first_available<'a>(
     unavailable.map_or(Ok(None), |key| Err(signing_key_unavailable(key)))
 }
 
-pub(super) const CONTRACT_CREATE_SIGNING_LEVELS: [SecurityLevel; 2] =
-    [SecurityLevel::CRITICAL, SecurityLevel::HIGH];
-
-pub(super) const CONTRACT_UPDATE_SIGNING_LEVELS: [SecurityLevel; 1] = [SecurityLevel::CRITICAL];
-
 pub(super) const MASTER_SIGNING_LEVELS: [SecurityLevel; 1] = [SecurityLevel::MASTER];
 
 pub(super) fn contract_signing_key<'a>(
@@ -243,7 +287,7 @@ pub(super) fn contract_signing_key<'a>(
         Purpose::AUTHENTICATION,
         security_levels,
         &WALLET_SIGNING_KEY_TYPES,
-        SigningScope::NonBatch,
+        SigningScope::ContractWrite,
         stopped,
     )
 }
@@ -307,6 +351,37 @@ fn automatic_credit_signing_key<'a>(
     purposes: &[Purpose],
     stopped: &StoppedKeyTypes,
 ) -> Result<Option<&'a IdentityPublicKey>, dash_sdk::Error> {
+    usable_signing_key_of_purposes(
+        identity,
+        signer,
+        purposes,
+        &CREDIT_SIGNING_LEVELS,
+        &PLATFORM_SIGNING_KEY_TYPES,
+        SigningScope::NonBatch,
+        stopped,
+    )
+}
+
+/// The automatic choice among the keys of several purposes, in the order of `purposes`: the
+/// key [`usable_signing_key`] gives for the first purpose that has one the signer can sign
+/// with.
+///
+/// A key of a type in `stopped` is refused by the network while its switch is on, so it is
+/// the choice only when no key of another type can sign, of any of the purposes: a working
+/// key of a later purpose signs before a stopped key of an earlier one. Among keys that work,
+/// the earlier purpose wins.
+///
+/// `Ok(None)` when no key qualifies, and the signer's refusal when keys qualify and it holds
+/// none of them.
+pub(super) fn usable_signing_key_of_purposes<'a>(
+    identity: &'a Identity,
+    signer: &impl Signer<IdentityPublicKey>,
+    purposes: &[Purpose],
+    security_levels: &[SecurityLevel],
+    key_types: &[KeyType],
+    scope: SigningScope<'_>,
+    stopped: &StoppedKeyTypes,
+) -> Result<Option<&'a IdentityPublicKey>, dash_sdk::Error> {
     let mut unavailable = None;
     let mut of_a_stopped_type = None;
     for &purpose in purposes {
@@ -314,9 +389,9 @@ fn automatic_credit_signing_key<'a>(
             identity,
             signer,
             purpose,
-            &CREDIT_SIGNING_LEVELS,
-            &PLATFORM_SIGNING_KEY_TYPES,
-            SigningScope::NonBatch,
+            security_levels,
+            key_types,
+            scope,
             stopped,
         ) {
             Ok(Some(key)) if stopped.contains(key.key_type()) => {

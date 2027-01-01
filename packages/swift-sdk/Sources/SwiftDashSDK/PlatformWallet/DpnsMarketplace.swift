@@ -602,8 +602,11 @@ extension ManagedPlatformWallet {
     ///
     /// Pass `identityId` to filter to one wallet identity, or `nil` for
     /// every identity in the wallet. Reads the in-memory working set: no
-    /// network round-trip, so this is the cheap read behind a "my names"
-    /// screen. Refresh it with ``syncDpnsMarketplace()``.
+    /// network round-trip, but it is empty after a restart until the next
+    /// sync, which does not bring sold and transferred names back. A "my
+    /// names" screen reads the stored rows instead
+    /// (`PersistentDPNSName.trackedPredicate(identityId:network:)`).
+    /// Refresh both with ``syncDpnsMarketplace()``.
     public func myDpnsMarketplaceNames(
         identityId: Data? = nil
     ) async throws -> [DpnsNameStateRow] {
@@ -654,12 +657,12 @@ extension ManagedPlatformWallet {
     /// broadcasts, and records the sale state from the CONFIRMED
     /// document — which is what this returns.
     ///
-    /// Lifetime contract: the `signer` instance MUST stay alive for the
+    /// Lifetime contract: the `signer` instance must stay alive for the
     /// duration of the synchronous FFI call inside this async wrapper
     /// (Rust holds a `passUnretained` ctx pointer to the underlying
-    /// `KeychainSigner`). The wrapper pins it with
-    /// `withExtendedLifetime(signer)` around the full marshalling chain —
-    /// a bare `_ = signer` is unreliable (the optimizer may elide it).
+    /// `KeychainSigner`). The wrapper pins it and the wallet with
+    /// `withExtendedLifetime` around the full marshalling chain, so callers
+    /// need no keepalive of their own.
     @discardableResult
     public func setDpnsNamePrice(
         ownerIdentityId: Identifier,
@@ -667,29 +670,65 @@ extension ManagedPlatformWallet {
         priceCredits: UInt64,
         signer: KeychainSigner
     ) async throws -> DpnsMarketplaceName {
+        try await setDpnsNamePrice(
+            ownerIdentityId: ownerIdentityId, name: name, priceCredits: priceCredits,
+            signer: signer, waitEvidence: .discard
+        ).value
+    }
+
+    /// ``setDpnsNamePrice(ownerIdentityId:name:priceCredits:signer:)`` with
+    /// the evidence of its wait (``WalletWriteEvidence``) beside the name's
+    /// confirmed state. Refuses, fails and succeeds exactly as the plain
+    /// call does.
+    ///
+    /// Its one step, ``WalletWriteStep/documentSetPrice``, always holds what
+    /// the wait established: this write gives no absent reason.
+    public func setDpnsNamePriceWithWaitResult(
+        ownerIdentityId: Identifier,
+        name: String,
+        priceCredits: UInt64,
+        signer: KeychainSigner
+    ) async throws -> WalletWriteResult<DpnsMarketplaceName> {
+        let (value, evidence) = try await setDpnsNamePrice(
+            ownerIdentityId: ownerIdentityId, name: name, priceCredits: priceCredits,
+            signer: signer, waitEvidence: .keepWalletWrite)
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func setDpnsNamePrice<Evidence>(
+        ownerIdentityId: Identifier,
+        name: String,
+        priceCredits: UInt64,
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: DpnsMarketplaceName, evidence: Evidence) {
         let handle = self.handle
         let signerHandle = signer.handle
-        let ownerBytes: [UInt8] = ownerIdentityId.withFFIBytes { ptr in
+        let ownerBytes: [UInt8] = try ownerIdentityId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
-        return try await Task.detached(priority: .userInitiated) { () -> DpnsMarketplaceName in
+        return try await Task.detached(priority: .userInitiated) {
+            [self] () -> (value: DpnsMarketplaceName, evidence: Evidence) in
             var outPtr: UnsafeMutablePointer<DpnsMarketplaceNameFFI>? = nil
-            let result = withExtendedLifetime(signer) {
-                ownerBytes.withUnsafeBufferPointer { ownerBp -> PlatformWalletFFIResult in
-                    name.withCString { namePtr in
-                        platform_wallet_dpns_set_name_price(
-                            handle,
-                            ownerBp.baseAddress!,
-                            namePtr,
-                            priceCredits,
-                            signerHandle,
-                            &outPtr
-                        )
+            return try waitEvidence.walletCall({ waitResultOut in
+                withExtendedLifetime((self, signer)) {
+                    ownerBytes.withUnsafeBufferPointer { ownerBp -> PlatformWalletFFIResult in
+                        name.withCString { namePtr in
+                            platform_wallet_dpns_set_name_price_with_wait_result(
+                                handle,
+                                ownerBp.baseAddress!,
+                                namePtr,
+                                priceCredits,
+                                signerHandle,
+                                &outPtr,
+                                waitResultOut
+                            )
+                        }
                     }
                 }
-            }
-            try result.check()
-            return try Self.takeConfirmedState(outPtr, operation: "dpns_set_name_price")
+            }, value: {
+                return try Self.takeConfirmedState(outPtr, operation: "dpns_set_name_price")
+            })
         }.value
     }
 
@@ -709,28 +748,61 @@ extension ManagedPlatformWallet {
         name: String,
         signer: KeychainSigner
     ) async throws -> DpnsMarketplaceName {
+        try await delistDpnsName(
+            ownerIdentityId: ownerIdentityId, name: name, signer: signer, waitEvidence: .discard
+        ).value
+    }
+
+    /// ``delistDpnsName(ownerIdentityId:name:signer:)`` with the evidence of
+    /// its wait (``WalletWriteEvidence``) beside the name's confirmed state.
+    /// A delist is a transfer to the owner itself. Refuses, fails and
+    /// succeeds exactly as the plain call does.
+    ///
+    /// Its one step, ``WalletWriteStep/documentTransfer``, always holds what
+    /// the wait established: this write gives no absent reason.
+    public func delistDpnsNameWithWaitResult(
+        ownerIdentityId: Identifier,
+        name: String,
+        signer: KeychainSigner
+    ) async throws -> WalletWriteResult<DpnsMarketplaceName> {
+        let (value, evidence) = try await delistDpnsName(
+            ownerIdentityId: ownerIdentityId, name: name, signer: signer,
+            waitEvidence: .keepWalletWrite)
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func delistDpnsName<Evidence>(
+        ownerIdentityId: Identifier,
+        name: String,
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: DpnsMarketplaceName, evidence: Evidence) {
         let handle = self.handle
         let signerHandle = signer.handle
-        let ownerBytes: [UInt8] = ownerIdentityId.withFFIBytes { ptr in
+        let ownerBytes: [UInt8] = try ownerIdentityId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
-        return try await Task.detached(priority: .userInitiated) { () -> DpnsMarketplaceName in
+        return try await Task.detached(priority: .userInitiated) {
+            [self] () -> (value: DpnsMarketplaceName, evidence: Evidence) in
             var outPtr: UnsafeMutablePointer<DpnsMarketplaceNameFFI>? = nil
-            let result = withExtendedLifetime(signer) {
-                ownerBytes.withUnsafeBufferPointer { ownerBp -> PlatformWalletFFIResult in
-                    name.withCString { namePtr in
-                        platform_wallet_dpns_delist_name(
-                            handle,
-                            ownerBp.baseAddress!,
-                            namePtr,
-                            signerHandle,
-                            &outPtr
-                        )
+            return try waitEvidence.walletCall({ waitResultOut in
+                withExtendedLifetime((self, signer)) {
+                    ownerBytes.withUnsafeBufferPointer { ownerBp -> PlatformWalletFFIResult in
+                        name.withCString { namePtr in
+                            platform_wallet_dpns_delist_name_with_wait_result(
+                                handle,
+                                ownerBp.baseAddress!,
+                                namePtr,
+                                signerHandle,
+                                &outPtr,
+                                waitResultOut
+                            )
+                        }
                     }
                 }
-            }
-            try result.check()
-            return try Self.takeConfirmedState(outPtr, operation: "dpns_delist_name")
+            }, value: {
+                return try Self.takeConfirmedState(outPtr, operation: "dpns_delist_name")
+            })
         }.value
     }
 
@@ -754,7 +826,7 @@ extension ManagedPlatformWallet {
     ) async throws -> DpnsNameGiveUpChoices {
         try Self.requireGiveUpInputs(name: name, identifiers: [("ownerIdentityId", ownerIdentityId)])
         let handle = self.handle
-        let ownerBytes: [UInt8] = ownerIdentityId.withFFIBytes { ptr in
+        let ownerBytes: [UInt8] = try ownerIdentityId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
         return try await Task.detached(priority: .userInitiated) { [self] () -> DpnsNameGiveUpChoices in
@@ -819,6 +891,44 @@ extension ManagedPlatformWallet {
         method: DpnsNameGiveUpMethod,
         signer: KeychainSigner
     ) async throws -> DpnsNameGivenUp {
+        try await giveUpDpnsName(
+            ownerIdentityId: ownerIdentityId, name: name, expectedDocumentId: expectedDocumentId,
+            method: method, signer: signer, waitEvidence: .discard
+        ).value
+    }
+
+    /// ``giveUpDpnsName(ownerIdentityId:name:expectedDocumentId:method:signer:)``
+    /// with the evidence of its wait (``WalletWriteEvidence``) beside what
+    /// was given up. Refuses, fails and succeeds exactly as the plain call
+    /// does.
+    ///
+    /// It sends one transition, so its evidence has one step:
+    /// ``WalletWriteStep/dpnsNameDelete`` for
+    /// ``DpnsNameGiveUpMethod/delete`` and
+    /// ``WalletWriteStep/dpnsNameTombstone`` for
+    /// ``DpnsNameGiveUpMethod/tombstone``. It always holds what the wait
+    /// established: this write gives no absent reason.
+    public func giveUpDpnsNameWithWaitResult(
+        ownerIdentityId: Identifier,
+        name: String,
+        expectedDocumentId: Data,
+        method: DpnsNameGiveUpMethod,
+        signer: KeychainSigner
+    ) async throws -> WalletWriteResult<DpnsNameGivenUp> {
+        let (value, evidence) = try await giveUpDpnsName(
+            ownerIdentityId: ownerIdentityId, name: name, expectedDocumentId: expectedDocumentId,
+            method: method, signer: signer, waitEvidence: .keepWalletWrite)
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func giveUpDpnsName<Evidence>(
+        ownerIdentityId: Identifier,
+        name: String,
+        expectedDocumentId: Data,
+        method: DpnsNameGiveUpMethod,
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: DpnsNameGivenUp, evidence: Evidence) {
         try Self.requireGiveUpInputs(
             name: name,
             identifiers: [
@@ -829,40 +939,44 @@ extension ManagedPlatformWallet {
         let handle = self.handle
         let signerHandle = signer.handle
         let methodByte = method.ffiValue
-        let ownerBytes: [UInt8] = ownerIdentityId.withFFIBytes { ptr in
+        let ownerBytes: [UInt8] = try ownerIdentityId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
-        let expectedBytes: [UInt8] = expectedDocumentId.withFFIBytes { ptr in
+        let expectedBytes: [UInt8] = try expectedDocumentId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
-        return try await Task.detached(priority: .userInitiated) { [self] () -> DpnsNameGivenUp in
+        return try await Task.detached(priority: .userInitiated) {
+            [self] () -> (value: DpnsNameGivenUp, evidence: Evidence) in
             var out = DpnsNameGivenUpFFI()
             // Keep this wallet (and so its handle) and the signer alive through the call
-            let result = withExtendedLifetime((self, signer)) {
-                ownerBytes.withUnsafeBufferPointer { ownerBp -> PlatformWalletFFIResult in
-                    expectedBytes.withUnsafeBufferPointer { expectedBp in
-                        name.withCString { namePtr in
-                            platform_wallet_dpns_give_up_name(
-                                handle,
-                                ownerBp.baseAddress!,
-                                namePtr,
-                                expectedBp.baseAddress!,
-                                methodByte,
-                                signerHandle,
-                                &out
-                            )
+            return try waitEvidence.walletCall({ waitResultOut in
+                withExtendedLifetime((self, signer)) {
+                    ownerBytes.withUnsafeBufferPointer { ownerBp -> PlatformWalletFFIResult in
+                        expectedBytes.withUnsafeBufferPointer { expectedBp in
+                            name.withCString { namePtr in
+                                platform_wallet_dpns_give_up_name_with_wait_result(
+                                    handle,
+                                    ownerBp.baseAddress!,
+                                    namePtr,
+                                    expectedBp.baseAddress!,
+                                    methodByte,
+                                    signerHandle,
+                                    &out,
+                                    waitResultOut
+                                )
+                            }
                         }
                     }
                 }
-            }
-            try result.check()
-            guard let givenUp = DpnsNameGivenUp(ffi: out) else {
-                throw PlatformWalletError.walletOperation(
-                    "dpns_give_up_name reported success but returned an unreadable result",
-                    payment: .handbackFailure
-                )
-            }
-            return givenUp
+            }, value: {
+                guard let givenUp = DpnsNameGivenUp(ffi: out) else {
+                    throw PlatformWalletError.walletOperation(
+                        "dpns_give_up_name reported success but returned an unreadable result",
+                        payment: .handbackFailure
+                    )
+                }
+                return givenUp
+            })
         }.value
     }
 
@@ -898,34 +1012,70 @@ extension ManagedPlatformWallet {
         recipientId: Identifier,
         signer: KeychainSigner
     ) async throws -> DpnsMarketplaceName {
+        try await transferDpnsName(
+            ownerIdentityId: ownerIdentityId, name: name, recipientId: recipientId, signer: signer,
+            waitEvidence: .discard
+        ).value
+    }
+
+    /// ``transferDpnsName(ownerIdentityId:name:recipientId:signer:)`` with
+    /// the evidence of its wait (``WalletWriteEvidence``) beside the name's
+    /// confirmed state. Refuses, fails and succeeds exactly as the plain
+    /// call does.
+    ///
+    /// Its one step, ``WalletWriteStep/documentTransfer``, always holds what
+    /// the wait established: this write gives no absent reason.
+    public func transferDpnsNameWithWaitResult(
+        ownerIdentityId: Identifier,
+        name: String,
+        recipientId: Identifier,
+        signer: KeychainSigner
+    ) async throws -> WalletWriteResult<DpnsMarketplaceName> {
+        let (value, evidence) = try await transferDpnsName(
+            ownerIdentityId: ownerIdentityId, name: name, recipientId: recipientId, signer: signer,
+            waitEvidence: .keepWalletWrite)
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func transferDpnsName<Evidence>(
+        ownerIdentityId: Identifier,
+        name: String,
+        recipientId: Identifier,
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: DpnsMarketplaceName, evidence: Evidence) {
         let handle = self.handle
         let signerHandle = signer.handle
-        let ownerBytes: [UInt8] = ownerIdentityId.withFFIBytes { ptr in
+        let ownerBytes: [UInt8] = try ownerIdentityId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
-        let recipientBytes: [UInt8] = recipientId.withFFIBytes { ptr in
+        let recipientBytes: [UInt8] = try recipientId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
-        return try await Task.detached(priority: .userInitiated) { () -> DpnsMarketplaceName in
+        return try await Task.detached(priority: .userInitiated) {
+            [self] () -> (value: DpnsMarketplaceName, evidence: Evidence) in
             var outPtr: UnsafeMutablePointer<DpnsMarketplaceNameFFI>? = nil
-            let result = withExtendedLifetime(signer) {
-                ownerBytes.withUnsafeBufferPointer { ownerBp -> PlatformWalletFFIResult in
-                    recipientBytes.withUnsafeBufferPointer { recipBp -> PlatformWalletFFIResult in
-                        name.withCString { namePtr in
-                            platform_wallet_dpns_transfer_name(
-                                handle,
-                                ownerBp.baseAddress!,
-                                namePtr,
-                                recipBp.baseAddress!,
-                                signerHandle,
-                                &outPtr
-                            )
+            return try waitEvidence.walletCall({ waitResultOut in
+                withExtendedLifetime((self, signer)) {
+                    ownerBytes.withUnsafeBufferPointer { ownerBp -> PlatformWalletFFIResult in
+                        recipientBytes.withUnsafeBufferPointer { recipBp -> PlatformWalletFFIResult in
+                            name.withCString { namePtr in
+                                platform_wallet_dpns_transfer_name_with_wait_result(
+                                    handle,
+                                    ownerBp.baseAddress!,
+                                    namePtr,
+                                    recipBp.baseAddress!,
+                                    signerHandle,
+                                    &outPtr,
+                                    waitResultOut
+                                )
+                            }
                         }
                     }
                 }
-            }
-            try result.check()
-            return try Self.takeConfirmedState(outPtr, operation: "dpns_transfer_name")
+            }, value: {
+                return try Self.takeConfirmedState(outPtr, operation: "dpns_transfer_name")
+            })
         }.value
     }
 
@@ -951,29 +1101,66 @@ extension ManagedPlatformWallet {
         expectedPriceCredits: UInt64,
         signer: KeychainSigner
     ) async throws -> DpnsMarketplaceName {
+        try await purchaseDpnsName(
+            purchaserIdentityId: purchaserIdentityId, name: name,
+            expectedPriceCredits: expectedPriceCredits, signer: signer, waitEvidence: .discard
+        ).value
+    }
+
+    /// ``purchaseDpnsName(purchaserIdentityId:name:expectedPriceCredits:signer:)``
+    /// with the evidence of its wait (``WalletWriteEvidence``) beside the
+    /// name's confirmed state. Refuses, fails and succeeds exactly as the
+    /// plain call does.
+    ///
+    /// Its one step, ``WalletWriteStep/documentPurchase``, always holds what
+    /// the wait established: this write gives no absent reason.
+    public func purchaseDpnsNameWithWaitResult(
+        purchaserIdentityId: Identifier,
+        name: String,
+        expectedPriceCredits: UInt64,
+        signer: KeychainSigner
+    ) async throws -> WalletWriteResult<DpnsMarketplaceName> {
+        let (value, evidence) = try await purchaseDpnsName(
+            purchaserIdentityId: purchaserIdentityId, name: name,
+            expectedPriceCredits: expectedPriceCredits, signer: signer,
+            waitEvidence: .keepWalletWrite)
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func purchaseDpnsName<Evidence>(
+        purchaserIdentityId: Identifier,
+        name: String,
+        expectedPriceCredits: UInt64,
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: DpnsMarketplaceName, evidence: Evidence) {
         let handle = self.handle
         let signerHandle = signer.handle
-        let purchaserBytes: [UInt8] = purchaserIdentityId.withFFIBytes { ptr in
+        let purchaserBytes: [UInt8] = try purchaserIdentityId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
-        return try await Task.detached(priority: .userInitiated) { () -> DpnsMarketplaceName in
+        return try await Task.detached(priority: .userInitiated) {
+            [self] () -> (value: DpnsMarketplaceName, evidence: Evidence) in
             var outPtr: UnsafeMutablePointer<DpnsMarketplaceNameFFI>? = nil
-            let result = withExtendedLifetime(signer) {
-                purchaserBytes.withUnsafeBufferPointer { buyerBp -> PlatformWalletFFIResult in
-                    name.withCString { namePtr in
-                        platform_wallet_dpns_purchase_name(
-                            handle,
-                            buyerBp.baseAddress!,
-                            namePtr,
-                            expectedPriceCredits,
-                            signerHandle,
-                            &outPtr
-                        )
+            return try waitEvidence.walletCall({ waitResultOut in
+                withExtendedLifetime((self, signer)) {
+                    purchaserBytes.withUnsafeBufferPointer { buyerBp -> PlatformWalletFFIResult in
+                        name.withCString { namePtr in
+                            platform_wallet_dpns_purchase_name_with_wait_result(
+                                handle,
+                                buyerBp.baseAddress!,
+                                namePtr,
+                                expectedPriceCredits,
+                                signerHandle,
+                                &outPtr,
+                                waitResultOut
+                            )
+                        }
                     }
                 }
-            }
-            try result.check()
-            return try Self.takeConfirmedState(outPtr, operation: "dpns_purchase_name")
+            }, value: {
+                return try Self.takeConfirmedState(outPtr, operation: "dpns_purchase_name")
+            })
         }.value
     }
 

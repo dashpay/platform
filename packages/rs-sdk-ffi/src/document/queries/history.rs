@@ -8,7 +8,6 @@
 use dash_sdk::dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dash_sdk::dpp::platform_value::string_encoding::Encoding;
 use dash_sdk::dpp::prelude::Identifier;
-use dash_sdk::dpp::serialization::ValueConvertible;
 use dash_sdk::platform::document_history::fetch_document_history_with_lifecycle;
 use dash_sdk::platform::documents::document_history_query::{
     DocumentHistoryFilter, DocumentHistoryQuery,
@@ -18,6 +17,7 @@ use serde::Serialize;
 use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_uint};
 
+use crate::document::document_to_json;
 use crate::sdk::SDKWrapper;
 use crate::types::SDKHandle;
 use crate::{DashSDKError, DashSDKErrorCode, DashSDKResult, FFIError};
@@ -70,18 +70,17 @@ struct DocumentHistoryJson {
 /// Serialize a verified history page as the JSON the FFI hands to callers.
 ///
 /// Documents are the canonical query-side shape every other document read
-/// returns (`$id` and `$ownerId` as base58 strings, `$formatVersion`
-/// present). A history response always authenticates lifecycle metadata;
-/// a response without it came from a legacy protocol and is refused rather
-/// than reported as a document with no lifecycle.
+/// returns ([`document_to_json`]: every identifier, properties typed as
+/// identifiers included, as a base58 string, `$formatVersion` present). A
+/// history response always authenticates lifecycle metadata; a response
+/// without it came from a legacy protocol and is refused rather than
+/// reported as a document with no lifecycle.
 fn document_history_to_json(history: DocumentHistory) -> Result<String, FFIError> {
     let mut entries = Vec::with_capacity(history.entries.len());
     for entry in history.entries {
-        let doc_value = entry.document.to_object().map_err(|e| {
+        let document = document_to_json(&entry.document).map_err(|e| {
             FFIError::InternalError(format!("Failed to convert document to JSON: {}", e))
         })?;
-        let document = serde_json::to_value(&doc_value)
-            .map_err(|e| FFIError::InternalError(format!("Failed to serialize document: {}", e)))?;
         entries.push(DocumentHistoryEntryJson {
             time_ms: entry.time_ms,
             revision: entry.revision,
@@ -324,12 +323,16 @@ mod tests {
         assert_eq!(codes, vec![DashSDKErrorCode::InvalidParameter; 3]);
     }
 
+    const AUTHOR: [u8; 32] = [0x7a; 32];
+
     fn revision_document(revision: u64) -> Document {
         let mut properties = BTreeMap::new();
         properties.insert(
             "message".to_string(),
             Value::Text(format!("rev {revision}")),
         );
+        // A property typed as an identifier, as Drive decodes it
+        properties.insert("author".to_string(), Value::Identifier(AUTHOR));
         Document::V0(DocumentV0 {
             contract_version: None,
             id: Identifier::from([2u8; 32]),
@@ -567,6 +570,11 @@ mod tests {
         );
         assert!(entries[1]["document"]["$id"].is_string());
         assert!(entries[1]["document"]["$ownerId"].is_string());
+        // A property typed as an identifier is base58, as `$id` is
+        assert_eq!(
+            entries[1]["document"]["author"],
+            serde_json::json!(Identifier::from(AUTHOR).to_string(Encoding::Base58))
+        );
 
         let lifecycle = &json["lifecycle"];
         assert_eq!(lifecycle["state"], serde_json::json!("ERASING"));

@@ -11,6 +11,8 @@ fn broadcast_err(cause: Option<ConsensusError>) -> dash_sdk::Error {
         code: 13,
         message: "context deadline exceeded".to_string(),
         cause,
+        receipt: None,
+        state_around_block: None,
     })
 }
 
@@ -19,7 +21,7 @@ fn should_read_a_wait_stage_consensus_verdict_as_unconfirmed() {
     let cause = ConsensusError::BasicError(BasicError::ProtocolVersionParsingError(
         ProtocolVersionParsingError::new("bad version".to_string()),
     ));
-    let err = classify_spend_wait_failure("unshield", &broadcast_err(Some(cause)));
+    let err = classify_spend_wait_failure("unshield", &broadcast_err(Some(cause)), None);
     assert_matches!(err, PlatformWalletError::ShieldedSpendUnconfirmed { .. });
 }
 
@@ -29,7 +31,7 @@ fn causeless_broadcast_error_is_ambiguous() {
     // `StateTransitionBroadcastError` with EMPTY consensus data, which the
     // SDK decodes as `cause: None`. The spend may still execute after the
     // wait gave up, so this must NOT release the note reservations.
-    let err = classify_spend_wait_failure("unshield", &broadcast_err(None));
+    let err = classify_spend_wait_failure("unshield", &broadcast_err(None), None);
     assert_matches!(
         err,
         PlatformWalletError::ShieldedSpendUnconfirmed {
@@ -47,6 +49,7 @@ fn transport_errors_are_ambiguous() {
             std::time::Duration::from_secs(80),
             "waiting for response".to_string(),
         ),
+        None,
     );
     assert_matches!(
         err,
@@ -65,9 +68,8 @@ fn consensus_metadata_rejection() -> dash_sdk::Error {
 }
 
 #[test]
-fn should_read_a_consensus_rejection_as_a_refusal_and_never_as_a_failed_spend() {
-    assert!(broadcast_was_refused(&consensus_metadata_rejection()));
-    let err = classify_spend_wait_failure("transfer", &consensus_metadata_rejection());
+fn should_never_read_a_consensus_rejection_as_a_failed_spend() {
+    let err = classify_spend_wait_failure("transfer", &consensus_metadata_rejection(), None);
     assert_matches!(err, PlatformWalletError::ShieldedSpendUnconfirmed { .. });
 }
 
@@ -77,36 +79,6 @@ fn grpc_err(code: dash_sdk::dapi_grpc::tonic::Code) -> dash_sdk::Error {
     dash_sdk::Error::DapiClientError(DapiClientError::Transport(TransportError::Grpc(
         dash_sdk::dapi_grpc::tonic::Status::new(code, "boom"),
     )))
-}
-
-#[test]
-fn should_read_connection_failures_and_rejections_of_a_broadcast_as_refusals() {
-    assert!(broadcast_was_refused(&grpc_err(Code::Unavailable)));
-    assert!(broadcast_was_refused(&grpc_err(Code::ResourceExhausted)));
-    assert!(broadcast_was_refused(&grpc_err(Code::InvalidArgument)));
-}
-
-#[test]
-fn broadcast_no_response_shapes_are_inconclusive() {
-    assert!(!broadcast_was_refused(&grpc_err(Code::DeadlineExceeded)));
-    assert!(!broadcast_was_refused(&grpc_err(Code::Internal)));
-    assert!(!broadcast_was_refused(&dash_sdk::Error::TimeoutReached(
-        std::time::Duration::from_secs(30),
-        "broadcast".to_string(),
-    )));
-    assert!(!broadcast_was_refused(&dash_sdk::Error::Generic(
-        "transport error: connection reset".to_string()
-    )));
-    assert!(!broadcast_was_refused(
-        &dash_sdk::Error::NoAvailableAddressesToRetry(Box::new(grpc_err(Code::DeadlineExceeded)))
-    ));
-}
-
-#[test]
-fn broadcast_already_exists_is_in_flight() {
-    assert!(!broadcast_was_refused(&dash_sdk::Error::AlreadyExists(
-        "state transition already in mempool".to_string()
-    )));
 }
 
 #[test]
@@ -136,6 +108,6 @@ fn should_read_a_wrapped_nonce_rejection_on_the_wait_as_unconfirmed() {
     let inner = dash_sdk::Error::Protocol(dpp::ProtocolError::ConsensusError(Box::new(cause)));
     let wrapped = dash_sdk::Error::NoAvailableAddressesToRetry(Box::new(inner));
 
-    let err = classify_spend_wait_failure("withdraw", &wrapped);
+    let err = classify_spend_wait_failure("withdraw", &wrapped, None);
     assert_matches!(err, PlatformWalletError::ShieldedSpendUnconfirmed { .. });
 }

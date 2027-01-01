@@ -107,6 +107,7 @@ pub fn classify(error: &Error) -> Status {
         | Error::Cancelled(_)
         | Error::StaleNode(_) => StatusKind::Unavailable,
         Error::Proof(_)
+        | Error::StaleDataContract { .. }
         | Error::DriveProofError(..)
         | Error::InvalidProvedResponse(_)
         | Error::ExecutionNotProved(_)
@@ -135,6 +136,7 @@ fn identity_keys_refusal(refusal: IdentityCreateKeysError) -> Status {
         }
         IdentityCreateKeysError::UnknownProtocolVersion { .. }
         | IdentityCreateKeysError::NotActive { .. }
+        | IdentityCreateKeysError::DisabledKey { .. }
         | IdentityCreateKeysError::Refused { .. }
         | IdentityCreateKeysError::Check(_) => {
             Status::internal(format!("refused before anything was sent: {refusal}"))
@@ -725,6 +727,8 @@ mod tests {
                 code: 40100,
                 message: "refused".to_string(),
                 cause: None,
+                receipt: None,
+                state_around_block: None,
             },
         ));
         assert_eq!(

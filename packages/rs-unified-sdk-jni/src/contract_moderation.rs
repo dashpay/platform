@@ -35,12 +35,12 @@ use std::ptr;
 
 /// The `limit` the Kotlin side passes when it names no page bound: the C functions then get a
 /// null pointer, which rs-sdk reads as the page cap of the network queried.
-const NO_LIMIT: jlong = -1;
+pub(crate) const NO_LIMIT: jlong = -1;
 
 /// The page bound for the C functions' `*const u32`: `Some(None)` for [`NO_LIMIT`],
 /// `Some(Some(value))` for a value that fits a `u32` (0 included, which the node judges), and
 /// `None` after throwing for anything else.
-fn read_limit(env: &mut JNIEnv, limit: jlong) -> Option<Option<u32>> {
+pub(crate) fn read_limit(env: &mut JNIEnv, limit: jlong) -> Option<Option<u32>> {
     if limit == NO_LIMIT {
         return Some(None);
     }
@@ -48,13 +48,17 @@ fn read_limit(env: &mut JNIEnv, limit: jlong) -> Option<Option<u32>> {
 }
 
 /// The pointer the C functions take for an optional limit: null for `None`.
-fn limit_ptr(limit: &Option<u32>) -> *const u32 {
+pub(crate) fn limit_ptr(limit: &Option<u32>) -> *const u32 {
     limit.as_ref().map_or(ptr::null(), |l| l as *const u32)
 }
 
 /// Read a `String[]` into owned `CString`s; throws and returns `None` for a null array, a
 /// null or unreadable element, or one holding a NUL byte.
-fn read_cstring_array(env: &mut JNIEnv, arr: &JObjectArray, field: &str) -> Option<Vec<CString>> {
+pub(crate) fn read_cstring_array(
+    env: &mut JNIEnv,
+    arr: &JObjectArray,
+    field: &str,
+) -> Option<Vec<CString>> {
     if arr.is_null() {
         throw_sdk_exception(env, 1, &format!("{field} was null"));
         return None;

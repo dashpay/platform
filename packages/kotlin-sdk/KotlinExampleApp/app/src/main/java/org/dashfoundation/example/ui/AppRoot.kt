@@ -27,6 +27,7 @@ import kotlinx.coroutines.CancellationException
 import org.dashfoundation.dashsdk.Network
 import org.dashfoundation.example.di.AppContainer.BootstrapState
 import org.dashfoundation.example.di.LocalAppContainer
+import org.dashfoundation.example.ui.dashpay.KeepPublicRequests
 
 /**
  * Bootstrap gate — port of the `isInitialized / bootstrapError / Retry`
@@ -43,6 +44,11 @@ fun AppRoot() {
     val network by container.appState.currentNetwork.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
 
+    // Before the gate below: what was saved is there again before any screen is.
+    KeepPublicRequests(container.contactRequestCoordinator)
+
+    // A second activity (a rotation, or the app opened again after Back) joins
+    // the start still under way. A failed one waits for Retry.
     LaunchedEffect(Unit) {
         if (bootstrap is BootstrapState.Loading) {
             container.bootstrap()

@@ -14,13 +14,17 @@ pub mod broadcast_request;
 pub mod checked_identity_create;
 pub mod contract_fee_claim;
 pub mod contract_user_moderation;
+pub mod fee_shares;
 #[cfg(feature = "shielded")]
 pub mod identity_create_from_shielded_pool;
+pub mod identity_intent;
 /// Shielded pool to an existing identity's balance.
 pub mod identity_top_up_from_shielded_pool;
 pub mod masternode_vote_keys;
 pub mod node_status;
 pub mod outcome;
+/// What this client knows of the state transitions it sent itself.
+pub mod own_submissions;
 /// Shielded pool to entries of a private document type's store.
 pub mod private_document_create_from_shielded_pool;
 pub mod purchase_document;
@@ -38,6 +42,7 @@ pub mod shield_from_identity;
 pub mod shielded_transfer;
 #[cfg(feature = "shielded")]
 pub mod shielded_withdrawal;
+pub(crate) mod sign_and_send;
 pub mod status_by_hash;
 pub mod top_up_address;
 pub mod top_up_identity;

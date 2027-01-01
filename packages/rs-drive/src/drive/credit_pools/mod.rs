@@ -98,6 +98,9 @@ mod archive_tests;
 #[cfg(all(test, feature = "server"))]
 mod epoch_range_tests;
 
+#[cfg(all(test, feature = "server", feature = "verify"))]
+mod epoch_proof_compat_tests;
+
 #[cfg(feature = "server")]
 #[cfg(test)]
 mod tests {

@@ -45,8 +45,8 @@ async function main() {
       if (existing.schemaSha && existing.schemaSha !== currentSchemaSha) {
         throw new Error(
           `Existing contract ${existing.contractId} resolves, but the local schema changed `
-          + `(${existing.schemaSha} -> ${currentSchemaSha}). A data contract's schema is immutable, `
-          + 'so re-run with --force to publish a fresh contract (new id), or revert the schema.',
+          + `(${existing.schemaSha} -> ${currentSchemaSha}). Check node src/update.mjs first. `
+          + 'Use --force only to move incompatible changes to a new contract.',
         );
       }
       console.log(`Already registered: ${existing.contractId} (still resolves on ${network}).`);
@@ -95,6 +95,8 @@ async function main() {
     network,
     contractId,
     ownerId,
+    version: Number(published.version),
+    updatedAt: null,
     documentTypes: Object.keys(schemas),
     schemaSha: currentSchemaSha,
     planCommit: resolvePlanCommit() ?? null,

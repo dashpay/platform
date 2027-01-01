@@ -29,9 +29,11 @@
 //! # Precondition
 //!
 //! Every `identity_id` MUST already exist in `identities` and belong to the
-//! flush's `wallet_id`. The FK enforces existence; the wallet match is checked
-//! here and propagates [`WalletStorageError::WalletIdMismatch`] on a
-//! mis-attributed caller.
+//! store's `wallet_id`. The FK enforces existence. A payment of an identity
+//! another wallet's row holds is refused with
+//! [`WalletStorageError::WalletIdMismatch`]; a profile of one is left out, as
+//! the identity upsert of the same round is: two wallets of one database may
+//! know the same identity, and the profile comes with every change of it.
 
 use std::collections::BTreeMap;
 
@@ -66,11 +68,8 @@ pub fn apply(
     profiles: Option<&BTreeMap<Identifier, Option<DashPayProfile>>>,
     payments: Option<&BTreeMap<Identifier, BTreeMap<String, PaymentEntry>>>,
 ) -> Result<(), WalletStorageError> {
-    let touched: std::collections::BTreeSet<Identifier> = profiles
-        .iter()
-        .flat_map(|m| m.keys().copied())
-        .chain(payments.iter().flat_map(|m| m.keys().copied()))
-        .collect();
+    let touched: std::collections::BTreeSet<Identifier> =
+        payments.iter().flat_map(|m| m.keys().copied()).collect();
     super::assert_identities_belong_to_wallet(tx, wallet_id, &touched)?;
     if let Some(profiles) = profiles {
         if !profiles.is_empty() {
@@ -83,6 +82,14 @@ pub fn apply(
                     profile_blob = excluded.profile_blob, profile_format = 1",
             )?;
             for (identity_id, profile) in profiles {
+                match super::assert_identities_belong_to_wallet(
+                    tx,
+                    wallet_id,
+                    &[*identity_id].into(),
+                ) {
+                    Err(WalletStorageError::WalletIdMismatch { .. }) => continue,
+                    checked => checked?,
+                }
                 match profile {
                     None => {
                         delete_stmt.execute(params![identity_id.as_slice()])?;
@@ -113,6 +120,46 @@ pub fn apply(
         }
     }
     Ok(())
+}
+
+/// Take back the confirmation of the wallet's sent payments among `unmined`, transactions a chain
+/// fork removed. Returns whether a payment moved.
+pub fn unconfirm_payments(
+    tx: &Transaction<'_>,
+    wallet_id: &WalletId,
+    unmined: &[dashcore::Txid],
+) -> Result<bool, WalletStorageError> {
+    if unmined.is_empty() {
+        return Ok(false);
+    }
+    let mut moved: BTreeMap<Identifier, BTreeMap<String, PaymentEntry>> = BTreeMap::new();
+    {
+        let mut stmt = tx.prepare_cached(
+            "SELECT length(entry_blob), entry_blob, entry_format, identity_id FROM identities \
+             WHERE wallet_id IS ?1",
+        )?;
+        let mut rows = stmt.query(params![super::wallet_id_to_param(wallet_id)])?;
+        while let Some(row) = rows.next()? {
+            blob::check_size(row.get(0)?)?;
+            let payload: Vec<u8> = row.get(1)?;
+            let entry: IdentityEntry = decode_identity(&payload, row.get(2)?)?;
+            // The entry's own id says below where its payments are written.
+            if entry.id.as_slice() != row.get::<_, Vec<u8>>(3)? {
+                return Err(WalletStorageError::IdentityEntryIdMismatch);
+            }
+            for txid in unmined {
+                let txid = txid.to_string();
+                let Some(mut payment) = entry.dashpay_payments.get(&txid).cloned() else {
+                    continue;
+                };
+                if payment.unconfirm() {
+                    moved.entry(entry.id).or_default().insert(txid, payment);
+                }
+            }
+        }
+    }
+    apply(tx, wallet_id, None, Some(&moved))?;
+    Ok(!moved.is_empty())
 }
 
 /// Fold the overlay's rows into each owning identity's authoritative

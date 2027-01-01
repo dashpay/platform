@@ -1,12 +1,15 @@
 //! Shielded note synchronization with scan-based spend detection.
 
-use std::collections::BTreeMap;
+use crate::WalletResult;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use dash_sdk::platform::shielded::notes_sync::types::ShieldedChunkBatch;
 use dash_sdk::platform::shielded::{
-    sync_shielded_notes_stream, try_decrypt_note, try_recover_outgoing_note,
+    sync_shielded_notes_stream, try_decrypt_note, try_decrypt_note_with_memo,
+    try_recover_outgoing_note, DASH_MEMO_SIZE,
 };
+use dash_sdk::query_types::ShieldedEncryptedNote;
 use dpp::serialization::PlatformDeserializableTrusted;
 use dpp::state_transition::StateTransition;
 use futures::{Stream, StreamExt};
@@ -15,10 +18,10 @@ use tokio::sync::{RwLock, RwLockWriteGuard};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
-use super::activity::ShieldedActivityStatus;
+use super::activity::{non_zero_memo, ShieldedActivityEntry, ShieldedActivityStatus};
 use super::activity_recorder::with_status;
 use super::keys::AccountViewingKeys;
-use super::operations::shielded_actions;
+use super::operations::{pays_for_key_exchange, shielded_actions};
 use super::store::{PendingRedrive, ShieldedStore, SubwalletId};
 use super::tips::is_shielded_identity_account;
 use crate::changeset::ShieldedChangeSet;
@@ -69,16 +72,15 @@ pub struct ShieldedSyncSummary {
 impl ShieldedSyncSummary {
     /// Sum of unspent balances across accounts, rejecting an unrepresentable
     /// wallet total even when every individual account balance fits in `u64`.
-    pub fn balance_total(&self) -> Result<u64, PlatformWalletError> {
+    pub fn balance_total(&self) -> WalletResult<u64> {
         checked_balance_sum(self.balances.values())
     }
 
-    /// Sum of unspent balances across the ordinary accounts, the ones a send
-    /// from the wallet's ordinary accounts can spend. Identity accounts
-    /// ([`is_shielded_identity_account`]) are bound and scanned with the
-    /// wallet but are left out. Rejects an unrepresentable total as
+    /// Sum of unspent balances across the ordinary accounts, the ones a send from the wallet's
+    /// ordinary accounts can spend. Identity accounts ([`is_shielded_identity_account`]) are bound
+    /// and scanned with the wallet but are left out. Rejects an unrepresentable total as
     /// [`Self::balance_total`] does.
-    pub fn ordinary_balance_total(&self) -> Result<u64, PlatformWalletError> {
+    pub fn ordinary_balance_total(&self) -> WalletResult<u64> {
         checked_balance_sum(
             self.balances
                 .iter()
@@ -93,10 +95,7 @@ impl ShieldedSyncSummary {
     }
 }
 
-/// Sum of `balances`, rejecting a total that does not fit in `u64`.
-fn checked_balance_sum<'a>(
-    mut balances: impl Iterator<Item = &'a u64>,
-) -> Result<u64, PlatformWalletError> {
+fn checked_balance_sum<'a>(mut balances: impl Iterator<Item = &'a u64>) -> WalletResult<u64> {
     balances.try_fold(0u64, |total, balance| {
         total.checked_add(*balance).ok_or_else(|| {
             PlatformWalletError::ShieldedStoreError(
@@ -124,6 +123,17 @@ pub struct MultiSyncNotesResult {
     /// so every nullifier spent there, was scanned, by this pass or an earlier one, and replayed
     /// against the notes.
     pub covered_height: Option<u64>,
+    /// Each subwallet's watermark when this pass started, or the position after the last note
+    /// the store held then if that is greater (a restart rewinds the watermark, not the notes):
+    /// the notes it found at or past that position are new since the last completed pass.
+    pub(crate) start_watermarks: BTreeMap<SubwalletId, u64>,
+    /// When the pass committed the notes it found (ms since the Unix
+    /// epoch): the moment a sync saw them.
+    pub(crate) committed_at_ms: u64,
+    /// The memos of the notes this pass saved, by subwallet and note commitment, leaving out the
+    /// empty ones. The store keeps no memo of a received note, so the activity derived at the end
+    /// of the pass reads a receipt's memo from here.
+    pub received_memos: BTreeMap<SubwalletId, BTreeMap<[u8; 32], Vec<u8>>>,
 }
 
 impl MultiSyncNotesResult {
@@ -156,6 +166,12 @@ struct Generations {
     tree: u64,
     wallets: BTreeMap<WalletId, u64>,
     purges: BTreeMap<SubwalletId, u64>,
+    /// Bumped only once a purge removed the store state, unlike `purges`,
+    /// which fences delivery before the purge's outcome is known.
+    removed: BTreeMap<SubwalletId, u64>,
+    removed_wallets: BTreeMap<WalletId, u64>,
+    /// Bumped when the user releases a shielded transfer of the account (`transfer_hold`).
+    releases: BTreeMap<SubwalletId, u64>,
 }
 
 impl Generations {
@@ -165,6 +181,20 @@ impl Generations {
 
     fn purges(&self, id: &SubwalletId) -> u64 {
         self.purges.get(id).copied().unwrap_or(0)
+    }
+
+    fn releases(&self, id: &SubwalletId) -> u64 {
+        self.releases.get(id).copied().unwrap_or(0)
+    }
+
+    fn removed(&self, id: &SubwalletId) -> (u64, u64) {
+        (
+            self.removed.get(id).copied().unwrap_or(0),
+            self.removed_wallets
+                .get(&id.wallet_id)
+                .copied()
+                .unwrap_or(0),
+        )
     }
 }
 
@@ -201,6 +231,40 @@ impl StoreEpoch {
         }
     }
 
+    /// Record that the user released a shielded transfer of `id`: a pass that watches since before
+    /// starts no further sending for the account ([`EpochWatch::may_send_again`]). Call it after
+    /// the release is saved, under the guard it was saved under.
+    pub(crate) fn bump_released<S: ShieldedStore>(
+        &self,
+        _store_write_guard: &mut RwLockWriteGuard<'_, S>,
+        id: SubwalletId,
+    ) {
+        *self.lock().releases.entry(id).or_default() += 1;
+    }
+
+    /// Record that a purge removed the store state of `ids`. Call it only
+    /// after the purge returned Ok.
+    pub(crate) fn bump_removed<S: ShieldedStore>(
+        &self,
+        _store_write_guard: &mut RwLockWriteGuard<'_, S>,
+        ids: impl IntoIterator<Item = SubwalletId>,
+    ) {
+        let mut generations = self.lock();
+        for id in ids {
+            *generations.removed.entry(id).or_default() += 1;
+        }
+    }
+
+    /// [`Self::bump_removed`] for every subwallet of `wallet_id`, registered
+    /// or not: a wallet purge removes them all.
+    pub(crate) fn bump_removed_wallet<S: ShieldedStore>(
+        &self,
+        _store_write_guard: &mut RwLockWriteGuard<'_, S>,
+        wallet_id: WalletId,
+    ) {
+        *self.lock().removed_wallets.entry(wallet_id).or_default() += 1;
+    }
+
     pub(crate) fn bump_all<S: ShieldedStore>(
         &self,
         _store_write_guard: &mut RwLockWriteGuard<'_, S>,
@@ -208,7 +272,6 @@ impl StoreEpoch {
         let mut generations = self.lock();
         generations.tree += 1;
         generations.wallets.clear();
-        generations.purges.clear();
     }
 }
 
@@ -229,8 +292,34 @@ impl EpochWatch<'_> {
     }
 
     pub(super) fn state_kept(&self, id: &SubwalletId) -> bool {
-        let now = self.epoch.lock();
-        now.tree == self.observed.tree && now.purges(id) == self.observed.purges(id)
+        self.tree_kept() && self.not_purged(id)
+    }
+
+    /// Which tree the watch observed. It changes whenever the tree is emptied.
+    pub(super) fn tree_generation(&self) -> u64 {
+        self.observed.tree
+    }
+
+    pub(super) fn tree_kept(&self) -> bool {
+        self.epoch.lock().tree == self.observed.tree
+    }
+
+    pub(super) fn not_purged(&self, id: &SubwalletId) -> bool {
+        self.epoch.lock().purges(id) == self.observed.purges(id)
+    }
+
+    /// Whether a pass may still send a saved spend of `id` again: since this watch was taken the
+    /// account was not removed or re-keyed, and the user released no transfer of it. Reads no
+    /// store, so it is asked right before each sending.
+    pub(super) fn may_send_again(&self, id: &SubwalletId) -> bool {
+        self.not_purged(id) && self.epoch.lock().releases(id) == self.observed.releases(id)
+    }
+
+    /// Whether a purge removed `id`'s store state since this watch was
+    /// taken ([`StoreEpoch::bump_removed`]). Not the delivery fence
+    /// [`Self::state_kept`], which also trips on a purge that failed.
+    pub(super) fn state_removed(&self, id: &SubwalletId) -> bool {
+        self.epoch.lock().removed(id) != self.observed.removed(id)
     }
 }
 
@@ -278,6 +367,13 @@ const APPEND_SLICE: usize = 256;
 /// position once, marked if any account decrypted it. An empty registry requires no fetch.
 /// Spending authority is not needed.
 ///
+/// # Where the scan starts
+///
+/// At the lowest scan position of `subwallets`, or at the end of the tree when the tree is behind
+/// it, rounded down to a chunk. The tree takes each commitment at its own position only: one it
+/// already holds is skipped, and a scan that started past the tree's end would append what it
+/// fetched at the wrong positions, which no later pass corrects.
+///
 /// # Locking
 ///
 /// Watch `epoch` before snapshotting the registry. Decrypt outside the lock; never hold the store
@@ -305,7 +401,7 @@ pub(super) async fn sync_notes_across<S: ShieldedStore>(
     on_progress: Option<&super::coordinator::ShieldedProgressCallback>,
     on_tree_progress: Option<&super::coordinator::ShieldedTreeProgressCallback>,
     cancel: &CancellationToken,
-) -> Result<NoteSyncOutcome, PlatformWalletError> {
+) -> WalletResult<NoteSyncOutcome> {
     sync_notes_from_stream(
         store,
         epoch,
@@ -342,7 +438,7 @@ pub(super) async fn sync_notes_from_stream<S, F, St>(
     on_tree_progress: Option<&super::coordinator::ShieldedTreeProgressCallback>,
     cancel: &CancellationToken,
     open_stream: F,
-) -> Result<NoteSyncOutcome, PlatformWalletError>
+) -> WalletResult<NoteSyncOutcome>
 where
     S: ShieldedStore,
     F: FnOnce(u64, u64) -> St,
@@ -356,26 +452,39 @@ where
         return Ok(NoteSyncOutcome::Cancelled);
     }
 
-    let (watermarks, already_have, tree_size) = {
+    let (watermarks, sighting_starts, already_have, tree_size) = {
         let Some(store) = cancel.run_until_cancelled(store.read()).await else {
             debug!("Shielded note sync cancelled while waiting for the store lock");
             return Ok(NoteSyncOutcome::Cancelled);
         };
         let mut watermarks: BTreeMap<SubwalletId, u64> = BTreeMap::new();
+        let mut sighting_starts: BTreeMap<SubwalletId, u64> = BTreeMap::new();
         let mut min_idx: Option<u64> = None;
         for (id, _) in subwallets {
             let idx = store
                 .last_synced_note_index(*id)
-                .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
+                .map_err(PlatformWalletError::shielded_store)?;
             watermarks.insert(*id, idx);
+            // The notes this pass finds that the store does not hold lie past every note it
+            // holds. A restart rewinds the watermark to 0 and the pass reads the held notes
+            // again, so the watermark alone would call them new.
+            let held_end = store
+                .held_notes_end(*id)
+                .map_err(PlatformWalletError::shielded_store)?;
+            sighting_starts.insert(*id, idx.max(held_end));
             min_idx = Some(min_idx.map_or(idx, |m| m.min(idx)));
         }
         let tree_size = store
             .tree_size()
-            .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
-        (watermarks, min_idx.unwrap_or(0), tree_size)
+            .map_err(PlatformWalletError::shielded_store)?;
+        (watermarks, sighting_starts, min_idx.unwrap_or(0), tree_size)
     };
-    let aligned_start = (already_have / CHUNK_SIZE) * CHUNK_SIZE;
+    // A commitment is appended as the tree's next leaf, so the scan must reach the tree's end
+    // before it reads anything new: it never starts past `tree_size`. A restored
+    // position is held to the tree's size already; this holds for any other. Positions the tree
+    // holds are skipped below, and each subwallet still saves no note below its own scan position.
+    let scan_from = already_have.min(tree_size);
+    let aligned_start = (scan_from / CHUNK_SIZE) * CHUNK_SIZE;
 
     info!(
         subwallets = subwallets.len(),
@@ -483,6 +592,13 @@ where
             }
 
             for dn in batch.decrypted {
+                let memo = dn
+                    .position
+                    .checked_sub(batch.start_index)
+                    .and_then(|offset| batch.notes.get(usize::try_from(offset).ok()?))
+                    .map_or([0; DASH_MEMO_SIZE], |raw| {
+                        received_memo(&subwallets[0].1, raw)
+                    });
                 decrypted_by_subwallet
                     .entry(*driver_id)
                     .or_default()
@@ -491,6 +607,7 @@ where
                         cmx: dn.cmx,
                         note: dn.note,
                         block_height: batch.block_height,
+                        memo,
                     });
             }
             for (id, views) in subwallets.iter().skip(1) {
@@ -509,6 +626,7 @@ where
                                 cmx: cmx_bytes,
                                 note,
                                 block_height: batch.block_height,
+                                memo: received_memo(views, raw_note),
                             });
                     }
                 }
@@ -581,13 +699,29 @@ where
     if let (Some(height), false) = (highest_batch_height, scanned_actions.is_empty()) {
         store
             .note_spend_scan_height(height)
-            .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
+            .map_err(PlatformWalletError::shielded_store)?;
     }
 
-    let spent_elsewhere =
-        spends_spent_elsewhere(&saved_spend_inputs(&*store, subwallets), &scanned_actions);
+    let saved_inputs = saved_spend_inputs(&*store, subwallets);
+    // Before the notes' spend drops the records of these payments
+    let settled = key_exchange_payments_settled(
+        &*store,
+        subwallets,
+        &decrypted_by_subwallet,
+        &saved_inputs,
+        &scanned_actions,
+    )
+    .map_err(PlatformWalletError::shielded_store)?;
+    for (wallet_id, height) in settled {
+        store
+            .note_key_exchange_settled(wallet_id, height)
+            .map_err(PlatformWalletError::shielded_store)?;
+    }
+    let spent_elsewhere = spends_spent_elsewhere(&saved_inputs, &scanned_actions);
+    let executed = spends_executed(&saved_inputs, &scanned_actions);
 
     let mut per_subwallet_new_notes: BTreeMap<SubwalletId, usize> = BTreeMap::new();
+    let mut received_memos: BTreeMap<SubwalletId, BTreeMap<[u8; 32], Vec<u8>>> = BTreeMap::new();
     let mut changeset = ShieldedChangeSet::default();
     for (id, discovered) in &decrypted_by_subwallet {
         let Some((_, views)) = subwallets.iter().find(|(s, _)| s == id) else {
@@ -610,21 +744,33 @@ where
             let note_data = serialize_note(&d.note);
             let is_spent = store
                 .is_note_spent(*id, &nullifier)
-                .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
+                .map_err(PlatformWalletError::shielded_store)?;
+            let held = store
+                .get_note(*id, &nullifier)
+                .map_err(PlatformWalletError::shielded_store)?;
             let shielded_note = super::store::ShieldedNote {
                 note_data,
                 position: d.position,
                 cmx: d.cmx,
                 nullifier,
-                block_height: d.block_height,
+                // Activity groups notes by height. A repeated scan proves them all at today's, and
+                // would hide a recovered note among the ones that already have an entry.
+                block_height: held
+                    .as_ref()
+                    .map_or(d.block_height, |note| note.block_height),
                 is_spent,
                 value,
             };
             store
                 .save_note(*id, &shielded_note)
-                .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
+                .map_err(PlatformWalletError::shielded_store)?;
+            if let Some(memo) = non_zero_memo(&d.memo) {
+                received_memos.entry(*id).or_default().insert(d.cmx, memo);
+            }
             changeset.record_note(*id, shielded_note);
-            *per_subwallet_new_notes.entry(*id).or_default() += 1;
+            if held.is_none() {
+                *per_subwallet_new_notes.entry(*id).or_default() += 1;
+            }
         }
     }
 
@@ -640,7 +786,7 @@ where
             };
             let newly = store
                 .record_outgoing_note(*id, &outgoing_note)
-                .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
+                .map_err(PlatformWalletError::shielded_store)?;
             if newly {
                 debug!(
                     wallet_id = %hex::encode(id.wallet_id),
@@ -660,6 +806,8 @@ where
         );
     }
 
+    // Before the notes' spend, which would delete these records undecided.
+    clear_executed_spends(&mut *store, &executed);
     let subwallet_ids: Vec<SubwalletId> = subwallets.iter().map(|(id, _)| *id).collect();
     let newly_spent_per_subwallet = apply_scanned_nullifier_spends(
         &mut *store,
@@ -667,7 +815,7 @@ where
         scanned_actions.iter().map(|action| &action.nullifier),
         &mut changeset,
     )
-    .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
+    .map_err(PlatformWalletError::shielded_store)?;
 
     fail_spends_spent_elsewhere(
         &mut *store,
@@ -681,9 +829,10 @@ where
         let advanced = watermarks.get(id).copied().unwrap_or(0).max(new_index);
         store
             .set_last_synced_note_index(*id, advanced)
-            .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
+            .map_err(PlatformWalletError::shielded_store)?;
         changeset.record_synced_index(*id, advanced);
     }
+    let committed_at_ms = ShieldedActivityEntry::now_ms();
     drop(store);
 
     info!(
@@ -698,6 +847,9 @@ where
         total_scanned: scanned_volume,
         changeset,
         covered_height,
+        start_watermarks: sighting_starts,
+        committed_at_ms,
+        received_memos,
     }))
 }
 
@@ -706,13 +858,13 @@ fn snapshot_still_current<S: ShieldedStore>(
     epoch: &EpochWatch<'_>,
     subwallets: &[(SubwalletId, AccountViewingKeys)],
     expected_tree_size: u64,
-) -> Result<bool, PlatformWalletError> {
+) -> WalletResult<bool> {
     if !epoch.still_current(subwallets) {
         return Ok(false);
     }
     let tree_size = store
         .tree_size()
-        .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
+        .map_err(PlatformWalletError::shielded_store)?;
     Ok(tree_size == expected_tree_size)
 }
 
@@ -732,7 +884,7 @@ fn finish_unpublished<S: ShieldedStore>(
     leaves_committed: u64,
     total_scanned: u64,
     outcome: NoteSyncOutcome,
-) -> Result<NoteSyncOutcome, PlatformWalletError> {
+) -> WalletResult<NoteSyncOutcome> {
     let mut checkpointed = false;
     if leaves_committed > tree_size {
         if let Ok(mut guard) = store.try_write() {
@@ -752,19 +904,14 @@ fn finish_unpublished<S: ShieldedStore>(
     Ok(outcome)
 }
 
-/// Checkpoint the tree at its true post-append leaf count, a no-op for an
-/// empty tree. The tree only ever grows, so this id is strictly monotonic
-/// and collision-free across consecutive syncs — unlike
-/// `result.next_start_index` (rewinds to the last partial chunk's start)
-/// or `aligned_start + total_notes_scanned` (can repeat when a lagging
-/// subwallet rewinds the fetch). shardtree's `checkpoint(id)` silently
-/// dedups duplicate ids; a non-monotonic id pins depth-0 at the first
-/// checkpoint while later appends extend the tree past it, so the depth-0
-/// witness then reflects a state Platform never recorded.
-fn checkpoint_tree_at<S: ShieldedStore>(
-    store: &mut S,
-    leaves_committed: u64,
-) -> Result<(), PlatformWalletError> {
+/// Checkpoint the tree at its true post-append leaf count, a no-op for an empty tree. The tree only
+/// ever grows, so this id is strictly monotonic and collision-free across consecutive syncs —
+/// unlike `result.next_start_index` (rewinds to the last partial chunk's start) or `aligned_start +
+/// total_notes_scanned` (can repeat when a lagging subwallet rewinds the fetch). shardtree's
+/// `checkpoint(id)` silently dedups duplicate ids; a non-monotonic id pins depth-0 at the first
+/// checkpoint while later appends extend the tree past it, so the depth-0 witness then reflects a
+/// state Platform never recorded.
+fn checkpoint_tree_at<S: ShieldedStore>(store: &mut S, leaves_committed: u64) -> WalletResult<()> {
     if leaves_committed == 0 {
         return Ok(());
     }
@@ -814,6 +961,8 @@ struct SavedSpendInput {
     id: SubwalletId,
     cmx: [u8; 32],
     record: Arc<PendingRedrive>,
+    /// Whether it pays for a key exchange, or for a request under one.
+    for_key_exchange: bool,
 }
 
 /// A saved spend an action other than its own took an input of.
@@ -854,6 +1003,95 @@ fn spends_spent_elsewhere(
     spent_elsewhere
 }
 
+/// The saved spends whose own transition a pass read executing: an action
+/// spending one of their notes with the output commitment their own
+/// transition gives it. Seeing a note spent alone proves nothing about which
+/// transition spent it.
+fn spends_executed(
+    saved_inputs: &BTreeMap<[u8; 32], Vec<SavedSpendInput>>,
+    scanned_actions: &[ScannedAction],
+) -> BTreeSet<(SubwalletId, [u8; 32])> {
+    scanned_actions
+        .iter()
+        .filter_map(|action| Some((action, saved_inputs.get(&action.nullifier)?)))
+        .flat_map(|(action, inputs)| {
+            inputs
+                .iter()
+                .filter(move |input| input.cmx == action.cmx)
+                .map(|input| (input.id, input.record.activity_id))
+        })
+        .collect()
+}
+
+/// Resolve each saved spend whose own transition executed
+/// ([`spends_executed`]) as executed, before its notes are marked spent: its
+/// record is deleted and a tip staged with it confirmed in one write
+/// ([`ShieldedStore::clear_redrive`]). The notes' spend would delete the
+/// record without deciding the tip. A failure is logged: the notes' spend
+/// then deletes the record, and the tip reads as possibly paid.
+fn clear_executed_spends<S: ShieldedStore>(
+    store: &mut S,
+    executed: &BTreeSet<(SubwalletId, [u8; 32])>,
+) {
+    for (id, activity_id) in executed {
+        if let Err(e) = store.clear_redrive(*id, activity_id) {
+            warn!(
+                activity_id = %hex::encode(activity_id),
+                error = %e,
+                "a spend seen executed was not resolved with its tip; the tip reads as possibly paid"
+            );
+        }
+    }
+}
+
+/// The highest block, for each wallet, in which a pass read a note of its spent, held already or
+/// `discovered` in the same pass, by a payment that may be for a key exchange or for a contact request
+/// under one ([`ShieldedStore::note_key_exchange_settled`]).
+///
+/// What a saved spend pays for is known where its own transition spent the note, as the action's output
+/// tells. Any other spend may have paid for either: another device of the wallet's phrase makes such
+/// payments too, also with a note a saved spend was to take.
+fn key_exchange_payments_settled<S: ShieldedStore>(
+    store: &S,
+    subwallets: &[(SubwalletId, AccountViewingKeys)],
+    discovered: &BTreeMap<SubwalletId, Vec<DiscoveredNote>>,
+    saved_inputs: &BTreeMap<[u8; 32], Vec<SavedSpendInput>>,
+    scanned_actions: &[ScannedAction],
+) -> Result<BTreeMap<WalletId, u64>, S::Error> {
+    let mut settled = BTreeMap::new();
+    for (id, views) in subwallets {
+        let new: BTreeSet<[u8; 32]> = discovered
+            .get(id)
+            .into_iter()
+            .flatten()
+            .map(|new| new.note.nullifier(&views.full_viewing_key).to_bytes())
+            .collect();
+        for action in scanned_actions {
+            let nullifier = &action.nullifier;
+            let mut saved = saved_inputs
+                .get(nullifier)
+                .into_iter()
+                .flatten()
+                .filter(|input| input.id == *id)
+                .peekable();
+            let counts = if saved.peek().is_some() {
+                saved
+                    .find(|input| input.cmx == action.cmx)
+                    .is_none_or(|own| own.for_key_exchange)
+            } else {
+                store
+                    .get_note(*id, nullifier)?
+                    .map_or(new.contains(nullifier), |note| !note.is_spent)
+            };
+            if counts {
+                let latest = settled.entry(id.wallet_id).or_insert(0);
+                *latest = action.proved_at.max(*latest);
+            }
+        }
+    }
+    Ok(settled)
+}
+
 fn saved_spend_inputs<S: ShieldedStore>(
     store: &S,
     subwallets: &[(SubwalletId, AccountViewingKeys)],
@@ -882,6 +1120,7 @@ fn saved_spend_inputs<S: ShieldedStore>(
                 continue;
             };
             let actions = shielded_actions(&transition);
+            let for_key_exchange = pays_for_key_exchange(&transition);
             let record = Arc::new(record);
             for nullifier in &record.nullifiers {
                 let Some(action) = actions.iter().find(|action| action.nullifier == *nullifier)
@@ -895,6 +1134,7 @@ fn saved_spend_inputs<S: ShieldedStore>(
                         id: *id,
                         cmx: action.cmx,
                         record: Arc::clone(&record),
+                        for_key_exchange,
                     });
             }
         }
@@ -913,7 +1153,7 @@ fn fail_spends_spent_elsewhere<S: ShieldedStore>(
     changeset: &mut ShieldedChangeSet,
 ) {
     for ((id, activity_id), spend) in spent_elsewhere {
-        if let Err(e) = store.clear_redrive(*id, activity_id) {
+        if let Err(e) = store.clear_unexecuted_redrive(*id, activity_id) {
             warn!(
                 activity_id = %hex::encode(activity_id),
                 error = %e,
@@ -948,7 +1188,13 @@ fn fail_spends_spent_elsewhere<S: ShieldedStore>(
             }
         }
         match store.get_activity_by_entry_id(*id, activity_id) {
-            Ok(Some(entry)) if entry.status == ShieldedActivityStatus::Pending => {
+            // A row the user's release left unknown is settled by this proof as a pending one is.
+            // One with a height was seen on chain, and keeps what it says.
+            Ok(Some(entry))
+                if entry.status == ShieldedActivityStatus::Pending
+                    || (entry.status == ShieldedActivityStatus::Unknown
+                        && entry.block_height.is_none()) =>
+            {
                 let failed = with_status(&entry, ShieldedActivityStatus::Failed, None);
                 if let Err(e) = store.save_activity(*id, &failed) {
                     warn!(
@@ -982,13 +1228,13 @@ fn fail_spends_spent_elsewhere<S: ShieldedStore>(
 pub(crate) async fn balances_across<S: ShieldedStore>(
     store: &Arc<RwLock<S>>,
     subwallets: &[(SubwalletId, AccountViewingKeys)],
-) -> Result<BTreeMap<SubwalletId, u64>, PlatformWalletError> {
+) -> WalletResult<BTreeMap<SubwalletId, u64>> {
     let store = store.read().await;
     let mut out: BTreeMap<SubwalletId, u64> = BTreeMap::new();
     for (id, _) in subwallets {
         let balance = store
             .spendable_balance(*id)
-            .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
+            .map_err(PlatformWalletError::shielded_store)?;
         out.insert(*id, balance);
     }
     Ok(out)
@@ -1001,6 +1247,15 @@ struct DiscoveredNote {
     cmx: [u8; 32],
     note: OrchardNote,
     block_height: u64,
+    /// The note's memo, all zero when it carries none.
+    memo: [u8; DASH_MEMO_SIZE],
+}
+
+/// The memo of a note `views` already decrypted, read with the full decryption the compact
+/// trial decryption leaves out. All zero when the full ciphertext does not decrypt.
+fn received_memo(views: &AccountViewingKeys, raw: &ShieldedEncryptedNote) -> [u8; DASH_MEMO_SIZE] {
+    try_decrypt_note_with_memo(&views.prepared_ivk, raw)
+        .map_or([0; DASH_MEMO_SIZE], |(_, _, memo)| memo)
 }
 
 /// One outgoing (sent) note recovered via OVK during a sync pass.
@@ -1008,7 +1263,7 @@ struct DiscoveredNote {
 struct RecoveredOutgoing {
     note: OrchardNote,
     recipient: PaymentAddress,
-    memo: [u8; dash_sdk::platform::shielded::DASH_MEMO_SIZE],
+    memo: [u8; DASH_MEMO_SIZE],
     block_height: u64,
 }
 

@@ -1,7 +1,6 @@
-use super::broadcast::{wait_after_broadcast, BroadcastStateTransition};
-use super::broadcast_request::TransitionSubmission;
+use super::broadcast::TypedWaitResult;
 use super::validation::ensure_valid_state_transition_structure;
-use super::waitable::{DocumentProofRequirement, Waitable};
+use super::waitable::Waitable;
 use crate::platform::transition::put_settings::PutSettings;
 use crate::platform::Identifier;
 use crate::{Error, Sdk};
@@ -64,20 +63,19 @@ impl<S: Signer<IdentityPublicKey>> TransferDocument<S> for Document {
         signer: &S,
         settings: Option<PutSettings>,
     ) -> Result<StateTransition, Error> {
-        let transition = prepare_transfer_state_transition(
-            self,
-            recipient_id,
-            sdk,
-            document_type,
-            identity_public_key,
-            token_payment_info,
-            signer,
-            settings,
-        )
-        .await?;
-        transition.broadcast(sdk, settings).await?;
-
-        Ok(transition)
+        sdk.sign_and_broadcast(settings, || {
+            prepare_transfer_state_transition(
+                self,
+                recipient_id,
+                sdk,
+                &document_type,
+                identity_public_key.clone(),
+                token_payment_info.clone(),
+                signer,
+                settings,
+            )
+        })
+        .await
     }
 
     async fn transfer_document_to_identity_and_wait_for_response(
@@ -90,8 +88,7 @@ impl<S: Signer<IdentityPublicKey>> TransferDocument<S> for Document {
         signer: &S,
         settings: Option<PutSettings>,
     ) -> Result<Document, Error> {
-        let state_transition = prepare_transfer_state_transition(
-            self,
+        self.transfer_document_to_identity_and_wait_for_response_with_wait_result(
             recipient_id,
             sdk,
             document_type,
@@ -100,14 +97,57 @@ impl<S: Signer<IdentityPublicKey>> TransferDocument<S> for Document {
             signer,
             settings,
         )
-        .await?;
+        .await
+        .map(|waited| waited.value)
+    }
+}
 
-        let (submission, broadcast) =
-            TransitionSubmission::submit(&state_transition, sdk, settings).await?;
-        wait_after_broadcast(
-            broadcast,
-            submission.wait_for_document(sdk, settings, DocumentProofRequirement::AsVerified),
-        )
+/// The [`TransferDocument`] write that returns the transferred document with what its wait
+/// established.
+#[async_trait::async_trait]
+pub trait TransferDocumentWithWaitResult<S: Signer<IdentityPublicKey>>:
+    TransferDocument<S>
+{
+    /// [`TransferDocument::transfer_document_to_identity_and_wait_for_response`] that returns the
+    /// document with the guarantee, the owner's balance, the metadata, the receipt and the state
+    /// before the transition's block.
+    #[allow(clippy::too_many_arguments)]
+    async fn transfer_document_to_identity_and_wait_for_response_with_wait_result(
+        &self,
+        recipient_id: Identifier,
+        sdk: &Sdk,
+        document_type: DocumentType,
+        identity_public_key: IdentityPublicKey,
+        token_payment_info: Option<TokenPaymentInfo>,
+        signer: &S,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<Document>, Error>;
+}
+
+#[async_trait::async_trait]
+impl<S: Signer<IdentityPublicKey>> TransferDocumentWithWaitResult<S> for Document {
+    async fn transfer_document_to_identity_and_wait_for_response_with_wait_result(
+        &self,
+        recipient_id: Identifier,
+        sdk: &Sdk,
+        document_type: DocumentType,
+        identity_public_key: IdentityPublicKey,
+        token_payment_info: Option<TokenPaymentInfo>,
+        signer: &S,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<Document>, Error> {
+        sdk.sign_and_wait_for_document(settings, || {
+            prepare_transfer_state_transition(
+                self,
+                recipient_id,
+                sdk,
+                &document_type,
+                identity_public_key.clone(),
+                token_payment_info.clone(),
+                signer,
+                settings,
+            )
+        })
         .await
     }
 }
@@ -118,7 +158,7 @@ pub(crate) async fn prepare_transfer_state_transition<S: Signer<IdentityPublicKe
     document: &Document,
     recipient_id: Identifier,
     sdk: &Sdk,
-    document_type: DocumentType,
+    document_type: &DocumentType,
     identity_public_key: IdentityPublicKey,
     token_payment_info: Option<TokenPaymentInfo>,
     signer: &S,
@@ -138,7 +178,7 @@ pub(crate) async fn prepare_transfer_state_transition<S: Signer<IdentityPublicKe
         .unwrap_or_default()
         .batch_owner_id(document_type.as_ref(), document.owner_id(), sdk.version())?;
     let contract_id = document_type.data_contract_id();
-    let (document_type, identity_public_key) = (&document_type, &identity_public_key);
+    let identity_public_key = &identity_public_key;
     sdk.sign_with_identity_contract_nonce(
         signer_id,
         contract_id,
@@ -187,7 +227,7 @@ mod submission_tests {
                 &fixture.document,
                 Identifier::new([9; 32]),
                 &fixture.sdk,
-                fixture.document_type.clone(),
+                &fixture.document_type,
                 fixture.key.clone(),
                 None,
                 &fixture.signer,
@@ -240,7 +280,7 @@ mod submission_tests {
             &fixture.document,
             Identifier::new([9; 32]),
             &fixture.sdk,
-            fixture.document_type.clone(),
+            &fixture.document_type,
             fixture.key.clone(),
             None,
             &fixture.signer,

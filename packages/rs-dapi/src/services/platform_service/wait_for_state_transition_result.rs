@@ -19,12 +19,13 @@ use dapi_grpc::drive::v0::{
     RegisterStateTransitionExecutionProofRequest, UnregisterStateTransitionExecutionProofRequest,
 };
 use dapi_grpc::platform::v0::get_identity_balance_request::GetIdentityBalanceRequestV0;
+use dapi_grpc::platform::v0::wait_for_state_transition_result_response::wait_for_state_transition_result_response_v0::Result as V0Result;
 use dapi_grpc::platform::v0::wait_for_state_transition_result_response::wait_for_state_transition_result_response_v1::{
     Result as V1Result, TransactionReceipt,
 };
 use dapi_grpc::platform::v0::wait_for_state_transition_result_response::{
-    StateBeforeBlock, SuccessWithOwnerBalance, wait_for_state_transition_result_response_v0,
-    wait_for_state_transition_result_response_v1,
+    StateAfterBlock, StateBeforeBlock, SuccessWithOwnerBalance,
+    wait_for_state_transition_result_response_v0, wait_for_state_transition_result_response_v1,
 };
 use dapi_grpc::platform::v0::{
     GetIdentityBalanceRequest, Proof, ResponseMetadata, WaitForStateTransitionResultRequest,
@@ -34,9 +35,12 @@ use dapi_grpc::platform::v0::{
 };
 use dapi_grpc::tonic::{Code, Request, Response, Status};
 use dpp::prelude::Identifier;
-use dpp::serialization::PlatformDeserializableUntrusted;
 use dpp::state_transition::StateTransition;
 use dpp::util::hash::hash_single;
+use dpp::version::PlatformVersion;
+use drive_proof_verifier::block_proof::{
+    check_block_of_state_proof, check_block_of_state_proofs, proof_parts,
+};
 use drive_proof_verifier::state_transition_may_have_merged_proof;
 use std::collections::hash_map::RandomState;
 use std::fmt::Display;
@@ -60,11 +64,30 @@ const TX_LOOKUP_RETRY_DELAY: Duration = Duration::from_millis(500);
 /// The longest a wait leaves between two transaction lookups that Tenderdash failed.
 const TX_LOOKUP_MAX_RETRY_DELAY: Duration = Duration::from_secs(8);
 
+/// Spreads the lookups of all waits that learn of lost events at the same moment over half a
+/// second.
+fn lookup_spread(state_transition_hash: &[u8]) -> Duration {
+    let first_byte = state_transition_hash.first().copied().unwrap_or_default();
+    Duration::from_millis(2 * u64::from(first_byte))
+}
+
 impl PlatformServiceImpl {
     /// Wait for a state transition result by subscribing to platform events and returning proofs when requested.
     pub async fn wait_for_state_transition_result_impl(
         &self,
         request: Request<WaitForStateTransitionResultRequest>,
+    ) -> Result<Response<WaitForStateTransitionResultResponse>, DapiError> {
+        // Neither /tx nor the WebSocket event carries a header. Only a successful
+        // execution reaches the decoder, so use the newest supported split codec
+        // here. Drive applies the active rules when it serves the proof.
+        self.wait_for_result(request, PlatformVersion::latest())
+            .await
+    }
+
+    async fn wait_for_result(
+        &self,
+        request: Request<WaitForStateTransitionResultRequest>,
+        platform_version: &PlatformVersion,
     ) -> Result<Response<WaitForStateTransitionResultResponse>, DapiError> {
         // Optional calls to Drive and Tenderdash end by this instant, so that the answer leaves before the
         // ingress layer cuts the call off. The wait itself keeps its own timeout: a call cut
@@ -82,6 +105,7 @@ impl PlatformServiceImpl {
                     prove: v0.prove,
                     request_user_balance: v0.request_user_balance,
                     prove_state_before_block: v0.prove && v0.prove_state_before_block,
+                    platform_version,
                 },
             ),
             Some(wait_for_state_transition_result_request::Version::V1(v1)) => (
@@ -91,6 +115,7 @@ impl PlatformServiceImpl {
                     prove: v1.prove,
                     request_user_balance: v1.request_user_balance,
                     prove_state_before_block: v1.prove && v1.prove_state_before_block,
+                    platform_version,
                 },
             ),
             None => {
@@ -131,6 +156,9 @@ impl PlatformServiceImpl {
                 ));
             }
 
+            // From before the subscription on, so that no gap in the events goes unnoticed
+            let mut lost_events = self.websocket_client.lost_events();
+
             // RACE-FREE IMPLEMENTATION: Subscribe via subscription manager BEFORE checking existing state
             trace!(
                 "Subscribing (manager) to platform tx for hash: {}",
@@ -140,6 +168,18 @@ impl PlatformServiceImpl {
                 .subscriber_manager
                 .add_subscription(FilterType::PlatformTxId(hash_hex.clone()))
                 .await;
+
+            // An event that came before the subscription does not come again, and Tenderdash can
+            // send it before its index holds the transaction. The event itself is still kept
+            // then, and answers this wait as it would have answered an earlier one.
+            if let Some(event) = self.websocket_client.newest_block_event(&hash_hex) {
+                debug!(tx = hash_hex, "Transaction event already received, returning it");
+                let work_deadline =
+                    optional_work_deadline(Instant::now() + wait_timeout, ingress_deadline);
+                return self
+                    .build_response_from_event(event, &state_transition_hash, options, work_deadline)
+                    .await;
+            }
 
             // Check if transaction already exists (after subscription is active). A wait that asks
             // for the state before the block registers with Drive at the same time: that state
@@ -213,49 +253,48 @@ impl PlatformServiceImpl {
                 timeout_duration
             );
 
-            // Only an answer that the index does not hold the hash says the transaction is in
-            // no block yet. A lookup that failed any other way says nothing: the transaction
-            // can be in a block already, and then its event came before this wait subscribed
-            // and does not come again. Such a lookup is repeated while the wait goes on, until
-            // Tenderdash answers one.
+            // Only an answer that the index does not hold the hash says the event of the
+            // transaction is still to come: had it come before this wait subscribed, it would
+            // have been found kept above, or the index would hold the transaction by now (see
+            // `TenderdashWebSocketClient::newest_block_event`). A lookup that failed any other
+            // way says nothing: the transaction can be in a block already, and then its event
+            // does not come again. Such a lookup is repeated while the wait goes on, until
+            // Tenderdash answers one. Once events may have got lost, no answer but the
+            // transaction itself ends the lookups: its event may never come.
             let lookup_again = async {
                 let mut delay = TX_LOOKUP_RETRY_DELAY;
+                let mut event_will_come = lookup_answered;
+                let mut event_may_be_lost = false;
                 loop {
+                    if event_will_come && !event_may_be_lost {
+                        lost_events.possible().await;
+                        event_may_be_lost = true;
+                        delay = TX_LOOKUP_RETRY_DELAY + lookup_spread(&state_transition_hash);
+                    }
                     tokio::time::sleep(delay).await;
                     match self.tenderdash_client.tx(hash_base64.clone()).await {
-                        Ok(tx) => break Some(tx),
-                        Err(error) if is_missing_from_index(&error) => break None,
-                        Err(error) => {
-                            debug!(?error, "Transaction lookup failed again");
-                            delay = (delay * 2).min(TX_LOOKUP_MAX_RETRY_DELAY);
-                        }
+                        Ok(tx) => break tx,
+                        Err(error) if is_missing_from_index(&error) => event_will_come = true,
+                        Err(error) => debug!(?error, "Transaction lookup failed again"),
                     }
+                    delay = (delay * 2).min(TX_LOOKUP_MAX_RETRY_DELAY);
                 }
             };
             tokio::pin!(lookup_again);
-            let mut lookup_open = !lookup_answered;
 
             // Filter events to find our specific transaction
             timeout_at(deadline, async {
                 loop {
                     let result = tokio::select! {
                         result = sub_handle.recv() => result,
-                        found = &mut lookup_again, if lookup_open => {
-                            lookup_open = false;
-                            match found {
-                                Some(tx) => {
-                                    debug!(
-                                        tx = hash_hex,
-                                        "Transaction found by a repeated lookup, returning it"
-                                    );
-                                    return self
-                                        .build_response_from_event(indexed_event(tx), &state_transition_hash, options, work_deadline)
-                                        .await;
-                                }
-                                // In no block yet, and this wait has been subscribed since
-                                // before the lookup: its event is still to come
-                                None => continue,
-                            }
+                        tx = &mut lookup_again => {
+                            debug!(
+                                tx = hash_hex,
+                                "Transaction found by a repeated lookup, returning it"
+                            );
+                            return self
+                                .build_response_from_event(indexed_event(tx), &state_transition_hash, options, work_deadline)
+                                .await;
                         }
                     };
                     match result {
@@ -306,7 +345,7 @@ impl PlatformServiceImpl {
         &self,
         event: TransactionEvent,
         requested_hash: &[u8],
-        options: WaitOptions,
+        options: WaitOptions<'_>,
         deadline: Instant,
     ) -> DAPIResult<Response<WaitForStateTransitionResultResponse>> {
         let height = event.height;
@@ -335,16 +374,32 @@ impl PlatformServiceImpl {
 
         // The prove flag selects a state proof. The receipt concerns inclusion,
         // including a paid refusal or a wait that requested no state proof.
-        if height > 0
-            && let Some(wait_for_state_transition_result_response::Version::V1(wait)) =
-                &mut response.get_mut().version
-            // A local failure to obtain a state proof is not a paid refusal.
-            && (code != 0 || !matches!(wait.result, Some(V1Result::Error(_))))
+        let receipt = if height > 0 && answer_takes_receipt(response.get_ref(), options, code) {
+            self.wait_receipt(height, requested_hash, code, deadline)
+                .await
+        } else {
+            None
+        };
+
+        // A refusal the signer paid for is in a block as an execution is, so Drive proved its
+        // keys around that block too when the wait registered it in time. A version 1 answer
+        // has a place for the pair beside the error. It is looked up after the receipt and
+        // only beside one: a pair says nothing of the transition without it, and the receipt
+        // keeps the time a refusal's receipt always had. The lookup may take at most half of
+        // what is left of the wait, as a success's may.
+        if code != 0
+            && options.version == WaitResponseVersion::V1
+            && options.prove_state_before_block
+            && receipt.is_some()
+            && let Some(budget) = execution_proof_call_budget(Some(deadline), 2)
+            && let Some((before, after)) = self
+                .fetch_state_transition_execution_proof(requested_hash, height, budget)
+                .await
         {
-            wait.transaction_receipt = self
-                .wait_receipt(height, requested_hash, code, deadline)
-                .await;
+            attach_refusal_state_around_block(response.get_mut(), before, after);
         }
+
+        attach_wait_receipt(response.get_mut(), receipt);
         Ok(response)
     }
 
@@ -410,6 +465,12 @@ impl PlatformServiceImpl {
     /// Otherwise an optional unverified balance comes from Drive at or after
     /// `executed_at_height`. A lagging read returns only its metadata.
     ///
+    /// With `prove_state_before_block`, the proof is of the block that executed
+    /// the transition and `state_before_block` of the block before it, when Drive
+    /// made the pair. That is so for every kind, a merged batch on a V1 wait
+    /// included. The caller keeps the state before the block only beside the
+    /// receipt of the transition in that block ([`attach_wait_receipt`]).
+    ///
     /// When `prove` is set, this never returns an empty result:
     /// - On V1, missing or undecodable transaction bytes and prover refusals or
     ///   failures each produce a distinct non-empty V1 error response.
@@ -421,7 +482,7 @@ impl PlatformServiceImpl {
     async fn build_success_response(
         &self,
         tx_bytes: TransactionBytes,
-        options: WaitOptions,
+        options: WaitOptions<'_>,
         executed_at_height: u64,
         deadline: Option<Instant>,
     ) -> Result<Response<WaitForStateTransitionResultResponse>, DapiError> {
@@ -439,7 +500,8 @@ impl PlatformServiceImpl {
                 }
             };
 
-            let is_multi_item = match classify_multi_item_batch(&tx_bytes) {
+            let is_multi_item = match classify_multi_item_batch(&tx_bytes, options.platform_version)
+            {
                 Ok(is_multi_item) => is_multi_item,
                 Err(error) => {
                     debug!(
@@ -455,15 +517,18 @@ impl PlatformServiceImpl {
             }
 
             // The proofs Drive made around the transition's block, when the client asked for
-            // them and the transition was registered with Drive in time. Multi-item batches
-            // never carry `state_before_block`.
+            // them and the transition was registered with Drive in time. A batch of several
+            // items has its pair too, on a V1 wait: a V0 wait for one was refused above.
             // The lookup may take at most half of what is left of the wait, so the proof of
             // current state below still has time when Drive does not answer it.
-            if !is_multi_item
-                && options.prove_state_before_block
+            if options.prove_state_before_block
                 && let Some(budget) = execution_proof_call_budget(deadline, 2)
                 && let Some((before, after)) = self
-                    .fetch_state_transition_execution_proof(&tx_bytes, executed_at_height, budget)
+                    .fetch_state_transition_execution_proof(
+                        &hash_single(&tx_bytes),
+                        executed_at_height,
+                        budget,
+                    )
                     .await
             {
                 let state_before_block = Some(StateBeforeBlock {
@@ -491,7 +556,7 @@ impl PlatformServiceImpl {
 
         if options.request_user_balance
             && let TransactionBytes::Present(tx_bytes) = tx_bytes
-            && let Some(owner_id) = transition_owner_id(&tx_bytes)
+            && let Some(owner_id) = transition_owner_id(&tx_bytes, options.platform_version)
             && let Some((owner_balance, metadata)) =
                 self.fetch_identity_balance_unproved(owner_id).await
         {
@@ -633,17 +698,19 @@ impl PlatformServiceImpl {
         Some(registration)
     }
 
-    /// The proofs Drive made of the state before and after the block that executed the state
-    /// transition, each with its block's metadata, when Drive has them and they are the pair
-    /// around the block at `executed_at_height`.
+    /// The proofs Drive made of the state before and after the block that holds the state
+    /// transition with this hash, each with its block's metadata, when Drive has them and
+    /// they are the pair around the block at `executed_at_height`. Drive proves a registered
+    /// transition of a block whatever its result, so the block is the one that executed the
+    /// transition or the one that refused it after its signer paid.
     async fn fetch_state_transition_execution_proof(
         &self,
-        tx_bytes: &[u8],
+        state_transition_hash: &[u8],
         executed_at_height: u64,
         budget: Duration,
     ) -> Option<((Proof, ResponseMetadata), (Proof, ResponseMetadata))> {
         let request = GetStateTransitionExecutionProofRequest {
-            state_transition_hash: hash_single(tx_bytes).to_vec(),
+            state_transition_hash: state_transition_hash.to_vec(),
         };
 
         let mut client = self.drive_client.get_internal_client();
@@ -723,7 +790,7 @@ pub(super) fn wait_response_version(
 
 /// What a wait asked for.
 #[derive(Clone, Copy, Debug)]
-struct WaitOptions {
+struct WaitOptions<'a> {
     /// Response wire version matching the request.
     version: WaitResponseVersion,
     /// A proof of the transition's keys.
@@ -732,6 +799,8 @@ struct WaitOptions {
     request_user_balance: bool,
     /// With a proof, the state before the transition's block too.
     prove_state_before_block: bool,
+    /// Supported codec for already executed split transactions.
+    platform_version: &'a PlatformVersion,
 }
 
 fn error_to_wait_response(
@@ -845,6 +914,7 @@ fn proof_wait_response(
                     )),
                     metadata: Some(metadata),
                     state_before_block,
+                    transaction_receipt: None,
                 },
             )),
         },
@@ -857,6 +927,7 @@ fn proof_wait_response(
                     )),
                     metadata: Some(metadata),
                     state_before_block,
+                    state_after_block: None,
                 },
             )),
         },
@@ -880,6 +951,7 @@ fn owner_balance_wait_response(
                     ),
                     metadata: Some(metadata),
                     state_before_block: None,
+                    transaction_receipt: None,
                 },
             )),
         },
@@ -894,6 +966,7 @@ fn owner_balance_wait_response(
                     ),
                     metadata: Some(metadata),
                     state_before_block: None,
+                    state_after_block: None,
                 },
             )),
         },
@@ -912,6 +985,7 @@ fn metadata_only_wait_response(
                     result: None,
                     metadata: Some(metadata),
                     state_before_block: None,
+                    transaction_receipt: None,
                 },
             )),
         },
@@ -922,6 +996,7 @@ fn metadata_only_wait_response(
                     result: None,
                     metadata: Some(metadata),
                     state_before_block: None,
+                    state_after_block: None,
                 },
             )),
         },
@@ -939,6 +1014,7 @@ fn empty_unproved_wait_response(
                     result: None,
                     metadata: None,
                     state_before_block: None,
+                    transaction_receipt: None,
                 },
             )),
         },
@@ -949,11 +1025,179 @@ fn empty_unproved_wait_response(
                     result: None,
                     metadata: None,
                     state_before_block: None,
+                    state_after_block: None,
                 },
             )),
         },
     };
     body.into()
+}
+
+/// Whether the answer of a wait is one a receipt goes with: every version 1 answer, and a
+/// version 0 answer when the wait asked for a proof and for the state before the block,
+/// where the receipt is what shows the transition is in the block the two proofs are around.
+/// A version 0 wait that did not ask gets none, and costs no block read.
+fn answer_takes_receipt(
+    response: &WaitForStateTransitionResultResponse,
+    options: WaitOptions<'_>,
+    code: u32,
+) -> bool {
+    let reports_error = match &response.version {
+        Some(wait_for_state_transition_result_response::Version::V1(wait)) => {
+            matches!(wait.result, Some(V1Result::Error(_)))
+        }
+        Some(wait_for_state_transition_result_response::Version::V0(wait))
+            if options.prove_state_before_block =>
+        {
+            matches!(wait.result, Some(V0Result::Error(_)))
+        }
+        Some(wait_for_state_transition_result_response::Version::V0(_)) | None => return false,
+    };
+    // A local failure to obtain a state proof is not a paid refusal.
+    code != 0 || !reports_error
+}
+
+/// Put the pair Drive made around the block of a paid refusal beside the error of a version 1
+/// answer: the state before the block, and the state after it in the field a refusal has for
+/// what a success carries as its own proof. Any other answer is left as it is.
+///
+/// Whether the pair stays is decided by [`attach_wait_receipt`], which the caller runs next:
+/// only beside the receipt of the block the two proofs are around.
+fn attach_refusal_state_around_block(
+    response: &mut WaitForStateTransitionResultResponse,
+    before: (Proof, ResponseMetadata),
+    after: (Proof, ResponseMetadata),
+) {
+    let Some(wait_for_state_transition_result_response::Version::V1(wait)) = &mut response.version
+    else {
+        return;
+    };
+    if !matches!(wait.result, Some(V1Result::Error(_))) {
+        return;
+    }
+    wait.state_before_block = Some(StateBeforeBlock {
+        proof: Some(before.0),
+        metadata: Some(before.1),
+    });
+    wait.state_after_block = Some(StateAfterBlock {
+        proof: Some(after.0),
+        metadata: Some(after.1),
+    });
+}
+
+/// Put `receipt` in the answer when it is of the block the answer's proof is of or of an
+/// earlier one, and keep the answer's state before the block only when the receipt is of the
+/// block the two state proofs are around.
+///
+/// A proof of the receipt's own height is the state of the receipt's own block, and names it
+/// ([`check_block_of_state_proof`]): a receipt of another block of that height says the
+/// transition is somewhere the proof is not about, so it is left out, and with it the state
+/// before the block. A proof of a later block names a later block, which says nothing about
+/// the receipt's.
+///
+/// The two state proofs say what one block changed. That it is the block which holds the
+/// transition is shown by the receipt alone, so a pair this node cannot put a receipt beside
+/// is not handed out: there was no time or no block data to build one, or its block is not
+/// the one the two proofs name, which a client would refuse
+/// ([`check_block_of_state_proofs`]). The answer then keeps its proof, which is of the block
+/// that executed the transition.
+///
+/// A paid refusal of a version 1 wait carries the pair as its state before and after the
+/// block ([`attach_refusal_state_around_block`]), and it is held to the same rule: both sides
+/// stay beside a receipt of the block they are around, and both go otherwise, never one
+/// without the other. The receipt of a refusal stays either way: it proves the refusal on its
+/// own, as it did before a refusal had a pair.
+fn attach_wait_receipt(
+    response: &mut WaitForStateTransitionResultResponse,
+    receipt: Option<TransactionReceipt>,
+) {
+    let (proof, metadata, state_before_block, state_after_block, slot) = match &mut response.version
+    {
+        Some(wait_for_state_transition_result_response::Version::V0(wait)) => (
+            match &wait.result {
+                Some(V0Result::Proof(proof)) => Some(proof),
+                _ => None,
+            },
+            wait.metadata.as_ref(),
+            &mut wait.state_before_block,
+            None,
+            &mut wait.transaction_receipt,
+        ),
+        Some(wait_for_state_transition_result_response::Version::V1(wait)) => (
+            match &wait.result {
+                Some(V1Result::Proof(proof)) => Some(proof),
+                _ => None,
+            },
+            wait.metadata.as_ref(),
+            &mut wait.state_before_block,
+            Some(&mut wait.state_after_block),
+            &mut wait.transaction_receipt,
+        ),
+        None => return,
+    };
+
+    let receipt = receipt.filter(|receipt| {
+        let (Some(block), Some(proof), Some(metadata)) =
+            (receipt.block_proof.as_ref(), proof, metadata)
+        else {
+            // No proof to hold the receipt to: a refusal, or success without a proof
+            return true;
+        };
+        let Ok((header, _)) = proof_parts(block) else {
+            return false;
+        };
+        let consistent = if metadata.height == header.height {
+            check_block_of_state_proof(block, proof).is_ok()
+        } else {
+            metadata.height > header.height
+        };
+        if !consistent {
+            tracing::warn!(
+                proof_height = metadata.height,
+                receipt_height = header.height,
+                "Drive's proof is not of the block Tenderdash holds the transition in, nor of a later one; not sending the receipt"
+            );
+        }
+        consistent
+    });
+
+    // The side of the transition's own block: the answer's proof on a success, the state after
+    // the block on a paid refusal, which has no proof of its own
+    let state_after = state_after_block.as_deref().and_then(Option::as_ref);
+    let of_block = proof.or(state_after.and_then(|after| after.proof.as_ref()));
+    if state_before_block.is_some() || state_after.is_some() {
+        let around_receipt = match (
+            receipt.as_ref().and_then(|receipt| receipt.block_proof.as_ref()),
+            of_block,
+            state_before_block
+                .as_ref()
+                .and_then(|before| before.proof.as_ref()),
+        ) {
+            (Some(block), Some(of_block), Some(before)) => {
+                check_block_of_state_proofs(block, of_block, before)
+                    .inspect_err(|error| {
+                        tracing::warn!(
+                            %error,
+                            "Drive's execution proof is not around the block Tenderdash holds the transition in; not using the state before the block"
+                        );
+                    })
+                    .is_ok()
+            }
+            _ => {
+                debug!(
+                    "No receipt for the transition, or one side of the pair around its block is missing; not using either side"
+                );
+                false
+            }
+        };
+        if !around_receipt {
+            *state_before_block = None;
+            if let Some(state_after_block) = state_after_block {
+                *state_after_block = None;
+            }
+        }
+    }
+    *slot = receipt;
 }
 
 /// Convert a transaction lookup into the same input as a subscription event.
@@ -1030,9 +1274,11 @@ fn build_wait_receipt(
 /// deserialized as a state transition.
 fn classify_multi_item_batch(
     state_transition_bytes: &[u8],
+    platform_version: &PlatformVersion,
 ) -> Result<bool, Box<dpp::ProtocolError>> {
-    let transition = StateTransition::deserialize_from_bytes_untrusted(state_transition_bytes)
-        .map_err(Box::new)?;
+    let transition =
+        StateTransition::deserialize_committed_for_proof(state_transition_bytes, platform_version)
+            .map_err(Box::new)?;
     Ok(state_transition_may_have_merged_proof(&transition))
 }
 
@@ -1155,8 +1401,11 @@ fn execution_proof_around_block(
 /// The identity that owns a state transition: the one whose credit balance a
 /// wait that asks for the user's balance reports back. `None` for a transition
 /// without an owner and for bytes that do not decode.
-fn transition_owner_id(state_transition_bytes: &[u8]) -> Option<Identifier> {
-    StateTransition::deserialize_from_bytes_untrusted(state_transition_bytes)
+fn transition_owner_id(
+    state_transition_bytes: &[u8],
+    platform_version: &PlatformVersion,
+) -> Option<Identifier> {
+    StateTransition::deserialize_committed_for_proof(state_transition_bytes, platform_version)
         .ok()?
         .owner_id()
 }
@@ -1217,8 +1466,9 @@ mod tests {
 
     mod drive_calls {
         use super::super::{
-            EXECUTION_PROOF_CALL_TIMEOUT, ExecutionProofRegistration, StateBeforeBlock,
-            WaitOptions, WaitResponseVersion, classify_multi_item_batch,
+            EXECUTION_PROOF_CALL_TIMEOUT, ExecutionProofRegistration, StateAfterBlock,
+            StateBeforeBlock, SuccessWithOwnerBalance, WaitOptions, WaitResponseVersion,
+            classify_multi_item_batch,
         };
         use super::event_wait::{Lookup, LookupTenderdash};
         use crate::clients::drive_client::{DriveChannel, DriveClient};
@@ -1238,6 +1488,7 @@ mod tests {
         use crate::services::streaming_service::StreamingEvent;
         use base64::Engine;
         use base64::prelude::BASE64_STANDARD as STANDARD;
+        use dapi_grpc::Message;
         use dapi_grpc::drive::v0::drive_internal_server::{DriveInternal, DriveInternalServer};
         use dapi_grpc::drive::v0::get_state_transition_execution_proof_response::StateAtBlock;
         use dapi_grpc::drive::v0::{
@@ -1246,6 +1497,9 @@ mod tests {
             RegisterStateTransitionExecutionProofResponse,
             UnregisterStateTransitionExecutionProofRequest,
             UnregisterStateTransitionExecutionProofResponse,
+        };
+        use dapi_grpc::platform::v0::get_identity_balance_response::{
+            GetIdentityBalanceResponseV0, get_identity_balance_response_v0::Result as BalanceResult,
         };
         use dapi_grpc::platform::v0::platform_server::Platform;
         use dapi_grpc::platform::v0::wait_for_state_transition_result_request::{
@@ -1258,21 +1512,29 @@ mod tests {
             wait_for_state_transition_result_response_v1::Result as WaitV1Result,
         };
         use dapi_grpc::platform::v0::{
-            Proof, ResponseMetadata, WaitForStateTransitionResultRequest,
+            GetIdentityBalanceRequest, GetIdentityBalanceResponse, get_identity_balance_request,
+            get_identity_balance_response,
+        };
+        use dapi_grpc::platform::v0::{
+            Proof, ResponseMetadata, TenderdashBlockProof, WaitForStateTransitionResultRequest,
             WaitForStateTransitionResultResponse,
         };
+        use dapi_grpc::tonic::codegen::http::{HeaderMap, HeaderValue, Response as HttpResponse};
         use dapi_grpc::tonic::transport::Server;
         use dapi_grpc::tonic::{Code, Request, Response, Status};
         use dpp::platform_value::platform_value;
         use dpp::serialization::PlatformSerializable;
         use dpp::state_transition::StateTransition;
+        use dpp::state_transition::identity_update_transition::v0::IdentityUpdateTransitionV0;
         use dpp::state_transition::split_form::RawStateTransition;
         use dpp::util::hash::hash_single;
         use dpp::version::{FeatureVersionBounds, PlatformVersion};
         use drive_proof_verifier::block_proof::fixtures::{
-            QUORUM_HASH, QUORUM_TYPE, TestQuorum, sign,
+            QUORUM_HASH, QUORUM_TYPE, TestQuorum, sign, state_proofs_around,
         };
-        use drive_proof_verifier::verify_wait_transaction_receipt;
+        use drive_proof_verifier::{
+            VerifiedTransactionReceipt, verify_wait_inclusion, verify_wait_transaction_receipt,
+        };
         use serde_json::{Value, json};
         use std::future::pending;
         use std::sync::{Arc, Mutex};
@@ -1541,6 +1803,7 @@ mod tests {
                     .build_success_response(
                         TransactionBytes::Present(tx.to_vec()),
                         WaitOptions {
+                            platform_version: PlatformVersion::latest(),
                             version: WaitResponseVersion::V0,
                             prove: true,
                             request_user_balance: false,
@@ -1915,17 +2178,23 @@ mod tests {
                 )),
             });
 
-            let answer_lookup = async {
+            // The lookup is answered once Drive has the registration, and so is every lookup
+            // after it: the refusal of a wait that asked for the state before the block gets
+            // a receipt, which this Tenderdash has no block for
+            let answer_lookups = async {
                 fixture.wait_for_calls(1).await;
-                lookup_gate.notify_one();
+                loop {
+                    lookup_gate.notify_one();
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
             };
             let started = Instant::now();
-            let (answer, ()) = tokio::join!(
-                fixture
+            let answer = tokio::select! {
+                answer = fixture
                     .service
-                    .wait_for_state_transition_result_impl(request),
-                answer_lookup
-            );
+                    .wait_for_state_transition_result_impl(request) => answer,
+                () = answer_lookups => unreachable!("the lookups are answered until the wait ends"),
+            };
             let elapsed = started.elapsed();
             answer.expect("expected an answer");
 
@@ -1938,6 +2207,42 @@ mod tests {
             let calls = fixture.calls();
             let lease = registered_lease(&calls[0]);
             assert_eq!(calls[1], Call::Unregister(vec![15; 32], lease));
+        }
+
+        #[tokio::test]
+        async fn should_register_nothing_with_drive_for_an_event_that_came_before_the_wait() {
+            // The block is finalized already, so the state before it can no longer be proved.
+            // Drive still has the pair when an earlier wait registered the transition
+            let tenderdash = LookupTenderdash::start(Duration::ZERO).await;
+            let mut fixture = Fixture::new(Registration::Take);
+            tenderdash.serve(&mut fixture.service, Duration::from_secs(5));
+            let tx = single_item_batch_bytes();
+            let hash = hash_single(&tx);
+            fixture
+                .service
+                .websocket_client
+                .publish_for_test(TransactionEvent {
+                    hash: hex::encode_upper(hash),
+                    height: EXECUTED_HEIGHT,
+                    result: TransactionResult::Success,
+                    tx: TransactionBytes::Present(tx),
+                });
+
+            fixture
+                .service
+                .wait_for_state_transition_result_impl(wait_v1_request(hash, true, true))
+                .await
+                .expect("expected the event to answer the wait");
+
+            let calls = fixture.calls();
+            assert!(
+                calls.contains(&Call::GetExecutionProof(hash.to_vec())),
+                "{calls:?}"
+            );
+            assert!(
+                !calls.iter().any(|call| matches!(call, Call::Register(..))),
+                "{calls:?}"
+            );
         }
 
         #[tokio::test]
@@ -2163,6 +2468,230 @@ mod tests {
                     },
                 )),
             })
+        }
+
+        fn split_version() -> PlatformVersion {
+            let mut version = PlatformVersion::latest().clone();
+            version.consensus.segregated_witness_active = true;
+            let serialization = &mut version.dpp.state_transition_serialization_versions;
+            serialization.split_form = Some(FeatureVersionBounds {
+                min_version: 0,
+                max_version: 0,
+                default_current_version: 0,
+            });
+            version
+        }
+
+        fn split_tx(multi: bool) -> Vec<u8> {
+            let mut transition = if multi {
+                multi_item_batch()
+            } else {
+                StateTransition::IdentityUpdate(
+                    IdentityUpdateTransitionV0 {
+                        identity_id: [7; 32].into(),
+                        disable_public_keys: vec![2],
+                        ..Default::default()
+                    }
+                    .into(),
+                )
+            };
+            transition.set_signature(vec![7; 65].into());
+            RawStateTransition::split(&transition, None, &split_version())
+                .unwrap()
+                .transaction
+        }
+
+        async fn wait_for_split(
+            fixture: &mut Fixture,
+            tx: &[u8],
+            streamed: bool,
+            version: WaitResponseVersion,
+            prove: bool,
+        ) -> WaitResponseProtoVersion {
+            let hash = hash_single(tx);
+            let lookup = if streamed {
+                Lookup::Missing
+            } else {
+                indexed(tx, EXECUTED_HEIGHT, 0, "")
+            };
+            let tenderdash =
+                LookupTenderdash::answering_in_turn(vec![lookup, Lookup::Missing]).await;
+            tenderdash.serve(&mut fixture.service, Duration::from_secs(5));
+            let request = match version {
+                WaitResponseVersion::V0 => wait_v0_request(hash, prove),
+                WaitResponseVersion::V1 => {
+                    let mut request = wait_v1_request(hash, prove, false);
+                    let Some(WaitRequestVersion::V1(v1)) = request.get_mut().version.as_mut()
+                    else {
+                        unreachable!()
+                    };
+                    v1.request_user_balance = true;
+                    request
+                }
+            };
+            let deliver = async {
+                if streamed {
+                    tenderdash.await_first_lookup().await;
+                    let event = TransactionEvent {
+                        hash: hex::encode_upper(hash),
+                        height: EXECUTED_HEIGHT,
+                        result: TransactionResult::Success,
+                        tx: TransactionBytes::Present(tx.to_vec()),
+                    };
+                    fixture
+                        .service
+                        .subscriber_manager
+                        .notify(StreamingEvent::PlatformTx { event })
+                        .await;
+                }
+            };
+            // Use the same split rules for constructing the transaction and reading it.
+            let version = split_version();
+            let (answer, ()) =
+                tokio::join!(fixture.service.wait_for_result(request, &version), deliver);
+            answer.unwrap().into_inner().version.unwrap()
+        }
+
+        #[tokio::test]
+        async fn should_prove_committed_split_v0() {
+            for streamed in [false, true] {
+                let mut fixture = Fixture::new(Registration::Take);
+                let tx = split_tx(false);
+                let WaitResponseProtoVersion::V0(wait) =
+                    wait_for_split(&mut fixture, &tx, streamed, WaitResponseVersion::V0, true)
+                        .await
+                else {
+                    panic!("expected V0")
+                };
+                assert_eq!(
+                    wait.result,
+                    Some(WaitResult::Proof(proof_of(CURRENT_HEIGHT)))
+                );
+                assert_eq!(wait.metadata, Some(metadata_at(CURRENT_HEIGHT)));
+                assert_eq!(fixture.calls(), vec![Call::GetProofs(tx)]);
+
+                let WaitResponseProtoVersion::V0(wait) = wait_for_split(
+                    &mut fixture,
+                    &split_tx(true),
+                    streamed,
+                    WaitResponseVersion::V0,
+                    true,
+                )
+                .await
+                else {
+                    panic!("expected V0")
+                };
+                assert!(
+                    matches!(wait.result, Some(WaitResult::Error(err)) if err.code == Code::FailedPrecondition as u32)
+                );
+                assert_eq!(fixture.calls().len(), 1);
+            }
+        }
+
+        #[tokio::test]
+        async fn should_prove_committed_split_v1() {
+            for streamed in [false, true] {
+                for multi in [false, true] {
+                    let mut fixture = Fixture::new(Registration::Take);
+                    let tx = split_tx(multi);
+                    let WaitResponseProtoVersion::V1(wait) =
+                        wait_for_split(&mut fixture, &tx, streamed, WaitResponseVersion::V1, true)
+                            .await
+                    else {
+                        panic!("expected V1")
+                    };
+                    assert_eq!(
+                        wait.result,
+                        Some(WaitV1Result::Proof(proof_of(CURRENT_HEIGHT)))
+                    );
+                    assert_eq!(wait.metadata, Some(metadata_at(CURRENT_HEIGHT)));
+                    assert_eq!(fixture.calls(), vec![Call::GetProofs(tx)]);
+                }
+            }
+        }
+
+        // The balance RPC is on Drive's public Platform service, outside DriveInternal.
+        fn balance_fixture() -> Fixture {
+            let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+            let server = tokio::spawn(async move {
+                let mut connection = h2::server::handshake(server_io).await.unwrap();
+                while let Some(request) = connection.accept().await {
+                    let (request, mut response) = request.unwrap();
+                    assert!(request.uri().path().ends_with("/getIdentityBalance"));
+                    let mut body = request.into_body();
+                    tokio::spawn(async move {
+                        let mut bytes = Vec::new();
+                        while let Some(data) = body.data().await {
+                            bytes.extend_from_slice(&data.unwrap());
+                        }
+                        let request = GetIdentityBalanceRequest::decode(&bytes[5..]).unwrap();
+                        let Some(get_identity_balance_request::Version::V0(request)) =
+                            request.version
+                        else {
+                            panic!("expected V0 balance request")
+                        };
+                        assert_eq!(request.id, vec![7; 32]);
+                        assert!(!request.prove);
+                        let reply = GetIdentityBalanceResponse {
+                            version: Some(get_identity_balance_response::Version::V0(
+                                GetIdentityBalanceResponseV0 {
+                                    result: Some(BalanceResult::Balance(123)),
+                                    metadata: Some(metadata_at(CURRENT_HEIGHT)),
+                                },
+                            )),
+                        };
+                        let headers = HttpResponse::builder()
+                            .header("content-type", "application/grpc")
+                            .body(())
+                            .unwrap();
+                        let mut stream = response.send_response(headers, false).unwrap();
+                        let mut frame = vec![0];
+                        frame.extend_from_slice(&(reply.encoded_len() as u32).to_be_bytes());
+                        reply.encode(&mut frame).unwrap();
+                        stream.send_data(frame.into(), false).unwrap();
+                        let mut trailers = HeaderMap::new();
+                        trailers.insert("grpc-status", HeaderValue::from_static("0"));
+                        stream.send_trailers(trailers).unwrap();
+                    });
+                }
+            });
+            let traced: DriveChannel = ServiceBuilder::new()
+                .layer(TraceLayer::new_for_http())
+                .service(channel(client_io, "http://drive.in-memory"));
+            Fixture {
+                service: PlatformServiceImpl::with_test_drive(DriveClient::from_test_channel(
+                    traced,
+                )),
+                calls: Default::default(),
+                server,
+            }
+        }
+
+        #[tokio::test]
+        async fn should_return_the_committed_split_owner_balance_and_metadata() {
+            for streamed in [false, true] {
+                for multi in [false, true] {
+                    let mut fixture = balance_fixture();
+                    let WaitResponseProtoVersion::V1(wait) = wait_for_split(
+                        &mut fixture,
+                        &split_tx(multi),
+                        streamed,
+                        WaitResponseVersion::V1,
+                        false,
+                    )
+                    .await
+                    else {
+                        panic!("expected V1")
+                    };
+                    assert_eq!(wait.metadata, Some(metadata_at(CURRENT_HEIGHT)));
+                    assert_eq!(
+                        wait.result,
+                        Some(WaitV1Result::SuccessWithOwnerBalance(
+                            SuccessWithOwnerBalance { owner_balance: 123 }
+                        ))
+                    );
+                }
+            }
         }
 
         #[tokio::test]
@@ -2831,7 +3360,6 @@ mod tests {
             let multi_bytes = multi_item_batch_bytes();
             let multi_b64 = base64::prelude::BASE64_STANDARD.encode(&multi_bytes);
             let single_bytes = single_item_batch_bytes();
-            let single_b64 = base64::prelude::BASE64_STANDARD.encode(&single_bytes);
 
             // 1. V0 wait on a multi-item batch with prove=true returns an explicit
             // upgrade error asking for V1 and never calls Drive's prover.
@@ -2873,13 +3401,56 @@ mod tests {
                 );
             }
 
-            // 2. V1 wait on a multi-item batch returns `proof` and never
-            // `state_before_block`, even when `prove_state_before_block` is true.
+            // 2. V1 wait on a multi-item batch that asks for the state before the
+            // block returns the pair Drive made: `proof` of the block that executed
+            // the batch and `state_before_block` of the one before it.
+            {
+                let block = receipt_block(&multi_bytes, 0);
+                let drive_pair = pair_around(&block);
+                let mut fixture = Fixture::with_execution_proof(drive_pair.clone());
+                let _tenderdash = serve_receipt(
+                    &mut fixture,
+                    indexed(&multi_bytes, EXECUTED_HEIGHT, 0, ""),
+                    Lookup::Batch(block),
+                )
+                .await;
+                let response = fixture
+                    .service
+                    .wait_for_state_transition_result_impl(wait_v1_request(
+                        hash_single(&multi_bytes),
+                        true,
+                        true,
+                    ))
+                    .await
+                    .expect("V1 multi-item wait response");
+                let Some(WaitResponseProtoVersion::V1(v1)) = response.into_inner().version else {
+                    panic!("expected V1 response");
+                };
+                let (before, after) = sides(&drive_pair);
+                assert_eq!(v1.result, Some(WaitV1Result::Proof(after)));
+                assert_eq!(v1.metadata, Some(metadata_at(10)));
+                assert_eq!(v1.state_before_block, Some(before));
+                assert!(v1.transaction_receipt.is_some());
+                let calls = fixture.calls();
+                assert!(
+                    calls.contains(&Call::GetExecutionProof(hash_single(&multi_bytes).to_vec())),
+                    "expected GetExecutionProof call: {calls:?}"
+                );
+                assert!(
+                    !calls.iter().any(|call| matches!(call, Call::GetProofs(_))),
+                    "the pair holds the proof, so none of current state is asked for: {calls:?}"
+                );
+            }
+
+            // 2a. Without the flag, or when Drive made no pair, the V1 wait answers a
+            // multi-item batch with a proof of current state and no state before it.
+            for (hash, ask, drive_has_the_pair) in
+                [([25u8; 32], false, true), ([26u8; 32], true, false)]
             {
                 let tenderdash =
                     LookupTenderdash::answering_in_turn(vec![super::event_wait::Lookup::Found(
                         json!({
-                            "hash": "22",
+                            "hash": hex::encode(hash),
                             "height": "10",
                             "index": 0,
                             "tx_result": { "code": 0, "data": "", "info": "", "log": "" },
@@ -2887,11 +3458,15 @@ mod tests {
                         }),
                     )])
                     .await;
-                let mut fixture = Fixture::with_execution_proof(pair(9, 10));
+                let mut fixture = if drive_has_the_pair {
+                    Fixture::with_execution_proof(pair(9, 10))
+                } else {
+                    Fixture::new(Registration::Take)
+                };
                 tenderdash.serve(&mut fixture.service, Duration::from_secs(5));
                 let response = fixture
                     .service
-                    .wait_for_state_transition_result_impl(wait_v1_request([22; 32], true, true))
+                    .wait_for_state_transition_result_impl(wait_v1_request(hash, true, ask))
                     .await
                     .expect("V1 multi-item wait response");
                 let Some(WaitResponseProtoVersion::V1(v1)) = response.into_inner().version else {
@@ -2904,48 +3479,88 @@ mod tests {
                 assert_eq!(v1.metadata, Some(metadata_at(CURRENT_HEIGHT)));
                 assert_eq!(v1.state_before_block, None);
                 let calls = fixture.calls();
-                assert!(calls.contains(&Call::GetProofs(multi_bytes)));
-                assert!(
-                    !calls
+                assert!(calls.contains(&Call::GetProofs(multi_bytes.clone())));
+                assert_eq!(
+                    calls
                         .iter()
                         .any(|call| matches!(call, Call::GetExecutionProof(_))),
-                    "multi-item batch must not query execution proof pair: {calls:?}"
+                    ask,
+                    "the pair is asked for only when the wait asks for it: {calls:?}"
+                );
+            }
+
+            // 2b. A V0 wait for a multi-item batch is refused whether or not it asks
+            // for the state before the block: the pair of one travels on V1 only.
+            {
+                let tenderdash =
+                    LookupTenderdash::answering_in_turn(vec![super::event_wait::Lookup::Found(
+                        json!({
+                            "hash": "27",
+                            "height": "10",
+                            "index": 0,
+                            "tx_result": { "code": 0, "data": "", "info": "", "log": "" },
+                            "tx": multi_b64,
+                        }),
+                    )])
+                    .await;
+                let mut fixture = Fixture::with_execution_proof(pair(9, 10));
+                tenderdash.serve(&mut fixture.service, Duration::from_secs(5));
+                let mut request = wait_v0_request([27; 32], true);
+                let Some(WaitRequestVersion::V0(v0)) = &mut request.get_mut().version else {
+                    unreachable!()
+                };
+                v0.prove_state_before_block = true;
+                let response = fixture
+                    .service
+                    .wait_for_state_transition_result_impl(request)
+                    .await
+                    .expect("V0 wait response");
+                let Some(WaitResponseProtoVersion::V0(v0)) = response.into_inner().version else {
+                    panic!("expected V0 response");
+                };
+                let Some(WaitResult::Error(err)) = &v0.result else {
+                    panic!("expected V0 Error asking for V1, got {:?}", v0.result);
+                };
+                assert_eq!(err.code, Code::FailedPrecondition as u32);
+                assert_eq!(v0.state_before_block, None);
+                let calls = fixture.calls();
+                assert!(
+                    !calls.iter().any(|call| matches!(
+                        call,
+                        Call::GetExecutionProof(_) | Call::GetProofs(_)
+                    )),
+                    "a refused V0 wait asks Drive for no proof: {calls:?}"
                 );
             }
 
             // 3. V1 wait on a single-item transition returns `proof` (and
             // `state_before_block` when requested), matching V0.
             {
-                let tenderdash =
-                    LookupTenderdash::answering_in_turn(vec![super::event_wait::Lookup::Found(
-                        json!({
-                            "hash": "23",
-                            "height": "10",
-                            "index": 0,
-                            "tx_result": { "code": 0, "data": "", "info": "", "log": "" },
-                            "tx": single_b64,
-                        }),
-                    )])
-                    .await;
-                let mut fixture = Fixture::with_execution_proof(pair(9, 10));
-                tenderdash.serve(&mut fixture.service, Duration::from_secs(5));
+                let block = receipt_block(&single_bytes, 0);
+                let drive_pair = pair_around(&block);
+                let mut fixture = Fixture::with_execution_proof(drive_pair.clone());
+                let _tenderdash = serve_receipt(
+                    &mut fixture,
+                    indexed(&single_bytes, EXECUTED_HEIGHT, 0, ""),
+                    Lookup::Batch(block),
+                )
+                .await;
                 let response = fixture
                     .service
-                    .wait_for_state_transition_result_impl(wait_v1_request([23; 32], true, true))
+                    .wait_for_state_transition_result_impl(wait_v1_request(
+                        hash_single(&single_bytes),
+                        true,
+                        true,
+                    ))
                     .await
                     .expect("V1 single-item wait response");
                 let Some(WaitResponseProtoVersion::V1(v1)) = response.into_inner().version else {
                     panic!("expected V1 response");
                 };
-                assert_eq!(v1.result, Some(WaitV1Result::Proof(proof_of(10))));
+                let (before, after) = sides(&drive_pair);
+                assert_eq!(v1.result, Some(WaitV1Result::Proof(after)));
                 assert_eq!(v1.metadata, Some(metadata_at(10)));
-                assert_eq!(
-                    v1.state_before_block,
-                    Some(StateBeforeBlock {
-                        proof: Some(proof_of(9)),
-                        metadata: Some(metadata_at(9)),
-                    })
-                );
+                assert_eq!(v1.state_before_block, Some(before));
                 let calls = fixture.calls();
                 assert!(
                     calls.contains(&Call::GetExecutionProof(
@@ -2995,16 +3610,17 @@ mod tests {
             .expect("serialize V0 two-item batch");
 
             assert!(
-                !classify_multi_item_batch(&v0_two_item).expect("classify V0 two-item batch"),
+                !classify_multi_item_batch(&v0_two_item, PlatformVersion::latest())
+                    .expect("classify V0 two-item batch"),
                 "V0 batch with 2 items must not be classified as a Drive merged multi-item batch"
             );
             assert!(
-                classify_multi_item_batch(&multi_item_batch_bytes())
+                classify_multi_item_batch(&multi_item_batch_bytes(), PlatformVersion::latest())
                     .expect("classify V1 two-item batch"),
                 "V1 batch with 2 items must be classified as multi-item"
             );
             assert!(
-                !classify_multi_item_batch(&single_item_batch_bytes())
+                !classify_multi_item_batch(&single_item_batch_bytes(), PlatformVersion::latest())
                     .expect("classify V1 single-item batch"),
                 "V1 batch with 1 item must not be classified as multi-item"
             );
@@ -3076,6 +3692,516 @@ mod tests {
             .await;
             tenderdash.serve(&mut fixture.service, Duration::from_secs(5));
             tenderdash
+        }
+
+        /// The block `receipt_block` serves, as the proof a receipt carries of it.
+        fn block_proof_of(block: &Value) -> TenderdashBlockProof {
+            signed_block_proof(
+                EXECUTED_HEIGHT,
+                serde_json::from_value(block["commit"].clone()).unwrap(),
+                QUORUM_TYPE,
+            )
+            .unwrap()
+        }
+
+        /// The pair Drive makes around the block `receipt_block` serves: the state the block
+        /// left, signed under that block's id, and the state the block before it left,
+        /// signed under the id the block's header follows.
+        fn pair_around(block: &Value) -> GetStateTransitionExecutionProofResponse {
+            let (before, after) = state_proofs_around(&block_proof_of(block));
+            let mut pair = pair(EXECUTED_HEIGHT - 1, EXECUTED_HEIGHT);
+            let side = |side: &mut Option<StateAtBlock>, named: Proof| {
+                side.as_mut().unwrap().proof.as_mut().unwrap().block_id_hash = named.block_id_hash;
+            };
+            side(&mut pair.before, before);
+            side(&mut pair.after, after);
+            pair
+        }
+
+        /// The two sides of Drive's pair as a wait answers with them.
+        fn sides(pair: &GetStateTransitionExecutionProofResponse) -> (StateBeforeBlock, Proof) {
+            let before = pair.before.clone().unwrap();
+            (
+                StateBeforeBlock {
+                    proof: before.proof,
+                    metadata: before.metadata,
+                },
+                pair.after.clone().unwrap().proof.unwrap(),
+            )
+        }
+
+        fn wait_v0_pair_request(hash: [u8; 32]) -> Request<WaitForStateTransitionResultRequest> {
+            let mut request = wait_v0_request(hash, true);
+            let Some(WaitRequestVersion::V0(v0)) = &mut request.get_mut().version else {
+                unreachable!()
+            };
+            v0.prove_state_before_block = true;
+            request
+        }
+
+        /// What a client checks: the receipt against the bytes it sent, beside the pair.
+        fn verified_inclusion(
+            tx: &[u8],
+            response: &WaitForStateTransitionResultResponse,
+        ) -> VerifiedTransactionReceipt {
+            verify_wait_inclusion(tx, response, &TestQuorum::new())
+                .expect("a client accepts the answer")
+                .expect("the answer proves the transition's inclusion")
+        }
+
+        #[tokio::test]
+        async fn should_prove_inclusion_on_a_version_0_answer_that_carries_the_state_before_the_block()
+         {
+            let tx = single_item_batch_bytes();
+            let block = receipt_block(&tx, 0);
+            let drive_pair = pair_around(&block);
+            let mut fixture = Fixture::with_execution_proof(drive_pair.clone());
+            let tenderdash = serve_receipt(
+                &mut fixture,
+                indexed(&tx, EXECUTED_HEIGHT, 0, ""),
+                Lookup::Batch(block.clone()),
+            )
+            .await;
+
+            let response = fixture
+                .service
+                .wait_for_state_transition_result_impl(wait_v0_pair_request(hash_single(&tx)))
+                .await
+                .unwrap()
+                .into_inner();
+
+            let Some(WaitResponseProtoVersion::V0(wait)) = &response.version else {
+                unreachable!()
+            };
+            let (before, after) = sides(&drive_pair);
+            assert_eq!(wait.result, Some(WaitResult::Proof(after)));
+            assert_eq!(wait.metadata, Some(metadata_at(EXECUTED_HEIGHT)));
+            assert_eq!(wait.state_before_block, Some(before));
+            // The header, the block id and the two paths, and none of the block's
+            // transactions
+            let receipt = wait.transaction_receipt.as_ref().unwrap();
+            assert_eq!(receipt.block_proof, {
+                let mut proof = block_proof_of(&block);
+                proof.quorum_hash = QUORUM_HASH.to_vec();
+                sign(&mut proof);
+                Some(proof)
+            });
+            let paths = receipt.transaction_proof.as_ref().unwrap();
+            assert_eq!((paths.index, paths.total), (1, 2));
+            assert_eq!(paths.transaction_path.len(), 1);
+            assert_eq!(paths.result_path.len(), 1);
+            assert!(receipt.encoded_len() < 1024, "{}", receipt.encoded_len());
+
+            let verified = verified_inclusion(&tx, &response);
+            assert_eq!(verified.height, EXECUTED_HEIGHT);
+            assert_eq!((verified.code, verified.gas_used), (0, 456));
+            // The transaction lookup, the quorum type and the block
+            assert_eq!(tenderdash.lookups(), 3);
+        }
+
+        #[tokio::test]
+        async fn should_prove_the_code_of_a_paid_refusal_on_a_version_0_answer_that_asked_for_the_state_before_the_block()
+         {
+            let tx = single_item_batch_bytes();
+            let code = 40001;
+            let mut fixture = Fixture::new(Registration::Take);
+            let _tenderdash = serve_receipt(
+                &mut fixture,
+                indexed(&tx, EXECUTED_HEIGHT, code, ""),
+                Lookup::Batch(receipt_block(&tx, code)),
+            )
+            .await;
+
+            let response = fixture
+                .service
+                .wait_for_state_transition_result_impl(wait_v0_pair_request(hash_single(&tx)))
+                .await
+                .unwrap()
+                .into_inner();
+
+            let Some(WaitResponseProtoVersion::V0(wait)) = &response.version else {
+                unreachable!()
+            };
+            assert!(matches!(&wait.result, Some(WaitResult::Error(error)) if error.code == code));
+            assert_eq!(wait.state_before_block, None);
+            assert_eq!(verified_inclusion(&tx, &response).code, code);
+        }
+
+        /// A node that has the pair and cannot put the receipt of its block beside it hands
+        /// out the proof of that block alone, on either version.
+        #[tokio::test]
+        async fn should_not_hand_out_the_state_before_the_block_without_the_receipt_of_that_block()
+        {
+            let tx = single_item_batch_bytes();
+            let block = receipt_block(&tx, 0);
+            let drive_pair = pair_around(&block);
+            let (_, after) = sides(&drive_pair);
+            // Drive's pair is around another block than the one Tenderdash holds the
+            // transition in: the receipt is not of the block the proof is of, so it is left
+            // out too
+            let mut another = drive_pair.clone();
+            let after_side = another.after.as_mut().unwrap().proof.as_mut().unwrap();
+            after_side.block_id_hash[0] ^= 1;
+            let (_, another_after) = sides(&another);
+            // Drive's proof is of Tenderdash's block, and its state before the block is not of
+            // the block that block follows: the receipt stays, beside the proof of its block
+            let mut another_before = drive_pair.clone();
+            let before_side = another_before
+                .before
+                .as_mut()
+                .unwrap()
+                .proof
+                .as_mut()
+                .unwrap();
+            before_side.block_id_hash[0] ^= 1;
+
+            for v1 in [false, true] {
+                for (pair, batch, expected, receipt) in [
+                    // No block data
+                    (&drive_pair, Lookup::Batch(json!({})), &after, false),
+                    (
+                        &another,
+                        Lookup::Batch(block.clone()),
+                        &another_after,
+                        false,
+                    ),
+                    (&another_before, Lookup::Batch(block.clone()), &after, true),
+                ] {
+                    let mut fixture = Fixture::with_execution_proof(pair.clone());
+                    let _tenderdash =
+                        serve_receipt(&mut fixture, indexed(&tx, EXECUTED_HEIGHT, 0, ""), batch)
+                            .await;
+                    let hash = hash_single(&tx);
+                    let request = if v1 {
+                        wait_v1_request(hash, true, true)
+                    } else {
+                        wait_v0_pair_request(hash)
+                    };
+
+                    let response = fixture
+                        .service
+                        .wait_for_state_transition_result_impl(request)
+                        .await
+                        .unwrap()
+                        .into_inner();
+
+                    let (proof, metadata, state_before_block, has_receipt) = match &response.version
+                    {
+                        Some(WaitResponseProtoVersion::V0(wait)) => (
+                            match &wait.result {
+                                Some(WaitResult::Proof(proof)) => proof,
+                                other => panic!("expected a proof, got {other:?}"),
+                            },
+                            &wait.metadata,
+                            &wait.state_before_block,
+                            wait.transaction_receipt.is_some(),
+                        ),
+                        Some(WaitResponseProtoVersion::V1(wait)) => (
+                            match &wait.result {
+                                Some(WaitV1Result::Proof(proof)) => proof,
+                                other => panic!("expected a proof, got {other:?}"),
+                            },
+                            &wait.metadata,
+                            &wait.state_before_block,
+                            wait.transaction_receipt.is_some(),
+                        ),
+                        None => unreachable!(),
+                    };
+                    // Still the proof of the block that executed the transition
+                    assert_eq!(proof, expected);
+                    assert_eq!(metadata, &Some(metadata_at(EXECUTED_HEIGHT)));
+                    assert_eq!(state_before_block, &None);
+                    assert_eq!(has_receipt, receipt);
+                    // What is left is an answer a client accepts
+                    assert_eq!(
+                        verify_wait_inclusion(&tx, &response, &TestQuorum::new())
+                            .unwrap()
+                            .is_some(),
+                        receipt
+                    );
+                }
+            }
+        }
+
+        /// The two sides of Drive's pair as a wait answers a paid refusal with them: the
+        /// state after the block in the field of its own, since the answer's result is the
+        /// error.
+        fn refusal_sides(
+            pair: &GetStateTransitionExecutionProofResponse,
+        ) -> (StateBeforeBlock, StateAfterBlock) {
+            let (before, _) = sides(pair);
+            let after = pair.after.clone().unwrap();
+            (
+                before,
+                StateAfterBlock {
+                    proof: after.proof,
+                    metadata: after.metadata,
+                },
+            )
+        }
+
+        /// The event Tenderdash sends of `hash` in the block at [`EXECUTED_HEIGHT`], refused
+        /// with `code` after its signer paid. It carries no transaction bytes: a refusal's
+        /// pair is looked up by the hash the wait asked for.
+        fn refusal_event(hash: [u8; 32], code: u32) -> TransactionEvent {
+            TransactionEvent {
+                hash: hex::encode_upper(hash),
+                height: EXECUTED_HEIGHT,
+                result: TransactionResult::Error {
+                    code,
+                    info: String::new(),
+                    data: None,
+                },
+                tx: TransactionBytes::Missing,
+            }
+        }
+
+        /// A version 1 wait for a paid refusal that asked for the state before the block
+        /// answers with the error, the receipt, and both sides of the pair Drive proved
+        /// around the refusal's block, whether the refusal is found indexed or arrives as an
+        /// event.
+        #[tokio::test]
+        async fn should_answer_a_paid_refusal_with_both_sides_of_the_pair_beside_its_receipt() {
+            let tx = single_item_batch_bytes();
+            let hash = hash_single(&tx);
+            let code = 40001;
+            let block = receipt_block(&tx, code);
+            let drive_pair = pair_around(&block);
+            let (before, after) = refusal_sides(&drive_pair);
+
+            for streamed in [false, true] {
+                let mut fixture = Fixture::with_execution_proof(drive_pair.clone());
+                let lookup = if streamed {
+                    Lookup::Missing
+                } else {
+                    indexed(&tx, EXECUTED_HEIGHT, code, "")
+                };
+                let tenderdash =
+                    serve_receipt(&mut fixture, lookup, Lookup::Batch(block.clone())).await;
+                let deliver = async {
+                    if streamed {
+                        tenderdash.await_first_lookup().await;
+                        fixture
+                            .service
+                            .subscriber_manager
+                            .notify(StreamingEvent::PlatformTx {
+                                event: refusal_event(hash, code),
+                            })
+                            .await;
+                    }
+                };
+
+                let (response, ()) = tokio::join!(
+                    fixture
+                        .service
+                        .wait_for_state_transition_result_impl(wait_v1_request(hash, true, true)),
+                    deliver
+                );
+                let response = response.unwrap().into_inner();
+
+                let Some(WaitResponseProtoVersion::V1(wait)) = &response.version else {
+                    unreachable!()
+                };
+                // The refusal as it always was: the error, no proof and no metadata of its own
+                assert!(
+                    matches!(&wait.result, Some(WaitV1Result::Error(error)) if error.code == code)
+                );
+                assert_eq!(wait.metadata, None);
+                // And both sides of the pair around its block
+                assert_eq!(wait.state_before_block, Some(before.clone()));
+                assert_eq!(wait.state_after_block, Some(after.clone()));
+                assert_eq!(
+                    after.metadata.as_ref().map(|metadata| metadata.height),
+                    Some(EXECUTED_HEIGHT)
+                );
+
+                // A client accepts the receipt beside the pair: its block is the one between
+                // the two proofs, and it proves the code of the refusal
+                let verified = verified_inclusion(&tx, &response);
+                assert_eq!(verified.height, EXECUTED_HEIGHT);
+                assert_eq!((verified.code, verified.gas_used), (code, 456));
+
+                // Drive was asked for the pair by the hash the wait named, and for no proof
+                // of current state: a refusal has none
+                let calls = fixture.calls();
+                assert!(
+                    calls.contains(&Call::GetExecutionProof(hash.to_vec())),
+                    "{calls:?}"
+                );
+                assert!(
+                    !calls.iter().any(|call| matches!(call, Call::GetProofs(_))),
+                    "{calls:?}"
+                );
+            }
+        }
+
+        /// A node that has the pair of a refusal and cannot put the receipt of its block
+        /// beside it hands out neither side: the refusal is answered as one without a pair.
+        #[tokio::test]
+        async fn should_not_hand_out_either_side_of_the_pair_of_a_refusal_without_the_receipt_of_that_block()
+         {
+            let tx = single_item_batch_bytes();
+            let hash = hash_single(&tx);
+            let code = 40001;
+            let block = receipt_block(&tx, code);
+            let drive_pair = pair_around(&block);
+            // Drive's pair is around another block than the one Tenderdash holds the
+            // transition in
+            let mut another = drive_pair.clone();
+            let after_side = another.after.as_mut().unwrap().proof.as_mut().unwrap();
+            after_side.block_id_hash[0] ^= 1;
+            // Drive's state after the block is of Tenderdash's block, and its state before
+            // the block is not of the block that block follows
+            let mut another_before = drive_pair.clone();
+            let before_side = another_before
+                .before
+                .as_mut()
+                .unwrap()
+                .proof
+                .as_mut()
+                .unwrap();
+            before_side.block_id_hash[0] ^= 1;
+            // Drive has one side only
+            let mut one_side = drive_pair.clone();
+            one_side.after = None;
+
+            for (case, pair, batch, receipt, asked_drive) in [
+                // No block data: without a receipt Drive is not even asked for the pair
+                (
+                    "no block data",
+                    &drive_pair,
+                    Lookup::Batch(json!({})),
+                    false,
+                    false,
+                ),
+                (
+                    "a pair around another block",
+                    &another,
+                    Lookup::Batch(block.clone()),
+                    true,
+                    true,
+                ),
+                (
+                    "a state before another block",
+                    &another_before,
+                    Lookup::Batch(block.clone()),
+                    true,
+                    true,
+                ),
+                (
+                    "one side of a pair",
+                    &one_side,
+                    Lookup::Batch(block.clone()),
+                    true,
+                    true,
+                ),
+            ] {
+                let mut fixture = Fixture::with_execution_proof(pair.clone());
+                let _tenderdash =
+                    serve_receipt(&mut fixture, indexed(&tx, EXECUTED_HEIGHT, code, ""), batch)
+                        .await;
+
+                let response = fixture
+                    .service
+                    .wait_for_state_transition_result_impl(wait_v1_request(hash, true, true))
+                    .await
+                    .unwrap()
+                    .into_inner();
+
+                let Some(WaitResponseProtoVersion::V1(wait)) = &response.version else {
+                    unreachable!()
+                };
+                assert!(
+                    matches!(&wait.result, Some(WaitV1Result::Error(error)) if error.code == code),
+                    "{case}"
+                );
+                // Neither side, never one without the other
+                assert_eq!(wait.state_before_block, None, "{case}");
+                assert_eq!(wait.state_after_block, None, "{case}");
+                // The receipt of a refusal stands on its own, when there is one
+                assert_eq!(wait.transaction_receipt.is_some(), receipt, "{case}");
+                assert_eq!(
+                    fixture
+                        .calls()
+                        .contains(&Call::GetExecutionProof(hash.to_vec())),
+                    asked_drive,
+                    "{case}"
+                );
+                // What is left is an answer a client accepts
+                assert_eq!(
+                    verify_wait_inclusion(&tx, &response, &TestQuorum::new())
+                        .unwrap()
+                        .map(|verified| verified.code),
+                    receipt.then_some(code),
+                    "{case}"
+                );
+            }
+        }
+
+        /// A refusal is answered as before for a wait that did not ask for the state before
+        /// the block, and for a version 0 wait, whose answer has no place for the state after
+        /// it: Drive is not asked for the pair.
+        #[tokio::test]
+        async fn should_not_look_up_the_pair_of_a_refusal_for_a_wait_that_did_not_ask_or_a_version_0_wait()
+         {
+            let tx = single_item_batch_bytes();
+            let hash = hash_single(&tx);
+            let code = 40001;
+            let block = receipt_block(&tx, code);
+
+            for (case, request) in [
+                (
+                    "no state before the block",
+                    wait_v1_request(hash, true, false),
+                ),
+                ("no proof", wait_v1_request(hash, false, true)),
+                ("version 0", wait_v0_pair_request(hash)),
+            ] {
+                let mut fixture = Fixture::with_execution_proof(pair_around(&block));
+                let _tenderdash = serve_receipt(
+                    &mut fixture,
+                    indexed(&tx, EXECUTED_HEIGHT, code, ""),
+                    Lookup::Batch(block.clone()),
+                )
+                .await;
+
+                let response = fixture
+                    .service
+                    .wait_for_state_transition_result_impl(request)
+                    .await
+                    .unwrap()
+                    .into_inner();
+
+                let (state_before_block, state_after_block) = match &response.version {
+                    Some(WaitResponseProtoVersion::V0(wait)) => {
+                        assert!(
+                            matches!(&wait.result, Some(WaitResult::Error(error)) if error.code == code),
+                            "{case}"
+                        );
+                        (&wait.state_before_block, &None)
+                    }
+                    Some(WaitResponseProtoVersion::V1(wait)) => {
+                        assert!(
+                            matches!(&wait.result, Some(WaitV1Result::Error(error)) if error.code == code),
+                            "{case}"
+                        );
+                        (&wait.state_before_block, &wait.state_after_block)
+                    }
+                    None => unreachable!(),
+                };
+                assert_eq!(state_before_block, &None, "{case}");
+                assert_eq!(state_after_block, &None, "{case}");
+                assert!(
+                    !fixture
+                        .calls()
+                        .iter()
+                        .any(|call| matches!(call, Call::GetExecutionProof(_))),
+                    "{case}: {:?}",
+                    fixture.calls()
+                );
+                // The receipt proves the refusal, as it did
+                assert_eq!(verified_inclusion(&tx, &response).code, code, "{case}");
+            }
         }
 
         #[tokio::test]
@@ -3242,14 +4368,7 @@ mod tests {
 
         #[tokio::test]
         async fn should_prove_the_split_form_transaction_leaf_without_a_state_proof() {
-            // Enable the split codec only for constructing the fixture.
-            let mut version = PlatformVersion::latest().clone();
-            let serialization = &mut version.dpp.state_transition_serialization_versions;
-            serialization.split_form = Some(FeatureVersionBounds {
-                min_version: 0,
-                max_version: 0,
-                default_current_version: 0,
-            });
+            let version = split_version();
             let mut transition = multi_item_batch();
             transition.set_signature(vec![7; 65].into());
             let raw = RawStateTransition::split(&transition, None, &version).unwrap();
@@ -3438,14 +4557,16 @@ mod tests {
         #[tokio::test]
         async fn should_return_every_proof_in_the_one_proof_field() {
             let multi_bytes = multi_item_batch_bytes();
-            let hash = [24u8; 32];
+            let hash = hash_single(&multi_bytes);
 
             // Streamed path: V1 wait on a multi-item batch returns `WaitV1Result::Proof`
-            // without `state_before_block` and without querying `GetExecutionProof`,
-            // even when `prove_state_before_block` is true.
-            let tenderdash = LookupTenderdash::start(Duration::ZERO).await;
-            let mut fixture = Fixture::with_execution_proof(pair(9, 10));
-            tenderdash.serve(&mut fixture.service, Duration::from_secs(5));
+            // of the block that executed it, with the `state_before_block` Drive made
+            // for it, when `prove_state_before_block` is true.
+            let block = receipt_block(&multi_bytes, 0);
+            let drive_pair = pair_around(&block);
+            let mut fixture = Fixture::with_execution_proof(drive_pair.clone());
+            let tenderdash =
+                serve_receipt(&mut fixture, Lookup::Missing, Lookup::Batch(block)).await;
             let event = TransactionEvent {
                 hash: hex::encode_upper(hash),
                 height: 10,
@@ -3453,6 +4574,7 @@ mod tests {
                 tx: TransactionBytes::Present(multi_bytes.clone()),
             };
             let deliver = async {
+                tenderdash.await_first_lookup().await;
                 tokio::time::sleep(Duration::from_millis(20)).await;
                 fixture
                     .service
@@ -3473,19 +4595,18 @@ mod tests {
             else {
                 panic!("expected V1 response");
             };
-            assert_eq!(
-                v1.result,
-                Some(WaitV1Result::Proof(proof_of(CURRENT_HEIGHT)))
-            );
-            assert_eq!(v1.metadata, Some(metadata_at(CURRENT_HEIGHT)));
-            assert_eq!(v1.state_before_block, None);
+            let (before, after) = sides(&drive_pair);
+            assert_eq!(v1.result, Some(WaitV1Result::Proof(after)));
+            assert_eq!(v1.metadata, Some(metadata_at(10)));
+            assert_eq!(v1.state_before_block, Some(before));
             let calls = fixture.calls();
-            assert!(calls.contains(&Call::GetProofs(multi_bytes)));
             assert!(
-                !calls
-                    .iter()
-                    .any(|call| matches!(call, Call::GetExecutionProof(_))),
-                "streamed multi-item batch must not query execution proof pair: {calls:?}"
+                calls.contains(&Call::GetExecutionProof(hash_single(&multi_bytes).to_vec())),
+                "expected GetExecutionProof call: {calls:?}"
+            );
+            assert!(
+                !calls.iter().any(|call| matches!(call, Call::GetProofs(_))),
+                "the pair holds the proof, so none of current state is asked for: {calls:?}"
             );
         }
     }
@@ -3501,7 +4622,9 @@ mod tests {
         use crate::services::streaming_service::StreamingEvent;
         use axum::routing::post;
         use axum::{Json, Router};
-        use dapi_grpc::platform::v0::WaitForStateTransitionResultRequest;
+        use dapi_grpc::platform::v0::{
+            WaitForStateTransitionResultRequest, WaitForStateTransitionResultResponse,
+        };
         use dapi_grpc::platform::v0::platform_client::PlatformClient;
         use dapi_grpc::platform::v0::platform_server::PlatformServer;
         use dapi_grpc::platform::v0::wait_for_state_transition_result_request::{
@@ -3510,7 +4633,7 @@ mod tests {
         use dapi_grpc::platform::v0::wait_for_state_transition_result_response::Version as ResponseVersion;
         use dapi_grpc::platform::v0::wait_for_state_transition_result_response::wait_for_state_transition_result_response_v0::Result as WaitResult;
         use dapi_grpc::tonic::transport::Server;
-        use dapi_grpc::tonic::{Code, Request};
+        use dapi_grpc::tonic::{Code, Request, Response};
         use serde_json::{Value, json};
         use std::sync::Arc;
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -3771,6 +4894,128 @@ mod tests {
             })
         }
 
+        /// The event of the transaction with this hash, executed with an error in the block at
+        /// this height, so that answering with it needs no call to Drive.
+        fn failed_transaction_event(hash: [u8; 32], height: u64) -> TransactionEvent {
+            TransactionEvent {
+                hash: hex::encode_upper(hash),
+                height,
+                result: TransactionResult::Error {
+                    code: 1,
+                    info: String::new(),
+                    data: None,
+                },
+                tx: TransactionBytes::Missing,
+            }
+        }
+
+        /// The code of the execution error a wait answered with.
+        fn execution_error_code(
+            answer: Result<Response<WaitForStateTransitionResultResponse>, DapiError>,
+        ) -> u32 {
+            let response = answer.expect("expected the wait to answer");
+            let Some(ResponseVersion::V0(v0)) = response.into_inner().version else {
+                panic!("expected a v0 response");
+            };
+            match v0.result {
+                Some(WaitResult::Error(error)) => error.code,
+                other => panic!("expected an execution error, got {other:?}"),
+            }
+        }
+
+        #[tokio::test]
+        async fn should_answer_with_an_event_that_came_before_the_wait_and_before_the_index() {
+            // Tenderdash sent the event before it indexed the block, so the first lookup misses
+            // a transaction whose event does not come again
+            let tenderdash = LookupTenderdash::answering_in_turn(vec![
+                Lookup::Missing,
+                Lookup::Found(failed_transaction()),
+            ])
+            .await;
+            let service = tenderdash.service(WAIT_TIMEOUT);
+            let hash = [8u8; 32];
+            service
+                .websocket_client
+                .publish_for_test(failed_transaction_event(hash, 7));
+
+            let answer = service
+                .wait_for_state_transition_result_impl(Request::new(unflagged_wait(hash)))
+                .await;
+
+            assert_eq!(execution_error_code(answer), 1);
+            assert_eq!(tenderdash.lookups(), 0);
+        }
+
+        #[tokio::test]
+        async fn should_look_up_a_transaction_whose_event_came_before_a_newer_block() {
+            let tenderdash =
+                LookupTenderdash::answering_in_turn(vec![Lookup::Found(failed_transaction())])
+                    .await;
+            let service = tenderdash.service(WAIT_TIMEOUT);
+            let hash = [9u8; 32];
+            // The event of a later block is sent only once the block before it is indexed
+            for event in [
+                failed_transaction_event(hash, 7),
+                failed_transaction_event([10; 32], 8),
+            ] {
+                service.websocket_client.publish_for_test(event);
+            }
+
+            let answer = service
+                .wait_for_state_transition_result_impl(Request::new(unflagged_wait(hash)))
+                .await;
+
+            assert_eq!(execution_error_code(answer), 1);
+            assert_eq!(tenderdash.lookups(), 1);
+        }
+
+        #[tokio::test]
+        async fn should_look_up_a_transaction_in_no_block_yet_only_once() {
+            let tenderdash = LookupTenderdash::start(Duration::ZERO).await;
+            let service = tenderdash.service(Duration::from_secs(30));
+            let hash = [11u8; 32];
+            // The newest block holds another transaction
+            service
+                .websocket_client
+                .publish_for_test(failed_transaction_event([12; 32], 7));
+
+            // The event comes after the time a repeated lookup would take to come
+            let deliver_event = async {
+                tenderdash.await_first_lookup().await;
+                tokio::time::sleep(2 * TX_LOOKUP_RETRY_DELAY).await;
+                service
+                    .subscriber_manager
+                    .notify(StreamingEvent::PlatformTx {
+                        event: failed_transaction_event(hash, 8),
+                    })
+                    .await;
+            };
+            let (answer, ()) = tokio::join!(
+                service.wait_for_state_transition_result_impl(Request::new(unflagged_wait(hash))),
+                deliver_event
+            );
+
+            assert_eq!(execution_error_code(answer), 1);
+            assert_eq!(tenderdash.lookups(), 1);
+        }
+
+        #[tokio::test]
+        async fn should_time_out_while_the_lookup_keeps_failing_and_no_event_comes() {
+            let tenderdash = LookupTenderdash::answering_in_turn(vec![Lookup::Failed]).await;
+            // The second lookup comes after one of the delay, the third after three of it
+            let service = tenderdash.service(2 * TX_LOOKUP_RETRY_DELAY);
+
+            let answer = service
+                .wait_for_state_transition_result_impl(Request::new(unflagged_wait([13; 32])))
+                .await;
+
+            assert!(
+                matches!(answer, Err(DapiError::Timeout(_))),
+                "expected the event timeout, got {answer:?}"
+            );
+            assert_eq!(tenderdash.lookups(), 2);
+        }
+
         #[tokio::test]
         async fn should_answer_with_a_transaction_a_repeated_lookup_finds_after_a_failed_one() {
             // The transaction is in a block already, so no event comes for it, and Tenderdash
@@ -3787,16 +5032,39 @@ mod tests {
                 .await;
 
             // Without the second lookup the wait would end with its timeout
-            let response = answer.expect("expected the repeated lookup to end the wait");
-            let Some(ResponseVersion::V0(v0)) = response.into_inner().version else {
-                panic!("expected a v0 response");
-            };
-            assert!(
-                matches!(v0.result, Some(WaitResult::Error(ref error)) if error.code == 1),
-                "{:?}",
-                v0.result
-            );
+            assert_eq!(execution_error_code(answer), 1);
             assert_eq!(tenderdash.lookups(), 2);
+        }
+
+        #[tokio::test]
+        async fn should_look_the_transaction_up_again_once_its_event_may_have_got_lost() {
+            let tenderdash = LookupTenderdash::answering_in_turn(vec![
+                Lookup::Missing,
+                Lookup::Missing,
+                Lookup::Found(failed_transaction()),
+            ])
+            .await;
+            let service = Arc::new(tenderdash.service(Duration::from_secs(30)));
+            let waiting = tokio::spawn({
+                let service = Arc::clone(&service);
+                async move {
+                    service
+                        .wait_for_state_transition_result_impl(Request::new(unflagged_wait(
+                            [5; 32],
+                        )))
+                        .await
+                }
+            });
+            // Without a gap the first answer of the index is the last lookup
+            tenderdash.await_first_lookup().await;
+            tokio::time::sleep(3 * TX_LOOKUP_RETRY_DELAY).await;
+            assert_eq!(tenderdash.lookups(), 1);
+
+            service.websocket_client.lose_events_for_test();
+
+            let answer = waiting.await.expect("the wait does not panic");
+            assert_eq!(execution_error_code(answer), 1);
+            assert_eq!(tenderdash.lookups(), 3);
         }
 
         #[tokio::test]
@@ -3980,7 +5248,7 @@ mod tests {
     fn transition_owner_is_the_identity_whose_balance_is_reported() {
         let owner_id = Identifier::new([7u8; 32]);
         assert_eq!(
-            transition_owner_id(&document_batch_bytes(owner_id)),
+            transition_owner_id(&document_batch_bytes(owner_id), PlatformVersion::latest()),
             Some(owner_id)
         );
         let transfer = StateTransition::IdentityCreditTransfer(
@@ -3988,13 +5256,19 @@ mod tests {
         )
         .serialize_to_bytes()
         .expect("a transfer serializes");
-        assert_eq!(transition_owner_id(&transfer), Some(Identifier::default()));
+        assert_eq!(
+            transition_owner_id(&transfer, PlatformVersion::latest()),
+            Some(Identifier::default())
+        );
     }
 
     #[test]
     fn undecodable_bytes_report_no_owner() {
-        assert_eq!(transition_owner_id(&[0xff; 8]), None);
-        assert_eq!(transition_owner_id(&[]), None);
+        assert_eq!(
+            transition_owner_id(&[0xff; 8], PlatformVersion::latest()),
+            None
+        );
+        assert_eq!(transition_owner_id(&[], PlatformVersion::latest()), None);
     }
 
     #[test]

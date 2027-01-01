@@ -295,12 +295,9 @@ fn payout_entry(address: Option<Value>) -> Value {
     entry
 }
 
-/// Core prints an address with every entry of a payout list, and the client refused an entry
-/// without one, which failed the block. It now reads such an entry, so Platform must decide it:
-/// an entry without an address gives no withdrawal authority, as a payout Platform does not
-/// support, and the block goes on. The owner keeps its OWNER key.
+/// Until protocol version 16 a sole payout entry needs an address. From 16 its script suffices.
 #[test]
-fn should_give_a_payout_list_entry_without_an_address_no_transfer_key() {
+fn should_use_a_sole_payout_script_without_an_address_from_protocol_version_16() {
     let full_list = fixture("core_v24_protx_list_diffs/1-1250.json");
     for platform_version in [
         PlatformVersion::get(14).expect("expected protocol version 14"),
@@ -346,6 +343,9 @@ fn should_give_a_payout_list_entry_without_an_address_no_transfer_key() {
                         .collect();
                     let expected = match core_height {
                         1251 => vec![(KeyType::ECDSA_HASH160, HASH_A1.to_vec())],
+                        1252 if platform_version.protocol_version >= 16 => {
+                            vec![(KeyType::ECDSA_HASH160, HASH_A1.to_vec())]
+                        }
                         1252 => vec![],
                         _ => return,
                     };
@@ -363,7 +363,7 @@ fn should_give_a_payout_list_entry_without_an_address_no_transfer_key() {
             );
         }
 
-        // A masternode listed with such an entry gets an owner identity with only its OWNER key.
+        // The same rule applies at registration.
         let mut listed_without_address = full_list.clone();
         let entry = listed_without_address["addedMNs"]
             .as_array_mut()
@@ -390,7 +390,11 @@ fn should_give_a_payout_list_entry_without_an_address_no_transfer_key() {
                 .collect();
                 assert_eq!(
                     purposes,
-                    [(1, Purpose::OWNER)],
+                    if platform_version.protocol_version >= 16 {
+                        vec![(0, Purpose::TRANSFER), (1, Purpose::OWNER)]
+                    } else {
+                        vec![(1, Purpose::OWNER)]
+                    },
                     "protocol version {}",
                     platform_version.protocol_version
                 );

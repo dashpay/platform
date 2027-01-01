@@ -1,188 +1,81 @@
 //! Transfer credits between identities.
 
-use std::future::ready;
-
-use async_trait::async_trait;
-use dpp::address_funds::AddressWitness;
-use dpp::identity::Identity;
-use dpp::identity::IdentityPublicKey;
-use dpp::platform_value::BinaryData;
-use dpp::prelude::Identifier;
-use dpp::ProtocolError;
-
 use dpp::identity::signer::Signer;
+use dpp::identity::IdentityPublicKey;
+use dpp::prelude::Identifier;
+use dpp::state_transition::identity_credit_transfer_transition::v0::IdentityCreditTransferTransitionV0;
+use dpp::state_transition::identity_credit_transfer_transition::IdentityCreditTransferTransition;
 
+use dash_sdk::platform::transition::broadcast_request::sign_identity_transition;
 use dash_sdk::platform::transition::put_settings::PutSettings;
-use dash_sdk::platform::transition::transfer::{
-    TransferToIdentity, TransferToIdentityWithMetadata,
-};
 
-use crate::error::PlatformWalletError;
-use crate::BlockTime;
+use crate::outbox::admission::Admission;
+use crate::outbox::kind::IdentityCreditTransfer;
+use crate::WalletResult;
 
-use super::signing_key::{credit_signing_key, wallet_credit_signing_key, SigningAttempts};
+use super::credit_spend::{CreditSpend, SignedCreditSpend};
+use super::signing_key::SigningAttempts;
 use super::*;
 
-// Local borrowed-signer adapter — mirrors the one in `dpns.rs`. Lets
-// callers hand a `&S: Signer<IdentityPublicKey>` into APIs that demand
-// an owned signer by generic bound. Same rationale: `Signer<K>` is
-// not implemented for `&T`, and we do not want to force callers to
-// clone or `Arc`-wrap their `KeychainSigner` per call.
-struct SignerRef<'a, S: ?Sized>(&'a S);
-
-impl<'a, S: ?Sized> std::fmt::Debug for SignerRef<'a, S> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("SignerRef")
-    }
-}
-
-#[async_trait]
-impl<'a, K, S> Signer<K> for SignerRef<'a, S>
-where
-    K: Send + Sync,
-    S: Signer<K> + ?Sized + Send + Sync,
-{
-    async fn sign(&self, key: &K, data: &[u8]) -> Result<BinaryData, ProtocolError> {
-        self.0.sign(key, data).await
-    }
-
-    async fn sign_create_witness(
-        &self,
-        key: &K,
-        data: &[u8],
-    ) -> Result<AddressWitness, ProtocolError> {
-        self.0.sign_create_witness(key, data).await
-    }
-
-    fn can_sign_with(&self, key: &K) -> bool {
-        self.0.can_sign_with(key)
-    }
-}
-
 impl IdentityWallet {
-    /// Transfer credits using an externally-supplied signer.
-    pub async fn transfer_credits_with_external_signer<S>(
+    /// Build and sign a transfer of `amount` credits of the identity `from_id` to the identity
+    /// `to_id`, and record it as a pending operation before the host is asked to sign
+    /// ([`Self::sign_credit_spend`]).
+    ///
+    /// Where the protocol has a separate witness (from version 16), the signature goes there: a
+    /// byte of it costs an eighth of one in the transaction. It is signed once, in one form. In
+    /// the first blocks of such a protocol version a node may still refuse a witness; the record
+    /// then stays open, and the same bytes are sent again.
+    pub(crate) async fn sign_credit_transfer<S>(
         &self,
+        admission: Admission,
         from_id: &Identifier,
         to_id: &Identifier,
         amount: u64,
         signer: &S,
         settings: Option<PutSettings>,
-    ) -> Result<(), PlatformWalletError>
+    ) -> WalletResult<SignedCreditSpend>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
-        let identity = {
-            let wm = self.wallet_manager.read().await;
-            let info = wm.get_wallet_info(&self.wallet_id).ok_or_else(|| {
-                crate::error::PlatformWalletError::WalletNotFound(
-                    "Wallet info not found in wallet manager".to_string(),
-                )
-            })?;
-            let manager = &info.identity_manager;
-            manager
-                .identity(from_id)
-                .map(|m| m.identity.clone())
-                .ok_or(PlatformWalletError::IdentityNotFound(*from_id))?
-        };
-
+        let identity = &self.identity_snapshot(from_id).await?;
         let signer = &SigningAttempts::new(signer);
-        let identity = &identity;
-        let stopped = &self.sdk.stopped_key_types();
-        let ((sender_balance, _receiver_balance), metadata) = signer
-            .sign_with_a_usable_key(
-                || {
-                    ready(
-                        wallet_credit_signing_key(identity, signer, "a credit transfer", stopped)
-                            .cloned(),
-                    )
-                },
-                |signing_key| async move {
-                    identity
-                        .transfer_credits_with_metadata(
-                            &self.sdk,
-                            *to_id,
-                            amount,
-                            Some(&signing_key),
-                            SignerRef(signer),
-                            settings,
-                        )
-                        .await
-                        .map_err(|e| {
-                            // Preserve a structured key-unavailable signer failure so the
-                            // FFI boundary can still restore code 31; only genuine
-                            // operation failures get stringified into `InvalidIdentityData`.
-                            crate::error::preserve_signer_key_unavailable_or(e, |e| {
-                                PlatformWalletError::InvalidIdentityData(format!(
-                                    "Failed to transfer credits: {}",
-                                    e
-                                ))
-                            })
-                        })
-                },
-            )
-            .await?;
-
-        // Update the sender's balance and queue the snapshot so the
-        // change survives relaunch + reaches Swift via the persister.
-        {
-            let mut wm = self.wallet_manager.write().await;
-            let info = wm.get_wallet_info_mut(&self.wallet_id).ok_or_else(|| {
-                crate::error::PlatformWalletError::WalletNotFound(
-                    "Wallet info not found in wallet manager".to_string(),
-                )
-            })?;
-            if let Some(managed) = info.identity_manager.managed_identity_mut(from_id) {
-                managed.persist_confirmed_balance(
-                    sender_balance,
-                    BlockTime::from(metadata),
-                    &self.persister,
-                );
-            }
-        }
-
-        Ok(())
-    }
-
-    /// Transfer credits using an externally-provided identity and signer.
-    pub async fn transfer_credits_with_signer<S: Signer<IdentityPublicKey> + Send>(
-        &self,
-        identity: &Identity,
-        to_id: Identifier,
-        amount: u64,
-        signing_transfer_key_to_use: Option<&IdentityPublicKey>,
-        signer: S,
-        settings: Option<PutSettings>,
-    ) -> Result<(u64, u64), dash_sdk::Error> {
-        let signer = &SigningAttempts::new(&signer);
-        let stopped = &self.sdk.stopped_key_types();
-        signer
-            .sign_with_a_usable_key(
-                || {
-                    ready(
-                        credit_signing_key(
-                            identity,
-                            signing_transfer_key_to_use,
-                            signer,
-                            false,
-                            stopped,
-                        )
-                        .cloned(),
-                    )
-                },
-                |signing_key| async move {
-                    identity
-                        .transfer_credits(
-                            &self.sdk,
-                            to_id,
-                            amount,
-                            Some(&signing_key),
-                            SignerRef(signer),
-                            settings,
-                        )
-                        .await
-                },
-            )
-            .await
+        let user_fee_increase = settings
+            .and_then(|settings| settings.user_fee_increase)
+            .unwrap_or_default();
+        let unsigned = IdentityCreditTransferTransition::V0(IdentityCreditTransferTransitionV0 {
+            identity_id: *from_id,
+            recipient_id: *to_id,
+            amount,
+            nonce: 0,
+            user_fee_increase,
+            signature_public_key_id: 0,
+            signature: Default::default(),
+        });
+        self.sign_credit_spend(
+            admission,
+            CreditSpend::Transfer(IdentityCreditTransfer {
+                identity_id: *from_id,
+                recipient_id: *to_id,
+            }),
+            identity,
+            signer,
+            settings,
+            &unsigned,
+            |signing_key, nonce, version| async move {
+                let (unsigned, key) = IdentityCreditTransferTransition::prepare_transfer(
+                    identity,
+                    *to_id,
+                    amount,
+                    user_fee_increase,
+                    signer,
+                    Some(&signing_key),
+                    nonce,
+                    version,
+                )?;
+                sign_identity_transition(unsigned, key, signer, None, version).await
+            },
+        )
+        .await
     }
 }

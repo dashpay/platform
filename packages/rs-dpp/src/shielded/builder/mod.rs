@@ -65,8 +65,10 @@ pub use identity_top_up_from_shielded_pool::{
 };
 pub use private_document_create_from_shielded_pool::{
     build_private_document_create_from_shielded_pool_transition,
+    build_private_document_create_from_shielded_pool_transition_for_targets,
     build_private_document_create_from_shielded_pool_transition_in_bucket,
     build_split_private_document_create_from_shielded_pool_transition,
+    build_split_private_document_create_from_shielded_pool_transition_for_targets,
     build_split_private_document_create_from_shielded_pool_transition_in_bucket,
 };
 #[cfg(feature = "core_key_wallet")]
@@ -484,8 +486,7 @@ where
     let bundle_commitment: [u8; 32] = unauthorized.commitment().into();
     let sighash = compute_platform_sighash(&bundle_commitment, &extra_sighash_data);
 
-    let proven = unauthorized
-        .create_proof(prover.proving_key(), &mut rng)
+    let proven = orchard_prover::create_proof(unauthorized, prover.proving_key(), &mut rng)
         .map_err(|e| {
             ProtocolError::ShieldedBuildError(format!("failed to create proof: {:?}", e))
         })?;

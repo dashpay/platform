@@ -12,6 +12,7 @@ use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock, RwLockRea
 use zeroize::Zeroizing;
 
 use super::balance::WalletBalance;
+use super::send::SendsInFlight;
 
 /// The state one wallet *generation* shares across every handle that names it.
 ///
@@ -39,6 +40,7 @@ pub struct WalletGeneration {
     balance: WalletBalance,
     lifecycle: Arc<RwLock<()>>,
     in_broadcast: Arc<InBroadcastFences>,
+    sends_in_flight: Arc<SendsInFlight>,
     /// This session's key exchange wrapping key: per generation, so a wallet re-created under
     /// the same id asks the host's secure store again.
     key_exchange_wrapping_key: KeyExchangeWrappingKeySlot,
@@ -163,11 +165,16 @@ impl WalletGeneration {
             balance: WalletBalance::new(),
             lifecycle: Arc::new(RwLock::new(())),
             in_broadcast: fences,
+            sends_in_flight: Arc::default(),
             key_exchange_wrapping_key: KeyExchangeWrappingKeySlot::default(),
             key_exchange_reads: tokio::sync::Mutex::new(()),
             #[cfg(test)]
             settle_boundary_hook: SettleBoundaryHook::default(),
         }
+    }
+
+    pub(crate) fn sends_in_flight(&self) -> &Arc<SendsInFlight> {
+        &self.sends_in_flight
     }
 
     /// The key exchange wrapping key this session holds, if the host's secure store gave it.
@@ -264,20 +271,17 @@ impl WalletGeneration {
         self.lifecycle.read().await
     }
 
+    pub(super) fn try_payment_guard(&self) -> Option<RwLockReadGuard<'_, ()>> {
+        self.lifecycle.try_read().ok()
+    }
+
     pub(crate) async fn payment_guard_owned(&self) -> OwnedRwLockReadGuard<()> {
         Arc::clone(&self.lifecycle).read_owned().await
     }
 
     /// [`Self::payment_guard_owned`] without waiting: `None` when a teardown
-    /// holds the gate or is queued for it (the lock is write-preferring, so a
-    /// queued teardown takes the permits a reader would need).
-    ///
-    /// For a payment that reaches the gate already holding a lock that ranks
-    /// after it, such as an asset-lock funding holding `shield_guard`:
-    /// waiting there behind a queued teardown inverts the order, since the
-    /// teardown can wait on an operation that waits on that lock. A `None`
-    /// means the generation is being removed, which such a caller handles as
-    /// it handles a removed one.
+    /// holds the gate or is queued for it.
+    #[cfg(test)]
     pub(crate) fn try_payment_guard_owned(&self) -> Option<OwnedRwLockReadGuard<()>> {
         Arc::clone(&self.lifecycle).try_read_owned().ok()
     }
@@ -451,13 +455,6 @@ pub(crate) struct InBroadcastPin {
 impl InBroadcastPin {
     pub(crate) fn is_on(&self, generation: &Arc<WalletGeneration>) -> bool {
         Arc::ptr_eq(&self.generation, generation)
-    }
-
-    /// The generation this pin was taken on. A dispatch takes its
-    /// [`payment_guard`](WalletGeneration::payment_guard) and checks it is
-    /// still current before sending.
-    pub(crate) fn generation(&self) -> &Arc<WalletGeneration> {
-        &self.generation
     }
 
     pub(crate) fn settle_pending_spend(self) {

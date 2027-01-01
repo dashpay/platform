@@ -48,7 +48,7 @@ A document is always an object: a set of named properties. Properties inside a d
 | **Where** | The top of a document type. Required. |
 | **Value** | An object mapping 1 to 100 property names to property schemas |
 | **Since** | protocol version 1 |
-| **On update** | Properties may be added, never removed (`IncompatibleDocumentTypeSchemaError`, 10246). An added property is optional, or required with [`requiredSince`](required-since.md). |
+| **On update** | Properties may be added, never removed (`IncompatibleDocumentTypeSchemaError`, 10246). An added property is optional, or required with [`requiredSince`](required-since.md). On a type with `permissions`, who may write it, and whether it may be required, follows from the type's rules ([Permissions](permissions.md#updating-a-type-with-permissions)). |
 | **Errors** | `MissingPositionsInDocumentTypePropertiesError` (10411), `JsonSchemaError` (10101), both at registration |
 
 `properties` declares every property a document of the type may hold. Each value is the property's schema: its type, its bounds and the Platform keywords that apply to it (see [Property Schemas](property-schemas.md)).
@@ -93,7 +93,7 @@ Some keywords only work with a timestamp in the list: [`ttl`](ttl.md) needs `$cr
 
 On a contract update, from protocol version 14:
 
-- A property the update adds may be required if it carries `requiredSince` equal to the contract version the update creates. See [requiredSince](required-since.md).
+- A property the update adds may be required if it carries `requiredSince` equal to the contract version the update creates. See [requiredSince](required-since.md). From protocol version 16, on a type with `permissions`, its rules must cover it too ([Updating a type with permissions](permissions.md#updating-a-type-with-permissions)).
 - An existing optional property may not become required.
 - Nothing may be removed from the list.
 - A system timestamp or block height may not be added. So the set of values a type records is fixed once the type exists.
@@ -172,7 +172,7 @@ A document type that writes either key itself is refused. Definitions live only 
 
 - **Name.** A document type's name, its key in `documentSchemas`, is 1 to 64 letters, digits or underscores (`InvalidDocumentTypeNameError`, 10415). Up to protocol version 13 it could also hold `-`.
 - **Nesting.** The schema, with the definitions it reaches through `$ref`, nests at most 256 levels of objects and arrays (`DataContractMaxDepthExceedError`, 10200). A `$ref` that does not resolve, or that leads back to itself, is refused (`InvalidJsonSchemaRefError`, 10207).
-- **Known keys only.** From protocol version 12 a key the meta-schema does not know is refused at the top of a document type (`JsonSchemaError`, 10101). Before 12 such a key was accepted without being checked. The keys are listed in the [overview](../contract-keywords.md#every-keyword).
+- **Known keys only.** From protocol version 12 a key the meta-schema does not know is refused at the top of a document type (`JsonSchemaError`, 10101). Before 12 such a key was accepted without being checked. The keys are listed in the [overview](../contract-keywords.md#document-type).
 
 ## See also
 

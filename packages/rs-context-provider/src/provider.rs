@@ -10,8 +10,9 @@ use std::{future::Future, ops::Deref, pin::Pin, sync::Arc};
 
 #[cfg(feature = "mocks")]
 use {
+    dpp::data_contract::accessors::v0::DataContractV0Getters,
     dpp::data_contract::serialized_version::DataContractInSerializationFormat, hex::ToHex,
-    std::io::ErrorKind,
+    std::collections::BTreeMap, std::io::ErrorKind, std::sync::Mutex,
 };
 
 /// Future returned by [ContextProvider::fetch_quorum_public_key].
@@ -108,6 +109,10 @@ pub trait ContextProvider: Send + Sync {
     ) -> Result<Option<TokenConfiguration>, ContextProviderError>;
 
     /// Fetches the public key for a specified quorum.
+    ///
+    /// Report missing local history as [`ContextProviderError::QuorumHistoryNotCovered`].
+    /// The height comes from an unverified answer. Only the caller knows whether
+    /// the request can legitimately require a historical quorum.
     ///
     /// # Arguments
     ///
@@ -478,10 +483,15 @@ impl<C: ContextProvider + ?Sized> DataContractProvider for C {
 /// Mock ContextProvider that can read quorum keys from files.
 ///
 /// Use [dash_sdk::SdkBuilder::with_dump_dir()] to generate quorum keys files.
+///
+/// It keeps the data contracts registered with it and resolves them afterwards, as a
+/// provider with a known-contracts cache does, so code that gives a provider the contract a
+/// proof is read with behaves under the mock as it does under a real provider.
 #[cfg(feature = "mocks")]
 #[derive(Debug)]
 pub struct MockContextProvider {
     quorum_keys_dir: Option<std::path::PathBuf>,
+    registered_contracts: Mutex<BTreeMap<Identifier, Arc<DataContract>>>,
 }
 
 #[cfg(feature = "mocks")]
@@ -497,7 +507,16 @@ impl MockContextProvider {
     pub fn new() -> Self {
         Self {
             quorum_keys_dir: None,
+            registered_contracts: Mutex::new(BTreeMap::new()),
         }
+    }
+
+    /// The contract registered under `id`, if one was.
+    fn registered_contract(&self, id: &Identifier) -> Option<Arc<DataContract>> {
+        self.registered_contracts
+            .lock()
+            .ok()
+            .and_then(|contracts| contracts.get(id).cloned())
     }
 
     /// Set the directory where quorum keys are stored.
@@ -563,6 +582,10 @@ impl ContextProvider for MockContextProvider {
         data_contract_id: &Identifier,
         platform_version: &PlatformVersion,
     ) -> Result<Option<Arc<DataContract>>, ContextProviderError> {
+        // A contract registered with the provider comes before the files.
+        if let Some(contract) = self.registered_contract(data_contract_id) {
+            return Ok(Some(contract));
+        }
         let path = match &self.quorum_keys_dir {
             Some(p) => p,
             None => return Err(ContextProviderError::Config("dump dir not set".to_string())),
@@ -606,6 +629,18 @@ impl ContextProvider for MockContextProvider {
         })?;
 
         Ok(Some(Arc::new(dc)))
+    }
+
+    /// Keeps `contract`, unless a contract of a higher version is held under its id.
+    fn register_data_contract(&self, contract: Arc<DataContract>) {
+        if let Ok(mut contracts) = self.registered_contracts.lock() {
+            let newer_is_held = contracts
+                .get(&contract.id())
+                .is_some_and(|held| held.version() > contract.version());
+            if !newer_is_held {
+                contracts.insert(contract.id(), contract);
+            }
+        }
     }
 
     fn get_token_configuration(

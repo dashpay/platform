@@ -140,6 +140,24 @@ impl DriveAbciValidationConstants {
 pub struct DriveAbciStateTransitionValidationVersion {
     pub basic_structure: OptionalFeatureVersion,
     pub advanced_structure: OptionalFeatureVersion,
+    /// The check of the proofs of possession of the keys a transition registers: that each new
+    /// key signed the transition. It is read for three transitions:
+    /// - identity create, by `advanced_structure` 0, 1 and 2;
+    /// - identity create from addresses, by `advanced_structure` 0 and 1;
+    /// - identity update, by `advanced_structure` 1 and, at every protocol version, by check tx.
+    ///
+    /// The later `advanced_structure` generations of the three verify the proofs through the
+    /// transition's authorization instead, and `advanced_structure` 0 of identity update has the
+    /// check in its own body. Check tx still reads the slot for an identity update then, so it
+    /// stays `Some` there.
+    ///
+    /// Nothing reads it for any other transition. `DRIVE_ABCI_VALIDATION_VERSIONS_V10` also sets
+    /// `Some(0)` for identity key limits update, contract user moderation, contract fee claim and
+    /// shield from identity. These register no key, so there is no such check to select: the
+    /// signature of the identity that sends them is verified by
+    /// `validate_state_transition_identity_signed`, as for the other transitions an identity
+    /// signs, which have `None` here. Identity create from the shielded pool registers keys and
+    /// has `None`: its proofs of possession are verified with its shielded proof.
     pub identity_signatures: OptionalFeatureVersion,
     pub nonce: OptionalFeatureVersion,
     pub state: FeatureVersion,
@@ -234,6 +252,14 @@ pub struct PenaltyAmounts {
 pub struct DriveAbciAssetLockValidationVersions {
     pub fetch_asset_lock_transaction_output_sync: FeatureVersion,
     pub verify_asset_lock_is_not_spent_and_has_enough_balance: FeatureVersion,
+    /// Validation of an instant asset lock proof: the asset lock has enough left to spend, and a
+    /// recent quorum signed its instant lock. The generation says when the signature is not checked:
+    /// 0 skips it for a partly spent asset lock and on a mempool recheck.
+    pub validate_instant_asset_lock_proof: FeatureVersion,
+    /// Validation of a chain asset lock proof: Platform has reached the core height the proof
+    /// names, and the asset lock has enough left to spend. The generation says when the height is
+    /// not checked: 0 skips it on a mempool recheck.
+    pub validate_chain_asset_lock_proof: FeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -337,19 +363,17 @@ pub struct DriveAbciDocumentsStateTransitionValidationVersions {
     /// `document_reference_validation` does for it included, would admit a signer the block
     /// then refuses unpaid.
     pub choose_first_reservation: FeatureVersion,
-    /// Versions what check tx reserves, for each create of a batch whose state it does not
-    /// validate, for the `refersTo` lookups document reference validation runs in a block
-    /// (`reference_lookup_reservation`): the computed key's hash, the lookup query and, for a
-    /// lookup declaring `consume`, the delete of the document it consumes.
+    /// Versions what check tx reserves for the document references (`refersTo`) of creates
+    /// and replaces in a batch whose state it skips (`reference_lookup_reservation`).
     ///
-    /// - `0` (every protocol version): for each lookup its references may make, the key's
-    ///   double SHA-256 (but for a `chooseFirst` lookup's, which `choose_first_reservation`
-    ///   reserves), `lookup_query_credits_reserved`, and Drive's estimated delete of one
-    ///   document of a consumed type. No lookup parses before protocol version 14, so it
-    ///   reserves nothing there.
+    /// - `0` (every protocol version) reserves allowances for document queries by id and
+    ///   by `findBy` and estimates the corresponding foreign contract fetches. It also
+    ///   reserves identity and key reads, a fetch estimate per contract reference and
+    ///   a query allowance per token reference checked.
+    ///   For creates it also reserves computed keys' hashes (except those covered by
+    ///   `choose_first_reservation`) and the estimated deletes of consumed documents.
     ///
-    /// Mempool admission only: a block runs document reference validation and bills what it
-    /// reads.
+    /// Mempool admission only. Blocks run document reference validation and bill the reads.
     pub reference_lookup_reservation: FeatureVersion,
     /// Versions what check tx reserves, for each document action of a batch whose state it does
     /// not validate, for the permission decision a block makes on it (`permission_reservation`):
@@ -367,6 +391,62 @@ pub struct DriveAbciDocumentsStateTransitionValidationVersions {
     ///
     /// Mempool admission only: a block makes the decision and bills what it reads.
     pub permission_reservation: OptionalFeatureVersion,
+    /// Versions the pure-data rules of a transfer of fee shares, a `share` item of a batch
+    /// (`ShareTransferTransition::validate_structure`): at least one share, at most
+    /// `SystemLimits::max_contract_fee_shares`, and not to the signer.
+    ///
+    /// - `None` (protocol version 15 and below): the kind does not exist.
+    /// - `Some(0)` (protocol version 16+). The rules still answer "not active" wherever the
+    ///   contract tables' `validate_fee_shares` is `None`, which no protocol version from 16
+    ///   is.
+    pub share_transfer_transition_structure_validation: OptionalFeatureVersion,
+    /// Versions the state rules of a transfer of fee shares, which run while its action is
+    /// built, and the reads they make: the signer's holding, the credits of the owner pot,
+    /// what the shareholders were paid out, the recipient's holding and whether the recipient
+    /// is an identity, and the signer's offer of shares for sale, which the transfer lowers to
+    /// the shares it leaves the signer with. Check tx makes none of them and reserves what a
+    /// block bills for them (`share_transition_reservation`), which follows this generation.
+    ///
+    /// - `None` (protocol version 15 and below): the kind does not exist.
+    /// - `Some(0)` (protocol version 16+), reached only where fee shares are selected.
+    pub share_transfer_transition_state_validation: OptionalFeatureVersion,
+    /// Versions the pure-data rules of an offer of fee shares for sale, a `share` item of a
+    /// batch (`ShareSetPriceTransition::validate_structure`): 1 to
+    /// `SystemLimits::max_contract_fee_shares` shares, at 1 credit or more each, costing as a
+    /// whole no more credits than there are. A withdrawal has none.
+    ///
+    /// - `None` (protocol version 15 and below): the kind does not exist.
+    /// - `Some(0)` (protocol version 16+). The rules still answer "not active" wherever the
+    ///   contract tables' `validate_fee_shares` is `None`, which no protocol version from 16
+    ///   is.
+    pub share_set_price_transition_structure_validation: OptionalFeatureVersion,
+    /// Versions the state rules of an offer of fee shares for sale, which run while its
+    /// action is built, and the reads they make: the signer's holding for an offer, the
+    /// signer's offer for a withdrawal. Check tx makes neither and reserves what a block
+    /// bills for them (`share_transition_reservation`), which follows this generation.
+    ///
+    /// - `None` (protocol version 15 and below): the kind does not exist.
+    /// - `Some(0)` (protocol version 16+), reached only where fee shares are selected.
+    pub share_set_price_transition_state_validation: OptionalFeatureVersion,
+    /// Versions the pure-data rules of a purchase of fee shares, a `share` item of a batch
+    /// (`SharePurchaseTransition::validate_structure`): 1 to
+    /// `SystemLimits::max_contract_fee_shares` shares, not from the signer, for an agreed
+    /// total between 1 credit a share and the most credits there are.
+    ///
+    /// - `None` (protocol version 15 and below): the kind does not exist.
+    /// - `Some(0)` (protocol version 16+). The rules still answer "not active" wherever the
+    ///   contract tables' `validate_fee_shares` is `None`, which no protocol version from 16
+    ///   is.
+    pub share_purchase_transition_structure_validation: OptionalFeatureVersion,
+    /// Versions the state rules of a purchase of fee shares, which run while its action is
+    /// built, and the reads they make: the seller's offer and holding, the credits of the
+    /// owner pot, what the shareholders were paid out and the buyer's holding. Check tx makes
+    /// none of them and reserves what a block bills for them
+    /// (`share_transition_reservation`), which follows this generation.
+    ///
+    /// - `None` (protocol version 15 and below): the kind does not exist.
+    /// - `Some(0)` (protocol version 16+), reached only where fee shares are selected.
+    pub share_purchase_transition_state_validation: OptionalFeatureVersion,
     pub token_mint_transition_structure_validation: FeatureVersion,
     pub token_burn_transition_structure_validation: FeatureVersion,
     pub token_transfer_transition_structure_validation: FeatureVersion,

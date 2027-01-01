@@ -1,10 +1,24 @@
-use super::super::signing_key::tests::{
+use super::*;
+use crate::test_support::prelude::*;
+use crate::test_support::signing::{
     assert_sent_once_with_the_next_key, available, wallet_and_signer_disabling_key_2,
     wallet_with_signing_keys_on, MismatchedStoredKeys,
 };
-use super::*;
-use crate::test_support::prelude::*;
+use crate::write_evidence::test_waits::full_wait;
+use crate::write_evidence::WriteEvidence;
+use crate::PaymentDelivery;
+use dash_sdk::error::ContextProviderError;
+use dash_sdk::platform::ContextProvider;
 use dash_sdk::query_types::IdentityNonceFetcher;
+use dpp::block::block_info::BlockInfo;
+use dpp::consensus::codes::ErrorWithCode;
+use dpp::data_contract::config::fee_shares::accessors::v0::ContractFeeSharesV0Getters;
+use dpp::data_contract::config::v1::DataContractConfigGettersV1;
+use dpp::data_contract::config::v3::DataContractConfigGettersV3;
+use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
+use dpp::data_contract::validate_update::DataContractUpdateValidationMethodsV0;
+use dpp::data_contract::TokenConfiguration;
+use dpp::prelude::CoreBlockHeight;
 use dpp::{data_contract::factory::DataContractFactory, platform_value::platform_value};
 use serde_json::json;
 
@@ -368,6 +382,222 @@ async fn wallet_answering_only_the_fetch_of(contract: &DataContract) -> Arc<Plat
 }
 
 #[tokio::test]
+async fn should_keep_shared_roles_when_an_update_config_omits_them() {
+    let platform_version = PlatformVersion::latest();
+    let mut config = build_config_object(Some(CONFIG_DECLARING_ROLES), platform_version).unwrap();
+    config.insert("sizedIntegerTypes".to_string(), json!(false));
+    let contract = contract_with_config(config, platform_version).unwrap();
+    let wallet = wallet_answering_only_the_fetch_of(&contract).await;
+
+    let draft = wallet
+        .identity()
+        .draft_data_contract_update(
+            &contract.owner_id(),
+            &contract.id(),
+            "{}",
+            None,
+            None,
+            None,
+            None,
+            Some(r#"{"sizedIntegerTypes":true}"#),
+            None,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(draft.updated.config().roles(), contract.config().roles());
+    assert!(draft.updated.config().sized_integer_types());
+}
+
+#[tokio::test]
+async fn should_keep_shared_roles_when_an_update_config_sets_them_to_null() {
+    let platform_version = PlatformVersion::latest();
+    let config = build_config_object(Some(CONFIG_DECLARING_ROLES), platform_version).unwrap();
+    let contract = contract_with_config(config, platform_version).unwrap();
+    let wallet = wallet_answering_only_the_fetch_of(&contract).await;
+
+    let draft = wallet
+        .identity()
+        .draft_data_contract_update(
+            &contract.owner_id(),
+            &contract.id(),
+            "{}",
+            None,
+            None,
+            None,
+            Some("new description"),
+            Some(r#"{"roles":null}"#),
+            None,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(draft.updated.config().roles(), contract.config().roles());
+}
+
+#[tokio::test]
+async fn should_accept_shared_roles_resent_unchanged_in_an_update_config() {
+    let platform_version = PlatformVersion::latest();
+    let config = build_config_object(Some(CONFIG_DECLARING_ROLES), platform_version).unwrap();
+    let contract = contract_with_config(config, platform_version).unwrap();
+    let roles = contract.config().roles().unwrap();
+    let config_json = json!({ "roles": roles }).to_string();
+    let wallet = wallet_answering_only_the_fetch_of(&contract).await;
+
+    let draft = wallet
+        .identity()
+        .draft_data_contract_update(
+            &contract.owner_id(),
+            &contract.id(),
+            "{}",
+            None,
+            None,
+            None,
+            Some("new description"),
+            Some(&config_json),
+            None,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(draft.updated.config().roles(), Some(roles));
+}
+
+#[tokio::test]
+async fn should_build_a_schema_update_with_an_inherited_permission_role() {
+    let platform_version = PlatformVersion::latest();
+    let config = build_config_object(Some(CONFIG_DECLARING_ROLES), platform_version).unwrap();
+    let contract = contract_with_config(config, platform_version).unwrap();
+    let mut stored = contract_format_json(&contract, "existing", platform_version).unwrap();
+    let mut note = json!({
+        "type": "object",
+        "documentsMutable": false,
+        "canBeDeleted": true,
+        "properties": { "text": { "type": "string", "position": 0, "maxLength": 63 } },
+        "required": ["text"],
+        "additionalProperties": false,
+        "permissions": {
+            "membersCreate": { "roles": "@member", "actions": ["create"], "fields": ["*"] }
+        }
+    });
+    stored["documentSchemas"]["note"] = note.clone();
+    let stored = DataContractInSerializationFormat::try_from_data_contract_for_transition(
+        &build_contract(stored),
+        platform_version,
+    )
+    .unwrap();
+    let contract =
+        DataContract::try_from_platform_versioned(stored, true, &mut vec![], platform_version)
+            .unwrap();
+
+    note["properties"]["title"] = json!({ "type": "string", "position": 1, "maxLength": 63 });
+    let documents = json!({ "note": note }).to_string();
+    let wallet = wallet_answering_only_the_fetch_of(&contract).await;
+    let draft = wallet
+        .identity()
+        .draft_data_contract_update(
+            &contract.owner_id(),
+            &contract.id(),
+            &documents,
+            None,
+            None,
+            None,
+            None,
+            Some("{}"),
+            None,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(draft.updated.config().roles(), contract.config().roles());
+    assert!(draft
+        .updated
+        .document_type_for_name("note")
+        .unwrap()
+        .properties()
+        .contains_key("title"));
+    let result = draft
+        .existing
+        .validate_update(&draft.updated, &BlockInfo::default(), platform_version)
+        .unwrap();
+    assert!(result.is_valid(), "{:?}", result.errors);
+}
+
+#[tokio::test]
+async fn should_keep_shared_roles_with_byte_contract_ids_when_an_update_omits_config() {
+    let platform_version = PlatformVersion::latest();
+    let target_id = json!(identifier(9).to_buffer().to_vec());
+    let config = json!({
+        "$formatVersion": "3",
+        "roles": { "profile": {
+            "$formatVersion": "0",
+            "contractId": target_id,
+            "documentType": "profile",
+            "findBy": { "$ownerId": "$actorId" }
+        } }
+    });
+    let contract =
+        contract_with_config(config.as_object().unwrap().clone(), platform_version).unwrap();
+    let roles = contract.config().roles().unwrap();
+    assert_eq!(
+        serde_json::to_value(&roles["profile"]).unwrap()["contractId"],
+        target_id
+    );
+    let wallet = wallet_answering_only_the_fetch_of(&contract).await;
+
+    let draft = wallet
+        .identity()
+        .draft_data_contract_update(
+            &contract.owner_id(),
+            &contract.id(),
+            "{}",
+            None,
+            None,
+            None,
+            Some("new description"),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(draft.updated.config(), contract.config());
+}
+
+#[tokio::test]
+async fn should_refuse_a_shared_roles_change_before_sending_the_update() {
+    let platform_version = PlatformVersion::latest();
+    let config = build_config_object(Some(CONFIG_DECLARING_ROLES), platform_version).unwrap();
+    let contract = contract_with_config(config, platform_version).unwrap();
+    let wallet = wallet_answering_only_the_fetch_of(&contract).await;
+    let signer = MismatchedStoredKeys::new(&[]);
+
+    let error = wallet
+        .identity()
+        .update_data_contract_with_signer(
+            &contract.owner_id(),
+            &contract.id(),
+            "{}",
+            None,
+            None,
+            None,
+            None,
+            Some(r#"{"roles":{}}"#),
+            None,
+            &signer,
+        )
+        .await
+        .unwrap_err();
+
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    assert_eq!(
+        error.consensus_error().map(ErrorWithCode::code),
+        Some(40002)
+    );
+    assert!(signer.asked().is_empty());
+}
+
+#[tokio::test]
 async fn should_preview_the_update_of_the_fetched_contract() {
     let contract = registered_contract();
     let wallet = wallet_answering_only_the_fetch_of(&contract).await;
@@ -464,6 +694,95 @@ async fn should_refuse_a_stale_reviewed_version_through_the_public_update() {
         err.to_string().contains("not the reviewed version"),
         "unexpected error: {err}"
     );
+}
+
+/// A contract create refuses documents that are no JSON before it signs or sends anything, so
+/// the refusal is not sent and the signer is never asked.
+#[tokio::test]
+async fn should_refuse_a_contract_create_of_malformed_documents_as_not_sent() {
+    let (wallet, signer) = wallet_without_epoch(15).await;
+    for (what, documents) in [
+        ("documents cut short", r#"{"note": {"type": "object""#),
+        (
+            "documents with trailing characters",
+            r#"{"note": {}} trailing"#,
+        ),
+    ] {
+        let error = wallet
+            .identity()
+            .create_data_contract_with_signer(
+                &Identifier::default(),
+                documents,
+                None,
+                None,
+                None,
+                None,
+                None,
+                &signer,
+            )
+            .await
+            .expect_err(what);
+
+        assert_eq!(
+            error.payment_delivery(),
+            PaymentDelivery::NotSent,
+            "{what}: {error:?}"
+        );
+        assert!(
+            matches!(error.dispatched_source(), PlatformWalletError::InvalidIdentityData(message)
+                if message.contains("documents_schema_json")),
+            "{what}: {error:?}"
+        );
+    }
+    assert!(signer.asked().is_empty());
+}
+
+/// An update bound to a version the contract has moved past is refused before its nonce is read
+/// or anything is signed: not sent, so the caller reviews it again and sends it.
+#[tokio::test]
+async fn should_refuse_an_update_of_a_moved_contract_version_as_not_sent() {
+    let owner = Identifier::default();
+    let contract = DataContractFactory::new(PlatformVersion::latest().protocol_version)
+        .unwrap()
+        .create_with_value_config(
+            owner,
+            1,
+            platform_value!({
+                "note": { "type": "object",
+                "properties": {"message": {"type": "string", "maxLength": 63, "position": 0}},
+                "additionalProperties": false }
+            }),
+            None,
+            None,
+        )
+        .unwrap()
+        .data_contract_owned();
+    let wallet = wallet_answering_only_the_fetch_of(&contract).await;
+    let signer = MismatchedStoredKeys::new(&[]);
+
+    let error = wallet
+        .identity()
+        .update_data_contract_with_signer(
+            &owner,
+            &contract.id(),
+            "{}",
+            None,
+            None,
+            None,
+            Some("new description"),
+            None,
+            Some(contract.version() + 4),
+            &signer,
+        )
+        .await
+        .unwrap_err();
+
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    assert!(
+        error.to_string().contains("not the reviewed version"),
+        "{error:?}"
+    );
+    assert!(signer.asked().is_empty());
 }
 
 #[tokio::test]
@@ -685,47 +1004,9 @@ async fn wallet_on_a_network_at(
     started_at: u32,
     network_at: u32,
 ) -> (Arc<PlatformWallet>, MismatchedStoredKeys) {
-    use dash_sdk::platform::types::epoch::EpochQuery;
-    use dash_sdk::platform::LimitQuery;
-    use dash_sdk::query_types::{ExtendedEpochInfos, IdentityNonceFetcher};
-    use dpp::block::extended_epoch_info::v0::ExtendedEpochInfoV0;
-    use dpp::block::extended_epoch_info::ExtendedEpochInfo;
+    use dash_sdk::query_types::IdentityNonceFetcher;
 
-    let mut sdk = dash_sdk::SdkBuilder::new_mock()
-        .with_initial_version(PlatformVersion::get(started_at).expect("a known version"))
-        .build()
-        .expect("mock sdk");
-    let epoch = ExtendedEpochInfo::from(ExtendedEpochInfoV0 {
-        index: 0,
-        first_block_time: 0,
-        first_block_height: 0,
-        first_core_block_height: 0,
-        fee_multiplier_permille: 0,
-        protocol_version: network_at,
-    });
-    sdk.mock().set_response_protocol_version(network_at);
-    sdk.mock()
-        .expect_fetch::<ExtendedEpochInfo, _>(
-            LimitQuery {
-                query: EpochQuery::genesis(),
-                limit: Some(1),
-                start_info: None,
-            },
-            Some(epoch.clone()),
-        )
-        .await
-        .expect("expects the epoch probe");
-    sdk.mock()
-        .expect_fetch_many::<_, ExtendedEpochInfo, _, ExtendedEpochInfos>(
-            LimitQuery {
-                query: EpochQuery::ascending_from(0),
-                limit: Some(2),
-                start_info: None,
-            },
-            Some(ExtendedEpochInfos::from_iter([(0, Some(epoch))])),
-        )
-        .await
-        .expect("expects the epoch refresh");
+    let mut sdk = fixtures::sdk_behind_its_network(started_at, network_at).await;
     sdk.mock()
         .expect_fetch(owner, Some(IdentityNonceFetcher(3)))
         .await
@@ -877,7 +1158,7 @@ async fn should_refuse_a_contract_no_version_builds_with_its_schema_error_from_a
             .expect_err("no protocol version builds the contract");
 
         assert!(
-            matches!(&error, PlatformWalletError::InvalidIdentityData(message)
+            matches!(error.dispatched_source(), PlatformWalletError::InvalidIdentityData(message)
                 if message.contains("Failed to build contract: JsonSchemaError")),
             "from {started_at}: {error:?}"
         );
@@ -920,7 +1201,7 @@ async fn should_refuse_a_contract_only_a_later_version_builds_where_the_network_
             );
         } else {
             assert!(
-                matches!(&error, PlatformWalletError::InvalidIdentityData(message) if message.contains("Failed to build contract")),
+                matches!(error.dispatched_source(), PlatformWalletError::InvalidIdentityData(message) if message.contains("Failed to build contract")),
                 "{what}: {error:?}"
             );
         }
@@ -970,7 +1251,7 @@ async fn should_refuse_a_malformed_section_before_asking_the_network_for_permiss
             .expect_err("the section is malformed");
 
         assert!(
-            matches!(&error, PlatformWalletError::InvalidIdentityData(message) if message.contains(error_names)),
+            matches!(error.dispatched_source(), PlatformWalletError::InvalidIdentityData(message) if message.contains(error_names)),
             "{what}: {error:?}"
         );
         assert!(signer.asked().is_empty(), "{what}: {error:?}");
@@ -1033,7 +1314,7 @@ async fn should_build_a_token_only_contract_at_protocol_version_14_without_askin
     }))
     .unwrap();
     assert_eq!(
-        wallet.identity().sdk.version().protocol_version,
+        wallet.identity().core.sdk.version().protocol_version,
         started_at.protocol_version
     );
 
@@ -1389,8 +1670,6 @@ fn contract_with_config(
 
 #[test]
 fn build_config_object_tags_a_config_declaring_roles_as_version_3_where_admitted() {
-    use dpp::data_contract::config::v3::DataContractConfigGettersV3;
-
     let platform_version = PlatformVersion::latest();
     let config_obj = build_config_object(Some(CONFIG_DECLARING_ROLES), platform_version)
         .expect("a config declaring roles builds");
@@ -1476,4 +1755,567 @@ fn build_config_object_refuses_roles_at_protocol_versions_14_and_15() {
             other => panic!("protocol version {protocol_version}: {other:?}"),
         }
     }
+}
+
+#[test]
+fn should_name_the_malformed_contract_json_without_an_identity_prefix() {
+    // The wallet owns the subject; the parser's own wording follows it.
+    let error = parse_required_json("documents", "")
+        .unwrap_err()
+        .to_string();
+    assert!(error.starts_with("Invalid documents JSON: "), "{error}");
+    let error = parse_optional_json("tokens", Some("{} x"))
+        .unwrap_err()
+        .to_string();
+    assert!(error.starts_with("Invalid tokens JSON: "), "{error}");
+}
+
+/// Holds the contract last registered with it.
+#[derive(Default, Clone)]
+struct RegisteredContract(Arc<std::sync::Mutex<Option<Arc<DataContract>>>>);
+
+impl ContextProvider for RegisteredContract {
+    fn get_data_contract(
+        &self,
+        _id: &Identifier,
+        _platform_version: &PlatformVersion,
+    ) -> Result<Option<Arc<DataContract>>, ContextProviderError> {
+        Ok(self.0.lock().unwrap().clone())
+    }
+
+    fn register_data_contract(&self, contract: Arc<DataContract>) {
+        *self.0.lock().unwrap() = Some(contract);
+    }
+
+    fn get_token_configuration(
+        &self,
+        _token_id: &Identifier,
+    ) -> Result<Option<TokenConfiguration>, ContextProviderError> {
+        Ok(None)
+    }
+
+    fn get_quorum_public_key(
+        &self,
+        _quorum_type: u32,
+        _quorum_hash: [u8; 32],
+        _core_chain_locked_height: u32,
+    ) -> Result<[u8; 48], ContextProviderError> {
+        Err(ContextProviderError::Config(
+            "no quorum keys in this test".to_string(),
+        ))
+    }
+
+    fn get_platform_activation_height(&self) -> Result<CoreBlockHeight, ContextProviderError> {
+        Ok(1)
+    }
+}
+
+/// What the update's wait established reaches the caller whole, beside the confirmed
+/// contract, which is registered for the proofs of later writes as before.
+#[tokio::test]
+async fn should_return_the_evidence_of_a_contract_updates_wait_and_register_the_contract() {
+    let registered = RegisteredContract::default();
+    let sdk = dash_sdk::SdkBuilder::new_mock()
+        .with_version(PlatformVersion::latest())
+        .with_context_provider(registered.clone())
+        .build()
+        .unwrap();
+    let wallet = wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await;
+    let confirmed = DataContractFactory::new(PlatformVersion::latest().protocol_version)
+        .unwrap()
+        .create_with_value_config(
+            identifier(1),
+            1,
+            platform_value!({
+                "note": {
+                    "type": "object",
+                    "properties": {"message": {"type": "string", "maxLength": 64, "position": 0}},
+                    "additionalProperties": false
+                }
+            }),
+            None,
+            None,
+        )
+        .unwrap()
+        .data_contract_owned();
+
+    let written = wallet
+        .identity()
+        .settle_contract_update(full_wait(confirmed.clone()));
+
+    assert_eq!(
+        written,
+        Written {
+            value: confirmed.clone(),
+            evidence: WriteEvidence::waited(WriteStep::DataContractUpdate, full_wait(())),
+        }
+    );
+    assert_eq!(
+        registered.0.lock().unwrap().as_deref(),
+        Some(&confirmed),
+        "the confirmed contract is registered for proof verification"
+    );
+}
+
+/// A declaration of a hundred fee shares, sixty to identity 0x31 and forty to identity 0x32,
+/// as a contract config writes it.
+fn config_declaring_fee_shares() -> String {
+    let id = |seed: u8| bs58::encode([seed; 32]).into_string();
+    json!({ "feeShares": {
+        "$formatVersion": "0",
+        "total": 100,
+        "allocations": [
+            { "identity": id(0x31), "shares": 60 },
+            { "identity": id(0x32), "shares": 40 },
+        ],
+    } })
+    .to_string()
+}
+
+/// The tag of a config follows from what it declares, roles and fee shares alike: a config
+/// that declares fee shares is read at the version that carries them, where one is admitted.
+#[test]
+fn build_config_object_tags_a_config_declaring_fee_shares_as_version_3_where_admitted() {
+    let platform_version = PlatformVersion::latest();
+    let config_obj = build_config_object(Some(&config_declaring_fee_shares()), platform_version)
+        .expect("a config declaring fee shares builds");
+    assert_eq!(
+        config_obj.get("$formatVersion"),
+        Some(&serde_json::Value::String("3".to_string()))
+    );
+    let contract = contract_with_config(config_obj, platform_version)
+        .expect("the contract builds with its fee shares");
+    assert_eq!(contract.config().version(), 3);
+    let fee_shares = contract
+        .config()
+        .fee_shares()
+        .expect("the contract declares fee shares");
+    assert_eq!(fee_shares.total(), 100);
+    check_declared_fee_shares(contract.config(), platform_version)
+        .expect("the declaration keeps dpp's rules");
+    // and it converts for a create transition into a format active at that version
+    let carried = DataContractInSerializationFormat::try_from_data_contract_for_transition(
+        &contract,
+        platform_version,
+    )
+    .expect("the contract converts for a transition");
+    assert!(carried.is_carried_by_a_transition_at(platform_version.protocol_version));
+
+    // A config that declares both is read at the same version, with both.
+    let mut both = parse_config_object(Some(CONFIG_DECLARING_ROLES)).unwrap();
+    both.extend(parse_config_object(Some(&config_declaring_fee_shares())).unwrap());
+    let both = tag_config_object(both, platform_version).expect("a config declaring both builds");
+    let contract = contract_with_config(both, platform_version).expect("the contract builds");
+    assert!(contract.config().roles().is_some());
+    assert!(contract.config().fee_shares().is_some());
+}
+
+/// Before protocol version 16 no config carries fee shares, and none is admitted: the config
+/// is refused, not tagged with a version that would parse it around its declaration.
+#[test]
+fn build_config_object_refuses_fee_shares_at_protocol_versions_14_and_15() {
+    for protocol_version in [14, 15] {
+        let platform_version = PlatformVersion::get(protocol_version).unwrap();
+        let error = build_config_object(Some(&config_declaring_fee_shares()), platform_version)
+            .expect_err("a config declaring fee shares is refused");
+        assert_matches!(error, PlatformWalletError::InvalidIdentityData(_));
+        assert!(!DocumentPermissionsDeclared {
+            permissions: false,
+            roles: false,
+            fee_shares: true,
+        }
+        .admitted_at(platform_version));
+    }
+    let declares = DocumentPermissionsDeclared {
+        permissions: false,
+        roles: false,
+        fee_shares: true,
+    };
+    assert!(declares.admitted_at(PlatformVersion::latest()));
+    assert_eq!(
+        declares.feature(),
+        "a data contract config declaring fee shares"
+    );
+}
+
+/// A declaration that breaks dpp's rules is refused by dpp's own error before the contract is
+/// signed: the wallet asks, it does not judge.
+#[test]
+fn should_hold_a_declaration_of_fee_shares_to_the_rules_of_dpp() {
+    let platform_version = PlatformVersion::latest();
+    let id = bs58::encode([0x31; 32]).into_string();
+    // The allocations do not add up to the total.
+    let broken = json!({ "feeShares": {
+        "$formatVersion": "0",
+        "total": 100,
+        "allocations": [{ "identity": id, "shares": 60 }],
+    } })
+    .to_string();
+    let config = build_config_object(Some(&broken), platform_version).unwrap();
+    let contract = contract_with_config(config, platform_version).expect("the contract builds");
+    let error = check_declared_fee_shares(contract.config(), platform_version)
+        .expect_err("the declaration is refused");
+    assert_eq!(
+        error.consensus_error().map(ErrorWithCode::code),
+        Some(10906),
+        "{error:?}"
+    );
+    // A config that declares none has nothing to check.
+    check_declared_fee_shares(registered_contract().config(), platform_version).unwrap();
+}
+
+fn contract_declaring_fee_shares() -> DataContract {
+    let platform_version = PlatformVersion::latest();
+    let mut config =
+        build_config_object(Some(&config_declaring_fee_shares()), platform_version).unwrap();
+    config.insert("sizedIntegerTypes".to_string(), json!(false));
+    contract_with_config(config, platform_version).unwrap()
+}
+
+/// An update whose config leaves the fee shares out, sets them to null, or supplies no config
+/// at all keeps the stored declaration: an update never drops one by accident.
+#[tokio::test]
+async fn should_keep_fee_shares_when_an_update_config_omits_them() {
+    let contract = contract_declaring_fee_shares();
+    for config_json in [
+        Some(r#"{"sizedIntegerTypes":true}"#),
+        Some(r#"{"feeShares":null,"sizedIntegerTypes":true}"#),
+        None,
+    ] {
+        let wallet = wallet_answering_only_the_fetch_of(&contract).await;
+        let draft = wallet
+            .identity()
+            .draft_data_contract_update(
+                &contract.owner_id(),
+                &contract.id(),
+                "{}",
+                None,
+                None,
+                None,
+                Some("new description"),
+                config_json,
+                None,
+            )
+            .await
+            .unwrap_or_else(|error| panic!("{config_json:?}: {error:?}"));
+
+        assert_eq!(
+            draft.updated.config().fee_shares(),
+            contract.config().fee_shares(),
+            "{config_json:?}"
+        );
+        assert!(draft.updated.config().fee_shares().is_some());
+        assert_eq!(draft.updated.config().version(), 3);
+        assert_eq!(
+            draft.updated.config().sized_integer_types(),
+            config_json.is_some()
+        );
+    }
+}
+
+#[tokio::test]
+async fn should_accept_fee_shares_resent_unchanged_in_an_update_config() {
+    let contract = contract_declaring_fee_shares();
+    let wallet = wallet_answering_only_the_fetch_of(&contract).await;
+
+    let draft = wallet
+        .identity()
+        .draft_data_contract_update(
+            &contract.owner_id(),
+            &contract.id(),
+            "{}",
+            None,
+            None,
+            None,
+            Some("new description"),
+            Some(&config_declaring_fee_shares()),
+            None,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        draft.updated.config().fee_shares(),
+        contract.config().fee_shares()
+    );
+}
+
+/// A wallet whose SDK is seeded at the latest protocol version and enforces the protocol
+/// gate as a network SDK does, on a network a verified answer shows at `network_at`. It
+/// answers the fetch of `stored` when given one, and the owner's nonces.
+async fn wallet_ahead_of_a_network_at(
+    network_at: u32,
+    owner: Identifier,
+    stored: Option<&DataContract>,
+) -> (Arc<PlatformWallet>, MismatchedStoredKeys) {
+    use dash_sdk::query_types::{IdentityContractNonceFetcher, IdentityNonceFetcher};
+
+    let mut sdk = fixtures::latest_sdk().with_protocol_gate_enforced();
+    sdk.mock_verified_protocol_version(network_at).unwrap();
+    sdk.mock()
+        .expect_fetch(owner, Some(IdentityNonceFetcher(3)))
+        .await
+        .expect("expects the nonce read");
+    if let Some(stored) = stored {
+        sdk.mock()
+            .expect_fetch(stored.id(), Some(stored.clone()))
+            .await
+            .expect("expects the contract fetch");
+        sdk.mock()
+            .expect_fetch((owner, stored.id()), Some(IdentityContractNonceFetcher(3)))
+            .await
+            .expect("expects the contract nonce read");
+    }
+    let wallet = wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await;
+    (wallet, MismatchedStoredKeys::holding_every_key())
+}
+
+fn refused_as_not_active_at_16(error: &PlatformWalletError) -> bool {
+    let not_active = |error: &PlatformWalletError| {
+        matches!(
+            error,
+            PlatformWalletError::Sdk(dash_sdk::Error::ProtocolVersionNotActive {
+                required: 16,
+                network: 15,
+                ..
+            })
+        )
+    };
+    not_active(error)
+        || matches!(error, PlatformWalletError::RefusedBeforeDispatch { source }
+            if not_active(source))
+}
+
+/// An SDK seeded or pinned at protocol version 16 builds a contract that declares fee shares
+/// whatever the network runs: its own tables admit it. Nodes take the declaration from
+/// protocol version 16, so the wallet shows the network runs it before the contract is
+/// signed. On a network a verified answer shows at 15 the create is refused with the
+/// structured activation error, unsent, and the signer is never asked. A contract without
+/// fee shares is signed there as before, and the declaration is signed once the network runs
+/// protocol version 16.
+#[tokio::test]
+async fn should_not_sign_a_declaration_of_fee_shares_for_a_network_before_protocol_version_16() {
+    use crate::error::PaymentDelivery;
+
+    let owner = Identifier::default();
+    let create = |wallet: Arc<PlatformWallet>,
+                  signer: MismatchedStoredKeys,
+                  config: Option<String>| async move {
+        let result = wallet
+            .identity()
+            .create_data_contract_with_signer(
+                &owner,
+                MEMBER_DOCUMENT_SCHEMAS,
+                None,
+                None,
+                None,
+                None,
+                config.as_deref(),
+                &signer,
+            )
+            .await;
+        (result, signer)
+    };
+
+    let (wallet, signer) = wallet_ahead_of_a_network_at(15, owner, None).await;
+    let (result, signer) = create(wallet, signer, Some(config_declaring_fee_shares())).await;
+    let error = result.expect_err("expected the declaration to be refused");
+    assert!(refused_as_not_active_at_16(&error), "{error:?}");
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    assert!(signer.asked().is_empty(), "{error:?}");
+
+    // The same network takes a contract that declares none: it is signed and sent.
+    let (wallet, signer) = wallet_ahead_of_a_network_at(15, owner, None).await;
+    let (result, signer) = create(wallet, signer, None).await;
+    let error = result.expect_err("the mock answers no broadcast");
+    assert_sent_once_with_the_next_key(&signer, &[], 1, &("create", &error));
+
+    // Once the network runs protocol version 16 the declaration is signed and sent.
+    let (wallet, signer) =
+        wallet_ahead_of_a_network_at(dpp::version::LATEST_VERSION, owner, None).await;
+    let (result, signer) = create(wallet, signer, Some(config_declaring_fee_shares())).await;
+    let error = result.expect_err("the mock answers no broadcast");
+    assert_sent_once_with_the_next_key(&signer, &[], 1, &("create", &error));
+}
+
+/// The same holds for an update that adds fee shares to a contract that has none: the
+/// network is shown to run protocol version 16 before a nonce is taken and the update is
+/// signed.
+#[tokio::test]
+async fn should_not_sign_an_update_adding_fee_shares_for_a_network_before_protocol_version_16() {
+    use crate::error::PaymentDelivery;
+
+    // A contract of the wallet's identity, without fee shares.
+    let platform_version = PlatformVersion::latest();
+    let stored = contract_with_config(
+        build_config_object(None, platform_version).unwrap(),
+        platform_version,
+    )
+    .unwrap();
+    assert!(stored.config().fee_shares().is_none());
+    let owner = stored.owner_id();
+    for (network_at, signed) in [(15, false), (dpp::version::LATEST_VERSION, true)] {
+        let (wallet, signer) = wallet_ahead_of_a_network_at(network_at, owner, Some(&stored)).await;
+        let error = wallet
+            .identity()
+            .update_data_contract_with_signer(
+                &owner,
+                &stored.id(),
+                "{}",
+                None,
+                None,
+                None,
+                None,
+                Some(&config_declaring_fee_shares()),
+                None,
+                &signer,
+            )
+            .await
+            .expect_err("refused, or the mock answers no broadcast");
+        assert_eq!(
+            refused_as_not_active_at_16(&error),
+            !signed,
+            "network at {network_at}: {error:?}"
+        );
+        assert_eq!(
+            !signer.asked().is_empty(),
+            signed,
+            "network at {network_at}: {error:?}"
+        );
+        if !signed {
+            assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+        }
+    }
+}
+
+/// A declaration, once stored, is never changed or removed. dpp's update rule says so, and
+/// the wallet asks it before anything is signed, also for a contract without roles.
+#[tokio::test]
+async fn should_refuse_a_change_of_fee_shares_before_sending_the_update() {
+    let contract = contract_declaring_fee_shares();
+    let id = |seed: u8| bs58::encode([seed; 32]).into_string();
+    // The same shares, to other identities.
+    let changed = json!({ "feeShares": {
+        "$formatVersion": "0",
+        "total": 100,
+        "allocations": [
+            { "identity": id(0x31), "shares": 50 },
+            { "identity": id(0x33), "shares": 50 },
+        ],
+    } })
+    .to_string();
+    let wallet = wallet_answering_only_the_fetch_of(&contract).await;
+    let signer = MismatchedStoredKeys::new(&[]);
+
+    let error = wallet
+        .identity()
+        .update_data_contract_with_signer(
+            &contract.owner_id(),
+            &contract.id(),
+            "{}",
+            None,
+            None,
+            None,
+            None,
+            Some(&changed),
+            None,
+            &signer,
+        )
+        .await
+        .unwrap_err();
+
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    assert_eq!(
+        error.consensus_error().map(ErrorWithCode::code),
+        Some(40002)
+    );
+    assert!(signer.asked().is_empty());
+}
+
+/// The one update that adds fee shares to a contract that declares none: the config is read
+/// at the version that carries a declaration, not at the lower one the contract was stored
+/// with, which would drop it.
+#[tokio::test]
+async fn should_add_fee_shares_to_a_contract_that_declares_none() {
+    let contract = registered_contract();
+    assert!(contract.config().version() < 3);
+    assert!(contract.config().fee_shares().is_none());
+    let wallet = wallet_answering_only_the_fetch_of(&contract).await;
+
+    let draft = wallet
+        .identity()
+        .draft_data_contract_update(
+            &contract.owner_id(),
+            &contract.id(),
+            "{}",
+            None,
+            None,
+            None,
+            None,
+            Some(&config_declaring_fee_shares()),
+            None,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(draft.updated.config().version(), 3);
+    let fee_shares = draft
+        .updated
+        .config()
+        .fee_shares()
+        .expect("the update declares the fee shares");
+    assert_eq!(fee_shares.total(), 100);
+    assert_eq!(fee_shares.allocations().len(), 2);
+    // What the contract had is kept.
+    assert_eq!(
+        draft.updated.document_types().keys().collect::<Vec<_>>(),
+        contract.document_types().keys().collect::<Vec<_>>()
+    );
+}
+
+/// A declaration an update adds is held to dpp's rules for one before the update is signed.
+#[tokio::test]
+async fn should_refuse_an_added_declaration_that_breaks_the_rules_of_dpp() {
+    // A contract of the wallet's identity that declares no fee shares.
+    let platform_version = PlatformVersion::latest();
+    let contract = contract_with_config(
+        build_config_object(None, platform_version).unwrap(),
+        platform_version,
+    )
+    .unwrap();
+    assert!(contract.config().fee_shares().is_none());
+    let id = bs58::encode([0x31; 32]).into_string();
+    let broken = json!({ "feeShares": {
+        "$formatVersion": "0",
+        "total": 100,
+        "allocations": [{ "identity": id, "shares": 60 }],
+    } })
+    .to_string();
+    let wallet = wallet_answering_only_the_fetch_of(&contract).await;
+    let signer = MismatchedStoredKeys::new(&[]);
+
+    let error = wallet
+        .identity()
+        .update_data_contract_with_signer(
+            &contract.owner_id(),
+            &contract.id(),
+            "{}",
+            None,
+            None,
+            None,
+            None,
+            Some(&broken),
+            None,
+            &signer,
+        )
+        .await
+        .unwrap_err();
+
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    assert_eq!(
+        error.consensus_error().map(ErrorWithCode::code),
+        Some(10906),
+        "{error:?}"
+    );
+    assert!(signer.asked().is_empty());
 }

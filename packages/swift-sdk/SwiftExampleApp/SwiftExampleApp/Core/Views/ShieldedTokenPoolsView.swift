@@ -169,10 +169,6 @@ struct ShieldedTokenPoolsView: View {
                 Task { await loadBalances() }
             }
         }
-        // A Clear purges the shielded store without a sync event.
-        .onReceive(shieldedService.$localStateClearCount.dropFirst()) { _ in
-            Task { await loadBalances() }
-        }
         .sheet(isPresented: $showWatchSheet) {
             ShieldedTokenPoolWatchSheet(
                 walletId: walletId,
@@ -718,7 +714,10 @@ struct ShieldedTokenSendSheet: View {
             // reserved: report it without inviting a retry, which would sign
             // a second transfer.
             resultMayHaveGoneThrough = true
-            resultMessage = "The transfer may have gone through; a shielded sync confirms it once it lands. Do not retry. (\(unconfirmed.localizedDescription))"
+            resultMessage = PlatformRefusalText.maybeSentMessage(
+                "The transfer may have gone through; a shielded sync confirms it once it lands. Do not retry.",
+                for: unconfirmed
+            )
             onSubmitted()
         } catch {
             errorMessage = error.localizedDescription
@@ -765,8 +764,7 @@ enum ShieldedTokenSpendFeeState: Equatable {
 /// (`walletManager.shieldedTokenSpendPreview`): the fee in credits and the
 /// notes the spend would take, or Rust's refusal when the spend would be
 /// refused on the wallet's notes. Asks again a moment after the amount stops
-/// changing, and after a shielded sync of the wallet or a clear of the local
-/// shielded state (a newer ask cancels the pending one). Writes the answer
+/// changing, and after a shielded sync of the wallet (a newer ask cancels the pending one). Writes the answer
 /// to `state`, which the form reads to keep its submit button off until Rust
 /// has quoted the typed amount. While `isPaused` it keeps what it shows and
 /// asks nothing; leaving the pause asks again. Never computes a fee.
@@ -784,9 +782,8 @@ struct ShieldedTokenSpendFeeLine: View {
     @Binding var state: ShieldedTokenSpendFeeState
 
     @EnvironmentObject private var walletManager: PlatformWalletManager
-    @EnvironmentObject private var shieldedService: ShieldedService
-    /// Bumped by the wallet-scoped shielded sync completions and local-state
-    /// clears that also refresh the balance list: the notes Rust prices from
+    /// Bumped by the wallet-scoped shielded sync completions that also refresh
+    /// the balance list: the notes Rust prices from
     /// may have changed, so the preview is asked again.
     @State private var localStateRevision: UInt64 = 0
 
@@ -813,9 +810,6 @@ struct ShieldedTokenSpendFeeLine: View {
             if ShieldedSyncEventScope.covers(event, walletId: walletId) {
                 localStateRevision &+= 1
             }
-        }
-        .onReceive(shieldedService.$localStateClearCount.dropFirst()) { _ in
-            localStateRevision &+= 1
         }
     }
 
@@ -1322,7 +1316,10 @@ struct ShieldedTokenUnshieldSheet: View {
             // reserved: report it without inviting a retry, which would sign
             // a second unshield.
             resultMayHaveGoneThrough = true
-            resultMessage = "The unshield may have gone through; a shielded sync confirms it once it lands. Do not retry. (\(unconfirmed.localizedDescription))"
+            resultMessage = PlatformRefusalText.maybeSentMessage(
+                "The unshield may have gone through; a shielded sync confirms it once it lands. Do not retry.",
+                for: unconfirmed
+            )
             onSubmitted()
         } catch {
             errorMessage = error.localizedDescription
@@ -1547,7 +1544,10 @@ struct ShieldedTokenBurnSheet: View {
             // reserved: report it without inviting a retry, which would sign
             // a second burn.
             resultMayHaveGoneThrough = true
-            resultMessage = "The burn may have gone through; a shielded sync confirms it once it lands. Do not retry. (\(unconfirmed.localizedDescription))"
+            resultMessage = PlatformRefusalText.maybeSentMessage(
+                "The burn may have gone through; a shielded sync confirms it once it lands. Do not retry.",
+                for: unconfirmed
+            )
             onSubmitted()
         } catch {
             errorMessage = error.localizedDescription

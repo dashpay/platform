@@ -1,5 +1,6 @@
 //! DashPay payment recording and send-to-contact flows.
 
+use crate::WalletResult;
 use dpp::prelude::Identifier;
 use key_wallet::account::account_collection::DashpayAccountKey;
 use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
@@ -12,6 +13,7 @@ use tokio::sync::RwLock;
 
 use key_wallet_manager::WalletManager;
 
+use super::contact_payment_window::{make_address_available, WatchedContactAddresses};
 use super::contacts::receiving_scan_checkpoint;
 use super::prepared_payment::{
     contact_key, pool_changeset, release_address_reservation, reserve_address, AddressOutcome,
@@ -19,10 +21,11 @@ use super::prepared_payment::{
 };
 use super::*;
 use crate::broadcaster::TransactionBroadcaster;
-use crate::changeset::PlatformWalletChangeSet;
+use crate::changeset::{DurableCursor, PlatformWalletChangeSet};
 use crate::error::PlatformWalletError;
-use crate::wallet::core::{funds_awaiting_finality, WalletGeneration};
-use crate::wallet::persister::NotDurable;
+use crate::wallet::core::funds_awaiting_finality;
+use crate::wallet::identity::types::dashpay::contact_request::ContactRequest;
+use crate::wallet::ledger::{WalletLedger, WalletWrite};
 use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
 use crate::wallet::reservations::release_reservation_after_rejected_broadcast;
 
@@ -31,24 +34,20 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// `DashpayReceivingFunds` accounts' UTXO sets.
     ///
     /// Recovery path for incoming-payment history: live detection
-    /// ([`record_incoming_dashpay_payments`]) only fires while the app
-    /// is running, so payments received before a relaunch (whose UTXOs
-    /// are restored from persistence) or during a missed event window
-    /// would otherwise never appear in the payment history. Runs as a
-    /// local-only step of `dashpay_sync()` — no network round-trips.
+    /// ([`record_incoming_dashpay_payments`]) only fires while the app is running, so payments
+    /// received before a relaunch (whose UTXOs are restored from persistence) or during a missed
+    /// event window would otherwise never appear in the payment history. Runs as a local-only step
+    /// of `dashpay_sync()` — no network round-trips.
     ///
-    /// Idempotent: entries are keyed by txid and an existing entry for
-    /// a txid (including the owner's own `Sent` record when both
-    /// identities live in one wallet) is never overwritten.
-    ///
-    /// Returns the number of newly recorded entries.
-    pub async fn reconcile_incoming_payments(&self) -> Result<usize, PlatformWalletError> {
+    /// Idempotent: entries are keyed by txid and an existing entry for a txid (including the
+    /// owner's own `Sent` record when both identities live in one wallet) is never overwritten.
+    pub async fn reconcile_incoming_payments(&self) -> WalletResult<usize> {
         use std::collections::BTreeMap;
 
-        let mut wm = self.wallet_manager.write().await;
-        let Some(info) = wm.get_wallet_info_mut(&self.wallet_id) else {
+        let Ok(mut info) = self.core.ledger().write().await else {
             return Ok(0);
         };
+        let info = &mut *info;
 
         let mut totals: BTreeMap<(Identifier, Identifier, String), u64> = BTreeMap::new();
         for (key, account) in &info.core_wallet.accounts.dashpay_receival_accounts {
@@ -75,87 +74,31 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         Ok(recorded)
     }
 
-    /// Re-scan L1 for incoming DashPay payments that landed on a contact's
-    /// receival address **before** that address was being watched (DIP-15 §8.7
-    /// + §12.6).
+    /// Rewind SPV for incoming payments to DashPay addresses added after scanning (DIP-15 §8.7 and
+    /// §12.6). Return the lowered filter cursor, or `None` if no rewind was needed.
+    /// `last_processed_height` remains monotonic.
     ///
-    /// A receival account can be registered after SPV has already scanned past
-    /// the height at which our outgoing request published its xpub — after
-    /// restore-from-seed, on a second device, or when the account was missing
-    /// from memory at the last scan. Its addresses then enter the compact
-    /// filter match set **forward-only**, so a payment in an already-scanned
-    /// block is silently missed. Accounts exist as soon as our outgoing request
-    /// is known, whether or not the contact has reciprocated.
+    /// Use the earliest uncovered outgoing request height, even for sent-only relationships. Only
+    /// receiving accounts matter. Unless the earliest height is known or scanning is at its initial
+    /// floor, wait for a successful sent sweep. Registration invalidates in-flight batches; SPV
+    /// rechecks downloaded filters against the expanded script set.
     ///
-    /// This lowers the wallet's SPV `synced_height` to the earliest
-    /// Platform-assigned height of our outgoing requests across uncovered
-    /// receiving accounts, including sent-only relationships. The filter
-    /// manager reuses downloaded filters, re-matches the expanded script set,
-    /// and re-requests matching blocks.
-    ///
-    /// # The guard, in memory and on disk
-    ///
-    /// Each contact the pass handles is recorded twice. Durably, in the
-    /// wallet's [`DashPayBackfillRecord`], keyed per contact on the checkpoint
-    /// it was covered from and written on the same persistence round as the
-    /// lowered cursor — that record is what decides whether a contact is
-    /// covered. And in memory, in
-    /// [`DashPayState::rescan_triggered`](crate::wallet::identity::DashPayState),
-    /// which only tracks which contacts this process has handled; a mark on
-    /// its own never counts as coverage, so a contact whose record write
-    /// failed, or whose checkpoint dropped below the height it was recorded
-    /// at, is re-armed through the candidate path.
-    ///
-    /// The durable half exists because the cursor this pass lowers is itself
-    /// durable: the host persists every `SyncHeightAdvanced` the engine emits
-    /// as the rescan climbs, so a relaunch restores `synced_height` *inside*
-    /// the climb, not at its high-water. With only the in-memory guard, every
-    /// fresh process rewound again — on a contact-heavy mainnet wallet a
-    /// re-walk of hundreds of thousands of filters per launch, never finishing
-    /// (dashpay/platform#4302). Now a contact the record covers at a
-    /// checkpoint no lower than the one it was covered from is treated as
-    /// covered: the scan resumes from the restored cursor with the contact's
-    /// addresses watched, which is exactly where the previous process left it.
-    /// A contact whose checkpoint has dropped below its recorded height, or
-    /// one the record never listed (registered since, or by a path that did
-    /// not record it), is re-armed as before — the record only ever suppresses
-    /// a rewind it can vouch for.
-    ///
-    /// Accounts wait for the first successful sent sweep unless their earliest
-    /// height is known or the scan is still at its initial floor. At that floor
-    /// the coming scan covers every possible publication. Registration
-    /// invalidates in-flight batches; this pass records coverage and the cursor.
-    ///
-    /// Nothing is marked "complete" at trigger time: the record's extent
-    /// (`floor`, `rewound_from`) is descriptive, and completion is read off the
-    /// cursor ([`DashPayBackfillRecord::is_complete`]). An interrupted
-    /// backfill therefore resumes rather than restarts, and never reads as
-    /// finished while the cursor still sits below `rewound_from`.
-    ///
-    /// `synced_height` may regress here: that is safe because it is the
-    /// filter-scan checkpoint, decoupled from the monotonic
-    /// `last_processed_height`. The engine's contiguity check rejects batches
-    /// separated from the lowered cursor by a gap; rewinds within an in-flight
-    /// batch still have the limitation documented below. Only the **receival** account
-    /// matters — `DashpayExternalAccount` is outbound and never receives.
-    /// Returns the floor the height was lowered to, or `None`.
-    ///
-    /// [`DashPayBackfillRecord`]: crate::changeset::DashPayBackfillRecord
-    /// [`DashPayBackfillRecord::is_complete`]: crate::changeset::DashPayBackfillRecord::is_complete
-    pub async fn reconcile_dashpay_rescan(&self) -> Result<Option<u32>, PlatformWalletError> {
+    /// Store the cursor and per-contact checkpoints in the same persistence round. Only
+    /// [`DashPayBackfillRecord`](crate::changeset::DashPayBackfillRecord) establishes coverage,
+    /// never an in-memory trigger. A missing record, failed write or lower checkpoint re-arms the
+    /// contact. An interrupted scan resumes from its persisted cursor rather than rewinding again
+    /// on each launch. Triggering a scan does not mark it complete: the cursor must reach
+    /// `rewound_from`.
+    pub async fn reconcile_dashpay_rescan(&self) -> WalletResult<Option<u32>> {
         use crate::changeset::{CoreChangeSet, PlatformWalletChangeSet};
         use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 
-        // The durable-cursor lock first, then the manager (see
-        // `DurableCursors`): held until this pass's store returns, so no
-        // adapter commit can interleave between deciding a cursor and storing
-        // it.
-        let mut durable_cursors = self.durable_cursors.lock().await;
-        let mut wm = self.wallet_manager.write().await;
-        let Some(info) = wm.get_wallet_info_mut(&self.wallet_id) else {
+        let mut durable_cursors = self.operations.durable_cursors.lock().await;
+        let Ok(mut info) = self.core.ledger().write().await else {
             return Ok(None);
         };
-        let durable = durable_cursors.get(&self.wallet_id).copied();
+        let info = &mut *info;
+        let durable = durable_cursors.get(&self.core.wallet_id).copied();
         // A cursor owed since an in-memory lowering is paid once the host
         // has accepted a scan advance from the lowering's epoch or later: the
         // host then tracks the scan that restarted from the lowered cursor.
@@ -166,7 +109,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .settle_owed_cursor(durable.and_then(|durable| durable.advance_epoch))
         {
             tracing::debug!(
-                wallet_id = %hex::encode(self.wallet_id),
+                wallet_id = %hex::encode(self.core.wallet_id),
                 "DashPay rescan: the host has caught up past the owed cursor; dropping the debt"
             );
         }
@@ -239,7 +182,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         }
         if restored_count > 0 {
             tracing::info!(
-                wallet_id = %hex::encode(self.wallet_id),
+                wallet_id = %hex::encode(self.core.wallet_id),
                 contacts = restored_count,
                 synced_height,
                 floor = info.dashpay_backfill.floor,
@@ -256,12 +199,11 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 !receival_accounts.contains(&(entry.owner, entry.contact, entry.account_index))
             });
             let owes = record.unpersisted_cursor.is_some() || record.unpersisted_extent.is_some();
-            // While the fault latch is up, or after the backend refused a
-            // round, nothing is stored (see below); the debt waits for the
-            // next launch. A prune still runs, in memory: the session's
-            // coverage must stop vouching for an account that is gone.
-            let unstorable =
-                self.sync_fault.load(std::sync::atomic::Ordering::Relaxed) || record.store_refused;
+            let unstorable = self
+                .operations
+                .sync_fault
+                .load(std::sync::atomic::Ordering::Relaxed)
+                || record.store_refused;
             if !(prunes || owes) || (unstorable && !prunes) {
                 return Ok(None);
             }
@@ -285,7 +227,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         let triggered = to_mark.len();
         if let Some(floor) = floor {
             tracing::info!(
-                wallet_id = %hex::encode(self.wallet_id),
+                wallet_id = %hex::encode(self.core.wallet_id),
                 floor,
                 rewound_from = synced_height,
                 contacts = triggered,
@@ -334,12 +276,15 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             /// Installed for the session only, beside the debt.
             SessionOnly,
         }
-        let faulted = self.sync_fault.load(std::sync::atomic::Ordering::Relaxed);
+        let faulted = self
+            .operations
+            .sync_fault
+            .load(std::sync::atomic::Ordering::Relaxed);
         let settled = if !self.persister.persists_backfill_coverage() {
             Settled::Installed { durable: false }
         } else if faulted {
             tracing::warn!(
-                wallet_id = %hex::encode(self.wallet_id),
+                wallet_id = %hex::encode(self.core.wallet_id),
                 "DashPay rescan: persistence fault latched; keeping this backfill's coverage \
                  for the session only — the next launch re-runs it"
             );
@@ -358,9 +303,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             };
             match self.persister.store(changeset) {
                 Ok(()) => Settled::Installed { durable: true },
-                Err(error) if error.is_transient() => {
+                Err(error) if error.is_reissuable() => {
                     tracing::warn!(
-                        wallet_id = %hex::encode(self.wallet_id),
+                        wallet_id = %hex::encode(self.core.wallet_id),
                         error = %error,
                         "DashPay rescan: failed to persist the backfill record; the next pass \
                          retries and the next launch re-runs this backfill"
@@ -369,7 +314,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 }
                 Err(error) => {
                     tracing::error!(
-                        wallet_id = %hex::encode(self.wallet_id),
+                        wallet_id = %hex::encode(self.core.wallet_id),
                         error = %error,
                         "DashPay rescan: the backend refused the backfill record; keeping its \
                          coverage for the session only and storing no further record round — \
@@ -384,8 +329,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             Settled::Installed { durable } => {
                 info.dashpay_backfill = staged;
                 if let Some(cursor) = cursor_to_write.filter(|_| durable) {
-                    durable_cursors
-                        .insert(self.wallet_id, crate::changeset::DurableCursor::at(cursor));
+                    durable_cursors.insert(self.core.wallet_id, DurableCursor::at(cursor));
                 }
             }
             Settled::Retry => return Ok(floor),
@@ -405,52 +349,40 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         Ok(floor)
     }
 
-    /// Rebuild missing `Sent` [`PaymentEntry`]s by matching persisted
-    /// wallet transaction outputs against the wallet's registered
-    /// `DashpayExternalAccount` address pools.
+    /// Rebuild missing `Sent` [`PaymentEntry`]s by matching persisted wallet transaction outputs
+    /// against the wallet's registered `DashpayExternalAccount` address pools.
     ///
-    /// Recovery path for sent-payment history after restore-from-seed:
-    /// the wallet's transaction records survive in persistence but the
-    /// local DashPay payment cache may be empty. Unlike the
-    /// receival-side UTXO walk this scans persisted tx records, sums
-    /// every output that pays a contact's external-account address, and
-    /// records a `Sent` entry per `(owner, contact, txid)`.
+    /// Recovery path for sent-payment history after restore-from-seed: the wallet's transaction
+    /// records survive in persistence but the local DashPay payment cache may be empty. Unlike the
+    /// receival-side UTXO walk this scans persisted tx records, sums every output that pays a
+    /// contact's external-account address, and records a `Sent` entry per `(owner, contact, txid)`.
     ///
-    /// Each contact is swept once per distinct state of the persisted
-    /// transaction table (see
+    /// Each contact is swept once per distinct state of the persisted transaction table (see
     /// [`DashPayState::sent_payment_reconcile_swept_table`](crate::wallet::identity::state::managed_identity::dashpay::DashPayState::sent_payment_reconcile_swept_table)):
-    /// a full scan certifies the exact enumeration it inspected, and
-    /// re-runs only when the table's digest changes. That keeps the
-    /// recovery path cheap in steady state — one txid enumeration per
-    /// recurring `dashpay_sync()` pass, no record reads — while any new
-    /// row (rescan backfill, asynchronous persistence, mempool) makes
-    /// the affected wallet's contacts eligible again. Eligibility
-    /// deliberately does NOT consult the existing payment map: "the
-    /// contact already has a `Sent` entry" proves one write landed, not
-    /// that the contact's history is complete — using it as a
-    /// completion marker permanently stranded any sibling entry whose
-    /// write failed after the first one succeeded. The per-txid dedup
-    /// guard below already makes re-sweeping recorded entries a no-op.
+    /// a full scan certifies the exact enumeration it inspected, and re-runs only when the table's
+    /// digest changes. That keeps the recovery path cheap in steady state — one txid enumeration
+    /// per recurring `dashpay_sync()` pass, no record reads — while any new row (rescan backfill,
+    /// asynchronous persistence, mempool) makes the affected wallet's contacts eligible again.
+    /// Eligibility deliberately does NOT consult the existing payment map: "the contact already has
+    /// a `Sent` entry" proves one write landed, not that the contact's history is complete — using
+    /// it as a completion marker permanently stranded any sibling entry whose write failed after
+    /// the first one succeeded. The per-txid dedup guard below already makes re-sweeping recorded
+    /// entries a no-op.
     ///
     /// Local-only and idempotent: an existing payment entry under the
     /// txid is never overwritten.
     ///
     /// # Errors
     ///
-    /// Every persister read here — the txid enumeration and each record —
-    /// reports as [`PlatformWalletError::PersisterLoad`], carrying the
-    /// backend's own retry classification.
+    /// Every persister read here — the txid enumeration and each record — reports as
+    /// [`PlatformWalletError::PersisterLoad`], carrying the backend's own retry classification.
     ///
-    /// Transient tx-record read failures leave the scan incomplete, so the
-    /// guard stays unstamped and the next sweep retries. A permanent one is
-    /// reported rather than deferred — retrying it every sweep would never
-    /// succeed and never be reported — but only after the pass finishes: the
-    /// records that ARE readable are still reconstructed, and the first
-    /// permanent failure surfaces on the way out. A failed enumeration has no
-    /// pass to finish and returns immediately.
-    pub async fn reconcile_sent_payments_from_tx_history(
-        &self,
-    ) -> Result<usize, PlatformWalletError> {
+    /// Transient tx-record read failures leave the scan incomplete, so the guard stays unstamped
+    /// and the next sweep retries. A permanent one is reported rather than deferred — retrying it
+    /// every sweep would never succeed and never be reported — but only after the pass finishes:
+    /// the records that ARE readable are still reconstructed, and the first permanent failure
+    /// surfaces on the way out. A failed enumeration has no pass to finish and returns immediately.
+    pub async fn reconcile_sent_payments_from_tx_history(&self) -> WalletResult<usize> {
         use crate::wallet::identity::types::dashpay::payment::PaymentStatus;
         use dashcore::ScriptBuf;
         use key_wallet::managed_account::address_pool::{AddressPool, KeySource};
@@ -471,12 +403,16 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             key_source: KeySource,
         }
 
+        let truncations;
         let contact_digests: Vec<(Identifier, Identifier, Option<[u8; 32]>)> = {
-            let wm = self.wallet_manager.read().await;
-            let info = match wm.get_wallet_info(&self.wallet_id) {
-                Some(info) => info,
-                None => return Ok(0),
+            let info = match self.core.ledger().read().await {
+                Ok(info) => info,
+                Err(_) => return Ok(0),
             };
+            // The stored records may be of the branch the wallet has left.
+            if info.rewind_barrier.store_is_behind_a_fork() {
+                return Ok(0);
+            }
             let mut out = Vec::new();
             for key in info.core_wallet.accounts.dashpay_external_accounts.keys() {
                 let owner = Identifier::from(key.user_identity_id);
@@ -491,9 +427,15 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                     .copied();
                 out.push((owner, contact, stored));
             }
+            truncations = info.rewind_barrier.truncations();
             out
         };
         if contact_digests.is_empty() {
+            return Ok(0);
+        }
+        // As in `reconcile_sent_payments`.
+        if let Err(error) = self.persister.settle() {
+            tracing::debug!(%error, "the sent history waits: the store is behind the wallet");
             return Ok(0);
         }
 
@@ -516,18 +458,11 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         }
 
         let mut windows: Vec<ContactWindow> = {
-            let wm = self.wallet_manager.read().await;
-            let info = match wm.get_wallet_info(&self.wallet_id) {
-                Some(info) => info,
-                None => return Ok(0),
+            let state = match self.core.ledger().read().await {
+                Ok(state) => state,
+                Err(_) => return Ok(0),
             };
-            // The contact xpubs live on the immutable `Account`s in
-            // `wallet.accounts`; the managed collection only holds pool
-            // state. Both reads sit under the same read guard.
-            let wallet = match wm.get_wallet(&self.wallet_id) {
-                Some(wallet) => wallet,
-                None => return Ok(0),
-            };
+            let (wallet, info) = state.wallet_and_info();
             let mut out = Vec::new();
             for (key, account) in &info.core_wallet.accounts.dashpay_external_accounts {
                 let owner = Identifier::from(key.user_identity_id);
@@ -717,10 +652,14 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             "reconcile_sent_payments_from_tx_history: scan complete"
         );
 
-        let mut wm = self.wallet_manager.write().await;
-        let Some(info) = wm.get_wallet_info_mut(&self.wallet_id) else {
+        let Ok(mut info) = self.core.ledger().write().await else {
             return Ok(0);
         };
+        let info = &mut *info;
+        // A fork since then may have taken the block a record stands on. The next sweep reads again.
+        if info.rewind_barrier.truncations() != truncations {
+            return Ok(0);
+        }
 
         let mut recorded = 0usize;
         let mut write_failed_for: BTreeSet<(Identifier, Identifier)> = BTreeSet::new();
@@ -780,44 +719,42 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// Flip `Pending` `Sent` [`PaymentEntry`]s to `Confirmed` when the
     /// persisted core transaction record reports the transaction final.
     ///
-    /// Recovery path for sent-payment confirmation. The live verdict path
-    /// (`sent_payment_verdicts` in the wallet-event adapter) flips a sent
-    /// payment the moment its block / InstantSend-lock event arrives, but
-    /// that is a single live event: if its store round was rejected, or a
-    /// relaunch landed after the transaction confirmed but before the flip
-    /// was captured, the entry would otherwise stay `Pending` forever
-    /// (received payments self-heal from receival-account UTXOs; sent
-    /// payments have no such ground truth). This sweep consults the
-    /// persisted core tx record (txid + context) and flips any `Pending`
-    /// `Sent` entry whose transaction is mined or InstantSend-locked.
+    /// Recovery path for sent-payment confirmation. The live verdict path (`sent_payment_verdicts`
+    /// in the wallet-event adapter) flips a sent payment the moment its block / InstantSend-lock
+    /// event arrives, but that is a single live event: if its store round was rejected, or a
+    /// relaunch landed after the transaction confirmed but before the flip was captured, the entry
+    /// would otherwise stay `Pending` forever (received payments self-heal from receival-account
+    /// UTXOs; sent payments have no such ground truth). This sweep consults the persisted core tx
+    /// record (txid + context) and flips any `Pending` `Sent` entry whose transaction is mined or
+    /// InstantSend-locked.
     ///
-    /// Its evidence class is deliberately only `Pending`: a durable `Failed`
-    /// is a verdict the adapter reached with evidence this sweep cannot see
-    /// (the loser's record is gone, so a read here returns nothing anyway),
-    /// and confirming out of `Failed` is reserved for the adapter's own
-    /// reinstatement edge.
+    /// Its evidence class is deliberately only `Pending`: a durable `Failed` is a verdict the
+    /// adapter reached with evidence this sweep cannot see (the loser's record is gone, so a read
+    /// here returns nothing anyway), and confirming out of `Failed` is reserved for the adapter's
+    /// own reinstatement edge.
     ///
-    /// Runs as a local-only step of `dashpay_sync()` — one persister read
-    /// per pending sent payment, no network round-trips. Idempotent: a
-    /// `Confirmed` entry is left alone, and a transaction not yet final is
-    /// retried on the next sweep.
+    /// Runs as a local-only step of `dashpay_sync()` — one persister read per pending sent payment,
+    /// no network round-trips. Idempotent: a `Confirmed` entry is left alone, and a transaction not
+    /// yet final is retried on the next sweep.
     ///
     /// Returns the number of entries confirmed this pass.
     ///
     /// # Errors
     ///
-    /// Transient persistence read failures are deferred to the next sweep;
-    /// permanent ones return [`PlatformWalletError::PersisterLoad`] once the
-    /// sweep has finished, so an unreadable record costs only its own
-    /// confirmation and not every other pending payment's.
-    pub async fn reconcile_sent_payments(&self) -> Result<usize, PlatformWalletError> {
+    /// Transient persistence read failures are deferred to the next sweep; permanent ones return
+    /// [`PlatformWalletError::PersisterLoad`] once the sweep has finished, so an unreadable record
+    /// costs only its own confirmation and not every other pending payment's.
+    pub async fn reconcile_sent_payments(&self) -> WalletResult<usize> {
         use crate::wallet::identity::types::dashpay::payment::{PaymentDirection, PaymentStatus};
 
-        let pending: Vec<(Identifier, String)> = {
-            let wm = self.wallet_manager.read().await;
-            let Some(info) = wm.get_wallet_info(&self.wallet_id) else {
+        let (pending, truncations): (Vec<(Identifier, String)>, u64) = {
+            let Ok(info) = self.core.ledger().read().await else {
                 return Ok(0);
             };
+            // The stored records may be of the branch the wallet has left.
+            if info.rewind_barrier.store_is_behind_a_fork() {
+                return Ok(0);
+            }
             let mut out = Vec::new();
             for owner in info.identity_manager.identity_ids() {
                 let Some(managed) = info.identity_manager.managed_identity(&owner) else {
@@ -831,8 +768,17 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                     }
                 }
             }
-            out
+            (out, info.rewind_barrier.truncations())
         };
+
+        if pending.is_empty() {
+            return Ok(0);
+        }
+        // A fork the store has not taken, or never will, leaves records of blocks that are gone.
+        if let Err(error) = self.persister.settle() {
+            tracing::debug!(%error, "sent payments wait: the store is behind the wallet");
+            return Ok(0);
+        }
 
         let mut confirmed = 0usize;
         let mut transient_misses = crate::wallet::persister::TransientMissTally::default();
@@ -859,19 +805,50 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             if sent_payment_status_for_record(&record) != PaymentStatus::Confirmed {
                 continue;
             }
-            confirm_sent_payment_by_txid(
-                &self.wallet_manager,
-                &self.wallet_id,
+            if confirm_sent_payment_by_txid(
+                self.core.ledger(),
                 &self.persister,
                 &txid_str,
+                truncations,
             )
-            .await;
-            confirmed += 1;
+            .await
+            {
+                confirmed += 1;
+            }
         }
         if let Some(e) = permanent_read_failure {
             return Err(PlatformWalletError::from_load_failure(e));
         }
         Ok(confirmed)
+    }
+
+    /// Store the payment history the wallet holds of `identity_id` again, for a host whose rows of
+    /// it are missing or behind.
+    ///
+    /// The wallet is held from the read to the end of the write. A fork is followed in memory with
+    /// it held for writing, and until then the commit queue takes back the confirmations the fork
+    /// dropped, so a payment read before a fork is never stored as confirmed after it.
+    ///
+    /// # Errors
+    ///
+    /// [`PlatformWalletError::IdentityNotFound`] when the wallet does not manage the identity, and
+    /// [`PlatformWalletError::PersisterStore`] when the store refused the write.
+    pub async fn store_payments_again(&self, identity_id: &Identifier) -> WalletResult<()> {
+        let info = self.core.ledger().read().await?;
+        let managed = info
+            .identity_manager
+            .managed_identity(identity_id)
+            .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?;
+        let payments = &managed.dashpay().payments;
+        if payments.is_empty() {
+            return Ok(());
+        }
+        // With the identity, which a host keeps its payments under and may lack.
+        let mut changeset: PlatformWalletChangeSet = managed.snapshot_changeset().into();
+        changeset.dashpay_payments_overlay = Some([(*identity_id, payments.clone())].into());
+        self.persister
+            .store(changeset)
+            .map_err(PlatformWalletError::from_store_failure)
     }
 }
 
@@ -969,6 +946,7 @@ fn release_unsent_contact_address(
     info: &mut PlatformWalletInfo,
     key: &DashpayAccountKey,
     payment_address: &dashcore::Address,
+    used_before: bool,
 ) {
     if let Some(external_account) = info
         .core_wallet
@@ -976,7 +954,7 @@ fn release_unsent_contact_address(
         .dashpay_external_accounts
         .get_mut(key)
     {
-        release_address_reservation(external_account, payment_address);
+        release_address_reservation(external_account, payment_address, used_before);
     }
 }
 
@@ -1029,18 +1007,26 @@ pub(crate) fn sent_payment_status_for_record(
     }
 }
 
+/// Whether a pending sent payment `txid` was confirmed and stored.
+///
+/// `truncations` is the wallet's count of followed forks from before the evidence was read. A fork
+/// since then may have taken the block the evidence stands on, so the payment stays pending and the
+/// next sweep reads again.
 async fn confirm_sent_payment_by_txid(
-    wallet_manager: &Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
-    wallet_id: &WalletId,
+    ledger: &WalletLedger,
     persister: &crate::wallet::persister::WalletPersister,
     txid: &str,
-) {
+    truncations: u64,
+) -> bool {
     use crate::wallet::identity::types::dashpay::payment::{PaymentDirection, PaymentStatus};
 
-    let mut wm = wallet_manager.write().await;
-    let Some(info) = wm.get_wallet_info_mut(wallet_id) else {
-        return;
+    let Ok(mut info) = ledger.write().await else {
+        return false;
     };
+    let info = &mut *info;
+    if info.rewind_barrier.truncations() != truncations {
+        return false;
+    }
 
     for owner in info.identity_manager.identity_ids() {
         let Some(managed) = info.identity_manager.managed_identity_mut(&owner) else {
@@ -1058,14 +1044,18 @@ async fn confirm_sent_payment_by_txid(
             _ => continue,
         };
         tracing::info!(owner = %owner, %txid, "Confirming sent DashPay payment");
-        if let Err(e) = managed.record_dashpay_payment(txid.to_string(), confirmed, persister) {
-            tracing::warn!(
-                error = %e,
-                "Failed to persist sent-payment confirmation; will retry on next detection"
-            );
-        }
-        break;
+        return match managed.record_dashpay_payment(txid.to_string(), confirmed, persister) {
+            Ok(()) => true,
+            Err(e) => {
+                tracing::warn!(
+                    error = %e,
+                    "Failed to persist sent-payment confirmation; will retry on next detection"
+                );
+                false
+            }
+        };
     }
+    false
 }
 
 /// How [`reserve_contact_payment_address`] claims the address it selects.
@@ -1079,55 +1069,68 @@ enum ContactAddressClaim {
     Reserved,
 }
 
-pub(super) fn contact_external_account<'w>(
-    wm: &'w mut WalletManager<PlatformWalletInfo>,
-    wallet_id: WalletId,
-    generation: Option<&Arc<WalletGeneration>>,
+/// Refuses a Core payment to a contact whose newest request came through a key exchange: it gives
+/// no Core address that can be paid yet, and the account of the request it replaced, where the
+/// wallet still holds one, is no longer where the contact asks to be paid.
+pub(super) fn refuse_contact_without_core_address(
+    info: &PlatformWalletInfo,
     from_identity_id: &Identifier,
     to_contact_id: &Identifier,
-) -> Result<
-    (
-        key_wallet::bip32::ExtendedPubKey,
-        &'w mut key_wallet::managed_account::ManagedCoreFundsAccount,
-    ),
-    PlatformWalletError,
-> {
+) -> WalletResult<()> {
+    let replaced = info
+        .identity_manager
+        .managed_identity(from_identity_id)
+        .and_then(|managed| managed.dashpay().incoming_request(to_contact_id))
+        .is_some_and(ContactRequest::came_through_key_exchange);
+    if replaced {
+        return Err(PlatformWalletError::InvalidIdentityData(format!(
+            "Contact {to_contact_id} cannot be paid on the Core chain: their latest contact \
+             request came through a key exchange and gives no Core address that can be paid yet"
+        ))
+        .before_dispatch());
+    }
+    Ok(())
+}
+
+/// The account this wallet pays `to_contact_id` from `from_identity_id` into. Every caller reads it
+/// before a payment is built or sent, so its refusals are refused before dispatch (`NotSent`).
+pub(super) fn contact_external_account<'w>(
+    state: &'w mut WalletWrite<'_>,
+    from_identity_id: &Identifier,
+    to_contact_id: &Identifier,
+) -> WalletResult<(
+    key_wallet::bip32::ExtendedPubKey,
+    &'w mut key_wallet::managed_account::ManagedCoreFundsAccount,
+)> {
     let key = contact_key(from_identity_id, to_contact_id);
-    let contact_xpub = wm
-        .get_wallet(&wallet_id)
-        .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(wallet_id)))?
+    let no_contact_account = || {
+        PlatformWalletError::InvalidIdentityData(format!(
+            "This wallet holds no DashPay payment account from identity {from_identity_id} to \
+             contact {to_contact_id}: the contact is not established in this wallet"
+        ))
+        .before_dispatch()
+    };
+    let (wallet, info) = state.wallet_and_info_mut();
+    refuse_contact_without_core_address(info, from_identity_id, to_contact_id)?;
+    let contact_xpub = wallet
         .accounts
         .dashpay_external_accounts
         .get(&key)
         .map(|a| a.account_xpub)
-        .ok_or_else(|| {
-            PlatformWalletError::InvalidIdentityData(format!(
-                "No DashpayExternalAccount found for contact {} — call \
-                 register_external_contact_account first",
-                to_contact_id
-            ))
-        })?;
-    let external_account = wm
-        .get_wallet_info_mut(&wallet_id)
-        .filter(|info| generation.is_none_or(|g| Arc::ptr_eq(&info.generation, g)))
-        .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(wallet_id)))?
+        .ok_or_else(no_contact_account)?;
+    let external_account = info
         .core_wallet
         .accounts
         .dashpay_external_accounts
         .get_mut(&key)
-        .ok_or_else(|| {
-            PlatformWalletError::InvalidIdentityData(format!(
-                "No managed DashpayExternalAccount found for contact {}",
-                to_contact_id
-            ))
-        })?;
+        .ok_or_else(no_contact_account)?;
     Ok((contact_xpub, external_account))
 }
 
 fn mark_contact_addresses_paid_on_chain(
     external_account: &mut key_wallet::managed_account::ManagedCoreFundsAccount,
     contact_xpub: &key_wallet::bip32::ExtendedPubKey,
-) -> Result<bool, PlatformWalletError> {
+) -> WalletResult<bool> {
     let mut paid_scripts: Option<HashSet<dashcore::ScriptBuf>> = None;
     let mut marked = false;
     loop {
@@ -1161,15 +1164,13 @@ fn mark_contact_addresses_paid_on_chain(
     }
 }
 
-pub(super) fn record_contact_addresses_paid_on_chain(
-    wm: &mut WalletManager<PlatformWalletInfo>,
-    wallet_id: WalletId,
-    generation: Option<&Arc<WalletGeneration>>,
+fn record_contact_addresses_paid_on_chain(
+    state: &mut WalletWrite<'_>,
     from_identity_id: &Identifier,
     to_contact_id: &Identifier,
-) -> Result<Option<PlatformWalletChangeSet>, PlatformWalletError> {
+) -> WalletResult<Option<PlatformWalletChangeSet>> {
     let (contact_xpub, external_account) =
-        contact_external_account(wm, wallet_id, generation, from_identity_id, to_contact_id)?;
+        contact_external_account(state, from_identity_id, to_contact_id)?;
     Ok(
         mark_contact_addresses_paid_on_chain(external_account, &contact_xpub)?
             .then(|| pool_changeset(from_identity_id, to_contact_id, external_account)),
@@ -1177,17 +1178,18 @@ pub(super) fn record_contact_addresses_paid_on_chain(
 }
 
 fn reserve_contact_payment_address(
-    wm: &mut WalletManager<PlatformWalletInfo>,
-    wallet_id: WalletId,
+    state: &mut WalletWrite<'_>,
     from_identity_id: &Identifier,
     to_contact_id: &Identifier,
     claim: ContactAddressClaim,
-) -> Result<(dashcore::Address, PlatformWalletChangeSet), PlatformWalletError> {
+    watched: &WatchedContactAddresses,
+) -> WalletResult<(dashcore::Address, PlatformWalletChangeSet)> {
     let (contact_xpub, external_account) =
-        contact_external_account(wm, wallet_id, None, from_identity_id, to_contact_id)?;
-    let payment_address = external_account
-        .next_address(Some(&contact_xpub))
-        .map_err(|e| PlatformWalletError::TransactionBuild(e.to_string()))?;
+        contact_external_account(state, from_identity_id, to_contact_id)?;
+    let payment_address = watched.next_address(external_account, &contact_xpub, to_contact_id)?;
+    if watched.reuse.is_some() {
+        make_address_available(external_account, &payment_address);
+    }
 
     // `next_address`/`next_unused` only *selects* (and, when the
     // gap-window is exhausted, generates) the next available address —
@@ -1227,57 +1229,78 @@ fn reserve_contact_payment_address(
 }
 
 impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
+    /// Mark the contact's addresses that a resident record pays but the pool still shows available
+    /// as used, and store that first, on its own: the send that follows can still fail before it
+    /// stores anything, and that evidence must not depend on it. A failed store fails the send
+    /// before anything is reserved, and the host sees the store's error: carried on, a send that
+    /// then failed to build would report only the build failure while the mark sat in memory alone.
+    /// The mark stays in memory and rides the contact's next stored pool snapshot.
+    pub(super) async fn store_contact_addresses_paid_on_chain(
+        &self,
+        ledger: &WalletLedger,
+        from_identity_id: &Identifier,
+        to_contact_id: &Identifier,
+    ) -> WalletResult<()> {
+        let found_paid = {
+            let mut state = ledger
+                .write()
+                .await
+                .map_err(PlatformWalletError::before_dispatch)?;
+            record_contact_addresses_paid_on_chain(&mut state, from_identity_id, to_contact_id)?
+        };
+        found_paid.map_or(Ok(()), |changeset| self.store_contact_pool(changeset))
+    }
+
     /// Reserve a fresh DIP-15 Core payout address without selecting Core funds.
     ///
     /// Use this after the user confirms a Platform or shielded withdrawal to a contact. The address
     /// shares the Core send pool and its used flag is persisted before it is returned. Once
-    /// exposed, it is never released, including when the withdrawal is rejected or its outcome is
-    /// unknown. Do not call this for previews: every successful call consumes an index. This does
-    /// not submit a payment or record payment history.
+    /// exposed, it is not released, including when the withdrawal is rejected or its outcome is
+    /// unknown; it is handed out again only when the contact watches no free address. Do not call
+    /// this for previews: every successful call consumes an index. This does not submit a payment
+    /// or record payment history.
     pub async fn reserve_payment_address<C>(
         &self,
         from_identity_id: &Identifier,
         to_contact_id: &Identifier,
         provider: &C,
-    ) -> Result<dashcore::Address, PlatformWalletError>
+    ) -> WalletResult<dashcore::Address>
     where
         C: crate::wallet::identity::network::contact_requests::ContactCryptoProvider + Sync,
     {
         self.drain_pending_contact_crypto_verified(provider, None)
             .await?;
         let _payment_guard = self.persister.lock_contact_payments().await;
+        self.store_contact_addresses_paid_on_chain(
+            self.core.ledger(),
+            from_identity_id,
+            to_contact_id,
+        )
+        .await?;
+        let watched = self
+            .watched_contact_addresses(self.core.ledger(), from_identity_id, to_contact_id)
+            .await?;
         let (address, changeset) = {
-            let mut wm = self.wallet_manager.write().await;
-            record_contact_addresses_paid_on_chain(
-                &mut wm,
-                self.wallet_id,
-                None,
-                from_identity_id,
-                to_contact_id,
-            )?;
+            let mut state = self
+                .core
+                .ledger()
+                .write()
+                .await
+                .map_err(PlatformWalletError::before_dispatch)?;
             reserve_contact_payment_address(
-                &mut wm,
-                self.wallet_id,
+                &mut state,
                 from_identity_id,
                 to_contact_id,
                 ContactAddressClaim::Used,
+                &watched,
             )?
         };
         // Host persistence may re-enter wallet APIs, so never invoke it under
-        // the manager guard. Failure must not expose an unpersisted address,
-        // and a flush that succeeded is no proof by itself: another flush of
-        // the wallet's records may have taken the reservation and failed for
-        // good, dropping it, or have written an older state of the contact's
-        // addresses after it (`WalletPersister::store_durably`). The address
-        // then stays used in memory and is not handed out.
+        // the manager guard. Failure must not expose an unpersisted address:
+        // it then stays used in memory and is not handed out.
         self.persister
-            .store_durably(changeset)
-            .map_err(|not_durable| match not_durable {
-                NotDurable::Store(e) => self.persister.classify_store_failure(e),
-                not_flushed => PlatformWalletError::Persistence(format!(
-                    "failed to flush payment-address reservation: {not_flushed}"
-                )),
-            })?;
+            .store(changeset)
+            .map_err(PlatformWalletError::from_store_failure)?;
         Ok(address)
     }
 
@@ -1330,14 +1353,11 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         memo: Option<String>,
         signer: &S,
         provider: &C,
-    ) -> Result<
-        (
-            dashcore::Txid,
-            crate::wallet::identity::types::dashpay::payment::PaymentEntry,
-            u64, // network fee in duffs, from the broadcast transaction
-        ),
-        PlatformWalletError,
-    >
+    ) -> WalletResult<(
+        dashcore::Txid,
+        crate::wallet::identity::types::dashpay::payment::PaymentEntry,
+        u64, // network fee in duffs, from the broadcast transaction
+    )>
     where
         S: key_wallet::signer::Signer,
         C: crate::wallet::identity::network::contact_requests::ContactCryptoProvider + Sync,
@@ -1351,71 +1371,43 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .await?;
 
         let lifecycle_generation = self
-            .wallet_manager
+            .core
+            .ledger()
             .read()
             .await
-            .get_wallet_info(&self.wallet_id)
-            .map(|info| Arc::clone(&info.generation))
-            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
+            .map(|info| Arc::clone(&info.generation))?;
         let _lifecycle = lifecycle_generation.payment_guard().await;
-        let still_current = self
-            .wallet_manager
-            .read()
-            .await
-            .get_wallet_info(&self.wallet_id)
-            .is_some_and(|info| Arc::ptr_eq(&info.generation, &lifecycle_generation));
+        let still_current = self.core.ledger().is_current().await;
         if !still_current {
             return Err(PlatformWalletError::WalletRemovedBeforeSend(hex::encode(
-                self.wallet_id,
+                self.core.wallet_id,
             )));
         }
         let _payment_guard = self.persister.lock_contact_payments().await;
 
-        // Addresses a resident record pays but the pool still shows
-        // available are marked used and stored first, on their own: the
-        // send below can still fail before it stores anything, and that
-        // evidence must not depend on it. A failed store fails the send
-        // before anything is reserved, and the host sees the store's error:
-        // carried on, a send that then failed to build would report only the
-        // build failure while the mark sat in memory alone. The mark stays in
-        // memory and rides the contact's next stored pool snapshot. (The
-        // prepared path likewise returns this store's failure, on refusal.)
-        let found_paid = {
-            let mut wm = self.wallet_manager.write().await;
-            record_contact_addresses_paid_on_chain(
-                &mut wm,
-                self.wallet_id,
-                None,
-                from_identity_id,
-                to_contact_id,
-            )?
-        };
-        if let Some(changeset) = found_paid {
-            self.store_durably(changeset)?;
-        }
+        self.store_contact_addresses_paid_on_chain(
+            self.core.ledger(),
+            from_identity_id,
+            to_contact_id,
+        )
+        .await?;
+        let watched = self
+            .watched_contact_addresses(self.core.ledger(), from_identity_id, to_contact_id)
+            .await?;
+        let used_before = watched.reuse.is_some();
 
-        let (
-            payment_address,
-            reservation_changeset,
-            tx,
-            fee,
-            funding_accounts,
-            in_broadcast_pin,
-            generation,
-        ) = {
-            let mut wm = self.wallet_manager.write().await;
+        let (payment_address, reservation_changeset, tx, fee, funding_accounts, in_broadcast_pin) = {
+            let mut state = self.core.ledger().write().await?;
 
             let (payment_address, reservation_changeset) = reserve_contact_payment_address(
-                &mut wm,
-                self.wallet_id,
+                &mut state,
                 from_identity_id,
                 to_contact_id,
                 ContactAddressClaim::Reserved,
+                &watched,
             )?;
             let key = contact_key(from_identity_id, to_contact_id);
-            let (wallet, info) = wm
-                .get_wallet_and_info_mut(&self.wallet_id)
-                .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
+            let (wallet, info) = state.wallet_and_info_mut();
 
             let current_height = info.core_wallet.synced_height();
 
@@ -1455,7 +1447,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 }
             }
             if offered_accounts.is_empty() {
-                release_unsent_contact_address(info, &key, &payment_address);
+                release_unsent_contact_address(info, &key, &payment_address, used_before);
                 return Err(PlatformWalletError::TransactionBuild(
                     "no spendable funding account (BIP44/BIP32/DashPay receiving) found"
                         .to_string(),
@@ -1477,7 +1469,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             {
                 Ok(built) => built,
                 Err(e) => {
-                    release_unsent_contact_address(info, &key, &payment_address);
+                    release_unsent_contact_address(info, &key, &payment_address, used_before);
                     return Err(funds_awaiting_finality(&e)
                         .unwrap_or_else(|| PlatformWalletError::TransactionBuild(e.to_string())));
                 }
@@ -1489,7 +1481,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                         managed.release_reservation(&tx);
                     }
                 }
-                release_unsent_contact_address(info, &key, &payment_address);
+                release_unsent_contact_address(info, &key, &payment_address, used_before);
                 return Err(PlatformWalletError::InputMidBroadcast { outpoint });
             }
 
@@ -1502,33 +1494,29 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 fee,
                 offered_accounts,
                 in_broadcast_pin,
-                info.generation.clone(),
             )
         };
 
         // Persist the address reservation now that the wallet-manager write
-        // guard is released, but BEFORE the broadcast below, and flushed on a
-        // buffering backend. Durability must precede broadcast: once the
-        // transaction is on the network the address is publicly spent-to,
-        // and a relaunch that rehydrated the pool from a stale snapshot would
-        // re-hand the SAME address to the next payment — breaking DIP-15
-        // per-payment rotation and linking the payments on-chain. The FFI
-        // host reloads a stored reservation as used; SQLite does not yet
-        // rehydrate a contact's pool at all (dashpay/platform#5548).
-        if let Err(e) = self.store_durably(reservation_changeset) {
+        // guard is released, but BEFORE the broadcast below. Durability must precede broadcast:
+        // once the transaction is on the network the address is publicly spent-to, and a relaunch
+        // that rehydrated the pool from a stale snapshot would re-hand the SAME address to the next
+        // payment — breaking DIP-15 per-payment rotation and linking the payments on-chain. The FFI
+        // host reloads a stored reservation as used; SQLite does not yet rehydrate a contact's pool
+        // at all (dashpay/platform#5548).
+        if let Err(e) = self.store_contact_pool(reservation_changeset) {
             let mut in_broadcast_pin = in_broadcast_pin;
             in_broadcast_pin.settle_released_on_drop();
             self.settle_payment_address_gated(
-                &generation,
+                self.core.ledger(),
                 from_identity_id,
                 to_contact_id,
                 &payment_address,
-                AddressOutcome::NotSent,
+                AddressOutcome::NotSent { used_before },
             )
             .await;
             release_reservation_after_rejected_broadcast(
-                &self.wallet_manager,
-                &self.wallet_id,
+                self.core.ledger(),
                 &funding_accounts,
                 &tx,
                 None,
@@ -1540,27 +1528,12 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 
         drop(_payment_guard);
 
-        // --- 3. Broadcast the transaction, releasing the build's UTXO
-        // reservation if the broadcast is definitively rejected pre-send. ---
-        // Release across EVERY account that offered inputs, not just BIP44:
-        // now that the build pools funding, a rejected broadcast whose inputs
-        // came from a BIP32 or contact-receiving account would otherwise leave
-        // those reserved until the TTL backstop, and an immediate retry would
-        // fail with a spurious insufficient-funds.
-        // The pin installed under the build guard is held across this await —
-        // that is the whole point of it — and settled on the way out. Only a
-        // definitive rejection releases the inputs; every other outcome leaves
-        // the pending-spend fence standing until the wallet observes the spend.
-        // A cancellation or unwind inside `broadcast`
-        // reaches neither arm and settles as pending through
-        // `InBroadcastPin::drop`, which is the conservative direction.
-        let broadcast_result = match self.broadcaster.broadcast(&tx).await {
-            Err(e) if matches!(e, crate::broadcaster::BroadcastError::Rejected { .. }) => {
+        let broadcast_result = match self.core.send(&tx).await {
+            Err(e) if e.frees_inputs() => {
                 let mut in_broadcast_pin = in_broadcast_pin;
                 in_broadcast_pin.settle_released_on_drop();
                 release_reservation_after_rejected_broadcast(
-                    &self.wallet_manager,
-                    &self.wallet_id,
+                    self.core.ledger(),
                     &funding_accounts,
                     &tx,
                     None,
@@ -1581,11 +1554,11 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 // seed — has already promoted it to used and keeps it so, even
                 // after a ChainLock evicted its record.
                 self.settle_payment_address(
-                    &generation,
+                    self.core.ledger(),
                     from_identity_id,
                     to_contact_id,
                     &payment_address,
-                    AddressOutcome::NotSent,
+                    AddressOutcome::NotSent { used_before },
                 )
                 .await;
                 Err(e)
@@ -1593,7 +1566,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             other => {
                 in_broadcast_pin.settle_pending_spend();
                 self.settle_payment_address(
-                    &generation,
+                    self.core.ledger(),
                     from_identity_id,
                     to_contact_id,
                     &payment_address,
@@ -1620,16 +1593,16 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             memo,
         );
         {
-            let mut wm = self.wallet_manager.write().await;
+            let mut state = self.core.ledger().write().await;
             // Bound to the funding generation: a wallet re-created meanwhile
             // must not receive this payment.
-            let recorded = match wm
-                .get_wallet_info_mut(&self.wallet_id)
-                .filter(|info| Arc::ptr_eq(&info.generation, &generation))
+            let recorded = match state
+                .as_mut()
+                .ok()
                 .and_then(|info| info.identity_manager.managed_identity_mut(from_identity_id))
             {
                 Some(managed) => managed
-                    .record_dashpay_payment(txid.to_string(), entry.clone(), &self.persister)
+                    .record_sent_dashpay_payment(txid.to_string(), entry.clone(), &self.persister)
                     .map_err(|e| e.to_string()),
                 None => Err(
                     "sender identity not found, or the wallet was removed or re-created"

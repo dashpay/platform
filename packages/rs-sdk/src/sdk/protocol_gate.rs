@@ -245,19 +245,18 @@ impl Sdk {
         }
     }
 
-    #[cfg(all(feature = "mocks", test))]
+    #[cfg(feature = "mocks")]
     fn mock_enforces_protocol_gate(&self) -> bool {
         self.enforce_protocol_gate_on_mock
     }
 
-    #[cfg(all(feature = "mocks", not(test)))]
-    fn mock_enforces_protocol_gate(&self) -> bool {
-        false
-    }
-
-    /// Enforce the gate on a mock SDK, as on a network one.
-    #[cfg(all(feature = "mocks", test))]
-    pub(crate) fn with_protocol_gate_enforced(mut self) -> Self {
+    /// Enforce the gate on a mock SDK, as on a network one: a request that needs a protocol
+    /// version is then refused unless a verified answer showed the network runs it
+    /// ([`Self::mock_verified_protocol_version`] sets one). A mock enforces no gate
+    /// otherwise, so that its expectations need no version set up. For a test, in this crate
+    /// or in one that holds an SDK, of what a caller does on a network older than its SDK.
+    #[cfg(feature = "mocks")]
+    pub fn with_protocol_gate_enforced(mut self) -> Self {
         self.enforce_protocol_gate_on_mock = true;
         self
     }
@@ -451,6 +450,28 @@ impl Sdk {
                 "the network's verified answer names no protocol version".to_string(),
             )),
             verified => Ok(verified),
+        }
+    }
+
+    /// Latest block time proved by this SDK or a clone, including the response to
+    /// [`Self::network_protocol_version_now`]. No device clock or unproved response advances it.
+    pub fn verified_block_time_ms(&self) -> Option<u64> {
+        let time = self.verified_block_time_ms.load(Ordering::Relaxed);
+        (time != 0).then_some(time)
+    }
+
+    /// Advance a mock SDK's proved block time as a verified answer would.
+    #[cfg(feature = "mocks")]
+    pub fn mock_verified_block_time(&self, time_ms: u64) -> Result<(), Error> {
+        match self.inner {
+            SdkInstance::Mock { .. } => {
+                self.verified_block_time_ms
+                    .fetch_max(time_ms, Ordering::Relaxed);
+                Ok(())
+            }
+            SdkInstance::Dapi { .. } => Err(Error::Config(
+                "only a mock SDK takes a verified block time from a test".to_string(),
+            )),
         }
     }
 
@@ -784,8 +805,8 @@ impl Sdk {
             }
         };
         let local_now_ms = chrono::Utc::now().timestamp_millis() as u64;
-        // The query reads `hinted` and the epoch above: `hinted` is current when it is the
-        // only one that started.
+        // The query covers `hinted` and the epoch right above it, and may reach one more:
+        // `hinted` is current when it is the only one that started.
         let started: BTreeMap<EpochIndex, ExtendedEpochInfo> = epochs
             .into_iter()
             .filter_map(|(index, epoch)| epoch.map(|epoch| (index, epoch)))

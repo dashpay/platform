@@ -168,6 +168,12 @@ fn assert_round_trip(st: &StateTransition, counts: &[usize]) -> RawStateTransiti
     if !counts.is_empty() {
         assert_write_error(split_signed_part(&pruned.transition, &TEST_PLATFORM_V8));
     }
+    let metered = decode_for_metering(&raw.transaction, PlatformVersion::latest()).unwrap();
+    let metered_counts: Vec<_> = bundles(&metered)
+        .iter()
+        .map(|bundle| bundle.actions.len())
+        .collect();
+    assert_eq!(metered_counts, counts);
     let pruned_views = bundles(&pruned.transition);
     assert_eq!(pruned_views.len(), counts.len());
     for bundle in pruned_views {
@@ -632,7 +638,7 @@ fn should_agree_on_the_sighash_of_every_shielded_batch_variant() {
             BatchTransition::V0(BatchTransitionV0 {
                 transitions: vec![match document.clone() {
                     BatchedTransition::Document(doc) => doc,
-                    BatchedTransition::Token(_) => unreachable!(),
+                    BatchedTransition::Token(_) | BatchedTransition::Share(_) => unreachable!(),
                 }],
                 signature_public_key_id: 7,
                 signature: vec![0x55; 65].into(),

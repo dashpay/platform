@@ -7,7 +7,8 @@
 //! structs:
 //!
 //! - `Batch`: one row per batched transition (contract id, document type,
-//!   action, and for token transitions the amount and recipient),
+//!   action, for token transitions the amount and recipient, and for fee
+//!   share transitions the shares, the price and the other identity),
 //! - `IdentityUpdate`: every key added (purpose, level, bounds, limits) and
 //!   every key disabled,
 //! - `IdentityCreditTransfer`: recipient and amount,
@@ -65,35 +66,59 @@ pub const PARSED_STATE_TRANSITION_KIND_OTHER: u8 = 255;
 pub const PARSED_BATCHED_TRANSITION_FAMILY_DOCUMENT: u8 = 0;
 /// `ParsedBatchedTransitionFFI::family`: a token transition.
 pub const PARSED_BATCHED_TRANSITION_FAMILY_TOKEN: u8 = 1;
+/// `ParsedBatchedTransitionFFI::family`: a fee share transition (the `share`
+/// item of a batch, from protocol version 16). It acts on the fee shares of
+/// `data_contract_id`, of which a contract has one set, so the row has no
+/// document and no token.
+pub const PARSED_BATCHED_TRANSITION_FAMILY_FEE_SHARES: u8 = 2;
 
 /// One transition inside a parsed `BatchTransition`; the fields mirror
-/// `BatchedTransitionSummary`. `action`, `document_type` (null for token rows)
-/// and `details` are owned, NUL-terminated, and released by
+/// `BatchedTransitionSummary`. `action`, `document_type` (null for token and
+/// fee share rows) and `details` are owned, NUL-terminated, and released by
 /// [`platform_wallet_parse_state_transition_free`]. A row with
 /// `complete == false` must not be approved without rendering `details`.
+///
+/// A fee share row (`PARSED_BATCHED_TRANSITION_FAMILY_FEE_SHARES`) reuses the
+/// three optional values, as the wallet's summary does, by its `action`:
+///
+/// - `"Transfer"`: `token_count` is the shares moved, `recipient_id` the
+///   identity that receives them;
+/// - `"SetPrice"`: `token_count` is the shares offered, `amount` the credits a
+///   buyer pays for one share;
+/// - `"WithdrawOffer"`: none of the three is set;
+/// - `"Purchase"`: `token_count` is the shares bought, `amount` the most
+///   credits the signer agrees to pay for them in all, and `recipient_id` the
+///   **seller**, which receives the credits.
 #[repr(C)]
 pub struct ParsedBatchedTransitionFFI {
-    /// `PARSED_BATCHED_TRANSITION_FAMILY_DOCUMENT` or `_TOKEN`.
+    /// `PARSED_BATCHED_TRANSITION_FAMILY_DOCUMENT`, `_TOKEN` or `_FEE_SHARES`.
     pub family: u8,
     /// Data contract the transition acts within.
     pub data_contract_id: [u8; 32],
     /// Action name, see the struct doc. Owned, NUL-terminated.
     pub action: *mut c_char,
-    /// Document type name for document transitions; null for token ones.
+    /// Document type name for document transitions; null for the others.
     pub document_type: *mut c_char,
-    /// Document id for document transitions; zero for token ones.
+    /// Document id for document transitions; zero for the others.
     pub document_id: [u8; 32],
     /// Position of the token within its contract (token transitions).
     pub token_contract_position: u16,
-    /// Token id (token transitions); zero for document ones.
+    /// Token id (token transitions); zero for the others.
     pub token_id: [u8; 32],
+    /// Whether `amount` is set.
     pub has_amount: bool,
+    /// Credits or tokens, by the row's family and action; for a fee share
+    /// row see the struct doc.
     pub amount: u64,
+    /// Whether `recipient_id` is set.
     pub has_recipient: bool,
+    /// The other identity of the transition; for a fee share row see the
+    /// struct doc.
     pub recipient_id: [u8; 32],
-    /// Whether a direct purchase's token count is set.
+    /// Whether `token_count` is set.
     pub has_token_count: bool,
-    /// Tokens bought by a `DirectPurchase`.
+    /// Tokens bought by a `DirectPurchase`; the number of fee shares for a
+    /// fee share row.
     pub token_count: u64,
     /// Whether the typed fields describe every material field. See the
     /// struct doc.
@@ -320,6 +345,11 @@ fn project_batched_transition(
             out.token_id = token_id.to_buffer();
             out.token_contract_position = *token_contract_position;
         }
+        // A fee share transition has no target beyond its contract: the shares, the price
+        // and the other identity are in the three optional values set above.
+        BatchedTransitionTarget::FeeShares => {
+            out.family = PARSED_BATCHED_TRANSITION_FAMILY_FEE_SHARES;
+        }
     }
     out.action = action.into_raw();
     out.details = details.map(CString::into_raw).unwrap_or(ptr::null_mut());
@@ -417,7 +447,7 @@ unsafe fn free_parsed_data_contract(contract: &mut ParsedDataContractFFI) {
 
 /// Copies a summary into the C struct. Everything allocated is owned by the
 /// result on success; on failure nothing is left allocated.
-fn project_parsed_state_transition(
+pub(crate) fn project_parsed_state_transition(
     summary: StateTransitionSummary,
 ) -> Result<ParsedStateTransitionFFI, PlatformWalletFFIResult> {
     // Kept as owned `CString`s until nothing below can fail, so an error
@@ -546,8 +576,9 @@ pub unsafe extern "C" fn platform_wallet_parse_state_transition_free(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dpp::data_contract::config::fee_shares::ContractFeeShareOffer;
     use dpp::state_transition::batch_transition::batched_transition::{
-        DocumentTransition, TokenTransition,
+        DocumentTransition, ShareTransition, TokenTransition,
     };
     use dpp::state_transition::batch_transition::BatchTransition;
     use dpp::state_transition::StateTransition;
@@ -620,6 +651,29 @@ mod tests {
                 private_encrypted_note: None,
             },
         )))
+    }
+
+    /// The four fee share items a batch can carry: a transfer, the setting of a price, the
+    /// withdrawal of an offer and a purchase at the largest total 64 bits hold.
+    fn fee_share_items() -> Vec<BatchedTransition> {
+        let contract = Identifier::from(CONTRACT);
+        let other = Identifier::from(RECIPIENT);
+        let offer = ContractFeeShareOffer {
+            shares: 200_000,
+            price_per_share: 1_000,
+        };
+        vec![
+            BatchedTransition::Share(ShareTransition::new_transfer(contract, 14, other, 100_000)),
+            BatchedTransition::Share(ShareTransition::new_set_price(contract, 15, Some(offer))),
+            BatchedTransition::Share(ShareTransition::new_set_price(contract, 16, None)),
+            BatchedTransition::Share(ShareTransition::new_purchase(
+                contract,
+                17,
+                other,
+                50_000,
+                u64::MAX,
+            )),
+        ]
     }
 
     fn document_base(document_type_name: &str) -> DocumentBaseTransition {
@@ -919,6 +973,66 @@ mod tests {
         assert_eq!(out.batch.transitions_count, 0);
     }
 
+    /// The four fee share items a batch can carry, each as its own row of the fee shares
+    /// family: the shares in `token_count`, the price in `amount` and the other identity in
+    /// `recipient_id`, as the wallet's summary holds them. Every field of one is a number or
+    /// an identity, so each row is complete and has no details.
+    #[test]
+    fn should_project_each_fee_share_item_as_a_row_of_its_own_family() {
+        let bytes = batch_transition_bytes(fee_share_items(), vec![0x88; 65]);
+        let (result, mut out) = parse(&bytes);
+
+        assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
+        assert_eq!(out.kind, PARSED_STATE_TRANSITION_KIND_BATCH);
+        assert_eq!(out.batch.transitions_count, 4);
+        assert!(out.complete);
+
+        let rows = unsafe { batched_rows(&out) };
+        for row in rows {
+            assert_eq!(row.family, PARSED_BATCHED_TRANSITION_FAMILY_FEE_SHARES);
+            assert_eq!(row.data_contract_id, CONTRACT);
+            assert!(row.document_type.is_null());
+            assert_eq!(row.document_id, [0u8; 32]);
+            assert_eq!(row.token_id, [0u8; 32]);
+            assert!(row.complete);
+            assert!(row.details.is_null());
+        }
+
+        let transfer = &rows[0];
+        assert_eq!(unsafe { c_str(transfer.action) }, "Transfer");
+        assert!(!transfer.has_amount);
+        assert!(transfer.has_recipient);
+        assert_eq!(transfer.recipient_id, RECIPIENT);
+        assert!(transfer.has_token_count);
+        assert_eq!(transfer.token_count, 100_000);
+
+        let set_price = &rows[1];
+        assert_eq!(unsafe { c_str(set_price.action) }, "SetPrice");
+        assert!(set_price.has_amount);
+        assert_eq!(set_price.amount, 1_000);
+        assert!(!set_price.has_recipient);
+        assert!(set_price.has_token_count);
+        assert_eq!(set_price.token_count, 200_000);
+
+        let withdrawal = &rows[2];
+        assert_eq!(unsafe { c_str(withdrawal.action) }, "WithdrawOffer");
+        assert!(!withdrawal.has_amount);
+        assert!(!withdrawal.has_recipient);
+        assert!(!withdrawal.has_token_count);
+
+        let purchase = &rows[3];
+        assert_eq!(unsafe { c_str(purchase.action) }, "Purchase");
+        assert!(purchase.has_amount);
+        assert_eq!(purchase.amount, u64::MAX);
+        assert!(purchase.has_recipient);
+        assert_eq!(purchase.recipient_id, RECIPIENT);
+        assert!(purchase.has_token_count);
+        assert_eq!(purchase.token_count, 50_000);
+
+        unsafe { platform_wallet_parse_state_transition_free(&mut out) };
+        assert!(out.batch.transitions.is_null());
+    }
+
     #[test]
     fn an_empty_batch_and_an_unsigned_batch_both_decode() {
         let (result, mut out) = parse(&batch_transition_bytes(vec![], vec![]));
@@ -1174,6 +1288,7 @@ mod tests {
             hex::encode(contract_update),
             hex::encode(credit_transfer_bytes_with_fee_increase(65_535)),
             hex::encode(credit_withdrawal_bytes()),
+            hex::encode(batch_transition_bytes(fee_share_items(), vec![])),
         ];
         let expected = [
             FIXTURE_IDENTITY_UPDATE_HEX,
@@ -1183,6 +1298,7 @@ mod tests {
             FIXTURE_DATA_CONTRACT_UPDATE_HEX,
             FIXTURE_CREDIT_TRANSFER_MAX_FEE_HEX,
             FIXTURE_CREDIT_WITHDRAWAL_HEX,
+            FIXTURE_FEE_SHARES_BATCH_HEX,
         ]
         .map(|hex| hex.trim().to_string());
         assert_eq!(
@@ -1213,6 +1329,7 @@ mod tests {
     const FIXTURE_DATA_CONTRACT_UPDATE_HEX: &str = client_fixture!("data_contract_update");
     const FIXTURE_CREDIT_TRANSFER_MAX_FEE_HEX: &str = client_fixture!("credit_transfer_max_fee");
     const FIXTURE_CREDIT_WITHDRAWAL_HEX: &str = client_fixture!("credit_withdrawal");
+    const FIXTURE_FEE_SHARES_BATCH_HEX: &str = client_fixture!("fee_shares_batch");
 
     #[test]
     fn rejects_malformed_state_transition_bytes() {

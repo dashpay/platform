@@ -28,6 +28,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import kotlinx.coroutines.launch
 import org.dashfoundation.example.di.LocalAppContainer
+import org.dashfoundation.example.di.LocalAppState
 import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
 import org.dashfoundation.example.util.hexToBytes
@@ -42,15 +43,17 @@ import org.dashfoundation.example.util.hexToBytes
 @Composable
 fun SelectMainNameScreen(identityIdHex: String, navController: NavHostController) {
     val container = LocalAppContainer.current
+    val network by LocalAppState.current.currentNetwork.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val idBytes = remember(identityIdHex) { identityIdHex.hexToBytes() }
 
     val identity by remember(idBytes) {
         container.database.identityDao().observeByIdentityId(idBytes)
     }.collectEachAsStateWithLifecycle(initialValue = null)
-    val names by container.database.dpnsNameDao()
-        .observeByIdentity(idBytes)
-        .collectAsStateWithLifecycle(initialValue = emptyList())
+    // The names of the selected network only: the database is shared by every network.
+    val names by remember(idBytes, network) {
+        container.database.dpnsNameDao().observeByIdentity(idBytes, network.ffiValue)
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
 
     Scaffold(
         topBar = {

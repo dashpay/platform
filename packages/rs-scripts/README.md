@@ -144,7 +144,7 @@ The answer is the network's. A transition is built with DPP and sent to one node
 | 2 | The network answered, and not as expected |
 | 3 | The network gave no answer: the transition could not be made (`NOT SENT`), or it was sent and its result is not known (`UNKNOWN`). After `UNKNOWN`, check what the network holds before sending again |
 
-It works on an identity `register-identity` registered, read from that script's credentials file. From protocol version 16 `register-identity` registers the identity with ML_DSA_65 keys, since a new identity cannot hold classical ones, and writes the seed of each ML_DSA_65 key to the credentials file as `IDENTITY_KEY_<id>_SEED_HEX`; a key of any other type keeps its `IDENTITY_KEY_<id>_WIF` line. A private key the file holds is used only when it is the private key of the identity's key of that id.
+It works on an identity `register-identity` registered, read from that script's credentials file. From protocol version 16 `register-identity` registers the identity with an ML_DSA_65_ECDSA_P384 master key and ML_DSA_65 keys, as a wallet does (the network still takes secp256k1 keys for now, but the tool registers post-quantum ones), and writes the seed of each ML_DSA_65 key to the credentials file as `IDENTITY_KEY_<id>_SEED_HEX` and the 80 byte private key of the master key as `IDENTITY_KEY_<id>_PRIVATE_KEY_HEX`; a key of any other type keeps its `IDENTITY_KEY_<id>_WIF` line. A private key the file holds is used only when it is the private key of the identity's key of that id.
 
 That identity has no transfer key, which a transfer from it needs: add one with `add-key --purpose transfer` before the first `fund-address`, of a key type the network takes: `--key-type 5` (ML_DSA_65) from protocol version 16, `--key-type 0` (secp256k1) before it. `fund-address` prints the command for the network's version when the key is missing.
 
@@ -171,7 +171,7 @@ cargo run -p rs-scripts --bin protocol-16-features -- \
 | Scenario | What it sends |
 |----------|---------------|
 | `status` | Nothing: prints the protocol version and where each emergency switch stands |
-| `add-key --key-type <N>` | An identity update adding one key of key type `N`, with its proof of possession where the type has one. `--purpose`, `--security-level` and `--expires-in-seconds` (a temporary key) choose the rest |
+| `add-key --key-type <N>` | An identity update adding one key of key type `N`, with its proof of possession where the type has one. `--purpose`, `--security-level`, `--expires-in-seconds` (a temporary key) and `--total-budget` (in credits) choose the rest. From protocol version 16 a temporary classical key (an ECDSA_P384 key above MEDIUM with an expiry) lasts at most 14 days and needs a budget of at most 10 Dash |
 | `fund-address` | A credit transfer from the identity to new addresses: `--kind p2pqkh` (with `--count` for several in one transition), `--kind p2pqsh` (a set of `--keys` keys with a `--threshold`), or `--kind p2pkh`, a classical address. Signed with the identity's first transfer key, or with `--signing-key-id` |
 | `spend-addresses --from <N,...>` | A transfer from addresses this script made, with the `--witness` form of a `P2pqkh` input: `carry` (the public key), `store` (the public key, with the request to store it) or `stored` (no public key, verified with the stored one). The credits go to a new `P2pqkh` address, or with `--to p2pkh` to a classical address |
 | `emergency-switch --switch <ID> --pro-tx-hash <HEX>` | A masternode's flip of an emergency switch, or with `--withdraw` the withdrawal of its flip. The voting key is read from `MASTERNODE_VOTING_KEY_WIF` |
@@ -192,9 +192,15 @@ done
 protocol-16-features ... add-key --key-type 6 --purpose encryption --security-level medium
 protocol-16-features ... add-key --key-type 10 --security-level medium
 
-# A classical key is refused, a temporary P-384 key is not
-protocol-16-features ... --expect-error-code 10541 add-key --key-type 0
-protocol-16-features ... add-key --key-type 10 --expires-in-seconds 3600
+# A secp256k1 key is still taken, with or without an expiry, and as a master key too
+protocol-16-features ... add-key --key-type 0
+protocol-16-features ... add-key --key-type 0 --security-level master
+# Another classical key is refused, a temporary P-384 key is not, if it has a budget of at most 10 Dash
+protocol-16-features ... --expect-error-code 10541 add-key --key-type 10
+# So is a master key that rests on ML-DSA alone
+protocol-16-features ... --expect-error-code 10543 add-key --key-type 5 --security-level master
+protocol-16-features ... --expect-error-code 10542 add-key --key-type 10 --expires-in-seconds 3600
+protocol-16-features ... add-key --key-type 10 --expires-in-seconds 3600 --total-budget 100000000000
 
 # A transfer key, which every fund-address below signs with
 protocol-16-features ... add-key --key-type 5 --purpose transfer --security-level critical

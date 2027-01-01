@@ -8,6 +8,7 @@ use crate::platform_types::platform_state::{PlatformState, PlatformStateV0Method
 use crate::platform_types::validator_set::ValidatorSetExt;
 use crate::rpc::core::CoreRPCLike;
 use dpp::block::block_info::BlockInfo;
+use dpp::dashcore::Network;
 use dpp::version::PlatformVersion;
 use drive::error;
 use drive::grovedb::Transaction;
@@ -33,16 +34,34 @@ where
         let genesis = request.consensus_params.as_ref().ok_or_else(|| {
             AbciError::BadRequest("consensus params are required in init chain".into())
         })?;
-        // A version-three genesis defines its own complete parameters. Only a
-        // legacy genesis needs the compiled activation set for this network.
-        let starts_at_three = genesis
+        // Only a legacy genesis needs the compiled activation set for this network.
+        // A full genesis must supply the exact version required by the platform.
+        let has_full_genesis = genesis
             .version
-            .is_some_and(|v| v.consensus_version == ConsensusVersion::ConsensusVersion3 as i32);
-        let params = if starts_at_three {
-            validate_activation_params(genesis).map_err(AbciError::BadRequest)?;
+            .is_some_and(|v| v.consensus_version >= ConsensusVersion::ConsensusVersion3 as i32);
+        let params = if has_full_genesis {
+            validate_activation_params(genesis, platform_version).map_err(AbciError::BadRequest)?;
             genesis.clone()
         } else {
-            activation_consensus_params(self.config.network, platform_version)?
+            let mut activation =
+                activation_consensus_params(self.config.network, platform_version)?;
+            // A local validator set can be smaller than the quorum default.
+            // Keep its explicit threshold without importing other legacy fields.
+            if self.config.network == Network::Regtest {
+                if let (Some(validator), Some(threshold)) = (
+                    activation.validator.as_mut(),
+                    genesis
+                        .validator
+                        .as_ref()
+                        .and_then(|v| v.voting_power_threshold)
+                        .filter(|t| *t != 0),
+                ) {
+                    validator.voting_power_threshold = Some(threshold);
+                    validate_activation_params(&activation, platform_version)
+                        .map_err(AbciError::BadRequest)?;
+                }
+            }
+            activation
         };
         let request = RequestInitChainCleanedParams::try_from(request)?;
 
@@ -132,7 +151,7 @@ where
             .map_err(error::Error::from)?;
 
         let response = ResponseInitChain {
-            consensus_params: (!starts_at_three).then_some(params),
+            consensus_params: (!has_full_genesis).then_some(params),
             app_hash: app_hash.to_vec(),
             validator_set_update: Some(validator_set),
             next_core_chain_lock_update: None,

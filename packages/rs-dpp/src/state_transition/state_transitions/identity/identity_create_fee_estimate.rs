@@ -39,6 +39,7 @@
 //! multiplier is taken at its default.
 
 use crate::fee::archive_fee::{archive_fee, ArchiveBytes};
+use crate::fee::min_fee_with_user_fee_increase::fee_with_user_fee_increase;
 use crate::fee::Credits;
 use crate::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use crate::identity::IdentityPublicKey;
@@ -78,6 +79,24 @@ pub(crate) const PROCESSING_CHARGES_PER_STORED_BYTE: u64 = 2;
 /// The margin, in percent, the estimate adds to the fee the model counts.
 pub(crate) const ESTIMATE_MARGIN_PERCENT: u64 = 10;
 
+/// The bytes an identity create's transaction carries for `key`: the key and, if required, its
+/// length-prefixed proof of possession.
+pub(crate) fn key_transaction_bytes(key: &IdentityPublicKey) -> Result<u64, ProtocolError> {
+    let serialized = key.serialize_to_bytes()?.len() as u64;
+    // Identity creation signs unique keys only. Historical verification
+    // charges also cover some hash keys that carry no signature.
+    if !key.key_type().is_unique_key_type() {
+        return Ok(serialized);
+    }
+    let scheme = SignatureScheme::for_key_type(key.key_type()).ok_or_else(|| {
+        ProtocolError::Generic(format!(
+            "No proof-of-possession signature scheme for {:?}",
+            key.key_type()
+        ))
+    })?;
+    Ok(serialized.saturating_add(scheme.signature_len() as u64 + 3))
+}
+
 /// The fee the model counts for an identity create that stores `fixed_bytes` besides `keys`
 /// and processes `fixed_processing` credits besides theirs, submitted with
 /// `user_fee_increase`, raised by [`ESTIMATE_MARGIN_PERCENT`].
@@ -103,19 +122,7 @@ pub(crate) fn estimated_identity_create_fee<'a>(
             .key_type()
             .proof_of_possession_verify_cost(platform_version)?;
         verification = verification.saturating_add(cost);
-        // The transaction carries each key and its length-prefixed proof, if required.
-        tx_bytes = tx_bytes.saturating_add(serialized);
-        // Identity creation signs unique keys only. Historical verification
-        // charges also cover some hash keys that carry no signature.
-        if key.key_type().is_unique_key_type() {
-            let scheme = SignatureScheme::for_key_type(key.key_type()).ok_or_else(|| {
-                ProtocolError::Generic(format!(
-                    "No proof-of-possession signature scheme for {:?}",
-                    key.key_type()
-                ))
-            })?;
-            tx_bytes = tx_bytes.saturating_add(scheme.signature_len() as u64 + 3);
-        }
+        tx_bytes = tx_bytes.saturating_add(key_transaction_bytes(key)?);
     }
     let storage = &platform_version.fee_version.storage;
     let storage_fee = stored_bytes.saturating_mul(storage.storage_disk_usage_credit_per_byte);
@@ -124,7 +131,7 @@ pub(crate) fn estimated_identity_create_fee<'a>(
         .saturating_mul(PROCESSING_CHARGES_PER_STORED_BYTE)
         .saturating_add(verification)
         .saturating_add(fixed_processing);
-    let fee = storage_fee.saturating_add(processing_with_user_fee_increase(
+    let fee = storage_fee.saturating_add(fee_with_user_fee_increase(
         processing_fee,
         user_fee_increase,
     ));
@@ -132,38 +139,4 @@ pub(crate) fn estimated_identity_create_fee<'a>(
     Ok(fee
         .saturating_add(fee.saturating_mul(ESTIMATE_MARGIN_PERCENT) / 100)
         .saturating_add(archive))
-}
-
-/// `processing_fee` raised by `user_fee_increase` percent, the way Drive raises the processing
-/// component of a fee before it checks that the payer can afford it
-/// (`FeeResult::apply_user_fee_increase`).
-fn processing_with_user_fee_increase(
-    processing_fee: Credits,
-    user_fee_increase: UserFeeIncrease,
-) -> Credits {
-    let additional = u128::from(processing_fee).saturating_mul(u128::from(user_fee_increase)) / 100;
-    processing_fee.saturating_add(Credits::try_from(additional).unwrap_or(Credits::MAX))
-}
-
-#[cfg(all(test, feature = "fee-distribution"))]
-mod tests {
-    use super::*;
-    use crate::fee::fee_result::FeeResult;
-
-    /// The processing component is raised exactly as Drive raises it, and saturates where it
-    /// does.
-    #[test]
-    fn should_raise_the_processing_component_as_drive_does() {
-        for processing_fee in [0, 1, 99, 3_976_780, u64::MAX / 3, u64::MAX] {
-            for user_fee_increase in [0, 1, 7, 100, 2_000, UserFeeIncrease::MAX] {
-                let mut drive = FeeResult::default_with_fees(0, processing_fee);
-                drive.apply_user_fee_increase(user_fee_increase);
-                assert_eq!(
-                    processing_with_user_fee_increase(processing_fee, user_fee_increase),
-                    drive.processing_fee,
-                    "{processing_fee} raised by {user_fee_increase}"
-                );
-            }
-        }
-    }
 }

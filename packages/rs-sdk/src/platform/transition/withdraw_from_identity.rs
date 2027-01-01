@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use dapi_grpc::platform::v0::ResponseMetadata;
 use dpp::dashcore::Address;
 use dpp::identity::accessors::IdentityGettersV0;
@@ -6,7 +8,7 @@ use dpp::identity::core_script::CoreScript;
 use dpp::identity::signer::Signer;
 use dpp::identity::{Identity, IdentityPublicKey};
 
-use crate::platform::transition::broadcast::BroadcastStateTransition;
+use crate::platform::transition::broadcast::TypedWaitResult;
 use crate::platform::transition::put_settings::PutSettings;
 use crate::platform::transition::validation::ensure_valid_state_transition_structure;
 use crate::{Error, Sdk};
@@ -14,7 +16,9 @@ use dpp::state_transition::identity_credit_withdrawal_transition::methods::{
     IdentityCreditWithdrawalTransitionMethodsV0, PreferredKeyPurposeForSigningWithdrawal,
 };
 use dpp::state_transition::identity_credit_withdrawal_transition::IdentityCreditWithdrawalTransition;
-use dpp::state_transition::proof_result::StateTransitionProofResult;
+use dpp::state_transition::proof_result::{
+    StateTransitionProofGuarantee, StateTransitionProofResult,
+};
 use dpp::withdrawal::Pooling;
 
 /// The Core fee rate, in duffs per byte, a credit withdrawal pays when its
@@ -100,7 +104,7 @@ impl WithdrawFromIdentity for Identity {
         signer: S,
         settings: Option<PutSettings>,
     ) -> Result<u64, Error> {
-        self.withdraw_with_metadata(
+        self.withdraw_with_wait_result(
             sdk,
             address,
             amount,
@@ -110,7 +114,7 @@ impl WithdrawFromIdentity for Identity {
             settings,
         )
         .await
-        .map(|(balance, _)| balance)
+        .map(|waited| waited.value)
     }
 }
 
@@ -127,18 +131,67 @@ impl WithdrawFromIdentityWithMetadata for Identity {
         signer: S,
         settings: Option<PutSettings>,
     ) -> Result<(u64, ResponseMetadata), Error> {
+        self.withdraw_with_wait_result(
+            sdk,
+            address,
+            amount,
+            core_fee_per_byte,
+            signing_withdrawal_key_to_use,
+            signer,
+            settings,
+        )
+        .await
+        .map(|waited| (waited.value, waited.metadata))
+    }
+}
+
+/// The [`WithdrawFromIdentity`] write that returns the identity's balance with what its wait
+/// established. The `_with_metadata` form shares it.
+#[async_trait::async_trait]
+pub trait WithdrawFromIdentityWithWaitResult: WithdrawFromIdentity {
+    /// [`WithdrawFromIdentity::withdraw`] that returns the identity's balance after the
+    /// withdrawal with the guarantee, the metadata, the receipt and the state before the
+    /// transition's block.
+    #[allow(clippy::too_many_arguments)]
+    async fn withdraw_with_wait_result<S: Signer<IdentityPublicKey> + Send>(
+        &self,
+        sdk: &Sdk,
+        address: Option<Address>,
+        amount: u64,
+        core_fee_per_byte: Option<u32>,
+        signing_withdrawal_key_to_use: Option<&IdentityPublicKey>,
+        signer: S,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<u64>, Error>;
+}
+
+#[async_trait::async_trait]
+impl WithdrawFromIdentityWithWaitResult for Identity {
+    #[allow(clippy::too_many_arguments)]
+    async fn withdraw_with_wait_result<S: Signer<IdentityPublicKey> + Send>(
+        &self,
+        sdk: &Sdk,
+        address: Option<Address>,
+        amount: u64,
+        core_fee_per_byte: Option<u32>,
+        signing_withdrawal_key_to_use: Option<&IdentityPublicKey>,
+        signer: S,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<u64>, Error> {
         let script = address.map(|address| CoreScript::new(address.script_pubkey()));
         let user_fee_increase = settings.and_then(|settings| settings.user_fee_increase);
-        let state_transition = sdk
-            .sign_with_identity_nonce(self.id(), settings, |new_identity_nonce| async move {
+        // Shared, as each signing takes a signer of its own.
+        let (script, signer) = (&script, &Arc::new(signer));
+        let sign = || {
+            sdk.sign_with_identity_nonce(self.id(), settings, |new_identity_nonce| async move {
                 let state_transition = IdentityCreditWithdrawalTransition::try_from_identity(
                     self,
-                    script,
+                    script.clone(),
                     amount,
                     Pooling::Never,
                     core_fee_per_byte.unwrap_or(DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE),
                     user_fee_increase.unwrap_or_default(),
-                    signer,
+                    Arc::clone(signer),
                     signing_withdrawal_key_to_use,
                     PreferredKeyPurposeForSigningWithdrawal::TransferPreferred,
                     new_identity_nonce,
@@ -149,21 +202,20 @@ impl WithdrawFromIdentityWithMetadata for Identity {
                 ensure_valid_state_transition_structure(&state_transition, sdk.version())?;
                 Ok(state_transition)
             })
+        };
+
+        let waited = sdk
+            .sign_and_wait(StateTransitionProofGuarantee::AffectedState, settings, sign)
             .await?;
 
-        let (result, metadata) = state_transition
-            .broadcast_and_wait_for_affected_state_with_metadata(sdk, settings)
-            .await?;
-
-        match result {
-            StateTransitionProofResult::VerifiedPartialIdentity(identity) => identity
-                .balance
-                .ok_or(Error::Generic(
+        waited.try_map(|result| match result {
+            StateTransitionProofResult::VerifiedPartialIdentity(identity) => {
+                identity.balance.ok_or(Error::Generic(
                     "expected an identity balance after withdrawal".to_string(),
                 ))
-                .map(|balance| (balance, metadata)),
+            }
             _ => Err(Error::Generic("proved a non identity".to_string())),
-        }
+        })
     }
 }
 
@@ -175,11 +227,13 @@ mod core_fee_tests {
         broadcast_count, expect_refused_broadcast, CountingSigner, PutFixture,
     };
     use crate::SdkBuilder;
-    use dpp::dashcore::{Network, PubkeyHash, ScriptBuf};
+    use dpp::dashcore::{Network, PubkeyHash, ScriptBuf, ScriptMerkleRoot};
     use dpp::identity::accessors::IdentitySettersV0;
     use dpp::prelude::Identifier;
     use dpp::version::PlatformVersion;
     use drive_proof_verifier::types::IdentityNonceFetcher;
+    use std::sync::atomic::Ordering;
+    use std::sync::Arc;
 
     const AMOUNT: u64 = 1_000_000_000;
 
@@ -265,6 +319,33 @@ mod core_fee_tests {
             1,
             "the withdrawal must broadcast the transition at {expected_rate} duffs/byte: {result:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn should_not_sign_a_withdrawal_to_a_post_quantum_address() {
+        let (identity, key) = identity_with_transfer_key();
+        let sdk = sdk_with_nonce(&identity).await;
+        let signer = Arc::new(CountingSigner::default());
+        let address = Address::p2mr(ScriptMerkleRoot::from_byte_array([3; 32]), Network::Testnet);
+
+        let error = identity
+            .withdraw(
+                &sdk,
+                Some(address),
+                AMOUNT,
+                None,
+                Some(&key),
+                Arc::clone(&signer),
+                PutFixture::settings(),
+            )
+            .await
+            .expect_err("no withdrawal pays a post-quantum output");
+
+        assert!(
+            error.to_string().contains("must be either p2pkh or p2sh"),
+            "unexpected error: {error}"
+        );
+        assert_eq!(signer.0.load(Ordering::SeqCst), 0, "nothing is signed");
     }
 
     #[tokio::test]

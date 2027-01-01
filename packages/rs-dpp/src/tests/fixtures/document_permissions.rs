@@ -1,7 +1,9 @@
 //! The worked examples of document permissions, as contracts in their JSON form: a forum, public
-//! grants, a collectible marketplace, team tasks, a club, a DPNS-like registry and a forge. Each declares its shared roles in a config
-//! V3, so it registers only where the document permission tables are selected. The contract's id
-//! and owner are placeholders a transition constructor replaces.
+//! grants, a collectible marketplace, team tasks, a wiki, a club, a forge and a DPNS-like
+//! registry ([`worked_examples`]). All but the registry are the contracts of the book's
+//! permissions chapters. Each declares its shared roles in a config V3, so it registers only
+//! where the document permission tables are selected. The contract's id and owner are
+//! placeholders a transition constructor replaces.
 
 use platform_value::string_encoding::Encoding;
 use platform_value::Identifier;
@@ -260,7 +262,7 @@ pub fn marketplace() -> Value {
                 "tradeMode": 1,
                 "properties": {
                     "title": { "type": "string", "maxLength": 120, "position": 0 },
-                    "curation": { "type": "string", "enum": ["unreviewed", "cleared", "rejected"], "position": 1 }
+                    "curation": { "type": "string", "enum": ["unreviewed", "cleared", "rejected"], "maxLength": 10, "position": 1 }
                 },
                 "required": ["title", "curation"],
                 "additionalProperties": false,
@@ -349,6 +351,54 @@ pub fn tasks() -> Value {
                         ] }
                     },
                     "ownerDeletes":   { "roles": "$owner", "actions": ["delete"] }
+                }
+            }
+        }),
+    )
+}
+
+/// The wiki: anyone drafts a page, its author keeps it, and editors appointed by the contract
+/// owner fix the text of published pages; `immutable` conditions freeze a locked page.
+pub fn wiki() -> Value {
+    contract_json(
+        json!({ "editor": versioned_role(find_by_identity("editor")) }),
+        Value::Null,
+        json!({
+            "editor": membership_type(json!({}), json!({
+                "ownerAppoints":  { "roles": "$contractOwner", "actions": ["create"], "fields": ["*"] },
+                "ownerDismisses": { "roles": "$contractOwner", "actions": ["delete"] }
+            })),
+            "page": {
+                "type": "object",
+                "documentsMutable": true,
+                "canBeDeleted": true,
+                "properties": {
+                    "title": { "type": "string", "maxLength": 120, "position": 0 },
+                    "text": { "type": "string", "maxLength": 20000, "position": 1 },
+                    "status": { "type": "string", "enum": ["draft", "published", "locked"], "maxLength": 9, "position": 2 }
+                },
+                "required": ["title", "text", "status"],
+                "additionalProperties": false,
+                "immutable": [
+                    { "property": "title",  "when": { "equal": ["$old.status", { "const": "locked" }] } },
+                    { "property": "text",   "when": { "equal": ["$old.status", { "const": "locked" }] } },
+                    { "property": "status", "when": { "equal": ["$old.status", { "const": "locked" }] } }
+                ],
+                "permissions": {
+                    "anyoneDrafts": {
+                        "roles": "$authenticated",
+                        "actions": ["create"],
+                        "fields": ["*"],
+                        "when": { "equal": ["status", { "const": "draft" }] }
+                    },
+                    "authorEdits":   { "roles": "$owner", "actions": ["replace"], "fields": ["*"] },
+                    "authorDeletes": { "roles": "$owner", "actions": ["delete"] },
+                    "editorsFixText": {
+                        "roles": "@editor",
+                        "actions": ["replace"],
+                        "fields": ["text"],
+                        "when": { "equal": ["$old.status", { "const": "published" }] }
+                    }
                 }
             }
         }),
@@ -471,7 +521,7 @@ pub fn forge() -> Value {
                     "title": { "type": "string", "maxLength": 200, "position": 1 },
                     "body":  { "type": "string", "maxLength": 20000, "position": 2 },
                     "labels": { "type": "array", "items": { "type": "string", "maxLength": 32 }, "maxItems": 10, "position": 3 },
-                    "state": { "type": "string", "enum": ["open", "closed"], "position": 4 }
+                    "state": { "type": "string", "enum": ["open", "closed"], "maxLength": 6, "position": 4 }
                 },
                 "required": ["repositoryId", "title", "state"],
                 "additionalProperties": false,
@@ -540,4 +590,191 @@ pub fn dpns_like() -> Value {
         Value::Null,
         documents,
     )
+}
+
+/// Every worked example, by name.
+pub fn worked_examples() -> [(&'static str, Value); 8] {
+    [
+        ("forum", forum()),
+        ("grants", grants()),
+        ("marketplace", marketplace()),
+        ("tasks", tasks()),
+        ("wiki", wiki()),
+        ("club", club()),
+        ("forge", forge()),
+        ("dpns", dpns_like()),
+    ]
+}
+
+/// A contract whose role classification takes exactly the 2,000,000 steps protocol version 16
+/// allows (`max_role_classification_steps`), within its other limits: the 16 roles a contract
+/// declares, five of them of the 256 leaves a type may name, in about 99,000 of the 100,000
+/// bytes a contract may take serialized.
+pub fn role_classification_at_step_bound() -> Value {
+    const ROLES: usize = 5;
+    const LEAVES: usize = 256;
+    // How many of the leaves, counted across the roles, read one more changing property than
+    // the 3 every leaf reads, and how many read a fixed one. Both are chosen so classification
+    // takes exactly `max_role_classification_steps`, and must be retuned if what a read costs
+    // changes.
+    const LEAVES_READING_ONE_MORE_CHANGING: usize = 1137;
+    const LEAVES_READING_ONE_FIXED: usize = 118;
+    let large_roles: Vec<Vec<LeafReads>> = (0..ROLES)
+        .map(|role| {
+            (0..LEAVES)
+                .map(|leaf| {
+                    let nth = role * LEAVES + leaf;
+                    LeafReads {
+                        changing: 3 + usize::from(nth < LEAVES_READING_ONE_MORE_CHANGING),
+                        fixed: usize::from(nth < LEAVES_READING_ONE_FIXED),
+                    }
+                })
+                .collect()
+        })
+        .collect();
+    role_classification_contract(&large_roles)
+}
+
+/// What one leaf of a large role of [`role_classification_contract`] compares of the member
+/// document it finds by `identityId`: `changing` properties a replace may change, and `fixed`
+/// properties frozen once written. A `where` takes 1 to 10 entries.
+#[derive(Clone, Copy)]
+struct LeafReads {
+    changing: usize,
+    fixed: usize,
+}
+
+/// A contract whose role classification takes many steps: one large role per entry of
+/// `large_roles`, with one leaf for each of its reads, and roles of one leaf up to the 16 a
+/// contract declares.
+///
+/// Every large role finds its members in a `source` type, and is named by a type of its own.
+/// Fifteen replace rules of `source`, each naming the contract owner, the document's owner and
+/// creator and every small role, let a replace change the changing properties, so classifying a
+/// large role judges, for every leaf and every such property it reads, every subject of every
+/// one of those rules. A read of a changing property costs hundreds of steps, a read of a fixed
+/// one a single step.
+fn role_classification_contract(large_roles: &[Vec<LeafReads>]) -> Value {
+    // Long role names, apart only at their end, within the contract's size
+    let role_name = |index: usize| format!("{}{index:02}", "r".repeat(46));
+    let changing = |index: usize| format!("p{index}");
+    let fixed = |index: usize| format!("f{index}");
+
+    let mut roles = serde_json::Map::new();
+    let mut schemas = serde_json::Map::new();
+    let mut editors = vec![json!("$contractOwner"), json!("$owner"), json!("$creator")];
+    for index in large_roles.len()..16 {
+        roles.insert(role_name(index), versioned_role(find_by_identity("member")));
+        editors.push(json!(format!("@{}", role_name(index))));
+    }
+
+    let (mut most_changing, mut most_fixed) = (0, 0);
+    for (role, leaves) in large_roles.iter().enumerate() {
+        let mut operands: Vec<Value> = leaves
+            .iter()
+            .enumerate()
+            .map(|(leaf, reads)| {
+                most_changing = most_changing.max(reads.changing);
+                most_fixed = most_fixed.max(reads.fixed);
+                // The leaf's number keeps the operands of a list apart
+                let conditions: serde_json::Map<String, Value> = (0..reads.changing)
+                    .map(changing)
+                    .chain((0..reads.fixed).map(fixed))
+                    .map(|property| (property, json!({ "notEqual": { "const": leaf } })))
+                    .collect();
+                json!({
+                    "documentType": "source",
+                    "findBy": { "identityId": "$actorId" },
+                    "where": conditions
+                })
+            })
+            .collect();
+        // Up to 4 × 4 × 4 × 4, the deepest and widest expression a role takes. A list holds at
+        // least two operands, so where one would be left over the last two lists share five.
+        for combinator in ["allOf", "anyOf", "allOf", "anyOf"] {
+            if operands.len() == 1 {
+                break;
+            }
+            let mut lists = Vec::new();
+            let mut rest = operands.as_slice();
+            while !rest.is_empty() {
+                let taken = match rest.len() {
+                    5 => 3,
+                    length => length.min(4),
+                };
+                let (list, after) = rest.split_at(taken);
+                lists.push(json!({ combinator: list }));
+                rest = after;
+            }
+            operands = lists;
+        }
+        let expression = operands.pop().unwrap_or_default();
+        roles.insert(role_name(role), versioned_role(expression));
+        schemas.insert(
+            format!("note{role}"),
+            json!({
+                "type": "object",
+                "documentsMutable": false,
+                "canBeDeleted": true,
+                "properties": { "text": { "type": "string", "maxLength": 63, "position": 0 } },
+                "required": ["text"],
+                "additionalProperties": false,
+                "permissions": {
+                    "anyoneWrites": { "roles": "$authenticated", "actions": ["create"], "fields": ["*"] },
+                    "holdersRemove": { "roles": format!("@{}", role_name(role)), "actions": ["delete"] }
+                }
+            }),
+        );
+    }
+
+    let mut properties = serde_json::Map::new();
+    properties.insert(
+        "identityId".to_string(),
+        json!({ "type": "identifier", "position": 0 }),
+    );
+    let names = (0..most_changing)
+        .map(changing)
+        .chain((0..most_fixed).map(fixed));
+    for (position, name) in names.enumerate() {
+        properties.insert(name, json!({ "type": "u16", "position": position + 1 }));
+    }
+    let immutable: Vec<String> = std::iter::once("identityId".to_string())
+        .chain((0..most_fixed).map(fixed))
+        .collect();
+    let mut rules = serde_json::Map::new();
+    rules.insert(
+        "ownerAdds".to_string(),
+        json!({ "roles": "$contractOwner", "actions": ["create"], "fields": ["*"] }),
+    );
+    for index in 1..16 {
+        rules.insert(
+            format!("edits{index:02}"),
+            json!({ "roles": editors, "actions": ["replace"], "fields": ["*"] }),
+        );
+    }
+    schemas.insert(
+        "member".to_string(),
+        membership_type(
+            json!({}),
+            json!({
+                "ownerAdds": { "roles": "$contractOwner", "actions": ["create"], "fields": ["*"] }
+            }),
+        ),
+    );
+    schemas.insert(
+        "source".to_string(),
+        json!({
+            "type": "object",
+            "documentsMutable": true,
+            "canBeDeleted": false,
+            "indices": [{ "name": "byIdentity", "properties": [{ "identityId": "asc" }], "unique": true }],
+            "immutable": immutable,
+            "properties": properties,
+            "required": ["identityId"],
+            "additionalProperties": false,
+            "permissions": rules
+        }),
+    );
+
+    contract_json(Value::Object(roles), Value::Null, Value::Object(schemas))
 }

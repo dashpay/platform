@@ -8,8 +8,7 @@ use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use crate::execution::validation::state_transition::batch::verify_token_pool_bundle;
 use crate::execution::validation::state_transition::shielded_common::{
-    verify_bundles_strict, ShieldedBundleInput, ShieldedBundleVerificationFailure,
-    FLAGS_OUTPUTS_ONLY,
+    ShieldedBundleInput, ShieldedBundleVerificationFailure, SignedBundles, FLAGS_OUTPUTS_ONLY,
 };
 use crate::execution::validation::state_transition::ValidationMode;
 use dpp::consensus::basic::token::InvalidTokenAmountError;
@@ -264,6 +263,8 @@ fn member_bundle(member: BatchedTransitionRef<'_>) -> Option<BundleWitnessFields
     match member {
         BatchedTransitionRef::Document(doc) => document_bundle!(doc.base(), as_ref, fields),
         BatchedTransitionRef::Token(token) => token_bundle!(token, fields),
+        // A fee share transition carries no bundle
+        BatchedTransitionRef::Share(_) => None,
     }
 }
 
@@ -294,6 +295,7 @@ pub(super) fn batch_bundles_mut(batch: &mut BatchTransition) -> Vec<BundleWitnes
             .filter_map(|member| match member {
                 BatchedTransition::Document(doc) => document_bundle_mut(doc),
                 BatchedTransition::Token(token) => token_bundle!(token, fields_mut),
+                BatchedTransition::Share(_) => None,
             })
             .collect(),
     }
@@ -313,10 +315,13 @@ pub(crate) fn batch_value_balance(amount: u64, flags: u8) -> Result<i64, Consens
         .ok_or_else(|| InvalidTokenAmountError::new(i64::MAX as u64, amount).into())
 }
 
-pub(super) fn verify_split_batch(
+pub(super) fn signed_split_batch(
     batch: &BatchTransition,
     sighashes: &[[u8; 32]],
-) -> Result<(), ShieldedBundleVerificationFailure> {
+) -> Result<SignedBundles, ShieldedBundleVerificationFailure> {
+    #[cfg(test)]
+    super::batch_shielded_bundle_tests::BUNDLE_CHECKS
+        .set(super::batch_shielded_bundle_tests::BUNDLE_CHECKS.get() + 1);
     // Bundle slots count only shielded members, unlike the wire indices used by
     // state validation. A missing or extra slot must never truncate verification.
     let mut hashes = sighashes.iter();
@@ -345,7 +350,7 @@ pub(super) fn verify_split_batch(
     if hashes.next().is_some() {
         return Err(ShieldedBundleVerificationFailure::SignatureInvalid);
     }
-    verify_bundles_strict(&inputs)
+    SignedBundles::verify_signatures(&inputs)
 }
 
 impl BatchShieldedBundleAuthorization for BatchTransition {
@@ -353,6 +358,8 @@ impl BatchShieldedBundleAuthorization for BatchTransition {
         &self,
         bundle: BatchBundleToCheck<'_>,
     ) -> Result<SimpleConsensusValidationResult, Error> {
+        #[cfg(test)]
+        super::batch_shielded_bundle_tests::PUBLIC_INPUT_MEMBER.set(Some(bundle.index));
         let expected = self
             .transitions_iter()
             .nth(bundle.index)

@@ -5,6 +5,7 @@ use crate::document::{Document, DocumentV0Getters};
 use crate::fee::Credits;
 #[cfg(feature = "state-transition-signing")]
 use crate::identity::signer::Signer;
+#[cfg(feature = "state-transition-signing")]
 use crate::prelude::IdentityNonce;
 #[cfg(feature = "state-transition-signing")]
 use crate::prelude::IdentityPublicKey;
@@ -116,8 +117,8 @@ impl DocumentsBatchTransitionMethodsV0 for BatchTransitionV1 {
         platform_version: &PlatformVersion,
         options: Option<StateTransitionCreationOptions>,
     ) -> Result<StateTransition, ProtocolError> {
-        let owner_id = document.owner_id();
         let resolved_options = options.unwrap_or_default();
+        let owner_id = resolved_options.create_batch_owner_id(document.owner_id())?;
         let create_transition = DocumentCreateTransition::from_document(
             document,
             document_type,
@@ -470,14 +471,12 @@ impl DocumentsBatchTransitionMethodsV0 for BatchTransitionV1 {
         Ok(state_transition)
     }
 
-    fn set_transitions(&mut self, transitions: Vec<BatchedTransition>) {
+    fn set_transitions(
+        &mut self,
+        transitions: Vec<BatchedTransition>,
+    ) -> Result<(), ProtocolError> {
         self.transitions = transitions;
-    }
-
-    fn set_identity_contract_nonce(&mut self, identity_contract_nonce: IdentityNonce) {
-        self.transitions
-            .iter_mut()
-            .for_each(|transition| transition.set_identity_contract_nonce(identity_contract_nonce));
+        Ok(())
     }
 
     fn all_conflicting_index_collateral_voting_funds(

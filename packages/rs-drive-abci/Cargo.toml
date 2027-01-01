@@ -52,10 +52,12 @@ tracing-subscriber = { version = "0.3.22", default-features = false, features = 
   "registry",
   "tracing-log",
 ], optional = false }
-tenderdash-abci = { git = "https://github.com/dashpay/rs-tenderdash-abci", rev = "45cb8e63512de21649bba219c174416af9be39a4", features = [
+tenderdash-abci = { git = "https://github.com/dashpay/rs-tenderdash-abci", tag = "v3.0.0-dev.1", features = [
   "grpc",
   "crypto",
 ] }
+# `replay` command: whether two paths name one file
+same-file = { version = "1.0", optional = true }
 time = { version = "0.3", optional = true, features = [
   "macros",
   "formatting",
@@ -126,6 +128,7 @@ strategy-tests = { path = "../strategy-tests" }
 grovedb-commitment-tree = { workspace = true, features = ["client"] }
 # The one-action benchmark needs the circuit API below the builder's two-action minimum.
 orchard = { git = "https://github.com/dashpay/orchard.git", tag = "dashified-0.14.1", default-features = false, features = ["circuit"] }
+orchard-prover = { path = "../rs-orchard-prover" }
 rayon = "1"
 assert_matches = "1.5.0"
 drive-abci = { path = ".", features = ["testing-config", "mocks", "shielded_test_data"] }
@@ -160,7 +163,12 @@ testing-config = []
 shielded_test_data = ["drive/shielded_test_data"]
 grovedbg = ["drive/grovedbg"]
 # `abci-server replay` command
-replay = ["dep:time", "tenderdash-abci/serde"]
+replay = [
+  "dep:time",
+  "dep:same-file",
+  "serde_json/raw_value",
+  "tenderdash-abci/serde",
+]
 # Long-running shielded strategy tests (ZK proof generation)
 __shielded_strategy_tests = []
 [[bin]]

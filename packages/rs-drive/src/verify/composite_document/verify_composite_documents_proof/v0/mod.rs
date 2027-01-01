@@ -4,7 +4,7 @@ use crate::query::composite_document_query::{
     CompositeDecodeMode, PresentTrio, ProvedTrio, MAX_COMPOSITE_CLONED_DECODED_VALUES,
 };
 use crate::query::{CompositeDocumentsResult, DriveDocumentQuery};
-use crate::verify::{with_proved_root_on_budget_exceeded, RootHash};
+use crate::verify::{with_proved_root_on_client_refusal, RootHash};
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use dpp::data_contract::document_type::DecodedValueBudget;
@@ -57,7 +57,7 @@ impl DriveDocumentQuery<'_> {
         // is the form the merged proof was budgeted in, and a global
         // limit would truncate an ordered page's index level differently.
         let page_path_query = self.page_path_query(platform_version)?;
-        let direction = page_path_query.query.query.left_to_right;
+        let directions = self.composite_directions(&page_path_query, platform_version)?;
         let (bootstrap_root, page_trios) =
             GroveDb::verify_subset_query(proof, &page_path_query, grove_version)?;
         let bootstrap_page = Self::decode_document_trios(
@@ -66,7 +66,7 @@ impl DriveDocumentQuery<'_> {
             CompositeDecodeMode::Bounded,
             platform_version,
         )
-        .map_err(|error| with_proved_root_on_budget_exceeded(bootstrap_root, error))?;
+        .map_err(|error| with_proved_root_on_client_refusal(bootstrap_root, error))?;
 
         let mut bootstrap_clone_budget =
             DecodedValueBudget::new(MAX_COMPOSITE_CLONED_DECODED_VALUES);
@@ -94,7 +94,7 @@ impl DriveDocumentQuery<'_> {
                     let path_query = self.sub_query_proof_path_query(
                         sub_query,
                         &values,
-                        direction,
+                        directions,
                         platform_version,
                     )?;
                     let (sub_root, trios) =
@@ -110,12 +110,12 @@ impl DriveDocumentQuery<'_> {
                         .decode_sub_query_document_trios(
                             sub_query,
                             &values,
-                            direction,
+                            directions,
                             present(trios),
                             CompositeDecodeMode::Bounded,
                             platform_version,
                         )
-                        .map_err(|error| with_proved_root_on_budget_exceeded(sub_root, error))?;
+                        .map_err(|error| with_proved_root_on_client_refusal(sub_root, error))?;
                     for document in &decoded {
                         if !bootstrap_seen.insert((
                             sub_query.contract.id(),
@@ -125,7 +125,7 @@ impl DriveDocumentQuery<'_> {
                             bootstrap_clone_budget
                                 .charge_document(document)
                                 .map_err(|error| {
-                                    with_proved_root_on_budget_exceeded(
+                                    with_proved_root_on_client_refusal(
                                         sub_root,
                                         Error::Protocol(Box::new(
                                             ProtocolError::DataContractError(error),
@@ -166,7 +166,7 @@ impl DriveDocumentQuery<'_> {
                 CompositeDecodeMode::Bounded,
                 platform_version,
             )
-            .map_err(|error| with_proved_root_on_budget_exceeded(root_hash, error))?;
+            .map_err(|error| with_proved_root_on_client_refusal(root_hash, error))?;
 
         // The PROVEN results are authoritative. The bootstrap read the
         // same proof through each component's own query, so what it

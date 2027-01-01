@@ -48,6 +48,8 @@ struct GroupDetailView: View {
 /// this view is mounted (e.g. via `LoadIdentityView`).
 private struct GroupMemberRow: View {
     let member: GroupMember
+    /// Read for the network `IdentityDetailView` scopes its names to.
+    @EnvironmentObject private var appState: AppState
     @Query private var matches: [PersistentIdentity]
 
     init(member: GroupMember) {
@@ -71,7 +73,10 @@ private struct GroupMemberRow: View {
 
     var body: some View {
         if let identity = matches.first {
-            NavigationLink(destination: IdentityDetailView(identityId: identity.identityId)) {
+            NavigationLink(destination: IdentityDetailView(
+                identityId: identity.identityId,
+                network: appState.currentNetwork
+            )) {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(identity.displayName)

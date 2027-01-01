@@ -27,6 +27,10 @@ use zeroize::Zeroizing;
 /// from them: secp256k1 keys of `P2PKH` addresses (`addKey`) and post-quantum keys of `P2PQKH`
 /// addresses (`addP2pqkhKey`), so one signer spends from both kinds in one transition. The
 /// signer is `simple_signer::PlatformAddressKeySigner`.
+///
+/// It cannot sign for a `P2PQSH` address (a key set with a threshold), and no other signer of
+/// this SDK can. The SDK can send credits to one, and can broadcast a spend from one only when it
+/// was signed elsewhere (`broadcastRawStateTransition`).
 #[wasm_bindgen(js_name = "PlatformAddressSigner")]
 #[derive(Clone, Default)]
 pub struct PlatformAddressSignerWasm {

@@ -6,6 +6,7 @@ use crate::mock::MockResponse;
 #[cfg(feature = "mocks")]
 use crate::mock::{provider::GrpcContextProvider, MockDashPlatformSdk};
 use crate::platform::emergency_switches::LastSwitchesRead;
+use crate::platform::transition::own_submissions::{OwnSubmission, OwnSubmissions};
 use crate::platform::transition::put_settings::PutSettings;
 use crate::platform::types::epoch::resolve_current_epoch;
 use crate::platform::Identifier;
@@ -23,10 +24,14 @@ use dpp::bincode::error::DecodeError;
 use dpp::dashcore::Network;
 use dpp::platform_serialization::PLATFORM_BINCODE_CONFIG;
 use dpp::prelude::IdentityNonce;
+#[cfg(feature = "mocks")]
+use dpp::state_transition::proof_result::StateTransitionProofOutcome;
 use dpp::state_transition::StateTransition;
 use dpp::version::PlatformVersion;
 use drive::grovedb::operations::proof::GroveDBProof;
 use drive_proof_verifier::FromProof;
+#[cfg(feature = "mocks")]
+use drive_proof_verifier::{RefusalStateVerification, StateBeforeBlockVerification};
 pub use http::Uri;
 #[cfg(feature = "mocks")]
 use rs_dapi_client::mock::MockDapiClient;
@@ -86,6 +91,31 @@ pub struct ProtocolVersionInfo {
     pub maximum_supported_version: u32,
     /// Whether the authenticated network observation exceeds the known tables.
     pub newer_protocol_available: bool,
+}
+
+impl ProtocolVersionInfo {
+    /// Whether the network carries out a purchase at a price of 0: what is priced at 0, a
+    /// document or a token, is then free to anyone who may buy it, for the fees alone.
+    ///
+    /// `Some(false)` is no proof that every such purchase fails: below protocol version 16 one
+    /// goes through where the buyer owes a purchase action fee, which merges with the price.
+    ///
+    /// Judged by the verified version, not by the one this SDK builds with: the network
+    /// decides what becomes of a purchase, and an SDK pinned below it can still send one.
+    /// A version newer than this build knows carries it out. `None` before any verified
+    /// answer, so not knowing never reads as either answer.
+    pub fn zero_price_is_free(&self) -> Option<bool> {
+        // The SDK never reports 0 as verified; a caller that builds this itself could
+        let verified = self.verified_version.filter(|version| *version != 0);
+        verified.map(|version| {
+            // Generation 0 fails to estimate the removal of 0 credits from the buyer, so the
+            // purchase ends in an internal error (protocol version 16, note 60).
+            PlatformVersion::get(version).map_or(true, |platform_version| {
+                let update = &platform_version.drive.methods.identity.update;
+                update.remove_from_identity_balance >= 1
+            })
+        })
+    }
 }
 
 /// Metadata needed to select the rules for interpreting a proved response.
@@ -208,6 +238,7 @@ const DEFAULT_REQUEST_SETTINGS: RequestSettings = RequestSettings {
     ban_busy_address: None,
     connect_timeout: None,
     max_decoding_message_size: None,
+    outside_active_set: None,
 };
 
 /// Build the default DAPI bootstrap address list for `network` from
@@ -342,9 +373,12 @@ pub struct Sdk {
     /// Nonce cache managed exclusively by the SDK.
     pub(crate) nonce_cache: Arc<NonceCache>,
 
+    /// The state transitions this SDK sent whose outcome it is learning or has learned; see
+    /// [`Sdk::own_submission`]. Shared between clones, kept in memory only.
+    pub(crate) own_submissions: Arc<OwnSubmissions>,
+
     /// Where the emergency switches stood when this SDK last read them, which it does itself
-    /// when a node refuses a state transition by the switch of a key type. Shared between
-    /// clones.
+    /// when a node refuses a broadcast by the switch of a key type. Shared between clones.
     pub(crate) last_switches_read: Arc<LastSwitchesRead>,
 
     /// Context provider used by the SDK. All clones share it, so
@@ -366,6 +400,9 @@ pub struct Sdk {
     /// between clones.
     verified_protocol_version: Arc<atomic::AtomicU32>,
 
+    /// Highest block time in fresh, signature-verified metadata, shared between clones.
+    verified_block_time_ms: Arc<atomic::AtomicU64>,
+
     /// Notified each time auto-detect ratchets the protocol version upward, so a
     /// host can persist the learned version and seed the next SDK with it.
     protocol_version_observer: Option<ProtocolVersionObserver>,
@@ -381,7 +418,7 @@ pub struct Sdk {
     inside_version_probe: bool,
 
     /// Enforce the protocol version gate on a mock SDK, as on a network one.
-    #[cfg(all(test, feature = "mocks"))]
+    #[cfg(feature = "mocks")]
     enforce_protocol_gate_on_mock: bool,
 
     /// Last seen height; used to determine if the remote node is stale.
@@ -415,16 +452,18 @@ impl Clone for Sdk {
             inner: self.inner.clone(),
             proofs: self.proofs,
             nonce_cache: Arc::clone(&self.nonce_cache),
+            own_submissions: Arc::clone(&self.own_submissions),
             last_switches_read: Arc::clone(&self.last_switches_read),
             context_provider: Arc::clone(&self.context_provider),
             cancel_token: self.cancel_token.clone(),
             protocol_version: Arc::clone(&self.protocol_version),
             version_pinned: self.version_pinned,
             verified_protocol_version: Arc::clone(&self.verified_protocol_version),
+            verified_block_time_ms: Arc::clone(&self.verified_block_time_ms),
             protocol_version_observer: self.protocol_version_observer.clone(),
             probe_hold: Arc::clone(&self.probe_hold),
             inside_version_probe: self.inside_version_probe,
-            #[cfg(all(test, feature = "mocks"))]
+            #[cfg(feature = "mocks")]
             enforce_protocol_gate_on_mock: self.enforce_protocol_gate_on_mock,
             metadata_last_seen_height: Arc::clone(&self.metadata_last_seen_height),
             metadata_height_tolerance: self.metadata_height_tolerance,
@@ -631,6 +670,8 @@ impl Sdk {
             .inspect_err(|err| {
                 tracing::warn!(%err, method = method_name, "received response with stale metadata; try another server");
             })?;
+        self.verified_block_time_ms
+            .fetch_max(metadata.time_ms, Ordering::Relaxed);
         self.learn_verified_protocol_version(metadata.protocol_version);
         Ok(())
     }
@@ -640,7 +681,9 @@ impl Sdk {
     /// A verified result that cannot be returned as the requested type
     /// ([`drive_proof_verifier::Error::UnusableVerifiedResult`]) has its metadata accepted as
     /// a verified answer's: a fresh answer fails as [`Error::InvalidRequest`], one outside the
-    /// height or time tolerance as stale.
+    /// height or time tolerance as stale. So does one holding a document with properties
+    /// the client's contract does not know ([`drive_proof_verifier::Error::StaleDataContract`]), which fails as
+    /// [`Error::StaleDataContract`] when fresh.
     ///
     /// Document queries are verified only at the protocol version that signed the
     /// answer ([`drive_proof_verifier::Error::ProofProtocolVersionMismatch`]). An answer
@@ -672,7 +715,11 @@ impl Sdk {
         metadata: Option<&ResponseMetadata>,
         arrival: MetadataArrival,
     ) -> Error {
-        if let drive_proof_verifier::Error::UnusableVerifiedResult { .. } = error {
+        if matches!(
+            error,
+            drive_proof_verifier::Error::UnusableVerifiedResult { .. }
+                | drive_proof_verifier::Error::StaleDataContract { .. }
+        ) {
             // Raised only once the proof and its signature verified, so the metadata is
             // verified too. It is accepted as any verified answer's is: an answer from a
             // state the network has left behind fails as stale, and its node is banned,
@@ -808,8 +855,19 @@ impl Sdk {
         Ok(())
     }
 
+    /// The height of the latest block among the responses this SDK, or a clone of it, has
+    /// accepted as fresh: the mark a later response is held to, within the height tolerance.
+    /// 0 before the first response, or the trusted initial height the SDK was built with. An
+    /// SDK built without a height tolerance holds responses to no mark and does not move it.
+    ///
+    /// For a caller that must act on evidence no older than anything it has read: a read
+    /// proved at a block below this one is older than another answer this SDK already took.
+    pub fn last_seen_height(&self) -> u64 {
+        self.metadata_last_seen_height.load(Ordering::Acquire)
+    }
+
     /// The SDK's height and clock anchors now, for a response that has just arrived.
-    fn metadata_arrival(&self) -> MetadataArrival {
+    pub(crate) fn metadata_arrival(&self) -> MetadataArrival {
         MetadataArrival {
             height: self.metadata_last_seen_height.load(Ordering::Acquire),
             time_ms: chrono::Utc::now().timestamp_millis() as u64,
@@ -1040,6 +1098,49 @@ impl Sdk {
         }
     }
 
+    #[cfg(feature = "mocks")]
+    pub(crate) async fn take_mock_batch_snapshot(
+        &self,
+        id: &[u8; 32],
+    ) -> Option<(
+        StateTransitionProofOutcome,
+        ResponseMetadata,
+        StateBeforeBlockVerification,
+    )> {
+        match &self.inner {
+            SdkInstance::Mock { mock, .. } => lock_mock(mock).await.batch_snapshots.remove(id),
+            SdkInstance::Dapi { .. } => None,
+        }
+    }
+
+    /// The stubbed reading of the state around the block of the refusal of transaction `id`,
+    /// when a test stubbed it: the two state proofs are not read, while the receipt and the
+    /// block ids the pair names still are.
+    #[cfg(feature = "mocks")]
+    pub(crate) async fn take_mock_refusal_state(
+        &self,
+        id: &[u8; 32],
+    ) -> Option<RefusalStateVerification> {
+        match &self.inner {
+            SdkInstance::Mock { mock, .. } => lock_mock(mock).await.refusal_states.remove(id),
+            SdkInstance::Dapi { .. } => None,
+        }
+    }
+
+    /// Stub the reading of the state around the block of the refusal of transaction `id` with
+    /// `state`, for one wait ([`Self::take_mock_refusal_state`]).
+    #[cfg(all(test, feature = "mocks"))]
+    pub(crate) async fn stub_mock_refusal_state(
+        &self,
+        id: [u8; 32],
+        state: RefusalStateVerification,
+    ) {
+        let SdkInstance::Mock { mock, .. } = &self.inner else {
+            panic!("not a mock")
+        };
+        lock_mock(mock).await.refusal_states.insert(id, state);
+    }
+
     /// The mock DAPI client, for tests that answer a request with an error, which
     /// [`MockDashPlatformSdk`] expectations cannot express.
     #[cfg(all(test, feature = "mocks"))]
@@ -1068,6 +1169,8 @@ impl Sdk {
     /// already broadcast. Until that minute is up, the cache keeps counting
     /// past the window. Platform can refuse those nonces as too far ahead, and
     /// the cache does not hold them once it starts again.
+    ///
+    /// A nonce asked back with [`Sdk::reuse_identity_nonce`] is handed out before a new one.
     pub async fn get_identity_nonce(
         &self,
         identity_id: Identifier,
@@ -1128,15 +1231,15 @@ impl Sdk {
     ///
     /// The whole operation is boxed: it holds `sign`, which owns what the builder signs, beside
     /// the nonce read, and every write of the SDK awaits it.
-    pub(crate) fn sign_with_identity_nonce<'a, F, Fut>(
+    pub(crate) fn sign_with_identity_nonce<'a, F, Fut, T: 'a>(
         &'a self,
         identity_id: Identifier,
         settings: Option<PutSettings>,
         sign: F,
-    ) -> Pin<Box<impl Future<Output = Result<StateTransition, Error>> + 'a>>
+    ) -> Pin<Box<impl Future<Output = Result<T, Error>> + 'a>>
     where
         F: FnOnce(IdentityNonce) -> Fut + 'a,
-        Fut: Future<Output = Result<StateTransition, Error>> + 'a,
+        Fut: Future<Output = Result<T, Error>> + 'a,
     {
         Box::pin(async move {
             let reservation = self
@@ -1191,6 +1294,62 @@ impl Sdk {
                 }
             }
         })
+    }
+
+    /// What this SDK, or a clone of it, knows of the state transition `transition_id` (the
+    /// SHA-256 of its bytes as a block holds them, which an event subscription reports as
+    /// `state_transition_hash`), when it sent that transition itself:
+    ///
+    /// - [`OwnSubmission::InFlight`] while a send of it, or a wait for its result, runs;
+    /// - [`OwnSubmission::Executed`] once a wait returned a result that proves it executed;
+    /// - `None` for every other transition: one another client sent, and one this SDK sent
+    ///   whose execution it did not learn of, because the wait failed, timed out or was dropped,
+    ///   or proved only the state the transition affects, or because it was sent without a wait.
+    ///
+    /// A client that also watches the network can use it to leave out what it did itself.
+    /// The answer is advice, not proof: the record holds the last 512 transitions, lives in
+    /// memory only, and forgets a transition to make room, which makes it look like someone
+    /// else's. So treat `None` as news, and never take an answer as a reason to drop a
+    /// change for good.
+    pub fn own_submission(&self, transition_id: &[u8; 32]) -> Option<OwnSubmission> {
+        self.own_submissions.get(transition_id)
+    }
+
+    /// Test-only: record a send or a wait of `transition_id` as running, as the SDK does when
+    /// it sends or waits, until the returned guard is dropped (the outcome was not learned) or
+    /// told that the transition executed.
+    #[cfg(feature = "mocks")]
+    pub fn mock_own_submission(
+        &self,
+        transition_id: [u8; 32],
+    ) -> crate::platform::transition::own_submissions::Running {
+        self.own_submissions.running(transition_id)
+    }
+
+    /// Ask that `nonce` be the identity nonce of the next state transition of `identity_id`
+    /// that takes one, in place of a new one: the next [`Sdk::get_identity_nonce`] with a bump,
+    /// and the next transition an SDK builder signs.
+    ///
+    /// For a nonce that a signed transition of the caller holds and Platform has not used,
+    /// when the caller wants that transition ruled out: one a node refused when it arrived,
+    /// say, which is no proof that it cannot execute later. Platform executes one transition
+    /// per identity nonce. So at most one of the two executes, and once the next transition
+    /// has, [`Sdk::state_transition_outcome`] proves that the first no longer can. Should the
+    /// first execute before it, the next one is refused with the nonce's error and nothing of
+    /// it is applied.
+    ///
+    /// Do not ask back the nonce of a transition that is still expected to execute: the next
+    /// transition would compete with it. The SDK takes the caller's word for which transition
+    /// holds the nonce. After a restart it may have handed the same number to another
+    /// transition in the usual way; one that is still on its way when the nonce is asked back
+    /// then shares it with the next one, and Platform refuses whichever comes second, without
+    /// a fee.
+    ///
+    /// The nonce is handed out only while Platform still accepts it, which is read when it is
+    /// handed out, and once a minute at most, however often it is asked back. A request is
+    /// kept in memory, by this SDK and its clones.
+    pub fn reuse_identity_nonce(&self, identity_id: Identifier, nonce: IdentityNonce) {
+        self.nonce_cache.reuse_identity_nonce(identity_id, nonce);
     }
 
     /// Marks identity nonce cache entries as stale so they are re-fetched from
@@ -1606,8 +1765,11 @@ impl SdkBuilder {
     ///
     /// In mock/offline testing with recorded vectors, set to false to match dumps
     /// that were captured without proofs.
-    /// Proof-only query builders return [`Error::Config`] when proofs are disabled.
-    /// Queries that force proofs and explicit unproved APIs keep their own proof mode.
+    /// With proofs disabled, a proved fetch ([`Fetch`](crate::platform::Fetch),
+    /// [`FetchMany`](crate::platform::FetchMany)) fails without sending anything, with
+    /// [`Error::Config`] or, where the read has its own check of the request,
+    /// [`Error::InvalidRequest`]. Queries that force proofs and explicit unproved APIs
+    /// ([`FetchUnproved`](crate::platform::FetchUnproved)) keep their own proof mode.
     pub fn with_proofs(mut self, proofs: bool) -> Self {
         self.proofs = proofs;
         self
@@ -1987,16 +2149,18 @@ impl SdkBuilder {
                     context_provider: Arc::new(ArcSwap::from_pointee(context_provider)),
                     cancel_token: self.cancel_token,
                     nonce_cache: Default::default(),
+                    own_submissions: Arc::default(),
                     last_switches_read: Arc::default(),
                     // Seed atomic with the initial version; whether the version is
                     // pinned is controlled separately by `version_pinned`.
                     protocol_version: Arc::new(atomic::AtomicU32::new(initial_version.protocol_version)),
                     version_pinned: self.version_pinned,
                     verified_protocol_version: Arc::new(atomic::AtomicU32::new(0)),
+                    verified_block_time_ms: Arc::default(),
                     probe_hold: Arc::default(),
                     inside_version_probe: false,
                     protocol_version_observer: self.protocol_version_observer.clone(),
-                    #[cfg(all(test, feature = "mocks"))]
+                    #[cfg(feature = "mocks")]
                     enforce_protocol_gate_on_mock: false,
                     metadata_last_seen_height: Arc::new(atomic::AtomicU64::new(
                         self.trusted_initial_height.unwrap_or(0),
@@ -2039,14 +2203,16 @@ impl SdkBuilder {
                     dump_dir: self.dump_dir.clone(),
                     proofs:self.proofs,
                     nonce_cache: Default::default(),
+                    own_submissions: Arc::default(),
                     last_switches_read: Arc::default(),
                     protocol_version: Arc::new(atomic::AtomicU32::new(initial_version.protocol_version)),
                     version_pinned: self.version_pinned,
                     verified_protocol_version: Arc::new(atomic::AtomicU32::new(0)),
+                    verified_block_time_ms: Arc::default(),
                     probe_hold: Arc::default(),
                     inside_version_probe: false,
                     protocol_version_observer: self.protocol_version_observer.clone(),
-                    #[cfg(all(test, feature = "mocks"))]
+                    #[cfg(feature = "mocks")]
                     enforce_protocol_gate_on_mock: false,
                     context_provider: Arc::new(ArcSwap::from_pointee(context_provider)),
                     cancel_token: self.cancel_token,
@@ -3020,6 +3186,28 @@ pub(crate) mod test {
     }
 
     #[test]
+    fn should_say_from_the_verified_version_whether_a_price_of_0_is_free() {
+        let latest = super::PlatformVersion::latest().protocol_version;
+        let free = |verified_version, effective_version| {
+            super::ProtocolVersionInfo {
+                verified_version,
+                effective_version,
+                maximum_supported_version: latest,
+                newer_protocol_available: false,
+            }
+            .zero_price_is_free()
+        };
+
+        assert_eq!(free(None, latest), None, "nothing verified yet");
+        assert_eq!(free(Some(15), 15), Some(false));
+        assert_eq!(free(Some(16), 16), Some(true));
+        assert_eq!(free(Some(15), 16), Some(false), "the network decides");
+        assert_eq!(free(Some(16), 15), Some(true), "the network decides");
+        assert_eq!(free(Some(latest + 1), latest), Some(true), "a newer one");
+        assert_eq!(free(Some(0), latest), None, "no version at all");
+    }
+
+    #[test]
     fn test_version_update_from_metadata() {
         let sdk = mock_sdk_with_auto_detect(1);
 
@@ -3860,7 +4048,7 @@ mod nonce_give_back_tests {
     /// * `sdk.rs`, twice: the public `Sdk::get_identity_nonce` and
     ///   `Sdk::get_identity_contract_nonce`, for callers outside the SDK's builders, which the
     ///   window recovery covers.
-    /// * `platform/transition/vote.rs`, twice: masternode votes, kept on their own path, which
+    /// * `platform/transition/vote.rs`, once: masternode votes, kept on their own path, which
     ///   refreshes the nonce when a send fails.
     ///
     /// A builder added later that reads the cache directly fails this test: route it through
@@ -3875,7 +4063,10 @@ mod nonce_give_back_tests {
                 let path = entry.expect("a directory entry").path();
                 if path.is_dir() {
                     rust_files(&path, files);
-                } else if path.extension().is_some_and(|extension| extension == "rs") {
+                } else if path.extension().is_some_and(|extension| extension == "rs")
+                    // A module of tests alone.
+                    && path.file_name().is_some_and(|name| name != "tests.rs")
+                {
                     files.push(path);
                 }
             }
@@ -3920,7 +4111,7 @@ mod nonce_give_back_tests {
         assert_eq!(
             readers,
             BTreeMap::from([
-                ("platform/transition/vote.rs".to_string(), 2),
+                ("platform/transition/vote.rs".to_string(), 1),
                 ("sdk.rs".to_string(), 2),
             ])
         );

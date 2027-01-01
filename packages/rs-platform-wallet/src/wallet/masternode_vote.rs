@@ -1,7 +1,8 @@
 //! Cast a masternode vote signed with the wallet's own HD voting key.
 
+use crate::WalletResult;
 use dash_sdk::platform::transition::masternode_vote_keys::{
-    put_masternode_vote, MasternodeVoteFailure, VotingKeyProblem,
+    put_masternode_vote_with_wait_result, MasternodeVoteFailure, VotingKeyProblem,
 };
 use dash_sdk::Sdk;
 use dashcore::hashes::hash160;
@@ -15,6 +16,7 @@ use crate::error::PlatformWalletError;
 use crate::wallet::masternode_withdrawal::DerivedKeyIdentitySigner;
 use crate::wallet::platform_wallet::PlatformWallet;
 use crate::wallet::provider_key_at_index::{ProviderKeyKind, PROVIDER_KEY_WINDOW};
+use crate::write_evidence::{WriteStep, Written};
 
 /// The wallet's `ProviderVotingKeys` key a masternode registered as its
 /// voting key.
@@ -54,7 +56,7 @@ impl PlatformWallet {
         &self,
         voting_key_hash: Option<&[u8; 20]>,
         index_hint: Option<u32>,
-    ) -> Result<MasternodeVotingKey, PlatformWalletError> {
+    ) -> WalletResult<MasternodeVotingKey> {
         let target = voting_key_hash.ok_or_else(|| {
             PlatformWalletError::InvalidParameter(
                 "masternode has no voting key hash on record".to_string(),
@@ -89,7 +91,7 @@ impl PlatformWallet {
         &self,
         index: u32,
         voting_key_hash: &[u8; 20],
-    ) -> Result<Option<bool>, PlatformWalletError> {
+    ) -> WalletResult<Option<bool>> {
         let derived =
             match self.derive_provider_key_at_index(ProviderKeyKind::Voting, index, None, false) {
                 Ok(derived) => derived,
@@ -112,6 +114,9 @@ impl PlatformWallet {
     /// repeat of the recorded choice (`MasternodeVoteAlreadyPresentError`), and every changed
     /// choice counts against the masternode's vote changes.
     ///
+    /// Returns the recorded vote with what the wait for it established
+    /// ([`WriteStep::MasternodeVote`]).
+    ///
     /// # Errors
     /// - [`PlatformWalletError::InvalidParameter`]: `signer` cannot sign
     ///   digests.
@@ -128,7 +133,7 @@ impl PlatformWallet {
         voting_key: &MasternodeVotingKey,
         vote: &Vote,
         signer: &S,
-    ) -> Result<Vote, PlatformWalletError> {
+    ) -> WalletResult<Written<Vote>> {
         execute_masternode_vote(self.sdk(), pro_tx_hash, voting_key, vote, signer).await
     }
 }
@@ -139,7 +144,7 @@ async fn execute_masternode_vote<S: CoreSigner + ?Sized + Sync>(
     voting_key: &MasternodeVotingKey,
     vote: &Vote,
     signer: &S,
-) -> Result<Vote, PlatformWalletError> {
+) -> WalletResult<Written<Vote>> {
     if !signer.supports(SignerMethod::Digest) {
         return Err(PlatformWalletError::InvalidParameter(format!(
             "signer backend cannot sign digests: it advertises {:?}, but a masternode vote \
@@ -159,7 +164,7 @@ async fn execute_masternode_vote<S: CoreSigner + ?Sized + Sync>(
         expected_key_hash160: voting_key.key_hash160,
     };
 
-    put_masternode_vote(
+    put_masternode_vote_with_wait_result(
         sdk,
         vote,
         pro_tx_hash,
@@ -168,6 +173,7 @@ async fn execute_masternode_vote<S: CoreSigner + ?Sized + Sync>(
         None,
     )
     .await
+    .map(|waited| Written::waited(WriteStep::MasternodeVote, waited))
     .map_err(|failure| match failure {
         MasternodeVoteFailure::VotingKey(problem) => {
             PlatformWalletError::InvalidIdentityData(describe_voting_key_problem(&problem))
@@ -192,13 +198,7 @@ fn describe_voting_key_problem(problem: &VotingKeyProblem) -> String {
     }
 }
 
-/// `m/9'/coin'/3'/1'/index`: the `ProviderVotingKeys` account base path plus
-/// the (non-hardened) key index, exactly as the account's address pool
-/// derives it.
-fn provider_voting_key_path(
-    network: Network,
-    index: u32,
-) -> Result<DerivationPath, PlatformWalletError> {
+fn provider_voting_key_path(network: Network, index: u32) -> WalletResult<DerivationPath> {
     let base = AccountType::ProviderVotingKeys.derivation_path(network);
     let child = ChildIndex::new(index)
         .map(ChildNumber::Normal)

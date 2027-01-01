@@ -257,10 +257,10 @@ public enum TokenConfigChange: Sendable, Equatable {
     /// language code and its decimals. The change replaces all of them at
     /// once, so it carries the localizations that stay as well as the ones
     /// that change. Platform decides whether the signing identity may change
-    /// the conventions. On a configuration update at protocol version 16 it
-    /// does not check the names, the language codes or the decimals, which
-    /// it checks when a contract is created or updated as a whole: what is
-    /// sent here is what the token gets.
+    /// the conventions. From protocol version 16 it also refuses names,
+    /// language codes and decimals that a new token may not have. Earlier
+    /// versions do not check them on a configuration update: what is sent
+    /// here is what the token gets.
     case conventions(TokenConventions)
 
     /// FFI tag for `change_item_tag`. Must agree with the constants in
@@ -327,14 +327,14 @@ extension ManagedPlatformWallet {
     /// `contractId` from `identityId` to `recipient`.
     ///
     /// The data contract is fetched server-side and the signing key
-    /// is selected on the Rust side: a CRITICAL AUTHENTICATION key of
-    /// the wallet's key types, smallest signature first; a CRITICAL
-    /// TRANSFER key when no AUTHENTICATION key qualifies. The
-    /// `signingKeyId` argument is reserved for a future "explicit key
-    /// id" mode and is ignored by the current FFI.
+    /// is selected on the Rust side by the wallet's token key rule
+    /// (`token_resolve_signing_key` and `usable_signing_key` in
+    /// rs-platform-wallet). The `signingKeyId` argument is reserved for
+    /// a future "explicit key id" mode and is ignored by the current FFI.
     ///
-    /// Lifetime contract: same as `createDataContract` — the
-    /// `signer` instance MUST stay alive for the entire `await`.
+    /// Lifetime contract: same as `createDataContract`: the wrapper pins
+    /// the `signer` and the wallet with `withExtendedLifetime` across the
+    /// synchronous FFI call.
     ///
     /// - Returns: The proof-verified post-transfer balances the
     ///   broadcast already carried, keyed by raw 32-byte identity id.
@@ -354,36 +354,83 @@ extension ManagedPlatformWallet {
         signingKeyId: UInt32 = 0,
         signer: KeychainSigner
     ) async throws -> [Data: UInt64] {
+        try await tokenTransfer(
+            identityId: identityId, contractId: contractId, tokenPosition: tokenPosition,
+            recipient: recipient, amount: amount, publicNote: publicNote,
+            signingKeyId: signingKeyId, signer: signer, waitEvidence: .discard
+        ).value
+    }
+
+    /// ``tokenTransfer`` with the evidence of its waits
+    /// (``WalletWriteEvidence``) beside the balances. Refuses, fails and
+    /// succeeds exactly as the plain call does.
+    public func tokenTransferWithWaitResult(
+        identityId: Identifier,
+        contractId: Identifier,
+        tokenPosition: UInt16,
+        recipient: Identifier,
+        amount: UInt64,
+        publicNote: String?,
+        signingKeyId: UInt32 = 0,
+        signer: KeychainSigner
+    ) async throws -> WalletWriteResult<[Data: UInt64]> {
+        let (value, evidence) = try await tokenTransfer(
+            identityId: identityId, contractId: contractId, tokenPosition: tokenPosition,
+            recipient: recipient, amount: amount, publicNote: publicNote,
+            signingKeyId: signingKeyId, signer: signer, waitEvidence: .keepWalletWrite)
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func tokenTransfer<Evidence>(
+        identityId: Identifier,
+        contractId: Identifier,
+        tokenPosition: UInt16,
+        recipient: Identifier,
+        amount: UInt64,
+        publicNote: String?,
+        signingKeyId: UInt32,
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: [Data: UInt64], evidence: Evidence) {
         let handle = self.handle
         let signerHandle = signer.handle
-        let identityBytes = identityId.toFFIByteArray()
-        let contractBytes = contractId.toFFIByteArray()
-        let recipientBytes = recipient.toFFIByteArray()
+        let identityBytes = try identityId.toFFIByteArray()
+        let contractBytes = try contractId.toFFIByteArray()
+        let recipientBytes = try recipient.toFFIByteArray()
 
         return try await Task.detached(priority: .userInitiated) {
-            _ = signer
-            return try identityBytes.withUnsafeBufferPointer { idBp in
-                try contractBytes.withUnsafeBufferPointer { contractBp in
-                    try recipientBytes.withUnsafeBufferPointer { recipientBp in
-                        try ManagedPlatformWallet.tokenWithOptionalCString(publicNote) { notePtr in
-                            try ManagedPlatformWallet.tokenReadingBalancesJSON { outJSON in
-                                platform_wallet_token_transfer(
-                                    handle,
-                                    idBp.baseAddress!,
-                                    contractBp.baseAddress!,
-                                    tokenPosition,
-                                    recipientBp.baseAddress!,
-                                    amount,
-                                    notePtr,
-                                    signingKeyId,
-                                    signerHandle,
-                                    outJSON
-                                )
+            [self] () -> (value: [Data: UInt64], evidence: Evidence) in
+            // The balances Rust writes on success; freed on every path.
+            var outJSON: UnsafeMutablePointer<CChar>? = nil
+            defer { platform_wallet_string_free(outJSON) }
+            // Pins the signer (a `passUnretained` ctx, destroyed in its
+            // `deinit`) and the wallet (whose `deinit` destroys `handle`)
+            // across the whole synchronous FFI call.
+            return try waitEvidence.walletCall({ waitResultOut in
+                withExtendedLifetime((self, signer)) {
+                    identityBytes.withUnsafeBufferPointer { idBp -> PlatformWalletFFIResult in
+                        contractBytes.withUnsafeBufferPointer { contractBp in
+                            recipientBytes.withUnsafeBufferPointer { recipientBp in
+                                ManagedPlatformWallet.tokenWithOptionalCString(publicNote) { notePtr in
+                                    platform_wallet_token_transfer_with_wait_result(
+                                        handle,
+                                        idBp.baseAddress!,
+                                        contractBp.baseAddress!,
+                                        tokenPosition,
+                                        recipientBp.baseAddress!,
+                                        amount,
+                                        notePtr,
+                                        signingKeyId,
+                                        signerHandle,
+                                        &outJSON,
+                                        waitResultOut
+                                    )
+                                }
                             }
                         }
                     }
                 }
-            }
+            }, value: { try ManagedPlatformWallet.tokenBalances(written: outJSON) })
         }.value
     }
 
@@ -392,11 +439,10 @@ extension ManagedPlatformWallet {
     /// group-action semantics.
     ///
     /// The data contract is fetched server-side and the signing key
-    /// is selected on the Rust side: a CRITICAL AUTHENTICATION key of
-    /// the wallet's key types, smallest signature first (a TRANSFER key
-    /// signs only a lone transfer or claim). The `signingKeyId`
-    /// argument is reserved for a future "explicit key id" mode and is
-    /// ignored by the current FFI.
+    /// is selected on the Rust side by the wallet's token key rule
+    /// (`token_resolve_signing_key` and `usable_signing_key` in
+    /// rs-platform-wallet). The `signingKeyId` argument is reserved for
+    /// a future "explicit key id" mode and is ignored by the current FFI.
     ///
     /// - Returns: The proof-verified post-burn balance the broadcast
     ///   already carried, keyed by raw 32-byte identity id — for a
@@ -417,39 +463,86 @@ extension ManagedPlatformWallet {
         signingKeyId: UInt32 = 0,
         signer: KeychainSigner
     ) async throws -> [Data: UInt64] {
+        try await tokenBurn(
+            identityId: identityId, contractId: contractId, tokenPosition: tokenPosition,
+            amount: amount, publicNote: publicNote, groupAction: groupAction,
+            signingKeyId: signingKeyId, signer: signer, waitEvidence: .discard
+        ).value
+    }
+
+    /// ``tokenBurn`` with the evidence of its waits
+    /// (``WalletWriteEvidence``) beside the balances. Refuses, fails and
+    /// succeeds exactly as the plain call does.
+    public func tokenBurnWithWaitResult(
+        identityId: Identifier,
+        contractId: Identifier,
+        tokenPosition: UInt16,
+        amount: UInt64,
+        publicNote: String?,
+        groupAction: GroupActionMode = .none,
+        signingKeyId: UInt32 = 0,
+        signer: KeychainSigner
+    ) async throws -> WalletWriteResult<[Data: UInt64]> {
+        let (value, evidence) = try await tokenBurn(
+            identityId: identityId, contractId: contractId, tokenPosition: tokenPosition,
+            amount: amount, publicNote: publicNote, groupAction: groupAction,
+            signingKeyId: signingKeyId, signer: signer, waitEvidence: .keepWalletWrite)
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func tokenBurn<Evidence>(
+        identityId: Identifier,
+        contractId: Identifier,
+        tokenPosition: UInt16,
+        amount: UInt64,
+        publicNote: String?,
+        groupAction: GroupActionMode,
+        signingKeyId: UInt32,
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: [Data: UInt64], evidence: Evidence) {
         let handle = self.handle
         let signerHandle = signer.handle
-        let identityBytes = identityId.toFFIByteArray()
-        let contractBytes = contractId.toFFIByteArray()
-        let groupTuple = groupAction.toFFITuple()
+        let identityBytes = try identityId.toFFIByteArray()
+        let contractBytes = try contractId.toFFIByteArray()
+        let groupTuple = try groupAction.toFFITuple()
 
         return try await Task.detached(priority: .userInitiated) {
-            _ = signer
-            return try identityBytes.withUnsafeBufferPointer { idBp in
-                try contractBytes.withUnsafeBufferPointer { contractBp in
-                    try ManagedPlatformWallet.tokenWithOptionalCString(publicNote) { notePtr in
-                        try ManagedPlatformWallet.tokenWithOptionalActionId(groupTuple.actionId) { actionIdPtr in
-                            try ManagedPlatformWallet.tokenReadingBalancesJSON { outJSON in
-                                platform_wallet_token_burn(
-                                    handle,
-                                    idBp.baseAddress!,
-                                    contractBp.baseAddress!,
-                                    tokenPosition,
-                                    amount,
-                                    notePtr,
-                                    groupTuple.kind,
-                                    groupTuple.position,
-                                    actionIdPtr,
-                                    groupTuple.actionIsProposer,
-                                    signingKeyId,
-                                    signerHandle,
-                                    outJSON
-                                )
+            [self] () -> (value: [Data: UInt64], evidence: Evidence) in
+            // The balances Rust writes on success; freed on every path.
+            var outJSON: UnsafeMutablePointer<CChar>? = nil
+            defer { platform_wallet_string_free(outJSON) }
+            // Pins the signer (a `passUnretained` ctx, destroyed in its
+            // `deinit`) and the wallet (whose `deinit` destroys `handle`)
+            // across the whole synchronous FFI call.
+            return try waitEvidence.walletCall({ waitResultOut in
+                withExtendedLifetime((self, signer)) {
+                    identityBytes.withUnsafeBufferPointer { idBp -> PlatformWalletFFIResult in
+                        contractBytes.withUnsafeBufferPointer { contractBp in
+                            ManagedPlatformWallet.tokenWithOptionalCString(publicNote) { notePtr in
+                                ManagedPlatformWallet.tokenWithOptionalActionId(groupTuple.actionId) { actionIdPtr in
+                                    platform_wallet_token_burn_with_wait_result(
+                                        handle,
+                                        idBp.baseAddress!,
+                                        contractBp.baseAddress!,
+                                        tokenPosition,
+                                        amount,
+                                        notePtr,
+                                        groupTuple.kind,
+                                        groupTuple.position,
+                                        actionIdPtr,
+                                        groupTuple.actionIsProposer,
+                                        signingKeyId,
+                                        signerHandle,
+                                        &outJSON,
+                                        waitResultOut
+                                    )
+                                }
                             }
                         }
                     }
                 }
-            }
+            }, value: { try ManagedPlatformWallet.tokenBalances(written: outJSON) })
         }.value
     }
 
@@ -479,43 +572,92 @@ extension ManagedPlatformWallet {
         signingKeyId: UInt32 = 0,
         signer: KeychainSigner
     ) async throws -> [Data: UInt64] {
+        try await tokenMint(
+            identityId: identityId, contractId: contractId, tokenPosition: tokenPosition,
+            recipient: recipient, amount: amount, publicNote: publicNote, groupAction: groupAction,
+            signingKeyId: signingKeyId, signer: signer, waitEvidence: .discard
+        ).value
+    }
+
+    /// ``tokenMint`` with the evidence of its waits
+    /// (``WalletWriteEvidence``) beside the balances. Refuses, fails and
+    /// succeeds exactly as the plain call does.
+    public func tokenMintWithWaitResult(
+        identityId: Identifier,
+        contractId: Identifier,
+        tokenPosition: UInt16,
+        recipient: Identifier?,
+        amount: UInt64,
+        publicNote: String?,
+        groupAction: GroupActionMode = .none,
+        signingKeyId: UInt32 = 0,
+        signer: KeychainSigner
+    ) async throws -> WalletWriteResult<[Data: UInt64]> {
+        let (value, evidence) = try await tokenMint(
+            identityId: identityId, contractId: contractId, tokenPosition: tokenPosition,
+            recipient: recipient, amount: amount, publicNote: publicNote, groupAction: groupAction,
+            signingKeyId: signingKeyId, signer: signer, waitEvidence: .keepWalletWrite)
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func tokenMint<Evidence>(
+        identityId: Identifier,
+        contractId: Identifier,
+        tokenPosition: UInt16,
+        recipient: Identifier?,
+        amount: UInt64,
+        publicNote: String?,
+        groupAction: GroupActionMode,
+        signingKeyId: UInt32,
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: [Data: UInt64], evidence: Evidence) {
         let handle = self.handle
         let signerHandle = signer.handle
-        let identityBytes = identityId.toFFIByteArray()
-        let contractBytes = contractId.toFFIByteArray()
-        let recipientBytes: [UInt8]? = recipient.map { $0.toFFIByteArray() }
-        let groupTuple = groupAction.toFFITuple()
+        let identityBytes = try identityId.toFFIByteArray()
+        let contractBytes = try contractId.toFFIByteArray()
+        let recipientBytes: [UInt8]? = try recipient.map { try $0.toFFIByteArray() }
+        let groupTuple = try groupAction.toFFITuple()
 
         return try await Task.detached(priority: .userInitiated) {
-            _ = signer
-            return try identityBytes.withUnsafeBufferPointer { idBp in
-                try contractBytes.withUnsafeBufferPointer { contractBp in
-                    try ManagedPlatformWallet.tokenWithOptionalRecipient(recipientBytes) { recipientPtr in
-                        try ManagedPlatformWallet.tokenWithOptionalCString(publicNote) { notePtr in
-                            try ManagedPlatformWallet.tokenWithOptionalActionId(groupTuple.actionId) { actionIdPtr in
-                                try ManagedPlatformWallet.tokenReadingBalancesJSON { outJSON in
-                                    platform_wallet_token_mint(
-                                        handle,
-                                        idBp.baseAddress!,
-                                        contractBp.baseAddress!,
-                                        tokenPosition,
-                                        recipientPtr,
-                                        amount,
-                                        notePtr,
-                                        groupTuple.kind,
-                                        groupTuple.position,
-                                        actionIdPtr,
-                                        groupTuple.actionIsProposer,
-                                        signingKeyId,
-                                        signerHandle,
-                                        outJSON
-                                    )
+            [self] () -> (value: [Data: UInt64], evidence: Evidence) in
+            // The balances Rust writes on success; freed on every path.
+            var outJSON: UnsafeMutablePointer<CChar>? = nil
+            defer { platform_wallet_string_free(outJSON) }
+            // Pins the signer (a `passUnretained` ctx, destroyed in its
+            // `deinit`) and the wallet (whose `deinit` destroys `handle`)
+            // across the whole synchronous FFI call.
+            return try waitEvidence.walletCall({ waitResultOut in
+                withExtendedLifetime((self, signer)) {
+                    identityBytes.withUnsafeBufferPointer { idBp -> PlatformWalletFFIResult in
+                        contractBytes.withUnsafeBufferPointer { contractBp in
+                            ManagedPlatformWallet.tokenWithOptionalRecipient(recipientBytes) { recipientPtr in
+                                ManagedPlatformWallet.tokenWithOptionalCString(publicNote) { notePtr in
+                                    ManagedPlatformWallet.tokenWithOptionalActionId(groupTuple.actionId) { actionIdPtr in
+                                        platform_wallet_token_mint_with_wait_result(
+                                            handle,
+                                            idBp.baseAddress!,
+                                            contractBp.baseAddress!,
+                                            tokenPosition,
+                                            recipientPtr,
+                                            amount,
+                                            notePtr,
+                                            groupTuple.kind,
+                                            groupTuple.position,
+                                            actionIdPtr,
+                                            groupTuple.actionIsProposer,
+                                            signingKeyId,
+                                            signerHandle,
+                                            &outJSON,
+                                            waitResultOut
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 }
-            }
+            }, value: { try ManagedPlatformWallet.tokenBalances(written: outJSON) })
         }.value
     }
 
@@ -533,30 +675,73 @@ extension ManagedPlatformWallet {
         signingKeyId: UInt32 = 0,
         signer: KeychainSigner
     ) async throws {
+        try await tokenClaim(
+            identityId: identityId, contractId: contractId, tokenPosition: tokenPosition,
+            distributionType: distributionType, publicNote: publicNote, signingKeyId: signingKeyId,
+            signer: signer, waitEvidence: .discard)
+    }
+
+    /// ``tokenClaim`` with the evidence of its waits
+    /// (``WalletWriteEvidence``), or why the call handed out none
+    /// (``WalletWriteEvidenceError``): returning at all means the write
+    /// succeeded. Refuses, fails and succeeds exactly as the plain call
+    /// does.
+    public func tokenClaimWithWaitResult(
+        identityId: Identifier,
+        contractId: Identifier,
+        tokenPosition: UInt16,
+        distributionType: TokenDistributionType,
+        publicNote: String?,
+        signingKeyId: UInt32 = 0,
+        signer: KeychainSigner
+    ) async throws -> Result<WalletWriteEvidence, WalletWriteEvidenceError> {
+        try await tokenClaim(
+            identityId: identityId, contractId: contractId, tokenPosition: tokenPosition,
+            distributionType: distributionType, publicNote: publicNote, signingKeyId: signingKeyId,
+            signer: signer, waitEvidence: .keepWalletWrite)
+    }
+
+    private func tokenClaim<Evidence>(
+        identityId: Identifier,
+        contractId: Identifier,
+        tokenPosition: UInt16,
+        distributionType: TokenDistributionType,
+        publicNote: String?,
+        signingKeyId: UInt32,
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> Evidence {
         let handle = self.handle
         let signerHandle = signer.handle
-        let identityBytes = identityId.toFFIByteArray()
-        let contractBytes = contractId.toFFIByteArray()
+        let identityBytes = try identityId.toFFIByteArray()
+        let contractBytes = try contractId.toFFIByteArray()
         let distRaw = distributionType.rawValue
 
-        try await Task.detached(priority: .userInitiated) {
-            _ = signer
-            try identityBytes.withUnsafeBufferPointer { idBp in
-                try contractBytes.withUnsafeBufferPointer { contractBp in
-                    try ManagedPlatformWallet.tokenWithOptionalCString(publicNote) { notePtr in
-                        try platform_wallet_token_claim(
-                            handle,
-                            idBp.baseAddress!,
-                            contractBp.baseAddress!,
-                            tokenPosition,
-                            distRaw,
-                            notePtr,
-                            signingKeyId,
-                            signerHandle
-                        ).check()
+        return try await Task.detached(priority: .userInitiated) { [self] () -> Evidence in
+            // Pins the signer (a `passUnretained` ctx, destroyed in its
+            // `deinit`) and the wallet (whose `deinit` destroys `handle`)
+            // across the whole synchronous FFI call.
+            return try waitEvidence.walletCall({ waitResultOut in
+                withExtendedLifetime((self, signer)) {
+                    identityBytes.withUnsafeBufferPointer { idBp -> PlatformWalletFFIResult in
+                        contractBytes.withUnsafeBufferPointer { contractBp in
+                            ManagedPlatformWallet.tokenWithOptionalCString(publicNote) { notePtr in
+                                platform_wallet_token_claim_with_wait_result(
+                                    handle,
+                                    idBp.baseAddress!,
+                                    contractBp.baseAddress!,
+                                    tokenPosition,
+                                    distRaw,
+                                    notePtr,
+                                    signingKeyId,
+                                    signerHandle,
+                                    waitResultOut
+                                )
+                            }
+                        }
                     }
                 }
-            }
+            }, value: {}).evidence
         }.value
     }
 
@@ -576,39 +761,84 @@ extension ManagedPlatformWallet {
         signingKeyId: UInt32 = 0,
         signer: KeychainSigner
     ) async throws {
+        try await tokenFreeze(
+            identityId: identityId, contractId: contractId, tokenPosition: tokenPosition,
+            frozenIdentityId: frozenIdentityId, publicNote: publicNote, groupAction: groupAction,
+            signingKeyId: signingKeyId, signer: signer, waitEvidence: .discard)
+    }
+
+    /// ``tokenFreeze`` with the evidence of its waits
+    /// (``WalletWriteEvidence``), or why the call handed out none
+    /// (``WalletWriteEvidenceError``): returning at all means the write
+    /// succeeded. Refuses, fails and succeeds exactly as the plain call
+    /// does.
+    public func tokenFreezeWithWaitResult(
+        identityId: Identifier,
+        contractId: Identifier,
+        tokenPosition: UInt16,
+        frozenIdentityId: Identifier,
+        publicNote: String?,
+        groupAction: GroupActionMode = .none,
+        signingKeyId: UInt32 = 0,
+        signer: KeychainSigner
+    ) async throws -> Result<WalletWriteEvidence, WalletWriteEvidenceError> {
+        try await tokenFreeze(
+            identityId: identityId, contractId: contractId, tokenPosition: tokenPosition,
+            frozenIdentityId: frozenIdentityId, publicNote: publicNote, groupAction: groupAction,
+            signingKeyId: signingKeyId, signer: signer, waitEvidence: .keepWalletWrite)
+    }
+
+    private func tokenFreeze<Evidence>(
+        identityId: Identifier,
+        contractId: Identifier,
+        tokenPosition: UInt16,
+        frozenIdentityId: Identifier,
+        publicNote: String?,
+        groupAction: GroupActionMode,
+        signingKeyId: UInt32,
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> Evidence {
         let handle = self.handle
         let signerHandle = signer.handle
-        let identityBytes = identityId.toFFIByteArray()
-        let contractBytes = contractId.toFFIByteArray()
-        let frozenBytes = frozenIdentityId.toFFIByteArray()
-        let groupTuple = groupAction.toFFITuple()
+        let identityBytes = try identityId.toFFIByteArray()
+        let contractBytes = try contractId.toFFIByteArray()
+        let frozenBytes = try frozenIdentityId.toFFIByteArray()
+        let groupTuple = try groupAction.toFFITuple()
 
-        try await Task.detached(priority: .userInitiated) {
-            _ = signer
-            try identityBytes.withUnsafeBufferPointer { idBp in
-                try contractBytes.withUnsafeBufferPointer { contractBp in
-                    try frozenBytes.withUnsafeBufferPointer { frozenBp in
-                        try ManagedPlatformWallet.tokenWithOptionalCString(publicNote) { notePtr in
-                            try ManagedPlatformWallet.tokenWithOptionalActionId(groupTuple.actionId) { actionIdPtr in
-                                try platform_wallet_token_freeze(
-                                    handle,
-                                    idBp.baseAddress!,
-                                    contractBp.baseAddress!,
-                                    tokenPosition,
-                                    frozenBp.baseAddress!,
-                                    notePtr,
-                                    groupTuple.kind,
-                                    groupTuple.position,
-                                    actionIdPtr,
-                                    groupTuple.actionIsProposer,
-                                    signingKeyId,
-                                    signerHandle
-                                ).check()
+        return try await Task.detached(priority: .userInitiated) { [self] () -> Evidence in
+            // Pins the signer (a `passUnretained` ctx, destroyed in its
+            // `deinit`) and the wallet (whose `deinit` destroys `handle`)
+            // across the whole synchronous FFI call.
+            return try waitEvidence.walletCall({ waitResultOut in
+                withExtendedLifetime((self, signer)) {
+                    identityBytes.withUnsafeBufferPointer { idBp -> PlatformWalletFFIResult in
+                        contractBytes.withUnsafeBufferPointer { contractBp in
+                            frozenBytes.withUnsafeBufferPointer { frozenBp in
+                                ManagedPlatformWallet.tokenWithOptionalCString(publicNote) { notePtr in
+                                    ManagedPlatformWallet.tokenWithOptionalActionId(groupTuple.actionId) { actionIdPtr in
+                                        platform_wallet_token_freeze_with_wait_result(
+                                            handle,
+                                            idBp.baseAddress!,
+                                            contractBp.baseAddress!,
+                                            tokenPosition,
+                                            frozenBp.baseAddress!,
+                                            notePtr,
+                                            groupTuple.kind,
+                                            groupTuple.position,
+                                            actionIdPtr,
+                                            groupTuple.actionIsProposer,
+                                            signingKeyId,
+                                            signerHandle,
+                                            waitResultOut
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
                 }
-            }
+            }, value: {}).evidence
         }.value
     }
 
@@ -625,39 +855,84 @@ extension ManagedPlatformWallet {
         signingKeyId: UInt32 = 0,
         signer: KeychainSigner
     ) async throws {
+        try await tokenUnfreeze(
+            identityId: identityId, contractId: contractId, tokenPosition: tokenPosition,
+            frozenIdentityId: frozenIdentityId, publicNote: publicNote, groupAction: groupAction,
+            signingKeyId: signingKeyId, signer: signer, waitEvidence: .discard)
+    }
+
+    /// ``tokenUnfreeze`` with the evidence of its waits
+    /// (``WalletWriteEvidence``), or why the call handed out none
+    /// (``WalletWriteEvidenceError``): returning at all means the write
+    /// succeeded. Refuses, fails and succeeds exactly as the plain call
+    /// does.
+    public func tokenUnfreezeWithWaitResult(
+        identityId: Identifier,
+        contractId: Identifier,
+        tokenPosition: UInt16,
+        frozenIdentityId: Identifier,
+        publicNote: String?,
+        groupAction: GroupActionMode = .none,
+        signingKeyId: UInt32 = 0,
+        signer: KeychainSigner
+    ) async throws -> Result<WalletWriteEvidence, WalletWriteEvidenceError> {
+        try await tokenUnfreeze(
+            identityId: identityId, contractId: contractId, tokenPosition: tokenPosition,
+            frozenIdentityId: frozenIdentityId, publicNote: publicNote, groupAction: groupAction,
+            signingKeyId: signingKeyId, signer: signer, waitEvidence: .keepWalletWrite)
+    }
+
+    private func tokenUnfreeze<Evidence>(
+        identityId: Identifier,
+        contractId: Identifier,
+        tokenPosition: UInt16,
+        frozenIdentityId: Identifier,
+        publicNote: String?,
+        groupAction: GroupActionMode,
+        signingKeyId: UInt32,
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> Evidence {
         let handle = self.handle
         let signerHandle = signer.handle
-        let identityBytes = identityId.toFFIByteArray()
-        let contractBytes = contractId.toFFIByteArray()
-        let frozenBytes = frozenIdentityId.toFFIByteArray()
-        let groupTuple = groupAction.toFFITuple()
+        let identityBytes = try identityId.toFFIByteArray()
+        let contractBytes = try contractId.toFFIByteArray()
+        let frozenBytes = try frozenIdentityId.toFFIByteArray()
+        let groupTuple = try groupAction.toFFITuple()
 
-        try await Task.detached(priority: .userInitiated) {
-            _ = signer
-            try identityBytes.withUnsafeBufferPointer { idBp in
-                try contractBytes.withUnsafeBufferPointer { contractBp in
-                    try frozenBytes.withUnsafeBufferPointer { frozenBp in
-                        try ManagedPlatformWallet.tokenWithOptionalCString(publicNote) { notePtr in
-                            try ManagedPlatformWallet.tokenWithOptionalActionId(groupTuple.actionId) { actionIdPtr in
-                                try platform_wallet_token_unfreeze(
-                                    handle,
-                                    idBp.baseAddress!,
-                                    contractBp.baseAddress!,
-                                    tokenPosition,
-                                    frozenBp.baseAddress!,
-                                    notePtr,
-                                    groupTuple.kind,
-                                    groupTuple.position,
-                                    actionIdPtr,
-                                    groupTuple.actionIsProposer,
-                                    signingKeyId,
-                                    signerHandle
-                                ).check()
+        return try await Task.detached(priority: .userInitiated) { [self] () -> Evidence in
+            // Pins the signer (a `passUnretained` ctx, destroyed in its
+            // `deinit`) and the wallet (whose `deinit` destroys `handle`)
+            // across the whole synchronous FFI call.
+            return try waitEvidence.walletCall({ waitResultOut in
+                withExtendedLifetime((self, signer)) {
+                    identityBytes.withUnsafeBufferPointer { idBp -> PlatformWalletFFIResult in
+                        contractBytes.withUnsafeBufferPointer { contractBp in
+                            frozenBytes.withUnsafeBufferPointer { frozenBp in
+                                ManagedPlatformWallet.tokenWithOptionalCString(publicNote) { notePtr in
+                                    ManagedPlatformWallet.tokenWithOptionalActionId(groupTuple.actionId) { actionIdPtr in
+                                        platform_wallet_token_unfreeze_with_wait_result(
+                                            handle,
+                                            idBp.baseAddress!,
+                                            contractBp.baseAddress!,
+                                            tokenPosition,
+                                            frozenBp.baseAddress!,
+                                            notePtr,
+                                            groupTuple.kind,
+                                            groupTuple.position,
+                                            actionIdPtr,
+                                            groupTuple.actionIsProposer,
+                                            signingKeyId,
+                                            signerHandle,
+                                            waitResultOut
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
                 }
-            }
+            }, value: {}).evidence
         }.value
     }
 
@@ -675,39 +950,84 @@ extension ManagedPlatformWallet {
         signingKeyId: UInt32 = 0,
         signer: KeychainSigner
     ) async throws {
+        try await tokenDestroyFrozenFunds(
+            identityId: identityId, contractId: contractId, tokenPosition: tokenPosition,
+            frozenIdentityId: frozenIdentityId, publicNote: publicNote, groupAction: groupAction,
+            signingKeyId: signingKeyId, signer: signer, waitEvidence: .discard)
+    }
+
+    /// ``tokenDestroyFrozenFunds`` with the evidence of its waits
+    /// (``WalletWriteEvidence``), or why the call handed out none
+    /// (``WalletWriteEvidenceError``): returning at all means the write
+    /// succeeded. Refuses, fails and succeeds exactly as the plain call
+    /// does.
+    public func tokenDestroyFrozenFundsWithWaitResult(
+        identityId: Identifier,
+        contractId: Identifier,
+        tokenPosition: UInt16,
+        frozenIdentityId: Identifier,
+        publicNote: String?,
+        groupAction: GroupActionMode = .none,
+        signingKeyId: UInt32 = 0,
+        signer: KeychainSigner
+    ) async throws -> Result<WalletWriteEvidence, WalletWriteEvidenceError> {
+        try await tokenDestroyFrozenFunds(
+            identityId: identityId, contractId: contractId, tokenPosition: tokenPosition,
+            frozenIdentityId: frozenIdentityId, publicNote: publicNote, groupAction: groupAction,
+            signingKeyId: signingKeyId, signer: signer, waitEvidence: .keepWalletWrite)
+    }
+
+    private func tokenDestroyFrozenFunds<Evidence>(
+        identityId: Identifier,
+        contractId: Identifier,
+        tokenPosition: UInt16,
+        frozenIdentityId: Identifier,
+        publicNote: String?,
+        groupAction: GroupActionMode,
+        signingKeyId: UInt32,
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> Evidence {
         let handle = self.handle
         let signerHandle = signer.handle
-        let identityBytes = identityId.toFFIByteArray()
-        let contractBytes = contractId.toFFIByteArray()
-        let frozenBytes = frozenIdentityId.toFFIByteArray()
-        let groupTuple = groupAction.toFFITuple()
+        let identityBytes = try identityId.toFFIByteArray()
+        let contractBytes = try contractId.toFFIByteArray()
+        let frozenBytes = try frozenIdentityId.toFFIByteArray()
+        let groupTuple = try groupAction.toFFITuple()
 
-        try await Task.detached(priority: .userInitiated) {
-            _ = signer
-            try identityBytes.withUnsafeBufferPointer { idBp in
-                try contractBytes.withUnsafeBufferPointer { contractBp in
-                    try frozenBytes.withUnsafeBufferPointer { frozenBp in
-                        try ManagedPlatformWallet.tokenWithOptionalCString(publicNote) { notePtr in
-                            try ManagedPlatformWallet.tokenWithOptionalActionId(groupTuple.actionId) { actionIdPtr in
-                                try platform_wallet_token_destroy_frozen_funds(
-                                    handle,
-                                    idBp.baseAddress!,
-                                    contractBp.baseAddress!,
-                                    tokenPosition,
-                                    frozenBp.baseAddress!,
-                                    notePtr,
-                                    groupTuple.kind,
-                                    groupTuple.position,
-                                    actionIdPtr,
-                                    groupTuple.actionIsProposer,
-                                    signingKeyId,
-                                    signerHandle
-                                ).check()
+        return try await Task.detached(priority: .userInitiated) { [self] () -> Evidence in
+            // Pins the signer (a `passUnretained` ctx, destroyed in its
+            // `deinit`) and the wallet (whose `deinit` destroys `handle`)
+            // across the whole synchronous FFI call.
+            return try waitEvidence.walletCall({ waitResultOut in
+                withExtendedLifetime((self, signer)) {
+                    identityBytes.withUnsafeBufferPointer { idBp -> PlatformWalletFFIResult in
+                        contractBytes.withUnsafeBufferPointer { contractBp in
+                            frozenBytes.withUnsafeBufferPointer { frozenBp in
+                                ManagedPlatformWallet.tokenWithOptionalCString(publicNote) { notePtr in
+                                    ManagedPlatformWallet.tokenWithOptionalActionId(groupTuple.actionId) { actionIdPtr in
+                                        platform_wallet_token_destroy_frozen_funds_with_wait_result(
+                                            handle,
+                                            idBp.baseAddress!,
+                                            contractBp.baseAddress!,
+                                            tokenPosition,
+                                            frozenBp.baseAddress!,
+                                            notePtr,
+                                            groupTuple.kind,
+                                            groupTuple.position,
+                                            actionIdPtr,
+                                            groupTuple.actionIsProposer,
+                                            signingKeyId,
+                                            signerHandle,
+                                            waitResultOut
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
                 }
-            }
+            }, value: {}).evidence
         }.value
     }
 
@@ -726,35 +1046,78 @@ extension ManagedPlatformWallet {
         signingKeyId: UInt32 = 0,
         signer: KeychainSigner
     ) async throws {
+        try await tokenPause(
+            identityId: identityId, contractId: contractId, tokenPosition: tokenPosition,
+            publicNote: publicNote, groupAction: groupAction, signingKeyId: signingKeyId,
+            signer: signer, waitEvidence: .discard)
+    }
+
+    /// ``tokenPause`` with the evidence of its waits
+    /// (``WalletWriteEvidence``), or why the call handed out none
+    /// (``WalletWriteEvidenceError``): returning at all means the write
+    /// succeeded. Refuses, fails and succeeds exactly as the plain call
+    /// does.
+    public func tokenPauseWithWaitResult(
+        identityId: Identifier,
+        contractId: Identifier,
+        tokenPosition: UInt16,
+        publicNote: String?,
+        groupAction: GroupActionMode = .none,
+        signingKeyId: UInt32 = 0,
+        signer: KeychainSigner
+    ) async throws -> Result<WalletWriteEvidence, WalletWriteEvidenceError> {
+        try await tokenPause(
+            identityId: identityId, contractId: contractId, tokenPosition: tokenPosition,
+            publicNote: publicNote, groupAction: groupAction, signingKeyId: signingKeyId,
+            signer: signer, waitEvidence: .keepWalletWrite)
+    }
+
+    private func tokenPause<Evidence>(
+        identityId: Identifier,
+        contractId: Identifier,
+        tokenPosition: UInt16,
+        publicNote: String?,
+        groupAction: GroupActionMode,
+        signingKeyId: UInt32,
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> Evidence {
         let handle = self.handle
         let signerHandle = signer.handle
-        let identityBytes = identityId.toFFIByteArray()
-        let contractBytes = contractId.toFFIByteArray()
-        let groupTuple = groupAction.toFFITuple()
+        let identityBytes = try identityId.toFFIByteArray()
+        let contractBytes = try contractId.toFFIByteArray()
+        let groupTuple = try groupAction.toFFITuple()
 
-        try await Task.detached(priority: .userInitiated) {
-            _ = signer
-            try identityBytes.withUnsafeBufferPointer { idBp in
-                try contractBytes.withUnsafeBufferPointer { contractBp in
-                    try ManagedPlatformWallet.tokenWithOptionalCString(publicNote) { notePtr in
-                        try ManagedPlatformWallet.tokenWithOptionalActionId(groupTuple.actionId) { actionIdPtr in
-                            try platform_wallet_token_pause(
-                                handle,
-                                idBp.baseAddress!,
-                                contractBp.baseAddress!,
-                                tokenPosition,
-                                notePtr,
-                                groupTuple.kind,
-                                groupTuple.position,
-                                actionIdPtr,
-                                groupTuple.actionIsProposer,
-                                signingKeyId,
-                                signerHandle
-                            ).check()
+        return try await Task.detached(priority: .userInitiated) { [self] () -> Evidence in
+            // Pins the signer (a `passUnretained` ctx, destroyed in its
+            // `deinit`) and the wallet (whose `deinit` destroys `handle`)
+            // across the whole synchronous FFI call.
+            return try waitEvidence.walletCall({ waitResultOut in
+                withExtendedLifetime((self, signer)) {
+                    identityBytes.withUnsafeBufferPointer { idBp -> PlatformWalletFFIResult in
+                        contractBytes.withUnsafeBufferPointer { contractBp in
+                            ManagedPlatformWallet.tokenWithOptionalCString(publicNote) { notePtr in
+                                ManagedPlatformWallet.tokenWithOptionalActionId(groupTuple.actionId) { actionIdPtr in
+                                    platform_wallet_token_pause_with_wait_result(
+                                        handle,
+                                        idBp.baseAddress!,
+                                        contractBp.baseAddress!,
+                                        tokenPosition,
+                                        notePtr,
+                                        groupTuple.kind,
+                                        groupTuple.position,
+                                        actionIdPtr,
+                                        groupTuple.actionIsProposer,
+                                        signingKeyId,
+                                        signerHandle,
+                                        waitResultOut
+                                    )
+                                }
+                            }
                         }
                     }
                 }
-            }
+            }, value: {}).evidence
         }.value
     }
 
@@ -773,35 +1136,78 @@ extension ManagedPlatformWallet {
         signingKeyId: UInt32 = 0,
         signer: KeychainSigner
     ) async throws {
+        try await tokenResume(
+            identityId: identityId, contractId: contractId, tokenPosition: tokenPosition,
+            publicNote: publicNote, groupAction: groupAction, signingKeyId: signingKeyId,
+            signer: signer, waitEvidence: .discard)
+    }
+
+    /// ``tokenResume`` with the evidence of its waits
+    /// (``WalletWriteEvidence``), or why the call handed out none
+    /// (``WalletWriteEvidenceError``): returning at all means the write
+    /// succeeded. Refuses, fails and succeeds exactly as the plain call
+    /// does.
+    public func tokenResumeWithWaitResult(
+        identityId: Identifier,
+        contractId: Identifier,
+        tokenPosition: UInt16,
+        publicNote: String?,
+        groupAction: GroupActionMode = .none,
+        signingKeyId: UInt32 = 0,
+        signer: KeychainSigner
+    ) async throws -> Result<WalletWriteEvidence, WalletWriteEvidenceError> {
+        try await tokenResume(
+            identityId: identityId, contractId: contractId, tokenPosition: tokenPosition,
+            publicNote: publicNote, groupAction: groupAction, signingKeyId: signingKeyId,
+            signer: signer, waitEvidence: .keepWalletWrite)
+    }
+
+    private func tokenResume<Evidence>(
+        identityId: Identifier,
+        contractId: Identifier,
+        tokenPosition: UInt16,
+        publicNote: String?,
+        groupAction: GroupActionMode,
+        signingKeyId: UInt32,
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> Evidence {
         let handle = self.handle
         let signerHandle = signer.handle
-        let identityBytes = identityId.toFFIByteArray()
-        let contractBytes = contractId.toFFIByteArray()
-        let groupTuple = groupAction.toFFITuple()
+        let identityBytes = try identityId.toFFIByteArray()
+        let contractBytes = try contractId.toFFIByteArray()
+        let groupTuple = try groupAction.toFFITuple()
 
-        try await Task.detached(priority: .userInitiated) {
-            _ = signer
-            try identityBytes.withUnsafeBufferPointer { idBp in
-                try contractBytes.withUnsafeBufferPointer { contractBp in
-                    try ManagedPlatformWallet.tokenWithOptionalCString(publicNote) { notePtr in
-                        try ManagedPlatformWallet.tokenWithOptionalActionId(groupTuple.actionId) { actionIdPtr in
-                            try platform_wallet_token_resume(
-                                handle,
-                                idBp.baseAddress!,
-                                contractBp.baseAddress!,
-                                tokenPosition,
-                                notePtr,
-                                groupTuple.kind,
-                                groupTuple.position,
-                                actionIdPtr,
-                                groupTuple.actionIsProposer,
-                                signingKeyId,
-                                signerHandle
-                            ).check()
+        return try await Task.detached(priority: .userInitiated) { [self] () -> Evidence in
+            // Pins the signer (a `passUnretained` ctx, destroyed in its
+            // `deinit`) and the wallet (whose `deinit` destroys `handle`)
+            // across the whole synchronous FFI call.
+            return try waitEvidence.walletCall({ waitResultOut in
+                withExtendedLifetime((self, signer)) {
+                    identityBytes.withUnsafeBufferPointer { idBp -> PlatformWalletFFIResult in
+                        contractBytes.withUnsafeBufferPointer { contractBp in
+                            ManagedPlatformWallet.tokenWithOptionalCString(publicNote) { notePtr in
+                                ManagedPlatformWallet.tokenWithOptionalActionId(groupTuple.actionId) { actionIdPtr in
+                                    platform_wallet_token_resume_with_wait_result(
+                                        handle,
+                                        idBp.baseAddress!,
+                                        contractBp.baseAddress!,
+                                        tokenPosition,
+                                        notePtr,
+                                        groupTuple.kind,
+                                        groupTuple.position,
+                                        actionIdPtr,
+                                        groupTuple.actionIsProposer,
+                                        signingKeyId,
+                                        signerHandle,
+                                        waitResultOut
+                                    )
+                                }
+                            }
                         }
                     }
                 }
-            }
+            }, value: {}).evidence
         }.value
     }
 
@@ -825,36 +1231,81 @@ extension ManagedPlatformWallet {
         signingKeyId: UInt32 = 0,
         signer: KeychainSigner
     ) async throws {
+        try await tokenSetPrice(
+            identityId: identityId, contractId: contractId, tokenPosition: tokenPosition,
+            pricePerToken: pricePerToken, publicNote: publicNote, groupAction: groupAction,
+            signingKeyId: signingKeyId, signer: signer, waitEvidence: .discard)
+    }
+
+    /// ``tokenSetPrice`` with the evidence of its waits
+    /// (``WalletWriteEvidence``), or why the call handed out none
+    /// (``WalletWriteEvidenceError``): returning at all means the write
+    /// succeeded. Refuses, fails and succeeds exactly as the plain call
+    /// does.
+    public func tokenSetPriceWithWaitResult(
+        identityId: Identifier,
+        contractId: Identifier,
+        tokenPosition: UInt16,
+        pricePerToken: UInt64,
+        publicNote: String?,
+        groupAction: GroupActionMode = .none,
+        signingKeyId: UInt32 = 0,
+        signer: KeychainSigner
+    ) async throws -> Result<WalletWriteEvidence, WalletWriteEvidenceError> {
+        try await tokenSetPrice(
+            identityId: identityId, contractId: contractId, tokenPosition: tokenPosition,
+            pricePerToken: pricePerToken, publicNote: publicNote, groupAction: groupAction,
+            signingKeyId: signingKeyId, signer: signer, waitEvidence: .keepWalletWrite)
+    }
+
+    private func tokenSetPrice<Evidence>(
+        identityId: Identifier,
+        contractId: Identifier,
+        tokenPosition: UInt16,
+        pricePerToken: UInt64,
+        publicNote: String?,
+        groupAction: GroupActionMode,
+        signingKeyId: UInt32,
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> Evidence {
         let handle = self.handle
         let signerHandle = signer.handle
-        let identityBytes = identityId.toFFIByteArray()
-        let contractBytes = contractId.toFFIByteArray()
-        let groupTuple = groupAction.toFFITuple()
+        let identityBytes = try identityId.toFFIByteArray()
+        let contractBytes = try contractId.toFFIByteArray()
+        let groupTuple = try groupAction.toFFITuple()
 
-        try await Task.detached(priority: .userInitiated) {
-            _ = signer
-            try identityBytes.withUnsafeBufferPointer { idBp in
-                try contractBytes.withUnsafeBufferPointer { contractBp in
-                    try ManagedPlatformWallet.tokenWithOptionalCString(publicNote) { notePtr in
-                        try ManagedPlatformWallet.tokenWithOptionalActionId(groupTuple.actionId) { actionIdPtr in
-                            try platform_wallet_token_set_price(
-                                handle,
-                                idBp.baseAddress!,
-                                contractBp.baseAddress!,
-                                tokenPosition,
-                                pricePerToken,
-                                notePtr,
-                                groupTuple.kind,
-                                groupTuple.position,
-                                actionIdPtr,
-                                groupTuple.actionIsProposer,
-                                signingKeyId,
-                                signerHandle
-                            ).check()
+        return try await Task.detached(priority: .userInitiated) { [self] () -> Evidence in
+            // Pins the signer (a `passUnretained` ctx, destroyed in its
+            // `deinit`) and the wallet (whose `deinit` destroys `handle`)
+            // across the whole synchronous FFI call.
+            return try waitEvidence.walletCall({ waitResultOut in
+                withExtendedLifetime((self, signer)) {
+                    identityBytes.withUnsafeBufferPointer { idBp -> PlatformWalletFFIResult in
+                        contractBytes.withUnsafeBufferPointer { contractBp in
+                            ManagedPlatformWallet.tokenWithOptionalCString(publicNote) { notePtr in
+                                ManagedPlatformWallet.tokenWithOptionalActionId(groupTuple.actionId) { actionIdPtr in
+                                    platform_wallet_token_set_price_with_wait_result(
+                                        handle,
+                                        idBp.baseAddress!,
+                                        contractBp.baseAddress!,
+                                        tokenPosition,
+                                        pricePerToken,
+                                        notePtr,
+                                        groupTuple.kind,
+                                        groupTuple.position,
+                                        actionIdPtr,
+                                        groupTuple.actionIsProposer,
+                                        signingKeyId,
+                                        signerHandle,
+                                        waitResultOut
+                                    )
+                                }
+                            }
                         }
                     }
                 }
-            }
+            }, value: {}).evidence
         }.value
     }
 
@@ -886,6 +1337,42 @@ extension ManagedPlatformWallet {
         groupAction: GroupActionMode = .none,
         signer: KeychainSigner
     ) async throws {
+        try await tokenSetPriceTiers(
+            identityId: identityId, contractId: contractId, tokenPosition: tokenPosition,
+            tiers: tiers, publicNote: publicNote, groupAction: groupAction, signer: signer,
+            waitEvidence: .discard)
+    }
+
+    /// ``tokenSetPriceTiers`` with the evidence of its waits
+    /// (``WalletWriteEvidence``), or why the call handed out none
+    /// (``WalletWriteEvidenceError``): returning at all means the write
+    /// succeeded. Refuses, fails and succeeds exactly as the plain call
+    /// does.
+    public func tokenSetPriceTiersWithWaitResult(
+        identityId: Identifier,
+        contractId: Identifier,
+        tokenPosition: UInt16,
+        tiers: [TokenPriceTier],
+        publicNote: String?,
+        groupAction: GroupActionMode = .none,
+        signer: KeychainSigner
+    ) async throws -> Result<WalletWriteEvidence, WalletWriteEvidenceError> {
+        try await tokenSetPriceTiers(
+            identityId: identityId, contractId: contractId, tokenPosition: tokenPosition,
+            tiers: tiers, publicNote: publicNote, groupAction: groupAction, signer: signer,
+            waitEvidence: .keepWalletWrite)
+    }
+
+    private func tokenSetPriceTiers<Evidence>(
+        identityId: Identifier,
+        contractId: Identifier,
+        tokenPosition: UInt16,
+        tiers: [TokenPriceTier],
+        publicNote: String?,
+        groupAction: GroupActionMode,
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> Evidence {
         try ManagedPlatformWallet.requireTokenSetPriceTiersArguments(
             identityId: identityId,
             contractId: contractId,
@@ -894,41 +1381,43 @@ extension ManagedPlatformWallet {
         )
         let handle = self.handle
         let signerHandle = signer.handle
-        let identityBytes = identityId.toFFIByteArray()
-        let contractBytes = contractId.toFFIByteArray()
-        let groupTuple = groupAction.toFFITuple()
+        let identityBytes = try identityId.toFFIByteArray()
+        let contractBytes = try contractId.toFFIByteArray()
+        let groupTuple = try groupAction.toFFITuple()
         let rows = TokenPriceTier.ffiRows(tiers)
 
-        try await Task.detached(priority: .userInitiated) { [self] in
+        return try await Task.detached(priority: .userInitiated) { [self] () -> Evidence in
             // Pin the wallet and `signer` for the whole FFI call (see
             // `claimContractFees`).
-            let result = withExtendedLifetime((self, signer)) {
-                identityBytes.withUnsafeBufferPointer { idBp in
-                    contractBytes.withUnsafeBufferPointer { contractBp in
-                        rows.withUnsafeBufferPointer { rowsBp in
-                            ManagedPlatformWallet.tokenWithOptionalCString(publicNote) { notePtr in
-                                ManagedPlatformWallet.tokenWithOptionalActionId(groupTuple.actionId) { actionIdPtr in
-                                    platform_wallet_token_set_price_tiers(
-                                        handle,
-                                        idBp.baseAddress!,
-                                        contractBp.baseAddress!,
-                                        tokenPosition,
-                                        rowsBp.baseAddress,
-                                        UInt(rowsBp.count),
-                                        notePtr,
-                                        groupTuple.kind,
-                                        groupTuple.position,
-                                        actionIdPtr,
-                                        groupTuple.actionIsProposer,
-                                        signerHandle
-                                    )
+            return try waitEvidence.walletCall({ waitResultOut in
+                withExtendedLifetime((self, signer)) {
+                    identityBytes.withUnsafeBufferPointer { idBp -> PlatformWalletFFIResult in
+                        contractBytes.withUnsafeBufferPointer { contractBp in
+                            rows.withUnsafeBufferPointer { rowsBp in
+                                ManagedPlatformWallet.tokenWithOptionalCString(publicNote) { notePtr in
+                                    ManagedPlatformWallet.tokenWithOptionalActionId(groupTuple.actionId) { actionIdPtr in
+                                        platform_wallet_token_set_price_tiers_with_wait_result(
+                                            handle,
+                                            idBp.baseAddress!,
+                                            contractBp.baseAddress!,
+                                            tokenPosition,
+                                            rowsBp.baseAddress,
+                                            UInt(rowsBp.count),
+                                            notePtr,
+                                            groupTuple.kind,
+                                            groupTuple.position,
+                                            actionIdPtr,
+                                            groupTuple.actionIsProposer,
+                                            signerHandle,
+                                            waitResultOut
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 }
-            }
-            try result.check()
+            }, value: {}).evidence
         }.value
     }
 
@@ -954,27 +1443,70 @@ extension ManagedPlatformWallet {
         signingKeyId: UInt32 = 0,
         signer: KeychainSigner
     ) async throws {
+        try await tokenPurchase(
+            identityId: identityId, contractId: contractId, tokenPosition: tokenPosition,
+            amount: amount, expectedTotalCost: expectedTotalCost, signingKeyId: signingKeyId,
+            signer: signer, waitEvidence: .discard)
+    }
+
+    /// ``tokenPurchase`` with the evidence of its waits
+    /// (``WalletWriteEvidence``), or why the call handed out none
+    /// (``WalletWriteEvidenceError``): returning at all means the write
+    /// succeeded. Refuses, fails and succeeds exactly as the plain call
+    /// does.
+    public func tokenPurchaseWithWaitResult(
+        identityId: Identifier,
+        contractId: Identifier,
+        tokenPosition: UInt16,
+        amount: UInt64,
+        expectedTotalCost: UInt64,
+        signingKeyId: UInt32 = 0,
+        signer: KeychainSigner
+    ) async throws -> Result<WalletWriteEvidence, WalletWriteEvidenceError> {
+        try await tokenPurchase(
+            identityId: identityId, contractId: contractId, tokenPosition: tokenPosition,
+            amount: amount, expectedTotalCost: expectedTotalCost, signingKeyId: signingKeyId,
+            signer: signer, waitEvidence: .keepWalletWrite)
+    }
+
+    private func tokenPurchase<Evidence>(
+        identityId: Identifier,
+        contractId: Identifier,
+        tokenPosition: UInt16,
+        amount: UInt64,
+        expectedTotalCost: UInt64,
+        signingKeyId: UInt32,
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> Evidence {
         let handle = self.handle
         let signerHandle = signer.handle
-        let identityBytes = identityId.toFFIByteArray()
-        let contractBytes = contractId.toFFIByteArray()
+        let identityBytes = try identityId.toFFIByteArray()
+        let contractBytes = try contractId.toFFIByteArray()
 
-        try await Task.detached(priority: .userInitiated) {
-            _ = signer
-            try identityBytes.withUnsafeBufferPointer { idBp in
-                try contractBytes.withUnsafeBufferPointer { contractBp in
-                    try platform_wallet_token_purchase(
-                        handle,
-                        idBp.baseAddress!,
-                        contractBp.baseAddress!,
-                        tokenPosition,
-                        amount,
-                        expectedTotalCost,
-                        signingKeyId,
-                        signerHandle
-                    ).check()
+        return try await Task.detached(priority: .userInitiated) { [self] () -> Evidence in
+            // Pins the signer (a `passUnretained` ctx, destroyed in its
+            // `deinit`) and the wallet (whose `deinit` destroys `handle`)
+            // across the whole synchronous FFI call.
+            return try waitEvidence.walletCall({ waitResultOut in
+                withExtendedLifetime((self, signer)) {
+                    identityBytes.withUnsafeBufferPointer { idBp -> PlatformWalletFFIResult in
+                        contractBytes.withUnsafeBufferPointer { contractBp in
+                            platform_wallet_token_purchase_with_wait_result(
+                                handle,
+                                idBp.baseAddress!,
+                                contractBp.baseAddress!,
+                                tokenPosition,
+                                amount,
+                                expectedTotalCost,
+                                signingKeyId,
+                                signerHandle,
+                                waitResultOut
+                            )
+                        }
+                    }
                 }
-            }
+            }, value: {}).evidence
         }.value
     }
 
@@ -1006,6 +1538,42 @@ extension ManagedPlatformWallet {
         signer: KeychainSigner
     ) async throws -> TokenConfigUpdateOutcome {
         try await tokenUpdateConfig(
+            identityId: identityId, contractId: contractId, tokenPosition: tokenPosition,
+            change: change, publicNote: publicNote, groupAction: groupAction, signer: signer,
+            waitEvidence: .discard
+        ).value
+    }
+
+    /// ``tokenUpdateConfig(identityId:contractId:tokenPosition:change:publicNote:groupAction:signer:)``
+    /// with the evidence of its waits (``WalletWriteEvidence``) beside the
+    /// outcome. Refuses, fails and succeeds exactly as the plain call does.
+    public func tokenUpdateConfigWithWaitResult(
+        identityId: Identifier,
+        contractId: Identifier,
+        tokenPosition: UInt16,
+        change: TokenConfigChange,
+        publicNote: String?,
+        groupAction: GroupActionMode = .none,
+        signer: KeychainSigner
+    ) async throws -> WalletWriteResult<TokenConfigUpdateOutcome> {
+        let (value, evidence) = try await tokenUpdateConfig(
+            identityId: identityId, contractId: contractId, tokenPosition: tokenPosition,
+            change: change, publicNote: publicNote, groupAction: groupAction, signer: signer,
+            waitEvidence: .keepWalletWrite)
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func tokenUpdateConfig<Evidence>(
+        identityId: Identifier,
+        contractId: Identifier,
+        tokenPosition: UInt16,
+        change: TokenConfigChange,
+        publicNote: String?,
+        groupAction: GroupActionMode,
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: TokenConfigUpdateOutcome, evidence: Evidence) {
+        try await tokenUpdateConfig(
             identityId: identityId,
             contractId: contractId,
             tokenPosition: tokenPosition,
@@ -1013,7 +1581,8 @@ extension ManagedPlatformWallet {
             changeItemPayloadJSON: change.payloadJSON(),
             publicNote: publicNote,
             groupAction: groupAction,
-            signer: signer
+            signer: signer,
+            waitEvidence: waitEvidence
         )
     }
 
@@ -1038,6 +1607,44 @@ extension ManagedPlatformWallet {
         actionId: Data,
         signer: KeychainSigner
     ) async throws -> TokenConfigUpdateOutcome {
+        try await tokenUpdateConfig(
+            identityId: identityId, contractId: contractId, tokenPosition: tokenPosition,
+            proposedChange: proposedChange, publicNote: publicNote, groupPosition: groupPosition,
+            actionId: actionId, signer: signer, waitEvidence: .discard
+        ).value
+    }
+
+    /// ``tokenUpdateConfig(identityId:contractId:tokenPosition:proposedChange:publicNote:groupPosition:actionId:signer:)``
+    /// with the evidence of its waits (``WalletWriteEvidence``) beside the
+    /// outcome. Refuses, fails and succeeds exactly as the plain call does.
+    public func tokenUpdateConfigWithWaitResult(
+        identityId: Identifier,
+        contractId: Identifier,
+        tokenPosition: UInt16,
+        proposedChange: TokenProposedConfigChange,
+        publicNote: String?,
+        groupPosition: UInt16,
+        actionId: Data,
+        signer: KeychainSigner
+    ) async throws -> WalletWriteResult<TokenConfigUpdateOutcome> {
+        let (value, evidence) = try await tokenUpdateConfig(
+            identityId: identityId, contractId: contractId, tokenPosition: tokenPosition,
+            proposedChange: proposedChange, publicNote: publicNote, groupPosition: groupPosition,
+            actionId: actionId, signer: signer, waitEvidence: .keepWalletWrite)
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func tokenUpdateConfig<Evidence>(
+        identityId: Identifier,
+        contractId: Identifier,
+        tokenPosition: UInt16,
+        proposedChange: TokenProposedConfigChange,
+        publicNote: String?,
+        groupPosition: UInt16,
+        actionId: Data,
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: TokenConfigUpdateOutcome, evidence: Evidence) {
         guard actionId.count == 32 else {
             throw PlatformWalletError.invalidParameter("actionId must be 32 bytes")
         }
@@ -1056,12 +1663,14 @@ extension ManagedPlatformWallet {
                 actionId: actionId,
                 actionIsProposer: false
             ),
-            signer: signer
+            signer: signer,
+            waitEvidence: waitEvidence
         )
     }
 
-    /// The call both `tokenUpdateConfig` forms make.
-    private func tokenUpdateConfig(
+    /// The call both `tokenUpdateConfig` forms and their `...WithWaitResult`
+    /// forms make.
+    private func tokenUpdateConfig<Evidence>(
         identityId: Identifier,
         contractId: Identifier,
         tokenPosition: UInt16,
@@ -1069,69 +1678,73 @@ extension ManagedPlatformWallet {
         changeItemPayloadJSON payload: String,
         publicNote: String?,
         groupAction: GroupActionMode,
-        signer: KeychainSigner
-    ) async throws -> TokenConfigUpdateOutcome {
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: TokenConfigUpdateOutcome, evidence: Evidence) {
         let handle = self.handle
         let signerHandle = signer.handle
-        let identityBytes = identityId.toFFIByteArray()
-        let contractBytes = contractId.toFFIByteArray()
-        let groupTuple = groupAction.toFFITuple()
+        let identityBytes = try identityId.toFFIByteArray()
+        let contractBytes = try contractId.toFFIByteArray()
+        let groupTuple = try groupAction.toFFITuple()
 
-        return try await Task.detached(priority: .userInitiated) { [self] in
+        return try await Task.detached(priority: .userInitiated) {
+            [self] () -> (value: TokenConfigUpdateOutcome, evidence: Evidence) in
             var jsonPtr: UnsafeMutablePointer<CChar>? = nil
             defer { if let p = jsonPtr { platform_wallet_string_free(p) } }
 
             // Pin the wallet and `signer` for the whole FFI call (see
             // `claimContractFees`).
-            let result = withExtendedLifetime((self, signer)) {
-                identityBytes.withUnsafeBufferPointer { idBp in
-                    contractBytes.withUnsafeBufferPointer { contractBp in
-                        payload.withCString { payloadPtr in
-                            ManagedPlatformWallet.tokenWithOptionalCString(publicNote) { notePtr in
-                                ManagedPlatformWallet.tokenWithOptionalActionId(groupTuple.actionId) { actionIdPtr in
-                                    platform_wallet_token_update_config_and_refresh(
-                                        handle,
-                                        idBp.baseAddress!,
-                                        contractBp.baseAddress!,
-                                        tokenPosition,
-                                        tag,
-                                        payloadPtr,
-                                        notePtr,
-                                        groupTuple.kind,
-                                        groupTuple.position,
-                                        actionIdPtr,
-                                        groupTuple.actionIsProposer,
-                                        signerHandle,
-                                        &jsonPtr
-                                    )
+            return try waitEvidence.walletCall({ waitResultOut in
+                withExtendedLifetime((self, signer)) {
+                    identityBytes.withUnsafeBufferPointer { idBp -> PlatformWalletFFIResult in
+                        contractBytes.withUnsafeBufferPointer { contractBp in
+                            payload.withCString { payloadPtr in
+                                ManagedPlatformWallet.tokenWithOptionalCString(publicNote) { notePtr in
+                                    ManagedPlatformWallet.tokenWithOptionalActionId(groupTuple.actionId) { actionIdPtr in
+                                        platform_wallet_token_update_config_and_refresh_with_wait_result(
+                                            handle,
+                                            idBp.baseAddress!,
+                                            contractBp.baseAddress!,
+                                            tokenPosition,
+                                            tag,
+                                            payloadPtr,
+                                            notePtr,
+                                            groupTuple.kind,
+                                            groupTuple.position,
+                                            actionIdPtr,
+                                            groupTuple.actionIsProposer,
+                                            signerHandle,
+                                            &jsonPtr,
+                                            waitResultOut
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 }
-            }
-
-            try result.check()
-            guard let jsonPtr else {
-                throw PlatformWalletError.walletOperation(
-                    "token_update_config_and_refresh returned no JSON",
-                    payment: .handbackFailure
-                )
-            }
-            let json = String(cString: jsonPtr)
-            return try PlatformWalletError.readingPaidOutput {
-                try TokenConfigUpdateOutcome.decode(fromJSON: json)
-            }
+            }, value: {
+                guard let jsonPtr else {
+                    throw PlatformWalletError.walletOperation(
+                        "token_update_config_and_refresh returned no JSON",
+                        payment: .handbackFailure
+                    )
+                }
+                let json = String(cString: jsonPtr)
+                return try PlatformWalletError.readingPaidOutput {
+                    try TokenConfigUpdateOutcome.decode(fromJSON: json)
+                }
+            })
         }.value
     }
 
     // MARK: Helpers
 
     /// Throws for arguments `tokenSetPriceTiers` could not hand to the C
-    /// function as given: an id that is not 32 bytes (lowering it would
-    /// trap) or a note with a NUL in it (the C string would end there and
-    /// Platform would get the prefix). This checks the shape of the call,
-    /// not the schedule.
+    /// function as given: an id that is not 32 bytes (named here, before
+    /// any work) or a note with a NUL in it (the C string would end there
+    /// and Platform would get the prefix). This checks the shape of the
+    /// call, not the schedule.
     static func requireTokenSetPriceTiersArguments(
         identityId: Identifier,
         contractId: Identifier,
@@ -1195,37 +1808,26 @@ extension ManagedPlatformWallet {
         }
     }
 
-    /// Invoke a balance-returning token FFI and decode its
-    /// `{"<base58Id>": "<balanceDecimalString>"}` JSON out-parameter
-    /// into `[Data: UInt64]` (raw 32-byte identity id → balance).
-    ///
-    /// `body` receives the `*mut *mut CChar` out-slot and must call the
-    /// FFI that fills it, returning the FFI's `PlatformWalletFFIResult`.
-    /// On a non-success result this rethrows via `.check()` (and the
-    /// Rust side leaves the slot null, so there is nothing to free). On
-    /// success it reads the Rust-owned C string, frees it through
-    /// `platform_wallet_string_free`, and parses the map. The u64
-    /// balances are string-encoded in the JSON to dodge JSON's
-    /// 2^53-integer ceiling, so they're parsed back from `String` here.
-    fileprivate static func tokenReadingBalancesJSON(
-        _ body: (UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>) -> PlatformWalletFFIResult
+    /// The balances a balance-returning token write (transfer, burn, mint)
+    /// wrote to its `{"<base58Id>": "<balanceDecimalString>"}` out-parameter,
+    /// as `[Data: UInt64]` (raw 32-byte identity id to balance). Read only
+    /// after the call succeeded; the caller still owns `written` and frees it
+    /// with `platform_wallet_string_free`. The u64 balances are
+    /// string-encoded in the JSON to dodge JSON's 2^53-integer ceiling, so
+    /// they're parsed back from `String` here.
+    fileprivate static func tokenBalances(
+        written: UnsafeMutablePointer<CChar>?
     ) throws -> [Data: UInt64] {
-        var outJSON: UnsafeMutablePointer<CChar>? = nil
-        try body(&outJSON).check()
-
-        // Every caller (transfer, burn, mint) is a paid write Rust reported
-        // as done: an output that is missing or does not decode carries
-        // Rust's handback class, never passes for a (partial) result. `{}`
-        // is a genuine empty result.
-        guard let cStr = outJSON else {
+        // Every caller is a paid write Rust reported as done: an output that
+        // is missing or does not decode carries Rust's handback class, never
+        // passes for a (partial) result. `{}` is a genuine empty result.
+        guard let written else {
             throw PlatformWalletError.deserialization(
                 "token balances missing after a successful call",
                 payment: .handbackFailure
             )
         }
-        defer { platform_wallet_string_free(cStr) }
-
-        return try decodeTokenBalances(String(cString: cStr))
+        return try decodeTokenBalances(String(cString: written))
     }
 
     /// The balances a paid token write returned, keyed by 32-byte token
@@ -1260,19 +1862,6 @@ extension ManagedPlatformWallet {
     }
 }
 
-// MARK: - Identifier helper
-
-private extension Data {
-    /// Materialise the 32-byte payload as a `[UInt8]` for use with
-    /// `withUnsafeBufferPointer`. Identifiers on Platform are always
-    /// exactly 32 bytes; the precondition surfaces the drift loudly
-    /// rather than letting Rust read garbage on dereference.
-    func toFFIByteArray() -> [UInt8] {
-        precondition(count == 32, "identifier must be 32 bytes, got \(count)")
-        return Array(self)
-    }
-}
-
 // MARK: - GroupActionMode lowering
 
 extension GroupActionMode {
@@ -1280,14 +1869,20 @@ extension GroupActionMode {
     /// tuple expected by the FFI. `kind` matches
     /// `decode_group_info` in
     /// `packages/rs-platform-wallet-ffi/src/tokens/group_info.rs`.
-    func toFFITuple() -> (kind: UInt8, position: UInt16, actionId: Data?, actionIsProposer: Bool) {
+    /// Throws `PlatformWalletError.invalidParameter` for an `actionId`
+    /// that is not 32 bytes, the length Rust reads.
+    func toFFITuple() throws -> (kind: UInt8, position: UInt16, actionId: Data?, actionIsProposer: Bool) {
         switch self {
         case .none:
             return (0, 0, nil, false)
         case .propose(let position):
             return (1, position, nil, false)
         case .signExisting(let position, let actionId, let actionIsProposer):
-            precondition(actionId.count == 32, "actionId must be 32 bytes, got \(actionId.count)")
+            guard actionId.count == 32 else {
+                throw PlatformWalletError.invalidParameter(
+                    "actionId must be 32 bytes, got \(actionId.count)"
+                )
+            }
             return (2, position, actionId, actionIsProposer)
         }
     }

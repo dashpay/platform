@@ -1,52 +1,48 @@
-use crate::test_support::prelude::*;
-
-use crate::changeset::SHIELDED_RECIPIENT_SIZE;
+use crate::changeset::{PlatformAddressRecipients, SHIELDED_RECIPIENT_SIZE};
+use crate::error::payment_delivery_tests::table;
 use crate::wallet::core::WalletGeneration;
-
+use crate::{test_support::prelude::*, WalletResult};
 use dashcore::ephemerealdata::instant_lock::InstantLock;
-
 use dpp::{
-    identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof,
+    identity::state_transition::asset_lock_proof::{
+        chain::ChainAssetLockProof, InstantAssetLockProof,
+    },
     prelude::AssetLockProof,
 };
-
 use key_wallet::bip32::DerivationPath;
-
 use std::sync::{
     atomic::{AtomicBool, AtomicU32, Ordering},
     Mutex,
 };
 
 use async_trait::async_trait;
-
 use dashcore::{
     bls_sig_utils::BLSSignature, ephemerealdata::chain_lock::ChainLock, prelude::CoreBlockHeight,
     BlockHash, OutPoint, Transaction, TxIn, Txid,
 };
-
+use futures::FutureExt;
 use key_wallet::{
     account::{account_collection::AccountCollection, Account},
     managed_account::transaction_record::{TransactionDirection, TransactionRecord},
     transaction_checking::TransactionType,
     wallet::{managed_wallet_info::ManagedWalletInfo, Wallet},
 };
-
 use tokio::sync::{Notify, RwLock};
 
 use super::{BROADCAST_TRANSPORT_READY_WAIT, DEFERRED_RESUME_TRANSPORT_WAIT};
-
 use crate::{
     broadcast_outcome::test_sdks::cold_sdk_refusing_connections,
     broadcaster::{BroadcastError, TransactionBroadcaster},
     test_support::{
         cold_mock_sdk_on_network_at, AlwaysMaybeSentBroadcaster, AlwaysRejectedBroadcaster,
-        RecordingPersister, WalletSigner,
+        RecordingPersister, UnansweredBroadcaster, WalletSigner,
     },
     wallet::asset_lock::{
+        catch_up::{AssetLockStuckReason, CatchUpAttempt},
         manager::AssetLockManager,
         tracked::{AssetLockStatus, TrackedAssetLock},
     },
-    AssetLockFundingType,
+    AssetLockFundingType, PaymentDelivery,
 };
 
 /// Captures the exact transaction passed to the resumed `Built` branch.
@@ -127,7 +123,7 @@ impl InterleavedPersistence {
 }
 
 impl PlatformWalletPersistence for InterleavedPersistence {
-    noop_persistence!(store, flush, load);
+    noop_persistence!(store, load);
 
     fn get_core_tx_record(
         &self,
@@ -215,6 +211,7 @@ async fn should_refuse_to_resume_through_a_manager_of_a_replaced_generation() {
         info.tracked_asset_locks.insert(
             out_point,
             TrackedAssetLock {
+                platform_address_recipients: None,
                 operation_id: None,
                 shielded_recipient: None,
                 identity_recipient: None,
@@ -246,6 +243,7 @@ async fn should_refuse_to_resume_through_a_manager_of_a_replaced_generation() {
         .is_empty());
     assert!(
         stale
+            .operations
             .resume_dispatch_claims
             .lock()
             .expect("claims mutex")
@@ -269,46 +267,56 @@ async fn should_refuse_to_resume_through_a_manager_of_a_replaced_generation() {
     );
 }
 
-/// One pass, one error slot: a verdict is shown on arrival, the input-cap refusal is held back
-/// behind it, a lock that could not be sent again behind both, and the ordinary proof wait is not
-/// shown at all. The class is read through the payment-class wrapper a resume adds.
+/// Pins why each failure leaves a lock stuck: the listed ones have a reason of their own, every
+/// other is `Other`. The reason is that of the error a payment-class wrapper carries.
 #[test]
-fn should_rank_catch_up_failures_for_a_host_with_one_error_slot() {
-    use super::AssetLockCatchUpReport as Report;
-    let out_point = OutPoint::new(Txid::from_byte_array([1u8; 32]), 0);
-    let contested = || PlatformWalletError::AssetLockInputContested {
-        out_point,
-        input: OutPoint::new(Txid::from_byte_array([2u8; 32]), 1),
-        spent_by: Txid::from_byte_array([3u8; 32]),
-        height: None,
-    };
-    assert_eq!(Report::of_failure(&contested()), Report::AtOnce);
-    assert_eq!(
-        Report::of_failure(&PlatformWalletError::PaymentAlreadyDispatched {
-            held_lock: None,
-            source: Box::new(contested()),
-        }),
-        Report::AtOnce
-    );
-    assert_eq!(
-        Report::of_failure(&PlatformWalletError::AssetLockTooManyInputs {
+fn should_name_a_reason_for_exactly_the_listed_failures() {
+    use AssetLockStuckReason::{InputContested, Other, SendUnconfirmed, TooManyInputs};
+    use PlatformWalletError as E;
+    let mut named = 0;
+    for (error, _) in table() {
+        let source = error.dispatched_source();
+        let expected = if matches!(
+            source,
+            E::AssetLockInputConflict { .. }
+                | E::AssetLockInputContested { .. }
+                | E::TransactionSuperseded { .. }
+        ) {
+            InputContested
+        } else if matches!(source, E::AssetLockTooManyInputs { .. }) {
+            TooManyInputs
+        } else if matches!(source, E::TransactionBroadcastUnconfirmed(_)) {
+            SendUnconfirmed
+        } else {
+            Other
+        };
+        assert_eq!(
+            AssetLockStuckReason::of_failure(&error),
+            expected,
+            "{error:?}"
+        );
+        if expected != Other {
+            named += 1;
+        }
+    }
+    // The input-cap refusal has two rows (a new build and a resume).
+    assert_eq!(named, 6);
+}
+
+#[test]
+fn should_name_the_reason_of_the_failure_a_payment_class_wrapper_carries() {
+    let wrapped = PlatformWalletError::PaymentAlreadyDispatched {
+        held_lock: None,
+        source: Box::new(PlatformWalletError::AssetLockTooManyInputs {
             count: 101,
             max: 100,
             resumed: true,
         }),
-        Report::AfterPass
-    );
+    };
     assert_eq!(
-        Report::of_failure(&PlatformWalletError::TransactionBroadcastUnconfirmed(
-            "no peers".to_string()
-        )),
-        Report::AfterPassLast
+        AssetLockStuckReason::of_failure(&wrapped),
+        AssetLockStuckReason::TooManyInputs
     );
-    assert_eq!(
-        Report::of_failure(&PlatformWalletError::FinalityTimeout(out_point)),
-        Report::NotReported
-    );
-    assert!(Report::AtOnce < Report::AfterPass && Report::AfterPass < Report::AfterPassLast);
 }
 
 #[tokio::test]
@@ -343,9 +351,10 @@ async fn built_resume_rebroadcasts_original_and_typed_failures_do_not_broadcast(
         info.tracked_asset_locks.insert(
             out_point,
             TrackedAssetLock {
+                identity_recipient: None,
+                platform_address_recipients: None,
                 operation_id: None,
                 shielded_recipient: None,
-                identity_recipient: None,
                 minimum_recipient_credits: None,
                 out_point,
                 transaction: transaction.clone(),
@@ -446,9 +455,10 @@ async fn resume_built_lock_with(
         wm.info_mut(&wallet_id).tracked_asset_locks.insert(
             out_point,
             TrackedAssetLock {
+                identity_recipient: None,
+                platform_address_recipients: None,
                 operation_id: None,
                 shielded_recipient: None,
-                identity_recipient: None,
                 minimum_recipient_credits: None,
                 out_point,
                 transaction,
@@ -588,9 +598,10 @@ async fn topup_credit_output_path_rederives_after_restart() {
         PlatformWalletInfo::fixture(ManagedWalletInfo::from_wallet(&restored_wallet, 0));
     let out_point = OutPoint::new(tx.txid(), 0);
     let lock = TrackedAssetLock {
+        identity_recipient: None,
+        platform_address_recipients: None,
         operation_id: None,
         shielded_recipient: None,
-        identity_recipient: None,
         minimum_recipient_credits: None,
         out_point,
         transaction: tx,
@@ -622,8 +633,8 @@ async fn topup_credit_output_path_rederives_after_restart() {
     let queued_writer = {
         use std::future::Future;
 
-        let wallet_manager = Arc::clone(&restored_manager.wallet_manager);
-        let guard = restored_manager.wallet_manager.read().await;
+        let wallet_manager = Arc::clone(&restored_manager.core.wallet_manager);
+        let guard = restored_manager.core.wallet_manager.read().await;
         let mut writer = Box::pin(async move {
             let _w = wallet_manager.write().await;
         });
@@ -656,7 +667,7 @@ async fn topup_credit_output_path_rederives_after_restart() {
             },
         );
         {
-            let mut wm = restored_manager.wallet_manager.write().await;
+            let mut wm = restored_manager.core.wallet_manager.write().await;
             let tracked = wm
                 .info_mut(&wallet_id)
                 .tracked_asset_locks
@@ -668,7 +679,7 @@ async fn topup_credit_output_path_rederives_after_restart() {
 
         let contend = Arc::new(std::sync::atomic::AtomicBool::new(true));
         let writer = {
-            let wallet_manager = Arc::clone(&restored_manager.wallet_manager);
+            let wallet_manager = Arc::clone(&restored_manager.core.wallet_manager);
             let contend = Arc::clone(&contend);
             tokio::spawn(async move {
                 while contend.load(std::sync::atomic::Ordering::Relaxed) {
@@ -813,9 +824,10 @@ impl ConflictFixture {
         info.tracked_asset_locks.insert(
             self.out_point,
             TrackedAssetLock {
+                identity_recipient: None,
+                platform_address_recipients: None,
                 operation_id: None,
                 shielded_recipient: None,
-                identity_recipient: None,
                 minimum_recipient_credits: None,
                 out_point: self.out_point,
                 transaction: self.transaction.clone(),
@@ -864,7 +876,7 @@ impl ConflictFixture {
     }
 
     async fn remember_conflict(&self, spender: Txid, height: u32) {
-        let wm = self.manager.wallet_manager.read().await;
+        let wm = self.manager.core.wallet_manager.read().await;
         let info = wm.info(&self.wallet_id);
         info.observed_input_conflicts.lock().unwrap().insert(
             self.funded_input(),
@@ -873,7 +885,7 @@ impl ConflictFixture {
     }
 
     async fn evict_record(&self, txid: Txid) {
-        let mut wm = self.manager.wallet_manager.write().await;
+        let mut wm = self.manager.core.wallet_manager.write().await;
         let info = wm.info_mut(&self.wallet_id);
         info.core_wallet
             .accounts
@@ -1394,7 +1406,7 @@ async fn seeding_survives_a_pre_resume_promotion_eviction() {
         .file_record(record_for(spender, confirmed_at(1_234)))
         .await;
     {
-        let wm = fixture.manager.wallet_manager.read().await;
+        let wm = fixture.manager.core.wallet_manager.read().await;
         let info = wm.info(&fixture.wallet_id);
         super::seed_observed_input_conflicts(info);
     }
@@ -1712,9 +1724,45 @@ struct TrackedLockFixture {
     wallet_manager: Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
     wallet_id: WalletId,
     out_point: OutPoint,
+    persister: Arc<RecordingPersister>,
 }
 
 impl TrackedLockFixture {
+    fn chain_proof(&self, height: u32) -> AssetLockProof {
+        AssetLockProof::Chain(ChainAssetLockProof {
+            core_chain_locked_height: height,
+            out_point: self.out_point,
+        })
+    }
+
+    async fn instant_proof(&self) -> AssetLockProof {
+        let transaction = self
+            .wallet_manager
+            .read()
+            .await
+            .info(&self.wallet_id)
+            .tracked_asset_locks[&self.out_point]
+            .transaction
+            .clone();
+        AssetLockProof::Instant(InstantAssetLockProof::new(
+            InstantLock::default(),
+            transaction,
+            0,
+        ))
+    }
+
+    /// Put the row at `status` holding `proof`, as an earlier write left it.
+    async fn set(&self, status: AssetLockStatus, proof: AssetLockProof) {
+        self.manager
+            .advance_asset_lock_status(&self.out_point, status, Some(proof))
+            .await
+            .unwrap();
+    }
+
+    fn stored(&self) -> usize {
+        self.persister.stored_changesets().len()
+    }
+
     async fn status(&self) -> Option<AssetLockStatus> {
         self.wallet_manager
             .read()
@@ -1737,6 +1785,7 @@ impl TrackedLockFixture {
 
     fn retry_deferred(&self) -> bool {
         self.manager
+            .operations
             .deferred_resumes
             .lock()
             .unwrap()
@@ -1779,14 +1828,29 @@ async fn tracked_lock_with(
     funding_type: AssetLockFundingType,
     status: AssetLockStatus,
 ) -> TrackedLockFixture {
+    let persister = RecordingPersister::default();
+    tracked_lock_stored_by(persister, sdk, broadcaster, funding_type, status).await
+}
+
+async fn tracked_lock_stored_by(
+    persister: RecordingPersister,
+    sdk: dash_sdk::Sdk,
+    broadcaster: Arc<dyn TransactionBroadcaster>,
+    funding_type: AssetLockFundingType,
+    status: AssetLockStatus,
+) -> TrackedLockFixture {
     let (wallet_manager, wallet_id, generation, signer) = fixtures::funded_bip44().await;
+    let persister = Arc::new(persister);
     let manager = AssetLockManager::new(
         Arc::new(sdk),
         Arc::clone(&wallet_manager),
         wallet_id,
         Arc::new(Notify::new()),
         broadcaster,
-        WalletPersister::new(wallet_id, Arc::new(RecordingPersister::default())),
+        WalletPersister::new(
+            wallet_id,
+            Arc::clone(&persister) as Arc<dyn PlatformWalletPersistence>,
+        ),
         Arc::clone(&generation),
     );
     let (transaction, _path) = manager
@@ -1799,9 +1863,10 @@ async fn tracked_lock_with(
         wm.info_mut(&wallet_id).tracked_asset_locks.insert(
             out_point,
             TrackedAssetLock {
+                identity_recipient: None,
+                platform_address_recipients: None,
                 operation_id: None,
                 shielded_recipient: None,
-                identity_recipient: None,
                 minimum_recipient_credits: None,
                 out_point,
                 transaction,
@@ -1819,6 +1884,7 @@ async fn tracked_lock_with(
         wallet_manager,
         wallet_id,
         out_point,
+        persister,
     }
 }
 
@@ -1830,6 +1896,40 @@ async fn catch_up_lock_with(
 ) -> CaughtUp {
     let broadcaster = Arc::new(RecordingBroadcaster::default());
     let fixture = tracked_lock_with(sdk, broadcaster.clone(), funding_type, status).await;
+    catch_up_fixture(fixture, &broadcaster, locally_final).await
+}
+
+/// Catch up a platform-address lock on a network at protocol version `network`, of a wallet
+/// whose backend attests `capabilities`. Its row records `recipients`.
+async fn catch_up_address_lock(
+    network: u32,
+    status: AssetLockStatus,
+    recipients: Option<PlatformAddressRecipients>,
+    capabilities: PersistenceCapabilities,
+) -> CaughtUp {
+    let broadcaster = Arc::new(RecordingBroadcaster::default());
+    let fixture = tracked_lock_stored_by(
+        RecordingPersister::default().attesting(capabilities),
+        cold_mock_sdk_on_network_at(network),
+        broadcaster.clone(),
+        AssetLockFundingType::AssetLockAddressTopUp,
+        status,
+    )
+    .await;
+    {
+        let mut wm = fixture.wallet_manager.write().await;
+        let locks = &mut wm.info_mut(&fixture.wallet_id).tracked_asset_locks;
+        let lock = locks.get_mut(&fixture.out_point).unwrap();
+        lock.platform_address_recipients = recipients;
+    }
+    catch_up_fixture(fixture, &broadcaster, false).await
+}
+
+async fn catch_up_fixture(
+    fixture: TrackedLockFixture,
+    broadcaster: &RecordingBroadcaster,
+    locally_final: bool,
+) -> CaughtUp {
     if locally_final {
         let mut wm = fixture.wallet_manager.write().await;
         let info = wm.info_mut(&fixture.wallet_id);
@@ -1850,13 +1950,18 @@ async fn catch_up_lock_with(
             ),
         );
     }
-    let result = fixture
+    let attempt = fixture
         .manager
-        .catch_up_asset_lock(&fixture.out_point, Some(Duration::from_millis(10)))
+        .catch_up_asset_lock(
+            &fixture.out_point,
+            Duration::from_millis(10),
+            &mut None,
+            || async { true },
+        )
         .await;
     let sent = broadcaster.transactions.lock().unwrap().clone();
     CaughtUp {
-        result,
+        attempt,
         sent,
         status: fixture.status().await,
         proof: fixture.proof().await,
@@ -1866,7 +1971,7 @@ async fn catch_up_lock_with(
 
 /// What [`catch_up_lock_with`] observed.
 struct CaughtUp {
-    result: WalletResult<Option<(AssetLockProof, DerivationPath)>>,
+    attempt: CatchUpAttempt,
     sent: Vec<Transaction>,
     status: Option<AssetLockStatus>,
     proof: Option<AssetLockProof>,
@@ -1874,13 +1979,10 @@ struct CaughtUp {
 }
 
 fn assert_sent(caught_up: &CaughtUp, context: &str) {
-    let Err(error) = &caught_up.result else {
-        panic!("{context}: no proof arrives: {:?}", caught_up.result);
-    };
     assert_matches!(
-        error.dispatched_source(),
-        PlatformWalletError::FinalityTimeout(_),
-        "{context}: the resume reached the proof wait: {error:?}"
+        caught_up.attempt,
+        CatchUpAttempt::AwaitingProof,
+        "{context}: the resume reached the proof wait"
     );
     assert_eq!(caught_up.sent.len(), 1, "{context}: the lock is sent");
     assert_eq!(
@@ -1891,12 +1993,6 @@ fn assert_sent(caught_up: &CaughtUp, context: &str) {
 }
 
 fn assert_left(caught_up: &CaughtUp, status: AssetLockStatus, context: &str) {
-    assert_matches!(
-        caught_up.result,
-        Ok(None),
-        "{context}: left as it is: {:?}",
-        caught_up.result
-    );
     assert!(caught_up.sent.is_empty(), "{context}: nothing sent");
     assert_eq!(
         caught_up.status,
@@ -1908,27 +2004,62 @@ fn assert_left(caught_up: &CaughtUp, status: AssetLockStatus, context: &str) {
 }
 
 #[tokio::test]
-async fn should_send_a_platform_address_lock_on_catch_up_only_while_the_network_credits_its_recipient_type(
+async fn should_send_an_external_platform_address_lock_on_catch_up_only_while_the_network_credits_its_recipients(
 ) {
-    let funding_type = AssetLockFundingType::AssetLockAddressTopUp;
-    let at_15 = catch_up_lock_with(
-        cold_mock_sdk_on_network_at(15),
-        funding_type,
-        AssetLockStatus::Built,
-        false,
-    )
-    .await;
-    assert_sent(&at_15, "Built on 15");
+    let p2pkh = PlatformAddress::P2pkh([1; 20]);
+    let p2pqkh = PlatformAddress::P2pqkh([2; 32]);
+    let to = |recipients: &[PlatformAddress]| {
+        let explicit = recipients.iter().map(|address| (*address, Some(1_000)));
+        let remainder = PlatformAddress::P2pqkh([3; 32]);
+        PlatformAddressRecipients::new(explicit.chain([(remainder, None)]).collect()).unwrap()
+    };
+    let old = PlatformAddressRecipients::new([(p2pkh, None)].into()).unwrap();
+    for (network, recipients, credited) in [
+        (15, old.clone(), true),
+        (15, to(&[p2pqkh]), false),
+        (16, old, false),
+        (16, to(&[p2pqkh]), true),
+        (16, to(&[p2pkh, p2pqkh]), false),
+    ] {
+        for status in [AssetLockStatus::Built, AssetLockStatus::Broadcast] {
+            let context = format!("{status:?} on {network} to {recipients:?}");
+            let caught_up = catch_up_address_lock(
+                network,
+                status.clone(),
+                Some(recipients.clone()),
+                PersistenceCapabilities::NONE,
+            )
+            .await;
+            if credited {
+                assert_sent(&caught_up, &context);
+            } else {
+                assert_matches!(caught_up.attempt, CatchUpAttempt::NotCredited, "{context}");
+                assert_left(&caught_up, status, &context);
+            }
+        }
+    }
+}
 
-    for status in [AssetLockStatus::Built, AssetLockStatus::Broadcast] {
-        let at_16 = catch_up_lock_with(
-            cold_mock_sdk_on_network_at(16),
-            funding_type,
-            status.clone(),
-            false,
-        )
-        .await;
-        assert_left(&at_16, status.clone(), &format!("{status:?} on 16"));
+/// Its row names no address: the resume pays one the wallet holds, of a type the network credits.
+#[tokio::test]
+async fn should_send_an_owned_platform_address_lock_on_catch_up_only_while_the_wallet_can_hold_an_address_the_network_credits(
+) {
+    let stores_p2pqkh = PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES;
+    for (network, capabilities, credited) in [
+        (15, PersistenceCapabilities::NONE, true),
+        (15, stores_p2pqkh, true),
+        (16, PersistenceCapabilities::NONE, false),
+        (16, stores_p2pqkh, true),
+    ] {
+        let context = format!("on {network} with {capabilities:?}");
+        let caught_up =
+            catch_up_address_lock(network, AssetLockStatus::Built, None, capabilities).await;
+        if credited {
+            assert_sent(&caught_up, &context);
+        } else {
+            assert_matches!(caught_up.attempt, CatchUpAttempt::NotCredited, "{context}");
+            assert_left(&caught_up, AssetLockStatus::Built, &context);
+        }
     }
 }
 
@@ -1943,6 +2074,7 @@ async fn should_leave_a_shielded_lock_needing_a_broadcast_for_an_explicit_resume
             false,
         )
         .await;
+        assert_matches!(caught_up.attempt, CatchUpAttempt::NotCredited);
         assert_left(
             &caught_up,
             AssetLockStatus::Built,
@@ -1963,14 +2095,11 @@ async fn should_complete_an_already_final_lock_on_catch_up_without_a_broadcast()
                 catch_up_lock_with(cold_mock_sdk_on_network_at(16), funding_type, status, true)
                     .await;
 
-            let (proof, _path) = caught_up
-                .result
-                .unwrap_or_else(|error| panic!("{context}: {error:?}"))
-                .unwrap_or_else(|| panic!("{context}: completed, not left"));
+            assert_matches!(caught_up.attempt, CatchUpAttempt::Settled, "{context}");
             assert_matches!(
-                proof,
-                AssetLockProof::Instant(_),
-                "{context}: the proof comes from the record: {proof:?}"
+                caught_up.proof,
+                Some(AssetLockProof::Instant(_)),
+                "{context}: the proof comes from the record"
             );
             assert!(caught_up.sent.is_empty(), "{context}: nothing sent");
             assert_eq!(
@@ -1991,6 +2120,10 @@ async fn should_leave_the_lock_unsent_on_catch_up_when_the_network_cannot_be_ask
         let (sdk, _port) = cold_sdk_refusing_connections();
         let caught_up = catch_up_lock_with(sdk, funding_type, AssetLockStatus::Built, false).await;
 
+        assert_matches!(
+            caught_up.attempt,
+            CatchUpAttempt::Failed(PlatformWalletError::Sdk(_))
+        );
         assert_left(
             &caught_up,
             AssetLockStatus::Built,
@@ -2000,7 +2133,7 @@ async fn should_leave_the_lock_unsent_on_catch_up_when_the_network_cannot_be_ask
 }
 
 #[tokio::test]
-async fn should_resume_an_address_crediting_lock_on_catch_up_once_it_needs_no_send() {
+async fn should_leave_a_used_lock_alone_on_catch_up() {
     let caught_up = catch_up_lock_with(
         cold_mock_sdk_on_network_at(16),
         AssetLockFundingType::AssetLockAddressTopUp,
@@ -2009,11 +2142,7 @@ async fn should_resume_an_address_crediting_lock_on_catch_up_once_it_needs_no_se
     )
     .await;
 
-    let error = caught_up.result.unwrap_err();
-    assert_matches!(
-        error.dispatched_source(),
-        PlatformWalletError::AssetLockAlreadyConsumed(_)
-    );
+    assert_matches!(caught_up.attempt, CatchUpAttempt::Settled);
     assert!(caught_up.sent.is_empty());
     assert_eq!(caught_up.status, Some(AssetLockStatus::Consumed));
 }
@@ -2111,14 +2240,32 @@ async fn a_deferred_retry_stands_down_when_the_row_moved_on_meanwhile() {
 /// another identity recreated it), the retry sends nothing.
 #[tokio::test(start_paused = true)]
 async fn should_stand_down_a_deferred_retry_when_the_row_was_replaced_meanwhile() {
-    // The replacement records another identity recipient, or another
-    // shielded one.
-    for replace_shielded in [false, true] {
+    // The replacement records another identity recipient, another
+    // shielded one, other Platform addresses, or no Platform addresses
+    // where the approved row recorded some.
+    let payees = |tag: u8| {
+        PlatformAddressRecipients::new([(PlatformAddress::P2pkh([tag; 20]), None)].into()).unwrap()
+    };
+    for replaced in [
+        "identity",
+        "shielded",
+        "platform addresses",
+        "no platform addresses",
+    ] {
         let broadcaster = Arc::new(StartingUpBroadcaster::comes_up_after(
             TRANSPORT_COMES_UP_AFTER_THE_CEILING,
         ));
         let fixture = tracked_lock_at(broadcaster.clone(), AssetLockStatus::Built).await;
 
+        if replaced == "no platform addresses" {
+            let mut wm = fixture.wallet_manager.write().await;
+            wm.get_wallet_info_mut(&fixture.wallet_id)
+                .expect("wallet must remain registered")
+                .tracked_asset_locks
+                .get_mut(&fixture.out_point)
+                .expect("tracked")
+                .platform_address_recipients = Some(payees(0x0e));
+        }
         let _ = fixture
             .manager
             .resume_asset_lock(&fixture.out_point, Some(Duration::from_secs(300)))
@@ -2134,10 +2281,15 @@ async fn should_stand_down_a_deferred_retry_when_the_row_was_replaced_meanwhile(
                 .tracked_asset_locks
                 .get_mut(&fixture.out_point)
                 .expect("tracked");
-            if replace_shielded {
-                lock.shielded_recipient = Some([0x0c; SHIELDED_RECIPIENT_SIZE]);
-            } else {
-                lock.identity_recipient = Some(dpp::prelude::Identifier::from([0x0b; 32]));
+            match replaced {
+                "identity" => {
+                    lock.identity_recipient = Some(dpp::prelude::Identifier::from([0x0b; 32]));
+                }
+                "shielded" => {
+                    lock.shielded_recipient = Some([0x0c; SHIELDED_RECIPIENT_SIZE]);
+                }
+                "no platform addresses" => lock.platform_address_recipients = None,
+                _ => lock.platform_address_recipients = Some(payees(0x0d)),
             }
             assert_eq!(lock.status, AssetLockStatus::Built);
         }
@@ -2146,11 +2298,91 @@ async fn should_stand_down_a_deferred_retry_when_the_row_was_replaced_meanwhile(
         assert_eq!(
             broadcaster.attempts().len(),
             1,
-            "replace_shielded={replace_shielded}: the retry saw another lock at the \
+            "replaced {replaced}: the retry saw another lock at the \
                  outpoint and sent nothing"
         );
         assert!(!fixture.retry_deferred());
         assert_eq!(fixture.status().await, Some(AssetLockStatus::Built));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_end_funding_without_dispatch_if_teardown_queued_before_reconnect() {
+    for (status, reconnect) in [
+        (AssetLockStatus::Built, true),
+        (AssetLockStatus::Broadcast, true),
+        (AssetLockStatus::Built, false),
+    ] {
+        let broadcaster = Arc::new(if reconnect {
+            StartingUpBroadcaster::comes_up_after(2)
+        } else {
+            StartingUpBroadcaster::never_comes_up()
+        });
+        let fixture = tracked_lock_with(
+            mock_testnet(),
+            broadcaster.clone(),
+            AssetLockFundingType::AssetLockShieldedAddressTopUp,
+            status.clone(),
+        )
+        .await;
+        fixture
+            .manager
+            .core
+            .sdk
+            .mock_verified_protocol_version(PlatformVersion::latest().protocol_version)
+            .unwrap();
+        let mut resume = Box::pin(fixture.manager.resume_asset_lock(&fixture.out_point, None));
+        assert!(futures::poll!(resume.as_mut()).is_pending());
+        let generation = fixture.manager.core.generation();
+        let binding = generation.payment_guard().await;
+        let mut removal = Box::pin(generation.teardown_guard());
+        assert!(futures::poll!(removal.as_mut()).is_pending());
+        let error = tokio::time::timeout(
+            BROADCAST_TRANSPORT_READY_WAIT + Duration::from_secs(1),
+            resume,
+        )
+        .await
+        .expect("reconnect does not wait on teardown")
+        .unwrap_err();
+        assert_matches!(
+            error.dispatched_source(),
+            PlatformWalletError::WalletRemovedBeforeSend(_)
+        );
+        assert_eq!(
+            error.payment_delivery(),
+            PaymentDelivery::LockHeld(fixture.out_point)
+        );
+        assert_eq!(broadcaster.ready.load(Ordering::SeqCst), reconnect);
+        assert!(broadcaster.attempts().is_empty());
+        assert_eq!(fixture.status().await, Some(status));
+        assert!(!fixture.retry_deferred());
+        drop(binding);
+        drop(removal.await);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_not_dispatch_a_previous_registrations_lock_after_reconnecting() {
+    for status in [AssetLockStatus::Built, AssetLockStatus::Broadcast] {
+        let broadcaster = Arc::new(StartingUpBroadcaster::comes_up_after(2));
+        let fixture = tracked_lock_at(broadcaster.clone(), status.clone()).await;
+        let mut resume = Box::pin(
+            fixture
+                .manager
+                .resume_asset_lock(&fixture.out_point, Some(Duration::from_secs(30))),
+        );
+        assert!(futures::poll!(resume.as_mut()).is_pending());
+        assert_eq!(broadcaster.readiness_budgets().len(), 1);
+        fixture
+            .wallet_manager
+            .write()
+            .await
+            .info_mut(&fixture.wallet_id)
+            .generation = Arc::default();
+        assert!(resume.await.is_err());
+        assert!(broadcaster.attempts().is_empty());
+        assert_eq!(fixture.status().await, Some(status));
+        assert!(!fixture.retry_deferred());
     }
 }
 
@@ -2182,6 +2414,7 @@ async fn a_lock_consumed_while_the_resume_awaits_the_transport_keeps_its_tombsto
     assert!(fixture.proof().await.is_none());
     assert!(fixture
         .manager
+        .operations
         .resume_dispatch_claims
         .lock()
         .unwrap()
@@ -2270,6 +2503,149 @@ async fn a_conditional_advance_leaves_a_row_that_moved_on_alone() {
     assert!(advanced.is_some());
 }
 
+/// A resume that read the row as recovered from the chain finds a live flow's `ChainLocked` at
+/// its final write: the row stays `ChainLocked` instead of going back to recovered.
+#[tokio::test]
+async fn should_leave_the_status_where_it_is_when_the_row_moved_on_during_the_final_advance() {
+    let fixture = tracked_lock_at(
+        Arc::new(RecordingBroadcaster::default()),
+        AssetLockStatus::Broadcast,
+    )
+    .await;
+    fixture
+        .set(AssetLockStatus::ChainLocked, fixture.chain_proof(78))
+        .await;
+
+    fixture
+        .manager
+        .record_flow_proof(
+            &fixture.out_point,
+            &AssetLockStatus::RecoveredFromChain,
+            &fixture.chain_proof(78),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(fixture.status().await, Some(AssetLockStatus::ChainLocked));
+}
+
+/// A resume that read a row already holding a proof finds a consumption-unknown mark at its final
+/// write. The chain adapter never touches a row with a proof, so the mark is another flow's and
+/// stays, whichever proof this resume brings.
+#[tokio::test]
+async fn should_not_overwrite_a_recovered_from_chain_mark_with_an_earlier_status() {
+    for seen in [
+        AssetLockStatus::InstantSendLocked,
+        AssetLockStatus::ChainLocked,
+    ] {
+        let fixture = tracked_lock_at(
+            Arc::new(RecordingBroadcaster::default()),
+            AssetLockStatus::Broadcast,
+        )
+        .await;
+        let mark = fixture.chain_proof(78);
+        fixture
+            .set(AssetLockStatus::RecoveredFromChain, mark.clone())
+            .await;
+
+        let instant = fixture.instant_proof().await;
+        fixture
+            .manager
+            .record_flow_proof(&fixture.out_point, &seen, &instant)
+            .await
+            .unwrap();
+        assert_eq!(
+            fixture.status().await,
+            Some(AssetLockStatus::RecoveredFromChain),
+            "{seen:?}"
+        );
+        assert_eq!(fixture.proof().await, Some(mark), "{seen:?}");
+        assert_eq!(fixture.stored(), 0, "{seen:?}: nothing to persist");
+
+        let newer = fixture.chain_proof(90);
+        fixture
+            .manager
+            .record_flow_proof(&fixture.out_point, &seen, &newer)
+            .await
+            .unwrap();
+        assert_eq!(
+            fixture.status().await,
+            Some(AssetLockStatus::RecoveredFromChain),
+            "{seen:?}"
+        );
+        assert_eq!(fixture.proof().await, Some(newer), "{seen:?}");
+        assert_eq!(
+            fixture.stored(),
+            1,
+            "{seen:?}: the newer proof is persisted"
+        );
+    }
+}
+
+/// The build's final write (it left the row at `Broadcast`) arrives with an InstantSend proof
+/// after another flow attached a ChainLock proof: the row keeps the ChainLock proof.
+#[tokio::test]
+async fn should_keep_the_chain_proof_when_a_final_advance_brings_a_late_instant_proof() {
+    let fixture = tracked_lock_at(
+        Arc::new(RecordingBroadcaster::default()),
+        AssetLockStatus::Broadcast,
+    )
+    .await;
+    let chain = fixture.chain_proof(78);
+    fixture
+        .set(AssetLockStatus::ChainLocked, chain.clone())
+        .await;
+
+    let instant = fixture.instant_proof().await;
+    fixture
+        .manager
+        .record_flow_proof(&fixture.out_point, &AssetLockStatus::Broadcast, &instant)
+        .await
+        .unwrap();
+
+    assert_eq!(fixture.status().await, Some(AssetLockStatus::ChainLocked));
+    assert_eq!(fixture.proof().await, Some(chain));
+    assert_eq!(fixture.stored(), 0);
+}
+
+/// A resume of a `Built` row keeps its cleanup exclusion past its own drop, for the write that
+/// takes the row off `Built` to release. When that write finds the row already past `Built` and
+/// leaves it alone, the exclusion is released all the same.
+#[tokio::test]
+async fn should_release_a_built_resumes_claim_when_the_final_advance_leaves_the_row_alone() {
+    let fixture = tracked_lock_at(
+        Arc::new(RecordingBroadcaster::default()),
+        AssetLockStatus::Built,
+    )
+    .await;
+    let mut claim = fixture.manager.claim_resume_dispatch(fixture.out_point);
+    claim.preserve_on_drop();
+    drop(claim);
+    assert!(fixture.manager.resume_cleanup_excluded(&fixture.out_point));
+    {
+        // The row leaves `Built` by a write that does not release the claim, as a restored
+        // changeset or the chain adapter makes it.
+        let mut wm = fixture.wallet_manager.write().await;
+        let row = wm
+            .info_mut(&fixture.wallet_id)
+            .tracked_asset_locks
+            .get_mut(&fixture.out_point)
+            .unwrap();
+        row.status = AssetLockStatus::ChainLocked;
+        row.proof = Some(fixture.chain_proof(78));
+    }
+
+    let instant = fixture.instant_proof().await;
+    fixture
+        .manager
+        .record_flow_proof(&fixture.out_point, &AssetLockStatus::Built, &instant)
+        .await
+        .unwrap();
+
+    assert_eq!(fixture.status().await, Some(AssetLockStatus::ChainLocked));
+    assert!(!fixture.manager.resume_cleanup_excluded(&fixture.out_point));
+}
+
 #[tokio::test(start_paused = true)]
 async fn unbounded_resume_of_an_ambiguous_rebroadcast_terminates() {
     let (error, status) = resume_lock_at(
@@ -2284,6 +2660,131 @@ async fn unbounded_resume_of_an_ambiguous_rebroadcast_terminates() {
         PlatformWalletError::TransactionBroadcastUnconfirmed(_)
     );
     assert_eq!(status, Some(AssetLockStatus::Broadcast));
+}
+
+/// It ends at once, without waiting for a proof that cannot come, and takes the row with it.
+#[tokio::test]
+async fn should_end_a_resume_whose_transaction_was_superseded() {
+    let winner = Txid::from_byte_array([0xee; 32]);
+    for status in [AssetLockStatus::Built, AssetLockStatus::Broadcast] {
+        let broadcaster = Arc::new(UnansweredBroadcaster::default());
+        let network = Arc::clone(&broadcaster) as Arc<dyn TransactionBroadcaster>;
+        let fixture = tracked_lock_at(network, status.clone()).await;
+        broadcaster.sweep_meanwhile(fixture.manager.core.generation(), winner);
+
+        let error = fixture
+            .manager
+            .resume_asset_lock(&fixture.out_point, None)
+            .await
+            .unwrap_err();
+
+        assert_matches!(
+            error,
+            PlatformWalletError::TransactionSuperseded { by, .. } if by == winner
+        );
+        assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+        assert_eq!(fixture.status().await, None);
+        assert!(!fixture.manager.resume_cleanup_excluded(&fixture.out_point));
+    }
+}
+
+/// A wallet removed between the send and the removal of the row would leave the row stored, for the
+/// wallet added again under the same id to resume.
+#[tokio::test(start_paused = true)]
+async fn should_not_let_the_wallet_go_before_the_row_of_a_superseded_lock() {
+    let broadcaster = Arc::new(UnansweredBroadcaster::default());
+    let network = Arc::clone(&broadcaster) as Arc<dyn TransactionBroadcaster>;
+    let fixture = tracked_lock_at(network, AssetLockStatus::Built).await;
+    let generation = Arc::clone(fixture.manager.core.generation());
+    let (sends, wallets) = (Arc::clone(&generation), Arc::clone(&fixture.wallet_manager));
+    let (hold, held) = tokio::sync::oneshot::channel();
+    broadcaster.meanwhile(move |lock| async move {
+        let winner = Txid::from_byte_array([0xee; 32]);
+        sends.sends_in_flight().note_swept(&[lock.txid()], winner);
+        // Someone else reads the wallets, so the removal of the row has to wait.
+        assert!(hold.send(wallets.read_owned().await).is_ok());
+    });
+
+    let mut resume = Box::pin(fixture.manager.resume_asset_lock(&fixture.out_point, None));
+    tokio::time::timeout(Duration::from_secs(1), &mut resume)
+        .await
+        .unwrap_err();
+    assert!(generation.teardown_guard().now_or_never().is_none());
+    drop(held.await);
+
+    assert_matches!(
+        resume.await,
+        Err(PlatformWalletError::TransactionSuperseded { .. })
+    );
+    assert_eq!(fixture.status().await, None);
+    assert!(generation.teardown_guard().now_or_never().is_some());
+}
+
+/// The block of the winner can still be replaced, and then the lock confirms, so the resume waits
+/// for the proof as after any unknown outcome.
+#[tokio::test(start_paused = true)]
+async fn should_not_remove_a_lock_swept_for_a_winner_that_is_only_in_a_block() {
+    for status in [AssetLockStatus::Built, AssetLockStatus::Broadcast] {
+        let broadcaster = Arc::new(UnansweredBroadcaster::default());
+        let network = Arc::clone(&broadcaster) as Arc<dyn TransactionBroadcaster>;
+        let fixture = tracked_lock_at(network, status).await;
+        let core = Arc::clone(&fixture.manager.core);
+        broadcaster.meanwhile(move |lock| async move {
+            let winner = fixtures::transaction(2, lock.input.clone(), Vec::new());
+            let block = BlockInfo::new(7, BlockHash::from([7; 32]), 1_700_000_000);
+            fixtures::observe(core.ledger(), &lock, TransactionContext::Mempool).await;
+            fixtures::observe(core.ledger(), &winner, TransactionContext::InBlock(block)).await;
+        });
+
+        let error = fixture
+            .manager
+            .resume_asset_lock(&fixture.out_point, Some(Duration::from_secs(1)))
+            .await
+            .unwrap_err();
+
+        assert_matches!(error, PlatformWalletError::FinalityTimeout(out_point) if out_point == fixture.out_point);
+        assert_eq!(fixture.status().await, Some(AssetLockStatus::Broadcast));
+        let stored = fixture.persister.stored_changesets();
+        assert!(stored
+            .iter()
+            .filter_map(|changes| changes.asset_locks.as_ref())
+            .all(|locks| locks.removed.is_empty()));
+    }
+}
+
+/// The wallet never recorded the transaction of such a lock, so no sweep would ever name it, and
+/// the row would stand against every new registration or top-up.
+#[tokio::test]
+async fn should_remove_a_lock_that_had_lost_its_coin_before_the_resume() {
+    for status in [AssetLockStatus::Built, AssetLockStatus::Broadcast] {
+        let broadcaster = Arc::new(UnansweredBroadcaster::default());
+        let network = Arc::clone(&broadcaster) as Arc<dyn TransactionBroadcaster>;
+        let fixture = tracked_lock_at(network, status).await;
+        {
+            let mut wallets = fixture.wallet_manager.write().await;
+            let info = wallets.info_mut(&fixture.wallet_id);
+            let lock = &info.tracked_asset_locks[&fixture.out_point];
+            let winner = fixtures::transaction(2, lock.transaction.input.clone(), Vec::new());
+            fixtures::see_instant_lock(&mut info.core_wallet, winner);
+        }
+
+        let resumed = fixture
+            .manager
+            .resume_asset_lock(&fixture.out_point, None)
+            .await;
+
+        assert_matches!(
+            resumed,
+            Err(PlatformWalletError::TransactionSuperseded { .. })
+        );
+        assert_eq!(broadcaster.sent(), 0);
+        assert_eq!(fixture.status().await, None);
+        let stored = fixture.persister.stored_changesets();
+        assert!(stored
+            .iter()
+            .filter_map(|changes| changes.asset_locks.as_ref())
+            .any(|locks| locks.removed.contains(&fixture.out_point)));
+    }
 }
 
 #[tokio::test]
@@ -2373,9 +2874,10 @@ async fn definite_rejection_on_a_broadcast_lock_yields_the_local_proof() {
         info.tracked_asset_locks.insert(
             out_point,
             TrackedAssetLock {
+                identity_recipient: None,
+                platform_address_recipients: None,
                 operation_id: None,
                 shielded_recipient: None,
-                identity_recipient: None,
                 minimum_recipient_credits: None,
                 out_point,
                 transaction,
@@ -2458,9 +2960,10 @@ async fn definite_rejection_on_a_built_lock_yields_the_local_proof() {
         info.tracked_asset_locks.insert(
             out_point,
             TrackedAssetLock {
+                identity_recipient: None,
+                platform_address_recipients: None,
                 operation_id: None,
                 shielded_recipient: None,
-                identity_recipient: None,
                 minimum_recipient_credits: None,
                 out_point,
                 transaction,
@@ -2793,9 +3296,10 @@ async fn offline_broadcast_resume_refreshes_finality_before_reporting_a_conflict
         info.tracked_asset_locks.insert(
             out_point,
             TrackedAssetLock {
+                identity_recipient: None,
+                platform_address_recipients: None,
                 operation_id: None,
                 shielded_recipient: None,
-                identity_recipient: None,
                 minimum_recipient_credits: None,
                 out_point,
                 transaction,
@@ -2877,9 +3381,10 @@ async fn offline_broadcast_resume_preserves_wallet_removal_during_refresh() {
         info.tracked_asset_locks.insert(
             out_point,
             TrackedAssetLock {
+                identity_recipient: None,
+                platform_address_recipients: None,
                 operation_id: None,
                 shielded_recipient: None,
-                identity_recipient: None,
                 minimum_recipient_credits: None,
                 out_point,
                 transaction,
@@ -3068,9 +3573,10 @@ async fn locally_final_resume_over_a_down_transport(
         info.tracked_asset_locks.insert(
             out_point,
             TrackedAssetLock {
+                identity_recipient: None,
+                platform_address_recipients: None,
                 operation_id: None,
                 shielded_recipient: None,
-                identity_recipient: None,
                 minimum_recipient_credits: None,
                 out_point,
                 transaction,
@@ -3183,9 +3689,10 @@ async fn finality_landing_in_the_transport_wait_completes_the_resume(status: Ass
         wm.info_mut(&wallet_id).tracked_asset_locks.insert(
             out_point,
             TrackedAssetLock {
+                identity_recipient: None,
+                platform_address_recipients: None,
                 operation_id: None,
                 shielded_recipient: None,
-                identity_recipient: None,
                 minimum_recipient_credits: None,
                 out_point,
                 transaction,
@@ -3322,6 +3829,8 @@ impl SmallCoinRow {
             wm.info_mut(&wallet_id).tracked_asset_locks.insert(
                 out_point,
                 TrackedAssetLock {
+                    identity_recipient: None,
+                    platform_address_recipients: None,
                     operation_id: None,
                     out_point,
                     transaction: transaction.clone(),
@@ -3332,7 +3841,6 @@ impl SmallCoinRow {
                     status,
                     proof: None,
                     shielded_recipient: None,
-                    identity_recipient: None,
                     minimum_recipient_credits: None,
                 },
             );

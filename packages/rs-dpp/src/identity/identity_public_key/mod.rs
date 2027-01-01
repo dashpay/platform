@@ -53,6 +53,8 @@ pub mod methods;
 pub use methods::*;
 pub mod contract_bounds;
 #[cfg(feature = "core_key_wallet")]
+pub mod dashpay_address_roots;
+#[cfg(feature = "core_key_wallet")]
 pub mod hardened_derivation;
 #[cfg(feature = "random-public-keys")]
 mod random;
@@ -285,6 +287,22 @@ where
 }
 
 impl IdentityPublicKey {
+    /// Whether `platform_version` refuses a new key of a classical type, one a quantum computer
+    /// breaks, outside the exceptions of key structure validation 2 (from protocol version 16).
+    /// It says only that the rule exists at that version: whether one key may be added is
+    /// `IdentityPublicKeyInCreation::key_type_may_be_added`. A wallet reads it to order the key
+    /// types it offers, and the `random_addable_*` helpers to give a key the version lets a
+    /// transition add. Compiled with every feature set, since a wallet builds without the
+    /// random key helpers.
+    pub fn new_classical_keys_are_refused(platform_version: &PlatformVersion) -> bool {
+        platform_version
+            .dpp
+            .state_transition_method_versions
+            .public_key_in_creation_methods
+            .validate_identity_public_keys_structure
+            >= 2
+    }
+
     /// Checks if public key security level is MASTER
     pub fn is_master(&self) -> bool {
         self.security_level() == SecurityLevel::MASTER

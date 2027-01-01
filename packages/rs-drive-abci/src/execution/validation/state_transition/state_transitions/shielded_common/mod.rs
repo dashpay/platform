@@ -1,4 +1,5 @@
 mod strict;
+pub(crate) use strict::SignedBundles;
 
 pub use strict::{verify_bundles_strict, ShieldedBundleInput, ShieldedBundleVerificationFailure};
 
@@ -1091,7 +1092,7 @@ mod tests {
             }
             let (unauth, _) = builder.build::<i64>(&mut rng).unwrap().unwrap();
             let sighash: [u8; 32] = unauth.commitment().into();
-            let proven = unauth.create_proof(&pk, &mut rng).unwrap();
+            let proven = orchard_prover::create_proof(unauth, &pk, &mut rng).unwrap();
             (proven.apply_signatures(rng, sighash, &[]).unwrap(), sighash)
         };
 

@@ -37,6 +37,10 @@ pub enum BlockProofError {
         height: u64,
     },
 
+    /// Tenderdash's block id hashing failed
+    #[error("a block id could not be hashed")]
+    BlockIdNotHashed,
+
     /// A height, round or quorum type no vote can carry
     #[error("block {height} has a {field} outside the range of a vote")]
     VoteFieldOutOfRange {
@@ -61,6 +65,48 @@ pub enum BlockProofError {
         state: u64,
         /// The executing block's height.
         receipt: u64,
+    },
+
+    /// The state proof beside a receipt names another block than the receipt's.
+    #[error("the state proof is not of block {height}, the block of the transaction receipt")]
+    ReceiptBlockMismatch {
+        /// The height the receipt's header names
+        height: u64,
+    },
+
+    /// The proof of the state before the block names another block than the one the
+    /// receipt's header follows.
+    #[error(
+        "the state before the block is not of the block before block {height}, the block of the transaction receipt"
+    )]
+    ReceiptPreviousBlockMismatch {
+        /// The height the receipt's header names
+        height: u64,
+    },
+
+    /// An answer carries the state before the transition's block and no receipt, so nothing
+    /// shows the transition is in the block the two state proofs are around.
+    #[error(
+        "the wait answer carries the state before the block without the receipt that proves the transition is in that block"
+    )]
+    StateBeforeBlockWithoutReceipt,
+
+    /// An answer that reports a paid refusal carries one of the two state proofs around the
+    /// refusal's block without the other, or carries them beside something else than a
+    /// refusal. One proof alone shows no change of a block.
+    #[error(
+        "the wait answer carries one side of the state around a refused transition's block without the other, or beside no refusal"
+    )]
+    RefusalStateIncomplete,
+
+    /// A receipt the caller verified and passed in beside an answer is not the receipt that
+    /// answer carries: they name the same block and differ in `field` (the result code, the
+    /// result data, the fee or the block time), as the receipts of two transactions of one block
+    /// do.
+    #[error("the verified receipt passed in is not the answer's receipt: its {field} differs")]
+    InclusionNotOfAnswer {
+        /// Which field of the two receipts differs.
+        field: &'static str,
     },
 
     /// The wait result contradicts the committed ABCI code.

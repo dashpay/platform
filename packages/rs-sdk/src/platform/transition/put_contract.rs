@@ -5,19 +5,29 @@ use crate::{Error, Sdk};
 use crate::platform::transition::put_settings::PutSettings;
 use crate::platform::Fetch;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
+use dpp::data_contract::config::v3::DataContractConfigGettersV3;
 use dpp::data_contract::document_type::accessors::{DocumentTypeV0Getters, DocumentTypeV2Getters};
 use dpp::data_contract::document_type::validate_private_document_entry_size;
 use dpp::data_contract::DataContract;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::signer::Signer;
-use dpp::identity::{IdentityPublicKey, PartialIdentity};
+use dpp::identity::{IdentityPublicKey, PartialIdentity, SecurityLevel};
 use dpp::state_transition::data_contract_create_transition::methods::DataContractCreateTransitionMethodsV0;
 use dpp::state_transition::data_contract_create_transition::DataContractCreateTransition;
+use dpp::state_transition::proof_result::StateTransitionProofGuarantee;
 use dpp::state_transition::StateTransition;
 
-use super::broadcast::BroadcastStateTransition;
+use super::broadcast::TypedWaitResult;
+use super::fee_shares::fee_shares_requirement;
 use super::validation::ensure_valid_state_transition_structure;
 use super::waitable::Waitable;
+
+/// The security levels of the AUTHENTICATION keys that sign a data contract create.
+pub const CONTRACT_CREATE_SIGNING_LEVELS: [SecurityLevel; 2] =
+    [SecurityLevel::CRITICAL, SecurityLevel::HIGH];
+
+/// The security levels of the AUTHENTICATION keys that sign a data contract update.
+pub const CONTRACT_UPDATE_SIGNING_LEVELS: [SecurityLevel; 1] = [SecurityLevel::CRITICAL];
 
 /// Refuses `data_contract` when one of its private document types takes entries too small for
 /// its largest payload in the standard private document envelope, or has a property with no
@@ -92,13 +102,17 @@ impl<S: Signer<IdentityPublicKey>> PutContract<S> for DataContract {
         signer: &S,
         settings: Option<PutSettings>,
     ) -> Result<StateTransition, Error> {
-        let transition =
-            prepare_contract_state_transition(self, sdk, identity_public_key, signer, settings)
-                .await?;
-        transition.broadcast(sdk, settings).await?;
         // response is empty for a broadcast, result comes from the stream wait for state transition result
-
-        Ok(transition)
+        sdk.sign_and_broadcast(settings, || {
+            prepare_contract_state_transition(
+                self,
+                sdk,
+                identity_public_key.clone(),
+                signer,
+                settings,
+            )
+        })
+        .await
     }
 
     async fn put_to_platform_and_wait_for_response(
@@ -108,13 +122,55 @@ impl<S: Signer<IdentityPublicKey>> PutContract<S> for DataContract {
         signer: &S,
         settings: Option<PutSettings>,
     ) -> Result<DataContract, Error> {
-        let state_transition =
-            prepare_contract_state_transition(self, sdk, identity_public_key, signer, settings)
-                .await?;
+        self.put_to_platform_and_wait_for_response_with_wait_result(
+            sdk,
+            identity_public_key,
+            signer,
+            settings,
+        )
+        .await
+        .map(|waited| waited.value)
+    }
+}
 
-        state_transition
-            .broadcast_and_wait_for_affected_state(sdk, settings)
-            .await
+/// The [`PutContract`] write that returns the stored contract with what its wait established.
+#[async_trait::async_trait]
+pub trait PutContractWithWaitResult<S: Signer<IdentityPublicKey>>: PutContract<S> {
+    /// [`PutContract::put_to_platform_and_wait_for_response`] that returns the contract with the
+    /// guarantee, the owner's balance, the metadata, the receipt and the state before the
+    /// transition's block.
+    async fn put_to_platform_and_wait_for_response_with_wait_result(
+        &self,
+        sdk: &Sdk,
+        identity_public_key: IdentityPublicKey,
+        signer: &S,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<DataContract>, Error>;
+}
+
+#[async_trait::async_trait]
+impl<S: Signer<IdentityPublicKey>> PutContractWithWaitResult<S> for DataContract {
+    async fn put_to_platform_and_wait_for_response_with_wait_result(
+        &self,
+        sdk: &Sdk,
+        identity_public_key: IdentityPublicKey,
+        signer: &S,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<DataContract>, Error> {
+        sdk.sign_and_wait(
+            StateTransitionProofGuarantee::AffectedState,
+            settings,
+            || {
+                prepare_contract_state_transition(
+                    self,
+                    sdk,
+                    identity_public_key.clone(),
+                    signer,
+                    settings,
+                )
+            },
+        )
+        .await
     }
 }
 
@@ -127,6 +183,16 @@ async fn prepare_contract_state_transition<S: Signer<IdentityPublicKey>>(
     settings: Option<PutSettings>,
 ) -> Result<StateTransition, Error> {
     ensure_private_document_entries_fit(contract, None)?;
+    // A config that declares fee shares is taken by nodes from protocol version 16. An SDK
+    // seeded or pinned at that version builds one whatever the network runs, so the network
+    // is shown to run it before a nonce is taken and the contract is signed.
+    if contract.config().fee_shares().is_some() {
+        sdk.establish_protocol_requirement(
+            fee_shares_requirement(),
+            settings.map(|settings| settings.request_settings),
+        )
+        .await?;
+    }
 
     let key_id = identity_public_key.id();
 
@@ -162,8 +228,90 @@ async fn prepare_contract_state_transition<S: Signer<IdentityPublicKey>>(
 #[cfg(all(test, feature = "mocks"))]
 mod submission_tests {
     use super::*;
-    use crate::sdk::put_test_support::PutFixture;
+    use crate::platform::transition::broadcast::transition_protocol_requirement;
+    use crate::sdk::put_test_support::{
+        assert_answered_wait, assert_refused_with_receipt, entries_before, expect_executed,
+        expect_refused, verify_receipts_of_test_quorum, PutFixture, StateBefore,
+    };
     use dapi_grpc::tonic::Status;
+    use dpp::data_contract::accessors::v0::DataContractV0Setters;
+    use dpp::data_contract::config::fee_shares::v0::ContractFeeSharesV0;
+    use dpp::data_contract::config::fee_shares::{ContractFeeShareAllocation, ContractFeeShares};
+    use dpp::state_transition::proof_result::{
+        EntryState, StateEntry, StateKey, StateTransitionProofOutcome, StateTransitionProofResult,
+    };
+    use drive::drive::RootTree;
+    use std::sync::atomic::Ordering;
+
+    /// A contract whose config declares fee shares is taken by nodes from protocol version
+    /// 16. An SDK seeded at that version builds it whatever the network runs, so the network
+    /// is asked first: on a network a verified answer shows below 16 the create is refused
+    /// with the structured activation error, before a nonce is taken or anything is signed,
+    /// and it is signed once the network runs 16. A contract that declares none asks nothing.
+    #[tokio::test]
+    async fn should_show_the_network_runs_protocol_version_16_before_signing_a_fee_share_declaration(
+    ) {
+        let declaring = |fixture: &PutFixture| {
+            let mut contract = fixture.contract.clone();
+            let fee_shares = ContractFeeShares::V0(ContractFeeSharesV0 {
+                total: 1_000_000,
+                locked_until: None,
+                allocations: vec![ContractFeeShareAllocation {
+                    identity: contract.owner_id(),
+                    shares: 1_000_000,
+                    release: None,
+                }],
+            });
+            contract.set_config(contract.config().clone().with_fee_shares(Some(fee_shares)));
+            contract
+        };
+
+        let mut fixture = PutFixture::new().await;
+        fixture.sdk = fixture.sdk.with_protocol_gate_enforced();
+        fixture.sdk.mock_verified_protocol_version(15).unwrap();
+        let contract = declaring(&fixture);
+        let prepare = |contract: DataContract, fixture: PutFixture| async move {
+            let prepared = prepare_contract_state_transition(
+                &contract,
+                &fixture.sdk,
+                fixture.key.clone(),
+                &fixture.signer,
+                PutFixture::settings(),
+            )
+            .await;
+            (prepared, fixture)
+        };
+
+        let (refused, fixture) = prepare(contract.clone(), fixture).await;
+        let error = refused.expect_err("expected the declaration to be refused");
+        assert!(
+            matches!(
+                &error,
+                Error::ProtocolVersionNotActive {
+                    required: 16,
+                    network: 15,
+                    ..
+                }
+            ),
+            "{error:?}"
+        );
+        assert_eq!(fixture.signer.0.load(Ordering::SeqCst), 0);
+
+        // The same network takes a contract without fee shares.
+        let (plain, fixture) = prepare(fixture.contract.clone(), fixture).await;
+        plain.expect("expected a contract without fee shares to be signed");
+        assert_eq!(fixture.signer.0.load(Ordering::SeqCst), 1);
+
+        // Once the network runs protocol version 16 the declaration is signed, and the
+        // broadcast names the same requirement.
+        fixture.sdk.mock_verified_protocol_version(16).unwrap();
+        let (signed, _) = prepare(contract, fixture).await;
+        let signed = signed.expect("expected the declaration to be signed");
+        assert_eq!(
+            transition_protocol_requirement(&signed),
+            Some(fee_shares_requirement())
+        );
+    }
 
     #[tokio::test]
     async fn should_wait_for_original_signed_transition_after_ambiguous_submission() {
@@ -229,6 +377,158 @@ mod submission_tests {
             .await
             .map(|_| ());
         fixture.assert_calls(&requests, 0, result).await;
+    }
+
+    /// What the proof of the state before the create's block holds, as the reader reads a
+    /// contract create's keys: the contract's key under the contracts tree, which the reader
+    /// names `Other`, absent; and the owner's balance.
+    fn no_contract_before(contract: &DataContract) -> StateBefore {
+        StateBefore::with_owner_balance(StateTransitionProofResult::VerifiedStateEntries(vec![
+            StateEntry {
+                key: StateKey::Other {
+                    path: vec![vec![RootTree::DataContractDocuments as u8]],
+                    key: contract.id().to_vec(),
+                },
+                state: EntryState::Absent,
+            },
+        ]))
+    }
+
+    /// A fixture whose create of its contract is answered as a node that executed it answers
+    /// ([`expect_executed`]), carrying the state before the block when `with_state_before`.
+    async fn answered_create(with_state_before: bool) -> PutFixture {
+        let mut fixture = PutFixture::new().await;
+        let prepared = prepare_contract_state_transition(
+            &fixture.contract,
+            &fixture.sdk,
+            fixture.key.clone(),
+            &fixture.signer,
+            PutFixture::settings(),
+        )
+        .await
+        .expect("the create is prepared");
+        // A fresh nonce cache, so that the put prepares the same bytes again
+        fixture.sdk = PutFixture::new().await.sdk;
+        verify_receipts_of_test_quorum(&fixture.sdk);
+        expect_executed(
+            &mut fixture.sdk,
+            &prepared,
+            StateTransitionProofOutcome::affected_state(
+                StateTransitionProofResult::VerifiedDataContract(fixture.contract.clone()),
+            ),
+            with_state_before.then(|| no_contract_before(&fixture.contract)),
+        )
+        .await;
+        fixture
+    }
+
+    #[tokio::test]
+    async fn should_return_the_created_contract_with_the_state_before_its_block() {
+        let fixture = answered_create(true).await;
+        let waited = fixture
+            .contract
+            .put_to_platform_and_wait_for_response_with_wait_result(
+                &fixture.sdk,
+                fixture.key.clone(),
+                &fixture.signer,
+                PutFixture::settings(),
+            )
+            .await
+            .expect("the create is confirmed");
+        let fixture = answered_create(true).await;
+        let plain = fixture
+            .contract
+            .put_to_platform_and_wait_for_response(
+                &fixture.sdk,
+                fixture.key.clone(),
+                &fixture.signer,
+                PutFixture::settings(),
+            )
+            .await
+            .expect("the create is confirmed");
+
+        assert_eq!(waited.value, plain);
+        assert_eq!(waited.value, fixture.contract);
+        assert_answered_wait(&waited, Some(no_contract_before(&fixture.contract)));
+        // The contract's key, absent before the create's block, read through the typed result
+        assert!(
+            matches!(
+                entries_before(&waited),
+                [StateEntry {
+                    state: EntryState::Absent,
+                    ..
+                }]
+            ),
+            "{:?}",
+            entries_before(&waited)
+        );
+    }
+
+    #[tokio::test]
+    async fn should_report_no_state_before_the_block_of_a_contract_create_when_the_answer_has_none()
+    {
+        let fixture = answered_create(false).await;
+        let waited = fixture
+            .contract
+            .put_to_platform_and_wait_for_response_with_wait_result(
+                &fixture.sdk,
+                fixture.key.clone(),
+                &fixture.signer,
+                PutFixture::settings(),
+            )
+            .await
+            .expect("the create is confirmed");
+
+        assert_eq!(waited.value, fixture.contract);
+        assert_answered_wait(&waited, None);
+    }
+
+    /// A contract create is among the kinds whose paid refusal settles: both the plain put and
+    /// its `_with_wait_result` twin end with Platform's refusal, carrying the receipt of it, the
+    /// block and the fee it charged.
+    #[tokio::test]
+    async fn should_return_the_receipt_of_a_refused_contract_create_with_platforms_refusal() {
+        for with_wait_result in [true, false] {
+            let mut fixture = PutFixture::new().await;
+            let prepared = prepare_contract_state_transition(
+                &fixture.contract,
+                &fixture.sdk,
+                fixture.key.clone(),
+                &fixture.signer,
+                PutFixture::settings(),
+            )
+            .await
+            .expect("the create is prepared");
+            // A fresh nonce cache, so that the put prepares the same bytes again
+            fixture.sdk = PutFixture::new().await.sdk;
+            verify_receipts_of_test_quorum(&fixture.sdk);
+            expect_refused(&mut fixture.sdk, &prepared).await;
+            let contract = &fixture.contract;
+            let error = if with_wait_result {
+                contract
+                    .put_to_platform_and_wait_for_response_with_wait_result(
+                        &fixture.sdk,
+                        fixture.key.clone(),
+                        &fixture.signer,
+                        PutFixture::settings(),
+                    )
+                    .await
+                    .map(|_| ())
+            } else {
+                contract
+                    .put_to_platform_and_wait_for_response(
+                        &fixture.sdk,
+                        fixture.key.clone(),
+                        &fixture.signer,
+                        PutFixture::settings(),
+                    )
+                    .await
+                    .map(|_| ())
+            }
+            .expect_err("the create is refused in its block");
+
+            assert_refused_with_receipt(&error, true);
+        }
     }
 }
 

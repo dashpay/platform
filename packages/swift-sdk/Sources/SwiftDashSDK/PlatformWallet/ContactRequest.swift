@@ -18,6 +18,39 @@ public final class ContactRequest: @unchecked Sendable {
         contact_request_destroy(handle).discard()
     }
 
+    /// The requests of an array Rust filled, each owning its handle. The
+    /// caller frees the array, which leaves the handles alone.
+    static func owned(from array: ContactRequestHandleArray) -> [ContactRequest] {
+        guard let handles = array.handles, array.count > 0 else { return [] }
+        return UnsafeBufferPointer(start: handles, count: Int(array.count))
+            .map(ContactRequest.init(handle:))
+    }
+
+    /// Whether the request came through a key exchange (protocol version 16).
+    /// It gives no Core address, so Rust refuses a Core payment to its sender;
+    /// `ManagedIdentity.privateContact(contactId:)` gives the shielded address
+    /// it carries, if any.
+    public func cameThroughKeyExchange() throws -> Bool {
+        var throughKeyExchange = false
+        try contact_request_came_through_key_exchange(handle, &throughKeyExchange).check()
+        return throughKeyExchange
+    }
+
+    /// Whether the request carries the proof of a contact code of its own kind that
+    /// was valid when the request was sent. Bridges
+    /// `contact_request_has_contact_code_proof`.
+    ///
+    /// Read it of the request that a send from a scanned code returned. False then
+    /// means that the code holds a key for the other kind of request
+    /// (`ManagedPlatformWallet.contactCodeKind(_:)`), that it had expired, or that
+    /// the request had been sent before without one: its recipient sees an ordinary
+    /// request. A failed read says nothing about the send, which is over.
+    public func hasContactCodeProof() throws -> Bool {
+        var hasProof = false
+        try contact_request_has_contact_code_proof(handle, &hasProof).check()
+        return hasProof
+    }
+
     /// Create a new contact request
     public static func create(
         senderId: Identifier,

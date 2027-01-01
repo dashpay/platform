@@ -89,9 +89,15 @@ export interface CompositeSubQuery {
   where?: any[];
   /**
    * Ordering (documents only), same shape as a documents query's `orderBy`.
-   * Every component walks in the page's direction: leave the bound field
+   * From protocol version 16 the sub-query walks as it is ordered, and a
+   * bound field left unordered follows the page's `orderBy`. Before it,
+   * every component walks in the page's direction: leave the bound field
    * unordered and it inherits that direction; an ordering that disagrees
-   * with the page's direction is refused.
+   * with the page's direction is refused. That direction is not always the
+   * page's `orderBy`: a page with equality clauses only counts as ascending
+   * (unless its type is `indexOnly` and ordered by the index's terminal, which
+   * it then follows), and a page with an `in` or range clause as that clause's
+   * field is ordered.
    */
   orderBy?: any[];
   /**

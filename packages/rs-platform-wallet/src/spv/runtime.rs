@@ -1,11 +1,14 @@
 //! SPV client runtime — manages the DashSpvClient lifecycle.
 
+use crate::WalletResult;
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
+use arc_swap::ArcSwap;
 use futures::executor::block_on;
 use tokio::sync::{Notify, RwLock};
 use tokio::task::{JoinError, JoinHandle};
@@ -17,42 +20,33 @@ use dashcore::sml::masternode_list::MasternodeList;
 use dashcore::sml::masternode_list_entry::MasternodeListEntry;
 use dashcore::{PubkeyHash, QuorumHash, Transaction};
 
+use dash_spv::error::{MasternodeListResult, SpvError};
 use dash_spv::network::PeerNetworkManager;
 use dash_spv::{
-    BroadcastResult, ClientConfig, DashSpvClient, EventHandler, SyncProgress, SyncState,
+    BroadcastResult, ClientConfig, DashSpvClient, EventHandler, MasternodeListNotCurrentError,
+    SyncProgress,
 };
 
-use key_wallet_manager::WalletManager;
+use key_wallet_manager::{WalletId, WalletManager};
 
 use crate::broadcaster::BroadcastError;
 use crate::error::PlatformWalletError;
 use crate::events::PlatformEventManager;
-use crate::masternode::list::{CurrentMasternodeList, MasternodeListSummary};
+use crate::masternode::list::{CurrentMasternodeList, MasternodeListQuery, MasternodeListSummary};
 use crate::spv::peers::{classify_peers, PeerTracker, SpvPeerInfo};
+use crate::spv::scan_check::{SavedScan, ScanCheckFile, ScanCheckRecord};
 use crate::wallet::asset_lock::sync::locate::HeaderLookup;
-use crate::wallet::platform_wallet::PlatformWalletInfo;
+use crate::wallet::platform_wallet::{PlatformWallet, PlatformWalletInfo};
 
 type SpvClient = DashSpvClient<WalletManager<PlatformWalletInfo>, PeerNetworkManager>;
+
+/// The wallets a manager has published, as the manager shares them with its workers.
+type PublishedWallets = ArcSwap<BTreeMap<WalletId, Arc<PlatformWallet>>>;
 
 fn quorum_lookup_key(display_order: [u8; 32]) -> QuorumHash {
     let mut internal_order = display_order;
     internal_order.reverse();
     QuorumHash::from_byte_array(internal_order)
-}
-
-const MASTERNODE_LIST_TIP_LAG: u32 = 2;
-
-fn is_synced_to_tip(progress: &SyncProgress) -> bool {
-    progress
-        .headers()
-        .is_ok_and(|headers| headers.state() == SyncState::Synced)
-        && progress.masternodes().is_ok_and(|masternodes| {
-            masternodes.state() == SyncState::Synced
-                && masternodes
-                    .current_height()
-                    .saturating_add(MASTERNODE_LIST_TIP_LAG)
-                    >= masternodes.block_header_tip_height()
-        })
 }
 
 /// A quorum public key from the SPV masternode state, see
@@ -64,6 +58,69 @@ pub struct SpvQuorumPublicKey {
     /// dash-spv's verification status for the quorum. Never `Invalid`: the lookup skips invalid
     /// entries. Only `Verified` makes the key fit to verify Platform proofs.
     pub status: LLMQEntryVerificationStatus,
+}
+
+/// A quorum lookup, and the list check it was made under, on one client.
+#[cfg(feature = "spv-context")]
+#[derive(Debug)]
+pub(crate) struct CheckedQuorumKey {
+    pub(crate) tip_is_stale: bool,
+    pub(crate) key: WalletResult<[u8; 48]>,
+}
+
+fn parse_llmq_type(quorum_type: u32) -> WalletResult<LLMQType> {
+    match u8::try_from(quorum_type).map(LLMQType::from) {
+        Ok(LLMQType::LlmqtypeUnknown(_)) | Err(_) => Err(PlatformWalletError::InvalidParameter(
+            format!("quorum type {quorum_type} is not an LLMQ type"),
+        )),
+        Ok(llmq_type) => Ok(llmq_type),
+    }
+}
+
+async fn held_quorum(
+    client: &SpvClient,
+    llmq_type: LLMQType,
+    quorum_hash: [u8; 32],
+    height: u32,
+) -> WalletResult<SpvQuorumPublicKey> {
+    let qh = quorum_lookup_key(quorum_hash);
+
+    let quorum = client
+        .get_quorum_at_height(height, llmq_type, qh)
+        .await
+        .map_err(|error| match error {
+            SpvError::QuorumHistoryNotCovered(height) => {
+                PlatformWalletError::QuorumHistoryNotCovered(height)
+            }
+            other => PlatformWalletError::SpvError(other.to_string()),
+        })?;
+
+    Ok(SpvQuorumPublicKey {
+        public_key: *quorum.quorum_entry.quorum_public_key.as_ref(),
+        status: quorum.verified,
+    })
+}
+
+async fn verified_quorum_key(
+    client: &SpvClient,
+    llmq_type: LLMQType,
+    quorum_hash: [u8; 32],
+    height: u32,
+) -> WalletResult<[u8; 48]> {
+    let quorum = held_quorum(client, llmq_type, quorum_hash, height).await?;
+    let quorum_type = u32::from(u8::from(llmq_type));
+    match quorum.status {
+        LLMQEntryVerificationStatus::Verified => Ok(quorum.public_key),
+        LLMQEntryVerificationStatus::Invalid(error) => Err(PlatformWalletError::SpvError(format!(
+            "quorum {quorum_type}:{} is invalid: {error}",
+            hex::encode(quorum_hash)
+        ))),
+        status => Err(PlatformWalletError::QuorumNotVerified {
+            quorum_type,
+            quorum_hash,
+            status,
+        }),
+    }
 }
 
 const SPV_STOP_TIMEOUT: Duration = Duration::from_secs(15);
@@ -104,10 +161,28 @@ pub struct SpvRuntime {
     peer_tracker: Arc<PeerTracker>,
     run_sessions: AtomicU64,
     readiness_changed: Arc<Notify>,
+    /// The published wallets of the manager that owns this runtime, whose saved scan heights
+    /// [`check_saved_scan_heights`](Self::check_saved_scan_heights) checks. Unset for a runtime
+    /// built without a manager, which then checks nothing. Weak: each wallet holds this runtime
+    /// through its broadcaster, so a strong reference would keep the wallets, their persister
+    /// and the host's callbacks alive after the manager is gone.
+    published_wallets: OnceLock<Weak<PublishedWallets>>,
+    /// The scan check record of the started client's storage, for
+    /// [`check_saved_scan_heights`](Self::check_saved_scan_heights). `None` while no client is
+    /// started. Held by one check at a time: each adds the wallets it judged to the record.
+    scan_check: tokio::sync::Mutex<Option<ScanCheck>>,
+}
+
+/// The scan check record of the started client's storage, with what is needed to judge by it.
+struct ScanCheck {
+    /// The height no scan goes below, whatever a wallet's birth height.
+    sync_floor: u32,
+    file: ScanCheckFile,
+    record: ScanCheckRecord,
 }
 
 fn classify_spv_send_error(error: dash_spv::error::SpvError) -> BroadcastError {
-    use dash_spv::error::{NetworkError, SpvError};
+    use dash_spv::error::NetworkError;
 
     match error {
         SpvError::Network(NetworkError::NotConnected) => BroadcastError::Rejected {
@@ -138,30 +213,33 @@ impl SpvRuntime {
             peer_tracker: Arc::new(PeerTracker::new(Arc::clone(&readiness_changed))),
             run_sessions: AtomicU64::new(0),
             readiness_changed,
+            published_wallets: OnceLock::new(),
+            scan_check: tokio::sync::Mutex::new(None),
         }
+    }
+
+    /// The runtime checking the saved scan heights of `wallets`, the wallets its manager has
+    /// published. The manager keeps `wallets` alive; the runtime holds it weakly. See
+    /// [`check_saved_scan_heights`](Self::check_saved_scan_heights).
+    pub(crate) fn checking_scan_heights_of(self, wallets: &Arc<PublishedWallets>) -> Self {
+        let _ = self.published_wallets.set(Arc::downgrade(wallets));
+        self
     }
 
     /// Start SPV sync.
     ///
     /// Fails with [`PlatformWalletError::InvalidParameter`] for a `config`
     /// whose network is not the wallet manager's.
-    pub async fn start(&self, config: ClientConfig) -> Result<(), PlatformWalletError> {
+    pub async fn start(&self, config: ClientConfig) -> WalletResult<()> {
         self.ensure_startable(&config).await?;
         let shutdown = self.shutdown.lock().await;
-        self.start_locked(config, &shutdown).await
+        self.start_locked(config, &shutdown).await?;
+        // Under the lock, as in `start_and_spawn`.
+        self.check_saved_scan_heights().await;
+        Ok(())
     }
 
-    /// The checks a start runs before it queues for the `shutdown` lock: not
-    /// already running, nothing left unjoined by an earlier start or stop
-    /// (fail fast instead of queueing behind a stop that is still joining),
-    /// and a `config` for the wallet manager's network.
-    ///
-    /// The wallet manager's network is its SDK's, which the manager's SPV
-    /// quorum source serves keys for. A client of another network would sync
-    /// that chain, and its quorums would vouch for the SDK's proofs. Checked
-    /// last, so a start on a running client is refused before it could wait
-    /// for the wallet manager behind that client's sync.
-    async fn ensure_startable(&self, config: &ClientConfig) -> Result<(), PlatformWalletError> {
+    async fn ensure_startable(&self, config: &ClientConfig) -> WalletResult<()> {
         if self.client.read().await.is_some() {
             return Err(PlatformWalletError::SpvAlreadyRunning);
         }
@@ -202,11 +280,14 @@ impl SpvRuntime {
     /// built is stopped under the same lock and `Ok(false)` is returned, so no run loop ever runs
     /// for an unowned client. A stop that does not complete is logged, not returned: the caller has
     /// no owner left to retry it through.
+    ///
+    /// An owned client's saved scan heights are then checked, which stores through the persister
+    /// and can take a while. An owner released meanwhile ends the start the same way.
     pub async fn start_and_spawn<F>(
         self: &Arc<Self>,
         config: ClientConfig,
         publish: F,
-    ) -> Result<bool, PlatformWalletError>
+    ) -> WalletResult<bool>
     where
         F: FnOnce() -> bool + Send,
     {
@@ -218,20 +299,36 @@ impl SpvRuntime {
         self.start_locked(config, &shutdown).await?;
 
         if !publish() {
-            if let Err(error) = self
-                .stop_locked(&mut shutdown, |client| async move { client.stop().await })
-                .await
-            {
-                tracing::warn!(
-                    %error,
-                    "orphaned SPV client stop failed: its owner was destroyed during the start"
-                );
-            }
+            self.stop_orphaned_client(&mut shutdown).await;
             return Ok(false);
         }
 
+        // Still under the lock, and only for a client that has an owner: a stop, and with it the
+        // owner's teardown, waits until whatever this stores is stored. Before the run loop, so
+        // the scan starts from the rewound heights.
+        self.check_saved_scan_heights().await;
+        // The check waits on the host's store, and the owner may have gone meanwhile.
+        if self.owner_released() {
+            self.stop_orphaned_client(&mut shutdown).await;
+            return Ok(false);
+        }
         self.spawn_run_loop_locked();
         Ok(true)
+    }
+
+    /// Stop the client a start built for an owner that was destroyed during the start. A stop
+    /// that does not complete is logged, not returned: the caller has no owner left to retry it
+    /// through.
+    async fn stop_orphaned_client(&self, shutdown: &mut Shutdown) {
+        if let Err(error) = self
+            .stop_locked(shutdown, |client| async move { client.stop().await })
+            .await
+        {
+            tracing::warn!(
+                %error,
+                "orphaned SPV client stop failed: its owner was destroyed during the start"
+            );
+        }
     }
 
     /// Record that the object owning this runtime is going away, before its teardown stops SPV. A
@@ -246,14 +343,7 @@ impl SpvRuntime {
         self.owner_released.load(Ordering::SeqCst)
     }
 
-    /// The construction half of [`start`](Self::start): the caller holds the
-    /// `shutdown` lock, which is what keeps a concurrent stop out until the
-    /// client is in place.
-    async fn start_locked(
-        &self,
-        config: ClientConfig,
-        shutdown: &Shutdown,
-    ) -> Result<(), PlatformWalletError> {
+    async fn start_locked(&self, config: ClientConfig, shutdown: &Shutdown) -> WalletResult<()> {
         {
             let running = self.client.read().await;
             if running.is_some() {
@@ -286,6 +376,18 @@ impl SpvRuntime {
         .await
         .map_err(|e| PlatformWalletError::SpvError(e.to_string()))?;
 
+        // Before the run loop exists, and so before it can replace the filters.
+        let mut scan_check = self.scan_check.lock().await;
+        *scan_check = self
+            .scan_check_record(&spv_client, &retained_config)
+            .await
+            .map(|(file, record)| ScanCheck {
+                sync_floor: retained_config.sync_floor(),
+                file,
+                record,
+            });
+        drop(scan_check);
+
         let mut client = self.client.write().await;
         *client = Some(spv_client);
         *self.last_config.write().await = Some(retained_config);
@@ -296,6 +398,151 @@ impl SpvRuntime {
         Ok(())
     }
 
+    /// The scan check record of `client`'s storage. A storage this version has not started a
+    /// client on gets its record here, from the filters it holds now. `None` for a runtime that
+    /// checks no wallets, and for a storage path with no place beside it for the record.
+    ///
+    /// Also `None`, with the file left as it is, when the record cannot be read or a new one
+    /// cannot be written. The record is the only place the height the filters began at is kept,
+    /// and the filters may have been replaced since: judging by them now could pass a wallet as
+    /// whole that the record would have rewound. Nothing is checked in this run, and the next
+    /// start reads the record again.
+    async fn scan_check_record(
+        &self,
+        client: &SpvClient,
+        config: &ClientConfig,
+    ) -> Option<(ScanCheckFile, ScanCheckRecord)> {
+        self.published_wallets.get()?;
+        let file = ScanCheckFile::beside(&config.storage_path)?;
+        match file.load().await {
+            Ok(Some(record)) => return Some((file, record)),
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    "the scan check record could not be read; no saved scan height is checked \
+                     until it can"
+                );
+                return None;
+            }
+        }
+        let record = ScanCheckRecord {
+            filters_start: client.stored_filters_start_height().await,
+            ..ScanCheckRecord::default()
+        };
+        if let Err(error) = file.store(&record).await {
+            tracing::warn!(
+                %error,
+                "the scan check record could not be written; no saved scan height is checked \
+                 until it can"
+            );
+            return None;
+        }
+        Some((file, record))
+    }
+
+    /// Rewind the Core scan of every published wallet that is saved as scanned over blocks no
+    /// filter scan reached, once per wallet. `scan_check` explains what is judged, by what, and
+    /// why only once.
+    ///
+    /// Runs when a client has started and when a wallet has been published, whichever comes last
+    /// for the wallet. A start runs it under the shutdown lock, before the run loop, so a stop
+    /// waits for what it stores; a load or a registration runs it as one of its own steps. A
+    /// client that is already scanning takes a rewind up on its next filter tick. While no client
+    /// is started there is no record to judge by, and nothing is done: a stop ends the checks,
+    /// after waiting for one that is running.
+    ///
+    /// Only the Core scan is rewound, as [`resync_wallet`] does for that part: transactions,
+    /// coins, keys, contacts and pending payments stay, and the scan matches the blocks again.
+    /// The rewound height is on disk before the scan is rewound in memory and before the wallet
+    /// is recorded as checked, and a rewound wallet no longer looks skipped, so a process that
+    /// ends between the steps rewinds nothing twice. A wallet whose rewind could not be stored
+    /// keeps its scan height, is not recorded, and is checked again. No scan is rewound while
+    /// the record cannot be written.
+    ///
+    /// Never fails: a wallet that cannot be checked now is checked at the next start.
+    ///
+    /// [`resync_wallet`]: crate::manager::PlatformWalletManager::resync_wallet
+    pub(crate) async fn check_saved_scan_heights(&self) {
+        let Some(published) = self.published_wallets.get().and_then(Weak::upgrade) else {
+            return;
+        };
+        let mut scan_check = self.scan_check.lock().await;
+        let Some(scan_check) = scan_check.as_mut() else {
+            return;
+        };
+        let filters_start = scan_check.record.filters_start;
+        // No filter was stored before this version scanned: there is nothing to judge by, ever.
+        if filters_start.is_none() {
+            return;
+        }
+        let mut newly_checked = false;
+        let mut record_is_writable = false;
+        for (wallet_id, wallet) in published.load_full().iter() {
+            if scan_check.record.checked.contains(wallet_id) {
+                continue;
+            }
+            let verdict = match wallet
+                .saved_scan(filters_start, scan_check.sync_floor)
+                .await
+            {
+                Ok(SavedScan::Skipped) => {
+                    // A wallet is rewound only once it can be listed. Unlisted, it would be
+                    // rewound again at a later start, when its scan is back within the filters.
+                    if !record_is_writable {
+                        if let Err(error) = scan_check.file.store(&scan_check.record).await {
+                            tracing::warn!(
+                                %error,
+                                "the scan check record cannot be written; no Core scan is \
+                                 rewound until it can"
+                            );
+                            break;
+                        }
+                        record_is_writable = true;
+                    }
+                    wallet
+                        .rewind_core_scan_if_blocks_were_skipped(
+                            filters_start,
+                            scan_check.sync_floor,
+                        )
+                        .await
+                }
+                judged => judged,
+            };
+            match verdict {
+                Ok(verdict @ (SavedScan::Whole | SavedScan::Skipped)) => {
+                    if verdict == SavedScan::Skipped {
+                        tracing::warn!(
+                            wallet_id = %hex::encode(wallet_id),
+                            ?filters_start,
+                            "the wallet was saved as scanned, but the stored filters began \
+                             above its birth height; its Core scan starts over from there"
+                        );
+                    }
+                    scan_check.record.checked.insert(*wallet_id);
+                    newly_checked = true;
+                }
+                // Not recorded: a start with a lower sync floor judges it again.
+                Ok(SavedScan::SkippedBelowSyncFloor) => {}
+                Err(error) => tracing::warn!(
+                    wallet_id = %hex::encode(wallet_id),
+                    %error,
+                    "the wallet's saved scan height could not be checked; it is checked again \
+                     at the next SPV start or wallet load"
+                ),
+            }
+        }
+        if newly_checked {
+            if let Err(error) = scan_check.file.store(&scan_check.record).await {
+                tracing::warn!(
+                    %error,
+                    "the scan check record could not be written; its wallets are checked again \
+                     at the next SPV start"
+                );
+            }
+        }
+    }
+
     /// Identifies the current run of the client: it changes on every successful
     /// [`start`](Self::start), so two reads that return the same value saw no stop and restart
     /// between them, however quickly a host cycled the client. 0 before the first start.
@@ -303,8 +550,7 @@ impl SpvRuntime {
         self.run_sessions.load(Ordering::Relaxed)
     }
 
-    /// Refuse restart until all previous startup and shutdown work is joined.
-    fn ensure_no_live_run_loop(&self) -> Result<(), PlatformWalletError> {
+    fn ensure_no_live_run_loop(&self) -> WalletResult<()> {
         let shutdown = self.shutdown.try_lock().map_err(|_| {
             PlatformWalletError::SpvError(
                 "an SPV start or stop is still in progress; wait for it before starting SPV"
@@ -314,9 +560,7 @@ impl SpvRuntime {
         self.ensure_joined(&shutdown)
     }
 
-    /// Check that nothing is left to join. Takes the locked `shutdown` state:
-    /// `task` only changes under that lock, so the answer cannot go stale.
-    fn ensure_joined(&self, shutdown: &Shutdown) -> Result<(), PlatformWalletError> {
+    fn ensure_joined(&self, shutdown: &Shutdown) -> WalletResult<()> {
         match shutdown {
             Shutdown::Idle => {}
             Shutdown::Running(_) => {
@@ -348,16 +592,13 @@ impl SpvRuntime {
         self.client.try_read().map(|c| c.is_some()).unwrap_or(false)
     }
 
-    /// Whether sync is running and dash-spv's current progress reports both
-    /// header and masternode-list synchronization complete, with the newest
-    /// masternode list at the header tip or just behind it.
-    pub async fn is_ready(&self) -> bool {
-        if !self.is_running() {
-            return false;
-        }
-        self.sync_progress()
-            .await
-            .is_some_and(|progress| is_synced_to_tip(&progress))
+    /// Check whether dash-spv's newest masternode list is current without copying it.
+    pub async fn check_masternode_list(&self) -> MasternodeListResult<()> {
+        let client_guard = self.client.read().await;
+        let client = client_guard
+            .as_ref()
+            .ok_or(MasternodeListNotCurrentError::NotRunning)?;
+        client.check_masternode_list().await
     }
 
     /// Whether SPV sync is running or starting. `false` once background sync has failed, although
@@ -425,6 +666,67 @@ impl SpvRuntime {
             .map_err(classify_spv_send_error)
     }
 
+    /// Check the list and read the key from one client while a stop waits.
+    /// Only a stale tip permits a lookup after the check refuses, so the
+    /// provider can decide whether to use keys already held.
+    #[cfg(feature = "spv-context")]
+    pub(crate) async fn checked_quorum_public_key(
+        &self,
+        quorum_type: u32,
+        quorum_hash: [u8; 32],
+        height: u32,
+    ) -> Result<CheckedQuorumKey, MasternodeListNotCurrentError> {
+        self.checked_quorum_public_key_with(
+            quorum_type,
+            quorum_hash,
+            height,
+            async |client: &SpvClient| client.check_masternode_list().await,
+        )
+        .await
+    }
+
+    #[cfg(feature = "spv-context")]
+    async fn checked_quorum_public_key_with<F>(
+        &self,
+        quorum_type: u32,
+        quorum_hash: [u8; 32],
+        height: u32,
+        check: F,
+    ) -> Result<CheckedQuorumKey, MasternodeListNotCurrentError>
+    where
+        F: AsyncFnOnce(&SpvClient) -> MasternodeListResult<()>,
+    {
+        let client_guard = self.client.read().await;
+        let client = client_guard
+            .as_ref()
+            .ok_or(MasternodeListNotCurrentError::NotRunning)?;
+        let tip_is_stale = match check(client).await {
+            Ok(()) => false,
+            Err(MasternodeListNotCurrentError::TipStale { .. }) => true,
+            Err(reason) => return Err(reason),
+        };
+        // A queued stop blocks new readers, so re-entering the runtime's
+        // client lock while holding this guard would deadlock.
+        let mut key = match parse_llmq_type(quorum_type) {
+            Ok(kind) => verified_quorum_key(client, kind, quorum_hash, height).await,
+            Err(error) => Err(error),
+        };
+        // Sync can fail after the check. Only the client that answered can
+        // tell us whether its miss still counts.
+        if let Err(error) = &key {
+            if !client.is_running() {
+                tracing::debug!(
+                    quorum_type,
+                    height,
+                    %error,
+                    "SPV client stopped after a failed quorum lookup"
+                );
+                key = Err(MasternodeListNotCurrentError::NotRunning.into());
+            }
+        }
+        Ok(CheckedQuorumKey { tip_is_stale, key })
+    }
+
     /// Look up the public key of a quorum dash-spv verified, for Platform
     /// proof verification.
     pub async fn get_quorum_public_key(
@@ -432,24 +734,14 @@ impl SpvRuntime {
         quorum_type: u32,
         quorum_hash: [u8; 32],
         height: u32,
-    ) -> Result<[u8; 48], PlatformWalletError> {
-        let quorum = self
-            .get_quorum_public_key_with_status(quorum_type, quorum_hash, height)
-            .await?;
-        match quorum.status {
-            LLMQEntryVerificationStatus::Verified => Ok(quorum.public_key),
-            LLMQEntryVerificationStatus::Invalid(error) => {
-                Err(PlatformWalletError::SpvError(format!(
-                    "quorum {quorum_type}:{} is invalid: {error}",
-                    hex::encode(quorum_hash)
-                )))
-            }
-            status => Err(PlatformWalletError::QuorumNotVerified {
-                quorum_type,
-                quorum_hash,
-                status,
-            }),
-        }
+    ) -> WalletResult<[u8; 48]> {
+        let llmq_type = parse_llmq_type(quorum_type)?;
+        let client_guard = self.client.read().await;
+        let client = client_guard.as_ref().ok_or(PlatformWalletError::SpvError(
+            "SPV Client not started".to_string(),
+        ))?;
+
+        verified_quorum_key(client, llmq_type, quorum_hash, height).await
     }
 
     /// Look up a quorum public key via the SPV masternode state, with
@@ -464,36 +756,17 @@ impl SpvRuntime {
         quorum_type: u32,
         quorum_hash: [u8; 32],
         height: u32,
-    ) -> Result<SpvQuorumPublicKey, PlatformWalletError> {
-        let llmq_type = match u8::try_from(quorum_type).map(LLMQType::from) {
-            Ok(LLMQType::LlmqtypeUnknown(_)) | Err(_) => {
-                return Err(PlatformWalletError::InvalidParameter(format!(
-                    "quorum type {quorum_type} is not an LLMQ type"
-                )));
-            }
-            Ok(llmq_type) => llmq_type,
-        };
-
+    ) -> WalletResult<SpvQuorumPublicKey> {
+        let llmq_type = parse_llmq_type(quorum_type)?;
         let client_guard = self.client.read().await;
         let client = client_guard.as_ref().ok_or(PlatformWalletError::SpvError(
             "SPV Client not started".to_string(),
         ))?;
 
-        let qh = quorum_lookup_key(quorum_hash);
-
-        let quorum = client
-            .get_quorum_at_height(height, llmq_type, qh)
-            .await
-            .map_err(|e| PlatformWalletError::SpvError(e.to_string()))?;
-
-        Ok(SpvQuorumPublicKey {
-            public_key: *quorum.quorum_entry.quorum_public_key.as_ref(),
-            status: quorum.verified,
-        })
+        held_quorum(client, llmq_type, quorum_hash, height).await
     }
 
-    /// Start upstream's background sync while retaining its client for queries and stop.
-    async fn run(&self) -> Result<(), PlatformWalletError> {
+    async fn run(&self) -> WalletResult<()> {
         let client_guard = self.client.read().await;
         let client = client_guard
             .as_ref()
@@ -511,10 +784,7 @@ impl SpvRuntime {
         self.finish_startup(result).await
     }
 
-    async fn finish_startup(
-        &self,
-        result: Result<(), PlatformWalletError>,
-    ) -> Result<(), PlatformWalletError> {
+    async fn finish_startup(&self, result: WalletResult<()>) -> WalletResult<()> {
         if result.is_err() {
             let client = self.client.write().await.take();
             if let Some(client) = client {
@@ -534,12 +804,12 @@ impl SpvRuntime {
     /// # Errors
     ///
     /// See the lifecycle on [`SpvRuntime`].
-    pub async fn stop(&self) -> Result<(), PlatformWalletError> {
+    pub async fn stop(&self) -> WalletResult<()> {
         self.stop_with(|client| async move { client.stop().await })
             .await
     }
 
-    async fn stop_with<F, Fut>(&self, stop_client: F) -> Result<(), PlatformWalletError>
+    async fn stop_with<F, Fut>(&self, stop_client: F) -> WalletResult<()>
     where
         F: FnOnce(SpvClient) -> Fut + Send + 'static,
         Fut: Future<Output = ()> + Send + 'static,
@@ -548,16 +818,15 @@ impl SpvRuntime {
         self.stop_locked(&mut shutdown, stop_client).await
     }
 
-    /// Run or rejoin teardown. The caller holds the `shutdown` lock.
-    async fn stop_locked<F, Fut>(
-        &self,
-        shutdown: &mut Shutdown,
-        stop_client: F,
-    ) -> Result<(), PlatformWalletError>
+    async fn stop_locked<F, Fut>(&self, shutdown: &mut Shutdown, stop_client: F) -> WalletResult<()>
     where
         F: FnOnce(SpvClient) -> Fut + Send + 'static,
         Fut: Future<Output = ()> + Send + 'static,
     {
+        // Waits for a check a wallet load or registration is running, and ends the checks until
+        // the next start: a stopped client's storage may be cleared, or opened by another owner.
+        *self.scan_check.lock().await = None;
+
         if matches!(*shutdown, Shutdown::Idle) {
             let client = self.client.write().await.take();
             let startup = self.task_slot().take();
@@ -645,148 +914,76 @@ impl SpvRuntime {
     /// internal/wire byte order (matching a registration txid), mapping to each entry's `is_valid`
     /// flag — the authoritative input for masternode status (Active / Inactive / Retired).
     ///
-    /// Returns `None` when the DML isn't available (the SPV client isn't running, its
-    /// masternode-list engine isn't initialized, or the list hasn't synced yet), so the caller
-    /// renders "Unknown" and keeps any previously persisted status. Blocking: acquires the client +
-    /// engine `tokio::RwLock`s via `blocking_read`, so it must run off the async runtime (FFI
-    /// blocking thread), mirroring the other `*_blocking` accessors.
+    /// Returns `None` if SPV cannot supply a current list, so the caller reports Unknown
+    /// and keeps any previously persisted status. Call outside the async runtime.
     pub fn masternode_validity_snapshot_blocking(
         &self,
     ) -> Option<std::collections::HashMap<[u8; 32], bool>> {
-        let list = {
-            let client_guard = self.client.blocking_read();
-            client_guard.as_ref()?.latest_masternode_list_blocking()?
-        };
-
-        let mut map = std::collections::HashMap::with_capacity(list.masternodes.len());
-        for qualified in list.masternodes.values() {
-            let entry = &qualified.masternode_list_entry;
-            let mut pro_tx = [0u8; 32];
-            pro_tx.copy_from_slice(entry.pro_reg_tx_hash.as_ref());
-            map.insert(pro_tx, entry.is_valid);
-        }
-        Some(map)
-    }
-
-    /// The proTxHashes of every masternode in the current-tip deterministic masternode list whose
-    /// voting key hash matches `voting_key_id` (the 20-byte hash160 of a voting public key).
-    ///
-    /// Each proTxHash is returned in internal byte order — the same `pro_reg_tx_hash.as_ref()`
-    /// convention as [`Self::masternode_validity_snapshot_blocking`]. Returns an empty vec when the
-    /// DML isn't available (SPV client not running, engine not initialized, or the masternode list
-    /// hasn't synced yet). Blocking: acquires the client + engine `tokio::RwLock`s via
-    /// `blocking_read`, so it must run off the async runtime (FFI blocking thread), mirroring the
-    /// other `*_blocking` accessors.
-    pub fn masternodes_by_voting_key_blocking(&self, voting_key_id: &PubkeyHash) -> Vec<[u8; 32]> {
-        let list = {
-            let client_guard = self.client.blocking_read();
-            let Some(client) = client_guard.as_ref() else {
-                return Vec::new();
-            };
-            let Some(list) = client.latest_masternode_list_blocking() else {
-                return Vec::new();
-            };
-            list
-        };
-
-        masternodes_by_voting_key(&list, voting_key_id)
-    }
-
-    /// Snapshot of the current-tip deterministic masternode list as typed
-    /// summaries.
-    pub async fn masternode_list_summaries(&self) -> Option<Vec<MasternodeListSummary>> {
-        let list = {
-            let client_guard = self.client.read().await;
-            client_guard.as_ref()?.latest_masternode_list().await?
-        };
-        Some(MasternodeListSummary::all_from_list(&list))
-    }
-
-    pub(crate) async fn masternode_list_entries(&self) -> Option<Vec<MasternodeListEntry>> {
-        let list = {
-            let client_guard = self.client.read().await;
-            client_guard.as_ref()?.latest_masternode_list().await?
-        };
+        let summaries = self.current_masternode_list_summaries_blocking().ok()?;
         Some(
-            list.masternodes
-                .values()
-                .map(|qualified| qualified.masternode_list_entry.clone())
+            summaries
+                .iter()
+                .map(|summary| (summary.pro_tx_hash, summary.is_valid))
                 .collect(),
         )
     }
 
-    /// [`Self::masternode_list_summaries`], but only while the list follows
-    /// the chain ([`Self::is_ready`]). The plain read also returns a list
-    /// restored from disk while sync is still catching up, and a transaction
-    /// that restates an entry's fields must not copy them from such a list.
-    pub(crate) async fn current_masternode_list_summaries(
+    /// The proTxHashes of every masternode in the accepted local deterministic masternode list
+    /// whose voting key hash matches `voting_key_id` (the 20-byte hash160 of a voting public key).
+    ///
+    /// Each proTxHash is returned in internal byte order — the same convention as
+    /// [`Self::masternode_validity_snapshot_blocking`]. Fails with
+    /// [`PlatformWalletError::MasternodeListUnavailable`] if SPV cannot supply a current list,
+    /// including when the list lags too far behind the header tip or the tip time is out of
+    /// range. An empty result means no entry on the accepted local list votes with the key.
+    /// Call outside the async runtime.
+    pub fn masternodes_by_voting_key_blocking(
         &self,
-    ) -> Option<Vec<MasternodeListSummary>> {
-        self.current_masternode_list()
-            .await
-            .ok()
-            .map(|list| list.summaries)
+        voting_key_id: &PubkeyHash,
+    ) -> WalletResult<Vec<[u8; 32]>> {
+        self.current_masternode_list_summaries_blocking()
+            .map(|summaries| masternodes_by_voting_key(&summaries, voting_key_id))
     }
 
     pub(crate) fn current_masternode_list_summaries_blocking(
         &self,
-    ) -> Result<Vec<MasternodeListSummary>, PlatformWalletError> {
+    ) -> WalletResult<Vec<MasternodeListSummary>> {
         block_on(self.current_masternode_list()).map(|list| list.summaries)
     }
 
-    /// The masternode list with its height, only while it follows the chain
-    /// ([`Self::is_ready`]). Fails with
-    /// [`PlatformWalletError::MasternodeListUnavailable`] otherwise, or when
-    /// SPV restarted during the read.
-    ///
-    /// Readiness is checked when the call starts. If the tip moves on while
-    /// the read is pending, the list returned can already lag behind it; the
-    /// returned height shows by how much.
-    pub async fn current_masternode_list(
-        &self,
-    ) -> Result<CurrentMasternodeList, PlatformWalletError> {
-        // TODO: read the list from dash-spv once it returns it only while following the chain (rust-dashcore follow-up).
-        self.while_following_the_chain(async {
-            let list = {
-                let client_guard = self.client.read().await;
-                client_guard.as_ref()?.latest_masternode_list().await?
-            };
-            Some(CurrentMasternodeList::from_list(&list))
-        })
-        .await
-        .ok_or(PlatformWalletError::MasternodeListUnavailable)
+    /// Read a list accepted by dash-spv's freshness checks, preserving any refusal reason.
+    pub(crate) async fn read_current_list(&self) -> MasternodeListResult<MasternodeList> {
+        let client_guard = self.client.read().await;
+        let read = match client_guard.as_ref() {
+            Some(client) => client.current_masternode_list().await,
+            None => Err(MasternodeListNotCurrentError::NotRunning),
+        };
+        read.inspect_err(|reason| tracing::debug!(%reason, "masternode list refused"))
     }
 
-    pub(crate) async fn current_masternode_list_entries(&self) -> Option<Vec<MasternodeListEntry>> {
-        self.while_following_the_chain(self.masternode_list_entries())
-            .await
+    /// The list and its height when [`Self::check_masternode_list`] passes at read time.
+    /// Otherwise returns [`PlatformWalletError::MasternodeListUnavailable`].
+    pub async fn current_masternode_list(&self) -> WalletResult<CurrentMasternodeList> {
+        Ok(CurrentMasternodeList::from_list(
+            &self.read_current_list().await?,
+        ))
     }
 
-    async fn while_following_the_chain<T>(
+    pub(crate) async fn current_masternode_list_entries(
         &self,
-        read: impl Future<Output = Option<T>>,
-    ) -> Option<T> {
-        let session = self.run_session();
-        if !self.is_ready().await {
-            return None;
-        }
-        let value = read.await?;
-        (self.run_session() == session).then_some(value)
+    ) -> WalletResult<Vec<MasternodeListEntry>> {
+        Ok(self
+            .read_current_list()
+            .await?
+            .masternodes
+            .values()
+            .map(|qualified| qualified.masternode_list_entry.clone())
+            .collect())
     }
 
     pub(crate) async fn latest_coinbase(&self) -> Option<CoinbasePayload> {
         let client_guard = self.client.read().await;
         client_guard.as_ref()?.latest_coinbase().await
-    }
-
-    /// Blocking twin of [`Self::masternode_list_summaries`] for FFI threads
-    /// (`blocking_read`; never call from the async runtime).
-    pub fn masternode_list_summaries_blocking(&self) -> Option<Vec<MasternodeListSummary>> {
-        let list = {
-            let client_guard = self.client.blocking_read();
-            client_guard.as_ref()?.latest_masternode_list_blocking()?
-        };
-        Some(MasternodeListSummary::all_from_list(&list))
     }
 
     /// Get the current sync progress.
@@ -821,15 +1018,20 @@ impl SpvRuntime {
 
     /// Clear all persisted SPV storage (headers, filters, state).
     ///
-    /// A running client is stopped first, as by [`Self::stop`], and stays
-    /// stopped: start SPV again to resync. Nothing is cleared unless that
-    /// stop completes.
-    pub async fn clear_storage(&self) -> Result<(), PlatformWalletError> {
+    /// The wallets keep their scan heights. The next start anchors a new chain
+    /// at the checkpoint at or below its `start_from_height`, or without one
+    /// at or below the lowest birth height of the wallets raised to the
+    /// network's HD-wallet sync floor (mainnet's HD activation height, 0 on
+    /// the other networks). It syncs headers, filter headers and the
+    /// masternode list again from there; no filter below the wallets' scan
+    /// heights is scanned again. The scan check record beside the storage
+    /// directory stays, so no wallet is judged by the filters stored next.
+    pub async fn clear_storage(&self) -> WalletResult<()> {
         self.clear_storage_with(|client| async move { client.stop().await })
             .await
     }
 
-    async fn clear_storage_with<F, Fut>(&self, stop_client: F) -> Result<(), PlatformWalletError>
+    async fn clear_storage_with<F, Fut>(&self, stop_client: F) -> WalletResult<()>
     where
         F: FnOnce(SpvClient) -> Fut + Send + 'static,
         Fut: Future<Output = ()> + Send + 'static,
@@ -863,7 +1065,7 @@ impl SpvRuntime {
     /// Update the running SPV client's configuration.
     ///
     /// The network cannot be changed on a running client.
-    pub async fn update_config(&self, config: ClientConfig) -> Result<(), PlatformWalletError> {
+    pub async fn update_config(&self, config: ClientConfig) -> WalletResult<()> {
         let client_guard = self.client.read().await;
         let client = client_guard.as_ref().ok_or(PlatformWalletError::SpvError(
             "SPV Client not started".to_string(),
@@ -876,15 +1078,15 @@ impl SpvRuntime {
     }
 }
 
-fn masternodes_by_voting_key(list: &MasternodeList, voting_key_id: &PubkeyHash) -> Vec<[u8; 32]> {
-    list.masternodes
-        .values()
-        .filter(|qualified| qualified.masternode_list_entry.key_id_voting == *voting_key_id)
-        .map(|qualified| {
-            let mut out = [0u8; 32];
-            out.copy_from_slice(qualified.masternode_list_entry.pro_reg_tx_hash.as_ref());
-            out
-        })
+fn masternodes_by_voting_key(
+    summaries: &[MasternodeListSummary],
+    voting_key_id: &PubkeyHash,
+) -> Vec<[u8; 32]> {
+    let query = MasternodeListQuery::VotingKeyId(voting_key_id.to_byte_array());
+    summaries
+        .iter()
+        .filter(|summary| query.matches(summary))
+        .map(|summary| summary.pro_tx_hash)
         .collect()
 }
 
@@ -897,15 +1099,18 @@ mod masternodes_by_voting_key_tests {
     use dashcore::{BlockHash, ProTxHash, PubkeyHash};
     use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 
-    use super::{masternodes_by_voting_key, MasternodeList};
+    use super::{masternodes_by_voting_key, MasternodeList, MasternodeListSummary};
 
-    fn list_from(entries: Vec<(u8, [u8; 20])>) -> MasternodeList {
+    /// Asymmetric, so a reversed or truncated hash cannot pass for it.
+    fn pro_tx_hash(seed: u8) -> [u8; 32] {
+        std::array::from_fn(|i| if i == 0 { seed } else { i as u8 })
+    }
+
+    fn list_from(entries: Vec<(u8, [u8; 20])>) -> Vec<MasternodeListSummary> {
         let masternodes: dashcore::sml::masternode_list::MasternodeMap = entries
             .into_iter()
             .map(|(seed, voting_key_id)| {
-                let mut hash_bytes = [0u8; 32];
-                hash_bytes[0] = seed;
-                let pro_tx_hash = ProTxHash::from_byte_array(hash_bytes);
+                let pro_tx_hash = ProTxHash::from_byte_array(pro_tx_hash(seed));
                 let entry = MasternodeListEntry {
                     version: 1,
                     pro_reg_tx_hash: pro_tx_hash,
@@ -922,13 +1127,15 @@ mod masternodes_by_voting_key_tests {
                 (pro_tx_hash, std::sync::Arc::new(entry.into()))
             })
             .collect();
-        MasternodeList::build(
-            masternodes,
-            std::collections::BTreeMap::new(),
-            BlockHash::from_byte_array([0u8; 32]),
-            0,
+        MasternodeListSummary::all_from_list(
+            &MasternodeList::build(
+                masternodes,
+                std::collections::BTreeMap::new(),
+                BlockHash::from_byte_array([0u8; 32]),
+                0,
+            )
+            .build(),
         )
-        .build()
     }
 
     #[test]
@@ -939,7 +1146,7 @@ mod masternodes_by_voting_key_tests {
 
         let mut matched = masternodes_by_voting_key(&list, &PubkeyHash::from_byte_array(key_a));
         matched.sort_by_key(|hash| hash[0]);
-        assert_eq!(matched.len(), 2, "both key-A masternodes must be returned");
+        assert_eq!(matched.len(), 2);
         assert_eq!(matched[0][0], 1);
         assert_eq!(matched[1][0], 3);
     }
@@ -955,15 +1162,35 @@ mod masternodes_by_voting_key_tests {
         assert_eq!(matched[0][0], 2);
     }
 
+    /// Every byte of the key counts, in order: a near match differing only in
+    /// its last byte and the reversed key are other keys. Matches come back as
+    /// whole hashes, in the list's order.
+    #[test]
+    fn should_match_the_whole_voting_key_in_order_and_return_whole_hashes_in_list_order() {
+        let key: [u8; 20] = std::array::from_fn(|i| i as u8 + 1);
+        let mut near = key;
+        near[19] ^= 0xFF;
+        let mut reversed = key;
+        reversed.reverse();
+        let list = list_from(vec![(1, key), (2, near), (3, reversed), (4, key)]);
+        assert_eq!(
+            list.iter()
+                .map(|summary| summary.pro_tx_hash)
+                .collect::<Vec<_>>(),
+            [1, 2, 3, 4].map(pro_tx_hash)
+        );
+
+        let matched = masternodes_by_voting_key(&list, &PubkeyHash::from_byte_array(key));
+
+        assert_eq!(matched, vec![pro_tx_hash(1), pro_tx_hash(4)]);
+    }
+
     #[test]
     fn returns_empty_when_no_masternode_uses_the_voting_key() {
         let list = list_from(vec![(1, [0xAAu8; 20]), (2, [0xBBu8; 20])]);
 
         let matched = masternodes_by_voting_key(&list, &PubkeyHash::from_byte_array([0xCCu8; 20]));
-        assert!(
-            matched.is_empty(),
-            "an unused voting key must match nothing"
-        );
+        assert!(matched.is_empty());
     }
 
     #[test]

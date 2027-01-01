@@ -3,17 +3,21 @@ use super::intent::{BatchAttempt, BatchIntent};
 use super::item::{assign_nonce, Requirements};
 use super::{BatchBundleSigner, BatchError, BatchItem};
 use crate::internal_cache::IdentityContractPair;
-use crate::platform::transition::broadcast_request::checked_broadcast_request;
+use crate::platform::transition::broadcast::WaitPolicy;
+use crate::platform::transition::broadcast_request::{checked_broadcast_request, witness_limit};
+use crate::platform::transition::contract_user_moderation::ensure_provider_resolves_contract;
+use crate::platform::transition::fee_shares::fee_shares_requirement;
 use crate::platform::transition::put_settings::PutSettings;
 use crate::{Error, Sdk};
 use dpp::consensus::state::state_error::StateError;
 use dpp::consensus::ConsensusError;
-use dpp::fee::archive_fee::{archive_fee, ArchiveBytes};
-use dpp::fee::fee_result::FeeResult;
+use dpp::fee::archive_fee::ArchiveBytes;
 use dpp::fee::Credits;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::{signer::Signer, IdentityPublicKey};
 use dpp::prelude::Identifier;
+use dpp::state_transition::batch_transition::batched_transition::share_transition::ShareTransitionV0Methods;
+use dpp::state_transition::batch_transition::batched_transition::BatchedTransition;
 use dpp::state_transition::batch_transition::{BatchTransition, BatchTransitionV1};
 use dpp::state_transition::split_form::{
     split_transaction_len, DecodedStateTransition, RawStateTransition, SlotDeclaration,
@@ -21,7 +25,7 @@ use dpp::state_transition::split_form::{
 };
 use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Builds one atomic transition. The caller supplies the owner's known balance
 /// and, if available, the verified witness limit for the intended height.
@@ -30,7 +34,7 @@ pub struct BatchBuilder<'a> {
     owner: Identifier,
     balance: Credits,
     items: Vec<BatchItem<'a>>,
-    witness_limit: u64,
+    witness_limit: Option<u64>,
     settings: PutSettings,
 }
 
@@ -40,7 +44,7 @@ impl<'a> BatchBuilder<'a> {
             owner,
             balance,
             items: vec![],
-            witness_limit: 0,
+            witness_limit: None,
             settings: PutSettings::default(),
         }
     }
@@ -56,7 +60,7 @@ impl<'a> BatchBuilder<'a> {
     }
 
     pub fn with_verified_max_witness_bytes(mut self, bytes: u64) -> Self {
-        self.witness_limit = bytes;
+        self.witness_limit = Some(bytes);
         self
     }
 
@@ -67,7 +71,30 @@ impl<'a> BatchBuilder<'a> {
         signer: &S,
         bundle: Option<&dyn BatchBundleSigner>,
     ) -> Result<BatchIntent<'s>, BatchError> {
-        self.build_at(sdk, key, signer, bundle, sdk.version()).await
+        // A fee share item is judged with the tables of protocol version 16, which an SDK
+        // that has not heard from the network yet does not hold: the network is asked first,
+        // before the version to build at is read, and before a nonce is reserved.
+        if self
+            .items
+            .iter()
+            .any(|item| matches!(item, BatchItem::Share(_)))
+        {
+            sdk.establish_protocol_requirement(
+                fee_shares_requirement(),
+                Some(self.settings.request_settings),
+            )
+            .await?;
+        }
+        let mut intent = self
+            .build_at(sdk, key, signer, bundle, sdk.version())
+            .await?;
+        // A proved nonce read can reveal receipt support while building a cold SDK's
+        // first batch. Freeze the wait policy separately from the signing tables.
+        let observed = sdk.version();
+        if observed.protocol_version > intent.protocol_version() {
+            intent.wait_policy = WaitPolicy::for_intent(observed);
+        }
+        Ok(intent)
     }
 
     pub(super) async fn build_at<'s, S: Signer<IdentityPublicKey>>(
@@ -78,13 +105,8 @@ impl<'a> BatchBuilder<'a> {
         bundle: Option<&dyn BatchBundleSigner>,
         platform_version: &'s PlatformVersion,
     ) -> Result<BatchIntent<'s>, BatchError> {
-        let form = if self.witness_limit > 0
-            && platform_version
-                .dpp
-                .state_transition_serialization_versions
-                .split_form
-                .is_some()
-        {
+        let witness_limit = witness_limit(self.witness_limit, platform_version);
+        let form = if witness_limit > 0 {
             StateTransitionForm::Split
         } else {
             StateTransitionForm::Legacy
@@ -107,7 +129,29 @@ impl<'a> BatchBuilder<'a> {
         };
         BatchTransition::V1(batch.clone())
             .validate_batch_count_v1(platform_version)
-            .map_err(|e| BatchError::refusal(e.into(), None, None))?;
+            .map_err(|e| BatchError::refusal(e.into(), None, None, None))?;
+        // The proof of a fee share item is checked through the contract the context provider
+        // resolves, and the item is built without the contract. So a contract the provider
+        // does not hold is fetched here: after the count of the items was held to dpp's
+        // limit, which reads nothing, and before a nonce is reserved. One that does not exist
+        // is refused here, where Platform would refuse the batch with a fee.
+        let share_contracts: BTreeSet<Identifier> = batch
+            .transitions
+            .iter()
+            .filter_map(|item| match item {
+                BatchedTransition::Share(share) => Some(share.data_contract_id()),
+                _ => None,
+            })
+            .collect();
+        for contract_id in share_contracts {
+            ensure_provider_resolves_contract(
+                sdk,
+                contract_id,
+                false,
+                Some(self.settings.request_settings),
+            )
+            .await?;
+        }
         let first_contract = first.borrow_as_ref().data_contract_id();
         let mut positions = BTreeMap::<Identifier, Vec<usize>>::new();
         for (index, item) in batch.transitions.iter().enumerate() {
@@ -142,7 +186,7 @@ impl<'a> BatchBuilder<'a> {
             key: key.clone(),
             balance: self.balance,
             requirements,
-            witness_limit: self.witness_limit,
+            witness_limit,
             platform_version,
         };
         if wrong_nonce {
@@ -183,8 +227,8 @@ impl SigningPlan<'_> {
         bundle: Option<usize>,
     ) -> Result<(), BatchError> {
         let version = self.platform_version;
-        let mut charge = FeeResult::new_from_processing_fee(0);
-        if form == StateTransitionForm::Split {
+        let transition = BatchTransition::V1(batch.clone());
+        let bytes = if form == StateTransitionForm::Split {
             // The length depends only on the key scheme and number of actions.
             // No proof or signature bytes are needed to price a declaration.
             let mut slots = vec![SlotDeclaration::IdentityKey {
@@ -211,34 +255,23 @@ impl SigningPlan<'_> {
                 )
                 .into());
             }
-            charge.archive_fee = archive_fee(
-                ArchiveBytes {
-                    tx_bytes: split_transaction_len(&split.transition, version)? as u64,
-                    declared_witness_bytes,
-                },
-                version,
-            )?;
-        }
-        let transition = BatchTransition::V1(batch.clone());
-        let result = if batch.transitions.len() == 1 && transition.requests_gas_sponsorship() {
-            transition.validate_estimated_principal_with_shielded_compute(0, version)?
-        } else {
-            transition.validate_estimated_fee_with_shielded_compute(0, version)?
-        };
-        let floor = match result.errors.into_iter().next() {
-            None => 0,
-            Some(ConsensusError::StateError(StateError::IdentityInsufficientBalanceError(e))) => {
-                e.required_balance
+            ArchiveBytes {
+                tx_bytes: split_transaction_len(&split.transition, version)? as u64,
+                declared_witness_bytes,
             }
-            Some(error) => return Err(BatchError::refusal(error, None, None)),
+        } else {
+            transition.legacy_archive_bytes(self.key.key_type())?
         };
-        let required = floor
-            .checked_add(charge.checked_total_fee()?)
-            .ok_or(ProtocolError::Overflow("batch minimum fee overflow"))?;
-        if self.balance < required {
-            return Err(BatchError::InsufficientBalance {
-                required,
-                found: self.balance,
+        let result = transition.validate_batch_fee_floor_v2(self.balance, bytes, version)?;
+        if let Some(error) = result.errors.into_iter().next() {
+            return Err(match error {
+                ConsensusError::StateError(StateError::IdentityInsufficientBalanceError(e)) => {
+                    BatchError::InsufficientBalance {
+                        required: e.required_balance,
+                        found: self.balance,
+                    }
+                }
+                other => BatchError::refusal(other, None, None, None),
             });
         }
         Ok(())

@@ -47,6 +47,23 @@ interface TokenDao {
     )
     fun observeTokensByNetwork(networkRaw: Int): Flow<List<TokenEntity>>
 
+    /**
+     * The stored token row [id] when it is the token at [position] of the contract
+     * [contractId] and that contract is stored for [networkRaw]; null otherwise.
+     */
+    @Query(
+        "SELECT tokens.* FROM tokens INNER JOIN data_contracts " +
+            "ON tokens.contractId = data_contracts.id " +
+            "WHERE tokens.id = :id AND tokens.contractId = :contractId " +
+            "AND tokens.position = :position AND data_contracts.networkRaw = :networkRaw"
+    )
+    suspend fun getTokenOfContractOnNetwork(
+        id: ByteArray,
+        contractId: ByteArray,
+        position: Int,
+        networkRaw: Int,
+    ): TokenEntity?
+
     /** One-shot form of [observeTokensByNetwork], for persistence callbacks. */
     @Query(
         "SELECT tokens.* FROM tokens INNER JOIN data_contracts " +
@@ -210,6 +227,13 @@ interface TokenDao {
     @Query("DELETE FROM token_balances WHERE identityId = :identityId")
     suspend fun deleteBalancesByIdentity(identityId: ByteArray)
 
+    /**
+     * [deleteBalancesByIdentity] on one network: the balance rows another network's manager
+     * stored for the same identity id are kept.
+     */
+    @Query("DELETE FROM token_balances WHERE identityId = :identityId AND networkRaw = :networkRaw")
+    suspend fun deleteBalancesByIdentityOnNetwork(identityId: ByteArray, networkRaw: Int)
+
     @Query("DELETE FROM token_balances")
     suspend fun deleteAllBalances()
 
@@ -223,12 +247,38 @@ interface TokenDao {
 
     // MARK: Token history events
 
-    /** Events of one token (accessed via the relationship in Swift). */
+    /**
+     * Events of one token (accessed via the relationship in Swift), whatever
+     * network the token row is on: history rows carry no network of their
+     * own. A host reading for one manager uses
+     * [observeHistoryByTokenOnNetwork].
+     */
     @Query(
         "SELECT * FROM token_history_events WHERE tokenRef = :tokenId " +
             "ORDER BY eventTimestamp DESC"
     )
     fun observeHistoryByToken(tokenId: ByteArray): Flow<List<TokenHistoryEventEntity>>
+
+    /**
+     * Events of the token row [tokenId] when its contract is on [networkRaw],
+     * newest first; none for another network's token row or a token row whose
+     * contract is not stored. The network is the token row's contract's
+     * (`data_contracts.networkRaw`), the condition [getTokensByNetwork] and
+     * [observeTokensByNetwork] select by. Mirror of Swift
+     * `PersistentTokenHistoryEvent.historyPredicate(tokenRowId:network:)`.
+     */
+    @Query(
+        "SELECT token_history_events.* FROM token_history_events " +
+            "INNER JOIN tokens ON token_history_events.tokenRef = tokens.id " +
+            "INNER JOIN data_contracts ON tokens.contractId = data_contracts.id " +
+            "WHERE token_history_events.tokenRef = :tokenId " +
+            "AND data_contracts.networkRaw = :networkRaw " +
+            "ORDER BY token_history_events.eventTimestamp DESC"
+    )
+    fun observeHistoryByTokenOnNetwork(
+        tokenId: ByteArray,
+        networkRaw: Int,
+    ): Flow<List<TokenHistoryEventEntity>>
 
     @Upsert
     suspend fun upsertHistoryEvent(event: TokenHistoryEventEntity)

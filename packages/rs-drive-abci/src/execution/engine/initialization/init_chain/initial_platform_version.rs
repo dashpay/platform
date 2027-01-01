@@ -15,13 +15,10 @@ pub(super) fn initial_platform_version(
     network: Network,
     app_state_bytes: &[u8],
 ) -> Result<&'static PlatformVersion, AbciError> {
-    // Public chains must replay their original genesis regardless of the installed software.
-    if matches!(network, Network::Mainnet | Network::Testnet) {
+    // Public chains and chains without an explicit version replay the original genesis.
+    if matches!(network, Network::Mainnet | Network::Testnet) || app_state_bytes.is_empty() {
         return PlatformVersion::get(INITIAL_PROTOCOL_VERSION)
-            .map_err(|e| AbciError::BadRequest(format!("invalid public genesis version: {e}")));
-    }
-    if app_state_bytes.is_empty() {
-        return Ok(PlatformVersion::desired());
+            .map_err(|e| AbciError::BadRequest(format!("invalid initial protocol version: {e}")));
     }
 
     let json = str::from_utf8(app_state_bytes)
@@ -89,7 +86,7 @@ mod tests {
                 initial_platform_version(network, b"")
                     .unwrap()
                     .protocol_version,
-                PlatformVersion::desired().protocol_version
+                INITIAL_PROTOCOL_VERSION
             );
             let latest = PlatformVersion::latest().protocol_version;
             let json = format!(" {{\"initial_protocol_version\":{latest},\"version\":1}}\n");

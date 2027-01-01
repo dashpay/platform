@@ -108,6 +108,7 @@ Members are enrolled by the contract owner, post in threads, and report posts. A
 | 15 | Carol | Tries to replace `tags` on a new post by Alice | Refused | `DocumentActionNotPermittedError` (40156): `@tagEditor`'s `where` (`tagEditor: true`) no longer holds |
 
 - `member` and `tagEditor` are [closed roles](permissions.md#open-and-closed-roles): only `$contractOwner` creates `members` documents or edits `tagEditor`, and `identityId` is `immutable`. That is why `editorsFixTags` may act on other people's posts.
+- Carol pays for the bytes her tags add to Alice's post in step 5, and the post's storage stays Alice's ([who holds the storage](permissions.md#how-it-works)). If Alice deleted that post herself, as she deletes another one in step 12, its refund, Carol's bytes included, would be hers. Owen's removal of it in step 10 refunds nobody, because `posts` does not set [`deleteRefundsOwner`](deletion.md#moderatorabilitiesdeleterefundsowner).
 - `posts` allows `moderatorAbilities.delete` because `membersPost` grants creation to `@member`, not only to `$contractOwner`.
 - `report`'s `membersReport` uses `fields: ["*"]`, which excludes `moderatorAbilities.changeFields` (`status` and `resolution`). On a create, the signer is the document's owner, so trying to set `status` as a non-moderator is refused with `DocumentModeratorFieldNotWritableError` (41124).
 

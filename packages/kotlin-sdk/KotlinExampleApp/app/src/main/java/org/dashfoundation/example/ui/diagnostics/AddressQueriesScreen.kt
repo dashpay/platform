@@ -69,9 +69,10 @@ fun AddressQueriesScreen(navController: NavHostController) {
     val scope = rememberCoroutineScope()
 
     val sdk by appState.sdk.collectAsStateWithLifecycle()
+    val network by appState.currentNetwork.collectAsStateWithLifecycle()
 
-    val localAddresses by remember {
-        container.database.platformAddressDao().observeNonZeroBalances()
+    val localAddresses by remember(network) {
+        container.database.platformAddressDao().observeNonZeroBalancesByNetwork(network.ffiValue)
     }.collectAsStateWithLifecycle(initialValue = emptyList())
 
     var singleAddress by rememberSaveable { mutableStateOf("") }
@@ -218,8 +219,8 @@ fun AddressQueriesScreen(navController: NavHostController) {
 
             FormSection(title = "Local Addresses (${localAddresses.size})") {
                 Text(
-                    "Platform addresses with a non-zero balance in the local " +
-                        "store (written by BLAST address sync).",
+                    "Platform addresses of this network's wallets with a non-zero " +
+                        "balance in the local store (written by BLAST address sync).",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

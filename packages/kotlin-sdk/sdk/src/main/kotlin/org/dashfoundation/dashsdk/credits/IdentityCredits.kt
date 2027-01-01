@@ -1,5 +1,10 @@
 package org.dashfoundation.dashsdk.credits
 
+import org.dashfoundation.dashsdk.batch.WalletWriteEvidenceResult
+import org.dashfoundation.dashsdk.batch.WalletWriteResult
+import org.dashfoundation.dashsdk.batch.waitResultSlot
+import org.dashfoundation.dashsdk.batch.walletWriteEvidenceResult
+import org.dashfoundation.dashsdk.batch.walletWriteResult
 import org.dashfoundation.dashsdk.wallet.PlatformAddressDestinationCredit
 import org.dashfoundation.dashsdk.wallet.encodeDestinationCredits
 import org.dashfoundation.dashsdk.wallet.op
@@ -15,6 +20,7 @@ import org.dashfoundation.dashsdk.errors.mapNativeErrors
 import org.dashfoundation.dashsdk.errors.readingPaidOutput
 import org.dashfoundation.dashsdk.ffi.AssetLockBuiltBridge
 import org.dashfoundation.dashsdk.ffi.CreditsNative
+import org.dashfoundation.dashsdk.ffi.P2pqkhFundingNative
 import org.dashfoundation.dashsdk.ffi.IdentityTopUpNativeResult
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet.AssetLockBuiltOutPoint
 import org.dashfoundation.dashsdk.wallet.TrackedAssetLock
@@ -35,6 +41,7 @@ internal interface TopUpNative {
         identityId: ByteArray,
         coreSignerHandle: Long,
         consumeInvitationVoucher: Boolean,
+        waitResultOut: Array<String?>?,
     ): Long
 
     fun topUpExternalIdentityFromCore(
@@ -53,6 +60,7 @@ internal interface TopUpNative {
         outpointTxid: ByteArray,
         outpointVout: Int,
         coreSignerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): IdentityTopUpNativeResult
 
     fun assignTopUpRecipient(
@@ -72,6 +80,7 @@ internal interface TopUpNative {
             identityId: ByteArray,
             coreSignerHandle: Long,
             consumeInvitationVoucher: Boolean,
+            waitResultOut: Array<String?>?,
         ): Long = CreditsNative.topUpIdentityWithExistingAssetLock(
             walletHandle,
             outpointTxid,
@@ -79,6 +88,7 @@ internal interface TopUpNative {
             identityId,
             coreSignerHandle,
             consumeInvitationVoucher,
+            waitResultOut,
         )
 
         override fun topUpExternalIdentityFromCore(
@@ -106,11 +116,13 @@ internal interface TopUpNative {
             outpointTxid: ByteArray,
             outpointVout: Int,
             coreSignerHandle: Long,
+            waitResultOut: Array<String?>?,
         ): IdentityTopUpNativeResult = CreditsNative.resumeTopUpToRecordedRecipient(
             walletHandle,
             outpointTxid,
             outpointVout,
             coreSignerHandle,
+            waitResultOut,
         )
 
         override fun assignTopUpRecipient(
@@ -147,12 +159,32 @@ class IdentityTopUpResult(
     override fun toString(): String = "IdentityTopUpResult(newBalance=$newBalance)"
 }
 
+/**
+ * The JNI call behind [IdentityCredits.topUpIdentityFromAddresses] and the deprecated
+ * [IdentityCredits.topUpFromAddresses]. [waitResultOut] is null, or a one-element array that
+ * receives the write's evidence; the deprecated call is passed null and hands out none.
+ */
 internal fun interface AddressTopUpNativeCall {
     fun call(
         walletHandle: Long,
         identityId: ByteArray,
         inputsBlob: ByteArray,
         signerHandle: Long,
+        waitResultOut: Array<String?>?,
+    ): Long
+}
+
+/** The JNI call behind [IdentityCredits.topUpIdentityFromAccountAddresses]. */
+internal fun interface AccountAddressTopUpNativeCall {
+    fun call(
+        walletHandle: Long,
+        identityId: ByteArray,
+        accountIndex: Int,
+        amountCredits: Long,
+        feeReserveCredits: Long,
+        signerHandle: Long,
+        resolverHandle: Long,
+        waitResultOut: Array<String?>?,
     ): Long
 }
 
@@ -163,6 +195,46 @@ internal fun interface DestinationTransferNativeCall {
         fromIdentityId: ByteArray,
         outputsBlob: ByteArray,
         signerHandle: Long,
+        waitResultOut: Array<String?>?,
+    ): Long
+}
+
+/**
+ * The JNI call behind [IdentityCredits.transfer]: returns the write's evidence when
+ * [wantWaitResult] is set and the wallet wrote it, null otherwise.
+ */
+internal fun interface CreditTransferNativeCall {
+    fun call(
+        walletHandle: Long,
+        fromIdentityId: ByteArray,
+        toIdentityId: ByteArray,
+        amount: Long,
+        signerHandle: Long,
+        wantWaitResult: Boolean,
+    ): String?
+}
+
+/** The JNI call behind [IdentityCredits.withdraw], returning as [CreditTransferNativeCall] does. */
+internal fun interface CreditWithdrawalNativeCall {
+    fun call(
+        walletHandle: Long,
+        identityId: ByteArray,
+        amount: Long,
+        toAddress: String,
+        signerHandle: Long,
+        wantWaitResult: Boolean,
+    ): String?
+}
+
+/** The JNI call behind [IdentityCredits.topUpFromCore]. */
+internal fun interface CoreTopUpNativeCall {
+    fun call(
+        walletHandle: Long,
+        identityId: ByteArray,
+        amountDuffs: Long,
+        accountIndex: Int,
+        coreSignerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): Long
 }
 
@@ -229,6 +301,26 @@ data class FundingInput(
  * `packages/kotlin-sdk/CLAUDE.md`). The handles are supplied by the caller
  * — `PlatformWalletManager` owns the `signerHandle`, `ManagedPlatformWallet`
  * owns the wallet handle.
+ *
+ * A write whose `_with_wait_result` C function the reference Swift app calls
+ * has a `...WithWaitResult` form beside its plain one, as Swift's
+ * `ManagedPlatformWallet` has: the same call, refusing, failing and
+ * succeeding exactly as the plain form does, that also hands back the
+ * evidence of its waits ([WalletWriteResult], or [WalletWriteEvidenceResult]
+ * alone for a write that returns nothing). The plain form asks for none and
+ * reads none. A returned result means the write succeeded; a thrown error is
+ * the plain form's, and does not by itself mean that nothing was sent: read
+ * its payment class ([DashSdkError.delivery], [DashSdkError.isRetryable])
+ * and resolve the wallet's pending operation
+ * ([pendingOperations][org.dashfoundation.dashsdk.wallet.pendingOperations])
+ * before running the write again.
+ *
+ * The native call cannot observe cancellation, so a write can complete after
+ * its caller was cancelled. Each write with a twin, plain form and twin alike,
+ * then still returns its result to the immediate caller
+ * ([opReturningCompletedResult][org.dashfoundation.dashsdk.wallet.opReturningCompletedResult]),
+ * so a completed payment is never hidden; the calling coroutine stays
+ * cancelled, so record the result before suspending again.
  */
 class IdentityCredits internal constructor(
     private val gate: org.dashfoundation.dashsdk.wallet.TeardownGate? = null,
@@ -237,9 +329,27 @@ class IdentityCredits internal constructor(
         AddressTopUpNativeCall(CreditsNative::topUpIdentityFromAddresses),
     @Suppress("DEPRECATION")
     private val managedAddressTopUpNative: AddressTopUpNativeCall =
-        AddressTopUpNativeCall(CreditsNative::topUpFromAddresses),
+        AddressTopUpNativeCall { walletHandle, identityId, inputsBlob, signerHandle, _ ->
+            CreditsNative.topUpFromAddresses(walletHandle, identityId, inputsBlob, signerHandle)
+        },
     private val destinationTransferNative: DestinationTransferNativeCall =
         DestinationTransferNativeCall(CreditsNative::transferCreditsToAddressesTyped),
+    private val accountAddressTopUpNative: AccountAddressTopUpNativeCall =
+        AccountAddressTopUpNativeCall(P2pqkhFundingNative::topUpIdentity),
+    private val transferNative: CreditTransferNativeCall =
+        CreditTransferNativeCall(CreditsNative::transferCredits),
+    private val withdrawalNative: CreditWithdrawalNativeCall =
+        CreditWithdrawalNativeCall(CreditsNative::withdrawCredits),
+    private val coreTopUpNative: CoreTopUpNativeCall =
+        CoreTopUpNativeCall(CreditsNative::topUpIdentityFromCore),
+    /**
+     * The owning manager's signer handle, read inside [gate]: the manager
+     * closes that signer only after the gate has drained, so a call holding
+     * the gate can never borrow a freed one. Null for a facade without a manager.
+     */
+    private val managerSignerHandle: (() -> Long)? = null,
+    /** The owning manager's mnemonic resolver handle, read as [managerSignerHandle] is. */
+    private val managerMnemonicResolverHandle: (() -> Long)? = null,
     /** Rust's handback failure for a paid call's output ([handbackFailure]); tests replace it. */
     private val handback: (String, Throwable) -> DashSdkError = ::handbackFailure,
 ) {
@@ -256,7 +366,35 @@ class IdentityCredits internal constructor(
         identityId: ByteArray,
         lock: TrackedAssetLock,
         coreSignerHandle: Long,
-    ): Long = gate.op {
+    ): Long = gate.opReturningCompletedResult {
+        resumeTopUp(walletHandle, identityId, lock, coreSignerHandle, waitResultOut = null)
+    }
+
+    /**
+     * [resumeTopUpWithExistingAssetLock] with the evidence of its waits beside the new
+     * balance: the same call, refusing, failing and succeeding exactly as it does. Port of
+     * Swift's `ManagedPlatformWallet.resumeTopUpWithAssetLockWithWaitResult`
+     * (`consumeInvitationVoucher: false`). See [IdentityCredits] for what a returned
+     * result and a thrown error mean.
+     */
+    suspend fun resumeTopUpWithExistingAssetLockWithWaitResult(
+        walletHandle: Long,
+        identityId: ByteArray,
+        lock: TrackedAssetLock,
+        coreSignerHandle: Long,
+    ): WalletWriteResult<Long> = gate.opReturningCompletedResult {
+        val out = waitResultSlot()
+        val balance = resumeTopUp(walletHandle, identityId, lock, coreSignerHandle, out)
+        walletWriteResult(out, handback) { balance }
+    }
+
+    private fun resumeTopUp(
+        walletHandle: Long,
+        identityId: ByteArray,
+        lock: TrackedAssetLock,
+        coreSignerHandle: Long,
+        waitResultOut: Array<String?>?,
+    ): Long {
         require(identityId.size == 32) {
             "identityId must be exactly 32 bytes, got ${identityId.size}"
         }
@@ -266,7 +404,7 @@ class IdentityCredits internal constructor(
         ) {
             "top-up recovery requires funding type 1 or 2, got ${lock.fundingType.raw}"
         }
-        mapNativeErrors {
+        return mapNativeErrors {
             native.topUpIdentityWithExistingAssetLock(
                 walletHandle = walletHandle,
                 outpointTxid = lock.outpointTxid,
@@ -274,6 +412,7 @@ class IdentityCredits internal constructor(
                 identityId = identityId,
                 coreSignerHandle = coreSignerHandle,
                 consumeInvitationVoucher = false,
+                waitResultOut = waitResultOut,
             )
         }
     }
@@ -306,7 +445,37 @@ class IdentityCredits internal constructor(
         outPointTxid: ByteArray,
         outPointVout: Int,
         coreSignerHandle: Long,
-    ): Long = gate.op {
+    ): Long = gate.opReturningCompletedResult {
+        reclaimAsTopUp(walletHandle, identityId, outPointTxid, outPointVout, coreSignerHandle, waitResultOut = null)
+    }
+
+    /**
+     * [reclaimInvitationAsTopUp] with the evidence of its waits beside the new balance: the
+     * same call, refusing, failing and succeeding exactly as it does. Port of Swift's
+     * `ManagedPlatformWallet.resumeTopUpWithAssetLockWithWaitResult`
+     * (`consumeInvitationVoucher: true`). See [IdentityCredits] for what a returned result
+     * and a thrown error mean.
+     */
+    suspend fun reclaimInvitationAsTopUpWithWaitResult(
+        walletHandle: Long,
+        identityId: ByteArray,
+        outPointTxid: ByteArray,
+        outPointVout: Int,
+        coreSignerHandle: Long,
+    ): WalletWriteResult<Long> = gate.opReturningCompletedResult {
+        val out = waitResultSlot()
+        val balance = reclaimAsTopUp(walletHandle, identityId, outPointTxid, outPointVout, coreSignerHandle, out)
+        walletWriteResult(out, handback) { balance }
+    }
+
+    private fun reclaimAsTopUp(
+        walletHandle: Long,
+        identityId: ByteArray,
+        outPointTxid: ByteArray,
+        outPointVout: Int,
+        coreSignerHandle: Long,
+        waitResultOut: Array<String?>?,
+    ): Long {
         require(identityId.size == 32) {
             "identityId must be exactly 32 bytes, got ${identityId.size}"
         }
@@ -314,7 +483,7 @@ class IdentityCredits internal constructor(
             "outPointTxid must be exactly 32 bytes, got ${outPointTxid.size}"
         }
         require(outPointVout >= 0) { "outPointVout must be non-negative, got $outPointVout" }
-        mapNativeErrors {
+        return mapNativeErrors {
             native.topUpIdentityWithExistingAssetLock(
                 walletHandle = walletHandle,
                 outpointTxid = outPointTxid,
@@ -322,6 +491,7 @@ class IdentityCredits internal constructor(
                 identityId = identityId,
                 coreSignerHandle = coreSignerHandle,
                 consumeInvitationVoucher = true,
+                waitResultOut = waitResultOut,
             )
         }
     }
@@ -336,16 +506,45 @@ class IdentityCredits internal constructor(
         toIdentityId: ByteArray,
         amount: Long,
         signerHandle: Long,
-    ) = gate.op {
+    ): Unit = gate.opReturningCompletedResult {
+        sendTransfer(walletHandle, fromIdentityId, toIdentityId, amount, signerHandle, wantWaitResult = false)
+    }
+
+    /**
+     * [transfer] with the evidence of its waits, or why the call handed out none: the same
+     * call, refusing, failing and succeeding exactly as it does. Its one step,
+     * [WriteStep.IdentityCreditTransfer][org.dashfoundation.dashsdk.batch.WriteStep.IdentityCreditTransfer],
+     * holds what the wait established, or, when the wait returned no verified result,
+     * [AbsentWait.ProvedByLaterRead][org.dashfoundation.dashsdk.batch.AbsentWait.ProvedByLaterRead]:
+     * a proved block made afterwards holds this call's own transfer, with result code 0. Only such
+     * a block shows a transfer executed, so this write gives no other absent reason. Port of
+     * Swift's `ManagedPlatformWallet.transferCreditsWithWaitResult`.
+     * See [IdentityCredits] for what a returned result and a thrown error mean.
+     */
+    suspend fun transferWithWaitResult(
+        walletHandle: Long,
+        fromIdentityId: ByteArray,
+        toIdentityId: ByteArray,
+        amount: Long,
+        signerHandle: Long,
+    ): WalletWriteEvidenceResult = gate.opReturningCompletedResult {
+        walletWriteEvidenceResult(
+            sendTransfer(walletHandle, fromIdentityId, toIdentityId, amount, signerHandle, wantWaitResult = true),
+            handback,
+        )
+    }
+
+    private fun sendTransfer(
+        walletHandle: Long,
+        fromIdentityId: ByteArray,
+        toIdentityId: ByteArray,
+        amount: Long,
+        signerHandle: Long,
+        wantWaitResult: Boolean,
+    ): String? {
         require(amount > 0) { "amount must be positive, got $amount" }
-        mapNativeErrors {
-            CreditsNative.transferCredits(
-                walletHandle,
-                fromIdentityId,
-                toIdentityId,
-                amount,
-                signerHandle,
-            )
+        return mapNativeErrors {
+            transferNative.call(walletHandle, fromIdentityId, toIdentityId, amount, signerHandle, wantWaitResult)
         }
     }
 
@@ -369,16 +568,48 @@ class IdentityCredits internal constructor(
         amount: Long,
         toAddress: String,
         signerHandle: Long,
-    ) = gate.op {
+    ): Unit = gate.opReturningCompletedResult {
+        sendWithdrawal(walletHandle, identityId, amount, toAddress, signerHandle, wantWaitResult = false)
+    }
+
+    /**
+     * [withdraw] with the evidence of its waits, or why the call handed out none: the same
+     * call, refusing, failing and succeeding exactly as it does. Its one step is
+     * [WriteStep.IdentityCreditWithdrawal][org.dashfoundation.dashsdk.batch.WriteStep.IdentityCreditWithdrawal]. It holds what
+     * the wait established, or, when the wait returned no verified result, names what the proved
+     * reads made afterwards showed:
+     * - [AbsentWait.ProvedByLaterRead][org.dashfoundation.dashsdk.batch.AbsentWait.ProvedByLaterRead]: a proved block holds this call's own withdrawal, with result code 0;
+     * - [AbsentWait.EffectProvedByLaterRead][org.dashfoundation.dashsdk.batch.AbsentWait.EffectProvedByLaterRead]: only its effect was read, the nonce it signed used and a withdrawal document with
+     *   its amount and script stored, which another withdrawal signed with the same nonce and the
+     *   same terms would leave as well.
+     *
+     * Port of Swift's `ManagedPlatformWallet.withdrawCreditsWithWaitResult`. See
+     * [IdentityCredits] for what a returned result and a thrown error mean.
+     */
+    suspend fun withdrawWithWaitResult(
+        walletHandle: Long,
+        identityId: ByteArray,
+        amount: Long,
+        toAddress: String,
+        signerHandle: Long,
+    ): WalletWriteEvidenceResult = gate.opReturningCompletedResult {
+        walletWriteEvidenceResult(
+            sendWithdrawal(walletHandle, identityId, amount, toAddress, signerHandle, wantWaitResult = true),
+            handback,
+        )
+    }
+
+    private fun sendWithdrawal(
+        walletHandle: Long,
+        identityId: ByteArray,
+        amount: Long,
+        toAddress: String,
+        signerHandle: Long,
+        wantWaitResult: Boolean,
+    ): String? {
         require(amount > 0) { "amount must be positive, got $amount" }
-        mapNativeErrors {
-            CreditsNative.withdrawCredits(
-                walletHandle,
-                identityId,
-                amount,
-                toAddress,
-                signerHandle,
-            )
+        return mapNativeErrors {
+            withdrawalNative.call(walletHandle, identityId, amount, toAddress, signerHandle, wantWaitResult)
         }
     }
 
@@ -427,8 +658,102 @@ class IdentityCredits internal constructor(
                 identityId,
                 FundingInput.encode(inputs),
                 signerHandle,
+                null,
             )
         }
+    }
+
+    /**
+     * [topUpIdentityFromAddresses] with the evidence of its waits beside the new balance: the
+     * same call, refusing, failing and succeeding exactly as it does, and returned to a
+     * cancelled caller as it is. Port of Swift's
+     * `ManagedPlatformWallet.topUpIdentityFromAddressesWithWaitResult`. See [IdentityCredits]
+     * for what a returned result and a thrown error mean.
+     */
+    suspend fun topUpIdentityFromAddressesWithWaitResult(
+        walletHandle: Long,
+        identityId: ByteArray,
+        inputs: List<FundingInput>,
+        signerHandle: Long,
+    ): WalletWriteResult<Long> = gate.opReturningCompletedResult {
+        val out = waitResultSlot()
+        val balance = mapNativeErrors {
+            addressTopUpNative.call(walletHandle, identityId, FundingInput.encode(inputs), signerHandle, out)
+        }
+        walletWriteResult(out, handback) { balance }
+    }
+
+    /**
+     * Top up [identityId] (32 bytes), whoever owns it, by exactly
+     * [amountCredits] from the Platform addresses of [accountIndex], Rust
+     * choosing the inputs among the wallet's post-quantum (P2PQKH) addresses
+     * as well as its P2PKH ones. Returns the identity's new balance. Port of
+     * Swift's `topUpIdentityFromAccountAddresses(identityId:accountIndex:amountCredits:feeReserveCredits:signer:storage:)`.
+     *
+     * The first input in canonical address order (P2PKH before P2PQKH) pays
+     * the fee on top of [amountCredits] and keeps [feeReserveCredits] to pay it
+     * from, never less than the protocol's minimum, so 0 leaves the reserve to
+     * Rust. What is kept and not charged stays on the address.
+     *
+     * The manager's own signer signs for the P2PKH addresses. The P2PQKH ones
+     * are signed for in Rust, which reads the mnemonic through the manager's
+     * resolver only when one of them may be spent from. Below protocol version
+     * 16, which has no P2PQKH addresses, it is not read and the P2PKH
+     * addresses alone pay.
+     *
+     * An account that cannot fund the top-up is refused before anything is
+     * signed. The other outcomes, and what a cancelled caller receives, are as
+     * for [topUpIdentityFromAddresses]. Read `p2pqkhAddresses()` on the wallet
+     * for the new balances of the P2PQKH addresses.
+     */
+    suspend fun topUpIdentityFromAccountAddresses(
+        walletHandle: Long,
+        identityId: ByteArray,
+        accountIndex: Int,
+        amountCredits: Long,
+        feeReserveCredits: Long = 0L,
+    ): Long = gate.opReturningCompletedResult {
+        topUpFromAccountAddresses(walletHandle, identityId, accountIndex, amountCredits, feeReserveCredits, null)
+    }
+
+    /**
+     * [topUpIdentityFromAccountAddresses] with the evidence of its waits beside the new
+     * balance: the same call, refusing, failing and succeeding exactly as it does, and
+     * returned to a cancelled caller as it is. Port of Swift's
+     * `topUpIdentityFromAccountAddressesWithWaitResult` (`ManagedPlatformWalletAccountAddressTopUp.swift`).
+     * See [IdentityCredits] for what a returned result and a thrown error mean.
+     */
+    suspend fun topUpIdentityFromAccountAddressesWithWaitResult(
+        walletHandle: Long,
+        identityId: ByteArray,
+        accountIndex: Int,
+        amountCredits: Long,
+        feeReserveCredits: Long = 0L,
+    ): WalletWriteResult<Long> = gate.opReturningCompletedResult {
+        val out = waitResultSlot()
+        val balance =
+            topUpFromAccountAddresses(walletHandle, identityId, accountIndex, amountCredits, feeReserveCredits, out)
+        walletWriteResult(out, handback) { balance }
+    }
+
+    private fun topUpFromAccountAddresses(
+        walletHandle: Long,
+        identityId: ByteArray,
+        accountIndex: Int,
+        amountCredits: Long,
+        feeReserveCredits: Long,
+        waitResultOut: Array<String?>?,
+    ): Long = mapNativeErrors {
+        accountAddressTopUpNative.call(
+            walletHandle,
+            identityId,
+            accountIndex,
+            amountCredits,
+            feeReserveCredits,
+            checkNotNull(managerSignerHandle) { "this IdentityCredits has no manager signer" }(),
+            checkNotNull(managerMnemonicResolverHandle) { "this IdentityCredits has no manager resolver" }(),
+            waitResultOut,
+        )
     }
 
     /**
@@ -468,6 +793,7 @@ class IdentityCredits internal constructor(
                 identityId,
                 FundingInput.encode(inputs),
                 signerHandle,
+                null,
             )
         }
     }
@@ -532,8 +858,40 @@ class IdentityCredits internal constructor(
                 fromIdentityId,
                 encodeDestinationCredits(destinations),
                 signerHandle,
+                null,
             )
         }
+    }
+
+    /**
+     * [transferToDestinations] with the evidence of its waits beside the sender's new
+     * balance: the same call, refusing, failing and succeeding exactly as it does, and
+     * returned to a cancelled caller as it is. Its one step,
+     * [WriteStep.IdentityCreditTransferToAddresses][org.dashfoundation.dashsdk.batch.WriteStep.IdentityCreditTransferToAddresses],
+     * holds what the wait established, or, when the wait returned no verified result,
+     * [AbsentWait.ProvedByLaterRead][org.dashfoundation.dashsdk.batch.AbsentWait.ProvedByLaterRead]:
+     * a proved block made afterwards holds this call's own transfer, with result code 0. Only such
+     * a block shows a transfer executed, so this write gives no other absent reason.
+     * Port of Swift's `ManagedPlatformWallet.transferCreditsToAddressesWithWaitResult(destinations:)`.
+     * See [IdentityCredits] for what a returned result and a thrown error mean.
+     */
+    suspend fun transferToDestinationsWithWaitResult(
+        walletHandle: Long,
+        fromIdentityId: ByteArray,
+        destinations: List<PlatformAddressDestinationCredit>,
+        signerHandle: Long,
+    ): WalletWriteResult<Long> = gate.opReturningCompletedResult {
+        val out = waitResultSlot()
+        val balance = mapNativeErrors {
+            destinationTransferNative.call(
+                walletHandle,
+                fromIdentityId,
+                encodeDestinationCredits(destinations),
+                signerHandle,
+                out,
+            )
+        }
+        walletWriteResult(out, handback) { balance }
     }
 
     /**
@@ -552,17 +910,41 @@ class IdentityCredits internal constructor(
         amountDuffs: Long,
         accountIndex: Int,
         coreSignerHandle: Long,
-    ): Long = gate.op {
+    ): Long = gate.opReturningCompletedResult {
+        topUpWithNewLock(walletHandle, identityId, amountDuffs, accountIndex, coreSignerHandle, waitResultOut = null)
+    }
+
+    /**
+     * [topUpFromCore] with the evidence of its waits beside the new balance: the same call,
+     * refusing, failing and succeeding exactly as it does. Its one step is
+     * [WriteStep.IdentityTopUp][org.dashfoundation.dashsdk.batch.WriteStep.IdentityTopUp].
+     * Port of Swift's `ManagedPlatformWallet.topUpIdentityWithFundingWithWaitResult`. See
+     * [IdentityCredits] for what a returned result and a thrown error mean.
+     */
+    suspend fun topUpFromCoreWithWaitResult(
+        walletHandle: Long,
+        identityId: ByteArray,
+        amountDuffs: Long,
+        accountIndex: Int,
+        coreSignerHandle: Long,
+    ): WalletWriteResult<Long> = gate.opReturningCompletedResult {
+        val out = waitResultSlot()
+        val balance = topUpWithNewLock(walletHandle, identityId, amountDuffs, accountIndex, coreSignerHandle, out)
+        walletWriteResult(out, handback) { balance }
+    }
+
+    private fun topUpWithNewLock(
+        walletHandle: Long,
+        identityId: ByteArray,
+        amountDuffs: Long,
+        accountIndex: Int,
+        coreSignerHandle: Long,
+        waitResultOut: Array<String?>?,
+    ): Long {
         require(amountDuffs > 0) { "amountDuffs must be positive, got $amountDuffs" }
         require(accountIndex >= 0) { "accountIndex must be non-negative, got $accountIndex" }
-        mapNativeErrors {
-            CreditsNative.topUpIdentityFromCore(
-                walletHandle,
-                identityId,
-                amountDuffs,
-                accountIndex,
-                coreSignerHandle,
-            )
+        return mapNativeErrors {
+            coreTopUpNative.call(walletHandle, identityId, amountDuffs, accountIndex, coreSignerHandle, waitResultOut)
         }
     }
 
@@ -755,15 +1137,42 @@ class IdentityCredits internal constructor(
         lock: TrackedAssetLock,
         coreSignerHandle: Long,
     ): IdentityTopUpResult = gate.opReturningCompletedResult {
+        resumeToRecordedRecipient(walletHandle, lock, coreSignerHandle, waitResultOut = null)
+    }
+
+    /**
+     * [resumeTopUpToRecordedRecipient] with the evidence of its waits beside the identity paid
+     * and its new balance: the same call, refusing, failing and succeeding exactly as it does,
+     * and returned to a cancelled caller as it is. Port of Swift's
+     * `ManagedPlatformWallet.resumeTopUpToRecordedRecipientWithWaitResult`. See
+     * [IdentityCredits] for what a returned result and a thrown error mean.
+     */
+    suspend fun resumeTopUpToRecordedRecipientWithWaitResult(
+        walletHandle: Long,
+        lock: TrackedAssetLock,
+        coreSignerHandle: Long,
+    ): WalletWriteResult<IdentityTopUpResult> = gate.opReturningCompletedResult {
+        val out = waitResultSlot()
+        val paid = resumeToRecordedRecipient(walletHandle, lock, coreSignerHandle, out)
+        walletWriteResult(out, handback) { paid }
+    }
+
+    private fun resumeToRecordedRecipient(
+        walletHandle: Long,
+        lock: TrackedAssetLock,
+        coreSignerHandle: Long,
+        waitResultOut: Array<String?>?,
+    ): IdentityTopUpResult {
         val paid = mapNativeErrors {
             native.resumeTopUpToRecordedRecipient(
                 walletHandle,
                 lock.outpointTxid,
                 lock.outpointVout,
                 coreSignerHandle,
+                waitResultOut,
             )
         }
-        readingPaidOutput("the identity top-up result", handback) {
+        return readingPaidOutput("the identity top-up result", handback) {
             IdentityTopUpResult(paid.identityId, paid.newBalance)
         }
     }

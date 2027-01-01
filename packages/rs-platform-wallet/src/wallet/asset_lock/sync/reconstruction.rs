@@ -15,6 +15,7 @@ use tokio::sync::RwLock;
 
 use crate::changeset::changeset::AssetLockChangeSet;
 use crate::wallet::asset_lock::funding_account::funding_family;
+use crate::wallet::asset_lock::registration_slot::UNKNOWN_REGISTRATION_SLOT;
 use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
 use crate::wallet::platform_wallet::PlatformWalletInfo;
 
@@ -73,7 +74,7 @@ fn reconstruct_candidates(
     info: &PlatformWalletInfo,
     record: &TransactionRecord,
 ) -> Vec<TrackedAssetLock> {
-    let Some((funding_type, identity_index)) = funding_family(&record.account_type) else {
+    let Some((funding_type, family_index)) = funding_family(&record.account_type) else {
         return Vec::new();
     };
     let Some(TransactionPayload::AssetLockPayloadType(payload)) =
@@ -85,7 +86,7 @@ fn reconstruct_candidates(
     let accounts = &info.core_wallet.accounts;
     let funding_account = match funding_type {
         AssetLockFundingType::IdentityRegistration => accounts.identity_registration.as_ref(),
-        AssetLockFundingType::IdentityTopUp => accounts.identity_topup.get(&identity_index),
+        AssetLockFundingType::IdentityTopUp => accounts.identity_topup.get(&family_index),
         AssetLockFundingType::IdentityTopUpNotBound => accounts.identity_topup_not_bound.as_ref(),
         AssetLockFundingType::IdentityInvitation => accounts.identity_invitation.as_ref(),
         AssetLockFundingType::AssetLockAddressTopUp => accounts.asset_lock_address_topup.as_ref(),
@@ -98,6 +99,11 @@ fn reconstruct_candidates(
     };
 
     let account_index = funding_account_index(info, &record.txid);
+    let identity_index = match funding_type {
+        // Nothing on chain says which slot the lock was made for.
+        AssetLockFundingType::IdentityRegistration => UNKNOWN_REGISTRATION_SLOT,
+        _ => family_index.get(),
+    };
 
     payload
         .credit_outputs
@@ -119,11 +125,12 @@ fn reconstruct_candidates(
                 shielded_recipient: None,
                 identity_recipient: None,
                 minimum_recipient_credits: None,
+                platform_address_recipients: None,
                 out_point,
                 transaction: record.transaction.clone(),
                 account_index,
                 funding_type,
-                identity_index: identity_index.get(),
+                identity_index,
                 amount: credit_output.value,
                 status,
                 proof,

@@ -19,7 +19,9 @@ use crate::{DashSDKError, DashSDKErrorCode, DashSDKResult, FFIError};
 /// - `contract_id`: Base58-encoded contract ID
 ///
 /// # Returns
-/// The contract nonce of the identity as a string
+/// The contract nonce of the identity as a decimal string, or no data and no
+/// error (a null string) when Platform proves no nonce for the pair, as
+/// `dash_sdk_identity_fetch` answers for an absent identity.
 ///
 /// # Safety
 /// - `sdk_handle`, `identity_id`, and `contract_id` must be valid, non-null pointers.
@@ -70,21 +72,15 @@ pub unsafe extern "C" fn dash_sdk_identity_fetch_contract_nonce(
         }
     };
 
-    let result: Result<u64, FFIError> = wrapper.runtime.block_on(async {
-        // Fetch identity contract nonce
-        let query = (id, contract_id);
-        let nonce_fetcher = IdentityContractNonceFetcher::fetch(&wrapper.sdk, query)
+    let result: Result<Option<u64>, FFIError> = wrapper.runtime.block_on(async {
+        IdentityContractNonceFetcher::fetch(&wrapper.sdk, (id, contract_id))
             .await
-            .map_err(FFIError::from)?
-            .ok_or_else(|| {
-                FFIError::InternalError("Identity contract nonce not found".to_string())
-            })?;
-
-        Ok(nonce_fetcher.0)
+            .map(|nonce| nonce.map(|nonce| nonce.0))
+            .map_err(FFIError::from)
     });
 
     match result {
-        Ok(nonce) => {
+        Ok(Some(nonce)) => {
             let nonce_str = match CString::new(nonce.to_string()) {
                 Ok(s) => s,
                 Err(e) => {
@@ -95,6 +91,8 @@ pub unsafe extern "C" fn dash_sdk_identity_fetch_contract_nonce(
             };
             DashSDKResult::success_string(nonce_str.into_raw())
         }
+        // A proved absence is an answer, not an error.
+        Ok(None) => DashSDKResult::success_string(std::ptr::null_mut()),
         Err(e) => DashSDKResult::error(e.into()),
     }
 }

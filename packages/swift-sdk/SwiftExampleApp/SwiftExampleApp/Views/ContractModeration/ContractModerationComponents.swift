@@ -15,6 +15,9 @@ enum ContractModerationRoute: Hashable {
     /// Moderate a document of the type: delete it, change its moderator
     /// fields, propose a settled deletion.
     case document(documentTypeName: String)
+    /// The contract's fee shares: its holders, its offers and the actions on
+    /// them.
+    case feeShares
 }
 
 /// The state of one read: what the node answered, or why it did not.

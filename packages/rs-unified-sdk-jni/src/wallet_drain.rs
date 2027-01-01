@@ -13,12 +13,12 @@
 //!
 //! ## The execution's two results
 //!
-//! `platform_wallet_manager_shielded_fund_from_wallet_drain_v2` returns an error
-//! AND writes an outcome, and the two are complementary: an error does not
-//! erase the asset lock's outpoint or allow a second drain. A thrown
-//! exception could carry only one of them, so the execution and the status
-//! read return both in one packed array (see [`pack_outcome`]) and throw only
-//! for an argument that could not be read.
+//! `platform_wallet_manager_shielded_fund_from_wallet_drain_v2_with_wait_result`
+//! returns an error AND writes an outcome, and the two are complementary: an
+//! error does not erase the asset lock's outpoint or allow a second drain. A
+//! thrown exception could carry only one of them, so the execution and the
+//! status read return both in one packed array (see [`pack_outcome`]) and
+//! throw only for an argument that could not be read.
 //!
 //! The whole module compiles only under the `shielded` cargo feature.
 
@@ -29,7 +29,8 @@ use crate::support::{
     guard, held_asset_lock_of, net_from_ord, paid_byte_array, take_pwffi_error,
     throw_sdk_exception, PWFFI_CODE_OFFSET,
 };
-use jni::objects::{JByteArray, JClass};
+use crate::wait_result::{wanted_into, WaitResultOut};
+use jni::objects::{JByteArray, JClass, JObjectArray};
 use jni::sys::{jboolean, jbyteArray, jint, jlong, jlongArray, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 use platform_wallet_ffi::error::{
@@ -37,7 +38,7 @@ use platform_wallet_ffi::error::{
 };
 use platform_wallet_ffi::handle::Handle;
 use platform_wallet_ffi::shielded_wallet_drain::{
-    platform_wallet_manager_shielded_fund_from_wallet_drain_v2,
+    platform_wallet_manager_shielded_fund_from_wallet_drain_v2_with_wait_result,
     platform_wallet_manager_shielded_wallet_drain_preview,
     platform_wallet_manager_shielded_wallet_drain_status,
     platform_wallet_wallet_drain_attempt_finished, platform_wallet_wallet_drain_lock_listing,
@@ -54,8 +55,8 @@ use std::ptr;
 /// Bytes of a packed outcome before its error message: state (1),
 /// has-outpoint flag (1), txid (32), vout (4), error code (4), consensus
 /// code (4), consensus kind (4), payment delivery (4), retryable flag (1),
-/// held-asset-lock flag (1), held asset lock (36).
-pub(crate) const OUTCOME_HEADER_LEN: usize = 1 + 1 + 32 + 4 + 4 + 4 + 4 + 4 + 1 + 1 + 36;
+/// held-asset-lock flag (1), held asset lock (36), Platform refusal flag (1).
+pub(crate) const OUTCOME_HEADER_LEN: usize = 1 + 1 + 32 + 4 + 4 + 4 + 4 + 4 + 1 + 1 + 36 + 1;
 
 /// Number of `long`s in a packed preview: status, candidate input count,
 /// candidate balance, pool fee, has-L1-fee flag, L1 fee, has-recipient flag,
@@ -75,6 +76,8 @@ pub(crate) struct OutcomeError {
     payment_delivery: i32,
     retryable: bool,
     held_asset_lock: Option<[u8; 36]>,
+    /// The result's `platform_refusal`, read as Rust set it.
+    platform_refusal: bool,
     message: String,
 }
 
@@ -98,6 +101,7 @@ fn take_outcome_error(mut result: PlatformWalletFFIResult) -> OutcomeError {
         payment_delivery: result.payment_delivery as i32,
         retryable: result.retryable,
         held_asset_lock: held_asset_lock_of(&result),
+        platform_refusal: result.platform_refusal,
         message,
     };
     // SAFETY: `result` is a fresh result this function owns.
@@ -110,7 +114,7 @@ fn take_outcome_error(mut result: PlatformWalletFFIResult) -> OutcomeError {
 /// wire order, then vout, error code, consensus code, consensus kind and
 /// payment delivery as little-endian 32-bit values, the retryable and
 /// held-asset-lock flags, the held lock's raw outpoint (zeros when there is
-/// none), then the error message as UTF-8.
+/// none), the Platform refusal flag, then the error message as UTF-8.
 pub(crate) fn pack_outcome(outcome: &WalletDrainOutcomeFFI, error: &OutcomeError) -> Vec<u8> {
     let mut packed = Vec::with_capacity(OUTCOME_HEADER_LEN + error.message.len());
     packed.push(outcome.state);
@@ -124,6 +128,7 @@ pub(crate) fn pack_outcome(outcome: &WalletDrainOutcomeFFI, error: &OutcomeError
     packed.push(u8::from(error.retryable));
     packed.push(u8::from(error.held_asset_lock.is_some()));
     packed.extend_from_slice(&error.held_asset_lock.unwrap_or([0; 36]));
+    packed.push(u8::from(error.platform_refusal));
     packed.extend_from_slice(error.message.as_bytes());
     packed
 }
@@ -241,7 +246,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletDrainNative_pre
 /// Drain the permitted transparent accounts at `accountIndex` into one
 /// Orchard recipient under `operationId` (16 bytes, persisted by the caller
 /// before this call): bridges
-/// `platform_wallet_manager_shielded_fund_from_wallet_drain_v2`.
+/// `platform_wallet_manager_shielded_fund_from_wallet_drain_v2_with_wait_result`.
 ///
 /// Returns the outcome and the error beside it in one packed array (see
 /// [`pack_outcome`]); the two are complementary, so a failed drain is NOT
@@ -249,10 +254,17 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletDrainNative_pre
 /// Rust wallet code runs. Blocks for the asset-lock proof wait and the
 /// Halo 2 proof.
 ///
-/// V4 takes both the minimum Core lock and the minimum recipient payout.
-/// A mismatched library fails at link time before any funds move.
+/// `waitResultOut` is null, or a `String?[1]` that receives the drain's
+/// evidence JSON when the drain succeeded. A failed drain has no evidence:
+/// the C call writes none, and the slot stays empty beside the outcome's
+/// error.
+///
+/// V6 takes the minimum Core lock, the minimum recipient payout and the
+/// evidence slot, and packs the outcome with the Platform refusal flag. A
+/// mismatched library fails at link time before any funds move.
 #[no_mangle]
-pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletDrainNative_fundFromWalletDrainV4(
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletDrainNative_fundFromWalletDrainV6(
     mut env: JNIEnv,
     _class: JClass,
     manager_handle: jlong,
@@ -263,8 +275,12 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletDrainNative_fun
     minimum_lock_duffs: jlong,
     minimum_recipient_credits: jlong,
     core_signer_handle: jlong,
+    wait_result_out: JObjectArray,
 ) -> jbyteArray {
     guard(&mut env, ptr::null_mut(), |env| {
+        let Some(wanted) = wanted_into(env, &wait_result_out) else {
+            return ptr::null_mut();
+        };
         if account_index < 0 {
             throw_sdk_exception(env, 1, "accountIndex must be non-negative");
             return ptr::null_mut();
@@ -287,8 +303,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletDrainNative_fun
             return ptr::null_mut();
         };
         let mut outcome = WalletDrainOutcomeFFI::default();
+        let mut evidence = WaitResultOut::wallet();
         let result = unsafe {
-            platform_wallet_manager_shielded_fund_from_wallet_drain_v2(
+            platform_wallet_manager_shielded_fund_from_wallet_drain_v2_with_wait_result(
                 manager_handle as Handle,
                 wid.as_ptr(),
                 operation.as_ptr(),
@@ -298,12 +315,17 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletDrainNative_fun
                 minimum_recipient_credits,
                 core_signer_handle as *mut MnemonicResolverHandle,
                 &mut outcome,
+                evidence.slot(wanted),
             )
         };
         let packed = pack_outcome(&outcome, &take_outcome_error(result));
         // The drain may already have funded its lock: an outcome the JVM
         // cannot hold is a handback failure, never a bare allocation error.
-        paid_byte_array(env, &packed)
+        let array = paid_byte_array(env, &packed);
+        // The C call writes the evidence only for a drain that succeeded, and nothing is put
+        // when the outcome could not be handed back (an exception is pending).
+        evidence.deliver(env, &wait_result_out);
+        array
     })
 }
 
@@ -311,9 +333,10 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletDrainNative_fun
 /// `platform_wallet_manager_shielded_wallet_drain_status`. Never touches the
 /// network. Throws when the read fails, which is never evidence that nothing
 /// was sent; otherwise returns the outcome packed as
-/// [`Java_..._fundFromWalletDrainV4`] does, with no error.
+/// [`Java_..._fundFromWalletDrainV6`] does, with no error. `V3` names that
+/// outcome layout.
 #[no_mangle]
-pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletDrainNative_statusV2(
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletDrainNative_statusV3(
     mut env: JNIEnv,
     _class: JClass,
     manager_handle: jlong,
@@ -585,6 +608,7 @@ mod tests {
             payment_delivery: 3,
             retryable: true,
             held_asset_lock: Some([9; 36]),
+            platform_refusal: true,
             message: "résumé".to_owned(),
         };
         let packed = pack_outcome(&outcome, &error);
@@ -604,7 +628,8 @@ mod tests {
         assert_eq!(packed[54], 1, "retryable");
         assert_eq!(packed[55], 1, "has a held asset lock");
         assert_eq!(&packed[56..92], &[9; 36]);
-        assert_eq!(&packed[92..], "résumé".as_bytes());
+        assert_eq!(packed[92], 1, "Platform's refusal");
+        assert_eq!(&packed[93..], "résumé".as_bytes());
     }
 
     #[test]
@@ -638,6 +663,7 @@ mod tests {
         );
         assert!(!error.retryable);
         assert_eq!(error.held_asset_lock, None);
+        assert!(!error.platform_refusal);
         assert_eq!(
             take_outcome_error(PlatformWalletFFIResult::ok()),
             OutcomeError::default()
@@ -682,6 +708,24 @@ mod tests {
             None,
             "only LockHeld names a held lock"
         );
+    }
+
+    /// A failed drain carries the result's Platform refusal marker as Rust
+    /// set it, beside the consensus code and the class it goes with.
+    #[test]
+    fn should_carry_the_platform_refusal_marker_of_a_failed_result() {
+        let mut result = PlatformWalletFFIResult::err(
+            PlatformWalletFFIResultCode::ErrorWalletOperation,
+            "refused",
+        );
+        result.consensus_code = 40_706;
+        result.payment_delivery = PlatformWalletFFIPaymentDelivery::MaybeSent;
+        result.platform_refusal = true;
+        let error = take_outcome_error(result);
+        assert!(error.platform_refusal);
+        assert_eq!(error.consensus_code, 40_706);
+        let packed = pack_outcome(&WalletDrainOutcomeFFI::default(), &error);
+        assert_eq!(packed[OUTCOME_HEADER_LEN - 1], 1);
     }
 
     #[test]

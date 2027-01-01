@@ -1,6 +1,7 @@
 //! What a state transition a dApp hands the wallet asks for, before the user
 //! approves it (DashConnect `dash-st:` links / QRs, DashPay Connect `sign`).
 
+use crate::WalletResult;
 use std::fmt;
 
 use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
@@ -15,10 +16,14 @@ use dpp::state_transition::batch_transition::batched_transition::document_transf
 use dpp::state_transition::batch_transition::batched_transition::document_transition::DocumentTransitionV0Methods;
 use dpp::state_transition::batch_transition::batched_transition::document_transition_action_type::DocumentTransitionActionTypeGetter;
 use dpp::state_transition::batch_transition::batched_transition::document_update_price_transition::v0::v0_methods::DocumentUpdatePriceTransitionV0Methods;
+use dpp::state_transition::batch_transition::batched_transition::share_purchase_transition::v0::v0_methods::SharePurchaseTransitionV0Methods;
+use dpp::state_transition::batch_transition::batched_transition::share_set_price_transition::v0::v0_methods::ShareSetPriceTransitionV0Methods;
+use dpp::state_transition::batch_transition::batched_transition::share_transfer_transition::v0::v0_methods::ShareTransferTransitionV0Methods;
+use dpp::state_transition::batch_transition::batched_transition::share_transition::ShareTransitionV0Methods;
 use dpp::state_transition::batch_transition::batched_transition::token_transition::TokenTransitionV0Methods;
 use dpp::state_transition::batch_transition::batched_transition::token_transition_action_type::TokenTransitionActionTypeGetter;
 use dpp::state_transition::batch_transition::batched_transition::{
-    BatchedTransitionRef, DocumentTransition, TokenTransition,
+    BatchedTransitionRef, DocumentTransition, ShareTransition, TokenTransition,
 };
 use dpp::state_transition::batch_transition::document_base_transition::v1::v1_methods::DocumentBaseTransitionV1Methods;
 use dpp::state_transition::batch_transition::document_base_transition::v2::v2_methods::DocumentBaseTransitionV2Methods;
@@ -136,17 +141,23 @@ pub struct DataContractSummary {
 #[derive(Debug, Clone, PartialEq)]
 pub struct BatchedTransitionSummary {
     pub data_contract_id: Identifier,
-    /// The rs-dpp action name (`Create`, `Transfer`, `DirectPurchase`, ...).
+    /// The rs-dpp action name (`Create`, `Transfer`, `DirectPurchase`, ...). For the fee
+    /// shares of a contract: `Transfer`, `SetPrice`, `WithdrawOffer` (a `setPrice` without an
+    /// offer) or `Purchase`.
     pub action: String,
     pub target: BatchedTransitionTarget,
     /// Credits or tokens moved: a document purchase price or update-price value, a token transfer /
-    /// mint / burn amount, or a direct purchase's total agreed price.
+    /// mint / burn amount, or a direct purchase's total agreed price. For fee shares, in
+    /// credits: the price of one share an offer sets, or the most a purchase agrees to pay
+    /// in all.
     pub amount: Option<u64>,
     /// The identity on the other side, read against `action`: a document
     /// transfer's new owner, a token transfer's recipient, a mint's issued-to
-    /// identity, or the frozen identity of a freeze / unfreeze / destroy.
+    /// identity, or the frozen identity of a freeze / unfreeze / destroy. For fee shares: the
+    /// recipient of a transfer, or the seller a purchase buys from.
     pub recipient_id: Option<Identifier>,
-    /// Tokens bought by a direct purchase.
+    /// Tokens bought by a direct purchase, or the fee shares a transfer moves, an offer puts
+    /// up for sale or a purchase buys.
     pub token_count: Option<u64>,
     /// The material fields `amount` / `recipient_id` / `token_count` do not
     /// cover, one per line (document data, a config change item, a price
@@ -172,19 +183,17 @@ pub enum BatchedTransitionTarget {
         token_id: Identifier,
         token_contract_position: u16,
     },
+    /// The fee shares of the contract (`data_contract_id`): a contract has one set of them.
+    FeeShares,
 }
 
 /// Decodes `bytes` and summarizes what they ask for.
 ///
-/// Tagged `StateTransition` bytes and the untagged kinds in
-/// [`UNTAGGED_STATE_TRANSITION_KINDS`] are accepted. Every framing is tried
-/// with the exact decoder, which refuses leftover bytes, and exactly one must
-/// decode: a payload that decodes under two is refused rather than described
-/// under whichever was tried first, since the caller signs what the user was
-/// shown.
-pub fn summarize_state_transition(
-    bytes: &[u8],
-) -> Result<StateTransitionSummary, PlatformWalletError> {
+/// Tagged `StateTransition` bytes and the untagged kinds in [`UNTAGGED_STATE_TRANSITION_KINDS`] are
+/// accepted. Every framing is tried with the exact decoder, which refuses leftover bytes, and
+/// exactly one must decode: a payload that decodes under two is refused rather than described under
+/// whichever was tried first, since the caller signs what the user was shown.
+pub fn summarize_state_transition(bytes: &[u8]) -> WalletResult<StateTransitionSummary> {
     let (transition, serialized) = decode_state_transition(bytes, UNTAGGED_STATE_TRANSITION_KINDS)?;
     summarize(&transition, serialized)
 }
@@ -194,7 +203,7 @@ pub fn summarize_state_transition(
 pub fn decode_state_transition(
     bytes: &[u8],
     untagged_kinds: &[StateTransitionType],
-) -> Result<(StateTransition, Vec<u8>), PlatformWalletError> {
+) -> WalletResult<(StateTransition, Vec<u8>)> {
     let mut decoded: Vec<(StateTransition, String)> = Vec::new();
     let mut failures: Vec<String> = Vec::new();
 
@@ -238,7 +247,7 @@ pub fn decode_state_transition(
 /// Document type names reach the approval sheet as their own field, unescaped. Consensus only
 /// accepts `^[a-zA-Z0-9-_]{1,64}$`, so anything else is refused here rather than shown. Every
 /// parser that projects a document type name for approval must apply it.
-pub fn check_document_type_name(name: &str) -> Result<(), PlatformWalletError> {
+pub fn check_document_type_name(name: &str) -> WalletResult<()> {
     let valid = (1..=64).contains(&name.len())
         && name
             .bytes()
@@ -252,10 +261,10 @@ pub fn check_document_type_name(name: &str) -> Result<(), PlatformWalletError> {
     }
 }
 
-fn summarize(
+pub(super) fn summarize(
     transition: &StateTransition,
     serialized: Vec<u8>,
-) -> Result<StateTransitionSummary, PlatformWalletError> {
+) -> WalletResult<StateTransitionSummary> {
     let mut budget = DetailsBudget::default();
     let kind = match transition {
         StateTransition::IdentityUpdate(update) => {
@@ -370,8 +379,7 @@ impl Default for DetailsBudget {
 }
 
 impl DetailsBudget {
-    /// Formats `args` against the remaining budget.
-    fn write(&mut self, args: fmt::Arguments<'_>) -> Result<String, PlatformWalletError> {
+    fn write(&mut self, args: fmt::Arguments<'_>) -> WalletResult<String> {
         struct Bounded<'a> {
             out: String,
             remaining: &'a mut usize,
@@ -402,18 +410,15 @@ impl DetailsBudget {
         ))
     }
 
-    /// `<Debug of value>`.
-    fn render(&mut self, value: &dyn fmt::Debug) -> Result<String, PlatformWalletError> {
+    fn render(&mut self, value: &dyn fmt::Debug) -> WalletResult<String> {
         self.write(format_args!("{value:?}"))
     }
 
-    /// `label: <Debug of value>`.
-    fn line(&mut self, label: &str, value: &dyn fmt::Debug) -> Result<String, PlatformWalletError> {
+    fn line(&mut self, label: &str, value: &dyn fmt::Debug) -> WalletResult<String> {
         self.write(format_args!("{label}: {value:?}"))
     }
 
-    /// `lines` joined by newlines, which are charged too; `None` when there are none.
-    fn join(&mut self, lines: Vec<String>) -> Result<Option<String>, PlatformWalletError> {
+    fn join(&mut self, lines: Vec<String>) -> WalletResult<Option<String>> {
         let separators = lines.len().saturating_sub(1);
         self.used = self
             .used
@@ -427,7 +432,7 @@ impl DetailsBudget {
 fn summarize_contract(
     contract: &DataContractInSerializationFormat,
     details: String,
-) -> Result<DataContractSummary, PlatformWalletError> {
+) -> WalletResult<DataContractSummary> {
     let document_type_names: Vec<String> = contract
         .document_type_names()
         .into_iter()
@@ -447,7 +452,7 @@ fn summarize_contract(
 fn summarize_batch(
     batch: &BatchTransition,
     budget: &mut DetailsBudget,
-) -> Result<Vec<BatchedTransitionSummary>, PlatformWalletError> {
+) -> WalletResult<Vec<BatchedTransitionSummary>> {
     batch
         .transitions_iter()
         .map(|transition| match transition {
@@ -455,14 +460,58 @@ fn summarize_batch(
                 summarize_document_transition(document, budget)
             }
             BatchedTransitionRef::Token(token) => summarize_token_transition(token, budget),
+            BatchedTransitionRef::Share(share) => Ok(summarize_share_transition(share)),
         })
         .collect()
+}
+
+/// A fee share transition (from protocol version 16). Every field of one is a number or an
+/// identity, so the summary shows all of it and has no details:
+///
+/// * a transfer: the shares moved, in `token_count`, and the recipient;
+/// * the setting of a price: the shares offered, in `token_count`, and the price of one
+///   share, in `amount`; a withdrawal of the offer has neither;
+/// * a purchase: the shares bought, in `token_count`, the most credits the signer agrees to
+///   pay for them in all, in `amount`, and the seller, in `recipient_id`.
+fn summarize_share_transition(transition: &ShareTransition) -> BatchedTransitionSummary {
+    let (amount, recipient_id, shares, action) = match transition {
+        ShareTransition::Transfer(transfer) => (
+            None,
+            Some(transfer.recipient_id()),
+            Some(transfer.shares()),
+            "Transfer",
+        ),
+        ShareTransition::SetPrice(set_price) => match set_price.offer() {
+            Some(offer) => (
+                Some(offer.price_per_share),
+                None,
+                Some(offer.shares),
+                "SetPrice",
+            ),
+            None => (None, None, None, "WithdrawOffer"),
+        },
+        ShareTransition::Purchase(purchase) => (
+            Some(purchase.total_agreed_price()),
+            Some(purchase.seller_id()),
+            Some(purchase.shares()),
+            "Purchase",
+        ),
+    };
+    BatchedTransitionSummary {
+        data_contract_id: transition.data_contract_id(),
+        action: action.to_string(),
+        target: BatchedTransitionTarget::FeeShares,
+        amount,
+        recipient_id,
+        token_count: shares.map(u64::from),
+        details: None,
+    }
 }
 
 fn summarize_document_transition(
     transition: &DocumentTransition,
     budget: &mut DetailsBudget,
-) -> Result<BatchedTransitionSummary, PlatformWalletError> {
+) -> WalletResult<BatchedTransitionSummary> {
     check_document_type_name(transition.document_type_name())?;
     let (amount, recipient_id) = match transition {
         DocumentTransition::Transfer(t) => (None, Some(t.recipient_owner_id())),
@@ -511,7 +560,7 @@ fn summarize_document_transition(
 fn summarize_token_transition(
     transition: &TokenTransition,
     budget: &mut DetailsBudget,
-) -> Result<BatchedTransitionSummary, PlatformWalletError> {
+) -> WalletResult<BatchedTransitionSummary> {
     let mut lines = Vec::new();
     let (amount, recipient_id, token_count, public_note) = match transition {
         TokenTransition::Transfer(t) => {

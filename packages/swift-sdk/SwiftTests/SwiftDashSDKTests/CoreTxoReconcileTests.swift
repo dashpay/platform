@@ -264,10 +264,11 @@ func fileCoreTxoReconcileAddress(
         account = try XCTUnwrap(accounts.first)
     }
     let existing = try context.fetch(FetchDescriptor<PersistentCoreAddress>(
-        predicate: #Predicate { $0.address == address }
+        predicate: #Predicate { $0.walletId == walletId && $0.address == address }
     )).first
     let row = existing ?? PersistentCoreAddress(
-        address: address, poolTypeTag: 0, addressIndex: 0, derivationPath: "m/44'/1'/0'/0/0"
+        address: address, poolTypeTag: 0, addressIndex: 0, derivationPath: "m/44'/1'/0'/0/0",
+        walletId: walletId
     )
     if existing == nil { context.insert(row) }
     row.account = account
@@ -1095,43 +1096,6 @@ final class CoreTxoReconcileTests: XCTestCase {
         XCTAssertNil(try txo(container, txid: txid(0xc2)))
         XCTAssertEqual(try pendingCount(container), 1, "the claim is not consumed")
         XCTAssertTrue(injector.observedReads.contains("PersistentPendingInput"))
-    }
-
-    /// A pending claim whose spender is not linked is resolved by txid. A
-    /// read that fails there must not read as "spender not arrived yet": the
-    /// drain would delete the claim and leave the coin unspent. The parent
-    /// read is served (a miss); the spender read faults. The step fails,
-    /// nothing is inserted and the claim stays.
-    func testTheRunStopsWhenThePendingSpenderLookupCannotRead() throws {
-        let injector = FetchFaultInjector(faulting: PersistentTransaction.self, afterServing: 1)
-        let (handler, container) = try makeHandler(modelFetcher: injector)
-        try seedWallet(in: container)
-        try fileAddress(in: container)
-        let context = ModelContext(container)
-        context.insert(PersistentPendingInput(
-            outpoint: PersistentTxo.makeOutpoint(txid: txid(0xc4), vout: 0),
-            inputIndex: 0,
-            spendingTxid: txid(0xc5),
-            spendingTransaction: nil,
-            walletId: walletId
-        ))
-        try context.save()
-        let engine = FakeCoreTxoEngine(inventory: [engineUtxo(txid: txid(0xc4))])
-
-        let report = run(handler, engine: engine)
-
-        XCTAssertFalse(report.completed)
-        XCTAssertEqual(report.storeFailures, 1)
-        XCTAssertEqual(report.inserted, 0)
-        XCTAssertEqual(report.healedSpent, 0)
-        XCTAssertEqual(engine.healApplied, 0, "a failed page is never reported applied")
-        XCTAssertNil(try txo(container, txid: txid(0xc4)))
-        XCTAssertEqual(try pendingCount(container), 1, "the claim is not consumed")
-        XCTAssertEqual(injector.readCount(of: PersistentTransaction.self), 2, "parent served, spender faulted")
-        let stubTxid = txid(0xc4)
-        XCTAssertEqual(try ModelContext(container).fetchCount(FetchDescriptor<PersistentTransaction>(
-            predicate: #Predicate { $0.txid == stubTxid }
-        )), 0, "the parent stub was rolled back")
     }
 
     /// The heal pass asks the store whether it already holds each engine

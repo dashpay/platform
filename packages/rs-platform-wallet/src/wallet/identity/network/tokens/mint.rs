@@ -19,13 +19,16 @@ use dpp::prelude::Identifier;
 use dpp::state_transition::batch_transition::batched_transition::token_transition_action_type::TokenTransitionActionType;
 
 use super::helpers::{check_token_signing_key, KeyCheckWitness};
+use super::write_step::TokenWriteStep;
 use crate::broadcaster::TransactionBroadcaster;
 use crate::error::PlatformWalletError;
 use crate::wallet::identity::network::signing_key::SigningAttempts;
 use crate::wallet::identity::network::IdentityWallet;
+use crate::write_evidence::Written;
 
 impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
-    /// Mint tokens using a caller-supplied signer + key.
+    /// Mint tokens using a caller-supplied signer + key. Returns the mint's result with what
+    /// the wait for it established (`WriteStep::TokenMint`).
     #[allow(clippy::too_many_arguments)]
     pub async fn token_mint_with_signer<S: Signer<IdentityPublicKey>>(
         &self,
@@ -41,16 +44,8 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         options: Option<
             dpp::state_transition::batch_transition::methods::StateTransitionCreationOptions,
         >,
-    ) -> Result<dash_sdk::platform::tokens::transitions::MintResult, dash_sdk::Error> {
+    ) -> Result<Written<dash_sdk::platform::tokens::transitions::MintResult>, dash_sdk::Error> {
         use dash_sdk::platform::tokens::builders::mint::TokenMintTransitionBuilder;
-
-        check_token_signing_key(
-            signing_key,
-            signer,
-            &data_contract,
-            token_position,
-            TokenTransitionActionType::Mint,
-        )?;
 
         let recipient_id = if !data_contract
             .expected_token_configuration(token_position)
@@ -69,6 +64,16 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         } else {
             recipient_id
         };
+
+        // The key check is the last local step: a managed caller's `KeyCheckWitness` takes any
+        // failure after it as the SDK's.
+        check_token_signing_key(
+            signing_key,
+            signer,
+            &data_contract,
+            token_position,
+            TokenTransitionActionType::Mint,
+        )?;
 
         let builder =
             TokenMintTransitionBuilder::new(data_contract, token_position, identity_id, amount);
@@ -91,13 +96,17 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             builder = builder.with_state_transition_creation_options(opts);
         }
 
-        let result = self.sdk.token_mint(builder, signing_key, signer).await;
-        self.refresh_balance_after_operation(&identity_id, result.is_ok())
+        let step = builder.step();
+        let waited = self
+            .core
+            .sdk
+            .token_mint_with_wait_result(builder, signing_key, signer)
             .await;
-        result
+        self.settle_token_write(&identity_id, step, waited).await
     }
 
-    /// Mint tokens with an external signer. Contract fetched internally.
+    /// Mint tokens with an external signer. Contract fetched internally. Returns the mint's
+    /// result with what the wait for it established (`WriteStep::TokenMint`).
     #[allow(clippy::too_many_arguments)]
     pub async fn token_mint_with_external_signer<S: Signer<IdentityPublicKey>>(
         &self,
@@ -109,7 +118,8 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         public_note: Option<String>,
         group_info: Option<dpp::group::GroupStateTransitionInfoStatus>,
         signer: &S,
-    ) -> Result<dash_sdk::platform::tokens::transitions::MintResult, PlatformWalletError> {
+    ) -> Result<Written<dash_sdk::platform::tokens::transitions::MintResult>, PlatformWalletError>
+    {
         let data_contract = self.token_fetch_data_contract(token_contract_id).await?;
         let signer = &SigningAttempts::new(signer);
         let (data_contract, public_note, group_info) = (&data_contract, &public_note, &group_info);

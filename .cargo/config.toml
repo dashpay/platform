@@ -27,3 +27,13 @@ rustflags = ['--cfg', 'getrandom_backend="wasm_js"']
 
 [target.'cfg(all())']
 rustflags = ["--cfg", "tokio_unstable"]
+
+# Build the bundled SQLite without its memory statistics. With them on, every
+# allocation and free in every connection takes one process-wide mutex, and the
+# page cache takes a second one. Nothing here reads those statistics or sets a
+# SQLite heap limit, which are the only features that need them. Tests that
+# each open their own database on many threads spent most of their time in the
+# kernel on that mutex. A `LIBSQLITE3_FLAGS` already set in the environment
+# wins over this value.
+[env]
+LIBSQLITE3_FLAGS = "-DSQLITE_DEFAULT_MEMSTATUS=0 -DSQLITE_DISABLE_PAGECACHE_OVERFLOW_STATS"

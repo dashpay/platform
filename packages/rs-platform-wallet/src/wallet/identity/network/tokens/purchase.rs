@@ -12,13 +12,16 @@ use dpp::prelude::Identifier;
 use dpp::state_transition::batch_transition::batched_transition::token_transition_action_type::TokenTransitionActionType;
 
 use super::helpers::{check_token_signing_key, KeyCheckWitness};
+use super::write_step::TokenWriteStep;
 use crate::broadcaster::TransactionBroadcaster;
 use crate::error::PlatformWalletError;
 use crate::wallet::identity::network::signing_key::SigningAttempts;
 use crate::wallet::identity::network::IdentityWallet;
+use crate::write_evidence::Written;
 
 impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
-    /// Purchase with a caller-supplied signer + key.
+    /// Purchase with a caller-supplied signer + key. Returns the purchase's result with what
+    /// the wait for it established (`WriteStep::TokenDirectPurchase`).
     #[allow(clippy::too_many_arguments)]
     pub async fn token_purchase_with_signer<S: Signer<IdentityPublicKey>>(
         &self,
@@ -32,8 +35,10 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         options: Option<
             dpp::state_transition::batch_transition::methods::StateTransitionCreationOptions,
         >,
-    ) -> Result<dash_sdk::platform::tokens::transitions::DirectPurchaseResult, dash_sdk::Error>
-    {
+    ) -> Result<
+        Written<dash_sdk::platform::tokens::transitions::DirectPurchaseResult>,
+        dash_sdk::Error,
+    > {
         use dash_sdk::platform::tokens::builders::purchase::TokenDirectPurchaseTransitionBuilder;
 
         check_token_signing_key(
@@ -56,13 +61,17 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             builder = builder.with_state_transition_creation_options(opts);
         }
 
-        let result = self.sdk.token_purchase(builder, signing_key, signer).await;
-        self.refresh_balance_after_operation(&identity_id, result.is_ok())
+        let step = builder.step();
+        let waited = self
+            .core
+            .sdk
+            .token_purchase_with_wait_result(builder, signing_key, signer)
             .await;
-        result
+        self.settle_token_write(&identity_id, step, waited).await
     }
 
-    /// Purchase with an external signer. Contract fetched internally.
+    /// Purchase with an external signer. Contract fetched internally. Returns the purchase's
+    /// result with what the wait for it established (`WriteStep::TokenDirectPurchase`).
     pub async fn token_purchase_with_external_signer<S: Signer<IdentityPublicKey>>(
         &self,
         identity_id: Identifier,
@@ -71,8 +80,10 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         amount: TokenAmount,
         total_agreed_price: dpp::fee::Credits,
         signer: &S,
-    ) -> Result<dash_sdk::platform::tokens::transitions::DirectPurchaseResult, PlatformWalletError>
-    {
+    ) -> Result<
+        Written<dash_sdk::platform::tokens::transitions::DirectPurchaseResult>,
+        PlatformWalletError,
+    > {
         let data_contract = self.token_fetch_data_contract(token_contract_id).await?;
         let signer = &SigningAttempts::new(signer);
         let data_contract = &data_contract;

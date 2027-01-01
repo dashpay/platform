@@ -12,10 +12,6 @@ struct CoreContentView: View {
     @EnvironmentObject var appUIState: AppUIState
     @EnvironmentObject var platformBalanceSyncService: PlatformBalanceSyncService
     @EnvironmentObject var shieldedService: ShieldedService
-    /// Threaded into `ShieldedService.clearLocalState(modelContext:)`
-    /// so the Clear button can scope its delete-by-predicate to
-    /// the bound wallet's persisted rows.
-    @Environment(\.modelContext) private var modelContext
     @State private var showProofDetail = false
     @State private var masternodesEnabled: Bool = true
     @State private var platformSyncExpanded: Bool = false
@@ -29,6 +25,8 @@ struct CoreContentView: View {
     /// custom-height alert + its numeric field. The arm outcome is
     /// logged to the console, matching Start/Clear — no UI surface.
     @State private var showRescanDialog = false
+    @State private var isResyncing = false
+    @State private var resyncOutcome: String?
     @State private var showCustomHeightAlert = false
     @State private var customHeightText = ""
 
@@ -38,6 +36,10 @@ struct CoreContentView: View {
     /// singleton `PlatformBalanceSyncService.totalPlatformBalance`
     /// (which only reflects the currently-configured wallet).
     @Query private var platformAddresses: [PersistentPlatformAddress]
+
+    /// The wallets' own post-quantum Platform addresses, counted with
+    /// `platformAddresses` in the Platform Sync Status totals.
+    @Query private var postQuantumAddresses: [PersistentPlatformP2pqkhAddress]
 
     /// All persisted wallets — used as the network-scoping pivot for
     /// `platformAddresses`. `PersistentPlatformAddress` doesn't carry
@@ -55,22 +57,17 @@ struct CoreContentView: View {
             .map(\.walletId))
     }
 
-    /// Platform addresses scoped to the active network.
-    private var scopedPlatformAddresses: [PersistentPlatformAddress] {
+    /// Platform credits and funded addresses, of either address type,
+    /// across every wallet on the active network.
+    private var platformAddressTotals: PlatformAddressTotals {
         let ids = walletIdsOnNetwork
-        return platformAddresses.filter { ids.contains($0.walletId) }
-    }
-
-    /// Aggregate platform credit balance across every wallet on the
-    /// active network.
-    private var aggregatePlatformBalance: UInt64 {
-        scopedPlatformAddresses.reduce(0) { $0 + $1.balance }
-    }
-
-    /// Addresses with a non-zero balance across every wallet on the
-    /// active network.
-    private var aggregateActiveAddressCount: Int {
-        scopedPlatformAddresses.reduce(0) { $1.balance > 0 ? $0 + 1 : $0 }
+        let network = platformState.currentNetwork.rawValue
+        return PlatformAddressTotals(
+            classical: platformAddresses.filter { ids.contains($0.walletId) }.map(\.balance),
+            postQuantum: postQuantumAddresses
+                .filter { $0.networkRaw == network && ids.contains($0.walletId) }
+                .map(\.balance)
+        )
     }
 
     // Display helpers
@@ -120,6 +117,37 @@ struct CoreContentView: View {
 
 var body: some View {
     List {
+            Section {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Reads the chain again for every wallet on this network, for when "
+                        + "balances or history look wrong. Nothing is deleted.")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                    if let resyncOutcome {
+                        Text(resyncOutcome)
+                            .font(.caption)
+                            .accessibilityIdentifier("sync.resyncState")
+                    }
+                    HStack {
+                        Spacer()
+                        Button {
+                            Task { await resyncWallets() }
+                        } label: {
+                            Text(isResyncing ? "Restarting…" : "Resync Wallets")
+                                .font(.caption)
+                                .fontWeight(.medium)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.mini)
+                        .disabled(isResyncing || walletManager.wallets.isEmpty)
+                        .accessibilityIdentifier("sync.resync")
+                    }
+                }
+                .padding(.vertical, 4)
+            } header: {
+                Text("Resync")
+            }
+
             // Section 1: Core Sync Status (compact)
             Section {
                 VStack(spacing: 8) {
@@ -216,14 +244,17 @@ var body: some View {
                     isPresented: $showRescanDialog,
                     titleVisibility: .visible
                 ) {
-                    Button("Last 1,000 blocks") { armRescan(lastBlocks: 1_000) }
-                    Button("Last 10,000 blocks") { armRescan(lastBlocks: 10_000) }
+                    // Left out rather than disabled while no height is known:
+                    // the message says why.
+                    if let height = rescanReferenceHeight {
+                        Button("Last 1,000 blocks") { armRescan(lastBlocks: 1_000, before: height) }
+                        Button("Last 10,000 blocks") { armRescan(lastBlocks: 10_000, before: height) }
+                    }
                     Button("Everything (from height 0)") { armRescan(fromHeight: 0) }
                     Button("Custom height…") { showCustomHeightAlert = true }
                     Button("Cancel", role: .cancel) {}
                 } message: {
-                    Text("Rewind the filter scan to re-download and re-match "
-                        + "compact filters for every wallet on this network.")
+                    Text(rescanDialogMessage)
                 }
                 .alert("Rescan From Height", isPresented: $showCustomHeightAlert) {
                     TextField("Block height", text: $customHeightText)
@@ -279,8 +310,9 @@ var body: some View {
                             .font(.subheadline)
                             .foregroundColor(.secondary)
                         Spacer()
-                        if aggregatePlatformBalance > 0 {
-                            Text(formatCredits(aggregatePlatformBalance))
+                        let platformBalance = platformAddressTotals.credits
+                        if platformBalance > 0 {
+                            Text(formatCredits(platformBalance))
                                 .font(.subheadline)
                                 .fontWeight(.medium)
                         } else {
@@ -317,7 +349,7 @@ var body: some View {
                                     .font(.subheadline)
                                     .foregroundColor(.secondary)
                                 Spacer()
-                                Text("\(aggregateActiveAddressCount)")
+                                Text("\(platformAddressTotals.activeAddresses)")
                                     .font(.subheadline)
                                     .fontWeight(.medium)
                             }
@@ -427,42 +459,18 @@ var body: some View {
                         .buttonStyle(.borderedProminent)
                         .tint(.blue)
                         .controlSize(.mini)
-                        // Also block Sync Now while a Clear is running so
-                        // it can't interleave with the Rust reset +
-                        // SwiftData wipe.
-                        .disabled(
-                            platformBalanceSyncService.isSyncing
-                                || platformBalanceSyncService.isClearing
-                        )
-
-                        Button {
-                            Task {
-                                await platformBalanceSyncService.clearLocalState(
-                                    modelContext: modelContext,
-                                    network: platformState.currentNetwork,
-                                    walletIdsOnNetwork: walletIdsOnNetwork
-                                )
-                            }
-                        } label: {
-                            Text("Clear")
-                                .font(.caption)
-                                .fontWeight(.medium)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(.red)
-                        .controlSize(.mini)
-                        // Clear is fire-and-forget; gate it against a
-                        // concurrent sync and against a second Clear.
-                        .disabled(
-                            platformBalanceSyncService.isSyncing
-                                || platformBalanceSyncService.isClearing
-                        )
+                        .disabled(platformBalanceSyncService.isSyncing)
                     }
                 }
                 .padding(.vertical, 4)
             } header: {
                 Text("Platform Sync Status")
             }
+
+            // Section 2b: whether the state transition watch streams the
+            // wallets' platform addresses (the app's preference), and what
+            // the watch reports.
+            PlatformAddressStreamingSection()
 
             // Section 3: DashPay Sync Status — the recurring
             // contact-request/profile/payment-reconcile loop
@@ -509,7 +517,7 @@ var body: some View {
                         Spacer()
                         Button {
                             Task {
-                                _ = try? await walletManager.dashPaySyncNow()
+                                await runDashPaySync(walletManager)
                                 refreshDashPayLastSync()
                             }
                         } label: {
@@ -720,62 +728,8 @@ var body: some View {
                         .controlSize(.mini)
                         // Disabled while a sync is in flight, and
                         // pre-first-bind when there are no stashed
-                        // credentials to resume from. Post-Clear
-                        // is *not* disabled — `manualSync` rebinds
-                        // on demand from the credentials kept by
-                        // `clearLocalState`, so the user has a
-                        // path back to a synced state without
-                        // having to navigate away.
+                        // credentials to bind from.
                         .disabled(shieldedService.isSyncing || !shieldedService.canResume)
-
-                        Button {
-                            // Stop the manager-wide shielded sync
-                            // loop, then wipe every wallet's
-                            // persisted shielded rows (notes +
-                            // sync state). The Swift mirror zeros
-                            // out and the service goes unbound,
-                            // but the bind credentials are kept
-                            // so the user can tap Sync Now to
-                            // self-rebind from this screen — no
-                            // navigation detour required. The
-                            // on-disk SQLite tree is intentionally
-                            // NOT deleted (Rust still holds its
-                            // handle open via FileBackedShieldedStore;
-                            // see clearLocalState's doc).
-                            Task {
-                                await shieldedService.clearLocalState(
-                                    modelContext: modelContext
-                                )
-                            }
-                        } label: {
-                            Text("Clear")
-                                .font(.caption)
-                                .fontWeight(.medium)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(.red)
-                        .controlSize(.mini)
-                        // Gated on `isSyncing` to avoid starting a
-                        // redundant Clear while a pass is active.
-                        // `clearLocalState` asks Rust to quiesce and
-                        // reset first, then wipes SwiftData only if
-                        // that reset succeeds.
-                        .disabled(shieldedService.isSyncing)
-                        // A refused Clear gets its own alert rather than
-                        // the inline `lastError` line: sync keeps running
-                        // after a refusal and a completed pass clears
-                        // `lastError`, which would hide the instruction.
-                        .alert(
-                            "Clear Not Done",
-                            isPresented: Binding(
-                                get: { shieldedService.clearRefusalNotice != nil },
-                                set: { if !$0 { shieldedService.clearRefusalNotice = nil } }
-                            )
-                        ) {
-                            Button("OK") { shieldedService.clearRefusalNotice = nil }
-                        } message: {
-                            Text(shieldedService.clearRefusalNotice ?? "")
-                        }
                     }
                 }
                 .padding(.vertical, 4)
@@ -880,22 +834,56 @@ var body: some View {
         }
     }
 
-    // MARK: - Rescan
-
-    /// Height the "last N blocks" rescan choices count back from:
-    /// filter-scan tip, falling back to filter-headers then headers
-    /// when the earlier stages haven't produced a height yet.
-    private var rescanReferenceTip: UInt32 {
-        let filters = walletManager.spvProgress.filters?.currentHeight ?? 0
-        if filters > 0 { return filters }
-        let filterHeaders = walletManager.spvProgress.filterHeaders?.currentHeight ?? 0
-        if filterHeaders > 0 { return filterHeaders }
-        return walletManager.spvProgress.headers?.currentHeight ?? 0
+    /// Restart sync for every wallet of the network. One tap reports one
+    /// outcome; a wallet that failed can be tried again with the rest.
+    private func resyncWallets() async {
+        isResyncing = true
+        defer { isResyncing = false }
+        resyncOutcome = nil
+        let walletIds = Array(walletManager.wallets.keys)
+        var failures: [String] = []
+        for walletId in walletIds {
+            do {
+                try await walletManager.resyncWallet(walletId: walletId)
+            } catch {
+                failures.append(error.localizedDescription)
+            }
+        }
+        resyncOutcome = failures.isEmpty
+            ? "Wallets restarted: \(walletIds.count). Running syncs start "
+                + "over on their next pass; Core sync starts over once it runs."
+            : "Could not restart \(failures.count) of \(walletIds.count) wallets: "
+                + failures.joined(separator: "; ")
     }
 
-    private func armRescan(lastBlocks: UInt32) {
-        let tip = rescanReferenceTip
-        armRescan(fromHeight: tip > lastBlocks ? tip - lastBlocks : 0)
+    // MARK: - Rescan
+
+    /// Height the "last N blocks" rescan choices count back from, or `nil`
+    /// while none is known. A paused client reports no progress; the wallets'
+    /// stored heights then say how far the filters were scanned.
+    private var rescanReferenceHeight: UInt32? {
+        let progress = walletManager.spvProgress
+        let network = platformState.currentNetwork.rawValue
+        return RescanReferenceHeight.known(
+            filters: progress.filters?.currentHeight,
+            storedSyncedHeights: allWallets.filter { $0.networkRaw == network }.map(\.syncedHeight),
+            filterHeaders: progress.filterHeaders?.currentHeight,
+            headers: progress.headers?.currentHeight
+        )
+    }
+
+    private var rescanDialogMessage: String {
+        let action = "Rewind the filter scan to re-download and re-match "
+            + "compact filters for every wallet on this network."
+        guard let height = rescanReferenceHeight else {
+            return action + " Rescanning only the last blocks is not offered: no block has "
+                + "been synced yet, so there is no height to count back from."
+        }
+        return action + " The last blocks are counted back from height \(height.formatted())."
+    }
+
+    private func armRescan(lastBlocks: UInt32, before height: UInt32) {
+        armRescan(fromHeight: RescanReferenceHeight.start(ofLast: lastBlocks, before: height))
     }
 
     /// The custom-height field parsed as a block height, or `nil` when
@@ -1087,6 +1075,10 @@ struct WalletRowView: View {
     /// addresses (no identities) showed "Empty".
     @Query private var addressBalances: [PersistentPlatformAddress]
 
+    /// The wallet's own post-quantum Platform addresses, which hold every
+    /// credit a new wallet receives from protocol version 16.
+    @Query private var postQuantumAddresses: [PersistentPlatformP2pqkhAddress]
+
     /// Per-wallet unspent shielded note rows, every account. They only
     /// mark the wallet as not empty (identity-account notes are not in the
     /// shielded balance); the balance itself is Rust's pushed number.
@@ -1097,6 +1089,9 @@ struct WalletRowView: View {
         let walletId = wallet.walletId
         _addressBalances = Query(
             filter: #Predicate<PersistentPlatformAddress> { $0.walletId == walletId }
+        )
+        _postQuantumAddresses = Query(
+            filter: #Predicate<PersistentPlatformP2pqkhAddress> { $0.walletId == walletId }
         )
         _shieldedNotes = Query(
             filter: #Predicate<PersistentShieldedNote> {
@@ -1112,9 +1107,9 @@ struct WalletRowView: View {
         wallet.identities
     }
 
-    /// Platform balance in credits: prefer BLAST address sync, fall
-    /// back to summing identity credits when no addresses have been
-    /// synced yet.
+    /// Platform balance in credits: prefer BLAST address sync (both
+    /// address types), fall back to summing identity credits when no
+    /// addresses have been synced yet.
     ///
     /// Skips identities whose `modelContext` is nil — that's
     /// SwiftData's marker for an invalidated row (e.g. mid-wallet-
@@ -1124,7 +1119,10 @@ struct WalletRowView: View {
     /// model crashes with `BackingData.swift:866: This model
     /// instance was invalidated…`.
     private var platformBalance: UInt64 {
-        let blastBalance = addressBalances.reduce(UInt64(0)) { $0 + $1.balance }
+        let blastBalance = PlatformAddressTotals(
+            classical: addressBalances.map(\.balance),
+            postQuantum: postQuantumAddresses.map(\.balance)
+        ).credits
         if blastBalance > 0 { return blastBalance }
         return identitiesForWallet
             .filter { $0.modelContext != nil }

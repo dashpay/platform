@@ -12,7 +12,9 @@ use super::super::{
     has_group_bound_authentication_key, token_key_after_group_fallback,
     token_key_authorized_outright, token_key_bound_to_a_covering_group, token_transfer_key,
 };
+use crate::WalletResult;
 use dash_sdk::platform::contract_groups::ContractGroupMembershipsForContract;
+use dash_sdk::platform::transition::broadcast::TypedWaitResult;
 use dash_sdk::platform::Fetch;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -31,6 +33,7 @@ use dpp::ProtocolError;
 use crate::broadcaster::TransactionBroadcaster;
 use crate::error::PlatformWalletError;
 use crate::wallet::identity::network::IdentityWallet;
+use crate::write_evidence::{WriteStep, Written};
 
 const TOKEN_SIGNING_LEVELS: [SecurityLevel; 1] = [SecurityLevel::CRITICAL];
 
@@ -60,7 +63,8 @@ pub(super) fn check_token_signing_key(
 
 /// The host's signer for a managed token operation, noting when it confirms it can sign the
 /// chosen key: [`check_token_signing_key`] asks it last, so a failure before that is the
-/// check's refusal (a key that expired since selection, say) and nothing was sent.
+/// check's refusal (a key that expired since selection, say) and nothing was sent. Each token
+/// operation runs that check after its own preparation, right before the SDK call.
 pub(super) struct KeyCheckWitness<'a, S> {
     signer: &'a S,
     key_checked: AtomicBool,
@@ -122,6 +126,21 @@ impl<S: Signer<IdentityPublicKey>> Signer<IdentityPublicKey> for KeyCheckWitness
 }
 
 impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
+    /// Ends a token write whose wait answered `waited`: brings the credit balance of
+    /// `payer_id`, the identity that paid for it, up to date when it succeeded
+    /// ([`Self::refresh_balance_after_operation`]), and hands back the write's result with
+    /// what that wait established, as `step`.
+    pub(super) async fn settle_token_write<T>(
+        &self,
+        payer_id: &Identifier,
+        step: WriteStep,
+        waited: Result<TypedWaitResult<T>, dash_sdk::Error>,
+    ) -> Result<Written<T>, dash_sdk::Error> {
+        self.refresh_balance_after_operation(payer_id, waited.is_ok())
+            .await;
+        waited.map(|waited| Written::waited(step, waited))
+    }
+
     pub(crate) async fn token_resolve_signing_key(
         &self,
         identity_id: &Identifier,
@@ -129,20 +148,24 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         token_contract_position: TokenContractPosition,
         signer: &impl Signer<IdentityPublicKey>,
         action: TokenTransitionActionType,
-    ) -> Result<IdentityPublicKey, PlatformWalletError> {
-        let wm = self.wallet_manager.read().await;
-        let info = wm
-            .get_wallet_info(&self.wallet_id)
-            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
+    ) -> WalletResult<IdentityPublicKey> {
+        // Chosen before the transition is signed, or again after the signer refused a key: either
+        // way nothing was sent.
+        let info = self
+            .core
+            .ledger()
+            .read()
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
 
         let identity = info
             .identity_manager
             .identity(identity_id)
             .map(|m| m.identity.clone())
             .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?;
-        drop(wm);
+        drop(info);
 
-        let stopped = self.sdk.stopped_key_types();
+        let stopped = self.core.sdk.stopped_key_types();
         let working_key_types: Vec<KeyType> = WALLET_SIGNING_KEY_TYPES
             .into_iter()
             .filter(|key_type| !stopped.contains(*key_type))
@@ -189,7 +212,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         signer: &impl Signer<IdentityPublicKey>,
         action: TokenTransitionActionType,
         key_types: &[KeyType],
-    ) -> Result<Option<IdentityPublicKey>, PlatformWalletError> {
+    ) -> WalletResult<Option<IdentityPublicKey>> {
         let outright = token_key_authorized_outright(
             identity,
             signer,
@@ -208,7 +231,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                 ) =>
             {
                 let memberships =
-                    ContractGroupMembershipsForContract::fetch(&self.sdk, token_contract_id)
+                    ContractGroupMembershipsForContract::fetch(&self.core.sdk, token_contract_id)
                         .await
                         .map_err(|e| PlatformWalletError::Sdk(e).before_dispatch())?
                         .unwrap_or_default();
@@ -236,21 +259,26 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         Ok(chosen?.cloned())
     }
 
+    /// The token contract a token write reads before it signs anything, so a failed read (the SDK
+    /// error kept) or a missing contract is refused before dispatch (`NotSent`).
     pub(super) async fn token_fetch_data_contract(
         &self,
         contract_id: Identifier,
-    ) -> Result<Arc<DataContract>, PlatformWalletError> {
+    ) -> WalletResult<Arc<DataContract>> {
         use dash_sdk::platform::ContextProvider;
 
-        let contract = DataContract::fetch(&self.sdk, contract_id)
+        let contract = DataContract::fetch(&self.core.sdk, contract_id)
             .await
-            .map_err(|e| PlatformWalletError::TokenError(format!("Fetch contract failed: {}", e)))?
-            .ok_or_else(|| {
-                PlatformWalletError::TokenError(format!(
-                    "Data contract {} not found on Platform",
-                    contract_id
-                ))
-            })?;
+            .map_err(PlatformWalletError::Sdk)
+            .and_then(|contract| {
+                contract.ok_or_else(|| {
+                    PlatformWalletError::TokenError(format!(
+                        "Data contract {} not found on Platform",
+                        contract_id
+                    ))
+                })
+            })
+            .map_err(PlatformWalletError::before_dispatch)?;
         let contract = Arc::new(contract);
         // Register the fetched contract with the SDK context provider so the
         // returned-proof verification after a token state-transition broadcast
@@ -261,7 +289,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         // `TrustedHttpContextProvider` never fetches contracts itself, so
         // without this the returned-proof verification fails with "unknown
         // contract" even though the token write already landed on-chain.
-        if let Some(provider) = self.sdk.context_provider() {
+        if let Some(provider) = self.core.sdk.context_provider() {
             provider.register_data_contract(Arc::clone(&contract));
         }
         Ok(contract)
@@ -270,3 +298,6 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
 
 #[cfg(test)]
 mod signing_tests;
+
+#[cfg(test)]
+mod evidence_tests;

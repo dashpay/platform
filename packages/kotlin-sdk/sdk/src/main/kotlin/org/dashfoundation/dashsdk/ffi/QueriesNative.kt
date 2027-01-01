@@ -10,7 +10,7 @@ internal object QueriesNative {
     /** Identity as JSON, or null if it does not exist. */
     external fun identityFetch(sdk: Long, identityId: String): String?
 
-    /** Identity balance in credits as a decimal string. */
+    /** Identity balance in credits as a decimal string, or null if the identity doesn't exist. */
     external fun identityFetchBalance(sdk: Long, identityId: String): String?
 
     /** DPNS name record as JSON, or null if unregistered. */
@@ -28,7 +28,7 @@ internal object QueriesNative {
     /** JSON array of DPNS names matching a prefix. */
     external fun dpnsSearch(sdk: Long, prefix: String, limit: Int): String?
 
-    /** Data contract as JSON. */
+    /** Data contract as JSON, or null if it doesn't exist. */
     external fun dataContractFetchJson(sdk: Long, contractId: String): String?
 
     /** Opaque data-contract handle for document queries; release with [dataContractDestroy]. */
@@ -67,8 +67,9 @@ internal object QueriesNative {
      * is a comma-separated list of base58 contract ids; [serializedContracts]
      * holds each contract's versioned binary serialization in the SAME order.
      * Empty input is a no-op, and a provider that keeps no contracts ignores
-     * them. Throws on error (malformed contract, or id/contract count
-     * mismatch).
+     * them. Throws on error: when contracts cannot be read, the others are
+     * loaded all the same and the message names each one that was not; on an
+     * id/contract count mismatch nothing is loaded.
      */
     external fun addKnownContracts(
         sdk: Long,
@@ -242,7 +243,7 @@ internal object QueriesNative {
 
     // ── Identity: keys, revision, by-pubkey-hash, batch balances ──────────
 
-    /** Identity public keys as a JSON array, or null. */
+    /** Identity public keys as a JSON object keyed by key id; `{}` for an absent identity. */
     external fun identityFetchPublicKeys(sdk: Long, identityId: String): String?
 
     /**
@@ -373,12 +374,15 @@ internal object QueriesNative {
         orderAscending: Boolean,
     ): String?
 
-    /** All contested-resource votes cast by an identity as JSON, or null. */
+    /**
+     * One page of the contested-resource votes cast by an identity as JSON, or null.
+     * [startAfter] is the base58 vote poll id the page starts after, or null.
+     */
     external fun contestedResourceIdentityVotes(
         sdk: Long,
         identityId: String,
         limit: Int,
-        offset: Int,
+        startAfter: String?,
         orderAscending: Boolean,
     ): String?
 
@@ -390,7 +394,6 @@ internal object QueriesNative {
         endTimeMs: Long,
         endTimeIncluded: Boolean,
         limit: Int,
-        offset: Int,
         ascending: Boolean,
     ): String?
 
@@ -431,10 +434,10 @@ internal object QueriesNative {
 
     /**
      * GroveDB path-elements query. [pathJson] is a JSON array of path
-     * segments; [keysJson] (JSON array of keys) may be null. Returns a JSON
-     * array of elements, or null.
+     * segments and [keysJson] a JSON array of keys, which the native call
+     * refuses to go without. Returns a JSON array of elements, or null.
      */
-    external fun systemGetPathElements(sdk: Long, pathJson: String, keysJson: String?): String?
+    external fun systemGetPathElements(sdk: Long, pathJson: String, keysJson: String): String?
 
     /** Prefunded specialized balance for a base58 id, as JSON, or null. */
     external fun systemGetPrefundedSpecializedBalance(sdk: Long, id: String): String?
@@ -478,7 +481,9 @@ internal object QueriesNative {
 
     /**
      * Group actions at a position filtered by [status] (u8 enum discriminant).
-     * [startAtActionId] may be null. Returns JSON, or null.
+     * [startAtActionId] may be null; [startActionIdIncluded] says whether that
+     * action belongs to the page. A position, status or limit that does not
+     * fit the FFI's width is refused by the JNI layer. Returns JSON, or null.
      */
     external fun groupGetActions(
         sdk: Long,
@@ -486,6 +491,7 @@ internal object QueriesNative {
         groupContractPosition: Int,
         status: Int,
         startAtActionId: String?,
+        startActionIdIncluded: Boolean,
         limit: Int,
     ): String?
 
@@ -514,8 +520,9 @@ internal object QueriesNative {
     external fun tokenGetDirectPurchasePrices(sdk: Long, tokenIds: String): String?
 
     /**
-     * Pre-programmed distributions for a token, paginated. [startRecipient]
-     * (base58) may be null. Returns JSON, or null.
+     * Pre-programmed distributions for a token, paginated. [startTimeMs] is
+     * the raw bits of a `u64` (`ULong.toLong()`). [startRecipient] (base58)
+     * may be null. Returns JSON, or null.
      */
     external fun tokenGetPreProgrammedDistributions(
         sdk: Long,

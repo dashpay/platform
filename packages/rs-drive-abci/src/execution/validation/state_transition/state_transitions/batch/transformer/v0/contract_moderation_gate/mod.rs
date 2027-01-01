@@ -268,8 +268,8 @@ mod tests {
 
     /// One batch with two creates and one delete by a banned signer: the creates are refused,
     /// each with its own nonce bump, and the delete is kept for the transformer to carry on
-    /// with. The batch cap is 1 at every protocol version, so this partition cannot be
-    /// reached through the pipeline yet; it is pinned here on the gate itself.
+    /// with. Exercise the gate directly because the atomic executor sends it one
+    /// item at a time, and older versions admit only one item.
     #[tokio::test]
     async fn should_refuse_each_barred_operation_and_keep_the_deletions_of_one_batch() {
         use crate::execution::validation::state_transition::tests::setup_identity;
@@ -378,7 +378,7 @@ mod tests {
             })
             .filter_map(|transition| match transition {
                 BatchedTransitionRef::Document(document_transition) => Some(document_transition),
-                BatchedTransitionRef::Token(_) => None,
+                BatchedTransitionRef::Token(_) | BatchedTransitionRef::Share(_) => None,
             })
             .collect();
         let document_type_name = transitions[0].base().document_type_name();
@@ -567,7 +567,7 @@ mod tests {
             })
             .filter_map(|transition| match transition {
                 BatchedTransitionRef::Document(document_transition) => Some(document_transition),
-                BatchedTransitionRef::Token(_) => None,
+                BatchedTransitionRef::Token(_) | BatchedTransitionRef::Share(_) => None,
             })
             .collect();
         fn by_type<'a>(
@@ -749,7 +749,7 @@ mod tests {
             })
             .filter_map(|transition| match transition {
                 BatchedTransitionRef::Document(document_transition) => Some(document_transition),
-                BatchedTransitionRef::Token(_) => None,
+                BatchedTransitionRef::Token(_) | BatchedTransitionRef::Share(_) => None,
             })
             .collect();
         fn by_type<'a>(

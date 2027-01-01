@@ -121,6 +121,7 @@ where
                     }
 
                     StateTransitionExecutionResult::PaidConsensusError {
+                        item_index: None,
                         error: first_consensus_error,
                         actual_fees,
                         // v1 carries the tracked map: applied paid-invalid credits reach the recent
@@ -247,6 +248,7 @@ where
                 // success arm's `SuccessfulExecution` recording is the pre-existing behavior gated by
                 // `store_address_balances_to_recent_block_storage`, so it is left untouched.
                 StateTransitionExecutionResult::PaidConsensusError {
+                    item_index: None,
                     error: payment_consensus_error,
                     actual_fees,
                     address_balance_changes: address_balances,

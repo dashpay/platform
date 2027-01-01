@@ -1,6 +1,8 @@
 import chalk from 'chalk';
 import { SEVERITY } from '../Prescription.js';
 import Problem from '../Problem.js';
+import { servicePaths, serviceKey } from '../../update/images/services.js';
+import renderConfigFlag from '../../util/renderConfigFlag.js';
 
 /**
  * @param {getServiceList} getServiceList
@@ -23,7 +25,30 @@ export default function analyseServiceContainersFactory(
     const servicesHighCpuUsage = [];
     const servicesHighMemoryUsage = [];
 
+    const problems = [];
     for (const service of services) {
+      const verification = samples.getServiceInfo(service.name, 'imageVerification');
+      if (verification?.prepared && (verification.restartNeeded ?? (verification.prepared !== verification.running))) {
+        const config = samples.getDashmateConfig();
+        const flag = renderConfigFlag(config.getName());
+        problems.push(new Problem(
+          `Service ${service.title} is not running its prepared image.`,
+          `Check dashmate status services ${flag} and run dashmate restart ${flag} --safe.`,
+          SEVERITY.MEDIUM,
+        ));
+      }
+      if (verification?.allowUnverifiedUnneeded === true) {
+        const config = samples.getDashmateConfig();
+        const option = servicePaths[serviceKey(service.name, config)];
+        if (option) {
+          const flag = renderConfigFlag(config.getName());
+          problems.push(new Problem(
+            `Service ${service.title} has a verified image and its allowUnverified flag is enabled.`,
+            `To require verified images, run dashmate config set ${option}.docker.allowUnverified false ${flag}.`,
+            SEVERITY.LOW,
+          ));
+        }
+      }
       const dockerInspect = samples.getServiceInfo(service.name, 'dockerInspect');
       // systeminformation returns stats as an array with one entry per
       // requested container, and one container is requested per service.
@@ -84,8 +109,6 @@ export default function analyseServiceContainersFactory(
         }
       }
     }
-
-    const problems = [];
 
     if (servicesNotStarted.length > 0) {
       let description;

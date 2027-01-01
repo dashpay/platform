@@ -26,6 +26,7 @@ impl<'a> Iterator for DocumentBatchV1Iterator<'a> {
             .map(|batched_transition| match batched_transition {
                 BatchedTransition::Document(doc) => BatchedTransitionRef::Document(doc),
                 BatchedTransition::Token(tok) => BatchedTransitionRef::Token(tok),
+                BatchedTransition::Share(share) => BatchedTransitionRef::Share(share),
             })
     }
 }

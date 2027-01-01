@@ -37,7 +37,7 @@ use dpp::state_transition::batch_transition::{
     BatchTransition, BatchTransitionV0, BatchTransitionV1,
 };
 use dpp::state_transition::proof_result::{
-    BatchItemKind, CellState, StateCell, StateKey, StateTransitionProofGuarantee,
+    BatchItemKind, EntryState, StateEntry, StateKey, StateTransitionProofGuarantee,
     StateTransitionProofResult, StateValue, VerifiedBatchFinalState,
 };
 use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
@@ -50,6 +50,9 @@ use dpp::tokens::token_payment_info::{
 use dpp::tokens::token_pricing_schedule::TokenPricingSchedule;
 use grovedb::{Element, PathQuery};
 use serde_json::json;
+use share_base_transition::{v0::ShareBaseTransitionV0, ShareBaseTransition};
+use share_purchase_transition::{SharePurchaseTransition, SharePurchaseTransitionV0};
+use share_transition::ShareTransition;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use token_base_transition::{v0::TokenBaseTransitionV0, TokenBaseTransition};
@@ -74,8 +77,8 @@ use BatchedTransition as Item;
 use DocumentTransition as Doc;
 use TokenTransition as Token;
 
-const OWNER: Identifier = Identifier::new([37; 32]);
-const SHAPES: [&str; 17] = [
+pub(in crate::verify::state_transition) const OWNER: Identifier = Identifier::new([37; 32]);
+pub(in crate::verify::state_transition) const SHAPES: [&str; 17] = [
     "doc",
     "log",
     "contest",
@@ -95,13 +98,13 @@ const SHAPES: [&str; 17] = [
     "groupMintPool",
 ];
 
-struct Fixture {
-    drive: Drive,
-    contract: Arc<DataContract>,
-    version: PlatformVersion,
+pub(in crate::verify::state_transition) struct Fixture {
+    pub(in crate::verify::state_transition) drive: Drive,
+    pub(in crate::verify::state_transition) contract: Arc<DataContract>,
+    pub(in crate::verify::state_transition) version: PlatformVersion,
 }
 
-fn batch(transitions: Vec<Item>) -> StateTransition {
+pub(in crate::verify::state_transition) fn batch(transitions: Vec<Item>) -> StateTransition {
     StateTransition::Batch(BatchTransition::V1(BatchTransitionV1 {
         owner_id: OWNER,
         transitions,
@@ -110,9 +113,8 @@ fn batch(transitions: Vec<Item>) -> StateTransition {
 }
 
 impl Fixture {
-    fn new() -> Self {
-        let mut version = PlatformVersion::latest().clone();
-        version.system_limits.max_transitions_in_documents_batch = 10;
+    pub(in crate::verify::state_transition) fn new() -> Self {
+        let version = PlatformVersion::latest().clone();
         let drive = setup_drive_with_initial_state_structure(Some(&version));
         let mut json: serde_json::Value = serde_json::from_str(include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -158,7 +160,12 @@ impl Fixture {
         fixture
     }
 
-    fn insert(&self, path: Vec<Vec<u8>>, key: &[u8], element: Element) {
+    pub(in crate::verify::state_transition) fn insert(
+        &self,
+        path: Vec<Vec<u8>>,
+        key: &[u8],
+        element: Element,
+    ) {
         self.drive
             .grove
             .insert(
@@ -173,7 +180,7 @@ impl Fixture {
             .unwrap();
     }
 
-    fn store_document(&self, doc: &Document, name: &str) {
+    pub(in crate::verify::state_transition) fn store_document(&self, doc: &Document, name: &str) {
         self.drive
             .add_document_for_contract(
                 DocumentAndContractInfo {
@@ -212,7 +219,7 @@ impl Fixture {
         })
     }
 
-    fn item(&self, shape: &str, n: u8) -> Item {
+    pub(in crate::verify::state_transition) fn item(&self, shape: &str, n: u8) -> Item {
         if matches!(shape, "doc" | "log" | "contest" | "like") {
             return Item::Document(Doc::Create(DocumentCreateTransition::V0(
                 DocumentCreateTransitionV0 {
@@ -309,7 +316,7 @@ impl Fixture {
         })
     }
 
-    fn proof(&self, st: &StateTransition) -> Vec<u8> {
+    pub(in crate::verify::state_transition) fn proof(&self, st: &StateTransition) -> Vec<u8> {
         let result = self
             .drive
             .prove_state_transition(st, None, &self.version)
@@ -362,7 +369,7 @@ impl Fixture {
         else {
             panic!("expected batch")
         };
-        assert!(result.batch_cells.is_empty());
+        assert!(result.batch_entries.is_empty());
         let StateTransition::Batch(BatchTransition::V1(batch)) = st else {
             unreachable!()
         };
@@ -387,12 +394,12 @@ impl Fixture {
                 )
                 .unwrap()
                 .unwrap();
-            assert_eq!(verified.cells.len(), direct.len());
-            for (cell, (_, _, value)) in verified.cells.iter().zip(direct) {
-                assert!(!matches!(cell.key, StateKey::Other { .. }));
-                assert_eq!(cell.state == CellState::Absent, value.is_none());
+            assert_eq!(verified.entries.len(), direct.len());
+            for (entry, (_, _, value)) in verified.entries.iter().zip(direct) {
+                assert!(!matches!(entry.key, StateKey::Other { .. }));
+                assert_eq!(entry.state == EntryState::Absent, value.is_none());
                 // Compare decoded values with the bytes or sum read directly from GroveDB.
-                if let (CellState::Value(decoded), Some(element)) = (&cell.state, value) {
+                if let (EntryState::Value(decoded), Some(element)) = (&entry.state, value) {
                     let bytes = match decoded {
                         StateValue::TokenInfo(info) => info.serialize_to_bytes().unwrap(),
                         StateValue::TokenPricingSchedule(price) => price
@@ -408,7 +415,7 @@ impl Fixture {
                         }
                         StateValue::Document(doc) => {
                             let history;
-                            let (contract, name) = match &cell.key {
+                            let (contract, name) = match &entry.key {
                                 StateKey::Document { document_type, .. } => {
                                     (&*self.contract, document_type)
                                 }
@@ -436,7 +443,7 @@ impl Fixture {
                             );
                             continue;
                         }
-                        _ => panic!("unexpected cell value {decoded:?}"),
+                        _ => panic!("unexpected entry value {decoded:?}"),
                     };
                     assert_eq!(element.as_item_bytes().unwrap(), bytes.as_slice());
                 }
@@ -507,13 +514,16 @@ fn should_prove_the_final_state_of_every_item_in_wire_order() {
     assert!(same
         .items
         .iter()
-        .all(|item| item.cells == same.items[0].cells));
+        .all(|item| item.entries == same.items[0].entries));
     let max = widest(&f, 16);
     assert!(batch(max.clone()).serialize_to_bytes().unwrap().len() <= 65535);
     let wide = f.snapshot(max);
-    assert_eq!(wide.items.iter().map(|i| i.cells.len()).sum::<usize>(), 45);
+    assert_eq!(
+        wide.items.iter().map(|i| i.entries.len()).sum::<usize>(),
+        45
+    );
     let frozen = f.snapshot(vec![f.item("freeze", 1), f.item("unfreeze", 1)]);
-    assert_eq!(frozen.items[0].cells, frozen.items[1].cells);
+    assert_eq!(frozen.items[0].entries, frozen.items[1].entries);
     let token_id = f.contract.token_id(0).unwrap();
     f.insert(
         token_balances_path_vec(token_id.to_buffer()),
@@ -522,18 +532,18 @@ fn should_prove_the_final_state_of_every_item_in_wire_order() {
     );
     let transfers = f.snapshot(vec![f.item("transfer", 1), f.item("transfer", 2)]);
     for transfer in transfers.items {
-        assert!(transfer.cells.contains(&StateCell {
+        assert!(transfer.entries.contains(&StateEntry {
             key: StateKey::TokenBalance {
                 token_id,
                 identity_id: OWNER
             },
-            state: CellState::Value(StateValue::TokenAmount(17)),
+            state: EntryState::Value(StateValue::TokenAmount(17)),
         }));
     }
 }
 
 #[test]
-fn should_decode_populated_token_and_history_cells() {
+fn should_decode_populated_token_and_history_entries() {
     let f = Fixture::new();
     let v = &f.version;
     let token = f.contract.token_id(0).unwrap();
@@ -599,30 +609,30 @@ fn should_decode_populated_token_and_history_cells() {
     let values: Vec<_> = result
         .items
         .into_iter()
-        .map(|mut item| item.cells.remove(0).state)
+        .map(|mut item| item.entries.remove(0).state)
         .collect();
-    assert_eq!(values[0], CellState::Value(StateValue::TokenInfo(frozen)));
+    assert_eq!(values[0], EntryState::Value(StateValue::TokenInfo(frozen)));
     assert_eq!(
         values[1],
-        CellState::Value(StateValue::TokenPricingSchedule(price))
+        EntryState::Value(StateValue::TokenPricingSchedule(price))
     );
     assert!(matches!(
         values[2],
-        CellState::Value(StateValue::Document(_))
+        EntryState::Value(StateValue::Document(_))
     ));
     assert_eq!(
         values[3],
-        CellState::Value(StateValue::Document(Box::new(doc)))
+        EntryState::Value(StateValue::Document(Box::new(doc)))
     );
-    assert_eq!(values[4], CellState::Value(StateValue::TokenAmount(27)));
+    assert_eq!(values[4], EntryState::Value(StateValue::TokenAmount(27)));
 
     // The nullifier query requires its own bundle.
     let burn = f.snapshot(vec![f.item("burnPool", 6), f.item("doc", 7)]);
     assert_eq!(
-        burn.items[0].cells[0].state,
-        CellState::Value(StateValue::RawBytes(vec![]))
+        burn.items[0].entries[0].state,
+        EntryState::Value(StateValue::RawBytes(vec![]))
     );
-    assert_eq!(burn.items[0].cells[1].state, CellState::Absent);
+    assert_eq!(burn.items[0].entries[1].state, EntryState::Absent);
 }
 
 #[test]
@@ -661,9 +671,9 @@ fn should_distinguish_a_resolved_contest_from_the_winners_ordinary_location() {
     );
     let items = vec![contest, f.item("doc", 1)];
     let pending = f.snapshot(items.clone());
-    let expected = CellState::Value(StateValue::Document(Box::new(winner.clone())));
-    assert_eq!(pending.items[0].cells[0].state, expected);
-    assert_eq!(pending.items[1].cells[0].state, CellState::Absent);
+    let expected = EntryState::Value(StateValue::Document(Box::new(winner.clone())));
+    assert_eq!(pending.items[0].entries[0].state, expected);
+    assert_eq!(pending.items[1].entries[0].state, EntryState::Absent);
 
     // Model the two writes made at resolution. The create still names the contest.
     f.drive
@@ -673,9 +683,9 @@ fn should_distinguish_a_resolved_contest_from_the_winners_ordinary_location() {
         .unwrap();
     f.store_document(&winner, "doc");
     let resolved = f.snapshot(items);
-    let contender = &resolved.items[0].cells[0];
-    let ordinary = &resolved.items[1].cells[0];
-    assert_eq!(contender.state, CellState::Absent);
+    let contender = &resolved.items[0].entries[0];
+    let ordinary = &resolved.items[1].entries[0];
+    assert_eq!(contender.state, EntryState::Absent);
     assert_eq!(ordinary.state, expected);
     assert!(matches!(
         contender.key,
@@ -723,11 +733,14 @@ fn should_report_absence_and_commitments_without_building_documents() {
     f.store_document(&doc, "like");
     let items = vec![delete, create];
     let present = f.snapshot(items.clone());
-    assert_eq!(present.items[0].cells[0].key, present.items[1].cells[0].key);
+    assert_eq!(
+        present.items[0].entries[0].key,
+        present.items[1].entries[0].key
+    );
     for (item, matches_item) in present.items.iter().zip([false, true]) {
         assert_eq!(
-            item.cells[0].state,
-            CellState::Commitment {
+            item.entries[0].state,
+            EntryState::Commitment {
                 stored: commitment,
                 matches_item
             }
@@ -748,7 +761,7 @@ fn should_report_absence_and_commitments_without_building_documents() {
     assert!(gone
         .items
         .iter()
-        .all(|i| i.cells[0].state == CellState::Absent));
+        .all(|i| i.entries[0].state == EntryState::Absent));
 }
 
 #[test]
@@ -815,25 +828,25 @@ fn should_report_only_the_proved_group_signer_power() {
                 .unwrap();
         }
         let result = f.snapshot(vec![f.item("groupMint", n), f.item("groupMint", 3)]);
-        let signer = |cell: &&StateCell| matches!(cell.key, StateKey::GroupActionSigner { .. });
-        let proved: Vec<_> = result.items[0].cells.iter().filter(signer).collect();
+        let signer = |entry: &&StateEntry| matches!(entry.key, StateKey::GroupActionSigner { .. });
+        let proved: Vec<_> = result.items[0].entries.iter().filter(signer).collect();
         assert_eq!(proved.len(), 2);
-        let member = proved.iter().find(|cell| {
-            matches!(cell.key, StateKey::GroupActionSigner { status: branch, .. } if branch == status)
+        let member = proved.iter().find(|entry| {
+            matches!(entry.key, StateKey::GroupActionSigner { status: branch, .. } if branch == status)
         }).unwrap();
         assert_eq!(
             member.state,
-            CellState::Value(StateValue::GroupSignerPower {
+            EntryState::Value(StateValue::GroupSignerPower {
                 member_power: 3,
                 total_power: Some(if n == 2 { 8 } else { 3 })
             })
         );
-        assert!(proved.iter().any(|cell| cell.state == CellState::Absent));
+        assert!(proved.iter().any(|entry| entry.state == EntryState::Absent));
         assert!(result.items[1]
-            .cells
+            .entries
             .iter()
             .filter(signer)
-            .all(|cell| cell.state == CellState::Absent));
+            .all(|entry| entry.state == EntryState::Absent));
     }
 }
 
@@ -867,13 +880,13 @@ fn should_prove_a_mint_to_its_named_recipient_whatever_the_default_becomes() {
             .find(|i| i.kind == BatchItemKind::TokenMint)
             .unwrap();
         assert_eq!(
-            item.cells,
-            vec![StateCell {
+            item.entries,
+            vec![StateEntry {
                 key: StateKey::TokenBalance {
                     token_id: token,
                     identity_id: recipient
                 },
-                state: CellState::Value(StateValue::TokenAmount(91))
+                state: EntryState::Value(StateValue::TokenAmount(91))
             }]
         );
     }
@@ -1083,6 +1096,52 @@ fn should_verify_merged_proofs_by_the_callers_grove_rules() {
     );
 }
 
+/// A purchase of one of the contract's fee shares from `seller`
+fn purchase(f: &Fixture, seller: u8, n: u8) -> Item {
+    Item::Share(ShareTransition::Purchase(SharePurchaseTransition::V0(
+        SharePurchaseTransitionV0 {
+            base: ShareBaseTransition::V0(ShareBaseTransitionV0 {
+                identity_contract_nonce: n.into(),
+                data_contract_id: f.contract.id(),
+            }),
+            seller_id: Identifier::new([seller; 32]),
+            shares: 1,
+            total_agreed_price: 1,
+        },
+    )))
+}
+
+/// The most keys a batch names are the 16 nullifiers and two signer branches of a grouped
+/// burn from the pool, the four keys of each of nine purchases beside the signer's balance,
+/// and that balance: 55, the limit. Such a batch is proved and verified at the limit and at
+/// nothing below it, and so are ten purchases, from ten sellers or from one.
+#[test]
+fn should_prove_as_many_purchases_as_a_batch_may_carry() {
+    let f = Fixture::new();
+    let mut widest = widest(&f, 16);
+    widest.truncate(1);
+    widest.extend((2..=10).map(|n| purchase(&f, 100 + n, n)));
+    for (items, keys) in [
+        (widest, 55),
+        ((1..=10).map(|n| purchase(&f, 100 + n, n)).collect(), 41),
+        (vec![purchase(&f, 101, 1); 10], 41),
+    ] {
+        let st = batch(items);
+        let mut limits = f.version.clone();
+        limits.system_limits.max_batch_proof_keys = keys;
+        let proof = f
+            .drive
+            .prove_state_transition(&st, None, &limits)
+            .unwrap()
+            .into_data()
+            .unwrap();
+        assert_eq!(proof, f.proof(&st));
+        f.verify(&st, &proof).unwrap();
+        limits.system_limits.max_batch_proof_keys = keys - 1;
+        refused(&f, &st, &limits);
+    }
+}
+
 #[test]
 fn should_bound_a_raw_proof_request_for_a_multi_item_batch() {
     let f = Fixture::new();
@@ -1118,8 +1177,7 @@ fn should_bound_a_raw_proof_request_for_a_multi_item_batch() {
     ] {
         refused(&f, &batch(items), &f.version);
     }
-    // A raw request can attach a group to a transfer, adding a 47th
-    // terminal before the regular transition rules have run.
+    // A group on a transfer adds a key to what a grouped mint names: one past a limit of 46.
     let mut excess = widest(&f, 16);
     let Item::Token(Token::Mint(TokenMintTransition::V0(group))) = excess.pop().unwrap() else {
         unreachable!()
@@ -1132,7 +1190,9 @@ fn should_bound_a_raw_proof_request_for_a_multi_item_batch() {
             ..Default::default()
         },
     ))));
-    refused(&f, &batch(excess), &f.version);
+    let mut limits = f.version.clone();
+    limits.system_limits.max_batch_proof_keys = 46;
+    refused(&f, &batch(excess), &limits);
     let mut unknown = f.version.clone();
     unknown.protocol_version = u32::MAX;
     refused(&f, &batch(vec![doc.clone(), f.item("mint", 1)]), &unknown);
@@ -1181,8 +1241,9 @@ fn should_refuse_multi_item_proof_and_verify_when_cap_is_one() {
     let f = Fixture::new();
     let st = batch(vec![f.item("mint", 1), f.item("doc", 2)]);
     let bytes = f.proof(&st);
-    let version = PlatformVersion::latest();
-    assert_eq!(version.system_limits.max_transitions_in_documents_batch, 1);
+    let mut capped = f.version.clone();
+    capped.system_limits.max_transitions_in_documents_batch = 1;
+    let version = &capped;
     refused(&f, &st, version);
     let mut disabled = f.version.clone();
     disabled.drive.methods.prove.prove_batch_state_transition = None;
@@ -1217,8 +1278,14 @@ fn should_refuse_multi_item_proof_and_verify_when_cap_is_one() {
             .is_err()
         );
     }
-    assert!(!Drive::state_transition_prior_state_is_readable(&st, &f.version).unwrap());
-    assert!(!Drive::state_transition_proof_has_fixed_keys(&st, &f.version).unwrap());
+    // With a cap of one no node proves the batch, before its block or after, so the prover
+    // declares no fixed keys for it. Where the cap admits it, both sides are proved
+    assert!(!Drive::state_transition_proof_has_fixed_keys(&st, version).unwrap());
+    assert!(!Drive::state_transition_proof_has_fixed_keys(&st, &disabled).unwrap());
+    assert!(!Drive::state_transition_proof_has_fixed_keys(&st, shipped).unwrap());
+    assert!(!Drive::state_transition_prior_state_is_readable(&st, shipped).unwrap());
+    assert!(Drive::state_transition_prior_state_is_readable(&st, &f.version).unwrap());
+    assert!(Drive::state_transition_proof_has_fixed_keys(&st, &f.version).unwrap());
 }
 
 #[test]
@@ -1268,6 +1335,8 @@ fn should_verify_single_item_proofs_exactly_as_unmodified_generation_2() {
             &proof,
             &lookup,
             true,
+            Drive::proof_names_identity_keys(producer).unwrap(),
+            Drive::proof_of_owner_pot_claim_covers_fee_shares(producer).unwrap(),
             Drive::proof_document_history_layout(producer).unwrap(),
             Drive::producer_registers_contracts_from_definitions(producer).unwrap(),
             true,

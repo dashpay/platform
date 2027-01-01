@@ -1,9 +1,8 @@
-//! Shared persisters for tests: one that records what it is handed and
-//! commits it as a buffered backend does, and one that holds another
+//! Shared persisters for tests: one that records what it is handed and what
+//! it commits, and one that holds another
 //! persister's writes at a gate.
 
-use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use dashcore::{Network, Txid};
@@ -11,11 +10,10 @@ use dpp::prelude::Identifier;
 use key_wallet::managed_account::transaction_record::TransactionRecord;
 
 use crate::changeset::changeset::DpnsNameStateEntry;
-use crate::changeset::traits::{
-    ListedCoreTxid, PersistenceError, PersistenceErrorKind, StoreAndCommitError,
-};
+use crate::changeset::traits::{ListedCoreTxid, PersistenceError, PersistenceErrorKind};
 use crate::changeset::{
-    ClientStartState, PersistenceCapabilities, PlatformWalletChangeSet, PlatformWalletPersistence,
+    ChainTruncation, ClientStartState, PersistenceCapabilities, PlatformWalletChangeSet,
+    PlatformWalletPersistence,
 };
 use crate::masternode::TrackedMasternode;
 use crate::wallet::platform_wallet::WalletId;
@@ -29,8 +27,8 @@ fn refused(kind: PersistenceErrorKind, what: &'static str) -> PersistenceError {
 }
 
 /// What a [`RecordingPersister`] has committed, kept apart from the persister
-/// so that a second persister opened over it sees what the first one wrote and
-/// nothing the first one only buffered: a restart, in a test.
+/// so that a second persister opened over it sees what the first one wrote: a
+/// restart, in a test.
 #[derive(Default)]
 pub struct RecordingStore {
     committed: Mutex<BTreeMap<WalletId, Vec<PlatformWalletChangeSet>>>,
@@ -47,27 +45,31 @@ impl RecordingStore {
     }
 }
 
-type Buffer = BTreeMap<WalletId, Vec<PlatformWalletChangeSet>>;
+/// One write a [`RecordingPersister`] took.
+#[derive(Clone, Debug)]
+pub enum RecordedWrite {
+    /// A `store`.
+    Changes(Box<PlatformWalletChangeSet>),
+    /// A `store_chain_truncation`.
+    Truncation(ChainTruncation),
+}
+
 type StartStateFactory = Box<dyn Fn() -> ClientStartState + Send + Sync>;
 
-/// A persister that records every changeset and keeps the contract of a buffering backend: a store
-/// is buffered, a flush commits the wallet's buffer in order, a write that fails transiently keeps
-/// the buffer and one that fails for good drops it and counts the drop. Told to take a store again
-/// after a transient failure, it keeps nothing of that store instead.
+/// A persister that records every changeset it is handed and commits the ones it was not told to
+/// refuse.
 pub struct RecordingPersister {
     store: Arc<RecordingStore>,
-    commits_inline: bool,
-    offers_one_step: bool,
-    reissuable: bool,
     capabilities: PersistenceCapabilities,
+    read_only: bool,
+    removed_by_forks: Option<Vec<Txid>>,
     start_state: Option<StartStateFactory>,
-    buffer: Mutex<Buffer>,
-    dropped: Mutex<BTreeMap<WalletId, u64>>,
+    tracked_masternodes: Vec<TrackedMasternode>,
     stored: Mutex<Vec<(WalletId, PlatformWalletChangeSet)>>,
-    flushes: AtomicUsize,
-    next_store_failure: Mutex<Option<PersistenceErrorKind>>,
+    writes: Mutex<Vec<RecordedWrite>>,
+    next_answers: Mutex<VecDeque<Option<PersistenceErrorKind>>>,
     store_refusal: Mutex<Option<PersistenceErrorKind>>,
-    next_write_failure: Mutex<Option<PersistenceErrorKind>>,
+    panics_next: Mutex<bool>,
     next_load_failure: Mutex<Option<PersistenceErrorKind>>,
 }
 
@@ -78,57 +80,61 @@ impl Default for RecordingPersister {
 }
 
 impl RecordingPersister {
-    /// A buffering persister over a store of its own.
+    /// A persister over a store of its own.
     pub fn new() -> Self {
         Self::over(Arc::default())
     }
 
-    /// A buffering persister over `store`, with an empty buffer.
+    /// A persister over `store`.
     pub fn over(store: Arc<RecordingStore>) -> Self {
         Self {
             store,
-            commits_inline: false,
-            offers_one_step: false,
-            reissuable: false,
             capabilities: PersistenceCapabilities::NONE,
+            read_only: false,
+            removed_by_forks: None,
             start_state: None,
-            buffer: Mutex::default(),
-            dropped: Mutex::default(),
+            tracked_masternodes: Vec::new(),
             stored: Mutex::default(),
-            flushes: AtomicUsize::new(0),
-            next_store_failure: Mutex::default(),
+            writes: Mutex::default(),
+            next_answers: Mutex::default(),
             store_refusal: Mutex::default(),
-            next_write_failure: Mutex::default(),
+            panics_next: Mutex::default(),
             next_load_failure: Mutex::default(),
         }
-    }
-
-    /// Commit every store before it returns, as a backend whose `store` is
-    /// the write does.
-    pub fn committing_inline(mut self) -> Self {
-        self.commits_inline = true;
-        self
-    }
-
-    /// Offer `store_and_commit`.
-    pub fn offering_store_and_commit(mut self) -> Self {
-        self.offers_one_step = true;
-        self
-    }
-
-    /// Commit every store before it returns and keep nothing of one that
-    /// failed transiently, so that the caller may issue the same changeset
-    /// again. Attests that, and the atomic changesets it depends on.
-    pub fn reissuing_a_store_after_a_transient_failure(mut self) -> Self {
-        self.commits_inline = true;
-        self.reissuable = true;
-        self
     }
 
     /// Attest `capabilities`.
     pub fn attesting(mut self, capabilities: PersistenceCapabilities) -> Self {
         self.capabilities = capabilities;
         self
+    }
+
+    /// Say that writes are refused, as a backend opened to recover a damaged database does. The
+    /// persister still records what it is handed, so a test sees a write that was tried anyway.
+    pub fn read_only(mut self) -> Self {
+        self.read_only = true;
+        self
+    }
+
+    /// Follow chain forks, and answer that `removed` went with each.
+    pub fn following_forks(mut self, removed: Vec<Txid>) -> Self {
+        self.removed_by_forks = Some(removed);
+        self
+    }
+
+    /// Every write that was taken, truncations included, in order.
+    pub fn writes(&self) -> Vec<RecordedWrite> {
+        locked(&self.writes).clone()
+    }
+
+    fn refusal(&self) -> Option<PersistenceErrorKind> {
+        if std::mem::take(&mut *locked(&self.panics_next)) {
+            panic!("the store panicked");
+        }
+        match locked(&self.next_answers).pop_front() {
+            Some(answer) => answer,
+            None => *locked(&self.store_refusal),
+        }
     }
 
     /// Hand back what `start_state` builds from every `load`.
@@ -140,13 +146,18 @@ impl RecordingPersister {
         self
     }
 
+    /// Hand back `rows` from every `load_tracked_masternodes`.
+    pub fn tracking(mut self, rows: Vec<TrackedMasternode>) -> Self {
+        self.tracked_masternodes = rows;
+        self
+    }
+
     /// The store this persister commits to.
     pub fn store_handle(&self) -> Arc<RecordingStore> {
         Arc::clone(&self.store)
     }
 
-    /// Every changeset handed to `store` or `store_and_commit`, refused ones
-    /// included, in order.
+    /// Every changeset handed to `store`, refused ones included, in order.
     pub fn stored(&self) -> Vec<(WalletId, PlatformWalletChangeSet)> {
         locked(&self.stored).clone()
     }
@@ -160,7 +171,7 @@ impl RecordingPersister {
     }
 
     /// Forget what [`Self::stored`] has recorded so far, so that a test reads
-    /// only what a later step stores. The buffer and the store keep theirs.
+    /// only what a later step stores. The store keeps its own.
     pub fn clear_stored(&self) {
         locked(&self.stored).clear();
     }
@@ -170,118 +181,44 @@ impl RecordingPersister {
         self.store.committed(wallet_id)
     }
 
-    /// The changesets buffered for `wallet_id` and not yet committed.
-    pub fn buffered(&self, wallet_id: &WalletId) -> Vec<PlatformWalletChangeSet> {
-        locked(&self.buffer)
-            .get(wallet_id)
-            .cloned()
-            .unwrap_or_default()
-    }
-
-    /// How many times `flush` was called.
-    pub fn flush_count(&self) -> usize {
-        self.flushes.load(Ordering::SeqCst)
-    }
-
-    /// Refuse the next `store` (or `store_and_commit`) with `kind`, before
-    /// anything of it is buffered.
+    /// Refuse the next `store` with `kind`.
     pub fn fail_next_store(&self, kind: PersistenceErrorKind) {
-        *locked(&self.next_store_failure) = Some(kind);
+        self.answer_next_writes([Some(kind)]);
     }
 
-    /// Refuse every `store` (and `store_and_commit`) from now on with the
-    /// kind given, before anything of it is buffered, or take them again when
-    /// given `None`.
+    /// Answer the next writes, truncations included, in this order: refuse one with the kind given,
+    /// or take it when given `None`.
+    pub fn answer_next_writes(
+        &self,
+        answers: impl IntoIterator<Item = Option<PersistenceErrorKind>>,
+    ) {
+        *locked(&self.next_answers) = answers.into_iter().collect();
+    }
+
+    /// Panic in the next write, truncations included.
+    pub fn panic_in_next_write(&self) {
+        *locked(&self.panics_next) = true;
+    }
+
+    /// Refuse every `store` from now on with the kind given, or take them
+    /// again when given `None`.
     pub fn refuse_stores(&self, refusal: Option<PersistenceErrorKind>) {
         *locked(&self.store_refusal) = refusal;
-    }
-
-    /// Fail the next commit of a buffer with `kind`: the next `flush`, or the
-    /// next store of a persister that commits inline or in one step.
-    pub fn fail_next_write(&self, kind: PersistenceErrorKind) {
-        *locked(&self.next_write_failure) = Some(kind);
     }
 
     /// Fail the next `load` with `kind`.
     pub fn fail_next_load(&self, kind: PersistenceErrorKind) {
         *locked(&self.next_load_failure) = Some(kind);
     }
-
-    fn stage(
-        &self,
-        buffer: &mut Buffer,
-        wallet_id: WalletId,
-        changeset: PlatformWalletChangeSet,
-    ) -> Result<(), PersistenceError> {
-        locked(&self.stored).push((wallet_id, changeset.clone()));
-        if let Some(kind) = locked(&self.next_store_failure).take() {
-            return Err(refused(kind, "the store was refused"));
-        }
-        if let Some(kind) = *locked(&self.store_refusal) {
-            return Err(refused(kind, "the store was refused"));
-        }
-        buffer.entry(wallet_id).or_default().push(changeset);
-        Ok(())
-    }
-
-    fn commit(
-        &self,
-        buffer: &mut Buffer,
-        wallet_id: WalletId,
-        reissued: bool,
-    ) -> Result<(), PersistenceError> {
-        match locked(&self.next_write_failure).take() {
-            Some(PersistenceErrorKind::Transient) if reissued => {
-                if let Some(changesets) = buffer.get_mut(&wallet_id) {
-                    changesets.pop();
-                    if changesets.is_empty() {
-                        buffer.remove(&wallet_id);
-                    }
-                }
-                Err(refused(
-                    PersistenceErrorKind::Transient,
-                    "the write failed, and nothing of it is kept",
-                ))
-            }
-            Some(PersistenceErrorKind::Transient) => Err(refused(
-                PersistenceErrorKind::Transient,
-                "the write failed, and the buffer is kept",
-            )),
-            Some(kind) => {
-                if buffer.remove(&wallet_id).is_some() {
-                    *locked(&self.dropped).entry(wallet_id).or_default() += 1;
-                }
-                Err(refused(kind, "the write failed, and the buffer is dropped"))
-            }
-            None => {
-                if let Some(changesets) = buffer.remove(&wallet_id) {
-                    locked(&self.store.committed)
-                        .entry(wallet_id)
-                        .or_default()
-                        .extend(changesets);
-                }
-                Ok(())
-            }
-        }
-    }
 }
 
 impl PlatformWalletPersistence for RecordingPersister {
-    fn store_commits_inline(&self) -> bool {
-        self.commits_inline
-    }
-
     fn persistence_capabilities(&self) -> PersistenceCapabilities {
-        if self.reissuable {
-            return self
-                .capabilities
-                .union(PersistenceCapabilities::ATOMIC_CHANGESETS);
-        }
         self.capabilities
     }
 
-    fn store_transient_is_reissuable(&self) -> bool {
-        self.reissuable
+    fn refuses_writes(&self) -> bool {
+        self.read_only
     }
 
     fn store(
@@ -289,48 +226,38 @@ impl PlatformWalletPersistence for RecordingPersister {
         wallet_id: WalletId,
         changeset: PlatformWalletChangeSet,
     ) -> Result<(), PersistenceError> {
-        let mut buffer = locked(&self.buffer);
-        self.stage(&mut buffer, wallet_id, changeset)?;
-        if self.commits_inline {
-            self.commit(&mut buffer, wallet_id, self.reissuable)?;
+        locked(&self.stored).push((wallet_id, changeset.clone()));
+        if let Some(kind) = self.refusal() {
+            return Err(refused(kind, "the store was refused"));
         }
+        locked(&self.writes).push(RecordedWrite::Changes(Box::new(changeset.clone())));
+        locked(&self.store.committed)
+            .entry(wallet_id)
+            .or_default()
+            .push(changeset);
         Ok(())
     }
 
-    fn flush(&self, wallet_id: WalletId) -> Result<(), PersistenceError> {
-        self.flushes.fetch_add(1, Ordering::SeqCst);
-        self.commit(&mut locked(&self.buffer), wallet_id, false)
-    }
-
-    fn offers_store_and_commit(&self) -> bool {
-        self.offers_one_step
-    }
-
-    fn store_and_commit(
+    fn store_chain_truncation(
         &self,
-        wallet_id: WalletId,
-        changeset: PlatformWalletChangeSet,
-    ) -> Result<(), StoreAndCommitError> {
-        if !self.offers_one_step {
-            locked(&self.stored).push((wallet_id, changeset));
-            return Err(StoreAndCommitError::NotStaged(PersistenceError::backend(
-                "this persister does not offer an atomic store and commit",
-            )));
+        _wallet_id: WalletId,
+        truncation: &ChainTruncation,
+    ) -> Result<Option<Vec<Txid>>, PersistenceError> {
+        let Some(removed) = &self.removed_by_forks else {
+            return Ok(None);
+        };
+        if let Some(kind) = self.refusal() {
+            return Err(refused(kind, "the truncation was refused"));
         }
-        let mut buffer = locked(&self.buffer);
-        self.stage(&mut buffer, wallet_id, changeset)
-            .map_err(StoreAndCommitError::NotStaged)?;
-        self.commit(&mut buffer, wallet_id, false)
-            .map_err(StoreAndCommitError::NotCommitted)
+        locked(&self.writes).push(RecordedWrite::Truncation(truncation.clone()));
+        Ok(Some(removed.clone()))
     }
 
-    fn buffered_writes_dropped(&self, wallet_id: WalletId) -> Option<u64> {
-        Some(
-            locked(&self.dropped)
-                .get(&wallet_id)
-                .copied()
-                .unwrap_or_default(),
-        )
+    fn load_tracked_masternodes(
+        &self,
+        _network: Network,
+    ) -> Result<Vec<TrackedMasternode>, PersistenceError> {
+        Ok(self.tracked_masternodes.clone())
     }
 
     fn load(&self) -> Result<ClientStartState, PersistenceError> {
@@ -359,8 +286,7 @@ pub struct Gate {
 }
 
 impl Gate {
-    /// Hold every `store`, `store_and_commit` and `flush` that arrives from
-    /// now on.
+    /// Hold every `store` that arrives from now on.
     pub fn close(&self) {
         locked(&self.state.0).closed = true;
     }
@@ -429,20 +355,21 @@ impl<P> GatedPersister<P> {
 }
 
 impl<P: PlatformWalletPersistence> PlatformWalletPersistence for GatedPersister<P> {
-    fn store_commits_inline(&self) -> bool {
-        self.inner.store_commits_inline()
-    }
-
     fn persistence_capabilities(&self) -> PersistenceCapabilities {
         self.inner.persistence_capabilities()
     }
 
-    fn store_transient_is_reissuable(&self) -> bool {
-        self.inner.store_transient_is_reissuable()
-    }
-
     fn stores_dashpay_backfill(&self) -> bool {
         self.inner.stores_dashpay_backfill()
+    }
+
+    fn store_chain_truncation(
+        &self,
+        wallet_id: WalletId,
+        truncation: &ChainTruncation,
+    ) -> Result<Option<Vec<Txid>>, PersistenceError> {
+        self.gate.pass();
+        self.inner.store_chain_truncation(wallet_id, truncation)
     }
 
     fn persists_durably(&self) -> bool {
@@ -458,30 +385,8 @@ impl<P: PlatformWalletPersistence> PlatformWalletPersistence for GatedPersister<
         self.inner.store(wallet_id, changeset)
     }
 
-    fn flush(&self, wallet_id: WalletId) -> Result<(), PersistenceError> {
-        self.gate.pass();
-        self.inner.flush(wallet_id)
-    }
-
     fn reset_platform_address_state(&self, wallet_id: WalletId) -> Result<(), PersistenceError> {
         self.inner.reset_platform_address_state(wallet_id)
-    }
-
-    fn offers_store_and_commit(&self) -> bool {
-        self.inner.offers_store_and_commit()
-    }
-
-    fn store_and_commit(
-        &self,
-        wallet_id: WalletId,
-        changeset: PlatformWalletChangeSet,
-    ) -> Result<(), StoreAndCommitError> {
-        self.gate.pass();
-        self.inner.store_and_commit(wallet_id, changeset)
-    }
-
-    fn buffered_writes_dropped(&self, wallet_id: WalletId) -> Option<u64> {
-        self.inner.buffered_writes_dropped(wallet_id)
     }
 
     fn persist_tracked_masternodes(
@@ -557,7 +462,7 @@ mod tests {
     }
 
     #[test]
-    fn should_record_a_refused_store_without_buffering_it() {
+    fn should_record_a_refused_store_without_committing_it() {
         let persister = RecordingPersister::new();
         persister.fail_next_store(PersistenceErrorKind::Constraint);
 
@@ -567,7 +472,7 @@ mod tests {
 
         assert_eq!(refusal.kind(), Some(PersistenceErrorKind::Constraint));
         assert_eq!(persister.stored().len(), 1);
-        assert!(persister.buffered(&[2; 32]).is_empty());
+        assert!(persister.committed(&[2; 32]).is_empty());
     }
 
     #[test]
@@ -581,34 +486,17 @@ mod tests {
                 .expect_err("the store is refused");
             assert_eq!(refusal.kind(), Some(PersistenceErrorKind::Fatal));
         }
-        assert!(persister.buffered(&[4; 32]).is_empty());
+        assert!(persister.committed(&[4; 32]).is_empty());
 
         persister.refuse_stores(None);
         persister
             .store([4; 32], PlatformWalletChangeSet::default())
             .expect("the store is taken again");
-        assert_eq!(persister.buffered(&[4; 32]).len(), 1);
+        assert_eq!(persister.committed(&[4; 32]).len(), 1);
         assert_eq!(persister.stored_changesets().len(), 3);
 
         persister.clear_stored();
         assert!(persister.stored().is_empty());
-        assert_eq!(persister.buffered(&[4; 32]).len(), 1);
-    }
-
-    #[test]
-    fn should_keep_the_buffer_of_a_one_step_commit_that_failed_transiently() {
-        let persister = RecordingPersister::new()
-            .reissuing_a_store_after_a_transient_failure()
-            .offering_store_and_commit();
-        persister.fail_next_write(PersistenceErrorKind::Transient);
-
-        let failure = persister
-            .store_and_commit([3; 32], PlatformWalletChangeSet::default())
-            .unwrap_err();
-
-        std::assert_matches!(failure, StoreAndCommitError::NotCommitted(_));
-        assert_eq!(persister.buffered(&[3; 32]).len(), 1);
-        persister.flush([3; 32]).unwrap();
-        assert_eq!(persister.committed(&[3; 32]).len(), 1);
+        assert_eq!(persister.committed(&[4; 32]).len(), 1);
     }
 }

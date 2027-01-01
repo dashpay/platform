@@ -2,6 +2,7 @@
 //! (dashpay/platform#6160).
 
 use super::*;
+use crate::write_evidence::test_waits::full_wait;
 use crate::{
     test_support::fixtures,
     wallet::shielded::{
@@ -11,6 +12,7 @@ use crate::{
     },
 };
 use dash_sdk::platform::shielded::notes_sync::types::ShieldedChunkBatch;
+use dash_sdk::platform::transition::broadcast::StateBeforeBlockVerification;
 use dpp::{
     shielded::SerializedAction,
     state_transition::private_document_create_from_shielded_pool_transition::{
@@ -178,6 +180,20 @@ fn snapshot(inputs: &[[u8; 32]]) -> (StateTransitionProofResult, ResponseMetadat
     )
 }
 
+/// [`snapshot`] as a wait hands it in: the proof shows the state the spend affected, and the
+/// wait established nothing else.
+fn waited_snapshot(inputs: &[[u8; 32]]) -> TypedWaitResult<StateTransitionProofResult> {
+    let (value, metadata) = snapshot(inputs);
+    TypedWaitResult {
+        value,
+        guarantee: StateTransitionProofGuarantee::AffectedState,
+        owner_balance: None,
+        metadata,
+        receipt: None,
+        state_before_block: StateBeforeBlockVerification::NotInResponse,
+    }
+}
+
 #[tokio::test]
 async fn should_keep_a_payment_failed_when_its_result_arrives_after_the_scan_proved_it_failed() {
     let store: Store = Arc::new(RwLock::new(InMemoryShieldedStore::new()));
@@ -190,6 +206,7 @@ async fn should_keep_a_payment_failed_when_its_result_arrives_after_the_scan_pro
     let submitted = submit_private_document_payment(
         PrivateDocumentSubmission {
             store: &store,
+            dispatch: None,
             persister: None,
             wallet_id: WALLET,
             id,
@@ -208,7 +225,7 @@ async fn should_keep_a_payment_failed_when_its_result_arrives_after_the_scan_pro
             scan_a_competing_spend(&store, &subwallets, inputs[0]).await;
             assert_eq!(row_status(&store, id).await, ShieldedActivityStatus::Failed);
             assert_eq!(unspent(&store, id).await, vec![inputs[1]]);
-            Ok(snapshot(&inputs))
+            Ok(waited_snapshot(&inputs))
         },
     )
     .await;
@@ -220,6 +237,44 @@ async fn should_keep_a_payment_failed_when_its_result_arrives_after_the_scan_pro
     assert_eq!(row_status(&store, id).await, ShieldedActivityStatus::Failed);
     assert!(all_spent(&store, id, &inputs).await);
     assert!(store.read().await.pending_redrives(id).unwrap().is_empty());
+}
+
+/// The payment every DashPay write paid from the shielded pool shares hands back what its wait
+/// established, whole: the guarantee, the balance, the metadata, the receipt and the state before
+/// the block, without the proved result it was read from. A payment that dropped any of them
+/// fails here.
+#[tokio::test]
+async fn should_hand_back_the_whole_wait_of_a_private_document_payment_that_settled() {
+    let store: Store = Arc::new(RwLock::new(InMemoryShieldedStore::new()));
+    let id = subwallet().0;
+    let inputs = [nullifier(0xA1), nullifier(0xA2)];
+    let (selected, reservation) = reserved_spend(&store, id, &inputs).await;
+    let started = PaymentStarted::default();
+
+    let settled = submit_private_document_payment(
+        PrivateDocumentSubmission {
+            store: &store,
+            dispatch: None,
+            persister: None,
+            wallet_id: WALLET,
+            id,
+            pending_entry: Some(pending_row(&inputs)),
+            selected_notes: &selected,
+            reservation,
+            spend_context: test_document_context(&payment(&inputs)),
+            state_transition: payment(&inputs),
+            anchor: ANCHOR,
+            anchor_height: 5,
+            private_contact: None,
+            journaled: None,
+            payment_started: &started,
+        },
+        |_| async { Ok(full_wait(snapshot(&inputs).0)) },
+    )
+    .await
+    .expect("the payment settled");
+
+    assert_eq!(settled, full_wait(()));
 }
 
 #[tokio::test]

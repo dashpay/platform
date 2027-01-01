@@ -112,11 +112,12 @@ class MasternodeVotingKeyFfiTest {
         for (address in listOf(ByteArray(19), ByteArray(21), ByteArray(32))) {
             assertCode(1) { contestedVote(address, signerHandle = 1L) }
             assertCode(1) {
-                DecisionProposalsNative.castVoteWithSigner(handle, proposalId, 0, proTxHash, address, 1L)
+                DecisionProposalsNative.castVoteWithSigner(handle, proposalId, 0, proTxHash, address, 1L, false)
             }
             assertCode(1) {
                 MultipleChoiceProposalsNative.castVoteWithSigner(
                     handle, proposalId, 1, null, proTxHash, address, 1L,
+                    false,
                 )
             }
         }
@@ -133,11 +134,13 @@ class MasternodeVotingKeyFfiTest {
             assertCode(1) {
                 DecisionProposalsNative.castVoteWithSigner(
                     handle, proposalId, 0, proTxHash, votingAddress, 0L,
+                    false,
                 )
             },
             assertCode(1) {
                 MultipleChoiceProposalsNative.castVoteWithSigner(
                     handle, proposalId, 1, null, proTxHash, votingAddress, 0L,
+                    false,
                 )
             },
         )) {
@@ -158,6 +161,7 @@ class MasternodeVotingKeyFfiTest {
             proTxHash,
             address,
             signerHandle,
+            false,
         )
     }
 

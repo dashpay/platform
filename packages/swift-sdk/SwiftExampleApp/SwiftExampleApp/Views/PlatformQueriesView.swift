@@ -142,6 +142,19 @@ struct QueryCategoryDetailView: View {
                             .padding(.vertical, 4)
                         }
                         .accessibilityIdentifier("systemQueries.checkTransitionStatusLink")
+                    } else if query.name == "liveEvents" {
+                        NavigationLink(destination: LiveEventsView()) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(query.label)
+                                    .font(.headline)
+                                Text(query.description)
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(2)
+                            }
+                            .padding(.vertical, 4)
+                        }
+                        .accessibilityIdentifier("systemQueries.liveEventsLink")
                     } else if query.name == "decisionProposals" {
                         NavigationLink(destination: DecisionProposalsView()) {
                             VStack(alignment: .leading, spacing: 4) {
@@ -261,7 +274,6 @@ struct QueryCategoryDetailView: View {
                 QueryDefinition(name: "getContestedDpnsNames", label: "Get Contested DPNS Names", description: "Get list of contested DPNS names"),
                 QueryDefinition(name: "getContestedDpnsNameVoteState", label: "Get Contested DPNS Name Vote State", description: "Get the current vote state for a contested DPNS name"),
                 QueryDefinition(name: "getContestedDpnsNameVotersForIdentity", label: "Get Contested DPNS Name Voters for Identity", description: "Get voters who voted for a specific identity for a contested DPNS name"),
-                QueryDefinition(name: "getContestedDpnsNameIdentityVotes", label: "Get Contested DPNS Name Identity Votes", description: "Get all DPNS name votes cast by a specific identity"),
                 QueryDefinition(name: "getDpnsVotePollsByEndDate", label: "Get DPNS Vote Polls by End Date", description: "Get DPNS name vote polls within a time range")
             ]
 
@@ -273,7 +285,7 @@ struct QueryCategoryDetailView: View {
                 QueryDefinition(name: "getContestedResources", label: "Get Contested Resources", description: "Get list of contested resources"),
                 QueryDefinition(name: "getContestedResourceVoteState", label: "Get Contested Resource Vote State", description: "Get the current vote state for a contested resource"),
                 QueryDefinition(name: "getContestedResourceVotersForIdentity", label: "Get Contested Resource Voters for Identity", description: "Get voters who voted for a specific identity in a contested resource. Live votes only: an ended contest returns none, so empty does not mean nobody voted"),
-                QueryDefinition(name: "getContestedResourceIdentityVotes", label: "Get Contested Resource Identity Votes", description: "Get all votes cast by a specific identity"),
+                QueryDefinition(name: "getContestedResourceIdentityVotes", label: "Get Contested Resource Identity Votes", description: "Get one page of the votes cast by an identity. Next page: the last vote's vote_poll_id in Start After"),
                 QueryDefinition(name: "getVotePollsByEndDate", label: "Get Vote Polls by End Date", description: "Get vote polls within a time range")
             ]
 
@@ -326,6 +338,7 @@ struct QueryCategoryDetailView: View {
                 QueryDefinition(name: "getPrefundedSpecializedBalance", label: "Get Prefunded Specialized Balance", description: "Get balance of a prefunded specialized account"),
                 QueryDefinition(name: "getPathElements", label: "Get GroveDB Path Elements", description: "Fetch raw GroveDB elements by path and keys (diagnostic)"),
                 QueryDefinition(name: "checkTransitionStatus", label: "Transition Status Checker", description: "Public transitions only: the hash goes to the app's nodes. Paste a state transition hash to see whether a proved block holds it, with its result (protocol version 15)"),
+                QueryDefinition(name: "liveEvents", label: "Live Events", description: "Subscribe to committed state transitions on a contract or the active wallet's platform addresses, and resume from a saved height (protocol version 16)"),
                 QueryDefinition(name: "getRecentStateTransitionStatus", label: "Get Recent State Transition Status (unproved)", description: "Public transitions only: the hash goes to the app's nodes. What one node says of a transition hash: committed, pending or unknown. Unproved, one node's word (protocol version 15)"),
                 QueryDefinition(name: "getStateTransitionStatusByHash", label: "Check State Transition Status", description: "Public transitions only: the hash goes to the app's nodes. A transition hash's status, proved by its block when the node says committed; otherwise the node's unproved word (protocol version 15)")
             ]

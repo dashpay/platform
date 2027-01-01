@@ -1,14 +1,11 @@
 use dashcore::OutPoint;
-
 use dpp::{
     consensus::basic::identity::IdentityAssetLockTransactionOutPointAlreadyConsumedError,
     identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof,
 };
-
 use tokio::sync::{Notify, RwLock};
 
 use super::*;
-
 use crate::{
     error::PaymentDelivery,
     test_support::AlwaysRejectedBroadcaster,
@@ -419,18 +416,12 @@ fn validate_accepts_single_none_recipient() {
 struct RecordingPersistence {
     stored: Mutex<Vec<PlatformWalletChangeSet>>,
     fail_next_store: AtomicBool,
-    fail_next_flush: Mutex<Option<PersistenceErrorKind>>,
-    store_commits_inline: AtomicBool,
     omit_reconciliation_capabilities: AtomicBool,
     use_full_wallet_restore: AtomicBool,
     wallet_drain: AtomicBool,
 }
 
 impl PlatformWalletPersistence for RecordingPersistence {
-    fn store_commits_inline(&self) -> bool {
-        self.store_commits_inline.load(Ordering::SeqCst)
-    }
-
     fn persistence_capabilities(&self) -> PersistenceCapabilities {
         let writes = PersistenceCapabilities::ATOMIC_CHANGESETS
             .union(PersistenceCapabilities::TRACKED_ASSET_LOCKS);
@@ -459,22 +450,11 @@ impl PlatformWalletPersistence for RecordingPersistence {
         Ok(())
     }
 
-    fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-        let failure = self.fail_next_flush.lock().unwrap().take();
-        if let Some(kind) = failure {
-            Err(PersistenceError::backend_with_kind(
-                kind,
-                "simulated asset-lock flush failure",
-            ))
-        } else {
-            Ok(())
-        }
-    }
-
     noop_persistence!(load);
 }
 
 struct ConsumptionReportContext {
+    sdk: dash_sdk::Sdk,
     manager: AssetLockManager<AlwaysRejectedBroadcaster>,
     wallet_manager: Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
     wallet_id: WalletId,
@@ -492,9 +472,9 @@ async fn consumption_report_context_for(
 ) -> ConsumptionReportContext {
     let (wallet_manager, wallet_id, generation, signer) = fixtures::funded_bip44().await;
     let persistence = Arc::new(RecordingPersistence::default());
-    let sdk = Arc::new(mock_testnet());
+    let sdk = mock_testnet();
     let manager = AssetLockManager::new(
-        sdk,
+        Arc::new(sdk.clone()),
         Arc::clone(&wallet_manager),
         wallet_id,
         Arc::new(Notify::new()),
@@ -523,9 +503,10 @@ async fn consumption_report_context_for(
         info.tracked_asset_locks.insert(
             out_point,
             TrackedAssetLock {
+                identity_recipient: None,
+                platform_address_recipients: None,
                 operation_id: None,
                 shielded_recipient: None,
-                identity_recipient: None,
                 minimum_recipient_credits: None,
                 out_point,
                 transaction,
@@ -540,6 +521,7 @@ async fn consumption_report_context_for(
     }
 
     ConsumptionReportContext {
+        sdk,
         manager,
         wallet_manager,
         wallet_id,
@@ -549,7 +531,7 @@ async fn consumption_report_context_for(
     }
 }
 
-fn already_consumed_error(out_point: OutPoint) -> dash_sdk::Error {
+pub(super) fn already_consumed_error(out_point: OutPoint) -> dash_sdk::Error {
     dash_sdk::Error::Protocol(dpp::ProtocolError::ConsensusError(Box::new(
         IdentityAssetLockTransactionOutPointAlreadyConsumedError::new(
             out_point.txid,
@@ -568,9 +550,6 @@ async fn drain_report_context() -> (
 ) {
     let ctx = consumption_report_context().await;
     ctx.persistence.wallet_drain.store(true, Ordering::SeqCst);
-    ctx.persistence
-        .store_commits_inline
-        .store(true, Ordering::SeqCst);
     ctx.wallet_manager
         .write()
         .await
@@ -585,6 +564,16 @@ async fn drain_report_context() -> (
         .manager
         .register_wallet_drain_operation(operation.clone());
     (ctx, operation, registration)
+}
+
+/// Have Platform prove `state` for the lock; a read given no answer fails.
+async fn prove_lock_state(ctx: &ConsumptionReportContext, state: StoredAssetLockInfo) {
+    ctx.sdk
+        .clone()
+        .mock()
+        .expect_fetch(ctx.out_point, Some(state))
+        .await
+        .unwrap();
 }
 
 async fn live_lock(ctx: &ConsumptionReportContext) -> TrackedAssetLock {
@@ -611,20 +600,12 @@ fn persisted_statuses(ctx: &ConsumptionReportContext) -> Vec<AssetLockStatus> {
 }
 
 #[tokio::test]
-async fn settle_completes_drain_on_exact_outpoint_already_consumed_report() {
+async fn should_complete_a_drain_on_an_already_consumed_report_only_when_platform_proves_it() {
     let (ctx, operation, _registration) = drain_report_context().await;
-    let landed = ctx
-        .manager
-        .settle_asset_lock_submit_result::<()>(
-            Err(already_consumed_error(ctx.out_point)),
-            &ctx.out_point,
-            &ctx.proof,
-            None,
-            Some(DRAIN_OPERATION_ID),
-        )
-        .await
-        .unwrap();
-    assert!(landed.is_none());
+    prove_lock_state(&ctx, StoredAssetLockInfo::FullyConsumed).await;
+
+    assert!(settle_already_consumed(&ctx).await.unwrap().is_none());
+
     let lock = live_lock(&ctx).await;
     assert_eq!(lock.status, AssetLockStatus::DrainCompleted);
     assert!(lock.proof.is_none());
@@ -637,6 +618,30 @@ async fn settle_completes_drain_on_exact_outpoint_already_consumed_report() {
         AssetLockOperationState::Completed
     );
     assert_eq!(operation.snapshot().out_point, Some(ctx.out_point));
+}
+
+#[tokio::test]
+async fn should_keep_a_drain_pending_on_an_unproved_already_consumed_report() {
+    for proved in [None, Some(StoredAssetLockInfo::NotPresent)] {
+        let (ctx, operation, _registration) = drain_report_context().await;
+        if let Some(state) = proved {
+            prove_lock_state(&ctx, state).await;
+        }
+
+        let error = settle_already_consumed(&ctx).await.unwrap_err();
+
+        assert_matches!(
+            error,
+            PlatformWalletError::TransactionBroadcastUnconfirmed(_)
+        );
+        assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
+        let lock = live_lock(&ctx).await;
+        assert_eq!(lock.status, AssetLockStatus::ChainLocked);
+        assert_eq!(lock.proof, Some(ctx.proof.clone()));
+        assert!(persisted_statuses(&ctx).is_empty());
+        assert_eq!(operation.snapshot().state, AssetLockOperationState::Pending);
+        assert_eq!(operation.snapshot().out_point, Some(ctx.out_point));
+    }
 }
 
 #[tokio::test]
@@ -721,8 +726,9 @@ async fn settle_already_consumed(ctx: &ConsumptionReportContext) -> WalletResult
 }
 
 #[tokio::test]
-async fn settle_keeps_drain_pending_when_completion_persistence_fails() {
+async fn should_keep_a_drain_pending_when_its_proved_completion_is_not_stored() {
     let (ctx, operation, _registration) = drain_report_context().await;
+    prove_lock_state(&ctx, StoredAssetLockInfo::FullyConsumed).await;
     let settle = settle_already_consumed;
 
     ctx.persistence
@@ -733,22 +739,6 @@ async fn settle_keeps_drain_pending_when_completion_persistence_fails() {
     assert!(persisted_statuses(&ctx).is_empty());
     assert_eq!(operation.snapshot().state, AssetLockOperationState::Pending);
 
-    ctx.persistence
-        .store_commits_inline
-        .store(false, Ordering::SeqCst);
-    assert_matches!(
-        settle(&ctx).await,
-        Err(PlatformWalletError::Persistence(message)) if message.contains("inline"));
-    assert_eq!(live_lock(&ctx).await.status, AssetLockStatus::ChainLocked);
-    assert!(persisted_statuses(&ctx).is_empty());
-    assert_eq!(operation.snapshot().state, AssetLockOperationState::Pending);
-
-    // An inline-committing backend already holds the row: a failed flush
-    // notification must not suppress the live publication.
-    ctx.persistence
-        .store_commits_inline
-        .store(true, Ordering::SeqCst);
-    *ctx.persistence.fail_next_flush.lock().unwrap() = Some(PersistenceErrorKind::Transient);
     assert!(settle(&ctx).await.unwrap().is_none());
     assert_eq!(
         live_lock(&ctx).await.status,
@@ -1181,61 +1171,6 @@ async fn persistence_failure_rolls_back_consumption_unknown_state() {
     assert_eq!(lock.proof, Some(ctx.proof));
 }
 
-#[tokio::test]
-async fn transient_flush_failure_keeps_buffered_candidate_in_memory() {
-    let ctx = consumption_report_context().await;
-    *ctx.persistence.fail_next_flush.lock().unwrap() = Some(PersistenceErrorKind::Transient);
-
-    let error = ctx
-        .manager
-        .reconcile_asset_lock_submit_result::<()>(
-            Err(already_consumed_error(ctx.out_point)),
-            &ctx.out_point,
-            &ctx.proof,
-            None,
-        )
-        .await
-        .unwrap_err();
-    assert_matches!(error, PlatformWalletError::Persistence(_));
-
-    let wm = ctx.wallet_manager.read().await;
-    let lock = wm
-        .info(&ctx.wallet_id)
-        .tracked_asset_locks
-        .get(&ctx.out_point)
-        .unwrap();
-    assert_eq!(lock.status, AssetLockStatus::RecoveredFromChain);
-}
-
-#[tokio::test]
-async fn fatal_post_commit_flush_failure_keeps_durable_candidate_in_memory() {
-    let ctx = consumption_report_context().await;
-    ctx.persistence
-        .store_commits_inline
-        .store(true, Ordering::SeqCst);
-    *ctx.persistence.fail_next_flush.lock().unwrap() = Some(PersistenceErrorKind::Fatal);
-
-    let error = ctx
-        .manager
-        .reconcile_asset_lock_submit_result::<()>(
-            Err(already_consumed_error(ctx.out_point)),
-            &ctx.out_point,
-            &ctx.proof,
-            None,
-        )
-        .await
-        .unwrap_err();
-    assert_matches!(error, PlatformWalletError::Persistence(_));
-
-    let wm = ctx.wallet_manager.read().await;
-    let lock = wm
-        .info(&ctx.wallet_id)
-        .tracked_asset_locks
-        .get(&ctx.out_point)
-        .unwrap();
-    assert_eq!(lock.status, AssetLockStatus::RecoveredFromChain);
-}
-
 #[test]
 fn should_preserve_archive_shield_when_the_surplus_destination_changes() {
     let pv = PlatformVersion::latest();
@@ -1252,5 +1187,104 @@ fn should_preserve_archive_shield_when_the_surplus_destination_changes() {
             (resumed.amount, resumed.fee),
             (original.amount, original.fee)
         );
+    }
+}
+
+mod paid_shield_activity {
+    use super::*;
+    use crate::changeset::PersistenceCapabilities;
+    use crate::test_support::persisters::RecordingPersister;
+    use crate::wallet::shielded::{
+        activity::{ShieldedActivityKind, ShieldedActivityStatus, ShieldedDirection},
+        store::{ShieldedStore, SubwalletId},
+        tip_payment_tests::output_with_memo,
+        viewing_key_bind_tests::{coordinator_at, platform_wallet_with, temp_dir, BIND_SEED},
+        ShieldedActivityEntry,
+    };
+
+    const SHIELDED: u64 = 9_835_860_000;
+
+    /// Bind `accounts` of one wallet, record a funding of `recipient` whose output is encrypted to
+    /// account `payer`'s outgoing viewing key, and return each account's activity.
+    async fn recorded_after_funding(
+        tag: &str,
+        accounts: &[u32],
+        payer: u32,
+        recipient: grovedb_commitment_tree::PaymentAddress,
+    ) -> BTreeMap<u32, Vec<ShieldedActivityEntry>> {
+        let persister =
+            RecordingPersister::new().attesting(PersistenceCapabilities::SHIELDED_FVK_RESTART);
+        let wallet = platform_wallet_with(Arc::new(persister)).await;
+        let coordinator = coordinator_at(&temp_dir(tag));
+        wallet
+            .bind_shielded(&BIND_SEED, accounts, &coordinator)
+            .await
+            .unwrap();
+        // The funding builder encrypts the output to the payer's outgoing viewing key whatever
+        // address it pays, so the payer can always recover it.
+        let payer = fixtures::orchard_keys(&BIND_SEED, payer);
+        let action = output_with_memo(
+            recipient,
+            Some(payer.outgoing_viewing_key.clone()),
+            SHIELDED,
+            [0; 36],
+        );
+        wallet
+            .record_shield_from_asset_lock_activity(&coordinator, &[action], SHIELDED)
+            .await;
+        let store = coordinator.store().read().await;
+        accounts
+            .iter()
+            .map(|&account| {
+                let id = SubwalletId::new(wallet.wallet_id(), account);
+                (account, store.get_activity(id, 0, usize::MAX).unwrap())
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn should_record_a_funding_paid_to_another_wallet_as_the_payers_send() {
+        let other_wallet = fixtures::orchard_keys(&[0x99; 64], 0).default_address;
+        let rows =
+            &recorded_after_funding("funding_to_another_wallet", &[0], 0, other_wallet).await[&0];
+
+        assert_eq!(rows.len(), 1, "one row, and no receipt: {rows:?}");
+        let row = &rows[0];
+        assert_eq!(row.kind, ShieldedActivityKind::Sent);
+        assert_eq!(row.direction, ShieldedDirection::Out);
+        assert_eq!(
+            row.counterparty.as_deref(),
+            Some(&other_wallet.to_raw_address_bytes()[..])
+        );
+        assert_eq!(row.amount, SHIELDED);
+        assert_eq!(row.status, ShieldedActivityStatus::Confirmed);
+    }
+
+    #[tokio::test]
+    async fn should_record_a_funding_of_the_wallets_own_address_as_coming_in() {
+        let own = fixtures::orchard_keys(&BIND_SEED, 0).default_address;
+        let rows = &recorded_after_funding("funding_to_own_address", &[0], 0, own).await[&0];
+
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        let row = &rows[0];
+        assert_eq!(row.kind, ShieldedActivityKind::ShieldFromAssetLock);
+        assert_eq!(row.direction, ShieldedDirection::In);
+        assert_eq!(row.counterparty, None);
+        assert_eq!(row.amount, SHIELDED);
+    }
+
+    /// An account whose incoming viewing key sees the output owns the funding, even when another
+    /// account's outgoing viewing key recovers it and comes first.
+    #[tokio::test]
+    async fn should_record_a_funding_of_another_own_account_on_that_account_alone() {
+        let second = fixtures::orchard_keys(&BIND_SEED, 1).default_address;
+        let rows = recorded_after_funding("funding_to_second_account", &[0, 1], 0, second).await;
+
+        assert_eq!(rows[&0], vec![], "no send from the first account");
+        assert_eq!(rows[&1].len(), 1, "{:?}", rows[&1]);
+        let row = &rows[&1][0];
+        assert_eq!(row.kind, ShieldedActivityKind::ShieldFromAssetLock);
+        assert_eq!(row.direction, ShieldedDirection::In);
+        assert_eq!(row.amount, SHIELDED);
     }
 }

@@ -69,6 +69,8 @@ struct SwiftExampleAppApp: App {
         walletManagerStore.activeManager
     }
 
+    @Environment(\.scenePhase) private var scenePhase
+
     @State private var isInitialized = false
     @State private var bootstrapError: Error?
     @State private var bootstrapTask: Task<Void, Never>?
@@ -129,6 +131,7 @@ struct SwiftExampleAppApp: App {
     var body: some Scene {
         WindowGroup {
             ContentView(isInitialized: isInitialized, bootstrapError: bootstrapError, onRetry: retryBootstrap)
+                .dragClosesKeyboard()
                 .environmentObject(platformState)
                 // Re-injected on every body invocation. When the
                 // store swaps `activeManager` (network switch), the
@@ -163,6 +166,12 @@ struct SwiftExampleAppApp: App {
                 .task {
                     await bootstrapOnce()
                 }
+                // A search for post-quantum addresses holds the seed, so it
+                // is stopped in the background and started again after it.
+                .onChange(of: scenePhase, initial: true) { _, phase in
+                    guard phase != .inactive else { return }
+                    walletManagerStore.setP2pqkhSearchesInBackground(phase == .background)
+                }
                 // Rebind wallet-scoped services whenever the set of
                 // managed wallets changes — wallet creation, restore
                 // on launch, or a full wipe. The Rust manager holds
@@ -186,6 +195,13 @@ struct SwiftExampleAppApp: App {
                 .onChange(of: platformState.walletScopedServicesRebindTick) { _, _ in
                     rebindWalletScopedServices()
                 }
+                // A rebuild whose replacement failed to configure, after
+                // which the store put a manager back on the kept SDK: the
+                // rebuild reported a failure and bumped no tick, the wallet
+                // IDs are the same, and the active manager is a new object.
+                .onChange(of: walletManagerStore.restoredManagerTick) { _, _ in
+                    rebindWalletScopedServices()
+                }
                 // Refresh the active-source indicator as SPV readiness
                 // changes.
                 .background {
@@ -193,6 +209,15 @@ struct SwiftExampleAppApp: App {
                         walletManager: walletManager,
                         platformState: platformState
                     )
+                }
+                // An identity or contract that arrives or goes after the
+                // rebind above changes which token balances to follow.
+                .background {
+                    IdentityTokenWatchRefresh(
+                        network: platformState.currentNetwork,
+                        onChange: followStoredIdentityTokens
+                    )
+                    .environment(\.modelContext, modelContainer.mainContext)
                 }
         }
     }
@@ -218,7 +243,8 @@ struct SwiftExampleAppApp: App {
                 stopPlatformAddress: walletManager.stopPlatformAddressSync,
                 stopShielded: walletManager.stopShieldedSync,
                 stopDashPay: walletManager.stopDashPaySync,
-                stopDpns: walletManager.stopDpnsSync
+                stopDpns: walletManager.stopDpnsSync,
+                stopTokens: walletManager.stopIdentityTokenSync
             ) { coordinator, error in
                 SDKLogger.error(
                     "Failed to stop \(coordinator) sync coordinator: "
@@ -304,6 +330,15 @@ struct SwiftExampleAppApp: App {
                 if try !walletManager.isDpnsSyncRunning() {
                     try walletManager.startDpnsSync()
                 }
+            },
+            ensureTokens: {
+                // Rust reads a token balance after a transfer only while this
+                // sync runs. Registered first, so its first pass, which starts
+                // at once, reads every identity.
+                refreshIdentityTokenWatch()
+                if try !walletManager.isIdentityTokenSyncRunning() {
+                    try walletManager.startIdentityTokenSync()
+                }
             }
         ) { coordinator, error in
             SDKLogger.error(
@@ -311,6 +346,14 @@ struct SwiftExampleAppApp: App {
                     + error.localizedDescription
             )
         }
+
+        // Find the credits of post-quantum addresses the wallets have not
+        // derived yet, once per wallet this manager loaded. After the sync
+        // above is running, and not awaited: a search takes several round
+        // trips and keeps its own failures for `PostQuantumAddressesView`.
+        // It reads the mnemonic only when an address is missing, and that
+        // read does not prompt.
+        walletManager.p2pqkhDiscoveryCoordinator.searchOnce(walletIds: walletManager.wallets.keys)
 
         // Read Max transfers (wallet drains) a process death interrupted, so
         // the wallet screen lists them. A separate task: reconcile cannot
@@ -326,6 +369,44 @@ struct SwiftExampleAppApp: App {
                 networkRaw: drainNetworkRaw,
                 walletIds: drainWalletIds
             )
+        }
+    }
+
+    /// Register the active network's identities and saved tokens with the
+    /// token sync, and return whether that changed what it follows. Best
+    /// effort: a failure is logged, and the next change or rebind tries again.
+    @MainActor
+    @discardableResult
+    private func refreshIdentityTokenWatch() -> Bool {
+        guard let sdk = platformState.sdk, walletManager.isConfigured else { return false }
+        do {
+            return try IdentityTokenWatch.refresh(
+                walletManager,
+                sdk: sdk,
+                in: modelContainer.mainContext,
+                network: platformState.currentNetwork
+            )
+        } catch {
+            SDKLogger.error(
+                "Failed to register identities for the token sync: "
+                    + error.localizedDescription
+            )
+            return false
+        }
+    }
+
+    /// Follow an identity or token that arrived or went. A new one is read at
+    /// once, not at the next timed pass.
+    @MainActor
+    private func followStoredIdentityTokens() {
+        guard refreshIdentityTokenWatch() else { return }
+        let manager = walletManager
+        Task {
+            do {
+                try await manager.syncIdentityTokensNow()
+            } catch {
+                SDKLogger.error("Failed to sync token balances: \(error.localizedDescription)")
+            }
         }
     }
 

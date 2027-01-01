@@ -1,5 +1,5 @@
 use crate::error::MapGroveDbError;
-use crate::verify::{document_query_proof_bytes, verify_tenderdash_proof};
+use crate::verify::{document_query_proof_bytes, verify_tenderdash_proof, MapClientRefusalError};
 use crate::{ContextProvider, Error, FromProof};
 use dapi_grpc::platform::v0::{GetDocumentsResponse, Proof, ResponseMetadata};
 use dapi_grpc::platform::VersionedGrpcResponse;
@@ -49,7 +49,7 @@ where
                 document_query_proof_bytes(proof, mtd, platform_version)?,
                 platform_version,
             )
-            .map_drive_error(proof, mtd)?;
+            .map_client_refusal_error(proof, mtd, provider)?;
 
         let count = documents.len() as u64;
 

@@ -1,5 +1,6 @@
 use crate::changeset::Merge;
 use crate::wallet::{PlatformAddressTag, PlatformAddressWallet};
+use crate::WalletResult;
 
 use super::p2pqkh::book::{P2pqkhAddressBook, P2pqkhPass};
 use super::p2pqkh::scan::{config_for, split, ScanProvider, ScanTag};
@@ -88,6 +89,9 @@ impl PlatformAddressWallet {
     /// them. A wallet that holds any asks the network's protocol version before a pass when
     /// nothing shows it yet, and the pass fails when that question does.
     ///
+    /// While a search looks for addresses of key types the wallet does not hold
+    /// (`PlatformAddressSyncManager::discover_p2pqkh_addresses`), the pass covers those too.
+    ///
     /// What the pass learns of them is recorded in their address book when the pass ends
     /// ([`p2pqkh_addresses`](Self::p2pqkh_addresses)), and stored in the same write as the `P2pkh`
     /// rows and the cursor. The result returned here lists `P2pkh` addresses only. Its cursor is
@@ -106,7 +110,8 @@ impl PlatformAddressWallet {
     /// A wallet without `P2pqkh` addresses syncs as it did. A pass cannot derive further `P2pqkh`
     /// addresses, which takes the seed: after a pass that found one used,
     /// [`p2pqkh_addresses_to_derive`](Self::p2pqkh_addresses_to_derive) says how many the wallet
-    /// lacks.
+    /// lacks, and `PlatformAddressSyncManager::discover_p2pqkh_addresses` derives them and runs
+    /// further passes until none is lacking.
     ///
     /// The unified provider presents pending addresses from every account at once, so the SDK
     /// performs one combined sync instead of N per-account syncs. This is the "BLAST sync" path:
@@ -126,8 +131,7 @@ impl PlatformAddressWallet {
     pub async fn sync_balances(
         &self,
         config: Option<AddressSyncConfig>,
-    ) -> Result<AddressSyncResult<PlatformAddressTag, PlatformP2PKHAddress>, PlatformWalletError>
-    {
+    ) -> WalletResult<AddressSyncResult<PlatformAddressTag, PlatformP2PKHAddress>> {
         self.run_pass(config, async |provider, config, last_sync_timestamp| {
             self.sdk
                 .sync_address_balances(provider, config, last_sync_timestamp)
@@ -145,8 +149,7 @@ impl PlatformAddressWallet {
             Option<u64>,
         )
             -> Result<AddressSyncResult<ScanTag, PlatformAddress>, dash_sdk::Error>,
-    ) -> Result<AddressSyncResult<PlatformAddressTag, PlatformP2PKHAddress>, PlatformWalletError>
-    {
+    ) -> WalletResult<AddressSyncResult<PlatformAddressTag, PlatformP2PKHAddress>> {
         // The wallet's `P2pqkh` addresses join the pass only on a network that
         // has the address type (`p2pqkh_addresses_on_network`). Until then
         // they are dormant, and the pass is the one a wallet without them
@@ -186,7 +189,7 @@ impl PlatformAddressWallet {
             let book = self.p2pqkh_book();
             let began_at = book.brought_in();
             let joining = if p2pqkh_joins {
-                book.clone()
+                book.for_a_pass()
             } else {
                 P2pqkhAddressBook::default()
             };
@@ -231,14 +234,13 @@ impl PlatformAddressWallet {
         before: &BTreeMap<PlatformAddressTag, AddressFunds>,
         result: &AddressSyncResult<PlatformAddressTag, PlatformP2PKHAddress>,
         p2pqkh: &P2pqkhPass,
-    ) -> Result<(), PlatformWalletError> {
-        let wm = self.wallet_manager.read().await;
-        if !self.is_registered(&wm) {
-            return Err(PlatformWalletError::WalletNotFound(format!(
+    ) -> WalletResult<()> {
+        let state = self.ledger.read().await.map_err(|_| {
+            PlatformWalletError::WalletNotFound(format!(
                 "{}: removed while its platform address sync ran; nothing was stored",
                 hex::encode(self.wallet_id)
-            )));
-        }
+            ))
+        })?;
 
         let mut cs = PlatformAddressChangeSet {
             addresses: compute_address_balance_diff(
@@ -256,26 +258,32 @@ impl PlatformAddressWallet {
             provider.update_sync_state(result);
         }
 
-        let recorded = self.p2pqkh_book_mut().apply_pass(self.wallet_id, p2pqkh);
+        let (recorded, settled) = {
+            let mut book = self.p2pqkh_book_mut();
+            let settled = book.settled_looks(self.wallet_id, p2pqkh);
+            book.set_look_unstored(false);
+            (book.apply_pass(self.wallet_id, p2pqkh), settled)
+        };
         cs.p2pqkh_addresses = self.with_rows_awaiting_storage(recorded);
+        let rows: Vec<_> = cs.p2pqkh_addresses.iter().map(|entry| entry.hash).collect();
+        cs.p2pqkh_addresses.extend(settled.entries(self.wallet_id));
 
         if !cs.is_empty() {
-            let rows: Vec<_> = cs.p2pqkh_addresses.iter().map(|entry| entry.hash).collect();
-            match self.store_registered(&wm, |persister| persister.store(cs.into())) {
+            match self.store_registered(&state, |persister| persister.store_or_owe(cs.into())) {
                 Ok(Ok(())) => {
-                    let mut awaiting = self.p2pqkh_unstored();
-                    for hash in &rows {
-                        awaiting.remove(hash);
-                    }
+                    self.p2pqkh_unstored().retain(|hash| !rows.contains(hash));
+                    self.p2pqkh_book_mut().hold_settled(settled);
                 }
                 Ok(Err(e)) => {
                     tracing::error!("Failed to persist address sync changeset: {}", e);
                     self.await_storage_of(rows);
+                    self.p2pqkh_book_mut()
+                        .set_look_unstored(!settled.is_empty());
                 }
                 Err(_) => {}
             }
         }
-        drop(wm);
+        drop(state);
         Ok(())
     }
 }

@@ -48,6 +48,8 @@ struct Stored {
 struct ModelStore {
     stored: Mutex<Stored>,
     refuse_next_write: AtomicBool,
+    /// Called once, while the next write is under way.
+    during_next_write: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     to_load: Mutex<Option<(WalletId, PlatformAddressSyncStartState)>>,
 }
 
@@ -80,6 +82,10 @@ impl PlatformWalletPersistence for ModelStore {
         let Some(addresses) = changeset.platform_addresses else {
             return Ok(());
         };
+        let during = self.during_next_write.lock().unwrap().take();
+        if let Some(during) = during {
+            during();
+        }
         if self.refuse_next_write.swap(false, Ordering::SeqCst) {
             return Err(PersistenceError::backend(std::io::Error::other(
                 "the store refuses this write",
@@ -103,10 +109,6 @@ impl PlatformWalletPersistence for ModelStore {
                 })
                 .or_insert(entry);
         }
-        Ok(())
-    }
-
-    fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
         Ok(())
     }
 
@@ -389,6 +391,7 @@ async fn pass_over(
             .max(chain.tip)
             .max(last_changed.map_or(0, |height| height + 1));
         result.new_sync_timestamp = now;
+        result.caught_up = true;
         result.last_known_recent_block = last_changed.unwrap_or(0);
     }
     let used: Vec<_> = result
@@ -1527,3 +1530,5 @@ async fn should_scan_p2pqkh_addresses_with_an_sdk_pinned_below_their_version_onc
     assert_eq!(asked_for, held);
     assert!(platform.p2pqkh_balance().proven > 0);
 }
+
+mod discovery;

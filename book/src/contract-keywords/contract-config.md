@@ -87,7 +87,15 @@ The keyword search system contract indexes each contract by its keywords and des
 - At most 50 keywords (10262).
 - Each keyword is 3 to 50 bytes of UTF-8 (10270) and contains no whitespace or control character (10269).
 - No keyword appears twice (10263).
-- A description is 3 to 100 bytes of UTF-8 (10264).
+- A description is 3 to 100 characters (10264). Before protocol version 16 a new contract's description is counted in bytes of UTF-8 instead, which differs for text that is not ASCII; an update counts characters at every version.
+
+An update that lists keywords sets the whole list: keywords it leaves out are removed from the search index. Before protocol version 16 the only keyword of a contract cannot be replaced in one update: add one of the new keywords beside the old one, then set the whole new list in a second update. From protocol version 16 one update does it.
+
+From protocol version 16 an update that lists no keywords removes the contract's keywords from the search index, and one without a description removes its description. This also removes what an earlier update left there. Before protocol version 16 both stay in the search index. The search contract holds a description twice, as `shortDescription` and `fullDescription`. Both are written when the contract is registered and removed together. An update that changes or adds a description writes the `shortDescription` alone.
+
+To set the search entries, an update first looks up the ones the search contract holds of its contract. From protocol version 16 the update pays for these lookups as part of its processing fee, also when they find nothing to change. Before protocol version 16 they are not charged.
+
+A document of another contract may refer to a search entry, which can disappear this way. From protocol version 16 the reference has to say so: it is a [`deletableDocument`](refers-to.md#deletabledocument) one, and a `permanentDocument` reference to a `contractKeywords`, `shortDescription` or `fullDescription` document is refused (40122). Before protocol version 16 the search contract declared its documents permanent, though dropping a keyword already deleted its document.
 
 ## `config`
 
@@ -100,7 +108,7 @@ The keyword search system contract indexes each contract by its keywords and des
 | **On update** | The keys below are fixed, with the exceptions each one names (`DataContractConfigUpdateError`, 40002) |
 | **Errors** | `DataContractConfigUpdateError` (40002), `DataContractIsReadonlyError` (40001) |
 
-`$formatVersion` is the config's own version: `"0"` before protocol version 9, `"1"` from 9, `"2"` from 14, which adds `moderation`, and `"3"` from 16, which adds `roles`, the shared roles that document types' `permissions` name. From protocol version 14 version 2 is the default, the version a contract built at the running protocol version (by a client SDK or the contract factory) gives a config that names none, moderated or not, and version 1 stays admitted; a `config` in a serialized contract always names its `$formatVersion`. From protocol version 16 a config declaring `roles` is version 3, and the default stays version 2. From that version an update never lowers a contract's config version.
+`$formatVersion` is the config's own version: `"0"` before protocol version 9, `"1"` from 9, `"2"` from 14, which adds `moderation`, and `"3"` from 16, which adds `roles`, the shared roles that document types' `permissions` name, and `feeShares`. From protocol version 14 version 2 is the default, the version a contract built at the running protocol version (by a client SDK or the contract factory) gives a config that names none, moderated or not, and version 1 stays admitted; a `config` in a serialized contract always names its `$formatVersion`. From protocol version 16 a config declaring `roles` or `feeShares` is version 3, and the default stays version 2. A config of a lower version that declares either is refused, not read without it. From that version an update never lowers a contract's config version.
 
 ### `canBeDeleted`
 
@@ -213,9 +221,36 @@ A declaration keeps at least one list, unless a document type gives its moderato
 
 The contract's shared roles, which the [`permissions`](permissions.md) of its document types name as `@<name>`: whoever a lookup into a membership document type finds for the identity acting holds the role. See [`config.roles`](permissions.md#configroles).
 
+### `feeShares`
+
+| | |
+|---|---|
+| **Where** | `config` (config version 3) |
+| **Value** | object: `$formatVersion` (`"0"`), `total` (1 to 1,000,000), an optional `lockedUntil` (milliseconds, 1,000,000,000,000 to 9,999,999,999,999) and `allocations` (1 to 64, each with `identity`, `shares` and an optional `release` rule) |
+| **Default** | absent: the contract owner alone claims the owner pot |
+| **Since** | protocol version 16 |
+| **On update** | May be added once, by an update to a contract that declares none. A declaration the contract holds can be neither changed nor removed (40002), so an update resends it unchanged |
+| **Errors** | `InvalidContractFeeSharesError` (10906), `ContractFeeShareIdentityNotFoundError` (41125), `DataContractConfigUpdateError` (40002) |
+
+Divides the contract's owner pot, where the `owner` parts of its [`actionFees`](action-fees.md) collect, into shares held by identities. Each holder claims what its shares earned, and may transfer or sell them.
+
+```json
+"feeShares": {
+  "$formatVersion": "0",
+  "total": 1000000,
+  "allocations": [
+    { "identity": "CEdQs3fgYcjH7RTEoTSQT3dwqz5BH1W5wiPm52jwKvzK", "shares": 600000 },
+    { "identity": "DExjoWfFfQ6YC5QCp7JrRYdFjHCCuC4BjreMHYwBeGee", "shares": 400000 }
+  ]
+}
+```
+
+Because the declaration never changes, choose the total, the holders, the lock and the release rules for the life of the contract. [Fee Shares](../data-model/fee-shares.md) has every key and rule, and how the shares earn, move and are sold.
+
 ## See also
 
 - [Data Contracts](../data-model/data-contracts.md) for the contract structure and its versions.
 - [Contract Moderation](../data-model/contract-moderation.md) for the lists, the moderation transition and elected teams.
+- [Fee Shares](../data-model/fee-shares.md) for `feeShares`: the shares of the owner pot.
 - [Contract Groups](../data-model/contract-groups.md) for contract groups, sets of contracts, which a create transition may register or join (not the contract's `groups`).
 - [Contract Keywords](../contract-keywords.md) for the document type keywords.

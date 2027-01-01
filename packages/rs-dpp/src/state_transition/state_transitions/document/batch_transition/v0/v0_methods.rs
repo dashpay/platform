@@ -6,6 +6,7 @@ use crate::document::{Document, DocumentV0Getters};
 use crate::fee::Credits;
 #[cfg(feature = "state-transition-signing")]
 use crate::identity::signer::Signer;
+#[cfg(feature = "state-transition-signing")]
 use crate::prelude::IdentityNonce;
 #[cfg(feature = "state-transition-signing")]
 use crate::prelude::IdentityPublicKey;
@@ -43,7 +44,6 @@ use crate::state_transition::batch_transition::batched_transition::document_tran
 #[cfg(feature = "state-transition-signing")]
 use crate::state_transition::batch_transition::methods::StateTransitionCreationOptions;
 use crate::state_transition::batch_transition::resolvers::v0::BatchTransitionResolversV0;
-use crate::state_transition::state_transitions::document::batch_transition::batched_transition::document_transition::DocumentTransitionV0Methods;
 #[cfg(feature = "state-transition-signing")]
 use crate::tokens::token_payment_info::TokenPaymentInfo;
 
@@ -106,7 +106,7 @@ impl DocumentsBatchTransitionMethodsV0 for BatchTransitionV0 {
         options: Option<StateTransitionCreationOptions>,
     ) -> Result<StateTransition, ProtocolError> {
         let resolved_options = options.unwrap_or_default();
-        let owner_id = document.owner_id();
+        let owner_id = resolved_options.create_batch_owner_id(document.owner_id())?;
         let create_transition = DocumentCreateTransition::from_document(
             document,
             document_type,
@@ -459,20 +459,23 @@ impl DocumentsBatchTransitionMethodsV0 for BatchTransitionV0 {
         Ok(state_transition)
     }
 
-    fn set_transitions(&mut self, transitions: Vec<BatchedTransition>) {
+    fn set_transitions(
+        &mut self,
+        transitions: Vec<BatchedTransition>,
+    ) -> Result<(), ProtocolError> {
         self.transitions = transitions
             .into_iter()
-            .filter_map(|batched_transition| match batched_transition {
-                BatchedTransition::Document(document) => Some(document),
-                BatchedTransition::Token(_) => None,
+            .map(|batched_transition| match batched_transition {
+                BatchedTransition::Document(document) => Ok(document),
+                BatchedTransition::Token(_) | BatchedTransition::Share(_) => {
+                    Err(ProtocolError::NotSupported(
+                        "a batch transition of version 0 holds document transitions only"
+                            .to_string(),
+                    ))
+                }
             })
-            .collect();
-    }
-
-    fn set_identity_contract_nonce(&mut self, identity_contract_nonce: IdentityNonce) {
-        self.transitions
-            .iter_mut()
-            .for_each(|transition| transition.set_identity_contract_nonce(identity_contract_nonce));
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(())
     }
 
     fn all_document_purchases_amount(&self) -> Result<Option<Credits>, ProtocolError> {

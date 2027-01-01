@@ -1,7 +1,6 @@
-use super::broadcast::{wait_after_broadcast, BroadcastStateTransition};
-use super::broadcast_request::TransitionSubmission;
+use super::broadcast::TypedWaitResult;
 use super::validation::ensure_valid_state_transition_structure;
-use super::waitable::{DocumentProofRequirement, Waitable};
+use super::waitable::Waitable;
 use crate::platform::transition::put_settings::PutSettings;
 use crate::{Error, Sdk};
 use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
@@ -72,21 +71,21 @@ impl<S: Signer<IdentityPublicKey>> PurchaseDocument<S> for Document {
         signer: &S,
         settings: Option<PutSettings>,
     ) -> Result<StateTransition, Error> {
-        let transition = prepare_purchase_state_transition(
-            self,
-            price,
-            sdk,
-            document_type,
-            purchaser_id,
-            identity_public_key,
-            token_payment_info,
-            signer,
-            settings,
-        )
-        .await?;
-        transition.broadcast(sdk, settings).await?;
         // response is empty for a broadcast, result comes from the stream wait for state transition result
-        Ok(transition)
+        sdk.sign_and_broadcast(settings, || {
+            prepare_purchase_state_transition(
+                self,
+                price,
+                sdk,
+                &document_type,
+                purchaser_id,
+                identity_public_key.clone(),
+                token_payment_info.clone(),
+                signer,
+                settings,
+            )
+        })
+        .await
     }
 
     async fn purchase_document_and_wait_for_response(
@@ -100,8 +99,7 @@ impl<S: Signer<IdentityPublicKey>> PurchaseDocument<S> for Document {
         signer: &S,
         settings: Option<PutSettings>,
     ) -> Result<Document, Error> {
-        let state_transition = prepare_purchase_state_transition(
-            self,
+        self.purchase_document_and_wait_for_response_with_wait_result(
             price,
             sdk,
             document_type,
@@ -111,14 +109,60 @@ impl<S: Signer<IdentityPublicKey>> PurchaseDocument<S> for Document {
             signer,
             settings,
         )
-        .await?;
+        .await
+        .map(|waited| waited.value)
+    }
+}
 
-        let (submission, broadcast) =
-            TransitionSubmission::submit(&state_transition, sdk, settings).await?;
-        wait_after_broadcast(
-            broadcast,
-            submission.wait_for_document(sdk, settings, DocumentProofRequirement::AsVerified),
-        )
+/// The [`PurchaseDocument`] write that returns the purchased document with what its wait
+/// established.
+#[async_trait::async_trait]
+pub trait PurchaseDocumentWithWaitResult<S: Signer<IdentityPublicKey>>:
+    PurchaseDocument<S>
+{
+    /// [`PurchaseDocument::purchase_document_and_wait_for_response`] that returns the document with
+    /// the guarantee, the owner's balance, the metadata, the receipt and the state before the
+    /// transition's block.
+    #[allow(clippy::too_many_arguments)]
+    async fn purchase_document_and_wait_for_response_with_wait_result(
+        &self,
+        price: Credits,
+        sdk: &Sdk,
+        document_type: DocumentType,
+        purchaser_id: Identifier,
+        identity_public_key: IdentityPublicKey,
+        token_payment_info: Option<TokenPaymentInfo>,
+        signer: &S,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<Document>, Error>;
+}
+
+#[async_trait::async_trait]
+impl<S: Signer<IdentityPublicKey>> PurchaseDocumentWithWaitResult<S> for Document {
+    async fn purchase_document_and_wait_for_response_with_wait_result(
+        &self,
+        price: Credits,
+        sdk: &Sdk,
+        document_type: DocumentType,
+        purchaser_id: Identifier,
+        identity_public_key: IdentityPublicKey,
+        token_payment_info: Option<TokenPaymentInfo>,
+        signer: &S,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<Document>, Error> {
+        sdk.sign_and_wait_for_document(settings, || {
+            prepare_purchase_state_transition(
+                self,
+                price,
+                sdk,
+                &document_type,
+                purchaser_id,
+                identity_public_key.clone(),
+                token_payment_info.clone(),
+                signer,
+                settings,
+            )
+        })
         .await
     }
 }
@@ -129,7 +173,7 @@ async fn prepare_purchase_state_transition<S: Signer<IdentityPublicKey>>(
     document: &Document,
     price: Credits,
     sdk: &Sdk,
-    document_type: DocumentType,
+    document_type: &DocumentType,
     purchaser_id: Identifier,
     identity_public_key: IdentityPublicKey,
     token_payment_info: Option<TokenPaymentInfo>,
@@ -146,7 +190,7 @@ async fn prepare_purchase_state_transition<S: Signer<IdentityPublicKey>>(
 
     let contract_id = document_type.data_contract_id();
     let put_settings = settings.unwrap_or_default();
-    let (document_type, identity_public_key) = (&document_type, &identity_public_key);
+    let identity_public_key = &identity_public_key;
     sdk.sign_with_identity_contract_nonce(
         purchaser_id,
         contract_id,
@@ -195,7 +239,7 @@ mod submission_tests {
                 &fixture.document,
                 10,
                 &fixture.sdk,
-                fixture.document_type.clone(),
+                &fixture.document_type,
                 Identifier::new([9; 32]),
                 fixture.key.clone(),
                 None,
@@ -232,7 +276,7 @@ mod submission_tests {
             &fixture.document,
             10,
             &fixture.sdk,
-            fixture.document_type.clone(),
+            &fixture.document_type,
             Identifier::new([9; 32]),
             fixture.key.clone(),
             None,

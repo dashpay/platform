@@ -1,3 +1,4 @@
+import { createHash } from 'crypto';
 import { expect } from 'chai';
 import { Transaction, BlockHeader, PrivateKey } from '@dashevo/dashcore-lib';
 import loadWasmDpp, {
@@ -169,8 +170,9 @@ describe('Dash - Client', function suite() {
       expect(importedIdentityIds[1]).to.be
         .equal(interceptedIdentityStateTransition.getIdentityId().toString());
 
-      // From protocol version 16 the identity registers four ML_DSA_65 keys, the wallet's keys
-      // of its identity index, each proving possession with an ML-DSA-65 signature
+      // From protocol version 16 the identity registers an ML_DSA_65_ECDSA_P384 master key and
+      // three ML_DSA_65 keys, the wallet's keys of its identity index, each proving possession
+      // with a signature of its own type
       const { TYPES, PURPOSES, SECURITY_LEVELS } = IdentityPublicKey;
       const keys = interceptedIdentityStateTransition.getPublicKeys();
       expect(keys.map((key) => [key.getId(), key.getPurpose(), key.getSecurityLevel()]))
@@ -181,15 +183,47 @@ describe('Dash - Client', function suite() {
           [3, PURPOSES.TRANSFER, SECURITY_LEVELS.CRITICAL],
         ]);
       await Promise.all(keys.map(async (key) => {
-        expect(key.getType()).to.equal(TYPES.ML_DSA_65);
+        // An ML-DSA-65 signature has 3,309 bytes, and its composite with P-384 96 more
+        const [type, signatureSize] = key.getId() === 0
+          ? [TYPES.ML_DSA_65_ECDSA_P384, 3405]
+          : [TYPES.ML_DSA_65, 3309];
+        expect(key.getType()).to.equal(type);
         const privateKey = await account.identities
-          .getIdentityPrivateKeyByIndex(1, key.getId(), TYPES.ML_DSA_65);
+          .getIdentityPrivateKeyByIndex(1, key.getId(), type);
         expect(key.getData()).to.deep.equal(
-          Buffer.from(publicKeyDataFromPrivateKey(TYPES.ML_DSA_65, privateKey)),
+          Buffer.from(publicKeyDataFromPrivateKey(type, privateKey)),
         );
-        // An ML-DSA-65 signature has 3,309 bytes
-        expect(key.getSignature()).to.have.lengthOf(3309);
+        expect(key.getSignature()).to.have.lengthOf(signatureSize);
       }));
+    });
+
+    // The SHA-256 of each key's data as the Rust wallet derives it for the same mnemonic, network
+    // and identity index: pinned on the Rust side by
+    // `should_derive_the_keys_the_javascript_sdk_registers` (packages/rs-sdk, identity_keys.rs)
+    it('should make the keys the Rust wallet derives', async () => {
+      const mnemonic = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
+      const vectorClient = new Client({
+        network: 'testnet',
+        driveProtocolVersion: getLatestProtocolVersion(),
+        wallet: { mnemonic, offlineMode: true },
+      });
+      const { publicKeys, privateKeys } = await vectorClient.platform.identities.utils
+        .createIdentityKeys(1, getLatestProtocolVersion());
+
+      const { TYPES } = IdentityPublicKey;
+      expect(publicKeys.map((key) => key.getType())).to.deep.equal([
+        TYPES.ML_DSA_65_ECDSA_P384, TYPES.ML_DSA_65, TYPES.ML_DSA_65, TYPES.ML_DSA_65,
+      ]);
+      expect(privateKeys.map((privateKey) => privateKey.length)).to.deep.equal([80, 32, 32, 32]);
+      expect(publicKeys.map((key) => createHash('sha256').update(key.getData()).digest('hex')))
+        .to.deep.equal([
+          'e1abb47a4ac434b914214667e8658a1e6c7d8e4ce1a164aa1dd01aba4d8c6828',
+          'c180c1ab4d29d6d238c1ad778712eb79a17d80cf2faa830d6b488e482484bb75',
+          '20bb003de00cd2656b638d6271497430db26f2bac337bad14b94d1497ef61483',
+          '36acf2fb5de411bb8ef863831ca6b9a62a01cc282f7621f7f6fa1e7dee041aae',
+        ]);
+
+      await vectorClient.disconnect();
     });
 
     it('should register secp256k1 keys on a network before protocol version 16', async function it() {
@@ -445,8 +479,8 @@ describe('Dash - Client', function suite() {
     });
 
     it('should refuse to choose an identity index when discovery does not complete', async function it() {
-      // Slot 0's secp256k1 master key finds an identity, and the lookup of its ML_DSA_65 master
-      // key fails
+      // Slot 0's secp256k1 master key finds an identity, and the lookup of its
+      // ML_DSA_65_ECDSA_P384 master key fails
       const classicalHash = account.identities.getIdentityHDKeyByIndex(0, 0)
         .privateKey.toPublicKey().hash.toString('hex');
       transportMock.getIdentityByPublicKeyHash.callsFake(async (publicKeyHash) => {
@@ -651,6 +685,40 @@ describe('Dash - Client', function suite() {
       expect(Buffer.from(addedKey.getSignature() || [])).to.have.lengthOf(0);
     });
 
+    it('should replace the master key with one derived at another key id', async () => {
+      const identity = await client.platform.identities.register(200000);
+      const { TYPES, SECURITY_LEVELS } = IdentityPublicKey;
+
+      const privateKey = await account.identities.getIdentityPrivateKeyById(
+        identity.getId().toString(),
+        4,
+        TYPES.ML_DSA_65_ECDSA_P384,
+      );
+      const newKey = new IdentityPublicKeyWithWitness(1);
+      newKey.setId(4);
+      newKey.setType(TYPES.ML_DSA_65_ECDSA_P384);
+      newKey.setData(
+        Buffer.from(publicKeyDataFromPrivateKey(TYPES.ML_DSA_65_ECDSA_P384, privateKey)),
+      );
+      newKey.setSecurityLevel(SECURITY_LEVELS.MASTER);
+
+      await client.platform.identities.update(
+        identity,
+        { add: [newKey], disable: [identity.getPublicKeyById(0)] },
+        { 4: privateKey },
+      );
+
+      const serializedSt = dapiClientMock.platform.broadcastStateTransition.getCall(1).args[0];
+      const interceptedSt = await client
+        .platform.dpp.stateTransition.createFromBuffer(serializedSt);
+      const [addedKey] = interceptedSt.getPublicKeysToAdd();
+      expect(addedKey.getType()).to.equal(TYPES.ML_DSA_65_ECDSA_P384);
+      expect(addedKey.getSecurityLevel()).to.equal(SECURITY_LEVELS.MASTER);
+      expect(addedKey.getSignature()).to.have.lengthOf(3405);
+      expect(interceptedSt.getPublicKeyIdsToDisable()).to.deep.equal([0]);
+      expect(await interceptedSt.verifySignature(identity.getPublicKeyById(0))).to.equal(true);
+    });
+
     it('should add a post-quantum key, signed by the post-quantum master key', async () => {
       const identity = await client.platform.identities.register(200000);
       const { TYPES } = IdentityPublicKey;
@@ -678,11 +746,11 @@ describe('Dash - Client', function suite() {
       const [addedKey] = interceptedSt.getPublicKeysToAdd();
       expect(addedKey.getType()).to.equal(TYPES.ML_DSA_65);
       expect(addedKey.getData()).to.deep.equal(newKey.getData());
-      // Its proof of possession and the transition's signature, by the ML_DSA_65 master key,
-      // are ML-DSA-65 signatures
+      // Its proof of possession is an ML-DSA-65 signature, and the transition's signature, by
+      // the ML_DSA_65_ECDSA_P384 master key, a composite one
       expect(addedKey.getSignature()).to.have.lengthOf(3309);
       expect(interceptedSt.getSignaturePublicKeyId()).to.equal(0);
-      expect(interceptedSt.getSignature()).to.have.lengthOf(3309);
+      expect(interceptedSt.getSignature()).to.have.lengthOf(3405);
       expect(await interceptedSt.verifySignature(identity.getPublicKeyById(0))).to.equal(true);
     });
 

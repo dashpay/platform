@@ -83,6 +83,20 @@ enum ShieldedActivityKindDisplay {
     /// Not the fee-only spends (13, 14): Rust classifies those.
     static func isUnclassifiedResidual(_ tag: Int) -> Bool { tag == 7 }
 
+    /// Whether a row's amount is unknown rather than 0: a residual spend a
+    /// restored wallet rebuilt from chain data, whose amount Rust leaves at 0
+    /// when the notes do not tell it. Such a row has no fee; one that has was
+    /// recorded by the device that paid, and moved no value.
+    static func amountIsUnknown(tag: Int, amount: UInt64, hasFee: Bool) -> Bool {
+        isUnclassifiedResidual(tag) && amount == 0 && !hasFee
+    }
+
+    /// When Rust recorded the row, `nil` when it does not know (0): a restored
+    /// wallet has no time for what its first scan found.
+    static func recordedDate(createdAtMs: UInt64) -> Date? {
+        createdAtMs == 0 ? nil : Date(timeIntervalSince1970: Double(createdAtMs) / 1000)
+    }
+
     /// `true` for the kinds whose `amount` is a token count in the token's
     /// smallest unit rather than credits: 11 (TokenShieldedTransfer, the
     /// tokens sent) and 12 (TokenUnshield, the tokens moved to the
@@ -101,8 +115,10 @@ extension PersistentShieldedActivity {
     /// Exact signed amount, e.g. `-0.5 DASH` for an out and `+1 DASH` for
     /// an in, down to one credit. `direction`: 0 In, 1 Out, 2 Self.
     /// A token transfer (kind 11) shows its token count in the token's
-    /// smallest unit instead, as Rust records it.
+    /// smallest unit instead, as Rust records it. "Unknown" when the amount is
+    /// (`ShieldedActivityKindDisplay.amountIsUnknown`).
     var signedAmountText: String {
+        if hasUnknownAmount { return "Unknown" }
         if ShieldedActivityKindDisplay.amountIsTokens(kindTag) {
             return Self.sign(direction) + "\(amount) token units"
         }
@@ -111,6 +127,10 @@ extension PersistentShieldedActivity {
 
     static func signedAmountText(amount: UInt64, direction: Int) -> String {
         sign(direction) + formatCreditsAsDash(amount)
+    }
+
+    private var hasUnknownAmount: Bool {
+        ShieldedActivityKindDisplay.amountIsUnknown(tag: kindTag, amount: amount, hasFee: hasFee)
     }
 
     private static func sign(_ direction: Int) -> String {
@@ -123,6 +143,7 @@ extension PersistentShieldedActivity {
 
     /// Tint for the amount label by direction.
     var amountColor: Color {
+        if hasUnknownAmount { return .secondary }
         switch direction {
         case 0: return .green
         case 1: return .primary
@@ -130,19 +151,12 @@ extension PersistentShieldedActivity {
         }
     }
 
-    /// Decode the 36-byte Dash memo to text when it is a kind-1 (UTF-8
-    /// text) memo: 4-byte LE kind tag == 1, then up to 32 bytes of UTF-8
-    /// (trailing zeros trimmed). Returns `nil` for an empty / non-text /
-    /// undecodable memo.
+    /// The memo's text, as the wallet reads it
+    /// (`PlatformWalletManager.shieldedMemoText`): a text memo's text, or a
+    /// payment reference that is text. `nil` when the memo carries no text
+    /// to show.
     var memoText: String? {
-        guard memo.count >= 4 else { return nil }
-        let bytes = [UInt8](memo)
-        let kind = UInt32(bytes[0]) | (UInt32(bytes[1]) << 8)
-            | (UInt32(bytes[2]) << 16) | (UInt32(bytes[3]) << 24)
-        guard kind == 1 else { return nil }
-        let payload = bytes[4...].prefix(while: { $0 != 0 })
-        guard !payload.isEmpty, let s = String(bytes: payload, encoding: .utf8) else { return nil }
-        return s
+        PlatformWalletManager.shieldedMemoText(memo)
     }
 
     /// Short hex preview of `entryId` for diagnostics.
@@ -167,6 +181,12 @@ struct ShieldedActivityListView: View {
     @Query private var identities: [PersistentIdentity]
     @State private var selected: PersistentShieldedActivity?
     @StateObject private var recovery = ShieldedIdentityDebitRecoveryModel()
+    @StateObject private var contactMeta = DashPayContactMetaStore()
+    /// Whose address each received private payment was paid to. The rows do not
+    /// hold it: the wallet tells it from the contact requests it knows now.
+    @State private var origins: [Data: PrivatePaymentOrigin] = [:]
+    @State private var originReads = 0
+    @ObservedObject private var requestReads = ContactRequestReads.shared
     @State private var checkStatus: ShieldedCheckNowStatus = .idle
 
     init(walletId: Data) {
@@ -267,7 +287,14 @@ struct ShieldedActivityListView: View {
         }
         .navigationTitle("Shielded Activity")
         .navigationBarTitleDisplayMode(.inline)
-        .sheet(item: $selected) { ShieldedActivityDetailView(entry: $0) }
+        .sheet(item: $selected) { ShieldedActivityDetailView(entry: $0, originText: originText(of: $0)) }
+        .task(id: OriginInputs(
+            isBound: walletManager.isShieldedBound(walletId: walletId), names: walletIdentities.map(\.displayName),
+            rows: entries.count, reads: originReads,
+            requests: walletIdentities.map { requestReads.state(of: $0.persistentModelID) })
+        ) {
+            await loadOrigins()
+        }
         // Keyed by manager and wallet: a replaced manager resets the list.
         .task(id: RecoveryReadScope(manager: ObjectIdentifier(walletManager), walletId: walletId)) {
             await loadRecoveryRecords()
@@ -278,13 +305,9 @@ struct ShieldedActivityListView: View {
         // pass can toggle between two observations.
         .onReceive(walletManager.$lastShieldedSyncEvent.dropFirst()) { event in
             if ShieldedSyncEventScope.covers(event, walletId: walletId) {
+                originReads += 1
                 Task { await loadRecoveryRecords() }
             }
-        }
-        // A Clear purges the records without a sync event.
-        .onReceive(shieldedService.$localStateClearCount.dropFirst()) { _ in
-            recovery.resetSnapshot()
-            Task { await loadRecoveryRecords() }
         }
         // Stop Retrying (in any window) or an identity shield from Send
         // changes a wallet's records; the model re-reads on the change.
@@ -304,6 +327,62 @@ struct ShieldedActivityListView: View {
 
     private func loadRecoveryRecords() async {
         await recovery.load(walletManager: walletManager, walletId: walletId)
+    }
+
+    private struct OriginInputs: Equatable {
+        /// Before the wallet is bound there is nothing to read yet.
+        let isBound: Bool
+        let names: [String]
+        let rows: Int
+        let reads: Int
+        /// The contact requests tell whose address a payment was paid to.
+        let requests: [ContactRequestReads.State]
+    }
+
+    /// Reads the origins, and again after a pause while the wallet is busy.
+    ///
+    /// The wallet says which identities it has and what their contacts are called, and
+    /// no stored row of a contact: a wallet belongs to one network, and the app keeps
+    /// one row for an identity, which the wallets of two networks can both write.
+    private func loadOrigins() async {
+        let (manager, walletId) = (walletManager, walletId)
+        guard manager.isShieldedBound(walletId: walletId), let wallet = manager.wallet(for: walletId),
+              let held = try? wallet.inMemoryIdentityIds()
+        else {
+            origins = [:]
+            return
+        }
+        let rows = walletIdentities
+        let names = Dictionary(uniqueKeysWithValues: Set(held).map { identityId in
+            (identityId, rows.first { $0.identityId == identityId }?.displayName ?? shortIdentityId(identityId))
+        })
+        while !Task.isCancelled {
+            if let read = try? await privatePaymentOrigins(of: names, read: {
+                try await manager.receivedShieldedPayments(walletId: walletId, identityId: $0)
+            }, contactName: { contactName($1, of: $0, by: wallet) }) {
+                if !Task.isCancelled { origins = read }
+                return
+            }
+            try? await Task.sleep(for: ShieldedTipBalanceState.busyRetryDelay)
+        }
+    }
+
+    /// Whose address the payment of `entry` was paid to, nil for any other row.
+    private func originText(of entry: PersistentShieldedActivity) -> String? {
+        origins.origin(kindTag: entry.kindTag, noteCmxs: entry.noteCmxs)?.text
+    }
+
+    private func contactName(_ contactId: Data, of identityId: Data, by wallet: ManagedPlatformWallet) -> String {
+        let contact = try? wallet.managedIdentity(identityId: identityId).getEstablishedContact(contactId: contactId)
+        // The names kept on this device are by network, which this wallet's row has
+        let network = walletIdentities.first { $0.identityId == identityId }?.wallet?.network
+        return dashPayKnownContactName(
+            alias: (try? contact?.getAlias()) ?? nil,
+            profileDisplayName: dashPayCachedProfile(
+                wallet: wallet, ownerIdentityId: identityId, contactId: contactId)?.displayName,
+            dpnsLabel: network.flatMap {
+                contactMeta.dpnsHint(network: $0, owner: identityId, contact: contactId)
+            }) ?? shortIdentityId(contactId)
     }
 
     /// The app's existing manual shielded sync; it syncs every bound wallet.
@@ -328,6 +407,12 @@ struct ShieldedActivityListView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(ShieldedActivityKindDisplay.label(entry.kindTag))
                         .font(.subheadline.weight(.medium))
+                    if let origin = originText(of: entry) {
+                        Text(origin)
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                            .accessibilityIdentifier("shieldedActivity.origin")
+                    }
                     if let memo = entry.memoText {
                         Text(memo)
                             .font(.caption)
@@ -377,6 +462,8 @@ struct ShieldedActivityListView: View {
 /// residual) carries a clarifying footnote.
 struct ShieldedActivityDetailView: View {
     let entry: PersistentShieldedActivity
+    /// Whose address a received private payment was paid to (`PrivatePaymentOrigin`).
+    var originText: String?
     @Environment(\.dismiss) private var dismiss
 
     private var statusText: String {
@@ -479,6 +566,17 @@ struct ShieldedActivityDetailView: View {
                     }
                 }
 
+                if let originText {
+                    Section("Paid to") {
+                        Text(originText)
+                        Text("Whoever knows this address can pay it, so this does not prove who paid. The payment "
+                            + "arrived in the private balance of the identity, not in the wallet's shielded balance.")
+                            .font(.footnote)
+                            .foregroundColor(.secondary)
+                    }
+                    .accessibilityIdentifier("shieldedActivity.detail.origin")
+                }
+
                 if let memo = entry.memoText {
                     Section("Memo") {
                         Text(memo).textSelection(.enabled)
@@ -578,8 +676,9 @@ struct ShieldedActivityDetailView: View {
 
                 Section("Details") {
                     LabeledContent("Entry ID", value: entry.entryIdHexShort)
-                    let when = Date(timeIntervalSince1970: Double(entry.createdAtMs) / 1000.0)
-                    LabeledContent("Recorded", value: when.formatted(date: .abbreviated, time: .shortened))
+                    if let when = ShieldedActivityKindDisplay.recordedDate(createdAtMs: entry.createdAtMs) {
+                        LabeledContent("Recorded", value: when.formatted(date: .abbreviated, time: .shortened))
+                    }
                     if entry.noteCmxs.count >= 32 {
                         LabeledContent("Visible Outputs", value: "\(entry.noteCmxs.count / 32)")
                     }

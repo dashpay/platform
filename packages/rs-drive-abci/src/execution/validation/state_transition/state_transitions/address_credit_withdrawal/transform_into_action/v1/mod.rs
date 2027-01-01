@@ -88,6 +88,8 @@ mod tests {
 
     #[test]
     fn should_stamp_only_the_v1_withdrawal_document() {
+        // Version 1 is frozen: protocol versions 14 and 15 select it.
+        let platform_version = PlatformVersion::get(15).expect("platform version 15");
         let transition = transition();
         let remaining = BTreeMap::from([(PlatformAddress::P2pkh([1; 20]), (1, 0))]);
 
@@ -106,14 +108,10 @@ mod tests {
         assert_eq!(
             contract_version(
                 transition
-                    .transform_into_action_v1(
-                        &BlockInfo::default(),
-                        remaining,
-                        PlatformVersion::latest(),
-                    )
+                    .transform_into_action_v1(&BlockInfo::default(), remaining, platform_version)
                     .expect("v1 transform"),
             ),
-            Some(PlatformVersion::latest().system_data_contracts.withdrawals as u32)
+            Some(platform_version.system_data_contracts.withdrawals as u32)
         );
     }
 }

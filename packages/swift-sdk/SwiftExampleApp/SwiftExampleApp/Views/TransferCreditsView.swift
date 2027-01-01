@@ -52,6 +52,7 @@ struct TransferCreditsView: View {
 
     private struct SubmitError: Identifiable {
         let id = UUID()
+        var title = "Transfer failed"
         let message: String
     }
 
@@ -77,7 +78,7 @@ struct TransferCreditsView: View {
             }
             .alert(item: $submitError) { err in
                 Alert(
-                    title: Text("Transfer failed"),
+                    title: Text(err.title),
                     message: Text(err.message),
                     dismissButton: .default(Text("OK"))
                 )
@@ -119,6 +120,8 @@ struct TransferCreditsView: View {
                     network: identity.network,
                     exclude: identity.identityId
                 )
+                // The result names the recipient, so it stays the one sent to.
+                .disabled(isSubmitting)
             } else {
                 Text("The wallet that owns this identity isn't loaded.")
                     .font(.subheadline)
@@ -247,6 +250,7 @@ struct TransferCreditsView: View {
     // MARK: - Submit
 
     private func submit() {
+        Keyboard.close()
         // Re-validate at submit time — the balance could have moved
         // (a concurrent sync) and the recipient/amount could have been
         // cleared between render and tap. Same shape as
@@ -312,7 +316,12 @@ struct TransferCreditsView: View {
             } catch {
                 await MainActor.run {
                     guard self.submitGeneration == gen else { return }
-                    self.submitError = .init(message: error.localizedDescription)
+                    // Rust's class of the error says whether anything was sent.
+                    if let failure = PaymentFailure.ofPayment(error) {
+                        self.submitError = .init(title: failure.title, message: failure.message)
+                    } else {
+                        self.submitError = .init(message: error.localizedDescription)
+                    }
                     self.isSubmitting = false
                 }
             }

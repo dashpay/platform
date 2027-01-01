@@ -41,9 +41,15 @@ use dpp::tokens::token_payment_info::{
     TokenPaymentInfo,
 };
 use dpp::version::PlatformVersion;
+use platform_version::version::mocks::v9_test::TEST_PLATFORM_V9;
 use platform_version::version::mocks::{v7_test::TEST_PLATFORM_V7, v8_test::TEST_PLATFORM_V8};
 use platform_version::version::v16::PLATFORM_V16;
 use simple_signer::signer::SimpleSigner;
+
+thread_local! {
+    pub(in crate::execution::validation::state_transition) static BUNDLE_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(in crate::execution::validation::state_transition) static PUBLIC_INPUT_MEMBER: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
 
 fn assert_stripped(transition: &StateTransition) -> ExecutionInput {
     let input = ExecutionInput::from_legacy_form(transition, 0, &TEST_PLATFORM_V7).unwrap();
@@ -170,6 +176,11 @@ pub(in crate::execution::validation::state_transition) fn assert_batch_outcome(
         (result.into_execution_results(), root)
     };
     let network = process(&PLATFORM_V16);
+    assert_eq!(
+        network,
+        process(&TEST_PLATFORM_V9),
+        "legacy processor parity"
+    );
     let mock = process(&TEST_PLATFORM_V7);
     assert_eq!(network, mock, "execution result, fees and state root");
     match network.0.as_slice() {
@@ -207,7 +218,7 @@ pub(in crate::execution::validation::state_transition) async fn assert_batch_aut
     // Admission still receives the witnessed legacy form and keeps its state-dependent skips.
     assert_eq!(
         transition
-            .validate_shielded_proof(&PLATFORM_V16)
+            .validate_shielded_proof(&TEST_PLATFORM_V9)
             .unwrap()
             .errors,
         transition

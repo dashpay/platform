@@ -36,14 +36,11 @@ where
         let keep_n = platform_version.drive_abci.checkpoints.num_checkpoints as usize;
 
         // Build the checkpoint path: db_path/checkpoints/<block_height>
-        let checkpoint_path = self
-            .config
-            .db_path
-            .join("checkpoints")
-            .join(block_height.to_string());
+        let checkpoints_path = self.config.db_path.join("checkpoints");
+        let checkpoint_path = checkpoints_path.join(block_height.to_string());
 
         // Create the checkpoints directory if it doesn't exist
-        std::fs::create_dir_all(checkpoint_path.parent().unwrap()).map_err(|err| {
+        std::fs::create_dir_all(&checkpoints_path).map_err(|err| {
             Error::Drive(IOErrorWithInfoString(
                 err.into(),
                 "trying to create checkpoint directory".to_owned(),

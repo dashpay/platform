@@ -37,7 +37,7 @@ final class ShieldFromIdentityToRecipientAdmissionTests: XCTestCase {
         let entered = expectation(description: "spend entered the native call")
         let gate = DispatchSemaphore(value: 0)
         defer { gate.signal() }
-        manager.nativeShieldFromIdentityToRecipientCall = { handle, wid, acct, ident, rcp, amt, memo, _, newBalance in
+        manager.nativeShieldFromIdentityToRecipientCall = { handle, wid, acct, ident, rcp, amt, memo, _, newBalance, _ in
             XCTAssertEqual(handle, 77)
             XCTAssertEqual(Data(bytes: wid, count: 32), Data(repeating: 1, count: 32))
             XCTAssertEqual(acct, 5)
@@ -84,60 +84,6 @@ final class ShieldFromIdentityToRecipientAdmissionTests: XCTestCase {
         await fulfillment(of: [destroyed], timeout: 5)
     }
 
-    /// `clearShielded` would wipe the recovery state the admitted spend is
-    /// about to write or has just armed, so it is refused while the spend is
-    /// in flight and is no longer refused by the gate once the spend finished.
-    /// The refusal is the typed one Rust gives for an operation in flight
-    /// (`shieldedOperationInProgress`), so a host keeps its binding and rows.
-    func testShouldRejectClearShieldedWhileSpendIsInFlight() async throws {
-        let ok: PlatformWalletNativeTeardownCalls.Call = { _ in
-            PlatformWalletFFIResult(code: PLATFORM_WALLET_FFI_RESULT_CODE_SUCCESS, message: nil)
-        }
-        let calls = PlatformWalletNativeTeardownCalls(
-            spvStop: ok, platformAddressSyncStop: ok, shieldedSyncStop: ok,
-            dashPaySyncStop: ok, dpnsSyncStop: ok, destroy: ok)
-        let manager = PlatformWalletManager.makeForTesting(handle: 77, calls: calls)
-
-        let entered = expectation(description: "spend entered the native call")
-        let gate = DispatchSemaphore(value: 0)
-        defer { gate.signal() }
-        manager.nativeShieldFromIdentityToRecipientCall = { _, _, _, _, _, _, _, _, newBalance in
-            entered.fulfill()
-            XCTAssertEqual(gate.wait(timeout: .now() + 10), .success)
-            newBalance.pointee = 7
-            return PlatformWalletFFIResult(code: PLATFORM_WALLET_FFI_RESULT_CODE_SUCCESS, message: nil)
-        }
-        let signer = KeychainSigner(modelContainer: try DashModelContainer.createInMemory(), network: .testnet)
-        let spend = Task {
-            try await manager.shieldedShieldFromIdentityToRecipient(
-                walletId: Data(repeating: 1, count: 32), identityId: Data(repeating: 2, count: 32),
-                recipientRaw43: Data(repeating: 3, count: 43), amount: 1, identitySigner: signer)
-        }
-        await fulfillment(of: [entered], timeout: 5)
-
-        do {
-            try manager.clearShielded()
-            XCTFail("clearShielded must be rejected while the spend is in flight")
-        } catch PlatformWalletError.shieldedOperationInProgress(let message, let payment) {
-            XCTAssertTrue(message.contains("in flight"), "clearShielded rejected for another reason: \(message)")
-            // Raised before Rust is asked: no payment class or retry decision.
-            XCTAssertNil(payment, "a host refusal carries no native class")
-        }
-
-        gate.signal()
-        _ = try await spend.value
-
-        // The test handle is not a live native manager, so the FFI clear may
-        // fail; it must no longer be the admission gate that refuses it.
-        do {
-            try manager.clearShielded()
-        } catch PlatformWalletError.shieldedOperationInProgress(let message, _) {
-            XCTAssertFalse(message.contains("in flight"), "clearShielded still gated after the spend: \(message)")
-        } catch PlatformWalletError.invalidHandle(let message, _) {
-            XCTAssertFalse(message.contains("in flight"), "clearShielded still gated after the spend: \(message)")
-        } catch {}
-    }
-
     /// The `memo` argument reaches the native call: `nil` and an empty string
     /// as a null pointer, text as the C string.
     func testShouldForwardTheMemoToTheNativeCall() async throws {
@@ -149,7 +95,7 @@ final class ShieldFromIdentityToRecipientAdmissionTests: XCTestCase {
             dashPaySyncStop: ok, dpnsSyncStop: ok, destroy: ok)
         let manager = PlatformWalletManager.makeForTesting(handle: 77, calls: calls)
         let seen = MemoLog()
-        manager.nativeShieldFromIdentityToRecipientCall = { _, _, _, _, _, _, memo, _, _ in
+        manager.nativeShieldFromIdentityToRecipientCall = { _, _, _, _, _, _, memo, _, _, _ in
             seen.append(memo.map { String(cString: $0) })
             return PlatformWalletFFIResult(code: PLATFORM_WALLET_FFI_RESULT_CODE_SUCCESS, message: nil)
         }

@@ -10,15 +10,11 @@ use dpp::prelude::ConsensusValidationResult;
 use dpp::state_transition::masternode_vote_transition::MasternodeVoteTransition;
 use dpp::version::PlatformVersion;
 use dpp::voting::vote_info_storage::contested_document_vote_poll_stored_info::ContestedDocumentVotePollStoredInfoV0Getters;
-use drive::drive::votes::paths::{
-    vote_contested_resource_end_date_queries_at_time_tree_path_vec, VOTE_POLLS_LEFT_OPEN_END_DATE,
-};
 use drive::drive::votes::resolved::vote_polls::ResolvedVotePoll;
 use drive::drive::votes::resolved::votes::resolved_resource_vote::accessors::v0::ResolvedResourceVoteGettersV0;
 use drive::drive::votes::resolved::votes::ResolvedVote;
 use drive::grovedb::TransactionArg;
 use drive::state_transition_action::StateTransitionAction;
-use drive::util::grove_operations::DirectQueryType;
 
 pub(in crate::execution::validation::state_transition::state_transitions::masternode_vote) trait MasternodeVoteStateTransitionStateValidationV2
 {
@@ -35,9 +31,8 @@ impl MasternodeVoteStateTransitionStateValidationV2 for MasternodeVoteTransition
     /// Validates a masternode vote as version 1 does, then refuses a vote on a contest its
     /// end left open (`check_for_ended_vote_polls` 2): the contest is past its end date, and
     /// no vote on it is cast or changed until a protocol version resolves it. Its record
-    /// still says it is started, so it is told by the end date that lists it,
-    /// [`VOTE_POLLS_LEFT_OPEN_END_DATE`]. The refusal is the one a finished contest gets,
-    /// with the status the record holds.
+    /// still says it is started, so Drive tells it by the end date that lists it. The refusal
+    /// is the one a finished contest gets, with the status the record holds.
     fn validate_state_v2<C>(
         &self,
         action: Option<StateTransitionAction>,
@@ -64,21 +59,13 @@ impl MasternodeVoteStateTransitionStateValidationV2 for MasternodeVoteTransition
         let ResolvedVotePoll::ContestedDocumentResourceVotePollWithContractInfo(
             contested_document_resource_vote_poll,
         ) = vote_poll;
-        let left_open = platform.drive.grove_has_raw(
-            vote_contested_resource_end_date_queries_at_time_tree_path_vec(
-                VOTE_POLLS_LEFT_OPEN_END_DATE,
-            )
-            .as_slice()
-            .into(),
-            contested_document_resource_vote_poll
-                .unique_id()?
-                .as_slice(),
-            DirectQueryType::StatefulDirectQuery,
+        // Moved into Drive unchanged, so protocol version 15, which selects this generation too,
+        // reads the same key as it did, unbilled as it was
+        if !platform.drive.is_vote_poll_left_open(
+            contested_document_resource_vote_poll.unique_id()?,
             tx,
-            &mut vec![],
-            &platform_version.drive,
-        )?;
-        if !left_open {
+            platform_version,
+        )? {
             return Ok(result);
         }
         let Some(stored_info) = platform

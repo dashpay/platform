@@ -106,13 +106,19 @@ impl<T> JsonRpcRequest<T> {
 struct EmptyParams {}
 
 #[derive(Debug, Serialize)]
-struct BroadcastTxParams<'a> {
+struct TxWithWitnessParams<'a> {
     tx: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    witness: Option<&'a str>,
 }
 
-#[derive(Debug, Serialize)]
-struct CheckTxParams<'a> {
-    tx: &'a str,
+impl<'a> TxWithWitnessParams<'a> {
+    fn new(tx: &'a str, witness: Option<&'a str>) -> Self {
+        Self {
+            tx,
+            witness: witness.filter(|bytes| !bytes.is_empty()),
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -441,6 +447,28 @@ pub struct ResultTx {
 
 pub type TxResponse = ResultTx;
 
+/// A malformed height hint must not hide an indexed transaction during
+/// duplicate detection. Other tx consumers keep their strict height decoder.
+#[derive(Debug, Deserialize)]
+pub(crate) struct DuplicateTx {
+    #[serde(default)]
+    pub tx: String,
+    #[serde(default)]
+    pub tx_result: ExecTxResult,
+    #[serde(default)]
+    height: Value,
+}
+
+impl DuplicateTx {
+    pub(crate) fn committed_height(&self) -> Option<u64> {
+        match &self.height {
+            Value::String(s) if s.bytes().all(|b| b.is_ascii_digit()) => s.parse().ok(),
+            value => value.as_u64(),
+        }
+        .filter(|height| *height > 0)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct ExecTxResult {
     #[serde(default, deserialize_with = "deserialize_string_or_number")]
@@ -715,7 +743,7 @@ where
 const METHOD_ERROR_CODE: i64 = -32603;
 
 /// The message of an error a Tenderdash RPC method itself returned.
-fn method_error(error: &DapiError) -> Option<&str> {
+pub(crate) fn method_error(error: &DapiError) -> Option<&str> {
     match error {
         DapiError::TenderdashClientError(status) if status.code == METHOD_ERROR_CODE => {
             status.message.as_deref().map(str::trim)
@@ -936,17 +964,21 @@ impl TenderdashClient {
     }
 
     /// Broadcast a transaction to the Tenderdash network
-    pub async fn broadcast_tx(&self, tx: String) -> DAPIResult<BroadcastTxResponse> {
+    pub async fn broadcast_tx(
+        &self,
+        tx: &str,
+        witness: Option<&str>,
+    ) -> DAPIResult<BroadcastTxResponse> {
         trace!("Broadcasting transaction to Tenderdash: {} bytes", tx.len());
-        let params = BroadcastTxParams { tx: tx.as_str() };
+        let params = TxWithWitnessParams::new(tx, witness);
         let request = JsonRpcRequest::new("broadcast_tx_sync", params);
 
         self.post(&request).await
     }
 
     /// Check a transaction without adding it to the mempool
-    pub async fn check_tx(&self, tx: String) -> DAPIResult<CheckTxResponse> {
-        let params = CheckTxParams { tx: tx.as_str() };
+    pub async fn check_tx(&self, tx: &str, witness: Option<&str>) -> DAPIResult<CheckTxResponse> {
+        let params = TxWithWitnessParams::new(tx, witness);
         let request = JsonRpcRequest::new("check_tx", params);
 
         self.post(&request).await
@@ -962,13 +994,16 @@ impl TenderdashClient {
 
     /// Get transaction by hash
     pub async fn tx(&self, hash: String) -> DAPIResult<TxResponse> {
-        let params = TxParams {
-            hash: hash.as_str(),
-            prove: false,
-        };
-        let request = JsonRpcRequest::new("tx", params);
+        self.lookup_tx(&hash).await
+    }
 
-        self.post(&request).await
+    pub(crate) async fn tx_for_duplicate(&self, hash: &str) -> DAPIResult<DuplicateTx> {
+        self.lookup_tx(hash).await
+    }
+
+    async fn lookup_tx<T: serde::de::DeserializeOwned + Debug>(&self, hash: &str) -> DAPIResult<T> {
+        self.post(&JsonRpcRequest::new("tx", TxParams { hash, prove: false }))
+            .await
     }
 
     /// Get the block at a height
@@ -1617,5 +1652,33 @@ mod tests {
             read,
             vec![(2183417, 2, 9), (2183416, 0, 9), (2183415, -1, 8)]
         );
+    }
+
+    #[test]
+    fn should_serialize_only_nonempty_witnesses_in_tx_params() {
+        for (witness, expected) in [
+            (None, json!({"tx":"AQ=="})),
+            (Some(""), json!({"tx":"AQ=="})),
+            (Some("Ag=="), json!({"tx":"AQ==","witness":"Ag=="})),
+        ] {
+            let params = TxWithWitnessParams::new("AQ==", witness);
+            assert_eq!(serde_json::to_value(params).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn should_accept_optional_tenderdash_witness_fields() {
+        let tx = json!({"tx":"AQ==","witness":"Ag==","witness_not_held":false});
+        assert_eq!(
+            serde_json::from_value::<ResultUnconfirmedTx>(tx.clone())
+                .unwrap()
+                .tx,
+            "AQ=="
+        );
+        assert_eq!(serde_json::from_value::<ResultTx>(tx).unwrap().tx, "AQ==");
+        serde_json::from_value::<ResultStatus>(
+            json!({"sync_info":{"witness_base":"1","validated_base":"2"}}),
+        )
+        .unwrap();
     }
 }

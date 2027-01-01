@@ -11,6 +11,9 @@
 
 /// Blocks of the Platform chain and the state transitions in them
 pub mod blocks;
+/// Contract fee shares: one identity's holding with what says what it is owed, and the holders
+/// of a contract, paged.
+pub mod contract_fee_shares;
 /// Contract groups: a group's information, its members and the groups a contract is in
 pub mod contract_groups;
 /// Contract moderation query results
@@ -160,7 +163,8 @@ pub type RetrievedValues<K, I> = IndexMap<K, I>;
 
 /// History of a data contract.
 ///
-/// Contains a map of data contract revisions to data contracts.
+/// Each version of the contract keyed by the time it was stored, in
+/// milliseconds since the Unix epoch, oldest first.
 pub type DataContractHistory = RetrievedValues<u64, DataContract>;
 pub use drive::query::document_history_drive_query::{
     DocumentHistoryEntry, DocumentHistoryLifecycle, DocumentHistoryLifecycleTimes,

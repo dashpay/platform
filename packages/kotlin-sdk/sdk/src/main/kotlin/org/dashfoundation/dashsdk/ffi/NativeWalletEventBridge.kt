@@ -39,8 +39,8 @@ abstract class NativeWalletEventBridge {
     }
 
     /**
-     * `on_platform_address_sync_completed_fn`, once per wallet result —
-     * descriptor `([BZJJJJJJLjava/lang/String;)V`.
+     * `on_platform_address_sync_pass_completed_fn` (event extension), once
+     * per wallet result: descriptor `([BZJJJJJJLjava/lang/String;J)V`.
      *
      * @param walletId 32-byte wallet id.
      * @param success whether this wallet synced without error.
@@ -51,6 +51,8 @@ abstract class NativeWalletEventBridge {
      * @param newSyncTimestamp unix seconds of [newSyncHeight]'s block.
      * @param lastKnownRecentBlock compaction marker.
      * @param errorMessage failure message, or null on success.
+     * @param passId the id of the pass the result belongs to (see
+     *   [onPlatformAddressSyncPassCompleted]).
      */
     open fun onPlatformAddressSyncCompleted(
         walletId: ByteArray,
@@ -62,18 +64,23 @@ abstract class NativeWalletEventBridge {
         newSyncTimestamp: Long,
         lastKnownRecentBlock: Long,
         errorMessage: String?,
+        passId: Long,
     ) {
     }
 
     /**
-     * `on_platform_address_sync_completed_fn` pass boundary — descriptor
-     * `(JI)V`. Fires once after all per-wallet [onPlatformAddressSyncCompleted]
-     * calls for the pass (including when [walletCount] is 0).
+     * `on_platform_address_sync_pass_completed_fn` pass boundary:
+     * descriptor `(JIJ)V`. Fires once after all per-wallet
+     * [onPlatformAddressSyncCompleted] calls for the pass (including when
+     * [walletCount] is 0).
      *
      * @param syncUnixSeconds unix seconds the pass completed.
      * @param walletCount number of per-wallet results that preceded this.
+     * @param passId the pass's id: Rust numbers a manager's passes from 1 in
+     *   the order they start (the loop's and `syncPlatformAddressNow`'s
+     *   alike) and never reuses one, a reset of the sync state included.
      */
-    open fun onPlatformAddressSyncPassCompleted(syncUnixSeconds: Long, walletCount: Int) {
+    open fun onPlatformAddressSyncPassCompleted(syncUnixSeconds: Long, walletCount: Int, passId: Long) {
     }
 
     /**
@@ -142,7 +149,7 @@ abstract class NativeWalletEventBridge {
 
     /**
      * `on_shielded_balance_changed_fn`, one wallet's shielded balance state
-     * after it changed. Descriptor `([BJIJZ[J)V`.
+     * after it changed. Descriptor `([BJIJJZ[J)V`.
      *
      * @param walletId 32-byte wallet id.
      * @param revision counts this wallet's updates, starting at 1.
@@ -150,23 +157,40 @@ abstract class NativeWalletEventBridge {
      *   arguments carry numbers only when ready.
      * @param ordinarySpendableCredits spendable credits of the wallet's
      *   ordinary accounts (identity accounts left out), a `u64` bit pattern.
+     * @param ordinaryReservedCredits credits of the ordinary accounts held by
+     *   payments that are not settled yet; not in the spendable credits.
      * @param ordinaryBalanceEstablished whether every ordinary account has
      *   evidence behind its amount; when false the credits are not the
      *   wallet's balance.
-     * @param accounts every bound account as rows of six values: account
+     * @param accounts every bound account as rows of seven values: account
      *   index, spendable credits, established (0 or 1: whether Rust takes
      *   the credits for a known amount), has last scanned index (0 or 1),
      *   last scanned index, source (0 no history, 1 restored, 2 scanned
-     *   this session). Empty unless ready.
+     *   this session), reserved credits. Empty unless ready.
      */
     open fun onShieldedBalanceChanged(
         walletId: ByteArray,
         revision: Long,
         status: Int,
         ordinarySpendableCredits: Long,
+        ordinaryReservedCredits: Long,
         ordinaryBalanceEstablished: Boolean,
         accounts: LongArray,
     ) {
+    }
+
+    /**
+     * `on_pending_operation_resolved_fn`, a pending operation was closed.
+     * Descriptor `([B)V`.
+     *
+     * Rust calls this from inside the wallet call or the resume pass that
+     * closed the operation, which can hold the wallet's lifecycle gate: an
+     * override hands the row on and returns, and never calls the manager.
+     *
+     * @param row the closed operation as one row of the BLOB
+     *   `pending_operations.rs` documents, without a count.
+     */
+    open fun onPendingOperationResolved(row: ByteArray) {
     }
 
     /**

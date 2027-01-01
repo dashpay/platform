@@ -18,10 +18,12 @@
 //! helper for every entry before returning — Swift must consume
 //! whatever it needs to persist before returning from the callback.
 
+use std::collections::BTreeMap;
 use std::ffi::CString;
 use std::os::raw::c_char;
 use std::ptr;
 
+use dpp::prelude::Identifier;
 use platform_wallet::changeset::{IdentityEntry, IdentityKeyEntry};
 
 // `IdentityStatus` discriminants are mirrored on the Swift side. Keep
@@ -99,9 +101,9 @@ pub struct IdentityEntryFFI {
     /// `true` iff the underlying [`IdentityEntry::dashpay_profile`]
     /// is `Some(_)`. When `false`, all `dashpay_profile_*` pointer
     /// fields are null and the byte-array fields are zeroed — Swift
-    /// must skip the profile upsert entirely (changeset semantics:
-    /// `dashpay_profile: None` means "no update" rather than
-    /// "delete", matching the merge policy on the Rust side).
+    /// must skip the profile upsert entirely: on its own, `false`
+    /// means "no update" rather than "delete". A removed profile is
+    /// [`Self::dashpay_profile_removed`].
     pub dashpay_profile_present: bool,
     /// Heap-allocated NUL-terminated UTF-8 C string for the DashPay
     /// profile's display name. `null` when the source field was
@@ -181,18 +183,29 @@ pub struct IdentityEntryFFI {
     /// land in separate SwiftData stores on the Swift side.
     pub contact_profiles: *const ContactProfileRowFFI,
     /// Number of rows pointed at by [`Self::contact_profiles`]. `0`
-    /// when the identity has no present cached contact profiles.
+    /// when the identity has no cached contact-profile entries.
     pub contact_profiles_count: usize,
+    /// `true` when the wallet keeps no own profile for the identity any
+    /// more: the consumer must DELETE the profile row it stored for this
+    /// identity, payment addresses included, or a later load hands the old
+    /// profile back ([`IdentityRestoreEntryFFI::dashpay_profile`]). This is
+    /// about the stored row only. It does not say that Platform holds no
+    /// profile document: one with no field the wallet keeps reads the same.
+    /// Never `true` together with [`Self::dashpay_profile_present`].
+    ///
+    /// [`IdentityRestoreEntryFFI::dashpay_profile`]: crate::wallet_restore_types::IdentityRestoreEntryFFI::dashpay_profile
+    pub dashpay_profile_removed: bool,
 }
 
-/// Flat C mirror of one **present** cached contact profile —
+/// Flat C mirror of one cached contact-profile entry, a present profile or
+/// a confirmed-absent tombstone —
 /// `(contact_id, DashPayProfile, checked_at_ms)` — projected from a
 /// single entry of [`IdentityEntry::contact_profiles`].
 ///
 /// The profile-field block (`display_name` … `public_message`) is the
 /// SAME shape as the own-profile fields on [`IdentityEntryFFI`]; the
 /// only additions are the leading `contact_id` key, the `is_present`
-/// discriminator, and the trailing `checked_at_ms` self-heal timestamp.
+/// discriminator, and the trailing `checked_at_ms` check time.
 /// Confirmed-absent cache entries DO reach this struct, as
 /// `is_present == false` tombstones (null strings / zeroed bytes) that
 /// tell Swift to delete the persisted row.
@@ -258,8 +271,8 @@ pub struct ContactProfileRowFFI {
     /// Heap-allocated `publicMessage`; `null` when `None`. Freed in
     /// [`free_identity_entry_ffi`].
     pub public_message: *const c_char,
-    /// Wall-clock ms of the last fetch attempt — the
-    /// [`ContactProfileEntry::checked_at_ms`] self-heal timestamp.
+    /// Wall-clock ms of the last check —
+    /// [`ContactProfileEntry::checked_at_ms`], which gates the next refetch.
     pub checked_at_ms: u64,
 }
 
@@ -467,9 +480,11 @@ const _: [u8; 8] = [0u8; std::mem::align_of::<IdentityKeyEntryFFI>()];
 //   296..=303 dashpay_profile_public_message           *const c_char
 //   304..=311 contact_profiles                         *const ContactProfileRowFFI
 //   312..=319 contact_profiles_count                   usize
+//   320       dashpay_profile_removed                  bool
+//   321..=327 (padding to 8)
 //
-// Total size = 320, alignment = 8 (from u64 / pointer).
-const _: [u8; 320] = [0u8; std::mem::size_of::<IdentityEntryFFI>()];
+// Total size = 328, alignment = 8 (from u64 / pointer).
+const _: [u8; 328] = [0u8; std::mem::size_of::<IdentityEntryFFI>()];
 const _: [u8; 8] = [0u8; std::mem::align_of::<IdentityEntryFFI>()];
 
 // ---------------------------------------------------------------------------
@@ -545,6 +560,21 @@ impl IdentityEntryFFI {
             dashpay_profile_public_message: profile_fields.public_message,
             contact_profiles,
             contact_profiles_count,
+            dashpay_profile_removed: false,
+        }
+    }
+
+    /// [`Self::from_entry`], with the removal of the identity's own profile
+    /// read from `profiles`, the changeset's `dashpay_profiles`: the entry
+    /// alone cannot tell a removed profile from one that was never read.
+    pub(crate) fn from_entry_with_profiles(
+        entry: &IdentityEntry,
+        profiles: Option<&BTreeMap<Identifier, Option<DashPayProfile>>>,
+    ) -> Self {
+        Self {
+            dashpay_profile_removed: entry.dashpay_profile.is_none()
+                && profiles.and_then(|profiles| profiles.get(&entry.id)) == Some(&None),
+            ..Self::from_entry(entry)
         }
     }
 }

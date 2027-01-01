@@ -47,6 +47,14 @@ struct ReceiveAddressView: View {
     @State private var testnetFaucetStatus: String?
     @State private var isTestnetFaucetLoading = false
 
+    /// Which of the wallet's own Platform addresses the network credits, as
+    /// Rust answered when asked for the post-quantum receive address. Asked
+    /// each time the Platform tab is shown; Rust may ask the network for its
+    /// protocol version.
+    @State private var platformRecipient: OwnFundingRecipient<ManagedPlatformAddressWallet.P2pqkhAddress> = .asking
+    @State private var isDerivingPlatformAddresses = false
+    @State private var platformDeriveError: String?
+
     /// Lowest-indexed external address on the primary BIP44 account
     /// that has never received an inbound transaction.
     /// `PersistentCoreAddress` rows are populated by the Rust
@@ -110,14 +118,22 @@ struct ReceiveAddressView: View {
         )
     }
 
+    /// What the Platform tab shows: Rust's answer, with the classical row
+    /// the wallet would receive at where Rust says the network credits those.
+    private var platformReceive: PlatformReceiveAddress {
+        PlatformReceiveAddress.resolved(
+            recipient: platformRecipient.map(\.bech32m),
+            classicalAddress: nextPlatformReceiveAddress?.address
+        )
+    }
+
     private var currentAddress: String {
         switch selectedTab {
         case .core:
             return nextCoreReceiveAddress?.address
                 ?? "No unused receive address available yet — sync the wallet to extend the pool."
         case .platform:
-            return nextPlatformReceiveAddress?.address
-                ?? "No Platform receive address available yet — create a wallet after enabling Platform address persistence."
+            return platformReceive.address ?? platformReceive.notice
         case .shielded:
             return shieldedReceiveAddress ?? "Not available"
         }
@@ -129,7 +145,10 @@ struct ReceiveAddressView: View {
     private var currentDerivationPath: String? {
         switch selectedTab {
         case .core: return nextCoreReceiveAddress?.derivationPath
-        case .platform: return nextPlatformReceiveAddress?.derivationPath
+        case .platform:
+            // A post-quantum address shows no path here: the Post-Quantum
+            // Addresses screen lists where each is derived.
+            return platformReceive.isClassical ? nextPlatformReceiveAddress?.derivationPath : nil
         case .shielded: return nil
         }
     }
@@ -142,7 +161,8 @@ struct ReceiveAddressView: View {
         let bytes: Data?
         switch selectedTab {
         case .core: bytes = nextCoreReceiveAddress?.publicKey
-        case .platform: bytes = nextPlatformReceiveAddress?.publicKey
+        case .platform:
+            bytes = platformReceive.isClassical ? nextPlatformReceiveAddress?.publicKey : nil
         case .shielded: bytes = nil
         }
         guard let data = bytes, !data.isEmpty else { return nil }
@@ -154,7 +174,7 @@ struct ReceiveAddressView: View {
         case .core:
             return nextCoreReceiveAddress != nil
         case .platform:
-            return nextPlatformReceiveAddress != nil
+            return platformReceive.address != nil
         case .shielded:
             return shieldedReceiveAddress != nil
         }
@@ -245,6 +265,10 @@ struct ReceiveAddressView: View {
                     }
                     .padding(.horizontal)
 
+                    if selectedTab == .platform, let retired = platformReceive.retiredAddress {
+                        retiredPlatformAddressRow(retired)
+                    }
+
                     Button {
                         copyToClipboard(currentAddress)
                     } label: {
@@ -302,6 +326,13 @@ struct ReceiveAddressView: View {
                         .disabled(isTestnetFaucetLoading)
                         .accessibilityIdentifier("receive.testnetFaucetButton")
                     }
+                } else if selectedTab == .platform, platformReceive.isAsking {
+                    Spacer()
+                    ProgressView("Asking the wallet which Platform address the network credits…")
+                        .multilineTextAlignment(.center)
+                        .padding()
+                        .accessibilityIdentifier("receive.platform.asking")
+                    Spacer()
                 } else {
                     Spacer()
                     Text(currentAddress)
@@ -309,6 +340,10 @@ struct ReceiveAddressView: View {
                         .foregroundColor(.secondary)
                         .multilineTextAlignment(.center)
                         .padding()
+                        .accessibilityIdentifier("receive.unavailableNotice")
+                    if selectedTab == .platform {
+                        platformUnavailableActions
+                    }
                     Spacer()
                 }
 
@@ -326,6 +361,10 @@ struct ReceiveAddressView: View {
             .onChange(of: selectedTab) { _, _ in
                 copiedToClipboard = false
             }
+            .task(id: selectedTab) {
+                guard selectedTab == .platform else { return }
+                await loadPlatformRecipient()
+            }
             .onChange(of: selectedAccountIndex) { _, _ in
                 copiedToClipboard = false
             }
@@ -335,9 +374,107 @@ struct ReceiveAddressView: View {
     private var addressLabel: String {
         switch selectedTab {
         case .core: return "Your Core Address"
-        case .platform: return "Your Platform Address"
+        case .platform:
+            return platformReceive.isClassical ? "Your Platform Address" : "Your Platform Address (post-quantum)"
         case .shielded: return "Your Shielded Address"
         }
+    }
+
+    /// The classical address under a post-quantum one: still the wallet's,
+    /// still spendable, no longer credited.
+    private func retiredPlatformAddressRow(_ address: String) -> some View {
+        VStack(spacing: 4) {
+            Text("Old address: the network no longer credits it. What it holds can still be spent.")
+                .font(.caption2)
+                .foregroundColor(.secondary)
+                .multilineTextAlignment(.center)
+            Text(address)
+                .font(.system(.caption2, design: .monospaced))
+                .foregroundColor(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .textSelection(.enabled)
+                .accessibilityIdentifier("receive.platform.retiredAddress")
+        }
+        .padding(.horizontal)
+    }
+
+    /// Shown with the notice when Rust offered no post-quantum address:
+    /// derive the missing ones where Rust says some are left, or ask again.
+    @ViewBuilder
+    private var platformUnavailableActions: some View {
+        if case .unavailable(_, let canDerive) = platformRecipient {
+            if let platformDeriveError {
+                Text(platformDeriveError)
+                    .font(.caption)
+                    .foregroundColor(.red)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal)
+                    .accessibilityIdentifier("receive.platform.deriveError")
+            }
+            if canDerive {
+                Button {
+                    Task { await derivePlatformAddresses() }
+                } label: {
+                    HStack {
+                        if isDerivingPlatformAddresses { ProgressView().scaleEffect(0.8) }
+                        Text("Derive Post-Quantum Addresses")
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.indigo)
+                .disabled(isDerivingPlatformAddresses)
+                .accessibilityIdentifier("receive.platform.derive")
+                Text("Deriving reads this wallet's recovery phrase from the Keychain.")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+            }
+            Button("Ask Again") {
+                Task { await loadPlatformRecipient() }
+            }
+            .disabled(isDerivingPlatformAddresses)
+            .accessibilityIdentifier("receive.platform.askAgain")
+        }
+    }
+
+    private func platformAddressWallet() throws -> ManagedPlatformAddressWallet {
+        guard let managed = walletManager.wallet(for: wallet.walletId) else {
+            throw PlatformWalletError.walletOperation("Wallet handle not found in the wallet manager.")
+        }
+        return try managed.platformAddressWallet()
+    }
+
+    /// Ask Rust for the wallet's post-quantum receive address. Its answer
+    /// says which address type the network credits (`OwnFundingRecipient`).
+    private func loadPlatformRecipient() async {
+        platformRecipient = .asking
+        let offer: Result<ManagedPlatformAddressWallet.P2pqkhAddress, Error>
+        do {
+            offer = .success(try await platformAddressWallet().p2pqkhReceiveAddress())
+        } catch {
+            offer = .failure(error)
+        }
+        var addressesToDerive: UInt64?
+        if case .unavailable = OwnFundingRecipient.resolved(offer: offer, addressesToDerive: nil) {
+            addressesToDerive = try? await platformAddressWallet().p2pqkhAddressesToDerive()
+        }
+        guard !Task.isCancelled else { return }
+        platformRecipient = OwnFundingRecipient.resolved(offer: offer, addressesToDerive: addressesToDerive)
+    }
+
+    /// Have Rust derive the wallet's missing post-quantum addresses (it reads
+    /// the mnemonic from the Keychain for the call), then ask again.
+    private func derivePlatformAddresses() async {
+        guard !isDerivingPlatformAddresses else { return }
+        isDerivingPlatformAddresses = true
+        defer { isDerivingPlatformAddresses = false }
+        do {
+            _ = try await platformAddressWallet().deriveP2pqkhAddresses()
+            platformDeriveError = nil
+        } catch {
+            platformDeriveError = "Couldn't derive post-quantum addresses: \(error.localizedDescription)"
+        }
+        await loadPlatformRecipient()
     }
 
     private var tabColor: Color {

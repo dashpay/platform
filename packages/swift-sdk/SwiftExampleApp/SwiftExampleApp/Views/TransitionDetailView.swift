@@ -32,6 +32,9 @@ struct TransitionDetailView: View {
   /// selected, and a stray lock landing on the wrong (self-owned) identity
   /// is not undoable — so this flow requires an explicit confirm.
   @State private var showResumeConfirm = false
+  /// The top-up Rust refused beside an unfinished one, shown as a warning in
+  /// place of an error.
+  @State private var refusedTopUp: RefusedTopUp?
 
   // Dynamic form inputs
   @State private var formInputs: [String: String] = [:]
@@ -122,6 +125,19 @@ struct TransitionDetailView: View {
           executeButton
             .padding(.horizontal)
             .padding(.top)
+        }
+
+        if let refusedTopUp, !isExecuting {
+          UnfinishedLockWarningView(
+            refusal: refusedTopUp.refusal,
+            manager: walletManager,
+            identityLabel: identityLabel,
+            actions: warningActions(for: refusedTopUp)
+          )
+          .padding()
+          .background(Color.orange.opacity(0.1))
+          .cornerRadius(10)
+          .padding(.horizontal)
         }
 
         // Result Display
@@ -444,7 +460,7 @@ struct TransitionDetailView: View {
       // Also check if the document can be purchased
       // Force re-evaluation of the published property
       let canPurchase = transitionState.canPurchaseDocument
-      print("DEBUG: Document purchase form validation - canPurchase: \(canPurchase), price: \(String(describing: transitionState.documentPrice))")
+      print("DEBUG: Document purchase form validation - canPurchase: \(canPurchase), offer: \(String(describing: transitionState.documentOffer))")
       return canPurchase
     }
 
@@ -527,19 +543,31 @@ struct TransitionDetailView: View {
 
   @MainActor
   private func performTransition() async {
+    await perform { try await executeStateTransition() }
+  }
+
+  /// Runs `transition` and shows its result, its error, or the warning of a
+  /// top-up refused beside an unfinished one.
+  @MainActor
+  private func perform(_ transition: @MainActor () async throws -> Any) async {
     isExecuting = true
     defer { isExecuting = false }
+    refusedTopUp = nil
 
     do {
-      let result = try await executeStateTransition()
+      let result = try await transition()
 
       // Format the result as JSON
       let data = try JSONSerialization.data(withJSONObject: result, options: .prettyPrinted)
       resultText = String(data: data, encoding: .utf8) ?? "Success"
       isError = false
       showResult = true
+    } catch let refused as RefusedTopUp {
+      refusedTopUp = refused
+      isError = true
+      showResult = false
     } catch {
-      resultText = error.localizedDescription
+      resultText = PlatformRefusalText.ownDescription(of: error)
       isError = true
       showResult = true
     }
@@ -715,34 +743,129 @@ struct TransitionDetailView: View {
     let accountIndex = UInt32(
       formInputs["accountIndex"]?.trimmingCharacters(in: .whitespaces) ?? "0"
     ) ?? 0
-
-    let newBalance = try await wallet.topUpIdentityWithFunding(
-      identityId: ownerIdentity.identityId,
-      amountDuffs: amountDuffs,
-      accountIndex: accountIndex
+    return try await topUp(
+      TopUpRequest(
+        wallet: wallet,
+        identityId: ownerIdentity.identityId,
+        amountDuffs: amountDuffs,
+        accountIndex: accountIndex
+      )
     )
+  }
+
+  /// A top-up as the form asked for it. "Pay anyway" repeats this one, even
+  /// when the form was changed since.
+  private struct TopUpRequest {
+    let wallet: ManagedPlatformWallet
+    let identityId: Data
+    let amountDuffs: UInt64
+    let accountIndex: UInt32
+  }
+
+  private struct RefusedTopUp: Error {
+    let request: TopUpRequest
+    let refusal: UnfinishedLockRefusal
+  }
+
+  @MainActor
+  private func topUp(_ request: TopUpRequest) async throws -> Any {
+    if let refusal = AppState.fundingRefusal(isRebuildingSdk: appState.isRebuildingSdk) {
+      throw SDKError.invalidState(refusal)
+    }
+    let walletId = request.wallet.walletId
+    let newBalance: UInt64
+    do {
+      // Listed as running, so the Identities tab does not offer to resume the
+      // lock this builds meanwhile.
+      newBalance = try await walletManager.identityTopUpCoordinator.run(
+        .newLock(walletId: walletId, identityId: request.identityId)
+      ) {
+        try await request.wallet.topUpIdentityWithFunding(
+          identityId: request.identityId,
+          amountDuffs: request.amountDuffs,
+          accountIndex: request.accountIndex
+        )
+      }
+    } catch PlatformWalletError.unfinishedAssetLocks(let outPoints, _) {
+      throw RefusedTopUp(
+        request: request,
+        refusal: UnfinishedLockRefusal(payment: .topUp, walletId: walletId, outPoints: outPoints)
+      )
+    }
 
     PersistentIdentity.updateBalance(
-      in: modelContext, identityId: ownerIdentity.identityId, balance: newBalance
+      in: modelContext, identityId: request.identityId, balance: newBalance
     )
     try? modelContext.save()
 
     return [
-      "identityId": ownerIdentity.identityIdBase58,
+      "identityId": request.identityId.toBase58String(),
       "newBalance": newBalance,
-      "fundedDuffs": amountDuffs,
-      "accountIndex": accountIndex,
+      "fundedDuffs": request.amountDuffs,
+      "accountIndex": request.accountIndex,
       "message": "Identity topped up successfully",
     ]
   }
 
+  /// What the user can do when Rust refused a top-up beside an unfinished one
+  /// of the same identity.
+  private func warningActions(for refused: RefusedTopUp) -> UnfinishedLockWarningView.Actions {
+    .init(
+      resume: { row in
+        Task {
+          await perform { try await resumeUnfinishedTopUp(row, of: refused.request.wallet) }
+          // Paying anyway stays possible after a resume that failed.
+          if isError { refusedTopUp = refused }
+        }
+      },
+      payAnyway: { shownAsFinished in
+        try await UnfinishedLockRefusal.acknowledge(
+          refused.refusal.outPoints,
+          shownAsFinished: shownAsFinished,
+          with: refused.request.wallet.acknowledgeUnfinishedAssetLock(outPoint:)
+        )
+        await perform { try await topUp(refused.request) }
+      }
+    )
+  }
+
+  /// Resumes an unfinished top-up to the identity its lock records, as the
+  /// Identities tab does.
+  @MainActor
+  private func resumeUnfinishedTopUp(
+    _ row: UnfinishedAssetLocksModel.Row,
+    of wallet: ManagedPlatformWallet
+  ) async throws -> Any {
+    if let refusal = AppState.fundingRefusal(isRebuildingSdk: appState.isRebuildingSdk) {
+      throw SDKError.invalidState(refusal)
+    }
+    let result = try await walletManager.identityTopUpCoordinator.run(.resume(row.id)) {
+      try await wallet.resumeTopUpToRecordedRecipient(
+        outPointTxid: row.lock.outPoint.txid,
+        outPointVout: row.lock.outPoint.vout
+      )
+    }
+    return [
+      "identityId": result.identityId.toBase58String(),
+      "newBalance": result.newBalance,
+      "message": "Unfinished top-up finished successfully",
+    ]
+  }
+
+  private func identityLabel(for identityId: Data) -> String {
+    identities.first { $0.identityId == identityId }?.displayName ?? shortIdentityId(identityId)
+  }
+
   /// Recover a stuck top-up by consuming an already-tracked Core asset lock
-  /// by outpoint (crash-recovery path). Same managed signing as
+  /// by outpoint (crash-recovery path), typed in by hand; the Identities
+  /// tab lists the unfinished ones. Same managed signing as
   /// `executeIdentityTopUp`. The txid is entered in display order and
-  /// reversed to raw wire order here, matching `OutPointFFI.txid` (same
-  /// convention as `CreateIdentityView.parseOutPointHex`).
+  /// reversed to raw wire order here, matching `OutPointFFI.txid`.
   @MainActor
   private func executeIdentityTopUpResume(sdk: SDK) async throws -> Any {
+    if let refusal = AppState.fundingRefusal(isRebuildingSdk: appState.isRebuildingSdk) {
+      throw SDKError.invalidState(refusal)
+    }
     guard !selectedIdentityId.isEmpty,
           let ownerIdentity = identities.first(where: { $0.identityIdBase58 == selectedIdentityId }) else {
       throw SDKError.invalidParameter("No identity selected")
@@ -761,13 +884,20 @@ struct TransitionDetailView: View {
     let vout = UInt32(
       formInputs["outPointVout"]?.trimmingCharacters(in: .whitespaces) ?? "0"
     ) ?? 0
+    guard let outPoint = AssetLockBuiltOutPoint.resuming(txid: txidRaw, vout: vout) else {
+      throw SDKError.invalidParameter("Asset lock txid must be 64 hex characters (32 bytes)")
+    }
 
     do {
-      let newBalance = try await wallet.resumeTopUpWithAssetLock(
-        identityId: ownerIdentity.identityId,
-        outPointTxid: txidRaw,
-        outPointVout: vout
-      )
+      let newBalance = try await walletManager.identityTopUpCoordinator.run(
+        .resume(.init(walletId: walletId, outPoint: outPoint))
+      ) {
+        try await wallet.resumeTopUpWithAssetLock(
+          identityId: ownerIdentity.identityId,
+          outPointTxid: outPoint.txid,
+          outPointVout: outPoint.vout
+        )
+      }
       PersistentIdentity.updateBalance(
         in: modelContext, identityId: ownerIdentity.identityId, balance: newBalance
       )
@@ -790,6 +920,21 @@ struct TransitionDetailView: View {
     }
   }
 
+  /// An optional key limit of an `addPublicKeys` row: a non-negative
+  /// whole JSON number, or the same as a string. `nil` when absent.
+  private static func keyLimit(_ value: Any?, named name: String) throws -> UInt64? {
+    guard let value, !(value is NSNull) else { return nil }
+    switch value {
+    case let text as String:
+      if let parsed = UInt64(text.trimmingCharacters(in: .whitespaces)) { return parsed }
+    case let number as NSNumber:
+      if let parsed = UInt64(exactly: number) { return parsed }
+    default:
+      break
+    }
+    throw SDKError.invalidParameter("`\(name)` must be a non-negative whole number")
+  }
+
   /// Generic-builder IdentityUpdate handler.
   ///
   /// Mirrors `AddIdentityKeyView`: the keys-to-add are *derived*
@@ -800,14 +945,18 @@ struct TransitionDetailView: View {
   /// `wallet.updateIdentity(...)` entry point — which also carries
   /// the key IDs to disable. The shared derive → validate → persist →
   /// build-`IdentityPubkey` plumbing lives in
-  /// `IdentityKeyAddition.prepareKeys(...)`.
+  /// `IdentityKeyAddition.prepareKeys(...)`. When the update sent
+  /// nothing, the private keys this run stored are removed again.
   ///
   /// Form inputs (`identityUpdate` in StateTransitionDefinitions):
   ///   - `addPublicKeys`: JSON array of `{ keyType, purpose,
-  ///     securityLevel? }` rows (DPP token strings such as
-  ///     `"ECDSA_HASH160"` / `"AUTHENTICATION"`). Any `data` field is
-  ///     ignored — the keypair is derived Rust-side. `keyId` slots are
-  ///     auto-assigned as `max(existing) + 1`.
+  ///     securityLevel?, expiresAt?, totalBudget? }` rows (DPP token
+  ///     strings such as `"ML_DSA_65"` / `"AUTHENTICATION"`;
+  ///     `expiresAt` in block time milliseconds, `totalBudget` in
+  ///     credits). Any `data` field is ignored — the keypair is derived
+  ///     Rust-side, and a key type the wallet does not derive fails with
+  ///     the SDK's error. `keyId` slots are auto-assigned as
+  ///     `max(existing) + 1`.
   ///   - `disablePublicKeys`: comma-separated existing key IDs.
   ///
   /// `@MainActor` because the derive + Keychain-persist step
@@ -845,7 +994,7 @@ struct TransitionDetailView: View {
         guard let keyTypeStr = row["keyType"] as? String,
               let keyType = KeyType(dppToken: keyTypeStr) else {
           throw SDKError.invalidParameter(
-            "Each key needs a valid `keyType` (e.g. ECDSA_SECP256K1, ECDSA_HASH160)"
+            "Each key needs a valid `keyType` (e.g. ML_DSA_65, ECDSA_SECP256K1)"
           )
         }
         guard let purposeStr = row["purpose"] as? String,
@@ -854,26 +1003,12 @@ struct TransitionDetailView: View {
             "Each key needs a valid `purpose` (e.g. AUTHENTICATION, TRANSFER)"
           )
         }
-        // Fail fast — BEFORE any derivation or Keychain write — on key
-        // types / purposes this generic path can't safely add. Mirrors
-        // AddIdentityKeyView's gating so we never derive a secp256k1
-        // pubkey for a BIP13/EdDSA hash payload, never orphan key
-        // material in the Keychain for an ENCRYPTION/DECRYPTION key the
-        // JSON parser can't attach contractBounds to, and never submit a
-        // SYSTEM/VOTING/OWNER purpose DPP forbids on externally-added
-        // keys. prepareKeys derives + writes the Keychain per spec, so
-        // the guard has to sit here, ahead of it.
-        switch keyType {
-        case .ecdsaSecp256k1, .ecdsaHash160:
-          break
-        case .bls12_381, .bip13ScriptHash, .eddsa25519Hash160, .mlDsa65,
-          .mlKem768, .mlKem1024, .slhDsaSha2128s, .mlDsa65Hash256, .ecdsaP384,
-          .mlDsa65EcdsaP384, .mlDsa44, .mlKem768EcdhP384:
-          throw SDKError.invalidParameter(
-            "Key type \(keyTypeStr) is not supported by this flow; "
-              + "use ECDSA_SECP256K1 or ECDSA_HASH160"
-          )
-        }
+        // No key-type gate: the wallet derives the type or the SDK
+        // says it does not, and Rust judges which key the network takes.
+        // Fail fast — BEFORE any derivation or Keychain write — on the
+        // purposes this builder cannot describe: an ENCRYPTION/DECRYPTION
+        // key needs contractBounds the JSON has no field for, and
+        // SYSTEM/VOTING/OWNER keys are not added to an identity here.
         switch purpose {
         case .authentication, .transfer:
           break
@@ -906,10 +1041,14 @@ struct TransitionDetailView: View {
           default: securityLevel = .high
           }
         }
+        let totalBudget = try Self.keyLimit(row["totalBudget"], named: "totalBudget")
+        let expiresAt = try Self.keyLimit(row["expiresAt"], named: "expiresAt")
         return IdentityKeyAddition.KeySpec(
           keyType: keyType,
           purpose: purpose,
-          securityLevel: securityLevel
+          securityLevel: securityLevel,
+          totalBudget: totalBudget,
+          expiresAt: expiresAt
         )
       }
     }
@@ -944,25 +1083,35 @@ struct TransitionDetailView: View {
     // their IdentityPubkey rows (no broadcast yet). Mirrors the exact
     // sequence AddIdentityKeyView runs. Runs inline on the main actor
     // (this handler is @MainActor).
-    let addPublicKeys = try IdentityKeyAddition.prepareKeys(
+    let prepared = try IdentityKeyAddition.prepareKeys(
       specs: keySpecs,
       identity: ownerIdentity,
       wallet: wallet,
       walletId: walletId,
       network: network
     )
+    let addPublicKeys = prepared.rows
 
-    // Submit the IdentityUpdate. Rust signs with the identity's
-    // MASTER auth key via the trampoline and broadcasts; the
-    // persister callback writes the new PersistentPublicKey rows when
-    // the transition lands on-chain.
+    // Submit the IdentityUpdate. Rust checks the added keys, signs with
+    // the identity's MASTER auth key via the trampoline and broadcasts;
+    // the persister callback writes the new PersistentPublicKey rows
+    // when the transition lands on-chain.
     let signer = KeychainSigner(modelContainer: modelContext.container, network: network)
-    try await wallet.updateIdentity(
-      identityId: ownerIdentity.identityId,
-      addPublicKeys: addPublicKeys,
-      disablePublicKeyIds: disableIds,
-      signer: signer
-    )
+    do {
+      try await wallet.updateIdentity(
+        identityId: ownerIdentity.identityId,
+        addPublicKeys: addPublicKeys,
+        disablePublicKeyIds: disableIds,
+        signer: signer
+      )
+    } catch {
+      // Nothing sent: the keys are not on the identity, so the private
+      // keys this run stored go. Any other outcome keeps them.
+      if PlatformRefusalText.sentNothing(error) {
+        IdentityKeyAddition.discard(prepared.stored)
+      }
+      throw IdentityKeyAddition.UpdateFailure(message: PlatformRefusalText.describe(error))
+    }
     _ = signer  // keepalive: see KeychainSigner lifetime contract.
 
     return [
@@ -1003,19 +1152,20 @@ struct TransitionDetailView: View {
 
     // Pick the transfer key (no bytes extraction); KeychainSigner
     // services the actual signature on demand.
+    let signer = KeychainSigner(modelContainer: modelContext.container, network: fromIdentity.network)
     let transferKey = try await MainActor.run { () throws -> IdentityPublicKey in
       let km = KeyManager.withSharedKeychain()
       guard let k = km.findSigningKey(
         for: dppIdentity,
         purpose: .transfer,
         minimumSecurityLevel: nil,
-        preferCritical: true
+        preferCritical: true,
+        signer: signer.handle
       ) else {
         throw KeyManagerError.noSuitableKey("No transfer key found for identity")
       }
       return k
     }
-    let signer = KeychainSigner(modelContainer: modelContext.container, network: fromIdentity.network)
 
     print("🔑 Using transfer key #\(transferKey.id)")
 
@@ -1023,6 +1173,7 @@ struct TransitionDetailView: View {
       from: dppIdentity,
       toIdentityId: normalizedToIdentityId,
       amount: amount,
+      publicKeyId: transferKey.id,
       signer: signer.handle
     )
     _ = signer  // keepalive
@@ -1151,34 +1302,16 @@ struct TransitionDetailView: View {
       revision: 0
     )
 
-    // Pick an authentication key meeting the document-type's required
-    // security level (no bytes extraction); the KeychainSigner
-    // trampoline pulls private bytes from Keychain on demand at
-    // sign time.
-    let selectedKey = try await MainActor.run { () throws -> IdentityPublicKey in
-      let km = KeyManager.withSharedKeychain()
-      guard let k = km.findSigningKey(
-        for: dppIdentity,
-        purpose: .authentication,
-        minimumSecurityLevel: requiredSecurityLevel,
-        preferCritical: true
-      ) else {
-        throw KeyManagerError.noSuitableKey(
-          "No authentication key with security \(requiredSecurityLevel.name) or higher and available private key"
-        )
-      }
-      return k
-    }
+    // The SDK picks the signing key at the required level, among those the
+    // signer holds.
     let signer = KeychainSigner(modelContainer: modelContext.container, network: ownerIdentity.network)
-
-    print("🔑 Selected signing key: ID: \(selectedKey.id), Purpose: \(selectedKey.purpose.name), Security: \(selectedKey.securityLevel.name)")
-
     let result = try await sdk.documentCreate(
       contractId: contractId,
       documentType: documentType,
       ownerIdentity: dppIdentity,
       properties: properties,
-      signer: signer.handle
+      signer: signer.handle,
+      minimumSecurityLevel: requiredSecurityLevel
     )
     _ = signer  // keepalive
 
@@ -1263,7 +1396,10 @@ struct TransitionDetailView: View {
       // Keep Rust's class on the rethrow, as it came (none stays none):
       // the class, not this case, is what holds the erase.
       throw PlatformWalletError.transactionBroadcastUnconfirmed(
-        "Erase outcome unknown; do not resubmit automatically; read history first.",
+        PlatformRefusalText.instruction(
+          "Erase outcome unknown; do not resubmit automatically; read history first.",
+          withRefusalOf: error
+        ),
         payment: PaymentFailure.paymentClass(of: error)
       )
     }
@@ -1434,13 +1570,8 @@ struct TransitionDetailView: View {
     }
 
     // Get the price that was fetched by DocumentWithPriceView
-    guard let price = transitionState.documentPrice else {
+    guard let price = transitionState.documentOffer?.purchasePrice else {
       throw SDKError.invalidParameter("Document price not available. Please enter a valid document ID to fetch its price.")
-    }
-
-    // Validate that the document is actually for sale (price > 0)
-    if price == 0 {
-      throw SDKError.invalidParameter("This document is not for sale")
     }
 
     // Use the DPPIdentity
@@ -1531,57 +1662,42 @@ struct TransitionDetailView: View {
       revision: 0
     )
 
-    // Pick an authentication key meeting the required security
-    // level (no bytes extraction). Sign-time bytes come through
-    // the KeychainSigner trampoline.
-    let selectedKey = try await MainActor.run { () throws -> IdentityPublicKey in
-      let km = KeyManager.withSharedKeychain()
-      guard let k = km.findSigningKey(
-        for: dppIdentity,
-        purpose: .authentication,
-        minimumSecurityLevel: requiredSecurityLevel,
-        preferCritical: true
-      ) else {
-        throw KeyManagerError.noSuitableKey(
-          "No authentication key with security \(requiredSecurityLevel.name) or higher and available private key"
-        )
-      }
-      return k
-    }
+    // The SDK picks the signing key at the required level, among those the
+    // signer holds.
     let signer = KeychainSigner(modelContainer: modelContext.container, network: ownerIdentity.network)
-
-    print("🔑 Selected signing key: ID: \(selectedKey.id), Purpose: \(selectedKey.purpose.name), Security: \(selectedKey.securityLevel.name)")
-
     let result = try await sdk.documentReplace(
       contractId: contractId,
       documentType: documentType,
       documentId: documentId,
       ownerIdentity: dppIdentity,
       properties: properties,
-      signer: signer.handle
+      signer: signer.handle,
+      minimumSecurityLevel: requiredSecurityLevel
     )
     _ = signer  // keepalive
 
     return result
   }
 
-  /// Resolve the selected persisted token and apply its protocol decimal
-  /// scale. This keeps the generic transition forms aligned with the
-  /// dedicated token screens and avoids Double rounding / hard-coded 8s.
+  /// The token the form's picker chose.
+  private func selectedToken() throws -> TokenSelection {
+    guard let text = formInputs["token"], !text.isEmpty else {
+      throw SDKError.invalidParameter("No token selected")
+    }
+    guard let selection = TokenSelection(text) else {
+      throw SDKError.invalidParameter("Invalid token selection format")
+    }
+    return selection
+  }
+
+  /// `text` at the decimal scale of the selected token, as the dedicated token
+  /// screens read it.
   private func parseTransitionTokenAmount(
     _ text: String,
-    selection: String
+    selection: TokenSelection
   ) throws -> UInt64 {
-    let components = selection.split(separator: ":")
-    guard components.count == 2,
-          let position = Int(components[1]),
-          let token = dataContracts
-            .compactMap(\.tokens)
-            .flatMap({ $0 })
-            .first(where: {
-              $0.contractIdBase58 == String(components[0]) && $0.position == position
-            }),
-          let amount = parseTokenAmount(text, decimals: token.decimals) else {
+    let tokens = dataContracts.compactMap(\.tokens).flatMap { $0 }
+    guard let amount = selection.amount(text, in: tokens) else {
       throw SDKError.invalidParameter("Invalid token amount or token metadata")
     }
     return amount
@@ -1593,17 +1709,7 @@ struct TransitionDetailView: View {
       throw SDKError.invalidParameter("No identity selected")
     }
 
-    // Parse the token selection (format: "contractId:position")
-    guard let tokenSelection = formInputs["token"], !tokenSelection.isEmpty else {
-      throw SDKError.invalidParameter("No token selected")
-    }
-
-    let components = tokenSelection.split(separator: ":")
-    guard components.count == 2 else {
-      throw SDKError.invalidParameter("Invalid token selection format")
-    }
-
-    let contractId = String(components[0])
+    let token = try selectedToken()
 
     guard let amountString = formInputs["amount"], !amountString.isEmpty else {
       throw SDKError.invalidParameter("Amount is required")
@@ -1612,7 +1718,7 @@ struct TransitionDetailView: View {
     // The issuedToIdentityId is optional - if not provided, tokens go to the contract owner
     let recipientIdString = formInputs["issuedToIdentityId"]?.isEmpty == false ? formInputs["issuedToIdentityId"] : nil
 
-    let amount = try parseTransitionTokenAmount(amountString, selection: tokenSelection)
+    let amount = try parseTransitionTokenAmount(amountString, selection: token)
 
     // Find the minting key - for tokens, we need a critical security level key
     // Use the DPPIdentity for minting
@@ -1628,36 +1734,18 @@ struct TransitionDetailView: View {
     // bytes-out-of-keychain work later, only when Rust calls back
     // for a signature. The id from the picked key is still needed
     // up-front for `tokenMint`'s `keyId:` parameter.
-    let mintingKey = try await MainActor.run { () throws -> IdentityPublicKey in
-      let km = KeyManager.withSharedKeychain()
-      if let owner = km.findSigningKey(
-        for: dppIdentity,
-        purpose: .owner,
-        minimumSecurityLevel: .critical,
-        preferCritical: true
-      ) {
-        return owner
-      }
-      guard let auth = km.findSigningKey(
-        for: dppIdentity,
-        purpose: .authentication,
-        minimumSecurityLevel: .critical,
-        preferCritical: true
-      ) else {
-        throw KeyManagerError.noSuitableKey(
-          "No critical owner or authentication key with available private key"
-        )
-      }
-      return auth
-    }
     let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
+    let mintingKey = try await MainActor.run {
+      try findTokenOperationKey(for: dppIdentity, signer: signer.handle)
+    }
 
     print("🔑 TOKEN MINT: Selected key \(mintingKey.id) with purpose \(mintingKey.purpose) and security level \(mintingKey.securityLevel)")
 
     let note = formInputs["publicNote"]?.isEmpty == false ? formInputs["publicNote"] : nil
 
     let result = try await sdk.tokenMint(
-      contractId: contractId,
+      contractId: token.contractId,
+      tokenPosition: token.position,
       recipientId: recipientIdString,
       amount: amount,
       ownerIdentity: dppIdentity,
@@ -1676,23 +1764,13 @@ struct TransitionDetailView: View {
       throw SDKError.invalidParameter("No identity selected")
     }
 
-    // Parse the token selection (format: "contractId:position")
-    guard let tokenSelection = formInputs["token"], !tokenSelection.isEmpty else {
-      throw SDKError.invalidParameter("No token selected")
-    }
-
-    let components = tokenSelection.split(separator: ":")
-    guard components.count == 2 else {
-      throw SDKError.invalidParameter("Invalid token selection format")
-    }
-
-    let contractId = String(components[0])
+    let token = try selectedToken()
 
     guard let amountString = formInputs["amount"], !amountString.isEmpty else {
       throw SDKError.invalidParameter("Amount is required")
     }
 
-    let amount = try parseTransitionTokenAmount(amountString, selection: tokenSelection)
+    let amount = try parseTransitionTokenAmount(amountString, selection: token)
 
     // Use the DPPIdentity for burning
     let dppIdentity = DPPIdentity(
@@ -1704,34 +1782,16 @@ struct TransitionDetailView: View {
 
     // Owner-then-authentication critical key, no bytes extraction.
     // The trampoline pulls private material on demand at sign time.
-    let burningKey = try await MainActor.run { () throws -> IdentityPublicKey in
-      let km = KeyManager.withSharedKeychain()
-      if let owner = km.findSigningKey(
-        for: dppIdentity,
-        purpose: .owner,
-        minimumSecurityLevel: .critical,
-        preferCritical: true
-      ) {
-        return owner
-      }
-      guard let auth = km.findSigningKey(
-        for: dppIdentity,
-        purpose: .authentication,
-        minimumSecurityLevel: .critical,
-        preferCritical: true
-      ) else {
-        throw KeyManagerError.noSuitableKey(
-          "No critical owner or authentication key with available private key"
-        )
-      }
-      return auth
-    }
     let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
+    let burningKey = try await MainActor.run {
+      try findTokenOperationKey(for: dppIdentity, signer: signer.handle)
+    }
 
     let note = formInputs["note"]?.isEmpty == false ? formInputs["note"] : nil
 
     let result = try await sdk.tokenBurn(
-      contractId: contractId,
+      contractId: token.contractId,
+      tokenPosition: token.position,
       amount: amount,
       ownerIdentity: dppIdentity,
       keyId: burningKey.id,
@@ -1749,17 +1809,7 @@ struct TransitionDetailView: View {
       throw SDKError.invalidParameter("No identity selected")
     }
 
-    // Parse the token selection (format: "contractId:position")
-    guard let tokenSelection = formInputs["token"], !tokenSelection.isEmpty else {
-      throw SDKError.invalidParameter("No token selected")
-    }
-
-    let components = tokenSelection.split(separator: ":")
-    guard components.count == 2 else {
-      throw SDKError.invalidParameter("Invalid token selection format")
-    }
-
-    let contractId = String(components[0])
+    let token = try selectedToken()
 
     guard let targetIdentityId = formInputs["targetIdentityId"], !targetIdentityId.isEmpty else {
       throw SDKError.invalidParameter("Target identity ID is required")
@@ -1776,15 +1826,16 @@ struct TransitionDetailView: View {
     // Pick the freezing key (no bytes extraction); construct a
     // KeychainSigner that pulls private material from Keychain on
     // demand at sign time.
-    let freezingKey = try await MainActor.run {
-      try findTokenOperationKey(for: dppIdentity)
-    }
     let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
+    let freezingKey = try await MainActor.run {
+      try findTokenOperationKey(for: dppIdentity, signer: signer.handle)
+    }
 
     let note = formInputs["note"]?.isEmpty == false ? formInputs["note"] : nil
 
     let result = try await sdk.tokenFreeze(
-      contractId: contractId,
+      contractId: token.contractId,
+      tokenPosition: token.position,
       targetIdentityId: targetIdentityId,
       ownerIdentity: dppIdentity,
       keyId: freezingKey.id,
@@ -1802,17 +1853,7 @@ struct TransitionDetailView: View {
       throw SDKError.invalidParameter("No identity selected")
     }
 
-    // Parse the token selection (format: "contractId:position")
-    guard let tokenSelection = formInputs["token"], !tokenSelection.isEmpty else {
-      throw SDKError.invalidParameter("No token selected")
-    }
-
-    let components = tokenSelection.split(separator: ":")
-    guard components.count == 2 else {
-      throw SDKError.invalidParameter("Invalid token selection format")
-    }
-
-    let contractId = String(components[0])
+    let token = try selectedToken()
 
     guard let targetIdentityId = formInputs["targetIdentityId"], !targetIdentityId.isEmpty else {
       throw SDKError.invalidParameter("Target identity ID is required")
@@ -1826,13 +1867,14 @@ struct TransitionDetailView: View {
       revision: 0
     )
 
-    let unfreezingKey = try await MainActor.run {
-      try findTokenOperationKey(for: dppIdentity)
-    }
     let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
+    let unfreezingKey = try await MainActor.run {
+      try findTokenOperationKey(for: dppIdentity, signer: signer.handle)
+    }
 
     let result = try await sdk.tokenUnfreeze(
-      contractId: contractId,
+      contractId: token.contractId,
+      tokenPosition: token.position,
       targetIdentityId: targetIdentityId,
       ownerIdentity: dppIdentity,
       keyId: unfreezingKey.id,
@@ -1850,17 +1892,7 @@ struct TransitionDetailView: View {
       throw SDKError.invalidParameter("No identity selected")
     }
 
-    // Parse the token selection (format: "contractId:position")
-    guard let tokenSelection = formInputs["token"], !tokenSelection.isEmpty else {
-      throw SDKError.invalidParameter("No token selected")
-    }
-
-    let components = tokenSelection.split(separator: ":")
-    guard components.count == 2 else {
-      throw SDKError.invalidParameter("Invalid token selection format")
-    }
-
-    let contractId = String(components[0])
+    let token = try selectedToken()
 
     guard let frozenIdentityId = formInputs["frozenIdentityId"], !frozenIdentityId.isEmpty else {
       throw SDKError.invalidParameter("Frozen identity ID is required")
@@ -1874,13 +1906,14 @@ struct TransitionDetailView: View {
       revision: 0
     )
 
-    let destroyKey = try await MainActor.run {
-      try findTokenOperationKey(for: dppIdentity)
-    }
     let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
+    let destroyKey = try await MainActor.run {
+      try findTokenOperationKey(for: dppIdentity, signer: signer.handle)
+    }
 
     let result = try await sdk.tokenDestroyFrozenFunds(
-      contractId: contractId,
+      contractId: token.contractId,
+      tokenPosition: token.position,
       frozenIdentityId: frozenIdentityId,
       ownerIdentity: dppIdentity,
       keyId: destroyKey.id,
@@ -1898,17 +1931,7 @@ struct TransitionDetailView: View {
       throw SDKError.invalidParameter("No identity selected")
     }
 
-    // Parse the token selection (format: "contractId:position")
-    guard let tokenSelection = formInputs["token"], !tokenSelection.isEmpty else {
-      throw SDKError.invalidParameter("No token selected")
-    }
-
-    let components = tokenSelection.split(separator: ":")
-    guard components.count == 2 else {
-      throw SDKError.invalidParameter("Invalid token selection format")
-    }
-
-    let contractId = String(components[0])
+    let token = try selectedToken()
 
     guard let distributionType = formInputs["distributionType"], !distributionType.isEmpty else {
       throw SDKError.invalidParameter("Distribution type is required")
@@ -1922,15 +1945,16 @@ struct TransitionDetailView: View {
       revision: 0
     )
 
-    let claimingKey = try await MainActor.run {
-      try findTokenOperationKey(for: dppIdentity)
-    }
     let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
+    let claimingKey = try await MainActor.run {
+      try findTokenOperationKey(for: dppIdentity, signer: signer.handle)
+    }
 
     let note = formInputs["publicNote"]?.isEmpty == false ? formInputs["publicNote"] : nil
 
     let result = try await sdk.tokenClaim(
-      contractId: contractId,
+      contractId: token.contractId,
+      tokenPosition: token.position,
       distributionType: distributionType,
       ownerIdentity: dppIdentity,
       keyId: claimingKey.id,
@@ -1948,17 +1972,7 @@ struct TransitionDetailView: View {
       throw SDKError.invalidParameter("No identity selected")
     }
 
-    // Parse the token selection (format: "contractId:position")
-    guard let tokenSelection = formInputs["token"], !tokenSelection.isEmpty else {
-      throw SDKError.invalidParameter("No token selected")
-    }
-
-    let components = tokenSelection.split(separator: ":")
-    guard components.count == 2 else {
-      throw SDKError.invalidParameter("Invalid token selection format")
-    }
-
-    let contractId = String(components[0])
+    let token = try selectedToken()
 
     guard let recipientId = formInputs["recipientId"], !recipientId.isEmpty else {
       throw SDKError.invalidParameter("Recipient identity ID is required")
@@ -1971,7 +1985,7 @@ struct TransitionDetailView: View {
       throw SDKError.invalidParameter("Amount is required")
     }
 
-    let amount = try parseTransitionTokenAmount(amountString, selection: tokenSelection)
+    let amount = try parseTransitionTokenAmount(amountString, selection: token)
 
     // Use the DPPIdentity for transfer
     let dppIdentity = DPPIdentity(
@@ -1981,15 +1995,16 @@ struct TransitionDetailView: View {
       revision: 0
     )
 
-    let transferKey = try await MainActor.run {
-      try findTokenOperationKey(for: dppIdentity)
-    }
     let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
+    let transferKey = try await MainActor.run {
+      try findTokenOperationKey(for: dppIdentity, signer: signer.handle)
+    }
 
     let note = formInputs["note"]?.isEmpty == false ? formInputs["note"] : nil
 
     let result = try await sdk.tokenTransfer(
-      contractId: contractId,
+      contractId: token.contractId,
+      tokenPosition: token.position,
       recipientId: checkedRecipientId,
       amount: amount,
       ownerIdentity: dppIdentity,
@@ -2008,17 +2023,7 @@ struct TransitionDetailView: View {
       throw SDKError.invalidParameter("No identity selected")
     }
 
-    // Parse the token selection (format: "contractId:position")
-    guard let tokenSelection = formInputs["token"], !tokenSelection.isEmpty else {
-      throw SDKError.invalidParameter("No token selected")
-    }
-
-    let components = tokenSelection.split(separator: ":")
-    guard components.count == 2 else {
-      throw SDKError.invalidParameter("Invalid token selection format")
-    }
-
-    let contractId = String(components[0])
+    let token = try selectedToken()
 
     guard let priceType = formInputs["priceType"], !priceType.isEmpty else {
       throw SDKError.invalidParameter("Price type is required")
@@ -2035,15 +2040,16 @@ struct TransitionDetailView: View {
       revision: 0
     )
 
-    let pricingKey = try await MainActor.run {
-      try findTokenOperationKey(for: dppIdentity)
-    }
     let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
+    let pricingKey = try await MainActor.run {
+      try findTokenOperationKey(for: dppIdentity, signer: signer.handle)
+    }
 
     let note = formInputs["publicNote"]?.isEmpty == false ? formInputs["publicNote"] : nil
 
     let result = try await sdk.tokenSetPrice(
-      contractId: contractId,
+      contractId: token.contractId,
+      tokenPosition: token.position,
       pricingType: priceType,
       priceData: priceData,
       ownerIdentity: dppIdentity,
@@ -2412,21 +2418,21 @@ struct TransitionDetailView: View {
   /// matches the legacy `createTokenOperationSigner` selection
   /// policy.
   ///
-  /// Returns just the `IdentityPublicKey`, not a signer: the
-  /// actual signing now happens via `KeychainSigner`'s callback
-  /// trampoline at the call site, which fetches private bytes
-  /// from Keychain on demand and zeroes them after each signature.
-  /// Callers pass `key.id` to the SDK as `keyId:` and a freshly
-  /// constructed `KeychainSigner.handle` as `signer:`.
+  /// Returns a key `signer` can sign with: the caller passes its id
+  /// to the SDK as `keyId:` and the same signer as `signer:`.
   @MainActor
-  private func findTokenOperationKey(for identity: DPPIdentity) throws -> IdentityPublicKey {
+  private func findTokenOperationKey(
+    for identity: DPPIdentity,
+    signer: OpaquePointer
+  ) throws -> IdentityPublicKey {
     let keyManager = KeyManager.withSharedKeychain()
 
     if let owner = keyManager.findSigningKey(
       for: identity,
       purpose: .owner,
       minimumSecurityLevel: .critical,
-      preferCritical: true
+      preferCritical: true,
+      signer: signer
     ) {
       return owner
     }
@@ -2434,7 +2440,8 @@ struct TransitionDetailView: View {
       for: identity,
       purpose: .authentication,
       minimumSecurityLevel: .critical,
-      preferCritical: true
+      preferCritical: true,
+      signer: signer
     ) else {
       throw KeyManagerError.noSuitableKey(
         "No critical owner or authentication key with available private key"

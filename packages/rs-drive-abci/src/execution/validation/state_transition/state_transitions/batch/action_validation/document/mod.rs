@@ -13,3 +13,5 @@ pub(crate) mod document_shielded_token_payment;
 pub(crate) mod document_transfer_transition_action;
 pub(crate) mod document_type_sum_validation;
 pub(crate) mod document_update_price_transition_action;
+
+pub(in crate::execution::validation::state_transition::state_transitions) mod uniqueness;

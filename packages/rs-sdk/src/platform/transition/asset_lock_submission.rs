@@ -387,6 +387,18 @@ where
                     );
                     return Err(e);
                 }
+                let Some(bumped) = bump_user_fee_increase(settings.unwrap_or_default()) else {
+                    tracing::error!(
+                        "Platform rejected ChainLock proof: CL height too low \
+                         (proof claimed height={}, Platform tip={}, attempt {}); \
+                         user_fee_increase is already at its maximum, so a retry would \
+                         resubmit the same bytes; surfacing error",
+                        detail.proof_core_chain_locked_height(),
+                        detail.current_core_chain_locked_height(),
+                        attempt,
+                    );
+                    return Err(e);
+                };
                 let sleep_for = remaining.min(CL_HEIGHT_RETRY_DELAY);
                 tracing::warn!(
                     "Platform rejected ChainLock proof: CL height too low \
@@ -399,7 +411,7 @@ where
                     elapsed.as_secs(),
                     sleep_for.as_secs(),
                 );
-                settings = Some(bump_user_fee_increase(settings.unwrap_or_default()));
+                settings = Some(bumped);
                 rs_dapi_client::transport::sleep(sleep_for).await;
             }
         }
@@ -421,10 +433,10 @@ fn retry_clock() -> impl Fn() -> Duration {
     move || Duration::from_secs_f64((js_sys::Date::now() - started).max(0.0) / 1000.0)
 }
 
-/// Bump `user_fee_increase` by 1 (saturating at `u16::MAX`).
-fn bump_user_fee_increase(mut settings: PutSettings) -> PutSettings {
-    settings.user_fee_increase = Some(settings.user_fee_increase.unwrap_or(0).saturating_add(1));
-    settings
+/// Bump `user_fee_increase` by 1; `None` when it is already at `u16::MAX`.
+fn bump_user_fee_increase(mut settings: PutSettings) -> Option<PutSettings> {
+    settings.user_fee_increase = Some(settings.user_fee_increase.unwrap_or(0).checked_add(1)?);
+    Some(settings)
 }
 
 #[cfg(test)]
@@ -550,6 +562,36 @@ mod tests {
         }
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn should_stop_retrying_once_the_fee_increase_cannot_rise() {
+        use std::sync::{Arc, Mutex};
+
+        let seen: Arc<Mutex<Vec<Option<u16>>>> = Arc::new(Mutex::new(Vec::new()));
+        let seen_by_submit = seen.clone();
+        let settings = PutSettings {
+            user_fee_increase: Some(u16::MAX - 1),
+            ..Default::default()
+        };
+        let result = submit_with_cl_height_retry(Some(settings), move |settings| {
+            let seen = seen_by_submit.clone();
+            async move {
+                seen.lock()
+                    .unwrap()
+                    .push(settings.and_then(|s| s.user_fee_increase));
+                Err::<(), _>(fabricate_cl_height_too_low_error())
+            }
+        })
+        .await;
+
+        let error = result.expect_err("the rejection is surfaced");
+        assert!(as_asset_lock_proof_cl_height_too_low(&error).is_some());
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [Some(u16::MAX - 1), Some(u16::MAX)],
+            "the same bytes must not be submitted twice"
+        );
+    }
+
     /// A 10506 that arrives inside the exhausted-address-retry envelope is
     /// still a 10506: the retry bumps the fee and resubmits instead of
     /// surfacing the error on the first attempt.
@@ -624,6 +666,8 @@ mod asset_lock_already_consumed_tests {
             code: 10504,
             message: "asset lock already consumed".to_string(),
             cause: Some(consensus_error()),
+            receipt: None,
+            state_around_block: None,
         });
 
         assert!(is_asset_lock_already_consumed(&error, &out_point()));
@@ -658,6 +702,8 @@ mod asset_lock_already_consumed_tests {
                 // depend on the structured cause, never this display text.
                 message: "asset lock output already completely used".to_string(),
                 cause: Some(unrelated_consensus_error()),
+                receipt: None,
+                state_around_block: None,
             });
         assert!(!is_asset_lock_already_consumed(
             &unrelated_broadcast,

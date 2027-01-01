@@ -58,6 +58,8 @@ import org.dashfoundation.example.ui.funding.canFundIdentity
 import org.dashfoundation.example.ui.funding.parseOutPoint
 import org.dashfoundation.example.ui.funding.shortOutPointDisplay
 import org.dashfoundation.example.ui.funding.statusLabel
+import org.dashfoundation.example.ui.wallet.ShieldedTransferHoldSection
+import org.dashfoundation.example.ui.wallet.rememberShieldedTransferHold
 import org.dashfoundation.example.util.PaymentFailure
 import org.dashfoundation.example.util.hexToBytes
 import org.dashfoundation.example.util.toHex
@@ -66,7 +68,7 @@ import java.util.UUID
 /**
  * Shield funds from an asset lock — port of `ShieldedFundFromAssetLockView.swift`.
  * Gated on shielded support ([ShieldedGate]). Shows the Halo 2 prover
- * readiness (via [ShieldedProver.isReady], warming it on entry) and the
+ * readiness (via [rememberProverReady], warming it on entry) and the
  * consensus-pinned shield fee
  * ([org.dashfoundation.dashsdk.wallet.PlatformWalletManager.estimateShieldedFee],
  * computed at the manager's network-tracked platform version).
@@ -103,6 +105,11 @@ import java.util.UUID
  * offered on the current network, and whether a preview allows a start,
  * are Rust's rules ([WalletDrainRules]). An unfinished Max is recovered
  * from the wallet screen ([UnfinishedWalletDrainsList]), not from here.
+ *
+ * A shielded transfer of the wallet whose outcome is not known is shown first
+ * ([ShieldedTransferHoldSection]): the wallet refuses a shield that pays its
+ * recipient, with nothing built or sent, and the progress view reports that
+ * refusal as not sent. A shield to the wallet's own address goes through.
  *
  * This is the resume path for `fundingTypeRaw == 5`
  * (AssetLockShieldedAddressTopUp) rows on the "Pending Platform Top Ups"
@@ -144,6 +151,10 @@ fun ShieldedFundScreen(
             runCatching { WalletDrainRules.startOffered(network) }.getOrDefault(false)
         }
         val isMax = !isResume && drainMax && maxOffered
+        // What holds the wallet after a shielded transfer that may have been
+        // sent, as the wallet says it: read on open, on resume and after a
+        // shielded sync.
+        val transferHold = rememberShieldedTransferHold(manager, walletId)
 
         // In resume mode, load the tracked lock so we can show its amount +
         // status. Keyed by `outPointHex` (primary key); a null result means
@@ -159,10 +170,7 @@ fun ShieldedFundScreen(
         }
 
         // Prover status + fee estimate (bridged, single-note-with-change = 2 actions).
-        val proverReady by produceState(initialValue = false) {
-            runCatching { ShieldedProver.warmUp() }
-            value = runCatching { ShieldedProver.isReady() }.getOrDefault(false)
-        }
+        val proverReady by rememberProverReady()
         // Re-keyed on the published protocol version: the SDK learns the
         // network's version on a background refresh after the manager
         // exists, so an estimate produced before the ratchet completed was
@@ -258,6 +266,11 @@ fun ShieldedFundScreen(
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
+                // The wallet refuses a shield for the recipient of a shielded
+                // transfer whose outcome is not known. First, so that it is
+                // seen before a recipient is typed.
+                ShieldedTransferHoldSection(transferHold, network, forPoolPayment = true)
+
                 FormSection(title = "Prover") {
                     LabeledContent(
                         "Halo 2 prover",

@@ -1,5 +1,6 @@
 use crate::block_proof::BlockProofError;
 use dapi_grpc::platform::v0::{Proof, ResponseMetadata};
+use dpp::prelude::Identifier;
 use dpp::ProtocolError;
 use drive::error::proof::ProofError;
 use drive::grovedb::Error as GroveError;
@@ -84,6 +85,21 @@ pub enum Error {
     /// for a result computed from parts of the response that are not verified yet.
     #[error("unusable verified result: {reason}")]
     UnusableVerifiedResult { reason: String },
+
+    /// The proof and its signature verified, but a document it proves holds properties that the
+    /// contract it is verified with does not know: the client's contract is out of date.
+    ///
+    /// Every honest node proves the same document, so asking another node cannot help; the
+    /// contract has to be fetched again. Raise it only after the proof and signature
+    /// verified: a document from a root no quorum signed may be made up.
+    #[error(
+        "data contract {contract_id} is out of date: a verified document holds properties that \
+         the version of the contract it is verified with does not know"
+    )]
+    StaleDataContract {
+        /// The contract to fetch again.
+        contract_id: Identifier,
+    },
 
     /// Cannot generate signature digest for data
     #[error("cannot generate signature digest for data: {error}")]

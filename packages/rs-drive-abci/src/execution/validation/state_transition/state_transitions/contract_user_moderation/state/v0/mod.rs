@@ -1,5 +1,6 @@
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
+use crate::execution::validation::state_transition::state_transitions::batch::action_validation::document::uniqueness::validate_uniqueness_with_fee;
 use crate::execution::types::execution_operation::{sha256_block_count, ValidationOperation};
 use crate::execution::types::state_transition_execution_context::{
     StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
@@ -13,7 +14,7 @@ use crate::execution::validation::state_transition::common::seated_moderation_ch
 use crate::execution::validation::state_transition::common::validate_document_not_expired::validate_document_not_expired;
 use crate::execution::validation::state_transition::common::validate_identity_exists::validate_identity_exists;
 use crate::execution::validation::state_transition::state_transitions::batch::{
-    fetch_document_with_id, fetch_document_with_id_and_storage_flags,
+    charge_list_reads, fetch_document_with_id, fetch_document_with_id_and_storage_flags,
     read_property_constraint_aggregates_for_moderator_change,
     read_property_constraint_aggregates_for_restore, validate_summed_value_within_type_total,
 };
@@ -23,7 +24,11 @@ use dpp::block::block_info::BlockInfo;
 use dpp::block::epoch::Epoch;
 use dpp::consensus::basic::contract_moderation::InvalidContractModerationDocumentFieldsError;
 use dpp::consensus::basic::decode::DecodingError;
-use dpp::consensus::basic::document::{DataContractNotPresentError, InvalidDocumentTypeError};
+use dpp::fee::fee_result::FeeResult;
+use dpp::consensus::basic::document::{
+    DataContractNotPresentError, DocumentPatternMatchFeeLimitExceededError,
+    InvalidDocumentTypeError,
+};
 use dpp::consensus::basic::overflow_error::OverflowError;
 use dpp::consensus::basic::BasicError;
 use dpp::consensus::state::contract_moderation::{
@@ -1670,6 +1675,44 @@ pub(super) fn transform_document_fields_change_v0<C: CoreRPCLike>(
     // Each check runs only on a document the previous ones passed, as a replace's do: the later
     // two read values the schema check makes well formed.
     let properties = changed.properties();
+    // The changed document's texts are matched against the patterns of its type, which the
+    // moderator is charged for before any is, and held to what one transition may be charged.
+    // In place, for protocol versions 14 and 15 as well: `document_pattern_match_fee` counts
+    // nothing where its own gate is `None`, as in every table before protocol version 16, so
+    // nothing is charged or refused there.
+    let most_pattern_match_fee = platform_version
+        .system_limits
+        .max_state_transition_pattern_match_fee
+        .unwrap_or(u64::MAX);
+    let pattern_match_fee = contract.document_pattern_match_fee(
+        document_type_name,
+        properties,
+        false,
+        most_pattern_match_fee,
+        platform_version,
+    )?;
+    if pattern_match_fee > most_pattern_match_fee {
+        return refuse(
+            DocumentPatternMatchFeeLimitExceededError::new(
+                document_type_name.to_string(),
+                most_pattern_match_fee,
+            )
+            .into(),
+        );
+    }
+    if pattern_match_fee > 0 {
+        execution_context.add_operation(ValidationOperation::PrecalculatedOperation(
+            FeeResult::new_from_processing_fee(pattern_match_fee),
+        ));
+    }
+    // And for the list elements the rules reading what the change changes may look through,
+    // before any is judged. In place as well: the count is 0 where its own gate is `None`, as
+    // in every table before protocol version 16.
+    charge_list_reads(
+        document_type.property_constraint_list_reads(properties, &system, platform_version)?,
+        execution_context,
+        platform_version,
+    );
     let result = contract.validate_document_properties(
         document_type_name,
         properties.into(),
@@ -1694,12 +1737,21 @@ pub(super) fn transform_document_fields_change_v0<C: CoreRPCLike>(
 
     // Another document may already hold the new value of one of the type's unique indexes.
     if document_type.indexes().values().any(|index| index.unique) {
-        let uniqueness = platform.drive.validate_moderated_document_uniqueness(
-            contract,
-            document_type,
-            &changed,
-            Some(&changed_fields),
-            tx,
+        let uniqueness = validate_uniqueness_with_fee(
+            platform.drive,
+            block_info,
+            execution_context,
+            |operations| {
+                platform.drive.validate_moderated_document_uniqueness(
+                    contract,
+                    document_type,
+                    &changed,
+                    Some(&changed_fields),
+                    tx,
+                    operations,
+                    platform_version,
+                )
+            },
             platform_version,
         )?;
         if !uniqueness.is_valid() {
@@ -1985,12 +2037,21 @@ pub(super) fn transform_document_restore_v0<C: CoreRPCLike>(
     // What the hash does not pin: another document may have taken a value of one of the
     // type's unique indexes while the document was gone, and would clash with it.
     if document_type.indexes().values().any(|index| index.unique) {
-        let uniqueness = platform.drive.validate_moderated_document_uniqueness(
-            contract,
-            document_type,
-            &document,
-            None,
-            tx,
+        let uniqueness = validate_uniqueness_with_fee(
+            platform.drive,
+            block_info,
+            execution_context,
+            |operations| {
+                platform.drive.validate_moderated_document_uniqueness(
+                    contract,
+                    document_type,
+                    &document,
+                    None,
+                    tx,
+                    operations,
+                    platform_version,
+                )
+            },
             platform_version,
         )?;
         if !uniqueness.is_valid() {
@@ -2034,6 +2095,18 @@ pub(super) fn transform_document_restore_v0<C: CoreRPCLike>(
             decided_by_moderation: true,
             ..DocumentSystemValues::of_document(&document)
         };
+        // The restore is charged for the list elements those rules may look through, before
+        // any is judged. Nothing before protocol version 16, where the count is 0
+        charge_list_reads(
+            document_type.property_constraint_list_reads_for_system_change(
+                document.properties(),
+                &system,
+                SystemChange::Restore,
+                platform_version,
+            )?,
+            execution_context,
+            platform_version,
+        );
         let result = document_type.validate_property_constraints_for_system_change(
             document.properties(),
             &system,

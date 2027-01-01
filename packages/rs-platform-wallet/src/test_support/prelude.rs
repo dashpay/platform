@@ -1,5 +1,4 @@
 pub(crate) use super::fixtures::{identifier, FixtureWallets};
-pub(crate) use super::PlatformWalletInfoFixture as _;
 pub(crate) use super::{fixtures, mock_testnet, noop_persistence};
 pub(crate) use crate::changeset::{
     ClientStartState, PersistenceCapabilities, PersistenceError, PersistenceErrorKind,
@@ -8,7 +7,7 @@ pub(crate) use crate::changeset::{
 pub(crate) use crate::events::PlatformEventHandler;
 pub(crate) use crate::wallet::persister::{NoPlatformPersistence, WalletPersister};
 pub(crate) use crate::wallet::platform_wallet::{PlatformWallet, PlatformWalletInfo, WalletId};
-pub(crate) use crate::{PlatformWalletError, PlatformWalletManager};
+pub(crate) use crate::{PlatformWalletError, PlatformWalletManager, WalletResult};
 pub(crate) use dashcore::Network;
 pub(crate) use dpp::address_funds::PlatformAddress;
 pub(crate) use dpp::identity::accessors::IdentityGettersV0;
@@ -32,5 +31,3 @@ pub(crate) use std::assert_matches;
 pub(crate) use std::collections::{BTreeMap, BTreeSet};
 pub(crate) use std::sync::Arc;
 pub(crate) use std::time::Duration;
-
-pub(crate) type WalletResult<T> = Result<T, PlatformWalletError>;

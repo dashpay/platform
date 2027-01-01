@@ -49,7 +49,7 @@ final class ShieldedNoteSpentPersistenceTests: XCTestCase {
         try saveNote(handler, isSpent: false)
         // A send's round marks the note spent.
         handler.beginChangeset(walletId: walletId)
-        handler.persistShieldedNullifiersSpent(
+        try handler.persistShieldedNullifiersSpent(
             walletId: walletId,
             entries: [(walletId: walletId, accountIndex: 0, nullifier: nullifier)]
         )
@@ -118,5 +118,26 @@ final class ShieldedNoteSpentPersistenceTests: XCTestCase {
         XCTAssertFalse(try storedNote(container).isSpent)
         try saveNote(handler, isSpent: true)
         XCTAssertTrue(try storedNote(container).isSpent)
+    }
+
+    /// A resync hands over position 0. A row that only moved forward would
+    /// make the next launch skip every note below the old position.
+    func testShouldStoreTheShieldedPositionRustHandsOverARewindIncluded() throws {
+        let container = try DashModelContainer.createInMemory()
+        let handler = PlatformWalletPersistenceHandler(
+            modelContainer: container, network: .testnet)
+
+        for position: UInt64 in [4_096, 0] {
+            handler.beginChangeset(walletId: walletId)
+            try handler.persistShieldedSyncedIndices(
+                walletId: walletId,
+                entries: [(walletId: walletId, accountIndex: 0, lastSyncedIndex: position)]
+            )
+            _ = handler.endChangeset(walletId: walletId, success: true)
+
+            let rows = try ModelContext(container)
+                .fetch(FetchDescriptor<PersistentShieldedSyncState>())
+            XCTAssertEqual(rows.map(\.lastSyncedIndex), [position])
+        }
     }
 }

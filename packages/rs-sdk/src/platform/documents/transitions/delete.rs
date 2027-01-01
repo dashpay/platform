@@ -1,4 +1,4 @@
-use crate::platform::transition::broadcast::BroadcastStateTransition;
+use crate::platform::transition::broadcast::TypedWaitResult;
 use crate::platform::transition::put_settings::PutSettings;
 use crate::platform::Identifier;
 use crate::{Error, Sdk};
@@ -21,7 +21,9 @@ use dpp::prelude::UserFeeIncrease;
 use dpp::state_transition::batch_transition::methods::v0::DocumentsBatchTransitionMethodsV0;
 use dpp::state_transition::batch_transition::methods::StateTransitionCreationOptions;
 use dpp::state_transition::batch_transition::BatchTransition;
-use dpp::state_transition::proof_result::StateTransitionProofResult;
+use dpp::state_transition::proof_result::{
+    StateTransitionProofGuarantee, StateTransitionProofResult,
+};
 use dpp::state_transition::StateTransition;
 use dpp::tokens::token_payment_info::TokenPaymentInfo;
 use dpp::version::PlatformVersion;
@@ -392,11 +394,13 @@ impl Sdk {
     /// Deletes an existing document from the platform.
     ///
     /// This method broadcasts a document deletion transition to permanently remove
-    /// a document from the platform. The result confirms the deletion. For an
-    /// indexOnly document type, a document type with permissions, or a delete whose
-    /// token cost is paid from a shielded pool, the proof shows the document gone at
-    /// the proof's block, not that this delete removed it: no stronger proof exists
-    /// for such a write.
+    /// a document from the platform. The result confirms that the document is gone at
+    /// the proof's block, not that this delete removed it: an earlier delete, or a
+    /// document that never existed, leaves the same proof. A caller that needs proof
+    /// that this delete executed signs it with
+    /// [`DocumentDeleteTransitionBuilder::sign`] and waits with
+    /// [`BroadcastStateTransition::broadcast_and_wait`], which from protocol version 16
+    /// accepts it only with the verified receipt of its execution.
     ///
     /// # Arguments
     ///
@@ -422,43 +426,63 @@ impl Sdk {
         signing_key: &IdentityPublicKey,
         signer: &S,
     ) -> Result<DocumentDeleteResult, Error> {
+        self.document_delete_with_wait_result(
+            delete_document_transition_builder,
+            signing_key,
+            signer,
+        )
+        .await
+        .map(|waited| waited.value)
+    }
+
+    /// [`Sdk::document_delete`] that returns its result with what the wait established: the
+    /// guarantee, the owner's balance, the metadata, the receipt and the state before the
+    /// transition's block.
+    pub async fn document_delete_with_wait_result<S: Signer<IdentityPublicKey>>(
+        &self,
+        delete_document_transition_builder: DocumentDeleteTransitionBuilder,
+        signing_key: &IdentityPublicKey,
+        signer: &S,
+    ) -> Result<TypedWaitResult<DocumentDeleteResult>, Error> {
         let platform_version = self.version();
 
         let put_settings = delete_document_transition_builder.settings;
-        let state_transition = delete_document_transition_builder
-            .sign(self, signing_key, signer, platform_version)
-            .await?;
 
         // The verifier tags the outcome with the guarantee the proof gives this write
-        // (`TransitionSubmission::wait_for_document` explains the rule), and it is accepted
+        // (`waitable::wait_for_document_and_owner_balance` explains the rule), and it is accepted
         // as tagged
-        let proof_result = state_transition
-            .broadcast_and_wait_for_affected_state::<StateTransitionProofResult>(self, put_settings)
-            .await?;
-
-        match proof_result {
-            StateTransitionProofResult::VerifiedDocuments(documents) => {
-                if let Some((document_id, None)) = documents.into_iter().next() {
-                    // None indicates the document has been deleted
-                    Ok(DocumentDeleteResult::Deleted(document_id))
-                } else {
-                    Err(Error::DriveProofError(
-                        drive::error::proof::ProofError::UnexpectedResultProof(
-                            "Expected deleted document (None) in VerifiedDocuments result for delete transition".to_string(),
-                        ),
-                        vec![],
-                        Default::default(),
-                    ))
+        self
+            .sign_and_wait::<StateTransitionProofResult, _, _>(
+                StateTransitionProofGuarantee::AffectedState,
+                put_settings,
+                || {
+                    delete_document_transition_builder.sign(self, signing_key, signer, platform_version)
+                },
+            )
+            .await?
+            .try_map(|proof_result| match proof_result {
+                StateTransitionProofResult::VerifiedDocuments(documents) => {
+                    if let Some((document_id, None)) = documents.into_iter().next() {
+                        // None indicates the document has been deleted
+                        Ok(DocumentDeleteResult::Deleted(document_id))
+                    } else {
+                        Err(Error::DriveProofError(
+                            drive::error::proof::ProofError::UnexpectedResultProof(
+                                "Expected deleted document (None) in VerifiedDocuments result for delete transition".to_string(),
+                            ),
+                            vec![],
+                            Default::default(),
+                        ))
+                    }
                 }
-            }
-            _ => Err(Error::DriveProofError(
-                drive::error::proof::ProofError::UnexpectedResultProof(
-                    "Expected VerifiedDocuments for document delete transition".to_string(),
-                ),
-                vec![],
-                Default::default(),
-            )),
-        }
+                _ => Err(Error::DriveProofError(
+                    drive::error::proof::ProofError::UnexpectedResultProof(
+                        "Expected VerifiedDocuments for document delete transition".to_string(),
+                    ),
+                    vec![],
+                    Default::default(),
+                )),
+            })
     }
 }
 

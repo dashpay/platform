@@ -13,9 +13,8 @@ import org.dashfoundation.dashsdk.persistence.entities.PlatformAddressesSyncStat
  * [PlatformAddressesSyncStateEntity], mirroring
  * `PersistentPlatformAddress.predicate(walletId:)`,
  * `nonZeroBalancesPredicate`, the BLAST upsert-by-`addressHash` lookups
- * (KeychainSigner / SendViewModel / persistence handler), and the
- * sync-state row keyed by the network-scoped pseudo `walletId` plus the
- * `networkRaw` queries in WalletDetailView / SendTransactionView.
+ * (KeychainSigner / SendViewModel / persistence handler), and each
+ * wallet's sync-state row.
  */
 @Dao
 interface PlatformAddressDao {
@@ -26,9 +25,43 @@ interface PlatformAddressDao {
     @Query("SELECT * FROM platform_addresses WHERE walletId = :walletId")
     fun observeByWallet(walletId: ByteArray): Flow<List<PlatformAddressEntity>>
 
-    /** Mirror of `nonZeroBalancesPredicate`. */
+    /** Mirror of `nonZeroBalancesPredicate`: every stored wallet's, of all networks. */
     @Query("SELECT * FROM platform_addresses WHERE balance > 0")
     fun observeNonZeroBalances(): Flow<List<PlatformAddressEntity>>
+
+    /**
+     * [observeNonZeroBalances] of one network's wallets. An address row stores no network of its
+     * own: its wallet does, and a wallet whose network is not known yet belongs to none.
+     */
+    @Query(
+        "SELECT * FROM platform_addresses WHERE balance > 0 " +
+            "AND walletId IN (SELECT walletId FROM wallets WHERE networkRaw = :networkRaw)",
+    )
+    fun observeNonZeroBalancesByNetwork(networkRaw: Int): Flow<List<PlatformAddressEntity>>
+
+    /**
+     * Credits proven at the stored classical and post-quantum (P2PQKH) addresses of one network's
+     * wallets, read in one statement, so a write that moves credits between the two tables in
+     * one transaction is seen before or after, never half applied.
+     */
+    @Query(
+        "SELECT (SELECT COALESCE(SUM(balance), 0) FROM platform_addresses WHERE balance > 0 " +
+            "AND walletId IN (SELECT walletId FROM wallets WHERE networkRaw = :networkRaw)) + " +
+            "(SELECT COALESCE(SUM(balance), 0) FROM platform_p2pqkh_addresses " +
+            "WHERE balance IS NOT NULL AND balance != 0 " +
+            "AND walletId IN (SELECT walletId FROM wallets WHERE networkRaw = :networkRaw))",
+    )
+    fun observeTotalBalanceByNetwork(networkRaw: Int): Flow<Long>
+
+    /** The addresses of [observeTotalBalanceByNetwork] that hold credits, counted in one read. */
+    @Query(
+        "SELECT (SELECT COUNT(*) FROM platform_addresses WHERE balance > 0 " +
+            "AND walletId IN (SELECT walletId FROM wallets WHERE networkRaw = :networkRaw)) + " +
+            "(SELECT COUNT(*) FROM platform_p2pqkh_addresses " +
+            "WHERE balance IS NOT NULL AND balance != 0 " +
+            "AND walletId IN (SELECT walletId FROM wallets WHERE networkRaw = :networkRaw))",
+    )
+    fun observeActiveAddressCountByNetwork(networkRaw: Int): Flow<Int>
 
     /**
      * Persister upsert key — the composite row identity `(walletId,
@@ -87,25 +120,6 @@ interface PlatformAddressDao {
     @Query("DELETE FROM platform_addresses")
     suspend fun deleteAll()
 
-    /**
-     * Zero the synced (BLAST) balance fields of every address owned by a
-     * wallet in [walletIds] **in place**, preserving the durable derivation
-     * metadata (`address`, `addressHash`, `publicKey`, `accountIndex`,
-     * `addressIndex`, `derivationPath`). Backs the Sync-tab "Clear" action:
-     * deleting the rows would empty the UI until an app restart (no in-session
-     * sync re-emits the address pool), so we reset the sync-derived state
-     * only. Mirror of the Swift `clearLocalState` in-place zero.
-     *
-     * @param nowMillis epoch-millis stamp for `lastUpdated` (Room stores
-     *   `Date` as epoch millis).
-     */
-    @Query(
-        "UPDATE platform_addresses SET balance = 0, nonce = 0, isUsed = 0, " +
-            "firstSeenHeight = 0, lastSeenHeight = 0, lastUpdated = :nowMillis " +
-            "WHERE walletId IN (:walletIds)",
-    )
-    suspend fun zeroBalancesForWallets(walletIds: List<ByteArray>, nowMillis: Long)
-
     /** StorageExplorer row count. */
     @Query("SELECT COUNT(*) FROM platform_addresses")
     fun count(): Flow<Long>
@@ -115,28 +129,23 @@ interface PlatformAddressDao {
 
     // MARK: Sync state
 
-    /** Watermark row by its network-scoped pseudo wallet id. */
+    /** A wallet's watermark row. */
     @Query("SELECT * FROM platform_addresses_sync_states WHERE walletId = :walletId")
     suspend fun getSyncState(walletId: ByteArray): PlatformAddressesSyncStateEntity?
 
-    /** WalletDetailView / SendTransactionView: `$0.networkRaw == raw`. */
-    @Query("SELECT * FROM platform_addresses_sync_states WHERE networkRaw = :networkRaw")
-    fun observeSyncStatesByNetwork(networkRaw: Int): Flow<List<PlatformAddressesSyncStateEntity>>
+    /** The furthest watermark of the network's wallets, not of the per-network row of earlier versions. */
+    @Query(
+        "SELECT * FROM platform_addresses_sync_states WHERE networkRaw = :networkRaw " +
+            "AND walletId IN (SELECT walletId FROM wallets) " +
+            "ORDER BY syncHeight DESC LIMIT 1",
+    )
+    suspend fun getFurthestSyncState(networkRaw: Int): PlatformAddressesSyncStateEntity?
 
     @Upsert
     suspend fun upsertSyncState(state: PlatformAddressesSyncStateEntity)
 
     @Query("DELETE FROM platform_addresses_sync_states WHERE walletId = :walletId")
     suspend fun deleteSyncState(walletId: ByteArray)
-
-    /**
-     * Delete the sync-state watermark row(s) for one network — the Sync-tab
-     * "Clear" action deletes the watermark so the next pass is a full rescan
-     * (mirror of the Swift `clearLocalState` sync-state delete, scoped by
-     * `networkRaw`). Other networks' watermarks are left untouched.
-     */
-    @Query("DELETE FROM platform_addresses_sync_states WHERE networkRaw = :networkRaw")
-    suspend fun deleteSyncStatesByNetwork(networkRaw: Int)
 
     @Query("DELETE FROM platform_addresses_sync_states")
     suspend fun deleteAllSyncStates()

@@ -14,7 +14,6 @@ use crate::util::test_helpers::setup::setup_drive_with_initial_state_structure;
 #[cfg(feature = "verify")]
 use dpp::block::epoch::MAX_EPOCH;
 use dpp::block::epoch::{Epoch, EPOCH_KEY_OFFSET};
-#[cfg(feature = "verify")]
 use dpp::block::extended_epoch_info::v0::ExtendedEpochInfoV0Getters;
 use dpp::block::finalized_epoch_info::v0::FinalizedEpochInfoV0;
 use dpp::block::finalized_epoch_info::FinalizedEpochInfo;
@@ -270,9 +269,8 @@ fn started_pair(last: u16, version: &PlatformVersion) -> Drive {
     drive
 }
 
-#[cfg(feature = "verify")]
 #[test]
-fn should_prove_complete_epoch_rows_across_pool_keys() {
+fn should_read_complete_epoch_rows_across_pool_keys() {
     let version = PlatformVersion::latest();
     for boundary in [0x6c00, 0x6d00, 0x7000, 0x7300, 0x7500] {
         let last = boundary - EPOCH_KEY_OFFSET;
@@ -292,13 +290,6 @@ fn should_prove_complete_epoch_rows_across_pool_keys() {
                 infos.iter().map(|info| info.index()).collect::<Vec<_>>(),
                 [last - 1, last]
             );
-            let proof = drive
-                .prove_epochs_infos(start, 2, ascending, None, version)
-                .unwrap();
-            let (_, verified) =
-                Drive::verify_epoch_infos(&proof, last, Some(start), 2, ascending, version)
-                    .unwrap();
-            assert_eq!(verified, infos);
             let versions = drive
                 .get_epochs_protocol_versions(start, Some(2), ascending, None, version)
                 .unwrap();

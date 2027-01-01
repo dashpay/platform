@@ -19,8 +19,9 @@ use dapi_grpc::{
 };
 use dash_context_provider::{ContextProvider, ContextProviderError};
 use dpp::dashcore::Network;
+use dpp::state_transition::proof_result::StateTransitionProofOutcome;
 use dpp::version::PlatformVersion;
-use drive_proof_verifier::FromProof;
+use drive_proof_verifier::{FromProof, RefusalStateVerification, StateBeforeBlockVerification};
 use rs_dapi_client::mock::MockError;
 use rs_dapi_client::{
     mock::{Key, MockDapiClient},
@@ -43,6 +44,19 @@ use tokio::sync::{Mutex, OwnedMutexGuard};
 #[derive(Debug)]
 pub struct MockDashPlatformSdk {
     from_proof_expectations: BTreeMap<Key, Vec<u8>>,
+    /// The reading of the two state proofs a legacy wait stubs, by transaction id: the state
+    /// the block left, its block and the state before it.
+    pub(crate) batch_snapshots: BTreeMap<
+        [u8; 32],
+        (
+            StateTransitionProofOutcome,
+            ResponseMetadata,
+            StateBeforeBlockVerification,
+        ),
+    >,
+    /// The reading of the two state proofs around the block of a refusal that a wait stubs, by
+    /// transaction id. The receipt and the block ids the pair names are still verified.
+    pub(crate) refusal_states: BTreeMap<[u8; 32], RefusalStateVerification>,
     dapi: Arc<Mutex<MockDapiClient>>,
     sdk: ArcSwapOption<Sdk>,
     /// The block time the metadata of a response answered from an expectation reports
@@ -54,6 +68,9 @@ pub struct MockDashPlatformSdk {
     /// The block height the metadata of a response answered from an expectation reports
     /// ([Self::set_response_height]); 0 unless set.
     response_height: u64,
+    /// The chain-locked Core height the metadata of a response answered from an expectation
+    /// reports ([Self::set_response_core_chain_locked_height]); 0 unless set.
+    response_core_chain_locked_height: u32,
     /// The block height the metadata of a response of one type answered from an expectation
     /// reports, by the type's name ([Self::set_response_height_of]), over `response_height`.
     response_heights_of: BTreeMap<&'static str, u64>,
@@ -74,7 +91,6 @@ impl MockDashPlatformSdk {
 
     /// Expect a request that is not a proved fetch, such as a Core query, and
     /// answer it with `response`.
-    #[cfg(test)]
     pub(crate) async fn expect_request<R>(
         &mut self,
         request: &R,
@@ -112,11 +128,14 @@ impl MockDashPlatformSdk {
     pub(crate) fn new(dapi: Arc<Mutex<MockDapiClient>>) -> Self {
         Self {
             from_proof_expectations: Default::default(),
+            batch_snapshots: Default::default(),
+            refusal_states: Default::default(),
             dapi,
             sdk: ArcSwapOption::new(None),
             response_time_ms: 0,
             response_protocol_version: dpp::version::LATEST_VERSION,
             response_height: 0,
+            response_core_chain_locked_height: 0,
             response_heights_of: BTreeMap::new(),
             response_heights_for: BTreeMap::new(),
             encoding_version: None,
@@ -155,6 +174,14 @@ impl MockDashPlatformSdk {
     /// reports, for code under test that reads the height a response was proved at.
     pub fn set_response_height(&mut self, height: u64) -> &mut Self {
         self.response_height = height;
+        self
+    }
+
+    /// Sets the chain-locked Core height the metadata of every response answered from an
+    /// expectation reports, for code under test that reads the Core height a response was
+    /// proved at.
+    pub fn set_response_core_chain_locked_height(&mut self, height: u32) -> &mut Self {
+        self.response_core_chain_locked_height = height;
         self
     }
 
@@ -334,6 +361,15 @@ impl MockDashPlatformSdk {
                 "GetContractFeePotsRequest" => {
                     load_expectation::<proto::GetContractFeePotsRequest>(&mut dapi, filename)?
                 }
+                "GetContractFeeShareHoldingRequest" => load_expectation::<
+                    proto::GetContractFeeShareHoldingRequest,
+                >(&mut dapi, filename)?,
+                "GetContractFeeShareHoldersRequest" => load_expectation::<
+                    proto::GetContractFeeShareHoldersRequest,
+                >(&mut dapi, filename)?,
+                "GetContractFeeShareOffersRequest" => load_expectation::<
+                    proto::GetContractFeeShareOffersRequest,
+                >(&mut dapi, filename)?,
                 "GetYesNoVotePollStateRequest" => {
                     load_expectation::<proto::GetYesNoVotePollStateRequest>(&mut dapi, filename)?
                 }
@@ -355,6 +391,9 @@ impl MockDashPlatformSdk {
                 "GetBlocksRequest" => {
                     load_expectation::<proto::GetBlocksRequest>(&mut dapi, filename)?
                 }
+                "GetRecentStateTransitionStatusRequest" => load_expectation::<
+                    proto::GetRecentStateTransitionStatusRequest,
+                >(&mut dapi, filename)?,
                 "GetDocumentHistoryRequest" => {
                     load_expectation::<proto::GetDocumentHistoryRequest>(&mut dapi, filename)?
                 }
@@ -475,6 +514,9 @@ impl MockDashPlatformSdk {
                 }
                 "GetAddressesTrunkStateRequest" => {
                     load_expectation::<proto::GetAddressesTrunkStateRequest>(&mut dapi, filename)?
+                }
+                "GetAssetLockOutpointInfoRequest" => {
+                    load_expectation::<proto::GetAssetLockOutpointInfoRequest>(&mut dapi, filename)?
                 }
                 _ => {
                     return Err(Error::Config(format!(
@@ -655,6 +697,32 @@ impl MockDashPlatformSdk {
         (rich, wire)
     }
 
+    /// Remove a [FetchMany] expectation set with [`Self::expect_fetch_many`], so that another can be
+    /// set for the same query. Returns whether there was one.
+    pub async fn remove_fetch_many_expectation<K: Ord, O: FetchMany<K, R>, Q, R>(
+        &mut self,
+        query: Q,
+    ) -> bool
+    where
+        Q: Query<<O as FetchMany<K, R>>::Query>,
+        R: FromIterator<(K, Option<O>)>
+            + MockResponse
+            + FromProof<
+                <O as FetchMany<K, R>>::Query,
+                Request = <O as FetchMany<K, R>>::Query,
+                Response = <<O as FetchMany<K, R>>::Request as TransportRequest>::Response,
+            > + Sync
+            + Send
+            + Default,
+    {
+        let (rich, wire) = self
+            .encode_rich_to_wire::<Q, <O as FetchMany<K, R>>::Query, <O as FetchMany<K, R>>::Request>(
+                query,
+                <O as FetchMany<K, R>>::prepare_query,
+            );
+        self.remove(&rich, wire).await
+    }
+
     /// Save expectations for a request.
     ///
     /// `rich_request` is the user-facing query (what [`FromProof`] binds to) and seeds
@@ -745,6 +813,7 @@ impl MockDashPlatformSdk {
                             .or_else(|| self.response_heights_of.get(std::any::type_name::<O>()))
                             .copied()
                             .unwrap_or(self.response_height),
+                        core_chain_locked_height: self.response_core_chain_locked_height,
                         ..Default::default()
                     },
                     Proof::default(),

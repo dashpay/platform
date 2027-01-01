@@ -157,7 +157,8 @@ extern "C" {
 /// public key or with the key stored for the address) and P2PQSH (the key set and the
 /// signatures of `threshold` of its keys) addresses.
 ///
-/// A P2PQSH witness is built from its Object or JSON form (`fromObject`, `fromJSON`).
+/// A P2PQSH witness is built from its Object or JSON form (`fromObject`, `fromJSON`), out of
+/// signatures the caller already has: nothing in this SDK signs for a P2PQSH address.
 #[wasm_bindgen(js_name = "AddressWitness")]
 #[derive(Clone, Debug)]
 pub struct AddressWitnessWasm(AddressWitness);

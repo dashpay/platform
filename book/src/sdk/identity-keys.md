@@ -129,7 +129,7 @@ The `KeyType` enum determines the cryptographic algorithm and key size:
 | `ECDSA_SECP256K1` | 0 | 33 bytes | Yes | Standard Bitcoin/Dash curve. Default. |
 | `BLS12_381` | 1 | 48 bytes | Yes | BLS signatures, used by masternodes. |
 | `ECDSA_HASH160` | 2 | 20 bytes | No | RIPEMD160(SHA256) of an ECDSA public key. Core address type. |
-| `BIP13_SCRIPT_HASH` | 3 | 20 bytes | No | Script hash. Core address type. |
+| `BIP13_SCRIPT_HASH` | 3 | 20 bytes | No | Core script hash. From protocol version 16, the TRANSFER key for a [masternode payout to a script](../architecture/masternode-identities.md#payouts-as-transfer-keys). It cannot sign. |
 | `EDDSA_25519_HASH160` | 4 | 20 bytes | No | RIPEMD160(SHA256) of an Ed25519 public key. |
 | `ML_DSA_65` | 5 | 1,952 bytes | Yes | ML-DSA-65 (FIPS 204), secure against a quantum computer. From protocol version 16. |
 | `ML_KEM_768` | 6 | 1,184 bytes | No | ML-KEM-768 (FIPS 203) encapsulation key, to encrypt to. Signs nothing. From protocol version 16. |
@@ -137,9 +137,10 @@ The `KeyType` enum determines the cryptographic algorithm and key size:
 | `SLH_DSA_SHA2_128S` | 8 | 32 bytes | Yes | SLH-DSA-SHA2-128s (FIPS 205), hash-based and secure against a quantum computer. From protocol version 16. |
 | `ML_DSA_65_HASH256` | 9 | 32 bytes | No | SHA-256 of an ML-DSA-65 public key. From protocol version 16. |
 | `ECDSA_P384` | 10 | 49 bytes | Yes | ECDSA on the NIST P-384 curve with SHA-384. Classical. `AUTHENTICATION` only, at `MEDIUM` or with an expiry. From protocol version 16. |
-| `ML_DSA_65_ECDSA_P384` | 11 | 2,001 bytes | Yes | ML-DSA-65 and ECDSA P-384 together (RFC 10073); both signatures must verify. Post-quantum. Wherever `ML_DSA_65` is allowed. From protocol version 16. |
+| `ML_DSA_65_ECDSA_P384` | 11 | 2,001 bytes | Yes | ML-DSA-65 and ECDSA P-384 together (RFC 10073); both signatures must verify. Post-quantum. Wherever `ML_DSA_65` is allowed, and at `MASTER`. From protocol version 16. |
 | `ML_DSA_44` | 12 | 1,312 bytes | Yes | ML-DSA-44 (FIPS 204), the smaller parameter set beside `ML_DSA_65`. Post-quantum. Wherever `ML_DSA_65` is allowed. From protocol version 16. |
 | `ML_KEM_768_ECDH_P384` | 13 | 1,233 bytes | No | ML-KEM-768 and ECDH on P-384 together (`id-MLKEM768-ECDH-P384-SHA3-256`), to encrypt to. Post-quantum. Signs nothing. From protocol version 16. |
+| `ML_DSA_65_ECDSA_P384_HASH256` | 14 | 32 bytes | No | SHA-256 of an `ML_DSA_65_ECDSA_P384` public key. Post-quantum. Wherever `ML_DSA_65` is allowed, and at `MASTER`. From protocol version 16. |
 
 An `ML_DSA_65` key trades size for security against a quantum computer: its public key is
 1,952 bytes and each of its signatures is 3,309 bytes, against 33 and 65 bytes for
@@ -149,9 +150,11 @@ deterministic variant of the scheme. A transition that registers one is not acti
 protocol version 16. It signs and cannot encrypt, so it is registered for `AUTHENTICATION` or
 `TRANSFER`; one registered for `ENCRYPTION` or `DECRYPTION` is refused with
 `IdentityPublicKeyTypeNotAllowedForPurposeError` (10540). The evonodes can pause or turn off
-the key type alone with its emergency switch, `KeyTypeMlDsa65`. An identity is only protected
-against a quantum computer once every key that can change its keys or move its funds is an
-`ML_DSA_65` key, the master key included.
+the key type alone with its emergency switch, `KeyTypeMlDsa65`. It may be added at every security
+level but `MASTER` ([Which key types a new master key may
+have](#which-key-types-a-new-master-key-may-have)). An identity is only protected against a
+quantum computer once every key that can change its keys or move its funds is post-quantum, the
+master key included.
 
 `ML_KEM_768` and `ML_KEM_1024` are the keys to encrypt to: the key encapsulation mechanisms
 ML-KEM-768 and ML-KEM-1024 of FIPS 203. The key data is the encapsulation key, and the private
@@ -232,7 +235,8 @@ themselves, in the pure scheme with the empty context string and the determinist
 the same choices `ML_DSA_65` makes.
 It follows the rules of `ML_DSA_65`: active from protocol version 16, registered for
 `AUTHENTICATION` or `TRANSFER` and refused for `ENCRYPTION` and `DECRYPTION` (10540), with
-its own emergency switch, `KeyTypeSlhDsaSha2128s`.
+its own emergency switch, `KeyTypeSlhDsaSha2128s`. Unlike an `ML_DSA_65` key it may be added at
+`MASTER`.
 
 From protocol version 16 an identity transition is at most 65,535 bytes. It has room for
 more signatures of this type than it may add keys. An
@@ -291,11 +295,14 @@ a proof of possession with `BasicECDSAP384Error` (20021).
 
 By itself an `ECDSA_P384` key is allowed in two places, both for `AUTHENTICATION`:
 
-- at the `MEDIUM` security level, with or without limits;
+- at the `MEDIUM` security level, with or without limits. The key that signs an identity's
+  [key exchanges](../dashpay/contacts.md) is one, bound to the key exchange contract's
+  `keyExchange` type;
 - as a temporary key above `MEDIUM`: a key with an expiry (`expires_at`), at `HIGH` or
   `CRITICAL`. A `MASTER` key may not have an expiry, so a P-384 master key is never allowed.
   A budget alone does not make a key temporary, as it does not bound how long the key can be
-  attacked.
+  attacked. A temporary key lasts at most 14 days and carries a budget of at most 10 Dash
+  ([Temporary classical keys](../data-model/key-limits.md#temporary-classical-keys)).
 
 A key at `HIGH` or `CRITICAL` without an expiry, or at `MASTER`, is refused with
 `ClassicalIdentityPublicKeyNotAllowedError` (10541); one registered for any purpose but
@@ -320,13 +327,46 @@ encoding differs from the RFC's only in the P-384 half, where the RFC uses an un
 and a DER signature. A proof of possession that does not verify, in either half, is refused with
 `BasicMLDSAECDSAP384Error` (20022).
 
-It is a post-quantum key and is allowed wherever an `ML_DSA_65` key is: every purpose and
-security level a key that signs may have, a `MASTER` key included, but not `ENCRYPTION` or
-`DECRYPTION`. Like the other keys that sign, it is unique to an identity, is found by
+It is a post-quantum key and is allowed for every purpose and security level a key that signs
+may have, but not for `ENCRYPTION` or `DECRYPTION`. It is one of the types a new `MASTER` key
+may have ([Which key types a new master key may have](#which-key-types-a-new-master-key-may-have)),
+and the one the wallets register. Like the other keys that sign, it is unique to an identity, is found by
 `RIPEMD160(SHA256(pubkey))`, and is added with a proof of possession. Checking one signature
 costs 500,000 credits, the sum of the `ML_DSA_65` and `ECDSA_P384` entries: on the machine that
 measured it a check took about 437 microseconds. The key type has its own emergency switch,
 `KeyTypeMlDsa65EcdsaP384`; the switches of `ML_DSA_65` and `ECDSA_P384` do not reach it.
+
+An `ML_DSA_65_ECDSA_P384_HASH256` key is the hashed form of that composite key, as an
+`ML_DSA_65_HASH256` key is of an `ML_DSA_65` key, and follows the same rules:
+
+- The identity holds the 32 byte SHA-256 of the 2,001 byte public key, with no prefix or tag.
+  Data of another size is refused with `InvalidIdentityPublicKeyDataError` (10511). The private
+  key is the 80 bytes of the composite key.
+- A transition signed with one carries the public key: the signature field is the 2,001 byte key
+  followed by the 3,405 byte signature, 5,406 bytes. Platform checks the size, then the hash of
+  the carried key, then both halves of the signature. Anything else is refused with
+  `InvalidStateTransitionSignatureError` (20002).
+- The signature is made under a context string of its own, the bytes of
+  `ML_DSA_65_ECDSA_P384_HASH256`, as the `ctx` of the composite, so it binds both halves. An
+  identity may hold a key pair in both forms, and a signature made for one is not one of the
+  other. A signer for this key type has to pass that context string.
+- It is not unique to an identity and is registered without a proof of possession; one that
+  carries a signature is refused with `SignatureShouldNotBePresentError` (20008).
+- It is post-quantum and allowed wherever the composite key is, a `MASTER` key included, but not
+  for `ENCRYPTION` or `DECRYPTION` (10540).
+- Its emergency switch is `KeyTypeMlDsa65EcdsaP384Hash256`; those of the full composite key and
+  of `ML_DSA_65_HASH256` do not reach it.
+- A platform address does not take one: an address is a hash of a key already.
+
+Checking one signature costs 505,000 credits, the 500,000 of the composite and one SHA-256 over
+the carried key. Registering the hash stores far less than the full key and checks no proof of
+possession, while every signature carries 2,001 bytes more, so it suits a key that seldom signs.
+
+The wallets derive a key of this type from the recovery phrase, in a branch of its own (`14'`), so
+it is never the key pair of an `ML_DSA_65_ECDSA_P384` key. A new identity still registers the full
+composite key as its master key: that key is unique, so nobody else can register it. Anyone may
+register the hash of a key, so an identity found by a hash is taken for the wallet's only when the
+recovery phrase gives every key that can sign for it.
 
 An `ML_DSA_44` key is the smaller parameter set of the same scheme as `ML_DSA_65`: ML-DSA-44
 of FIPS 204, at security category 2 where ML-DSA-65 is at category 3. Its public key is 1,312
@@ -339,8 +379,8 @@ other, so a seed used for both types does not let a signature move between them.
 derives the two under different branches of the hardened tree in any case (`12'` and `5'`).
 
 It follows the rules of `ML_DSA_65`: active from protocol version 16, allowed for every purpose
-and security level a key that signs may have, a `MASTER` key and a `VOTING` key included, and
-refused for `ENCRYPTION` and `DECRYPTION` (10540). Key data of another size is refused with
+a key that signs may have, a `VOTING` key included, at every security level but `MASTER`
+(10543), and refused for `ENCRYPTION` and `DECRYPTION` (10540). Key data of another size is refused with
 `InvalidIdentityPublicKeyDataError` (10511). Like the other keys that sign, it is unique to an
 identity, is found by `RIPEMD160(SHA256(pubkey))`, and is added with a proof of possession; one
 that does not verify is refused with `BasicMLDSA44Error` (20023). Checking one signature costs
@@ -363,8 +403,9 @@ SDK without naming a key, for one, takes the first matching key by key id, whate
 The selectors that follow the order, and the wallet's choice of a credit and of a token key,
 put the keys of a type an emergency switch stops after every other key, so while a type is
 paused or off an identity that also holds a key of another type signs with that one. They
-learn of a stopped type from the SDK, which reads the switches once a node has refused a
-transition by one, so the first transition signed with a stopped type is still refused; see
+learn of a stopped type from the SDK, which reads the switches once a node has refused the
+broadcast of a transition by one, so the first transition signed with a stopped type is still
+refused; see
 [A client that picks its own signing key](../architecture/emergency-switches.md#a-client-that-picks-its-own-signing-key).
 A selector that does not follow the order does not look at the switches. A caller that needs
 a certain key, or has to avoid one, names the key.
@@ -374,7 +415,8 @@ a certain key, or has to avoid one, names the key.
 From protocol version 16 a key of a classical type, one a quantum computer breaks
 (`ECDSA_SECP256K1`, `BLS12_381`, `ECDSA_HASH160`, `BIP13_SCRIPT_HASH`, `EDDSA_25519_HASH160`
 and `ECDSA_P384`), can no longer be added to an identity, and a new identity cannot be
-registered with one. Keys already registered keep working: they sign and are read as before.
+registered with one, outside the exceptions below. Keys already registered keep working: they
+sign and are read as before.
 Every transition that carries keys in creation is held to the rule: identity create, identity
 create from addresses, identity create from the shielded pool, and identity update. A refused
 key is `ClassicalIdentityPublicKeyNotAllowedError` (10541). It is unpaid in an identity update
@@ -384,18 +426,68 @@ every key structure failure there is.
 
 Three kinds of classical key may still be added:
 
-- a temporary key: an `ECDSA_SECP256K1` or `ECDSA_P384` key with an expiry, which only an
-  `AUTHENTICATION` key below `MASTER` may carry. An identity created from the shielded pool
-  cannot register a key with limits at all, so it cannot register a temporary key either;
-- an `ECDSA_P384` key at the `MEDIUM` security level;
-- an `ECDSA_SECP256K1` key for `ENCRYPTION` or `DECRYPTION`, which DashPay contact requests use
-  for their key exchange until a post-quantum one replaces it.
+- an `ECDSA_SECP256K1` key. It is the key type of every identity registered before protocol
+  version 16, and the move to post-quantum keys is a transition, not a cut: for now such a key
+  may still be added for every purpose and at every security level that protocol version 15
+  took one at, `MASTER` included, with or without an expiry (which no `MASTER` key may carry),
+  to an existing identity and to a new one. An application built for protocol version 15, which
+  registers an `ECDSA_SECP256K1` master key with `ECDSA_SECP256K1` keys below it, therefore
+  still creates identities. DashPay contact requests use one for `ENCRYPTION` and `DECRYPTION`
+  in their key exchange. A later protocol version ends this, so a wallet registers post-quantum
+  keys by default and offers this type after them;
+- a temporary key: an `ECDSA_P384` key above `MEDIUM` with an expiry, which only an
+  `AUTHENTICATION` key below `MASTER` may carry. It expires at most 14 days after the block
+  that adds it and carries a total budget of at most 10 Dash
+  ([Temporary classical keys](../data-model/key-limits.md#temporary-classical-keys)): without
+  a budget, or with a larger one, it is refused with `TemporaryIdentityPublicKeyBudgetError`
+  (10542), and with a later expiry with `TemporaryIdentityPublicKeyLimitExceededError` (40223).
+  An identity created from the shielded pool cannot register a key with limits at all, so it
+  cannot register a temporary key either. An `ECDSA_SECP256K1` key with an expiry is not a
+  temporary key, since it may be added without one, and neither bound holds it;
+- an `ECDSA_P384` key at the `MEDIUM` security level.
 
-A new identity's master key is therefore an `ML_DSA_65`, `SLH_DSA_SHA2_128S`,
-`ML_DSA_65_HASH256`, `ML_DSA_65_ECDSA_P384` or `ML_DSA_44` key. Its transfer keys are post-quantum too, so a withdrawal names its output
-script: one without takes its address from an `ECDSA_HASH160` or `BIP13_SCRIPT_HASH` transfer
-key, which a new identity cannot have. Keys the system writes are not in a transition and are
-not held to the rule: the keys of masternode identities follow Core's masternode list.
+The transfer keys of a new identity are post-quantum or `ECDSA_SECP256K1` keys, so a withdrawal
+names its output script: one without takes its address from an `ECDSA_HASH160` or
+`BIP13_SCRIPT_HASH` transfer key, which a new identity cannot have. The system writes
+[masternode identity keys](../architecture/masternode-identities.md) from Core's masternode
+list, outside identity creation transitions. From protocol version 16 it writes a masternode
+payout to a script as a `BIP13_SCRIPT_HASH` TRANSFER key.
+
+### Which key types a new master key may have
+
+A master key can replace every key of its identity, itself included, so from protocol version 16
+a post-quantum key added at `MASTER` is held to more than the others. It must be of a type that
+holds even if the lattice problem ML-DSA rests on is broken:
+
+- `ML_DSA_65_ECDSA_P384`, which falls only when both of its halves do. The wallets and the SDKs
+  register this type;
+- `ML_DSA_65_ECDSA_P384_HASH256`, the hash of such a key;
+- `SLH_DSA_SHA2_128S`, which rests on its hash function alone.
+
+One classical type is taken as well, for the transition: `ECDSA_SECP256K1`, the master key type
+the wallets registered before protocol version 16 and the one older applications still register.
+(Before 16 the protocol took a master key of any key type; this is the wallets' choice, not a
+rule of those versions.) A quantum computer breaks such a key, so a wallet does not register one
+on a new identity, and a later protocol version stops taking it.
+
+A key of another post-quantum type that signs, `ML_DSA_65`, `ML_DSA_65_HASH256` or `ML_DSA_44`,
+is refused at `MASTER` with `IdentityPublicKeyTypeNotAllowedForMasterError` (10543) and may still
+be added at every other security level. Those types are new with protocol version 16, so nothing
+built before depends on one as a master key. A key of another classical type at `MASTER` keeps
+its own error (10541), and a key to encrypt to is refused for its purpose (10540). The refusal is charged as that of a
+classical key is: not at all in an identity update and in an identity create from the shielded
+pool, and to the asset lock or the input addresses in the other two kinds of identity create.
+
+The rule is about keys being added, in the same four transitions. A master key already on an
+identity keeps working, whatever its type: it signs, and it can sign the update that replaces it
+with one of an allowed type. A development network may hold identities registered with an
+`ML_DSA_65`, `ML_DSA_65_HASH256` or `ML_DSA_44` master key before the rule existed. A search from
+the recovery phrase does not look for those types, so it does not find such an identity. Replacing
+the master key does not change that: the search asks by the key with id 0, and the replacement has
+another id.
+
+A wallet asks `IdentityPublicKeyInCreation::key_type_may_be_added` whether a type may be added at
+a security level, and does not keep a list of its own.
 
 ### Unique vs Non-Unique Keys
 
@@ -407,8 +499,8 @@ This distinction is critical for understanding how keys are stored and enforced:
   registers an ECDSA key, identity B cannot register the same key bytes.
 
 - **Non-unique key types** (ECDSA_HASH160, BIP13_SCRIPT_HASH, EDDSA_25519_HASH160,
-  ML_DSA_65_HASH256):
-  Only a hash is stored, of 20 bytes, or of 32 for ML_DSA_65_HASH256. Multiple identities can share the same hash. This
+  ML_DSA_65_HASH256, ML_DSA_65_ECDSA_P384_HASH256):
+  Only a hash is stored, of 20 bytes, or of 32 for the two HASH256 types. Multiple identities can share the same hash. This
   makes sense for address-based key types where the same Dash address might legitimately
   be associated with multiple identities (e.g., through asset lock transactions).
   `ML_KEM_768`, `ML_KEM_1024` and `ML_KEM_768_ECDH_P384` are non-unique too, for another
@@ -572,6 +664,12 @@ the hash already exists in either table.
 The **non-unique** table uses a nested structure: each key hash has a subtree containing
 identity IDs as keys. This allows multiple identities to share the same key hash.
 
+It also finds a [masternode identity](../architecture/masternode-identities.md) by a key. From
+protocol version 16 an owner or operator identity is listed under the hashes of its `OWNER` and
+`TRANSFER` keys from its creation, and the first block of that version adds the missing entries of
+the masternodes then in the list. Before, such an identity was listed only under the keys it got
+later. A hash an identity holds as a unique key is left out, since a hash is never in both tables.
+
 ### Key Hash Computation
 
 All key types are hashed to 20 bytes for storage in the hash tables:
@@ -592,6 +690,9 @@ All key types are hashed to 20 bytes for storage in the hash tables:
   `SHA256(pubkey)`. This is not the hash the `ML_DSA_65` key of the same key pair is found
   by, so the full key in the unique table and its hash in the non-unique table never share
   an entry, and neither can keep the other from being registered.
+- **ML_DSA_65_ECDSA_P384_HASH256** (32 bytes): `RIPEMD160(SHA256(data))`, where the data is
+  already `SHA256(pubkey)`, in the same way and apart from the hash of the
+  `ML_DSA_65_ECDSA_P384` key.
 
 From protocol version 16, registering a key whose hash is computed pays for that hash as
 a processing fee, at the SHA-256 + RIPEMD-160 rate of the
@@ -659,10 +760,11 @@ Keys can be re-enabled by clearing the `disabled_at` field:
 
 ### Masternode Keys
 
-Masternode identities have a special rule: all their keys are registered as non-unique,
-regardless of key type. This allows the same BLS key to be used across multiple
-masternode identities (e.g., during key rotation or when the same operator runs
-multiple masternodes).
+[Masternode identity](../architecture/masternode-identities.md) keys are registered as
+non-unique regardless of key type. This allows the same BLS key to be used across multiple
+masternode identities, for example when the same operator runs multiple masternodes.
+From protocol version 16 a masternode payout to a script uses a `BIP13_SCRIPT_HASH`
+TRANSFER key.
 
 ## Signing and Verification
 
@@ -694,6 +796,9 @@ When a state transition is signed:
 - No duplicate key data for unique key types
 - Key count must not exceed `max_public_keys_in_creation` (platform config)
 - Each key's purpose/security level combination must be in the allowed set
+- From protocol version 16 the MASTER key is an `ML_DSA_65_ECDSA_P384`, an
+  `ML_DSA_65_ECDSA_P384_HASH256`, an `SLH_DSA_SHA2_128S` or, for now, an `ECDSA_SECP256K1` key
+  ([Which key types a new master key may have](#which-key-types-a-new-master-key-may-have))
 
 **At key addition (IdentityUpdate):**
 - New key IDs must not conflict with existing keys
@@ -796,12 +901,14 @@ with the identity's balance and revision and those keys.
 | `getIdentity` | V1 | V0: every key |
 | `getIdentityByPublicKeyHash` | V1 | V0: every key |
 | `getIdentityByNonUniquePublicKeyHash` | V2, one proof as V1 | V0 and V1: every key |
-| `getIdentityKeys` | V1: a request for all keys names the key its page starts after | V0: offset, without a proof only |
+| `getIdentityKeys` | V1: a request for all keys names the key its page starts after, and a search by purpose and security level finds keys | V0: offset, without a proof only. A search is refused |
 
 The earlier requests are still accepted at protocol version 16 and still answered
 with every key, because a client sends them until a verified answer shows it a
-network that accepts the new ones, and older clients only know them. A node below
-protocol version 16 refuses the new ones.
+network that accepts the new ones, and older clients only know them. From protocol
+version 16 one such answer of the three identity requests holds up to 1,000 keys, and
+an identity that holds more is refused ([below](#one-answer-holds-1000-keys)). A node
+below protocol version 16 refuses the new ones.
 
 A request selects keys in one of two ways (`IdentityKeySelection`):
 
@@ -829,6 +936,28 @@ is the order of the ids below 128. Past it, 128 is followed by 256, 384 and
   For any other it is the key whose encoded id sorts last.
 - A page of all keys is continued after the *last key of the page*, which the
   answer names (`next_start_after_key_id`), not after its largest id.
+
+**Searching by purpose and security level.** A `SearchKey` request of
+`getIdentityKeys` V1 names kinds of keys and, for each, whether to return its last
+key (`CURRENT_KEY_OF_KIND_REQUEST`) or every key (`ALL_KEYS_OF_KIND_REQUEST`). It is
+answered from the `IdentityTreeKeyReferences` tree, so it reaches the kinds that tree
+holds, and "last" means what it means above. TRANSFER keys are searched for at
+CRITICAL and VOTING keys at HIGH, the only levels they have; another level is
+refused, as is a purpose outside the tree.
+
+A search for the last key of a kind returns at most one key, and says nothing about
+how many the kind has. For a search for every key, `limit`, from 1 to 100 and 100 when
+not set, applies to each kind on its own. A kind answered with fewer keys than the
+limit is answered with all of them, which the proof shows. A kind answered with as many
+may have more: read those in pages of all keys.
+
+A V0 search was answered with no key, whatever keys the identity had, and the proof
+of that verified. The query cannot change, since the clients that sent it verify the
+proof against it, so from protocol version 16 a node refuses a V0 search.
+
+In the Rust SDK `fetch_filtered_identity_keys` with `IdentityKeysFilter::Kinds`
+returns the keys of the named kinds on every network. It has the node search when
+that gives exactly those keys, and otherwise reads every key and chooses from them.
 
 **A disabled key keeps its place.** Disabling a key marks it and leaves it where
 it is, in the key index and as the current bound key of its contract. The last
@@ -860,8 +989,10 @@ answering at the block it has reached, so a key can change between two pages.
 Only pages of one block are known to be one set of keys, and the height in each
 answer's signed metadata tells which block a page is of. The identity's revision
 does not tell: an identity update raises it, but a change of a key's limits does
-not, and neither do the keys the network gives a masternode identity. A caller
-that pages itself compares the heights and starts over when they differ.
+not. Updates to [masternode identity keys](../architecture/masternode-identities.md),
+including the `BIP13_SCRIPT_HASH` TRANSFER key for a script payout from protocol
+version 16, also leave the revision unchanged. A caller that pages itself compares
+the heights and starts over when they differ.
 
 **In the Rust SDK:**
 
@@ -897,8 +1028,9 @@ version 16, and the identity is read whole before that. To decide whether to
 read in pages, `Identity::fetch` consults the version gate at two points:
 
 - **Before the read**, when no verified answer has shown the SDK a version yet.
-- **After a read in one answer that was refused for its size**, by the SDK's
-  receive limit or by an endpoint on the way. Such an answer shows the SDK
+- **After a read in one answer that was refused for its size**: by the node,
+  because the identity holds more keys than one answer does, by the SDK's
+  receive limit, or by an endpoint on the way. Such an answer shows the SDK
   nothing, though the network may serve pages by then. When it does, the
   identity is read in pages. That keeps an identity readable for an SDK that was
   running when the network moved to protocol version 16.
@@ -926,15 +1058,15 @@ Three limits apply to an identity read whole in pages:
   identity that fits neither way is refused, with the error of the read in one
   answer, and its pages are then read by hand.
 - **A budget of keys.** `Identity::fetch` returns an identity of up to
-  `WHOLE_IDENTITY_MAX_KEYS` keys (15,000, as many as a node reads for a whole
-  identity it answers without a proof) and refuses one that holds more, instead of
-  cutting it. Code that needs one key of someone else's identity should ask for
-  that key. This is a limit of the SDK on what it returns, new with this release
-  and on every network: a node's proved answer to the earlier request holds every
-  key, and before the limit the SDK returned an identity of more keys when the
-  answer fit the receive limit. In pages the read stops when the budget is passed;
-  in one answer the answer is received and verified before its keys can be
-  counted. `fetch_whole_identity_within` takes a higher budget.
+  `WHOLE_IDENTITY_MAX_KEYS` keys (1,000, as many as one answer of a node holds) and
+  refuses one that holds more, instead of cutting it. Code that needs one key of
+  someone else's identity should ask for that key. This is a limit of the SDK on
+  what it returns, new with this release and on every network. In pages the read
+  stops when the budget is passed; in one answer the answer is received and
+  verified before its keys can be counted. `fetch_whole_identity_within` takes a
+  higher budget. The SDK and the wallet read identities for their own work, such as a
+  contact sync, a top-up or a search from a seed, with `fetch_large_identity`, which
+  returns up to 15,000 keys.
 - **One proof needs one answer.** One proof holds a whole identity only when one
   answer holds every key. So `fetch_with_metadata_and_proof` sends the earlier
   request, answered with every key, on every network, as it did before pages
@@ -948,9 +1080,28 @@ all keys. An earlier request, for a whole identity or for every key in one answe
 is refused for them before it is sent, since no answer to it could be read as
 either. So is a request that asks for no proof.
 
-**Older clients.** A client that only knows the earlier requests is answered as
-before, at every protocol version: the whole identity, which it cannot read when
-it is larger than its receive limit.
+**Older clients.** A client that only knows the earlier requests is answered with the
+whole identity, at every protocol version. From protocol version 16 that holds for an
+identity of up to 1,000 keys.
+
+#### One answer holds 1,000 keys
+
+An identity may hold any number of keys. One answer holds at most
+`max_whole_identity_keys` of them (1,000, from protocol version 16), and the other
+limits on one answer follow from that, so a client can read every answer a node gives:
+
+| Limit of one answer | Value |
+|---|---|
+| Keys a node answers `getIdentity` V0, `getIdentityByPublicKeyHash` V0 and `getIdentityByNonUniquePublicKeyHash` V0 and V1 with, proved or not | 1,000. An identity of more is refused, not cut |
+| Decode budget of an `Identity` | 1,000 times the 4,096 bytes of one key |
+| Keys `Identity::fetch` returns (`WHOLE_IDENTITY_MAX_KEYS`) | 1,000, on every network |
+| Receive limit | gRPC's default of 4 MiB, which holds 1,000 of the largest keys with their proof |
+
+The refusal is `INVALID_ARGUMENT`. Its message starts with
+`whole identity too large for one answer: `, which clients recognize it by
+(`WHOLE_IDENTITY_TOO_LARGE` in `dapi-grpc`), and names the requests that select keys.
+Before protocol version 16, which does not serve those, no identity is refused for its
+keys: an answer without a proof holds the first 15,000 and a proved one every key.
 
 ## Design Rationale
 

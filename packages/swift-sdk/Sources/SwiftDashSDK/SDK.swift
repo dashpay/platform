@@ -118,11 +118,11 @@ public final class SDK: @unchecked Sendable {
     return "http://127.0.0.1:2443"
   }
 
-  /// Optional caller-provided base URL for the trusted-context-provider's
-  /// quorum lookups. Read from UserDefaults key `platformQuorumURL`.
-  /// Required to connect to devnets (no built-in default exists on the
-  /// Rust side); also usable to override mainnet/testnet for staging
-  /// shards. Returns nil when unset/empty.
+  /// Base URL for the trusted-context-provider's quorum lookups when the
+  /// initializer is given no `quorumURL`. Read from UserDefaults key
+  /// `platformQuorumURL`. A devnet needs one of the two (no built-in
+  /// default exists on the Rust side); mainnet/testnet use it only under
+  /// `useDockerSetup`. Returns nil when unset/empty.
   private static var platformQuorumURL: String? {
     guard
       let value = UserDefaults.standard.string(forKey: "platformQuorumURL"),
@@ -187,11 +187,13 @@ public final class SDK: @unchecked Sendable {
       semaphore.signal()
     }
     task.resume()
-    _ = semaphore.wait(timeout: .now() + .seconds(6))
-    guard let data = box.data else {
+    // After a timeout the handler may still be writing the box: only a
+    // signalled wait makes reading it safe.
+    guard semaphore.wait(timeout: .now() + .seconds(6)) == .success else {
       task.cancel()
       return nil
     }
+    guard let data = box.data else { return nil }
 
     struct Envelope: Decodable {
       let success: Bool
@@ -236,6 +238,41 @@ public final class SDK: @unchecked Sendable {
     return active.isEmpty ? nil : active
   }
 
+  /// The quorum service base URL of the devnet called `name`,
+  /// `https://quorums.<name>.networks.dash.org`, as the Rust trusted context
+  /// provider resolves it. Pass it as `quorumURL` to
+  /// `init(network:platformVersion:contextProvider:quorumURL:)` to open that
+  /// devnet. Makes no network request. Bridges
+  /// `dash_sdk_devnet_quorum_base_url`.
+  ///
+  /// - Throws: `SDKError.invalidParameter` for a name Rust refuses, such as
+  ///   an empty one, one with characters other than letters, digits and
+  ///   hyphens, or a reserved network name such as `mainnet`.
+  public static func devnetQuorumBaseURL(name: String) throws -> String {
+    // Rust would read only the part before a NUL, as another devnet's name.
+    guard !name.utf8.contains(0) else {
+      throw SDKError.invalidParameter("Devnet name must not contain a NUL character")
+    }
+    let result = name.withCString { dash_sdk_devnet_quorum_base_url($0) }
+
+    if result.error != nil {
+      defer {
+        dash_sdk_error_free(result.error)
+      }
+      throw SDKError.fromDashSDKError(result.error!.pointee)
+    }
+
+    guard result.data != nil else {
+      throw SDKError.internalError("No devnet quorum URL returned")
+    }
+
+    let cStr = result.data.assumingMemoryBound(to: CChar.self)
+    defer {
+      dash_sdk_string_free(cStr)
+    }
+    return String(cString: cStr)
+  }
+
   /// Synchronously fetch `{quorumBase}/masternodes` and build a
   /// comma-separated DAPI URL list (`https://<ip>:<platformHTTPPort>,…`).
   /// Returns nil on any error (network failure, JSON shape mismatch,
@@ -276,10 +313,22 @@ public final class SDK: @unchecked Sendable {
   ///   ratcheting up as the network reports newer versions, so no
   ///   Swift-side network→version map is needed.
   /// - non-zero — pin the SDK to this exact `PlatformVersion`.
+  ///
+  /// `quorumURL` is the base URL of the quorum service, used instead of the
+  /// UserDefaults key `platformQuorumURL`; `nil` (default) reads that key.
+  /// A devnet needs one of the two: `devnetQuorumBaseURL(name:)` gives the
+  /// URL of a named devnet, and the DAPI addresses are discovered from
+  /// `{quorumURL}/masternodes`. It also applies on regtest, and on mainnet
+  /// and testnet only while the UserDefaults flag `useDockerSetup` is on;
+  /// otherwise those two ignore it and use their own quorum service.
+  ///
+  /// On a devnet this initializer blocks its thread for the masternode
+  /// lookup, up to about 6 seconds, so call it off the main thread.
   public init(
     network: Network,
     platformVersion: UInt32 = 0,
-    contextProvider: ContextProviderKind = .adaptive
+    contextProvider: ContextProviderKind = .adaptive,
+    quorumURL: String? = nil
   ) throws {
     var config = DashSDKConfig()
     config.network = network.ffiValue
@@ -295,8 +344,9 @@ public final class SDK: @unchecked Sendable {
     // versions. A non-zero value is an explicit pin via `with_version`.
     config.platform_version = platformVersion
 
-    // Create the SDK with the selected provider. DAPI / quorum-URL overrides
-    // come from UserDefaults and apply on:
+    // Create the SDK with the selected provider. The DAPI override comes
+    // from UserDefaults, the quorum-URL override from `quorumURL` or, when
+    // that is nil, from UserDefaults. They apply on:
     //
     //   * Regtest unconditionally — the Rust side has no built-in DAPI
     //     defaults for it, so we must supply addresses every time
@@ -304,9 +354,9 @@ public final class SDK: @unchecked Sendable {
     //     available for network: Regtest`, which would stall orphan-
     //     mnemonic recovery if it ran from a non-regtest active state).
     //   * Devnet unconditionally — same reason; additionally needs an
-    //     explicit `quorum_url` because the default quorum endpoint
-    //     `https://quorums.devnet.<name>.networks.dash.org` is template-
-    //     interpolated from a devnet name we don't carry across FFI.
+    //     explicit `quorum_url` because the quorum endpoint depends on the
+    //     devnet's name, which the SDK config does not carry
+    //     (`devnetQuorumBaseURL(name:)` resolves it).
     //   * Mainnet/testnet only when the user opted in via
     //     `useDockerSetup` (existing dashmate-on-localhost flow). When
     //     that toggle is off, the Rust side picks the canonical seed
@@ -324,7 +374,13 @@ public final class SDK: @unchecked Sendable {
     let useOverrideAddresses = network == .regtest
         || network == .devnet
         || UserDefaults.standard.bool(forKey: "useDockerSetup")
-    let overrideQuorumURL: String? = useOverrideAddresses ? Self.platformQuorumURL : nil
+    let overrideQuorumURL: String? = useOverrideAddresses
+        ? quorumURL ?? Self.platformQuorumURL
+        : nil
+    // Rust would read only the part before a NUL, as another URL.
+    if let overrideQuorumURL, overrideQuorumURL.utf8.contains(0) {
+      throw SDKError.invalidParameter("Quorum URL must not contain a NUL character")
+    }
 
     // Resolve the DAPI address list. Two paths:
     //
@@ -507,7 +563,18 @@ public final class SDK: @unchecked Sendable {
 
   /// Load known contracts into the SDK's context provider, which avoids
   /// network calls for these contracts when they're needed. A provider that
-  /// keeps no contracts ignores them.
+  /// keeps no contracts ignores them, and one that holds a newer version of a
+  /// contract keeps that.
+  ///
+  /// `data` is a contract's platform serialization. Rust reads it at this
+  /// SDK's protocol version or, when that version cannot, at the first later
+  /// one that can. Contracts stored on an earlier run therefore load before
+  /// the SDK has learned its network's version. Load them again after
+  /// ``refreshProtocolVersion()``, so they are read as that version reads them.
+  ///
+  /// - Throws: `SDKError.internalError` when a contract cannot be read. The
+  ///   message names each such contract with the reason, and every other
+  ///   contract of the call is loaded all the same.
   public func loadKnownContracts(_ contracts: [(id: String, data: Data)]) throws {
     guard let handle = handle else {
       throw SDKError.invalidState("SDK not initialized")
@@ -732,7 +799,27 @@ public enum SDKError: Error {
   case internalError(String)
   /// The transition may have executed. Reconcile the original operation
   /// before submitting again; the associated diagnostic is not a safe retry verdict.
-  case stateTransitionResultUnconfirmed(String)
+  ///
+  /// `receipt` is the verified receipt rs-sdk-ffi wrote beside the outcome
+  /// (`DashSDKError.refusal_receipt`), read as written, never decided here:
+  /// a quorum-signed block at `blockHeight` holds the exact transition the
+  /// SDK sent, refused with `code`, and `gasUsed` is the fee in credits that
+  /// block's result records for it. It settles nothing: the outcome stays
+  /// unconfirmed, receipt or not, and the original operation still has to be
+  /// reconciled. `nil` when the SDK verified none.
+  ///
+  /// `stateAroundBlock` is the verified state of the transition's keys around
+  /// that receipt's block, which rs-sdk-ffi wrote beside it
+  /// (`DashSDKError.refusal_state_around_block`), read as written: what those
+  /// keys held at the block before (`before`) and at that block (`after`). It
+  /// shows what the block changed in them, the other transitions of that
+  /// block included; it settles nothing either. `nil` when the node sent no
+  /// pair, and always without a receipt.
+  case stateTransitionResultUnconfirmed(
+    String,
+    receipt: VerifiedTransactionReceipt? = nil,
+    stateAroundBlock: RefusalStateAroundBlock? = nil
+  )
   /// The new identity was refused before anything was built, signed or sent:
   /// Platform at the network's protocol version would refuse its keys (and
   /// charge the asset lock or the input addresses for the refusal), or this
@@ -755,11 +842,91 @@ public enum SDKError: Error {
     return consensus
   }
 
+  /// The verified receipt of a refusal Platform charged for in a block, as
+  /// rs-sdk-ffi wrote it beside this error: the receipt of a settled refusal
+  /// on `.consensusRejection` (the same value as `consensusError?.receipt`),
+  /// or the one that came with `.stateTransitionResultUnconfirmed`. It
+  /// settles nothing on its own: on `.stateTransitionResultUnconfirmed` the
+  /// outcome stays unconfirmed, receipt or not, and the original operation
+  /// still has to be reconciled. `nil` for every other case and when the SDK
+  /// verified none.
+  public var refusalReceipt: VerifiedTransactionReceipt? {
+    switch self {
+    case .stateTransitionResultUnconfirmed(_, let receipt, _): return receipt
+    case .consensusRejection(let consensus, _): return consensus.receipt
+    case .invalidParameter, .invalidState, .networkError, .serializationError, .protocolError,
+         .cryptoError, .notFound, .timeout, .notImplemented, .internalError,
+         .identityCreateKeysRefused, .unknown:
+      return nil
+    }
+  }
+
+  /// The verified state of a refused transition's keys around the block of
+  /// `refusalReceipt`, as rs-sdk-ffi wrote it beside this error: on
+  /// `.consensusRejection` (the same value as
+  /// `consensusError?.stateAroundBlock`) or with
+  /// `.stateTransitionResultUnconfirmed`. `before` is what those keys held at
+  /// the block before the receipt's block, `after` what they held at that
+  /// block; the pair shows what the block changed in them, the other
+  /// transitions of that block included, and the cost of the refusal alone is
+  /// `refusalReceipt?.gasUsed`. It settles nothing, as the receipt does not.
+  /// `nil` for every other case and when the node sent no pair.
+  public var refusalStateAroundBlock: RefusalStateAroundBlock? {
+    switch self {
+    case .stateTransitionResultUnconfirmed(_, _, let stateAroundBlock): return stateAroundBlock
+    case .consensusRejection(let consensus, _): return consensus.stateAroundBlock
+    case .invalidParameter, .invalidState, .networkError, .serializationError, .protocolError,
+         .cryptoError, .notFound, .timeout, .notImplemented, .internalError,
+         .identityCreateKeysRefused, .unknown:
+      return nil
+    }
+  }
+
+  /// The `DashSDKErrorCode` of this case, as Rust numbers it, so a host that
+  /// passes errors on (a bridge to another language, a log) can carry a
+  /// number instead of the case: 1 to 9 and 99 for the coarse cases, 11 for
+  /// `.stateTransitionResultUnconfirmed`, 12 for `.identityCreateKeysRefused`.
+  ///
+  /// It is the code of the case, not a record of what Rust sent. The two
+  /// differ for:
+  /// - `.consensusRejection` and `.unknown`, which read `nil` although Rust
+  ///   sent a code: the verdict replaced it, or this enum has no case for it
+  ///   (for example `DriveInternalError`, 10);
+  /// - a case a call site chose after a Rust failure (the fallback of
+  ///   `stateTransitionFailure(_:ffiError:otherwise:)`, or the
+  ///   `.internalError` `init(network:platformVersion:contextProvider:quorumURL:)`
+  ///   throws when the SDK cannot be created), which reads that case's
+  ///   code whatever Rust returned;
+  /// - a case Swift raised itself before Rust was asked
+  ///   (`.invalidState("SDK not initialized")`), which reads the code of its
+  ///   case: the enum does not record whether Rust or Swift built it.
+  public var resultCode: UInt32? {
+    switch self {
+    case .invalidParameter: return 1
+    case .invalidState: return 2
+    case .networkError: return 3
+    case .serializationError: return 4
+    case .protocolError: return 5
+    case .cryptoError: return 6
+    case .notFound: return 7
+    case .timeout: return 8
+    case .notImplemented: return 9
+    case .internalError: return 99
+    case .stateTransitionResultUnconfirmed: return StateTransitionResultUnconfirmed.rawValue
+    case .identityCreateKeysRefused: return IdentityCreateKeysRefused.rawValue
+    case .consensusRejection, .unknown: return nil
+    }
+  }
+
   public static func fromDashSDKError(_ error: DashSDKError) -> SDKError {
     let message = error.message != nil ? String(cString: error.message!) : "Unknown error"
 
     if error.code == StateTransitionResultUnconfirmed {
-      return .stateTransitionResultUnconfirmed(message)
+      // A receipt beside it stays beside it: the outcome is still unconfirmed.
+      return .stateTransitionResultUnconfirmed(
+        message, receipt: VerifiedTransactionReceipt(refusalReceipt: error.refusal_receipt),
+        stateAroundBlock: RefusalStateAroundBlock(
+          refusalStateAroundBlock: error.refusal_state_around_block))
     }
     if error.code == IdentityCreateKeysRefused {
       return .identityCreateKeysRefused(message)
@@ -800,7 +967,8 @@ public enum SDKError: Error {
 
   /// The error to throw under `message` when an FFI call that signs,
   /// broadcasts or waits for a state transition fails: an unconfirmed result
-  /// retains its submission status; a new identity's keys refused before
+  /// retains its submission status, with the receipt that came beside it
+  /// (which settles nothing); a new identity's keys refused before
   /// sending stay `.identityCreateKeysRefused`; `.consensusRejection` when `ffiError`
   /// carries Platform's definitive verdict, otherwise
   /// `fallback(message)`, the case the call site threw before the verdict
@@ -811,7 +979,10 @@ public enum SDKError: Error {
     otherwise fallback: (String) -> SDKError = SDKError.internalError
   ) -> SDKError {
     if let ffiError, ffiError.code == StateTransitionResultUnconfirmed {
-      return .stateTransitionResultUnconfirmed(message)
+      return .stateTransitionResultUnconfirmed(
+        message, receipt: VerifiedTransactionReceipt(refusalReceipt: ffiError.refusal_receipt),
+        stateAroundBlock: RefusalStateAroundBlock(
+          refusalStateAroundBlock: ffiError.refusal_state_around_block))
     }
     if let ffiError, ffiError.code == IdentityCreateKeysRefused {
       return .identityCreateKeysRefused(message)
@@ -846,7 +1017,7 @@ extension SDKError: LocalizedError {
       return "Feature Not Implemented: \(message)"
     case .internalError(let message):
       return "Internal Error: \(message)"
-    case .stateTransitionResultUnconfirmed(let message):
+    case .stateTransitionResultUnconfirmed(let message, _, _):
       return "Submission result is unconfirmed. Check history and reconcile the original operation before submitting again. \(message)"
     case .identityCreateKeysRefused(let message):
       return "Identity keys refused before sending (nothing was paid): \(message)"
@@ -867,7 +1038,10 @@ public class Identities {
     self.sdk = sdk
   }
 
-  /// Get a single identity balance
+  /// Get a single identity balance, in credits.
+  ///
+  /// Throws `SDKError.notFound` when Platform proves that no identity has
+  /// this id. Any other error says nothing about whether it exists.
   public func getBalance(id: Data) throws -> UInt64 {
     guard let sdk = sdk, let handle = sdk.handle else {
       throw SDKError.invalidState("SDK not initialized")
@@ -894,8 +1068,9 @@ public class Identities {
       throw SDKError.fromDashSDKError(error)
     }
 
+    // A null string with no error is how the FFI answers a proved absence.
     guard result.data != nil else {
-      throw SDKError.internalError("No balance data returned")
+      throw SDKError.notFound("No identity with this id exists on Platform")
     }
 
     // `dash_sdk_identity_fetch_balance` returns the balance as a

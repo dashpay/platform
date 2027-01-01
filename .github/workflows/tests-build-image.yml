@@ -18,11 +18,23 @@ on:
         description: Additional build arguments to pass to Docker build
         default: ""
 
+# A fetch that stalls for a minute fails, and actions/checkout tries again. Git
+# otherwise waits until the time limit of the job.
+env:
+  GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+  GIT_HTTP_LOW_SPEED_TIME: "60"
+
 jobs:
   build-image:
     name: Build ${{ inputs.name }} image
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # A single-use VM with its own Docker (dashpay/dash-ci-pool), so the build
+    # does not wait for one of the organization's GitHub-hosted slots. Forks
+    # get no cache secrets, so their runs never start this job. The pool is
+    # shared by the organization: if it is down or full, set the repository
+    # variable CI_IMAGE_RUNNER to ubuntu-24.04, cancel the run and run it again.
+    runs-on: ${{ vars.CI_IMAGE_RUNNER || 'dash-x64-build' }}
+    # The pool's hosts are slower than GitHub-hosted runners, some by far.
+    timeout-minutes: 60
     # The only job of the Tests workflow that pushes the CI images.
     permissions:
       contents: read
@@ -30,8 +42,6 @@ jobs:
     steps:
       - name: Check out repo
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
       - name: Login to GHCR
         id: registry
@@ -45,10 +55,15 @@ jobs:
           target: ${{ inputs.target }}
           platform: linux/amd64
           push_tags: true
-          build_args: ${{ inputs.build_args }}
+          build_args: |
+            CARGO_PROFILE_DEV_DEBUG=0
+            ${{ inputs.build_args }}
           cache_region: ${{ vars.CACHE_REGION }}
           cache_bucket: ${{ vars.CACHE_S3_BUCKET }}
           cache_endpoint: ${{ vars.CACHE_S3_ENDPOINT }}
           cache_access_key_id: ${{ secrets.CACHE_KEY_ID }}
           cache_secret_access_key: ${{ secrets.CACHE_SECRET_KEY }}
-          cache_to_name: ${{ github.event_name == 'push' && 'true' || 'false' }}
+          # The nightly run saves the layers every other run starts from. A pull
+          # request took longer to upload its own than it saved by reusing them.
+          save_layer_cache: ${{ github.event_name == 'schedule' }}
+          cache_to_name: ${{ github.event_name == 'schedule' }}

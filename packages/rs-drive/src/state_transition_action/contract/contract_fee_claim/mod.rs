@@ -3,7 +3,9 @@ pub mod transformer;
 /// v0
 pub mod v0;
 
-use crate::state_transition_action::contract::contract_fee_claim::v0::ContractFeeClaimTransitionActionV0;
+use crate::state_transition_action::contract::contract_fee_claim::v0::{
+    ContractFeeClaimTransitionActionV0, ContractFeeShareClaimSettlement,
+};
 use derive_more::From;
 use dpp::block::epoch::EpochIndex;
 use dpp::data_contract::document_type::action_fees::{ContractFeePot, ContractFeePotLastClaim};
@@ -79,6 +81,14 @@ impl ContractFeeClaimTransitionAction {
     pub fn settled_action_counts(&self) -> &[Identifier] {
         match self {
             ContractFeeClaimTransitionAction::V0(action) => &action.settled_action_counts,
+        }
+    }
+
+    /// What the claim leaves of the claimant's holding, when it is the claim of a holding of
+    /// the contract's fee shares; `None` for every other claim
+    pub fn fee_share_settlement(&self) -> Option<ContractFeeShareClaimSettlement> {
+        match self {
+            ContractFeeClaimTransitionAction::V0(action) => action.fee_share_settlement,
         }
     }
 

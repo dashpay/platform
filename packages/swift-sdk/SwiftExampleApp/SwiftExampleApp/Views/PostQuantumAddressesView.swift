@@ -6,9 +6,9 @@
 //
 // Everything shown comes from the `ManagedPlatformAddressWallet` P2PQKH
 // calls. Rust decides which addresses exist, which one to receive at and how
-// many are missing; this view renders that and passes on the two requests:
-// derive the missing addresses (reads the mnemonic) and ask Platform what
-// the listed ones hold.
+// many are missing; this view renders that and passes on the three requests:
+// search for every address that holds credits, derive the missing addresses
+// (both read the mnemonic) and ask Platform what the listed ones hold.
 
 import SwiftUI
 import SwiftDashSDK
@@ -49,6 +49,10 @@ struct PostQuantumAddressesView: View {
             List {
                 receiveSection
                 balanceSection
+                PostQuantumAddressSearchSection(
+                    coordinator: walletManager.p2pqkhDiscoveryCoordinator,
+                    walletId: wallet.walletId,
+                    onChange: { Task { await load() } })
                 deriveSection
                 addressesSection
             }
@@ -98,7 +102,8 @@ struct PostQuantumAddressesView: View {
         } footer: {
             Text(
                 "Platform has these addresses from protocol version 16. Credits cannot arrive at one before that. "
-                + "This app cannot spend from them yet.")
+                + "Their credits are spent with the account's others: by Transfer, Withdraw and Send, "
+                + "identity registration and top-up, and shielding.")
         }
     }
 
@@ -156,7 +161,9 @@ struct PostQuantumAddressesView: View {
         } header: {
             Text("Derivation")
         } footer: {
-            Text("Deriving reads this wallet's recovery phrase from the Keychain.")
+            Text(
+                "Adds the addresses the wallet lacks now, without looking for credits. "
+                    + "Deriving reads this wallet's recovery phrase from the Keychain.")
         }
     }
 
@@ -308,5 +315,57 @@ struct PostQuantumAddressesView: View {
             actionError = error.localizedDescription
         }
         await load()
+    }
+}
+
+/// How the last search for the wallet's addresses ended, and a button to
+/// search again. A view of its own to observe the coordinator.
+private struct PostQuantumAddressSearchSection: View {
+    @ObservedObject var coordinator: P2pqkhDiscoveryCoordinator
+    let walletId: Data
+    let onChange: () -> Void
+
+    private typealias SearchState = P2pqkhDiscoveryCoordinator.State
+
+    private var state: SearchState? { coordinator.states[walletId] }
+
+    var body: some View {
+        Section {
+            LabeledContent("Last search", value: SearchState.summary(state))
+                .accessibilityIdentifier("pqAddresses.search.status")
+            if let hint = SearchState.hint(state) {
+                Label(hint, systemImage: "exclamationmark.triangle")
+                    .font(.caption)
+                    .foregroundColor(.orange)
+                    .accessibilityIdentifier("pqAddresses.search.hint")
+            }
+            if let note = SearchState.note(state) {
+                Text(note)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .accessibilityIdentifier("pqAddresses.search.note")
+            }
+            Button {
+                coordinator.startSearch(walletId: walletId)
+            } label: {
+                HStack {
+                    if state == .searching {
+                        ProgressView()
+                    } else {
+                        Image(systemName: "magnifyingglass")
+                    }
+                    Text("Find All Addresses")
+                }
+            }
+            .disabled(state == .searching)
+            .accessibilityIdentifier("pqAddresses.search.button")
+        } header: {
+            Text("Search")
+        } footer: {
+            Text(
+                "Derives and syncs until no further used address is found. The app does this by itself "
+                    + "after it starts and after a wallet is restored.")
+        }
+        .onChange(of: state) { _, _ in onChange() }
     }
 }

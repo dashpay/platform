@@ -2,6 +2,7 @@
 
 use std::ffi::CStr;
 use std::os::raw::c_char;
+use std::ptr;
 
 use dash_sdk::platform::tokens::transitions::TransferResult;
 use rs_sdk_ffi::{SignerHandle, VTableSigner};
@@ -12,7 +13,9 @@ use crate::error::*;
 use crate::handle::*;
 use crate::runtime::block_on_worker;
 use crate::types::read_identifier;
+use crate::wait_result::{guarded_write, keep, WritePanic, WRITE_PANIC_GUIDANCE};
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
+use rs_sdk_ffi::wait_result::WaitEvidence;
 
 /// Transfer tokens from `identity_id` to `recipient_id`.
 ///
@@ -40,6 +43,94 @@ pub unsafe extern "C" fn platform_wallet_token_transfer(
     _signing_key_id: u32,
     signer_handle: *mut SignerHandle,
     out_balances_json: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        "platform_wallet_token_transfer",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            token_transfer(
+                wallet_handle,
+                identity_id,
+                token_contract_id,
+                token_position,
+                recipient_id,
+                amount,
+                public_note,
+                _signing_key_id,
+                signer_handle,
+                out_balances_json,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_wallet_token_transfer`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_token_transfer_with_wait_result(
+    wallet_handle: Handle,
+    identity_id: *const u8,
+    token_contract_id: *const u8,
+    token_position: u16,
+    recipient_id: *const u8,
+    amount: u64,
+    public_note: *const c_char,
+    _signing_key_id: u32,
+    signer_handle: *mut SignerHandle,
+    out_balances_json: *mut *mut c_char,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        "platform_wallet_token_transfer",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            token_transfer(
+                wallet_handle,
+                identity_id,
+                token_contract_id,
+                token_position,
+                recipient_id,
+                amount,
+                public_note,
+                _signing_key_id,
+                signer_handle,
+                out_balances_json,
+                evidence,
+            )
+        },
+    )
+}
+
+/// Body of
+/// [`platform_wallet_token_transfer`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`.
+///
+/// # Safety
+/// The contract of the exports that call it.
+#[allow(clippy::too_many_arguments)]
+unsafe fn token_transfer(
+    wallet_handle: Handle,
+    identity_id: *const u8,
+    token_contract_id: *const u8,
+    token_position: u16,
+    recipient_id: *const u8,
+    amount: u64,
+    public_note: *const c_char,
+    _signing_key_id: u32,
+    signer_handle: *mut SignerHandle,
+    out_balances_json: *mut *mut c_char,
+    evidence: &mut WaitEvidence,
 ) -> PlatformWalletFFIResult {
     check_ptr!(signer_handle);
     check_ptr!(out_balances_json);
@@ -82,7 +173,7 @@ pub unsafe extern "C" fn platform_wallet_token_transfer(
         })
     });
     let result = unwrap_option_or_return!(option);
-    let transfer_result = unwrap_result_or_return!(result);
+    let transfer_result = keep(evidence, unwrap_result_or_return!(result));
 
     // Map the proof-verified outcome to the balances JSON. Only the
     // standard (non-history, non-group) transfer carries identity

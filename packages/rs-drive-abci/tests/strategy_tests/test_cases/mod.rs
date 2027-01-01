@@ -7,10 +7,12 @@ mod core_height_increase;
 mod core_update_tests;
 mod credit_pool_backfill_tests;
 mod data_contract_history_tests;
+mod fee_shares_tests;
 mod identity_and_document_tests;
 mod identity_create_proposal_tests;
 mod identity_transfer_tests;
 mod process_proposal_collision_tests;
+mod protocol_16_masternode_payout_upgrade_tests;
 mod protocol_16_upgrade_tests;
 mod required_since_update_tests;
 // TODO: re-enable once OperationType shielded variants are implemented
@@ -22,3 +24,4 @@ mod upgrade_fork_tests;
 mod vote_extension_round_tests;
 mod voting_tests;
 mod withdrawal_tests;
+mod witness_differential;

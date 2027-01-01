@@ -151,6 +151,60 @@ extension PlatformWalletManager {
         onAssetLockBuilt: AssetLockBuiltHandler? = nil,
         maxFeeDuffs: UInt64? = nil
     ) async throws {
+        try await shieldedFundFromAssetLock(
+            walletId: walletId, fundingAccountIndex: fundingAccountIndex, amountDuffs: amountDuffs,
+            recipients: recipients, surplusOutput: surplusOutput,
+            onAssetLockBuilt: onAssetLockBuilt, maxFeeDuffs: maxFeeDuffs, waitEvidence: .discard
+        )
+    }
+
+    /// ``shieldedFundFromAssetLock(walletId:fundingAccountIndex:amountDuffs:recipients:surplusOutput:onAssetLockBuilt:maxFeeDuffs:)``
+    /// with the evidence of its waits (``WalletWriteEvidence``), or why the
+    /// call handed out none (``WalletWriteEvidenceError``): returning at all
+    /// means the funding succeeded. Refuses, fails and succeeds exactly as
+    /// the plain call does, and like it is not admitted as a native
+    /// operation of the manager (#6003).
+    ///
+    /// After an error, read its payment class
+    /// (`PlatformWalletError.payment`): under `.lockHeld` the asset lock
+    /// exists and the funding goes on only by resuming it
+    /// (``shieldedResumeFundFromAssetLock(walletId:outPointTxid:outPointVout:recipients:surplusOutput:)``);
+    /// do not fund again.
+    ///
+    /// Its one step, ``WalletWriteStep/shieldFromAssetLock``, holds what the
+    /// wait established: the state the transition affects (the lock,
+    /// consumed), which alone does not prove that this transition executed.
+    /// A verified receipt of its success, when the node sent one, does: the
+    /// step's ``WaitEvidence/executionProved`` says which. When the
+    /// transition was submitted again with a ChainLock proof, it holds the
+    /// wait of that submission.
+    public func shieldedFundFromAssetLockWithWaitResult(
+        walletId: Data,
+        fundingAccountIndex: UInt32,
+        amountDuffs: UInt64,
+        recipients: [ShieldedFundFromAssetLockRecipient],
+        surplusOutput: Data? = nil,
+        onAssetLockBuilt: AssetLockBuiltHandler? = nil,
+        maxFeeDuffs: UInt64? = nil
+    ) async throws -> Result<WalletWriteEvidence, WalletWriteEvidenceError> {
+        try await shieldedFundFromAssetLock(
+            walletId: walletId, fundingAccountIndex: fundingAccountIndex, amountDuffs: amountDuffs,
+            recipients: recipients, surplusOutput: surplusOutput,
+            onAssetLockBuilt: onAssetLockBuilt, maxFeeDuffs: maxFeeDuffs,
+            waitEvidence: .keepWalletWrite
+        )
+    }
+
+    private func shieldedFundFromAssetLock<Evidence>(
+        walletId: Data,
+        fundingAccountIndex: UInt32,
+        amountDuffs: UInt64,
+        recipients: [ShieldedFundFromAssetLockRecipient],
+        surplusOutput: Data?,
+        onAssetLockBuilt: AssetLockBuiltHandler?,
+        maxFeeDuffs: UInt64?,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> Evidence {
         try shieldedFundFromAssetLockPreflight(
             walletId: walletId,
             recipients: recipients
@@ -167,8 +221,8 @@ extension PlatformWalletManager {
         // the vtable callback.
         let coreSigner = MnemonicResolver()
 
-        try await Task.detached(priority: .userInitiated) {
-            try walletId.withUnsafeBytes { widRaw in
+        return try await Task.detached(priority: .userInitiated) { () -> Evidence in
+            return try walletId.withUnsafeBytes { widRaw -> Evidence in
                 guard
                     let widPtr = widRaw.baseAddress?.assumingMemoryBound(to: UInt8.self)
                 else {
@@ -176,7 +230,7 @@ extension PlatformWalletManager {
                         "walletId baseAddress is nil"
                     )
                 }
-                try recipientRaw43.withUnsafeBytes { recipientRaw in
+                return try recipientRaw43.withUnsafeBytes { recipientRaw -> Evidence in
                     guard
                         let recipientPtr = recipientRaw.baseAddress?
                             .assumingMemoryBound(to: UInt8.self)
@@ -185,26 +239,29 @@ extension PlatformWalletManager {
                             "recipient baseAddress is nil"
                         )
                     }
-                    try Self.withOptionalSurplusOutput(surplusOutput) { surplusPtr, surplusLen in
-                        let result = withExtendedLifetime(coreSigner) {
-                            withAssetLockBuiltCallback(onAssetLockBuilt) { builtFn, builtContext in
-                                platform_wallet_manager_shielded_fund_from_asset_lock(
-                                    handle,
-                                    widPtr,
-                                    fundingAccountIndex,
-                                    amountDuffs,
-                                    // UInt64.max sets no fee ceiling.
-                                    maxFeeDuffs ?? .max,
-                                    recipientPtr,
-                                    surplusPtr,
-                                    surplusLen,
-                                    coreSigner.handle,
-                                    builtFn,
-                                    builtContext
-                                )
+                    return try Self.withOptionalSurplusOutput(surplusOutput) {
+                        surplusPtr, surplusLen -> Evidence in
+                        return try waitEvidence.walletCall({ waitResultOut in
+                            withExtendedLifetime(coreSigner) {
+                                withAssetLockBuiltCallback(onAssetLockBuilt) { builtFn, builtContext in
+                                    platform_wallet_manager_shielded_fund_from_asset_lock_with_wait_result(
+                                        handle,
+                                        widPtr,
+                                        fundingAccountIndex,
+                                        amountDuffs,
+                                        // UInt64.max sets no fee ceiling.
+                                        maxFeeDuffs ?? .max,
+                                        recipientPtr,
+                                        surplusPtr,
+                                        surplusLen,
+                                        coreSigner.handle,
+                                        builtFn,
+                                        builtContext,
+                                        waitResultOut
+                                    )
+                                }
                             }
-                        }
-                        try result.check()
+                        }, value: {}).evidence
                     }
                 }
             }
@@ -245,6 +302,51 @@ extension PlatformWalletManager {
         recipients: [ShieldedFundFromAssetLockRecipient],
         onAssetLockBuilt: AssetLockBuiltHandler? = nil
     ) async throws {
+        try await shieldedFundFromCoinJoinDrain(
+            walletId: walletId, coinJoinAccountIndex: coinJoinAccountIndex, recipients: recipients,
+            onAssetLockBuilt: onAssetLockBuilt, waitEvidence: .discard
+        )
+    }
+
+    /// ``shieldedFundFromCoinJoinDrain(walletId:coinJoinAccountIndex:recipients:onAssetLockBuilt:)``
+    /// with the evidence of its waits (``WalletWriteEvidence``), or why the
+    /// call handed out none (``WalletWriteEvidenceError``): returning at all
+    /// means the funding succeeded. Refuses, fails and succeeds exactly as
+    /// the plain call does, and like it is not admitted as a native
+    /// operation of the manager (#6003).
+    ///
+    /// After an error, read its payment class
+    /// (`PlatformWalletError.payment`): under `.lockHeld` the asset lock
+    /// exists and the funding goes on only by resuming it
+    /// (``shieldedResumeFundFromAssetLock(walletId:outPointTxid:outPointVout:recipients:surplusOutput:)``);
+    /// do not fund again.
+    ///
+    /// Its one step, ``WalletWriteStep/shieldFromAssetLock``, holds what the
+    /// wait established: the state the transition affects (the lock,
+    /// consumed), which alone does not prove that this transition executed.
+    /// A verified receipt of its success, when the node sent one, does: the
+    /// step's ``WaitEvidence/executionProved`` says which. When the
+    /// transition was submitted again with a ChainLock proof, it holds the
+    /// wait of that submission.
+    public func shieldedFundFromCoinJoinDrainWithWaitResult(
+        walletId: Data,
+        coinJoinAccountIndex: UInt32 = 0,
+        recipients: [ShieldedFundFromAssetLockRecipient],
+        onAssetLockBuilt: AssetLockBuiltHandler? = nil
+    ) async throws -> Result<WalletWriteEvidence, WalletWriteEvidenceError> {
+        try await shieldedFundFromCoinJoinDrain(
+            walletId: walletId, coinJoinAccountIndex: coinJoinAccountIndex, recipients: recipients,
+            onAssetLockBuilt: onAssetLockBuilt, waitEvidence: .keepWalletWrite
+        )
+    }
+
+    private func shieldedFundFromCoinJoinDrain<Evidence>(
+        walletId: Data,
+        coinJoinAccountIndex: UInt32,
+        recipients: [ShieldedFundFromAssetLockRecipient],
+        onAssetLockBuilt: AssetLockBuiltHandler?,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> Evidence {
         try shieldedFundFromAssetLockPreflight(
             walletId: walletId,
             recipients: recipients
@@ -257,8 +359,8 @@ extension PlatformWalletManager {
         // `withExtendedLifetime` (not a bare discard) is required.
         let coreSigner = MnemonicResolver()
 
-        try await Task.detached(priority: .userInitiated) {
-            try walletId.withUnsafeBytes { widRaw in
+        return try await Task.detached(priority: .userInitiated) { () -> Evidence in
+            return try walletId.withUnsafeBytes { widRaw -> Evidence in
                 guard
                     let widPtr = widRaw.baseAddress?.assumingMemoryBound(to: UInt8.self)
                 else {
@@ -266,7 +368,7 @@ extension PlatformWalletManager {
                         "walletId baseAddress is nil"
                     )
                 }
-                try recipientRaw43.withUnsafeBytes { recipientRaw in
+                return try recipientRaw43.withUnsafeBytes { recipientRaw -> Evidence in
                     guard
                         let recipientPtr = recipientRaw.baseAddress?
                             .assumingMemoryBound(to: UInt8.self)
@@ -275,20 +377,22 @@ extension PlatformWalletManager {
                             "recipient baseAddress is nil"
                         )
                     }
-                    let result = withExtendedLifetime(coreSigner) {
-                        withAssetLockBuiltCallback(onAssetLockBuilt) { builtFn, builtContext in
-                            platform_wallet_manager_shielded_fund_from_asset_lock_coinjoin_drain(
-                                handle,
-                                widPtr,
-                                coinJoinAccountIndex,
-                                recipientPtr,
-                                coreSigner.handle,
-                                builtFn,
-                                builtContext
-                            )
+                    return try waitEvidence.walletCall({ waitResultOut in
+                        withExtendedLifetime(coreSigner) {
+                            withAssetLockBuiltCallback(onAssetLockBuilt) { builtFn, builtContext in
+                                platform_wallet_manager_shielded_fund_from_asset_lock_coinjoin_drain_with_wait_result(
+                                    handle,
+                                    widPtr,
+                                    coinJoinAccountIndex,
+                                    recipientPtr,
+                                    coreSigner.handle,
+                                    builtFn,
+                                    builtContext,
+                                    waitResultOut
+                                )
+                            }
                         }
-                    }
-                    try result.check()
+                    }, value: {}).evidence
                 }
             }
         }.value
@@ -333,6 +437,64 @@ extension PlatformWalletManager {
         recipients: [ShieldedFundFromAssetLockRecipient],
         surplusOutput: Data? = nil
     ) async throws {
+        try await shieldedResumeFundFromAssetLock(
+            walletId: walletId, outPointTxid: outPointTxid, outPointVout: outPointVout,
+            recipients: recipients, surplusOutput: surplusOutput, waitEvidence: .discard
+        )
+    }
+
+    /// ``shieldedResumeFundFromAssetLock(walletId:outPointTxid:outPointVout:recipients:surplusOutput:)``
+    /// with the evidence of its waits (``WalletWriteEvidence``), or why the
+    /// call handed out none (``WalletWriteEvidenceError``): returning at all
+    /// means the funding succeeded. Refuses, fails and succeeds exactly as
+    /// the plain call does, admitted as it is.
+    ///
+    /// After an error, read its payment class
+    /// (`PlatformWalletError.payment`): under `.lockHeld` the asset lock is
+    /// still held and the funding goes on only by resuming it again; do not
+    /// fund again.
+    ///
+    /// Its one step, ``WalletWriteStep/shieldFromAssetLock``, holds what the
+    /// wait established: the state the transition affects (the lock,
+    /// consumed), which alone does not prove that this transition executed.
+    /// A verified receipt of its success, when the node sent one, does: the
+    /// step's ``WaitEvidence/executionProved`` says which. When the
+    /// transition was submitted again with a ChainLock proof, it holds the
+    /// wait of that submission.
+    ///
+    /// A drain's lock can be done with no wait of this call, and the step
+    /// then carries the reason and no wait.
+    /// ``WalletWriteAbsentWait/earlierResultAdopted``: before anything was
+    /// priced, proved or sent, Platform proved the lock consumed by an
+    /// earlier attempt; this call sent nothing.
+    /// ``WalletWriteAbsentWait/effectProvedByLaterRead``: this call
+    /// submitted the transition, a node refused it as spending a lock that
+    /// is already consumed, and a proved read made afterwards showed the
+    /// lock consumed. That read proves the effect, the lock consumed. It
+    /// does not say which submission consumed it, this call's or an earlier
+    /// attempt's, so the step never carries
+    /// ``WalletWriteAbsentWait/provedByLaterRead``.
+    public func shieldedResumeFundFromAssetLockWithWaitResult(
+        walletId: Data,
+        outPointTxid: Data,
+        outPointVout: UInt32,
+        recipients: [ShieldedFundFromAssetLockRecipient],
+        surplusOutput: Data? = nil
+    ) async throws -> Result<WalletWriteEvidence, WalletWriteEvidenceError> {
+        try await shieldedResumeFundFromAssetLock(
+            walletId: walletId, outPointTxid: outPointTxid, outPointVout: outPointVout,
+            recipients: recipients, surplusOutput: surplusOutput, waitEvidence: .keepWalletWrite
+        )
+    }
+
+    private func shieldedResumeFundFromAssetLock<Evidence>(
+        walletId: Data,
+        outPointTxid: Data,
+        outPointVout: UInt32,
+        recipients: [ShieldedFundFromAssetLockRecipient],
+        surplusOutput: Data?,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> Evidence {
         guard outPointTxid.count == 32 else {
             throw PlatformWalletError.invalidParameter(
                 "outPointTxid must be exactly 32 bytes (was \(outPointTxid.count))"
@@ -349,7 +511,8 @@ extension PlatformWalletManager {
         // Admitted because this call also recovers a wallet drain by its
         // exact outpoint: `deleteWallet` must refuse and `shutdown()` must
         // wait until it returns, as for the drain call itself.
-        try await withAdmittedNativeOperation("shieldedResumeFundFromAssetLock") { handle -> Void in
+        return try await withAdmittedNativeOperation("shieldedResumeFundFromAssetLock") {
+            handle -> Evidence in
             var txidTuple:
                 (
                     UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8,
@@ -367,7 +530,7 @@ extension PlatformWalletManager {
             }
             var outPoint = OutPointFFI(txid: txidTuple, vout: outPointVout)
 
-            try walletId.withUnsafeBytes { widRaw in
+            return try walletId.withUnsafeBytes { widRaw -> Evidence in
                 guard
                     let widPtr = widRaw.baseAddress?.assumingMemoryBound(to: UInt8.self)
                 else {
@@ -375,7 +538,7 @@ extension PlatformWalletManager {
                         "walletId baseAddress is nil"
                     )
                 }
-                try recipientRaw43.withUnsafeBytes { recipientRaw in
+                return try recipientRaw43.withUnsafeBytes { recipientRaw -> Evidence in
                     guard
                         let recipientPtr = recipientRaw.baseAddress?
                             .assumingMemoryBound(to: UInt8.self)
@@ -384,19 +547,22 @@ extension PlatformWalletManager {
                             "recipient baseAddress is nil"
                         )
                     }
-                    try Self.withOptionalSurplusOutput(surplusOutput) { surplusPtr, surplusLen in
-                        let result = withExtendedLifetime(coreSigner) {
-                            platform_wallet_manager_shielded_resume_fund_from_asset_lock(
-                                handle,
-                                widPtr,
-                                &outPoint,
-                                recipientPtr,
-                                surplusPtr,
-                                surplusLen,
-                                coreSigner.handle
-                            )
-                        }
-                        try result.check()
+                    return try Self.withOptionalSurplusOutput(surplusOutput) {
+                        surplusPtr, surplusLen -> Evidence in
+                        return try waitEvidence.walletCall({ waitResultOut in
+                            withExtendedLifetime(coreSigner) {
+                                platform_wallet_manager_shielded_resume_fund_from_asset_lock_with_wait_result(
+                                    handle,
+                                    widPtr,
+                                    &outPoint,
+                                    recipientPtr,
+                                    surplusPtr,
+                                    surplusLen,
+                                    coreSigner.handle,
+                                    waitResultOut
+                                )
+                            }
+                        }, value: {}).evidence
                     }
                 }
             }
@@ -447,6 +613,49 @@ extension PlatformWalletManager {
         fundingAccountIndex: UInt32 = 0,
         progress: (@Sendable (SeedShieldedPoolProgress) -> Void)? = nil
     ) async throws {
+        try await seedShieldedPoolNotes(
+            walletId: walletId, account: account, targetTotalNotes: targetTotalNotes,
+            fundingAccountIndex: fundingAccountIndex, progress: progress, waitEvidence: .discard
+        )
+    }
+
+    /// ``seedShieldedPoolNotes(walletId:account:targetTotalNotes:fundingAccountIndex:progress:)``
+    /// with the evidence of its waits (``WalletWriteEvidence``), or why the
+    /// call handed out none (``WalletWriteEvidenceError``): returning at all
+    /// means the run succeeded. Refuses, fails and succeeds exactly as the
+    /// plain call does, and like it is not admitted as a native operation of
+    /// the manager (#6003).
+    ///
+    /// A run sends one transition per batch, so its evidence has one step
+    /// per batch, in the order the batches were sent, and every one of them
+    /// is ``WalletWriteStep/shieldFromAssetLock``, each as the funding's
+    /// step is. Read the whole list (``WalletWriteEvidence/steps``):
+    /// ``WalletWriteEvidence/waitEvidence(for:)`` returns the first batch's
+    /// wait only. A run that found the pool at its target sends nothing and
+    /// its evidence has no steps. A run that fails throws its error and
+    /// hands out no evidence, also when earlier batches succeeded.
+    public func seedShieldedPoolNotesWithWaitResult(
+        walletId: Data,
+        account: UInt32 = 0,
+        targetTotalNotes: UInt64 = 250,
+        fundingAccountIndex: UInt32 = 0,
+        progress: (@Sendable (SeedShieldedPoolProgress) -> Void)? = nil
+    ) async throws -> Result<WalletWriteEvidence, WalletWriteEvidenceError> {
+        try await seedShieldedPoolNotes(
+            walletId: walletId, account: account, targetTotalNotes: targetTotalNotes,
+            fundingAccountIndex: fundingAccountIndex, progress: progress,
+            waitEvidence: .keepWalletWrite
+        )
+    }
+
+    private func seedShieldedPoolNotes<Evidence>(
+        walletId: Data,
+        account: UInt32,
+        targetTotalNotes: UInt64,
+        fundingAccountIndex: UInt32,
+        progress: (@Sendable (SeedShieldedPoolProgress) -> Void)?,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> Evidence {
         guard isConfigured, handle != NULL_HANDLE else {
             throw PlatformWalletError.invalidHandle(
                 "PlatformWalletManager not configured"
@@ -460,7 +669,7 @@ extension PlatformWalletManager {
 
         let handle = self.handle
 
-        try await Task.detached(priority: .userInitiated) {
+        return try await Task.detached(priority: .userInitiated) { () -> Evidence in
             // Constructed inside the detached task so nothing crosses back
             // to the main actor. The `MnemonicResolver` and the progress
             // box live only for this off-actor frame (same rationale as
@@ -470,7 +679,7 @@ extension PlatformWalletManager {
             // an opaque context. Retained for the FFI call, released after.
             let progressBox = progress.map { SeedPoolProgressBox($0) }
 
-            return try walletId.withUnsafeBytes { widRaw in
+            return try walletId.withUnsafeBytes { widRaw -> Evidence in
                 guard
                     let widPtr = widRaw.baseAddress?.assumingMemoryBound(to: UInt8.self)
                 else {
@@ -486,19 +695,21 @@ extension PlatformWalletManager {
                     if let ctx { Unmanaged<SeedPoolProgressBox>.fromOpaque(ctx).release() }
                 }
 
-                let result = withExtendedLifetime(coreSigner) {
-                    platform_wallet_manager_shielded_seed_pool_notes(
-                        handle,
-                        widPtr,
-                        account,
-                        targetTotalNotes,
-                        fundingAccountIndex,
-                        coreSigner.handle,
-                        progressBox == nil ? nil : seedPoolProgressTrampoline,
-                        ctx
-                    )
-                }
-                try result.check()
+                return try waitEvidence.walletCall({ waitResultOut in
+                    withExtendedLifetime(coreSigner) {
+                        platform_wallet_manager_shielded_seed_pool_notes_with_wait_result(
+                            handle,
+                            widPtr,
+                            account,
+                            targetTotalNotes,
+                            fundingAccountIndex,
+                            coreSigner.handle,
+                            progressBox == nil ? nil : seedPoolProgressTrampoline,
+                            ctx,
+                            waitResultOut
+                        )
+                    }
+                }, value: {}).evidence
             }
         }.value
     }

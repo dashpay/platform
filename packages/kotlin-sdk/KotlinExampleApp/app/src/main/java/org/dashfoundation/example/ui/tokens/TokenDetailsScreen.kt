@@ -32,11 +32,12 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import org.dashfoundation.example.di.LocalAppContainer
+import org.dashfoundation.example.di.LocalAppState
 import org.dashfoundation.example.navigation.TokenActionPermissions
-import org.dashfoundation.example.services.tokens.ChangeControlRules
+import org.dashfoundation.dashsdk.persistence.tokens.ChangeControlRules
 import org.dashfoundation.example.services.tokens.TokenAmounts
-import org.dashfoundation.example.services.tokens.TokenDistributionChangeRules
-import org.dashfoundation.example.services.tokens.TokenOncePerIdentityDistribution
+import org.dashfoundation.dashsdk.persistence.tokens.TokenDistributionChangeRules
+import org.dashfoundation.dashsdk.persistence.tokens.TokenOncePerIdentityDistribution
 import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.components.LabeledContent
 import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
@@ -58,6 +59,7 @@ import org.dashfoundation.example.util.truncateMiddle
 @Composable
 fun TokenDetailsScreen(tokenIdHex: String, navController: NavHostController) {
     val container = LocalAppContainer.current
+    val network by LocalAppState.current.currentNetwork.collectAsStateWithLifecycle()
     val tokenId = remember(tokenIdHex) { tokenIdHex.hexToBytes() }
 
     val tokenFlow = remember(tokenIdHex) {
@@ -66,8 +68,8 @@ fun TokenDetailsScreen(tokenIdHex: String, navController: NavHostController) {
     // Every emission: a rewritten row (the paused flag) is equal by id.
     val token by tokenFlow.collectEachAsStateWithLifecycle(initialValue = null)
 
-    val historyFlow = remember(tokenIdHex) {
-        container.database.tokenDao().observeHistoryByToken(tokenId)
+    val historyFlow = remember(tokenIdHex, network) {
+        container.database.tokenDao().observeHistoryByTokenOnNetwork(tokenId, network.ffiValue)
     }
     val history by historyFlow.collectAsStateWithLifecycle(initialValue = emptyList())
 
@@ -92,7 +94,10 @@ fun TokenDetailsScreen(tokenIdHex: String, navController: NavHostController) {
             container.database.tokenDao().observeNonZeroBalances()
         }
         val allBalances by allBalancesFlow.collectAsStateWithLifecycle(initialValue = emptyList())
-        val balances = allBalances.filter { it.tokenRef?.contentEquals(current.id) == true }
+        // Rows are kept per network; this screen shows the active network's only.
+        val balances = allBalances.filter {
+            it.networkRaw == network.ffiValue && it.tokenRef?.contentEquals(current.id) == true
+        }
 
         Column(
             modifier = Modifier

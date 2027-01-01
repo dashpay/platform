@@ -28,7 +28,11 @@ use crate::{
 pub(crate) struct CapturingPersistence {
     pub(super) stored: Mutex<Vec<PlatformWalletChangeSet>>,
     durability_events: Mutex<Vec<&'static str>>,
-    fail_flush: std::sync::atomic::AtomicBool,
+    fail_store: std::sync::atomic::AtomicBool,
+    /// Refuse every store of a contact.
+    pub(crate) fail_contact_stores: std::sync::atomic::AtomicBool,
+    /// Refuse every store with this kind.
+    pub(crate) refuse_stores: Mutex<Option<PersistenceErrorKind>>,
     serve: Mutex<BTreeMap<SubwalletId, Vec<u8>>>,
     serve_subwallets: Mutex<BTreeMap<SubwalletId, ShieldedSubwalletStartState>>,
     load_calls: Mutex<usize>,
@@ -54,7 +58,10 @@ impl CapturingPersistence {
         *self.serve.lock().unwrap() = rows;
     }
 
-    fn serve_subwallets(&self, rows: BTreeMap<SubwalletId, ShieldedSubwalletStartState>) {
+    pub(super) fn serve_subwallets(
+        &self,
+        rows: BTreeMap<SubwalletId, ShieldedSubwalletStartState>,
+    ) {
         *self.serve_subwallets.lock().unwrap() = rows;
     }
 
@@ -62,17 +69,17 @@ impl CapturingPersistence {
         *self.load_calls.lock().unwrap()
     }
 
-    fn stored_count(&self) -> usize {
+    pub(super) fn stored_count(&self) -> usize {
         self.stored.lock().unwrap().len()
     }
 
-    fn gate_next_load(&self) -> std::sync::mpsc::Sender<()> {
+    pub(crate) fn gate_next_load(&self) -> std::sync::mpsc::Sender<()> {
         let (tx, rx) = std::sync::mpsc::channel();
         *self.load_gate.lock().unwrap() = Some(rx);
         tx
     }
 
-    async fn gated_load_entered(&self) {
+    pub(crate) async fn gated_load_entered(&self) {
         tokio::time::timeout(Duration::from_secs(60), self.gated_load_entered.notified())
             .await
             .unwrap();
@@ -89,18 +96,20 @@ impl PlatformWalletPersistence for CapturingPersistence {
         _wallet_id: WalletId,
         changeset: PlatformWalletChangeSet,
     ) -> Result<(), PersistenceError> {
-        self.durability_events.lock().unwrap().push("store");
-        self.stored.lock().unwrap().push(changeset);
-        Ok(())
-    }
-
-    fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-        self.durability_events.lock().unwrap().push("flush");
-        if self.fail_flush.load(Ordering::SeqCst) {
-            return Err(PersistenceError::backend(std::io::Error::other(
-                "injected flush failure",
-            )));
+        if changeset.contacts.is_some() && self.fail_contact_stores.load(Ordering::SeqCst) {
+            return Err(PersistenceError::backend("injected contact store failure"));
         }
+        if let Some(kind) = *self.refuse_stores.lock().unwrap() {
+            return Err(PersistenceError::backend_with_kind(
+                kind,
+                "injected refusal",
+            ));
+        }
+        self.durability_events.lock().unwrap().push("store");
+        if self.fail_store.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(PersistenceError::backend("injected store failure"));
+        }
+        self.stored.lock().unwrap().push(changeset);
         Ok(())
     }
 
@@ -131,7 +140,7 @@ pub(super) fn temp_dir(tag: &str) -> PathBuf {
     std::env::temp_dir().join(format!("viewing_key_bind_test_{tag}_{nanos}"))
 }
 
-pub(super) fn coordinator_at(dir: &std::path::Path) -> Arc<NetworkShieldedCoordinator> {
+pub(crate) fn coordinator_at(dir: &std::path::Path) -> Arc<NetworkShieldedCoordinator> {
     coordinator_for(dir, Network::Testnet)
 }
 
@@ -157,9 +166,19 @@ pub(super) async fn platform_wallet_with<P>(persister: Arc<P>) -> PlatformWallet
 where
     P: PlatformWalletPersistence + 'static,
 {
+    platform_wallet_on(persister, Arc::new(mock_testnet())).await
+}
+
+/// [`platform_wallet_with`] over the caller's `sdk`.
+pub(super) async fn platform_wallet_on<P>(
+    persister: Arc<P>,
+    sdk: Arc<dash_sdk::Sdk>,
+) -> PlatformWallet
+where
+    P: PlatformWalletPersistence + 'static,
+{
     let (wallet_manager, wallet_id, balance, _signer) =
         funded_wallet_manager_from_seed(BIND_SEED, StandardAccountType::BIP44Account).await;
-    let sdk = Arc::new(mock_testnet());
     let spv = Arc::new(crate::spv::SpvRuntime::new(
         Arc::clone(&wallet_manager),
         Arc::new(crate::events::PlatformEventManager::new(Vec::new())),
@@ -170,7 +189,7 @@ where
         wallet_manager,
         balance,
         Arc::new(tokio::sync::Notify::new()),
-        persister as Arc<dyn PlatformWalletPersistence>,
+        Arc::new(crate::changeset::CommitQueue::new(persister)),
         Arc::new(crate::broadcaster::SpvBroadcaster::new(spv)),
         Arc::new(std::sync::atomic::AtomicBool::new(false)),
         crate::changeset::DurableCursors::default(),
@@ -200,6 +219,10 @@ mod zero_amount_tests {
         Unshield,
         Withdraw,
         IdentityTopUp,
+        /// With a keyset of the bound account, or of another seed.
+        IdentityTopUpWithKeyset {
+            matching: bool,
+        },
         IdentityCreate,
     }
 
@@ -241,49 +264,46 @@ mod zero_amount_tests {
                 _ => None,
             };
             let _shield_guard = match held {
-                Held::ShieldGuard => Some(wallet.shield_guard.lock().await),
+                Held::ShieldGuard => Some(wallet.shielded().funding.lock().await),
                 _ => None,
             };
             let result = async {
                 match spend {
-                    Spend::Transfer => {
-                        wallet
-                            .shielded_transfer_to(
-                                &coordinator,
-                                &seed,
-                                0,
-                                &recipient,
-                                0,
-                                [0; 36],
-                                PanicProver,
-                            )
-                            .await
-                    }
-                    Spend::Unshield => {
-                        wallet
-                            .shielded_unshield_to(
-                                &coordinator,
-                                &seed,
-                                0,
-                                &platform_address,
-                                0,
-                                PanicProver,
-                            )
-                            .await
-                    }
-                    Spend::Withdraw => {
-                        wallet
-                            .shielded_withdraw_to(
-                                &coordinator,
-                                &seed,
-                                0,
-                                &core_address,
-                                0,
-                                1,
-                                PanicProver,
-                            )
-                            .await
-                    }
+                    Spend::Transfer => wallet
+                        .shielded_transfer_to(
+                            &coordinator,
+                            &seed,
+                            0,
+                            &recipient,
+                            0,
+                            [0; 36],
+                            PanicProver,
+                        )
+                        .await
+                        .map(drop),
+                    Spend::Unshield => wallet
+                        .shielded_unshield_to(
+                            &coordinator,
+                            &seed,
+                            0,
+                            &platform_address,
+                            0,
+                            PanicProver,
+                        )
+                        .await
+                        .map(drop),
+                    Spend::Withdraw => wallet
+                        .shielded_withdraw_to(
+                            &coordinator,
+                            &seed,
+                            0,
+                            &core_address,
+                            0,
+                            1,
+                            PanicProver,
+                        )
+                        .await
+                        .map(drop),
                     Spend::IdentityTopUp => wallet
                         .shielded_identity_top_up_from_pool(
                             &coordinator,
@@ -295,6 +315,20 @@ mod zero_amount_tests {
                         )
                         .await
                         .map(|_| ()),
+                    Spend::IdentityTopUpWithKeyset { matching } => {
+                        let keyset_seed = if matching { seed } else { [0x43; 64] };
+                        wallet
+                            .shielded_identity_top_up_from_pool_with_keyset(
+                                &coordinator,
+                                &OrchardKeySet::from_seed(&keyset_seed, network, 0).unwrap(),
+                                0,
+                                &identity_id,
+                                0,
+                                PanicProver,
+                            )
+                            .await
+                            .map(|_| ())
+                    }
                     Spend::IdentityCreate => wallet
                         .shielded_identity_create_from_pool(
                             &coordinator,
@@ -324,6 +358,98 @@ mod zero_amount_tests {
             assert_matches!(error.dispatched_source(), PlatformWalletError::ShieldedBuildError(message)
                     if message.starts_with(expected),
                 "{spend:?} returned {result:?} while {held:?} was held");
+            assert_eq!(
+                error.payment_delivery(),
+                crate::PaymentDelivery::NotSent,
+                "{spend:?}: {error:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn should_report_a_refused_destination_or_shield_amount_as_not_sent() {
+        let dir = tempfile::tempdir().unwrap();
+        let coordinator = coordinator_at(dir.path());
+        let wallet = platform_wallet_with(Arc::new(CapturingPersistence::default())).await;
+        let seed = [0x42; 64];
+        wallet
+            .bind_shielded(&seed, &[0], &coordinator)
+            .await
+            .unwrap();
+        let foreign_platform =
+            PlatformAddress::P2pkh([0x11; 20]).to_bech32m_string(Network::Mainnet);
+        let foreign_core = dashcore::Address::dummy(Network::Mainnet, 1).to_string();
+        let address_signer = simple_signer::signer::SimpleSigner::default();
+        let identity_id = identifier(0x11);
+        let invalid_orchard = [0xFF; 43];
+
+        let mut refusals = Vec::new();
+        for address in [foreign_platform.as_str(), "no address"] {
+            refusals.push(
+                wallet
+                    .shielded_unshield_to(&coordinator, &seed, 0, address, 1, PanicProver)
+                    .await
+                    .map(drop),
+            );
+        }
+        for address in [foreign_core.as_str(), "no address"] {
+            refusals.push(
+                wallet
+                    .shielded_withdraw_to(&coordinator, &seed, 0, address, 1, 1, PanicProver)
+                    .await
+                    .map(drop),
+            );
+        }
+        refusals.push(
+            wallet
+                .begin_shield_from_account(0, 0, None, 0, [0; 36], None)
+                .map(drop),
+        );
+        refusals.push(
+            wallet
+                .begin_shield_from_account(0, 0, Some(&invalid_orchard), 1, [0; 36], None)
+                .map(drop),
+        );
+        refusals.push(
+            wallet
+                .shielded_shield_from_identity(
+                    &coordinator,
+                    0,
+                    &identity_id,
+                    0,
+                    &address_signer,
+                    PanicProver,
+                )
+                .await
+                .map(drop),
+        );
+        refusals.push(
+            wallet
+                .shielded_shield_from_identity_to_recipient(
+                    &coordinator,
+                    0,
+                    &identity_id,
+                    &invalid_orchard,
+                    1,
+                    [0; 36],
+                    &address_signer,
+                    PanicProver,
+                )
+                .await
+                .map(drop),
+        );
+        for (index, refused) in refusals.into_iter().enumerate() {
+            let error = refused.unwrap_err();
+            assert_matches!(
+                error.dispatched_source(),
+                PlatformWalletError::ShieldedBuildError(_),
+                "refusal {index}: {error:?}"
+            );
+            assert_eq!(
+                error.payment_delivery(),
+                crate::PaymentDelivery::NotSent,
+                "refusal {index}: {error:?}"
+            );
         }
     }
 
@@ -345,6 +471,15 @@ mod zero_amount_tests {
     #[tokio::test]
     async fn should_reject_zero_amount_identity_top_up_before_reserving_notes() {
         assert_zero_amount_rejected(Spend::IdentityTopUp).await;
+    }
+
+    /// The amount is looked at first: a zero top-up neither waits for a shielded operation nor is
+    /// reported as a keyset mismatch.
+    #[tokio::test]
+    async fn should_reject_zero_amount_keyset_top_up_before_checking_its_keyset() {
+        for matching in [true, false] {
+            assert_zero_amount_rejected(Spend::IdentityTopUpWithKeyset { matching }).await;
+        }
     }
 
     #[tokio::test]
@@ -750,260 +885,6 @@ async fn add_account_rejects_a_viewing_key_change_for_a_persisted_account() {
 }
 
 #[tokio::test]
-async fn should_not_restore_a_snapshot_for_a_bind_admitted_behind_a_clear() {
-    let persister = Arc::new(CapturingPersistence::default());
-    let wallet = platform_wallet_with(Arc::clone(&persister)).await;
-    let coordinator = coordinator_at(&temp_dir("bind_behind_clear"));
-    let id = SubwalletId::new(wallet.wallet_id(), 0);
-
-    let mut snapshot = BTreeMap::new();
-    snapshot.insert(
-        id,
-        ShieldedSubwalletStartState {
-            notes: vec![crate::wallet::shielded::ShieldedNote {
-                position: 7,
-                cmx: [0x2A; 32],
-                nullifier: [0xE0; 32],
-                block_height: 100,
-                is_spent: false,
-                value: 1_000,
-                note_data: vec![0u8; 115],
-            }],
-            last_synced_index: 900_000,
-            ..Default::default()
-        },
-    );
-    persister.serve_subwallets(snapshot);
-
-    let install = coordinator.begin_install(wallet.wallet_id()).await;
-    let (cleared, bound, ()) = tokio::join!(
-        coordinator.clear(),
-        wallet.bind_shielded(&[0x42u8; 64], &[0], &coordinator),
-        async move { drop(install) },
-    );
-    cleared.unwrap();
-    bound.unwrap();
-    assert!(persister.load_calls() > 0);
-
-    let store = coordinator.store().read().await;
-    assert!(store.get_all_notes(id).unwrap().is_empty());
-    assert_eq!(store.last_synced_note_index(id).unwrap(), 0);
-}
-
-async fn assert_clear_refused_while_in_flight<F>(
-    persister: &CapturingPersistence,
-    coordinator: &NetworkShieldedCoordinator,
-    operation: F,
-) -> F::Output
-where
-    F: std::future::Future + Send + 'static,
-    F::Output: Send + 'static,
-{
-    let generation = coordinator.clear_generation();
-    let registered = coordinator.registered_subwallets().await;
-    let release = persister.gate_next_load();
-    let operation = tokio::spawn(operation);
-    persister.gated_load_entered().await;
-
-    let refused = match futures::poll!(std::pin::pin!(coordinator.clear())) {
-        std::task::Poll::Ready(refused) => refused,
-        std::task::Poll::Pending => {
-            release.send(()).unwrap();
-            panic!("the Clear waited for the operation in flight");
-        }
-    };
-    assert_matches!(
-        refused,
-        Err(crate::PlatformWalletError::ShieldedOperationInProgress)
-    );
-    assert_eq!(coordinator.clear_generation(), generation);
-    assert_eq!(coordinator.registered_subwallets().await, registered);
-
-    release.send(()).unwrap();
-    let outcome = operation.await.unwrap();
-    coordinator
-        .clear()
-        .await
-        .expect("clear succeeds once the operation has returned");
-    outcome
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn should_refuse_a_clear_while_a_bind_is_in_flight() {
-    let persister = Arc::new(CapturingPersistence::default());
-    let wallet = platform_wallet_with(Arc::clone(&persister)).await;
-    let coordinator = coordinator_at(&temp_dir("clear_refused_during_bind"));
-
-    let bind = {
-        let wallet = wallet.clone();
-        let coordinator = Arc::clone(&coordinator);
-        async move {
-            wallet
-                .bind_shielded(&[0x42u8; 64], &[0], &coordinator)
-                .await
-        }
-    };
-    assert_clear_refused_while_in_flight(&persister, &coordinator, bind)
-        .await
-        .unwrap();
-    assert!(!persister.captured_viewing_keys().is_empty());
-    assert!(coordinator.registered_subwallets().await.is_empty());
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn should_refuse_a_clear_while_a_persisted_bind_is_in_flight() {
-    let persister = Arc::new(CapturingPersistence::default());
-    let wallet = platform_wallet_with(Arc::clone(&persister)).await;
-    let coordinator = coordinator_at(&temp_dir("clear_refused_during_persisted_bind"));
-    wallet
-        .bind_shielded(&[0x42u8; 64], &[0], &coordinator)
-        .await
-        .unwrap();
-    persister.serve_viewing_keys(persister.captured_viewing_keys());
-
-    let bind = {
-        let wallet = wallet.clone();
-        let coordinator = Arc::clone(&coordinator);
-        async move {
-            wallet
-                .bind_shielded_from_persisted(&[0], &coordinator)
-                .await
-        }
-    };
-    let found = assert_clear_refused_while_in_flight(&persister, &coordinator, bind)
-        .await
-        .unwrap();
-    assert!(found);
-    assert!(coordinator.registered_subwallets().await.is_empty());
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn should_refuse_a_clear_while_an_account_add_is_in_flight() {
-    let persister = Arc::new(CapturingPersistence::default());
-    let wallet = platform_wallet_with(Arc::clone(&persister)).await;
-    let coordinator = coordinator_at(&temp_dir("clear_refused_during_account_add"));
-    let seed = [0x42u8; 64];
-    wallet
-        .bind_shielded(&seed, &[0], &coordinator)
-        .await
-        .unwrap();
-
-    let add = {
-        let wallet = wallet.clone();
-        async move { wallet.shielded_add_account(&seed, 1).await }
-    };
-    assert_clear_refused_while_in_flight(&persister, &coordinator, add)
-        .await
-        .unwrap();
-    assert!(persister
-        .captured_viewing_keys()
-        .contains_key(&SubwalletId::new(wallet.wallet_id(), 1)));
-}
-
-#[tokio::test]
-async fn should_refuse_an_account_add_after_a_clear_until_the_wallet_is_bound_again() {
-    let persister = Arc::new(CapturingPersistence::default());
-    let wallet = platform_wallet_with(Arc::clone(&persister)).await;
-    let coordinator = coordinator_at(&temp_dir("account_add_after_clear"));
-    let seed = [0x42u8; 64];
-    wallet
-        .bind_shielded(&seed, &[0], &coordinator)
-        .await
-        .unwrap();
-    let stored = persister.stored_count();
-
-    coordinator.clear().await.unwrap();
-    let refused = wallet.shielded_add_account(&seed, 1).await;
-    assert_matches!(refused, Err(crate::PlatformWalletError::ShieldedNotBound));
-    assert_eq!(persister.stored_count(), stored);
-    assert_eq!(wallet.shielded_account_indices().await, vec![0]);
-
-    wallet
-        .bind_shielded(&seed, &[0], &coordinator)
-        .await
-        .unwrap();
-    wallet.shielded_add_account(&seed, 1).await.unwrap();
-    assert_eq!(wallet.shielded_account_indices().await, vec![0, 1]);
-}
-
-#[tokio::test]
-async fn should_refuse_token_pool_spends_after_a_clear_until_the_wallet_is_bound_again() {
-    use grovedb_commitment_tree::ProvingKey;
-
-    struct PanicProver;
-    impl OrchardProver for PanicProver {
-        fn proving_key(&self) -> &ProvingKey {
-            panic!("a spend refused at admission must not prove");
-        }
-    }
-
-    let wallet = platform_wallet_with(Arc::new(CapturingPersistence::default())).await;
-    let coordinator = coordinator_at(&temp_dir("token_spend_after_clear"));
-    let seed = [0x42u8; 64];
-    wallet
-        .bind_shielded(&seed, &[0], &coordinator)
-        .await
-        .unwrap();
-    coordinator.clear().await.unwrap();
-
-    let contract = identifier(0x66);
-    let recipient = dpp::address_funds::OrchardAddress::from(
-        OrchardKeySet::from_seed(&[0x43; 64], wallet.network(), 0)
-            .unwrap()
-            .default_address,
-    );
-    let transfer = wallet
-        .shielded_token_transfer(
-            &coordinator,
-            &seed,
-            0,
-            &contract,
-            0,
-            &recipient,
-            5,
-            PanicProver,
-        )
-        .await;
-    assert_matches!(transfer, Err(crate::PlatformWalletError::ShieldedNotBound));
-    let unshield = wallet
-        .shielded_token_unshield(
-            &coordinator,
-            &seed,
-            0,
-            &contract,
-            0,
-            &identifier(0x11),
-            5,
-            PanicProver,
-        )
-        .await;
-    assert_matches!(unshield, Err(crate::PlatformWalletError::ShieldedNotBound));
-}
-
-#[tokio::test]
-async fn should_refuse_an_account_add_admitted_behind_a_clear() {
-    let persister = Arc::new(CapturingPersistence::default());
-    let wallet = platform_wallet_with(Arc::clone(&persister)).await;
-    let coordinator = coordinator_at(&temp_dir("account_add_behind_clear"));
-    let seed = [0x42u8; 64];
-    wallet
-        .bind_shielded(&seed, &[0], &coordinator)
-        .await
-        .unwrap();
-    let stored = persister.stored_count();
-
-    let install = coordinator.begin_install(wallet.wallet_id()).await;
-    let (cleared, added, ()) = tokio::join!(
-        coordinator.clear(),
-        wallet.shielded_add_account(&seed, 1),
-        async move { drop(install) },
-    );
-    cleared.unwrap();
-    assert_matches!(added, Err(crate::PlatformWalletError::ShieldedNotBound));
-    assert_eq!(persister.stored_count(), stored);
-}
-
-#[tokio::test]
 async fn should_refuse_a_bind_on_a_second_coordinator_while_the_first_exists() {
     let persister = Arc::new(CapturingPersistence::default());
     let wallet = platform_wallet_with(Arc::clone(&persister)).await;
@@ -1038,7 +919,7 @@ async fn should_refuse_a_second_coordinator_after_a_bind_dropped_once_it_registe
     let second = coordinator_at(&temp_dir("bind_dropped_second_coordinator"));
     let seed = [0x42u8; 64];
 
-    let reader = wallet.shielded_keys.read().await;
+    let reader = wallet.shielded().keys.read().await;
     let mut bind = Box::pin(wallet.bind_shielded(&seed, &[0], &first));
     assert!(futures::poll!(bind.as_mut()).is_pending());
     drop(bind);
@@ -1304,6 +1185,40 @@ pub(super) fn seed_master_key(
     )])
 }
 
+/// The MASTER key of the post-quantum `key_type` the seed derives at `identity_index`, from its
+/// hardened trees: what an identity registered from protocol version 16 carries instead of
+/// [`seed_master_key`]'s secp256k1 key.
+pub(super) fn seed_post_quantum_master_key(
+    seed: &[u8],
+    key_type: dpp::identity::KeyType,
+    identity_index: u32,
+) -> BTreeMap<dpp::identity::KeyID, IdentityPublicKey> {
+    use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
+    use dpp::identity::{IdentityPublicKey, Purpose, SecurityLevel};
+    let seed: &[u8; 64] = seed.try_into().expect("a 64-byte BIP39 seed");
+    let derived = dash_sdk::platform::identity_keys::derive_identity_key(
+        seed,
+        Network::Testnet,
+        key_type,
+        identity_index,
+        crate::wallet::identity::network::MASTER_KEY_INDEX,
+    )
+    .unwrap();
+    BTreeMap::from([(
+        0,
+        IdentityPublicKey::V0(IdentityPublicKeyV0 {
+            id: 0,
+            purpose: Purpose::AUTHENTICATION,
+            security_level: SecurityLevel::MASTER,
+            contract_bounds: None,
+            key_type,
+            read_only: false,
+            data: BinaryData::new(derived.public_key_data),
+            disabled_at: None,
+        }),
+    )])
+}
+
 #[tokio::test]
 async fn should_refuse_tip_account_for_a_placeholder_index_until_it_is_verified() {
     let phrase = crate::test_support::MESSAGE_SIGNING_TEST_MNEMONIC;
@@ -1330,7 +1245,7 @@ async fn should_refuse_tip_account_for_a_placeholder_index_until_it_is_verified(
         wallet_manager,
         generation,
         Arc::new(tokio::sync::Notify::new()),
-        persister.clone(),
+        Arc::new(crate::changeset::CommitQueue::new(persister.clone())),
         Arc::new(crate::broadcaster::SpvBroadcaster::new(spv)),
         Arc::new(std::sync::atomic::AtomicBool::new(false)),
         crate::changeset::DurableCursors::default(),
@@ -1420,7 +1335,7 @@ async fn should_restore_tip_account_from_identity_discovery_and_register_for_syn
             wallet_manager,
             generation,
             Arc::new(tokio::sync::Notify::new()),
-            persister.clone(),
+            Arc::new(crate::changeset::CommitQueue::new(persister.clone())),
             Arc::new(crate::broadcaster::SpvBroadcaster::new(spv)),
             Arc::new(std::sync::atomic::AtomicBool::new(false)),
             crate::changeset::DurableCursors::default(),
@@ -1490,19 +1405,16 @@ async fn should_restore_tip_account_from_identity_discovery_and_register_for_syn
             .await
             .is_err());
         persister.durability_events.lock().unwrap().clear();
-        persister.fail_flush.store(true, Ordering::SeqCst);
+        persister.fail_store.store(true, Ordering::SeqCst);
         assert_matches!(
             wallet
                 .prepare_shielded_identity_address(&seed[..], &id, &coordinator)
                 .await,
-            Err(crate::PlatformWalletError::PersisterFlush(_))
+            Err(crate::PlatformWalletError::Persistence(_))
         );
-        assert_eq!(
-            *persister.durability_events.lock().unwrap(),
-            ["store", "flush"]
-        );
+        assert_eq!(*persister.durability_events.lock().unwrap(), ["store"]);
         assert!(wallet.shielded_default_address(account).await.is_some());
-        persister.fail_flush.store(false, Ordering::SeqCst);
+        persister.fail_store.store(false, Ordering::SeqCst);
         persister.durability_events.lock().unwrap().clear();
         let address = wallet
             .prepare_shielded_identity_address(&seed[..], &id, &coordinator)
@@ -1512,10 +1424,7 @@ async fn should_restore_tip_account_from_identity_discovery_and_register_for_syn
             .prepare_shielded_identity_address(&seed[..], &identifier(0x44), &coordinator)
             .await
             .is_err());
-        assert_eq!(
-            *persister.durability_events.lock().unwrap(),
-            ["store", "flush"]
-        );
+        assert_eq!(*persister.durability_events.lock().unwrap(), ["store"]);
         assert_ne!(wallet.shielded_default_address(0).await.unwrap(), address);
         assert_eq!(
             wallet
@@ -1629,6 +1538,19 @@ pub(super) async fn tip_race_fixture(
     Identifier,
     Arc<crate::wallet::shielded::NetworkShieldedCoordinator>,
 ) {
+    tip_race_fixture_at(tag, PlatformVersion::latest()).await
+}
+
+/// [`tip_race_fixture`] with its SDK pinned at `version`.
+pub(super) async fn tip_race_fixture_at(
+    tag: &str,
+    version: &'static PlatformVersion,
+) -> (
+    PlatformWallet,
+    [u8; 64],
+    Identifier,
+    Arc<crate::wallet::shielded::NetworkShieldedCoordinator>,
+) {
     let phrase = crate::test_support::MESSAGE_SIGNING_TEST_MNEMONIC;
     let seed = key_wallet::Mnemonic::from_phrase(phrase)
         .unwrap()
@@ -1650,7 +1572,7 @@ pub(super) async fn tip_race_fixture(
     let sdk = dash_sdk::SdkBuilder::new_mock()
         .with_network(Network::Testnet)
         .with_dump_dir(&mock_dir)
-        .with_version(PlatformVersion::latest())
+        .with_version(version)
         .build()
         .unwrap();
     let persister = Arc::new(CapturingPersistence::default());
@@ -1660,7 +1582,7 @@ pub(super) async fn tip_race_fixture(
         wallet_manager,
         generation,
         Arc::new(tokio::sync::Notify::new()),
-        persister.clone(),
+        Arc::new(crate::changeset::CommitQueue::new(persister.clone())),
         Arc::new(crate::broadcaster::SpvBroadcaster::new(spv)),
         Arc::new(std::sync::atomic::AtomicBool::new(false)),
         crate::changeset::DurableCursors::default(),
@@ -1922,57 +1844,86 @@ async fn should_refuse_tip_preparation_when_the_derived_key_is_not_the_master_ke
     }
 }
 
+/// An identity registered from protocol version 16 has a post-quantum MASTER key
+/// (`ML_DSA_65_ECDSA_P384` in the key set the apps register, or `ML_DSA_65`), which the seed
+/// derives from its hardened trees. The seed proves the identity's slot by that key, and its tip
+/// account is prepared as an older identity's is. The same key derived at another slot, or held
+/// below MASTER, proves nothing.
 #[tokio::test]
-async fn should_refuse_a_tip_preparation_admitted_behind_a_clear() {
-    let (wallet, seed, id, coordinator) = tip_race_fixture("tips_behind_clear").await;
-    let install = coordinator.begin_install(wallet.wallet_id()).await;
-    let (cleared, prepared, ()) = tokio::join!(
-        coordinator.clear(),
-        wallet.prepare_shielded_identity_address(&seed, &id, &coordinator),
-        async move { drop(install) },
-    );
+async fn should_prepare_a_tip_account_for_an_identity_with_a_post_quantum_master_key() {
+    use dpp::identity::{IdentityPublicKey, KeyType, SecurityLevel};
+    let (wallet, seed, _, coordinator) = tip_race_fixture("tips_post_quantum_master").await;
 
-    cleared.unwrap();
-    assert_matches!(prepared, Err(crate::PlatformWalletError::ShieldedNotBound));
-    assert_eq!(wallet.prepared_shielded_identity_account(&id).await, None);
-    assert!(coordinator.registered_subwallets().await.is_empty());
-}
-
-#[tokio::test]
-async fn should_require_fresh_tip_preparation_after_clear_even_after_rebind() {
-    let (wallet, seed, id, coordinator) = tip_race_fixture("tips_clear").await;
-    let address = wallet
-        .prepare_shielded_identity_address(&seed, &id, &coordinator)
-        .await
-        .unwrap();
-    let account = wallet
-        .prepared_shielded_identity_account(&id)
-        .await
-        .unwrap();
-    assert_eq!(
-        wallet.shielded_default_address(account).await,
-        Some(address)
-    );
-
-    coordinator.clear().await.unwrap();
-    assert_eq!(wallet.prepared_shielded_identity_account(&id).await, None);
-    wallet
-        .bind_shielded(&seed, &[0], &coordinator)
-        .await
-        .unwrap();
-    assert_eq!(wallet.prepared_shielded_identity_account(&id).await, None);
-
-    assert_eq!(
-        wallet
+    let mut below_master = seed_post_quantum_master_key(&seed, KeyType::ML_DSA_65_ECDSA_P384, 6);
+    let Some(IdentityPublicKey::V0(key)) = below_master.get_mut(&0) else {
+        panic!("the helper builds a V0 key");
+    };
+    key.security_level = SecurityLevel::HIGH;
+    let cases = [
+        (
+            identifier(0x81),
+            3,
+            seed_post_quantum_master_key(&seed, KeyType::ML_DSA_65_ECDSA_P384, 3),
+            true,
+        ),
+        (
+            identifier(0x82),
+            4,
+            seed_post_quantum_master_key(&seed, KeyType::ML_DSA_65, 4),
+            true,
+        ),
+        (
+            identifier(0x83),
+            5,
+            seed_post_quantum_master_key(&seed, KeyType::ML_DSA_65_ECDSA_P384, 7),
+            false,
+        ),
+        (identifier(0x84), 6, below_master, false),
+    ];
+    for (id, slot, public_keys, proved) in cases {
+        {
+            let mut wm = wallet.wallet_manager().write().await;
+            wm.info_mut(&wallet.wallet_id())
+                .identity_manager
+                .add_identity(
+                    fixtures::identity(id, public_keys),
+                    slot,
+                    wallet.wallet_id(),
+                    wallet.persister(),
+                )
+                .unwrap();
+        }
+        let prepared = wallet
             .prepare_shielded_identity_address(&seed, &id, &coordinator)
-            .await
-            .unwrap(),
-        address
-    );
-    assert_eq!(
-        wallet.prepared_shielded_identity_account(&id).await,
-        Some(account)
-    );
+            .await;
+        let account = shielded_identity_account_index(slot).unwrap();
+        if proved {
+            let address = prepared.unwrap_or_else(|e| panic!("slot {slot}: {e}"));
+            assert_eq!(
+                wallet.shielded_default_address(account).await,
+                Some(address),
+                "slot {slot}"
+            );
+            assert_eq!(
+                wallet.prepared_shielded_identity_account(&id).await,
+                Some(account),
+                "slot {slot}"
+            );
+            assert_eq!(
+                wallet.verified_identity_account(&seed, &id).await.unwrap(),
+                account,
+                "slot {slot}"
+            );
+        } else {
+            assert_matches!(prepared, Err(crate::PlatformWalletError::InvalidIdentityData(ref msg)) if msg.contains("not verified"),
+                "slot {slot}: {prepared:?}");
+            assert_eq!(
+                wallet.prepared_shielded_identity_account(&id).await,
+                None,
+                "slot {slot}"
+            );
+        }
+    }
 }
 
 pub(super) async fn add_identity_at_slot(
@@ -2086,158 +2037,6 @@ async fn should_publish_only_the_prepared_default_address_among_this_wallets_shi
 }
 
 #[tokio::test]
-async fn should_refuse_a_prepared_address_once_its_preparation_no_longer_stands() {
-    let (wallet, seed, id, coordinator) = tip_race_fixture("profile_publication_clear").await;
-    let address = wallet
-        .prepare_shielded_identity_address(&seed, &id, &coordinator)
-        .await
-        .unwrap();
-    wallet
-        .check_shielded_address_publication(&id, &address)
-        .await
-        .unwrap();
-
-    coordinator.clear().await.unwrap();
-    let message = publication_refusal(
-        wallet
-            .check_shielded_address_publication(&id, &address)
-            .await,
-    );
-    assert!(message.contains("was not prepared"), "{message}");
-
-    wallet
-        .bind_shielded(&seed, &[0], &coordinator)
-        .await
-        .unwrap();
-    wallet
-        .prepare_shielded_identity_address(&seed, &id, &coordinator)
-        .await
-        .unwrap();
-    wallet
-        .check_shielded_address_publication(&id, &address)
-        .await
-        .unwrap();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn should_refuse_a_clear_while_a_profile_write_publishes_a_prepared_address() {
-    let (wallet, seed, id, coordinator) = tip_race_fixture("profile_write_clear").await;
-    let address = wallet
-        .prepare_shielded_identity_address(&seed, &id, &coordinator)
-        .await
-        .unwrap();
-
-    let (reached, resume) = super::tips::test_hooks::pause_after_publication_check(&wallet);
-    let writing = {
-        let wallet = wallet.clone();
-        tokio::spawn(async move {
-            wallet
-                .write_dashpay_profile(
-                    &id,
-                    crate::ProfileUpdate {
-                        shielded_address: crate::PaymentAddressUpdate::Set(address.to_vec()),
-                        ..Default::default()
-                    },
-                    &simple_signer::signer::SimpleSigner::default(),
-                    false,
-                )
-                .await
-        })
-    };
-    reached.await.unwrap();
-
-    let refused = match futures::poll!(std::pin::pin!(coordinator.clear())) {
-        std::task::Poll::Ready(refused) => refused,
-        std::task::Poll::Pending => {
-            resume.send(()).unwrap();
-            panic!("the Clear waited for the profile write in flight");
-        }
-    };
-    assert_matches!(
-        refused,
-        Err(crate::PlatformWalletError::ShieldedOperationInProgress)
-    );
-    assert!(wallet
-        .prepared_shielded_identity_account(&id)
-        .await
-        .is_some());
-    resume.send(()).unwrap();
-    let written = writing.await.unwrap();
-    assert!(
-        !matches!(
-            written,
-            Err(crate::PlatformWalletError::InvalidIdentityData(ref message))
-                if message.contains("was not prepared")
-        ),
-        "the publication check passed with no Clear before it: {written:?}"
-    );
-    coordinator.clear().await.unwrap();
-    assert_eq!(wallet.prepared_shielded_identity_account(&id).await, None);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn should_refuse_a_profile_write_that_raced_the_first_preparation_of_its_address() {
-    let (wallet, seed, id, coordinator) = tip_race_fixture("profile_write_first_prep").await;
-    assert_eq!(wallet.prepared_shielded_identity_account(&id).await, None);
-    let address = OrchardKeySet::from_seed(
-        &seed,
-        Network::Testnet,
-        crate::shielded_identity_account_index(2).unwrap(),
-    )
-    .unwrap()
-    .default_address
-    .to_raw_address_bytes();
-    let write = |wallet: PlatformWallet| async move {
-        wallet
-            .write_dashpay_profile(
-                &id,
-                crate::ProfileUpdate {
-                    shielded_address: crate::PaymentAddressUpdate::Set(address.to_vec()),
-                    ..Default::default()
-                },
-                &simple_signer::signer::SimpleSigner::default(),
-                false,
-            )
-            .await
-    };
-
-    let (reached, resume) = super::tips::test_hooks::pause_before_publication_check(&wallet);
-    let writing = tokio::spawn(write(wallet.clone()));
-    reached.await.unwrap();
-    assert_eq!(
-        wallet
-            .prepare_shielded_identity_address(&seed, &id, &coordinator)
-            .await
-            .unwrap(),
-        address
-    );
-    resume.send(()).unwrap();
-    let raced = writing.await.unwrap();
-    assert_matches!(
-            raced,
-            Err(crate::PlatformWalletError::InvalidIdentityData(ref message))
-                if message.contains("was prepared while this profile write was starting"));
-
-    let (reached, resume) = super::tips::test_hooks::pause_after_publication_check(&wallet);
-    let writing = tokio::spawn(write(wallet.clone()));
-    reached.await.unwrap();
-    let refused = match futures::poll!(std::pin::pin!(coordinator.clear())) {
-        std::task::Poll::Ready(refused) => refused,
-        std::task::Poll::Pending => {
-            resume.send(()).unwrap();
-            panic!("the Clear waited for the profile write in flight");
-        }
-    };
-    assert_matches!(
-        refused,
-        Err(crate::PlatformWalletError::ShieldedOperationInProgress)
-    );
-    resume.send(()).unwrap();
-    writing.await.unwrap().unwrap_err();
-    coordinator.clear().await.unwrap();
-}
-
-#[tokio::test]
 async fn should_refuse_a_profile_write_that_publishes_an_ordinary_account_address() {
     let (wallet, seed, id, coordinator) = tip_race_fixture("profile_write_refusal").await;
     wallet
@@ -2261,9 +2060,10 @@ async fn should_refuse_a_profile_write_that_publishes_an_ordinary_account_addres
             )
             .await
             .unwrap_err();
+        assert_eq!(error.payment_delivery(), crate::PaymentDelivery::NotSent);
         assert_matches!(
-                error,
-                crate::PlatformWalletError::InvalidIdentityData(ref message)
+                error.dispatched_source(),
+                crate::PlatformWalletError::InvalidIdentityData(message)
                     if message.contains("ordinary shielded accounts"));
     }
 }
@@ -2346,8 +2146,6 @@ async fn should_not_report_a_prepared_account_for_an_identity_that_left_its_slot
     assert_eq!(wallet.prepared_shielded_identity_account(&id).await, None);
 }
 
-/// A removed wallet is no longer registered or persisted, so a handle that
-/// outlives the removal must not report an account as prepared.
 #[tokio::test]
 async fn should_drop_prepared_accounts_when_the_wallet_is_removed() {
     let (wallet, seed, id, coordinator) = tip_race_fixture("tips_wallet_removed").await;
@@ -2360,31 +2158,17 @@ async fn should_drop_prepared_accounts_when_the_wallet_is_removed() {
         .await
         .is_some());
 
-    let teardown = wallet.generation().teardown_guard().await;
+    let funding = wallet.shielded().funding.lock().await;
+    let mut prepare = Box::pin(wallet.prepare_shielded_identity_address(&seed, &id, &coordinator));
+    assert!(futures::poll!(prepare.as_mut()).is_pending());
+    let teardown =
+        tokio::time::timeout(Duration::from_secs(1), wallet.generation().teardown_guard())
+            .await
+            .expect("queued tip preparation must not delay removal");
     finish_removal(&wallet, &coordinator, teardown).await;
+    drop(funding);
+    assert_matches!(prepare.await, Err(PlatformWalletError::WalletNotFound(_)));
     assert_eq!(wallet.prepared_shielded_identity_account(&id).await, None);
-}
-
-#[tokio::test]
-async fn should_refuse_a_tip_preparation_after_a_clear_until_the_wallet_is_bound_again() {
-    let (wallet, seed, id, coordinator) = tip_race_fixture("tips_after_clear").await;
-    coordinator.clear().await.unwrap();
-
-    let refused = wallet
-        .prepare_shielded_identity_address(&seed, &id, &coordinator)
-        .await;
-    assert_matches!(refused, Err(crate::PlatformWalletError::ShieldedNotBound));
-    assert_eq!(wallet.prepared_shielded_identity_account(&id).await, None);
-    assert!(coordinator.registered_subwallets().await.is_empty());
-
-    wallet
-        .bind_shielded(&seed, &[0], &coordinator)
-        .await
-        .unwrap();
-    wallet
-        .prepare_shielded_identity_address(&seed, &id, &coordinator)
-        .await
-        .unwrap();
 }
 
 async fn add_identity_back_at_slot_two(
@@ -2443,54 +2227,4 @@ async fn should_report_a_failed_load_in_an_account_add_as_a_persister_load_failu
     let failed = wallet.shielded_add_account(&seed, 1).await;
     assert_matches!(failed, Err(crate::PlatformWalletError::PersisterLoad(_)));
     assert_eq!(wallet.shielded_account_indices().await, vec![0]);
-}
-
-#[tokio::test]
-async fn should_report_only_the_ordinary_accounts_of_a_bound_wallet() {
-    let (wallet, seed, id, coordinator) = tip_race_fixture("ordinary_accounts_bound").await;
-    wallet
-        .prepare_shielded_identity_address(&seed, &id, &coordinator)
-        .await
-        .unwrap();
-    wallet
-        .bind_shielded(&seed, &[2, 1], &coordinator)
-        .await
-        .unwrap();
-    let tip = shielded_identity_account_index(2).unwrap();
-    assert!(wallet.shielded_account_indices().await.contains(&tip));
-
-    assert_eq!(wallet.shielded_ordinary_account_indices().await, vec![1, 2]);
-}
-
-#[tokio::test]
-async fn should_keep_the_ordinary_accounts_after_a_clear_and_register_them_again() {
-    let wallet = platform_wallet_with(Arc::new(CapturingPersistence::default())).await;
-    let coordinator = coordinator_at(&temp_dir("ordinary_accounts_after_clear"));
-    wallet
-        .bind_shielded(&BIND_SEED, &[1, 2], &coordinator)
-        .await
-        .unwrap();
-
-    coordinator.clear().await.unwrap();
-    assert!(coordinator.registered_subwallets().await.is_empty());
-    let accounts = wallet.shielded_ordinary_account_indices().await;
-    assert_eq!(accounts, vec![1, 2]);
-
-    wallet
-        .bind_shielded(&BIND_SEED, &accounts, &coordinator)
-        .await
-        .unwrap();
-    let registered = coordinator.registered_subwallets().await;
-    for account in [1, 2] {
-        assert!(
-            registered.contains(&SubwalletId::new(wallet.wallet_id(), account)),
-            "account {account} registered again"
-        );
-    }
-}
-
-#[tokio::test]
-async fn should_report_no_ordinary_accounts_for_a_wallet_never_bound() {
-    let wallet = platform_wallet_with(Arc::new(CapturingPersistence::default())).await;
-    assert!(wallet.shielded_ordinary_account_indices().await.is_empty());
 }

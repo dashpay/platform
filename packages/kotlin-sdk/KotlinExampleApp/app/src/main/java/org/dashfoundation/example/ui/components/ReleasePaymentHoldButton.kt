@@ -21,37 +21,58 @@ import org.dashfoundation.example.util.PaymentFailure
  * the Swift progress views. Shown only for a hold without a lock to resume
  * ([PaymentFailure.releasableAfterReconciliation]); a held lock stays on the
  * resume path. [onRelease] runs only after the user confirmed in the dialog.
+ *
+ * [label], [dialogTitle] and [dialogText] are the wording, for a hold that
+ * is not checked in the transaction history (a masternode's withdrawal).
  */
 @Composable
 fun ReleasePaymentHoldButton(
     failure: PaymentFailure,
     testTagPrefix: String,
+    label: String = "Payment checked in history — release",
+    dialogTitle: String = "Release this payment?",
+    dialogText: String = "Release only after the transaction history shows this payment as " +
+        "completed or failed. A new payment for this slot may otherwise pay twice.",
     onRelease: () -> Unit,
 ) {
     if (!failure.releasableAfterReconciliation) return
+    ConfirmedReleaseButton("$testTagPrefix.release", label, dialogTitle, dialogText, onRelease = onRelease)
+}
+
+/**
+ * A release that runs only after the user confirmed [dialogText]: the button
+ * ([testTag]) opens the dialog, and its Release (`<testTag>.confirm`) runs
+ * [onRelease]. For a hold that no [PaymentFailure] of this app stands for,
+ * as the wallet's own after a shielded transfer.
+ */
+@Composable
+fun ConfirmedReleaseButton(
+    testTag: String,
+    label: String,
+    dialogTitle: String,
+    dialogText: String,
+    enabled: Boolean = true,
+    onRelease: () -> Unit,
+) {
     var confirmingRelease by remember { mutableStateOf(false) }
     OutlinedButton(
         onClick = { confirmingRelease = true },
-        modifier = Modifier.fillMaxWidth().testTag("$testTagPrefix.release"),
-    ) { Text("Payment checked in history — release") }
+        enabled = enabled,
+        modifier = Modifier.fillMaxWidth().testTag(testTag),
+    ) { Text(label) }
 
     if (confirmingRelease) {
         AlertDialog(
             onDismissRequest = { confirmingRelease = false },
-            title = { Text("Release this payment?") },
-            text = {
-                Text(
-                    "Release only after the transaction history shows this payment as " +
-                        "completed or failed. A new payment for this slot may otherwise pay twice.",
-                )
-            },
+            title = { Text(dialogTitle) },
+            text = { Text(dialogText, modifier = Modifier.testTag("$testTag.warning")) },
             confirmButton = {
                 TextButton(
                     onClick = {
                         confirmingRelease = false
                         onRelease()
                     },
-                    modifier = Modifier.testTag("$testTagPrefix.release.confirm"),
+                    modifier = Modifier.testTag("$testTag.confirm"),
                 ) { Text("Release", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {

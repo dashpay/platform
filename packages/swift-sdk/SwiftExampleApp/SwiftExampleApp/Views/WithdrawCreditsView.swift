@@ -6,9 +6,11 @@
 // destination is a network-aware L1 Dash address the user types in.
 // Structurally mirrors `TransferCreditsView` (DASH-amount entry,
 // `creditsPerDash` divisor, NavigationStack + Cancel toolbar, submit
-// guard + `submitGeneration`, target + success sections) — the only
-// material difference is a destination-address `TextField` in place of
-// the recipient identity picker.
+// guard, target + success sections) — the material differences are a
+// destination-address `TextField` in place of the recipient identity
+// picker, and the identity's withdrawal slot
+// (`IdentityPaymentSlots.withdrawals`), which keeps a running or failed
+// withdrawal after the sheet is closed.
 //
 // All orchestration lives in Rust: this view only parses the amount,
 // validates it against the source's cached balance, lightly sanity-
@@ -43,6 +45,9 @@ struct WithdrawCreditsView: View {
     @EnvironmentObject var walletManager: PlatformWalletManager
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
+    /// The running or failed withdrawal of each identity. It is not this
+    /// form's state: a form opened again reads the same slot.
+    @ObservedObject private var withdrawals = IdentityPaymentSlots.withdrawals
 
     /// Credits per DASH (1e11) — same divisor `TransferCreditsView` and
     /// `PersistentIdentity.formattedBalance` use for credit amounts.
@@ -55,17 +60,12 @@ struct WithdrawCreditsView: View {
 
     // MARK: - Submit state
 
-    @State private var isSubmitting = false
     @State private var submitError: SubmitError?
     @State private var didComplete = false
-    /// Generation counter so a late `MainActor.run` from a previous
-    /// `submit()` Task can't write back to a re-entered view instance
-    /// after the user pops + repushes mid-broadcast. Mirrors
-    /// `TransferCreditsView.submitGeneration`.
-    @State private var submitGeneration = 0
 
     private struct SubmitError: Identifiable {
         let id = UUID()
+        var title = "Withdrawal failed"
         let message: String
     }
 
@@ -91,7 +91,7 @@ struct WithdrawCreditsView: View {
             }
             .alert(item: $submitError) { err in
                 Alert(
-                    title: Text("Withdrawal failed"),
+                    title: Text(err.title),
                     message: Text(err.message),
                     dismissButton: .default(Text("OK"))
                 )
@@ -178,6 +178,9 @@ struct WithdrawCreditsView: View {
 
     private var submitSection: some View {
         Section {
+            if let failure = withdrawals.failure(of: identity.identityId), failure.holdsSlot {
+                heldFailureRows(failure)
+            }
             Button {
                 submit()
             } label: {
@@ -194,7 +197,30 @@ struct WithdrawCreditsView: View {
                 .frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
-            .disabled(!canSubmit || isSubmitting)
+            .disabled(!canSubmit)
+            .accessibilityIdentifier("withdrawCredits.submit")
+        }
+    }
+
+    /// A withdrawal that may have gone through stays above the button, also
+    /// in a form opened again, until the user releases it.
+    @ViewBuilder
+    private func heldFailureRows(_ failure: PaymentFailure) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label(failure.title, systemImage: "exclamationmark.triangle.fill")
+                .foregroundColor(.orange)
+                .font(.headline)
+            Text(failure.message)
+                .font(.callout)
+                .foregroundColor(.secondary)
+            Text("You can close this form to check the withdrawal. Withdrawing stays off until you release it here.")
+                .font(.caption)
+                .foregroundColor(.secondary)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("withdrawCredits.failure")
+        ReleasePaymentHoldButton(failure: failure) {
+            withdrawals.release(identity.identityId)
         }
     }
 
@@ -303,15 +329,19 @@ struct WithdrawCreditsView: View {
         return false
     }
 
+    private var isSubmitting: Bool { withdrawals.isRunning(identity.identityId) }
+
     private var canSubmit: Bool {
         isValidDestinationAddress
             && managedWallet != nil
             && (parsedCredits.map { $0 > 0 && $0 <= senderBalanceCredits } ?? false)
+            && withdrawals.permitsPayment(from: identity.identityId)
     }
 
     // MARK: - Submit
 
     private func submit() {
+        Keyboard.close()
         // Re-validate at submit time — the balance could have moved
         // (a concurrent sync) and the address/amount could have been
         // cleared between render and tap. Same shape as
@@ -328,9 +358,6 @@ struct WithdrawCreditsView: View {
             return
         }
 
-        isSubmitting = true
-        submitGeneration &+= 1
-        let gen = submitGeneration
         // Fresh `KeychainSigner` per submit pass, same as
         // `TransferCreditsView`: the address signer trampoline derives
         // the identity-state-transition signing key on demand — no
@@ -340,30 +367,59 @@ struct WithdrawCreditsView: View {
         // `identityId` value passes straight through with no conversion.
         let fromId = identity.identityId
 
-        Task {
-            do {
+        Task { @MainActor in
+            let result = await Self.withdrawOnce(from: fromId) {
                 try await wallet.withdrawCredits(
                     identityId: fromId,
                     amount: credits,
                     toAddress: address,
                     signer: signer
                 )
-                await MainActor.run {
-                    guard self.submitGeneration == gen else { return }
-                    self.isSubmitting = false
-                    // No new balance is returned — the Rust persister
-                    // callback deducts this identity's
-                    // `PersistentIdentity.balance`, which the parent
-                    // view's @Query reflects automatically.
-                    self.didComplete = true
-                }
-            } catch {
-                await MainActor.run {
-                    guard self.submitGeneration == gen else { return }
-                    self.submitError = .init(message: error.localizedDescription)
-                    self.isSubmitting = false
+            }
+            switch result {
+            case nil:
+                break
+            case .success:
+                // No new balance is returned — the Rust persister
+                // callback deducts this identity's
+                // `PersistentIdentity.balance`, which the parent
+                // view's @Query reflects automatically.
+                didComplete = true
+            case .failure(let error):
+                // Rust's class of the error says whether anything was
+                // sent; the slot kept the failure when it is an SDK error.
+                if let failure = withdrawals.failure(of: fromId) {
+                    submitError = .init(title: failure.title, message: failure.message)
+                } else {
+                    submitError = .init(message: error.localizedDescription)
                 }
             }
+        }
+    }
+
+    /// One withdrawal of `identityId` in its withdrawal slot. `nil` when the
+    /// slot refuses it (one runs, or one that may have gone through waits to
+    /// be released): `send` is then not called, so nothing is signed.
+    ///
+    /// The slot keeps a failure that may have been sent (Rust's class
+    /// `.maybeSent`, or an SDK error with no class) after the form is gone.
+    /// The wallet alone does not stop a second withdrawal: it refuses one
+    /// only while the first one's pending operation is open, and that
+    /// operation closes by itself once the wallet proves it executed.
+    @MainActor
+    static func withdrawOnce(
+        from identityId: Data,
+        send: () async throws -> Void
+    ) async -> Result<Void, Error>? {
+        let withdrawals = IdentityPaymentSlots.withdrawals
+        guard withdrawals.begin(identityId) else { return nil }
+        do {
+            try await send()
+            withdrawals.succeed(identityId)
+            return .success(())
+        } catch {
+            withdrawals.fail(identityId, error: error)
+            return .failure(error)
         }
     }
 

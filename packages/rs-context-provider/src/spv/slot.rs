@@ -4,22 +4,88 @@ use std::sync::{Arc, Weak};
 use arc_swap::ArcSwapOption;
 use dpp::dashcore::Network;
 
-use crate::{ContextProvider, ContextProviderError};
+use crate::ContextProviderError;
 
-/// Whether a published SPV client is synced enough to answer quorum lookups.
-pub type Readiness = Arc<dyn Fn() -> Result<bool, ContextProviderError> + Send + Sync>;
+/// How far a published SPV client has synced.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpvReadiness {
+    /// No usable list yet.
+    NotReady,
+    /// Synced to a tip whose time is out of range. Held keys are usable,
+    /// but the client may lack newer quorums.
+    TipStale,
+    /// Synced to a current tip.
+    Ready,
+}
 
-/// A published SPV client: its quorum lookups and whether it is synced.
-#[derive(Clone)]
-pub(crate) struct SpvContextSource {
-    pub(crate) provider: Arc<dyn ContextProvider>,
-    is_ready: Readiness,
+/// The result of a quorum lookup on one SPV client.
+#[derive(Debug)]
+pub enum SpvQuorumRead {
+    /// The client has no usable list. Says nothing about the quorum.
+    NotReady,
+    /// The client was synced when it was asked.
+    Answered {
+        /// Its tip time is out of range, so it may lack newer quorums.
+        tip_is_stale: bool,
+        /// The SPV-verified key, or why this client cannot give it.
+        key: Result<[u8; 48], ContextProviderError>,
+    },
+}
+
+/// The quorum keys of an SPV client, as [`SpvSourceLease::publish`] serves them.
+///
+/// Implementations must serve only SPV-verified keys. The slot does not track
+/// changes to how they verify them.
+pub trait SpvQuorumReader: Send + Sync {
+    /// The network whose quorums it serves. `None` makes no claim.
+    fn network(&self) -> Option<Network>;
+
+    /// How far the client has synced now, for choosing and reporting a source.
+    /// Never judge a [`Self::read_quorum_key`] result by it: the client can be
+    /// replaced between the two calls.
+    fn readiness(&self) -> Result<SpvReadiness, ContextProviderError>;
+
+    /// Check that the client is synced and read the key from that same client,
+    /// so a client stopped and started meanwhile cannot answer for it.
+    ///
+    /// An outer `Err` means the client could not be asked at all. Return
+    /// [`SpvQuorumRead::NotReady`] when the client has no usable list.
+    ///
+    /// Set the `key` in [`SpvQuorumRead::Answered`] to the appropriate error
+    /// when the lookup fails.
+    ///
+    /// - [`ContextProviderError::QuorumHistoryNotCovered`] for missing local history.
+    /// - [`ContextProviderError::Generic`] for a quorum the client does not hold,
+    ///   or holds as invalid.
+    /// - [`ContextProviderError::QuorumSourceUnavailable`] for an unavailable source
+    ///   or a key that has yet to be verified.
+    /// - [`ContextProviderError::InvalidQuorum`] for a disallowed quorum type.
+    ///
+    /// Callers use these distinctions to decide whether a failed lookup counts
+    /// against the node that supplied the proof.
+    fn read_quorum_key(
+        &self,
+        quorum_type: u32,
+        quorum_hash: [u8; 32],
+        core_chain_locked_height: u32,
+    ) -> Result<SpvQuorumRead, ContextProviderError>;
+}
+
+/// By default Auto can still use verified keys held at a stale tip.
+pub(crate) const AUTO_SERVES_STALE_TIP: bool = true;
+/// Strict SPV defaults to waiting for a current tip before serving keys.
+pub(crate) const STRICT_SERVES_STALE_TIP: bool = false;
+
+/// A usable SPV client's answer to one lookup.
+pub(crate) struct UsableRead {
+    pub(crate) tip_is_stale: bool,
+    pub(crate) key: Result<[u8; 48], ContextProviderError>,
 }
 
 /// One lease's hold on the slot; `source` is set once the holder publishes.
 struct SlotClaim {
     lease_id: u64,
-    source: Option<SpvContextSource>,
+    source: Option<Arc<dyn SpvQuorumReader>>,
 }
 
 /// The slot an SPV client publishes its quorum keys into.
@@ -67,7 +133,7 @@ impl SpvSourceSlot {
         })
     }
 
-    fn publish(&self, lease_id: u64, source: SpvContextSource) {
+    fn publish(&self, lease_id: u64, source: Arc<dyn SpvQuorumReader>) {
         self.claim.rcu(|current| match current {
             Some(claim) if claim.lease_id == lease_id => Some(Arc::new(SlotClaim {
                 lease_id,
@@ -84,18 +150,9 @@ impl SpvSourceSlot {
         });
     }
 
-    /// The published source, if it is synced and serves `network`, the
-    /// network of the provider reading the slot. A source that declares
-    /// another network is not usable: its quorums would vouch for another
-    /// chain's proofs. One that declares none is used.
-    ///
-    /// Every "no usable source" outcome, an unknown readiness included, is
-    /// [`ContextProviderError::QuorumSourceUnavailable`]: it is this side's
-    /// state, so the SDK must not ban the node whose proof it could not check.
-    pub(crate) fn ready_source(
-        &self,
-        network: Network,
-    ) -> Result<SpvContextSource, ContextProviderError> {
+    /// A client on another network would vouch for another chain's proofs.
+    /// A reader that declares no network is usable.
+    fn reader(&self, network: Network) -> Result<Arc<dyn SpvQuorumReader>, ContextProviderError> {
         let source = self
             .claim
             .load_full()
@@ -105,16 +162,37 @@ impl SpvSourceSlot {
                     "SPV context source is not active".to_string(),
                 )
             })?;
-        if let Some(source_network) = source.provider.network() {
+        if let Some(source_network) = source.network() {
             if source_network != network {
                 return Err(ContextProviderError::QuorumSourceUnavailable(format!(
                     "the published SPV context source serves {source_network:?}, not {network:?}"
                 )));
             }
         }
-        match (source.is_ready)() {
-            Ok(true) => Ok(source),
-            Ok(false) => Err(ContextProviderError::QuorumSourceUnavailable(
+        Ok(source)
+    }
+
+    /// An outer error means the source was unavailable, so the SDK must not
+    /// blame the node. An inner error is the usable client's own verdict.
+    pub(crate) fn read_quorum_key(
+        &self,
+        network: Network,
+        serves_stale_tip: bool,
+        quorum_type: u32,
+        quorum_hash: [u8; 32],
+        core_chain_locked_height: u32,
+    ) -> Result<UsableRead, ContextProviderError> {
+        let reader = self.reader(network)?;
+        match reader.read_quorum_key(quorum_type, quorum_hash, core_chain_locked_height) {
+            Ok(SpvQuorumRead::Answered {
+                tip_is_stale: true, ..
+            }) if !serves_stale_tip => Err(ContextProviderError::QuorumSourceUnavailable(
+                "SPV header tip time is out of range".to_string(),
+            )),
+            Ok(SpvQuorumRead::Answered { tip_is_stale, key }) => {
+                Ok(UsableRead { tip_is_stale, key })
+            }
+            Ok(SpvQuorumRead::NotReady) => Err(ContextProviderError::QuorumSourceUnavailable(
                 "SPV context source is not ready".to_string(),
             )),
             Err(error) => Err(ContextProviderError::QuorumSourceUnavailable(format!(
@@ -123,9 +201,13 @@ impl SpvSourceSlot {
         }
     }
 
-    /// Whether [`Self::ready_source`] has a source for `network`.
-    pub(crate) fn is_ready(&self, network: Network) -> bool {
-        self.ready_source(network).is_ok()
+    /// Sample readiness only to choose or report a source.
+    pub(crate) fn is_ready(&self, network: Network, serves_stale_tip: bool) -> bool {
+        match self.reader(network).and_then(|reader| reader.readiness()) {
+            Ok(SpvReadiness::Ready) => true,
+            Ok(SpvReadiness::TipStale) => serves_stale_tip,
+            Ok(SpvReadiness::NotReady) | Err(_) => false,
+        }
     }
 }
 
@@ -137,12 +219,10 @@ pub struct SpvSourceLease {
 }
 
 impl SpvSourceLease {
-    /// Serve `provider`'s quorum keys while `is_ready` reports it synced.
-    /// `provider` must serve only SPV-verified keys; no change to how it
-    /// verifies them is tracked.
-    pub fn publish(&self, provider: Arc<dyn ContextProvider>, is_ready: Readiness) {
+    /// Serve the quorum keys of `reader`.
+    pub fn publish(&self, reader: Arc<dyn SpvQuorumReader>) {
         if let Some(slot) = self.slot.upgrade() {
-            slot.publish(self.lease_id, SpvContextSource { provider, is_ready });
+            slot.publish(self.lease_id, reader);
         }
     }
 }
@@ -161,8 +241,8 @@ mod tests {
 
     use dpp::dashcore::Network;
 
-    use super::SpvSourceSlot;
-    use crate::test_support::{publish, quorums};
+    use super::{SpvReadiness, SpvSourceSlot, STRICT_SERVES_STALE_TIP};
+    use crate::test_support::{publish, quorums, reader};
 
     #[test]
     fn should_let_one_lease_hold_the_slot_until_it_is_dropped() {
@@ -173,10 +253,9 @@ mod tests {
         drop(lease);
         let _replacement = publish(&slot, quorums("other", 0x33), true);
         assert_eq!(
-            slot.ready_source(Network::Testnet)
+            slot.read_quorum_key(Network::Testnet, STRICT_SERVES_STALE_TIP, 1, [2; 32], 3)
                 .unwrap()
-                .provider
-                .get_quorum_public_key(1, [2; 32], 3)
+                .key
                 .unwrap(),
             [0x33; 48]
         );
@@ -214,7 +293,10 @@ mod tests {
         let lease = slot.claim().expect("empty slot");
         drop(slot);
 
-        lease.publish(quorums("spv", 0x22), Arc::new(|| Ok(true)));
+        lease.publish(reader(
+            quorums("spv", 0x22),
+            Arc::new(|| Ok(SpvReadiness::Ready)),
+        ));
         drop(lease);
     }
 }

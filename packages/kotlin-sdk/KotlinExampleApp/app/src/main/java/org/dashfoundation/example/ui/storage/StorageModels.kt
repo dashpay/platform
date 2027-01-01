@@ -9,6 +9,7 @@ import org.dashfoundation.dashsdk.Network
 import org.dashfoundation.dashsdk.persistence.DashDatabase
 import org.dashfoundation.dashsdk.persistence.UInt64Value
 import org.dashfoundation.dashsdk.persistence.dao.StorageCountsDao
+import org.dashfoundation.example.ui.funding.assetLockStatusLabel
 import org.dashfoundation.example.ui.shielded.storedActivityAmountText
 import org.dashfoundation.example.util.Base58
 import org.dashfoundation.example.util.formatDate
@@ -54,10 +55,20 @@ class StorageModel(
     val countFlow: (StorageCountsDao) -> Flow<Long>,
     val headline: (StorageRow) -> String,
     val subtitle: (StorageRow) -> String? = { null },
+    /** Columns holding a time in whole seconds, where Room's dates hold milliseconds. */
+    val secondsColumns: Set<String> = emptySet(),
 ) {
-    // The Room balance column is retained for schema compatibility only.
-    fun detailColumns(row: StorageRow): Map<String, Any?> =
-        if (name == "coreAddresses") row.columns - "balance" else row.columns
+    /**
+     * The columns the detail screen shows. Left out: the Core address
+     * balance, kept for schema compatibility only, and the shared
+     * transaction row's last-writer values, which are no particular wallet's
+     * (each wallet's own are under Transaction Accounting).
+     */
+    fun detailColumns(row: StorageRow): Map<String, Any?> = when (name) {
+        "coreAddresses" -> row.columns - "balance"
+        "transactions" -> row.columns - setOf("netAmount", "direction", "fee")
+        else -> row.columns
+    }
 }
 
 private fun ByteArray.shortHex(bytes: Int = 8): String =
@@ -205,6 +216,21 @@ val STORAGE_MODELS: List<StorageModel> = listOf(
         },
     ),
     StorageModel(
+        name = "platformP2pqkhAddresses", displayName = "Post-Quantum Platform Addresses",
+        tableName = "platform_p2pqkh_addresses",
+        orderBy = "accountIndex, keyClass, keyType, addressIndex",
+        countFlow = { it.countPlatformP2pqkhAddresses() },
+        headline = { row -> row.blob("addressHash")?.shortHex() ?: "(address)" },
+        subtitle = { row ->
+            buildString {
+                append("Account ${row.long("accountIndex") ?: 0} • #${row.long("addressIndex") ?: 0}")
+                if (row.bool("isUsed")) append(" • used")
+                // Null until a proof has spoken for the address: not known, not zero.
+                append(row.long("balance")?.let { " • $it" } ?: " • not proven yet")
+            }
+        },
+    ),
+    StorageModel(
         name = "platformAddressesSyncStates",
         displayName = "Platform Addresses Sync State",
         tableName = "platform_addresses_sync_states",
@@ -255,7 +281,19 @@ val STORAGE_MODELS: List<StorageModel> = listOf(
             row.blob("txid")?.let { truncateMiddle(it.toHex(), 10, 8) } ?: "(tx)"
         },
         subtitle = { row ->
-            "${row.text("transactionType") ?: "Standard"} · net ${row.long("netAmount") ?: 0}"
+            "${row.text("transactionType") ?: "Standard"} · height ${row.long("blockHeight") ?: 0}"
+        },
+    ),
+    StorageModel(
+        name = "transactionAccounting", displayName = "Transaction Accounting",
+        tableName = "transaction_accounting",
+        orderBy = "lastUpdated DESC",
+        countFlow = { it.countTransactionAccounting() },
+        headline = { row ->
+            row.blob("txid")?.let { truncateMiddle(it.toHex(), 10, 8) } ?: "(tx)"
+        },
+        subtitle = { row ->
+            "wallet ${row.blob("walletId")?.shortHex(4)} · net ${row.long("netAmount") ?: 0}"
         },
     ),
     StorageModel(
@@ -295,12 +333,27 @@ val STORAGE_MODELS: List<StorageModel> = listOf(
         subtitle = { row -> "input ${row.long("inputIndex") ?: 0}" },
     ),
     StorageModel(
+        name = "pendingOperations", displayName = "Pending Operations",
+        tableName = "pending_operations",
+        orderBy = "createdAt DESC", networkColumn = "networkRaw",
+        countFlow = { it.countPendingOperations() },
+        headline = { row -> row.blob("operationId")?.toHex() ?: "(operation)" },
+        // What the row means is Rust's to say (Wallet → Pending Operations);
+        // the body is not decoded here.
+        subtitle = { row -> if (row.bool("isOpen")) "open" else "closed" },
+        // Rust's times, kept as it gave them.
+        secondsColumns = setOf("createdAt", "closedAt"),
+    ),
+    StorageModel(
         name = "assetLocks", displayName = "Asset Locks", tableName = "asset_locks",
         orderBy = "updatedAt DESC",
         countFlow = { it.countAssetLocks() },
         headline = { row -> truncateMiddle(row.text("outPointHex") ?: "(lock)", 10, 8) },
         subtitle = { row ->
-            "status ${row.long("statusRaw") ?: 0} · identity #${row.long("identityIndexRaw") ?: 0}"
+            val status = assetLockStatusLabel((row.long("statusRaw") ?: 0).toInt())
+            val slot = row.long("identityIndexRaw") ?: 0
+            // -1: a registration lock rebuilt from the chain, whose slot is not known.
+            "$status · identity ${if (slot < 0) "slot unknown" else "#$slot"}"
         },
     ),
     StorageModel(
@@ -313,6 +366,15 @@ val STORAGE_MODELS: List<StorageModel> = listOf(
             "Height ${row.long("combinedSyncHeight") ?: 0} · " +
                 "${row.long("walletCount") ?: 0} wallets"
         },
+    ),
+    StorageModel(
+        name = "trackedMasternodes", displayName = "Tracked Masternodes",
+        tableName = "tracked_masternodes",
+        orderBy = "addedAt, proTxHash", networkColumn = "networkRaw",
+        countFlow = { it.countTrackedMasternodes() },
+        headline = { row -> row.text("label") ?: "No label" },
+        // The proTxHash as explorers print it (the row holds wire order).
+        subtitle = { row -> row.blob("proTxHash")?.reversedArray()?.shortHex() },
     ),
     StorageModel(
         name = "shieldedNotes", displayName = "Shielded Notes", tableName = "shielded_notes",

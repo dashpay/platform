@@ -1,17 +1,19 @@
 use super::*;
 use crate::test_support::prelude::*;
+use crate::test_support::signing::{
+    assert_no_usable_key, assert_sent_once_with_the_next_key, identity as identity_with_keys,
+    lock_checking_signer, wallet_with_identity, wallet_with_identity_on, wallet_with_signing_keys,
+    wallet_with_signing_keys_on, KeyFilter, MismatchedStoredKeys,
+};
 use crate::{
     error::{PaymentDelivery, SIGNER_KEY_UNAVAILABLE_PREFIX},
-    wallet::identity::network::{
-        key_selection::tests::{bound_key, identity, key, refused_purposes, signature_refusal_of},
-        signing_key::tests::{
-            assert_no_usable_key, assert_sent_once_with_the_next_key,
-            identity as identity_with_keys, lock_checking_signer, wallet_with_identity,
-            wallet_with_identity_on, wallet_with_signing_keys, wallet_with_signing_keys_on,
-            KeyFilter, MismatchedStoredKeys,
-        },
+    wallet::identity::network::key_selection::tests::{
+        bound_key, identity, key, refused_purposes, signature_refusal_of,
     },
 };
+use dash_sdk::dapi_grpc::platform::v0::BroadcastStateTransitionRequest;
+use dash_sdk::platform::tokens::builders::emergency_action::TokenEmergencyActionTransitionBuilder;
+use dash_sdk::platform::transition::broadcast_request::BroadcastRequestForStateTransition;
 use dash_sdk::query_types::IdentityContractNonceFetcher;
 use dpp::{
     consensus::{signature::SignatureError, ConsensusError},
@@ -272,9 +274,9 @@ async fn wallet_with_group_bound_key(sdk: dash_sdk::Sdk, group: Identifier) -> A
     let wallet = wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await;
     {
         let identity_wallet = wallet.identity();
-        let mut wm = identity_wallet.wallet_manager.write().await;
+        let mut wm = identity_wallet.core.wallet_manager.write().await;
         let managed = wm
-            .info_mut(&identity_wallet.wallet_id)
+            .info_mut(&identity_wallet.core.wallet_id)
             .identity_manager
             .managed_identity_mut(&Identifier::default())
             .unwrap();
@@ -328,6 +330,45 @@ async fn should_report_a_failed_contract_groups_read_as_not_sent() {
         .await
         .unwrap_err();
     assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+}
+
+/// A token write reads its contract before it signs anything: a read that fails, or a contract
+/// Platform does not hold, is refused as not sent, and the signer is never asked.
+#[tokio::test]
+async fn should_refuse_a_token_write_whose_contract_cannot_be_read_as_not_sent() {
+    let token_contract_id = identifier(0x31);
+    let mut sdk = dash_sdk::Sdk::new_mock();
+    sdk.mock()
+        .expect_fetch::<DataContract, _>(token_contract_id, None)
+        .await
+        .unwrap();
+    for (what, sdk) in [
+        ("a contract Platform does not hold", sdk),
+        ("a contract read that fails", dash_sdk::Sdk::new_mock()),
+    ] {
+        let wallet = wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await;
+        let error = wallet
+            .identity()
+            .token_update_config_with_external_signer(
+                Identifier::default(),
+                token_contract_id,
+                0,
+                TokenConfigurationChangeItem::MaxSupply(Some(1_000)),
+                None,
+                None,
+                &KeyFilter(|_: &IdentityPublicKey| panic!("{what}: must not query the signer")),
+            )
+            .await
+            .map(drop)
+            .unwrap_err();
+
+        assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent, "{what}");
+        assert_matches!(
+            error.dispatched_source(),
+            PlatformWalletError::TokenError(_) | PlatformWalletError::Sdk(_),
+            "{what}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -413,9 +454,7 @@ async fn should_prefer_an_authentication_key_over_a_transfer_key_for_a_lone_toke
 
 #[tokio::test]
 async fn should_sign_a_token_operation_with_a_key_of_a_type_no_emergency_switch_stops() {
-    use crate::wallet::identity::network::signing_key::tests::{
-        sdk_stopping, wallet_with_identity_on,
-    };
+    use crate::test_support::signing::{sdk_stopping, wallet_with_identity_on};
 
     let keys = || {
         identity(vec![
@@ -789,9 +828,9 @@ async fn should_choose_the_shielded_deposit_signing_key_for_the_token_being_depo
     let wallet = wallet_with_signing_keys().await;
     {
         let identity_wallet = wallet.identity();
-        let mut wm = identity_wallet.wallet_manager.write().await;
+        let mut wm = identity_wallet.core.wallet_manager.write().await;
         let managed = wm
-            .info_mut(&identity_wallet.wallet_id)
+            .info_mut(&identity_wallet.core.wallet_id)
             .identity_manager
             .managed_identity_mut(&Identifier::default())
             .unwrap();
@@ -812,7 +851,7 @@ async fn should_choose_the_shielded_deposit_signing_key_for_the_token_being_depo
     let keys = OrchardKeySet::from_seed(&[0x42; 32], Network::Testnet, SHIELDED_ACCOUNT)
         .unwrap()
         .viewing_keys();
-    *wallet.shielded_keys.write().await = Some(BTreeMap::from([(SHIELDED_ACCOUNT, keys)]));
+    *wallet.shielded().keys.write().await = Some(BTreeMap::from([(SHIELDED_ACCOUNT, keys)]));
     let only_the_bound_key = KeyFilter(|key: &IdentityPublicKey| key.id() == 3);
 
     let signing_key = wallet
@@ -1041,8 +1080,8 @@ async fn should_end_a_token_operation_on_a_failed_groups_read_after_passing_keys
     let wallet = token_wallet().await;
     {
         let identity_wallet = wallet.identity();
-        let mut wm = identity_wallet.wallet_manager.write().await;
-        wm.info_mut(&identity_wallet.wallet_id)
+        let mut wm = identity_wallet.core.wallet_manager.write().await;
+        wm.info_mut(&identity_wallet.core.wallet_id)
             .identity_manager
             .managed_identity_mut(&Identifier::default())
             .unwrap()
@@ -1084,14 +1123,14 @@ async fn should_end_a_token_operation_on_a_failed_groups_read_after_passing_keys
 
 #[tokio::test]
 async fn should_end_with_the_signers_report_when_the_refused_key_stops_being_eligible() {
-    use crate::wallet::identity::network::signing_key::tests::DisablesAKeyWhileRefusingKey1;
+    use crate::test_support::signing::DisablesAKeyWhileRefusingKey1;
     use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
 
     let wallet = token_wallet().await;
     {
         let identity_wallet = wallet.identity();
-        let mut wm = identity_wallet.wallet_manager.write().await;
-        wm.info_mut(&identity_wallet.wallet_id)
+        let mut wm = identity_wallet.core.wallet_manager.write().await;
+        wm.info_mut(&identity_wallet.core.wallet_id)
             .identity_manager
             .managed_identity_mut(&Identifier::default())
             .unwrap()
@@ -1127,4 +1166,179 @@ async fn should_end_with_the_signers_report_when_the_refused_key_stops_being_eli
                 dpp::ProtocolError::Generic(message)
             )) if message.starts_with(crate::error::SIGNER_KEY_UNAVAILABLE_PREFIX));
     assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+}
+
+/// The fetched contract has no token at the minted position: the wallet finds that out
+/// before the key check latches the witness, so nothing is built, signed or sent.
+#[tokio::test]
+async fn should_report_a_managed_mint_at_an_unknown_position_as_not_sent() {
+    use crate::error::PaymentDelivery;
+    use crate::wallet::identity::network::key_selection::tests::identity;
+    use crate::wallet::identity::network::signing_key::tests::wallet_with_identity_on;
+    use dpp::tokens::errors::TokenError;
+
+    let contract = some_contract();
+    let mut sdk = dash_sdk::SdkBuilder::new_mock()
+        .with_version(PlatformVersion::latest())
+        .build()
+        .unwrap();
+    sdk.mock()
+        .expect_fetch(contract.id(), Some(contract.as_ref().clone()))
+        .await
+        .unwrap();
+    let identity = identity(vec![key(1, SecurityLevel::CRITICAL)]);
+    let identity_id = identity.id();
+    let wallet = wallet_with_identity_on(sdk, identity).await;
+    let signer = SignatureCounter::default();
+
+    let error = wallet
+        .identity()
+        .token_mint_with_external_signer(
+            identity_id,
+            contract.id(),
+            0,
+            None,
+            1,
+            None,
+            None,
+            &signer,
+        )
+        .await
+        .err()
+        .expect("the contract has no token at position 0");
+
+    assert!(
+        matches!(
+            error.dispatched_source(),
+            PlatformWalletError::TokenOperationFailed {
+                source: dash_sdk::Error::Protocol(ProtocolError::Token(token_error)),
+                ..
+            } if matches!(
+                **token_error,
+                TokenError::TokenNotFoundAtPositionError
+                    | TokenError::TokenNotFoundOnContractVersion
+            )
+        ),
+        "{error:?}"
+    );
+    assert_eq!(
+        error.payment_delivery(),
+        PaymentDelivery::NotSent,
+        "{error:?}"
+    );
+    assert_eq!(signer.0.load(Ordering::Relaxed), 0);
+}
+
+/// The broadcast a pause or a resume of [`token_contract`]'s token by the default identity
+/// makes, signed with `key` at the nonce after the stored one.
+async fn emergency_action_broadcast(
+    builder: TokenEmergencyActionTransitionBuilder,
+    key: &IdentityPublicKey,
+) -> BroadcastStateTransitionRequest {
+    let mut sdk = fixtures::latest_sdk();
+    sdk.mock()
+        .expect_fetch(
+            (Identifier::default(), Identifier::from(TOKEN_CONTRACT)),
+            Some(IdentityContractNonceFetcher(3)),
+        )
+        .await
+        .unwrap();
+    builder
+        .sign(
+            &sdk,
+            key,
+            &MismatchedStoredKeys::holding_every_key(),
+            PlatformVersion::latest(),
+        )
+        .await
+        .unwrap()
+        .broadcast_request_for_state_transition()
+        .unwrap()
+}
+
+/// A pause and a resume are one kind of transition, told apart by the action inside it. The
+/// wallet's pause sends a pause and its resume a resume. The step in the evidence is read off
+/// the builder that made the transition (`write_step`), so it names the one that was sent.
+/// The mock answers no wait, so the returned evidence itself cannot be reached here.
+#[tokio::test]
+async fn should_send_a_pause_for_a_pause_and_a_resume_for_a_resume() {
+    let owner = Identifier::default();
+    let contract = Arc::new(token_contract());
+
+    for pausing in [true, false] {
+        let mut sdk = fixtures::latest_sdk();
+        sdk.mock()
+            .expect_fetch(
+                (owner, contract.id()),
+                Some(IdentityContractNonceFetcher(3)),
+            )
+            .await
+            .unwrap();
+        let wallet =
+            wallet_with_signing_keys_on(sdk.clone(), Arc::new(NoPlatformPersistence)).await;
+        let key = wallet
+            .wallet_manager()
+            .read()
+            .await
+            .info(&wallet.wallet_id())
+            .managed(&owner)
+            .identity
+            .public_keys()
+            .values()
+            .find(|key| {
+                key.purpose() == Purpose::AUTHENTICATION
+                    && key.security_level() == SecurityLevel::CRITICAL
+            })
+            .cloned()
+            .expect("a critical authentication key");
+        let signer = MismatchedStoredKeys::holding_every_key();
+
+        let identity = wallet.identity();
+        let sent = if pausing {
+            identity
+                .token_pause_with_signer(
+                    Arc::clone(&contract),
+                    0,
+                    owner,
+                    &key,
+                    &signer,
+                    None,
+                    None,
+                    None,
+                )
+                .await
+        } else {
+            identity
+                .token_resume_with_signer(
+                    Arc::clone(&contract),
+                    0,
+                    owner,
+                    &key,
+                    &signer,
+                    None,
+                    None,
+                    None,
+                )
+                .await
+        };
+        sent.map(drop).expect_err("the mock answers no broadcast");
+
+        let pause = emergency_action_broadcast(
+            TokenEmergencyActionTransitionBuilder::pause(Arc::clone(&contract), 0, owner),
+            &key,
+        )
+        .await;
+        let resume = emergency_action_broadcast(
+            TokenEmergencyActionTransitionBuilder::resume(Arc::clone(&contract), 0, owner),
+            &key,
+        )
+        .await;
+        let pauses_sent = sdk.mock().request_count(&pause).await;
+        let resumes_sent = sdk.mock().request_count(&resume).await;
+        assert_eq!(
+            (pauses_sent, resumes_sent),
+            if pausing { (1, 0) } else { (0, 1) },
+            "pausing: {pausing}"
+        );
+    }
 }

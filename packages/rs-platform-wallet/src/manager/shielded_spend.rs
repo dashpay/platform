@@ -3,6 +3,7 @@ use crate::changeset::PlatformWalletPersistence;
 use crate::error::PlatformWalletError;
 use crate::wallet::platform_wallet::WalletId;
 use crate::wallet::shielded::note_selection::{ShieldedSpendAmount, ShieldedSpendPlan};
+use crate::WalletResult;
 
 impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// Plan a withdrawal using the destination Core script and this wallet's bound notes.
@@ -13,7 +14,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         to_core_address: &str,
         amount: ShieldedSpendAmount,
         core_fee_per_byte: u32,
-    ) -> Result<ShieldedSpendPlan, PlatformWalletError> {
+    ) -> WalletResult<ShieldedSpendPlan> {
         let wallet = self.get_wallet(wallet_id).await.ok_or_else(|| {
             PlatformWalletError::WalletNotFound(hex::encode(wallet_id)).before_dispatch()
         })?;

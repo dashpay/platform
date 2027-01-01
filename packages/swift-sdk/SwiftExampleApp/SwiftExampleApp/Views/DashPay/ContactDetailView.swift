@@ -16,8 +16,8 @@ struct ContactDetailView: View {
     @Environment(\.modelContext) private var modelContext
 
     /// Payment history with this contact. Refreshed on demand via
-    /// `refreshDashPayPayments` (the Rust map is read → upserted →
-    /// observed here reactively).
+    /// `refreshDashPayPayments` (Rust stores its map again, and the
+    /// rows are observed here reactively).
     @Query private var payments: [PersistentDashpayPayment]
 
     /// This pair's request rows — drives the broken-channel state
@@ -26,11 +26,21 @@ struct ContactDetailView: View {
     /// rows and Send Dash re-enables without a manual refresh.
     @Query private var pairRows: [PersistentDashpayContactRequest]
 
+    @ObservedObject private var activity = ContactRequestActivity.shared
+    /// How the wallet says that the requests between the two stand.
+    @StateObject private var answers = ContactRequestAnswers()
+
     @State private var showPaymentSheet = false
     @State private var showTipSheet = false
+    /// The contact, while the Send form that pays them privately is open.
+    @State private var privateRecipient: FixedShieldedRecipient?
+    @ObservedObject private var reads = ContactRequestReads.shared
+    /// The private payments this identity received, of all its contacts.
+    @State private var receivedPrivately = ReceivedPaymentsRead()
     @State private var showAliasEditor = false
     @State private var showNoteEditor = false
     @State private var isRefreshingPayments = false
+    @State private var privatePaymentReads = 0
     @State private var paymentsError: String?
 
     init(identity: PersistentIdentity, contactId: Data) {
@@ -81,14 +91,28 @@ struct ContactDetailView: View {
     }
 
     /// The shielded payment address the contact gave us in their contact
-    /// request (DashPay v3 `encryptedShieldedAddress`), as text. The wallet
-    /// read and checked it and stored it on the **incoming** row;
-    /// `platform-wallet` renders the bytes. Read-only.
-    private var contactShieldedAddress: String? {
-        pairRows.first(where: { !$0.isOutgoing })?.contactShieldedAddress.flatMap {
-            DashPayProfile.paymentAddressString(
-                kind: .shielded, bytes: $0, network: identity.network)
+    /// request, as text. The wallet read and checked it, and says it.
+    private var contactShieldedAddress: Result<String?, Error> {
+        Result {
+            try privateAddress(
+                of: contactId, givenTo: identity.identityId,
+                by: identity.wallet.flatMap { walletManager.wallet(for: $0.walletId) },
+                network: identity.network)
         }
+    }
+
+    private var pair: ContactRequestPair {
+        ContactRequestPair(identityId: identity.identityId, contactId: contactId)
+    }
+
+    /// Whether this identity's latest request to the contact went through a key
+    /// exchange: only such a one can be followed by another.
+    private var sentThroughKeyExchange: Bool { answers.lastKnown(of: pair)?.sent == .throughKeyExchange }
+
+    private var rotation: KeyExchangeRotationState {
+        KeyExchangeRotationState(
+            of: pair, activity: activity, standing: answers.standing(of: pair, activity),
+            isRead: answers.isAsked(about: pair))
     }
 
     private var dpnsHint: String? {
@@ -112,8 +136,11 @@ struct ContactDetailView: View {
     }
 
     private var displayName: String {
-        dashPayContactDisplayName(
-            contactId: contactId,
+        dashPayContactDisplayName(contactId: contactId, knownName: knownName)
+    }
+
+    private var knownName: String? {
+        dashPayKnownContactName(
             alias: localAlias,
             profileDisplayName: profile?.displayName,
             dpnsLabel: dpnsHint
@@ -133,8 +160,10 @@ struct ContactDetailView: View {
     @State private var publishNotice: String?
 
     var body: some View {
-        List {
-            headerSection
+        // Asked once for a pass: the page shows the address that it pays
+        let shieldedAddress = contactShieldedAddress
+        return List {
+            headerSection(shieldedAddress: (try? shieldedAddress.get()) ?? nil)
             DashPayPublishedPaymentAddressesSection(
                 profile: profile,
                 network: identity.network,
@@ -142,10 +171,22 @@ struct ContactDetailView: View {
                 showsUnpublished: false,
                 isLastKnown: true
             )
-            sendSection
-            paymentsSection
+            sendSection(PrivatePaymentOffer(
+                reads: reads.state(of: identity.persistentModelID), address: shieldedAddress))
+            if answers.showsRotation(of: pair, hasSentRequest: pairRows.contains(where: \.isOutgoing)) {
+                KeyExchangeRotationSection(
+                    identity: identity, contactId: contactId,
+                    contactName: knownName ?? shortIdentityId(contactId),
+                    lastSent: lastPrivateAddressSentText(
+                        rows: pairRows, sentThroughKeyExchange: sentThroughKeyExchange),
+                    state: rotation)
+            }
+            paymentsSection(isReachedPrivately: ((try? shieldedAddress.get()) ?? nil) != nil)
             localSettingsSection
         }
+        .bringsRotationAnswerIntoView(rotation)
+        .asksWallet(about: [pair], walletId: identity.wallet?.walletId, into: answers)
+        .readsReceivedPayments(of: identity, reload: privatePaymentReads, into: $receivedPrivately)
         .navigationTitle(displayName)
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showPaymentSheet) {
@@ -167,8 +208,13 @@ struct ContactDetailView: View {
                     .environmentObject(walletManager)
             }
         }
+        .sheet(item: $privateRecipient) { recipient in
+            if let wallet = identity.wallet {
+                SendTransactionView(wallet: wallet, network: identity.network, recipient: recipient)
+            }
+        }
         .sheet(isPresented: $showAliasEditor) {
-            ContactLocalFieldEditor(
+            LocalFieldEditor(
                 title: "Alias",
                 prompt: "e.g. Mom",
                 footer: "An alias overrides this contact's display name. Encrypted and synced to your other devices once this identity has two or more contacts.",
@@ -180,7 +226,7 @@ struct ContactDetailView: View {
             )
         }
         .sheet(isPresented: $showNoteEditor) {
-            ContactLocalFieldEditor(
+            LocalFieldEditor(
                 title: "Note",
                 prompt: "Anything to remember about this contact",
                 footer: "Notes are private (encrypted) and synced to your other devices once this identity has two or more contacts.",
@@ -194,6 +240,10 @@ struct ContactDetailView: View {
         .task {
             refreshPayments()
         }
+        .onDisappear {
+            ContactRequestActivity.shared.forgetEndings(
+                of: identity.identityId, contactId: contactId, at: .contactPage)
+        }
         .onChange(of: walletManager.dashPaySyncIsSyncing) { _, syncing in
             // A Sent payment is flipped Pending → Confirmed in the
             // in-memory model by a Core block event, and that change
@@ -201,15 +251,13 @@ struct ContactDetailView: View {
             // changeset/store path does not persist DashPay payments).
             // Re-pull on each completed DashPay sync pass so the status
             // updates live here without a manual Refresh.
-            if !syncing {
-                refreshPayments()
-            }
+            if !syncing { refreshPayments() }
         }
     }
 
     // MARK: - Sections
 
-    private var headerSection: some View {
+    private func headerSection(shieldedAddress: String?) -> some View {
         Section {
             HStack(spacing: 14) {
                 DashPayAvatarView(
@@ -262,8 +310,8 @@ struct ContactDetailView: View {
             }
 
             // The shielded address the contact gave us in their contact
-            // request — shown only; nothing pays to it from this screen yet.
-            if let shieldedAddress = contactShieldedAddress {
+            // request, which Pay privately pays.
+            if let shieldedAddress {
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Their shielded address")
                         .font(.caption2)
@@ -280,8 +328,16 @@ struct ContactDetailView: View {
         }
     }
 
-    private var sendSection: some View {
-        Section {
+    /// The payment on the Core chain, or why it is not offered, from the wallet's own
+    /// answer.
+    @ViewBuilder
+    private func sendDashRows(_ privatePayment: PrivatePaymentOffer) -> some View {
+        if let text = privatePayment.textInPlaceOfSendDash(for: answers.lastKnown(of: pair)?.received) {
+            Text(text)
+                .font(.caption)
+                .foregroundColor(.secondary)
+                .accessibilityIdentifier("dashpay.detail.sendDash.unavailable")
+        } else {
             Button {
                 showPaymentSheet = true
             } label: {
@@ -295,12 +351,25 @@ struct ContactDetailView: View {
                 // Broken payment channel. Re-enables
                 // reactively when a new request flips the flag.
                 Label(
-                    "Payment channel broken — ask the contact to send a new request",
+                    "Payment channel broken — ask the contact to send you another request: Add Contact, Send Request, and Send again if it was sent already",
                     systemImage: "exclamationmark.triangle.fill"
                 )
                 .font(.caption)
                 .foregroundColor(.orange)
             }
+        }
+    }
+
+    private func sendSection(_ privatePayment: PrivatePaymentOffer) -> some View {
+        Section {
+            sendDashRows(privatePayment)
+
+            PrivatePaymentRows(
+                offer: privatePayment,
+                onPay: payPrivately,
+                onRead: {
+                    Task { await refreshContactRequests(of: identity, walletManager: walletManager) }
+                })
 
             // A shielded tip goes to a username: the wallet resolves it and
             // pays the shielded address its profile publishes.
@@ -321,9 +390,34 @@ struct ContactDetailView: View {
         }
     }
 
-    private var paymentsSection: some View {
-        Section {
-            if payments.isEmpty {
+    /// Opens the Send form for the contact's address as the wallet has it now. The
+    /// form pays, once the user entered an amount and tapped Send there.
+    private func payPrivately() {
+        let latest = { @MainActor [walletManager, contactId, row = identity.persistentModelID,
+                                   identityId = identity.identityId, network = identity.network,
+                                   walletId = identity.wallet?.walletId] in
+            try confirmedPrivateAddress(ContactRequestReads.shared.state(of: row)) {
+                try privateAddress(
+                    of: contactId, givenTo: identityId,
+                    by: walletId.flatMap { walletManager.wallet(for: $0) }, network: network)
+            }
+        }
+        guard let address = (try? latest()) ?? nil else {
+            // The page looks again, and says why
+            activity.noteSync()
+            return
+        }
+        privateRecipient = FixedShieldedRecipient(name: displayName, address: address, latest: latest)
+    }
+
+    private var allPayments: [ContactPayment] {
+        contactPayments(core: payments, received: receivedPrivately.received, contactId: contactId)
+    }
+
+    private func paymentsSection(isReachedPrivately: Bool) -> some View {
+        let allPayments = allPayments
+        return Section {
+            if allPayments.isEmpty {
                 if isRefreshingPayments {
                     // Loading: single inline ProgressView.
                     HStack(spacing: 10) {
@@ -332,15 +426,45 @@ struct ContactDetailView: View {
                             .font(.caption)
                             .foregroundColor(.secondary)
                     }
-                } else {
+                } else if receivedPrivately.hasEveryPayment {
+                    // Not said while a private one can be missing, which the note
+                    // below says
                     Text("No payments yet")
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
             } else {
-                ForEach(payments, id: \.txid) { payment in
-                    PaymentHistoryRow(payment: payment)
+                ForEach(allPayments) { payment in
+                    switch payment {
+                    case .core(let payment): PaymentHistoryRow(payment: payment)
+                    case .received(let payment): PrivatePaymentRow(payment: payment)
+                    }
                 }
+            }
+
+            if let busyText = receivedPrivately.busyText {
+                Text(busyText)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .accessibilityIdentifier("dashpay.detail.privatePayments.busy")
+            }
+            if let note = receivedPrivately.note {
+                Text(note)
+                    .font(.caption)
+                    .foregroundColor(receivedPrivately.failure == nil ? .secondary : .red)
+                    .accessibilityIdentifier("dashpay.detail.privatePayments.note")
+            }
+            if receivedPrivately.missesAContact {
+                ReadRequestsButton(
+                    identity: identity, identifier: "dashpay.detail.privatePayments.readRequests")
+            }
+            // Also while the address was not read since the start: an earlier run
+            // can have paid it
+            if isReachedPrivately {
+                Text(PrivatePaymentTexts.sentPrivately)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .accessibilityIdentifier("dashpay.detail.sentPrivatelyNote")
             }
 
             if let paymentsError {
@@ -351,10 +475,11 @@ struct ContactDetailView: View {
             }
         } header: {
             HStack {
-                Text("Payments (\(payments.count))")
+                Text("Payments (\(allPayments.count))")
                 Spacer()
                 Button {
                     refreshPayments()
+                    privatePaymentReads += 1
                 } label: {
                     Image(systemName: "arrow.clockwise")
                         .symbolEffect(
@@ -481,12 +606,12 @@ struct ContactDetailView: View {
 
     // MARK: - Payment refresh
 
-    /// One FFI read + one persistence pass; the `@Query` above picks
+    /// Rust stores the history again; the `@Query` above picks
     /// the upserts up reactively.
     private func refreshPayments() {
         // Collapse overlapping triggers (`.task` on appear, `onSent`, the
         // sync falling-edge `onChange`, the manual Refresh button) into one
-        // in-flight pass — the FFI read + SwiftData upsert is idempotent, so
+        // in-flight pass — storing the history again is idempotent, so
         // a concurrent second pass is wasted work and flickers the spinner.
         guard !isRefreshingPayments else { return }
         guard let walletId = identity.wallet?.walletId else {
@@ -567,54 +692,6 @@ struct PaymentHistoryRow: View {
         case .pending: return .orange
         case .confirmed: return .green
         case .failed: return .red
-        }
-    }
-}
-
-// MARK: - Local field editor
-
-/// Tiny Form-based editor sheet for the device-local alias / note
-/// fields — same shape as `EditAliasView` but writing to the
-/// `DashPayContactMetaStore` instead of a SwiftData row. Saving an
-/// empty value clears the field.
-struct ContactLocalFieldEditor: View {
-    let title: String
-    let prompt: String
-    let footer: String
-    let initialValue: String
-    let identifierPrefix: String
-    let onSave: (String?) -> Void
-
-    @Environment(\.dismiss) private var dismiss
-    @State private var value: String = ""
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    TextField(prompt, text: $value)
-                        .accessibilityIdentifier("\(identifierPrefix).field")
-                } footer: {
-                    Text(footer)
-                }
-            }
-            .navigationTitle(title)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .navigationBarLeading) {
-                    Button("Cancel") { dismiss() }
-                        .accessibilityIdentifier("\(identifierPrefix).cancel")
-                }
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button("Save") {
-                        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-                        onSave(trimmed.isEmpty ? nil : trimmed)
-                        dismiss()
-                    }
-                    .accessibilityIdentifier("\(identifierPrefix).save")
-                }
-            }
-            .onAppear { value = initialValue }
         }
     }
 }

@@ -42,13 +42,15 @@
 //! kind 2 (Batch):
 //!   u8[32] owner_id
 //!   u32    count; repeat count times:
-//!     u8  family (0 document, 1 token), u8[32] data_contract_id,
+//!     u8  family (0 document, 1 token, 2 fee shares), u8[32] data_contract_id,
 //!     u16 action_len, u8[action_len] action,
 //!     family 0: u16 doc_type_len, u8[doc_type_len] doc_type, u8[32] document_id
 //!     family 1: u16 token_contract_position, u8[32] token_id
+//!     family 2: nothing (a contract has one set of fee shares)
 //!     u8  has_amount;    if 1: u64 amount
 //!     u8  has_recipient; if 1: u8[32] recipient_id
-//!     u8  has_token_count; if 1: u64 token_count (DirectPurchase)
+//!     u8  has_token_count; if 1: u64 token_count (DirectPurchase; the
+//!                         number of shares of a fee share row)
 //!     u8  complete       (0 = the typed fields do not cover every material
 //!                         field; the row must not be approved without
 //!                         rendering details)
@@ -69,7 +71,8 @@ use platform_wallet_ffi::identity_update::ParsedIdentityUpdatePublicKeyFFI;
 use platform_wallet_ffi::parse_state_transition::{
     platform_wallet_parse_state_transition, platform_wallet_parse_state_transition_free,
     ParsedBatchedTransitionFFI, ParsedStateTransitionFFI,
-    PARSED_BATCHED_TRANSITION_FAMILY_DOCUMENT, PARSED_STATE_TRANSITION_KIND_BATCH,
+    PARSED_BATCHED_TRANSITION_FAMILY_DOCUMENT, PARSED_BATCHED_TRANSITION_FAMILY_FEE_SHARES,
+    PARSED_BATCHED_TRANSITION_FAMILY_TOKEN, PARSED_STATE_TRANSITION_KIND_BATCH,
     PARSED_STATE_TRANSITION_KIND_CREDIT_TRANSFER,
     PARSED_STATE_TRANSITION_KIND_DATA_CONTRACT_CREATE,
     PARSED_STATE_TRANSITION_KIND_DATA_CONTRACT_UPDATE,
@@ -192,12 +195,20 @@ unsafe fn push_batched_transition(
     blob.push(row.family);
     blob.extend_from_slice(&row.data_contract_id);
     push_cstr(blob, row.action, "batched transition action")?;
-    if row.family == PARSED_BATCHED_TRANSITION_FAMILY_DOCUMENT {
-        push_cstr(blob, row.document_type, "batched document type")?;
-        blob.extend_from_slice(&row.document_id);
-    } else {
-        blob.extend_from_slice(&row.token_contract_position.to_be_bytes());
-        blob.extend_from_slice(&row.token_id);
+    match row.family {
+        PARSED_BATCHED_TRANSITION_FAMILY_DOCUMENT => {
+            push_cstr(blob, row.document_type, "batched document type")?;
+            blob.extend_from_slice(&row.document_id);
+        }
+        PARSED_BATCHED_TRANSITION_FAMILY_TOKEN => {
+            blob.extend_from_slice(&row.token_contract_position.to_be_bytes());
+            blob.extend_from_slice(&row.token_id);
+        }
+        // A fee share row has no target beyond its contract.
+        PARSED_BATCHED_TRANSITION_FAMILY_FEE_SHARES => {}
+        // A family this bridge has no layout for is reported, never written as another
+        // one: Kotlin would read its fields as something they are not.
+        other => return Err(format!("batched transition family {other} has no layout")),
     }
     blob.push(u8::from(row.has_amount));
     if row.has_amount {
@@ -383,8 +394,9 @@ mod tests {
     };
     use dpp::state_transition::public_key_in_creation::v0::IdentityPublicKeyInCreationV0;
     use std::collections::BTreeMap;
+    use dpp::data_contract::config::fee_shares::ContractFeeShareOffer;
     use dpp::state_transition::batch_transition::batched_transition::{
-        BatchedTransition, TokenTransition,
+        BatchedTransition, ShareTransition, TokenTransition,
     };
     use dpp::state_transition::batch_transition::token_base_transition::v0::TokenBaseTransitionV0;
     use dpp::state_transition::batch_transition::token_base_transition::TokenBaseTransition;
@@ -766,6 +778,115 @@ mod tests {
         );
     }
 
+    /// The four fee share items a batch can carry: a transfer, the setting of a price, the
+    /// withdrawal of an offer and a purchase at the largest total 64 bits hold.
+    fn fee_shares_batch_bytes() -> Vec<u8> {
+        let contract = Identifier::from([0x42; 32]);
+        let other = Identifier::from([0x22; 32]);
+        StateTransition::Batch(BatchTransition::V1(BatchTransitionV1 {
+            owner_id: Identifier::from([0x21; 32]),
+            transitions: vec![
+                BatchedTransition::Share(ShareTransition::new_transfer(
+                    contract, 14, other, 100_000,
+                )),
+                BatchedTransition::Share(ShareTransition::new_set_price(
+                    contract,
+                    15,
+                    Some(ContractFeeShareOffer {
+                        shares: 200_000,
+                        price_per_share: 1_000,
+                    }),
+                )),
+                BatchedTransition::Share(ShareTransition::new_set_price(contract, 16, None)),
+                BatchedTransition::Share(ShareTransition::new_purchase(
+                    contract,
+                    17,
+                    other,
+                    50_000,
+                    u64::MAX,
+                )),
+            ],
+            user_fee_increase: 0,
+            signature_public_key_id: 0,
+            signature: BinaryData::new(vec![]),
+        }))
+        .serialize_to_bytes()
+        .expect("fixture batch serializes")
+    }
+
+    /// A fee share row is family 2 and has nothing between its action and its three optional
+    /// values: the shares travel as the token count, the price as the amount and the other
+    /// identity as the recipient.
+    #[test]
+    fn should_write_fee_share_rows_as_their_own_family_pinned_for_kotlin() {
+        let bytes = fee_shares_batch_bytes();
+        let blob = parse_to_blob(&bytes);
+
+        let mut r = Reader(&blob);
+        assert_eq!(r.u8(), PARSED_STATE_TRANSITION_KIND_BATCH);
+        let _kind_name = r.str32();
+        assert_eq!(r.u8(), 1);
+        assert_eq!(r.take(32), &[0x21; 32]);
+        assert_eq!(r.u8(), 0);
+        assert_eq!(r.u16(), 0, "user fee increase");
+        assert_eq!(r.u8(), 1, "complete");
+        let serialized_len = r.u32() as usize;
+        assert_eq!(r.take(serialized_len), bytes.as_slice());
+        assert_eq!(r.u32(), 0, "no details for a described kind");
+        assert_eq!(r.take(32), &[0x21; 32]);
+        assert_eq!(r.u32(), 4);
+
+        // (action, amount, recipient, shares)
+        let rows: [(&str, Option<u64>, bool, Option<u64>); 4] = [
+            ("Transfer", None, true, Some(100_000)),
+            ("SetPrice", Some(1_000), false, Some(200_000)),
+            ("WithdrawOffer", None, false, None),
+            ("Purchase", Some(u64::MAX), true, Some(50_000)),
+        ];
+        for (action, amount, has_recipient, shares) in rows {
+            assert_eq!(r.u8(), PARSED_BATCHED_TRANSITION_FAMILY_FEE_SHARES);
+            assert_eq!(r.take(32), &[0x42; 32]);
+            assert_eq!(r.str16(), action);
+            assert_eq!(r.u8(), u8::from(amount.is_some()), "{action} amount");
+            if let Some(amount) = amount {
+                assert_eq!(r.u64(), amount);
+            }
+            assert_eq!(r.u8(), u8::from(has_recipient), "{action} recipient");
+            if has_recipient {
+                assert_eq!(r.take(32), &[0x22; 32]);
+            }
+            assert_eq!(r.u8(), u8::from(shares.is_some()), "{action} shares");
+            if let Some(shares) = shares {
+                assert_eq!(r.u64(), shares);
+            }
+            assert_eq!(r.u8(), 1, "complete");
+            assert_eq!(r.u32(), 0, "no details");
+        }
+        assert!(r.0.is_empty(), "trailing bytes");
+
+        assert_eq!(
+            blob, FEE_SHARES_BATCH_GOLDEN,
+            "fee-shares blob drifted from the golden shared with StateTransitionParserTest"
+        );
+    }
+
+    /// A family this bridge has no layout for is an error, never written with another
+    /// family's fields.
+    #[test]
+    fn should_refuse_a_row_of_a_family_without_a_layout() {
+        let row = ParsedBatchedTransitionFFI {
+            family: 3,
+            action: c"Mystery".as_ptr().cast_mut(),
+            ..ParsedBatchedTransitionFFI::default()
+        };
+        let mut blob = Vec::new();
+        let refused = unsafe { push_batched_transition(&mut blob, &row) };
+        assert_eq!(
+            refused,
+            Err("batched transition family 3 has no layout".to_string())
+        );
+    }
+
     /// The checked-in golden blobs, shared byte-for-byte with the Kotlin
     /// decoder test (`StateTransitionParserTest`). Referenced from the single
     /// canonical copy in the Kotlin SDK's test resources so the two cannot
@@ -785,5 +906,9 @@ mod tests {
     const MAX_PRICE_PURCHASE_GOLDEN: &[u8] = include_bytes!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../kotlin-sdk/sdk/src/test/resources/golden/parsed_max_price_purchase_v1.bin"
+    ));
+    const FEE_SHARES_BATCH_GOLDEN: &[u8] = include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../kotlin-sdk/sdk/src/test/resources/golden/parsed_fee_shares_batch_v1.bin"
     ));
 }

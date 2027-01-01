@@ -14,6 +14,7 @@
 //! (`rs_sdk_ffi::contested_resource_vote_from_ffi`).
 
 use std::os::raw::c_char;
+use std::ptr;
 
 use platform_wallet::MasternodeVotingKey;
 use rs_sdk_ffi::{
@@ -24,7 +25,9 @@ use crate::error::*;
 use crate::handle::*;
 use crate::masternode_withdrawal::resolve_masternode;
 use crate::runtime::block_on_worker;
+use crate::wait_result::{guarded_write, keep, WritePanic, WRITE_PANIC_GUIDANCE};
 use crate::{check_ptr, unwrap_result_or_return};
+use rs_sdk_ffi::wait_result::WaitEvidence;
 
 /// Cast the masternode `pro_tx_hash`'s vote on a contested resource, signed
 /// with the wallet's `ProviderVotingKeys` key that the masternode registered
@@ -82,6 +85,106 @@ pub unsafe extern "C" fn platform_wallet_manager_masternode_cast_contested_resou
     mnemonic_resolver_handle: *mut MnemonicResolverHandle,
     out_voting_key_index: *mut u32,
 ) -> PlatformWalletFFIResult {
+    guarded_write(
+        "platform_wallet_manager_masternode_cast_contested_resource_vote",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            masternode_cast_contested_resource_vote(
+                manager_handle,
+                wallet_id,
+                pro_tx_hash,
+                contract_id,
+                document_type_name,
+                index_name,
+                index_values_json,
+                vote_choice,
+                contender_identity_id,
+                has_voting_key_index_hint,
+                voting_key_index_hint,
+                mnemonic_resolver_handle,
+                out_voting_key_index,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_wallet_manager_masternode_cast_contested_resource_vote`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_manager_masternode_cast_contested_resource_vote_with_wait_result(
+    manager_handle: Handle,
+    wallet_id: *const u8,
+    pro_tx_hash: *const u8,
+    contract_id: *const c_char,
+    document_type_name: *const c_char,
+    index_name: *const c_char,
+    index_values_json: *const c_char,
+    vote_choice: u8,
+    contender_identity_id: *const c_char,
+    has_voting_key_index_hint: bool,
+    voting_key_index_hint: u32,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    out_voting_key_index: *mut u32,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        "platform_wallet_manager_masternode_cast_contested_resource_vote",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            masternode_cast_contested_resource_vote(
+                manager_handle,
+                wallet_id,
+                pro_tx_hash,
+                contract_id,
+                document_type_name,
+                index_name,
+                index_values_json,
+                vote_choice,
+                contender_identity_id,
+                has_voting_key_index_hint,
+                voting_key_index_hint,
+                mnemonic_resolver_handle,
+                out_voting_key_index,
+                evidence,
+            )
+        },
+    )
+}
+
+/// Body of
+/// [`platform_wallet_manager_masternode_cast_contested_resource_vote`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`.
+///
+/// # Safety
+/// The contract of the exports that call it.
+#[allow(clippy::too_many_arguments)]
+unsafe fn masternode_cast_contested_resource_vote(
+    manager_handle: Handle,
+    wallet_id: *const u8,
+    pro_tx_hash: *const u8,
+    contract_id: *const c_char,
+    document_type_name: *const c_char,
+    index_name: *const c_char,
+    index_values_json: *const c_char,
+    vote_choice: u8,
+    contender_identity_id: *const c_char,
+    has_voting_key_index_hint: bool,
+    voting_key_index_hint: u32,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    out_voting_key_index: *mut u32,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
     check_ptr!(out_voting_key_index);
     *out_voting_key_index = 0;
     check_ptr!(wallet_id);
@@ -127,7 +230,7 @@ pub unsafe extern "C" fn platform_wallet_manager_masternode_cast_contested_resou
     // future completes, so the signer is dropped before this frame returns.
     let signer_addr = mnemonic_resolver_handle as usize;
     let wallet_id_bytes = wallet.wallet_id();
-    unwrap_result_or_return!(block_on_worker(async move {
+    let voted = unwrap_result_or_return!(block_on_worker(async move {
         let signer = MnemonicResolverCoreSigner::new(
             signer_addr as *mut MnemonicResolverHandle,
             wallet_id_bytes,
@@ -137,6 +240,7 @@ pub unsafe extern "C" fn platform_wallet_manager_masternode_cast_contested_resou
             .masternode_cast_vote(mn.pro_tx_hash, &voting_key, &vote, &signer)
             .await
     }));
+    keep(evidence, voted);
 
     *out_voting_key_index = voting_key_index;
     PlatformWalletFFIResult::ok()

@@ -203,8 +203,12 @@ pub(super) fn process_state_transition_v0<'a, C: CoreRPCLike>(
             .ok_or(ProtocolError::CorruptedCodeExecution(
                 "identity must be known to validate the balance".to_string(),
             ))?;
-        let result = state_transition
-            .validate_identity_minimum_balance_pre_check(identity, platform_version)?;
+        // Generations 0 and 1 ignore envelope lengths.
+        let result = state_transition.validate_identity_minimum_balance_pre_check(
+            identity,
+            archive_bytes,
+            platform_version,
+        )?;
 
         if !result.is_valid() {
             return Ok(ConsensusValidationResult::<ExecutionEvent>::new_with_errors(result.errors));

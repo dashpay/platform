@@ -7,13 +7,16 @@ import XCTest
 /// The keys a new identity registers, as Swift marshals them:
 /// `ManagedPlatformWallet.prePersistIdentityKeysForRegistration(identityIndex:)`
 /// returns the rows of `platform_wallet_derive_and_persist_new_identity_keys`
-/// with the roles and contract bounds Rust gave each one, and the
+/// with the roles and contract bounds Rust gave each one,
+/// `provisionNewIdentity(withClassicalDashPayKeys:)` returns those of
+/// `platform_wallet_provision_new_identity` with the slot the wallet picked,
+/// and the
 /// `IdentityKeyPersister` callback stores each private key, at the length Rust
 /// gives for its type, so `KeychainSigner` signs it by its key type, during
 /// registration and afterwards. The network decides the set, so no test here
 /// asks Rust for it; they feed the marshalling the rows Rust returns for each
-/// set, and the persister the arguments Rust passes for an ML-DSA-65 and an
-/// ML-DSA-65 ECDSA P-384 key.
+/// set, and the persister the arguments Rust passes for an ML-DSA-65, an
+/// ML-DSA-65 ECDSA P-384 and an ECDSA P-384 key.
 @MainActor
 final class NewIdentityKeysTests: XCTestCase {
 
@@ -115,6 +118,7 @@ final class NewIdentityKeysTests: XCTestCase {
     private func mlDsa44Key(_ fill: UInt8) -> Data { Data(repeating: fill, count: 1312) }
     private func mlDsa65EcdsaP384Key(_ fill: UInt8) -> Data { Data(repeating: fill, count: 2001) }
     private func mlKem768EcdhP384Key(_ fill: UInt8) -> Data { Data(repeating: fill, count: 1233) }
+    private func ecdsaP384Key(_ fill: UInt8) -> Data { Data([0x02] + [UInt8](repeating: fill, count: 48)) }
     private func secp256k1Key(_ fill: UInt8) -> Data { Data([0x02] + [UInt8](repeating: fill, count: 32)) }
 
     /// The ML-DSA-65 set: 0 AUTHENTICATION MASTER, 1 AUTHENTICATION HIGH,
@@ -148,8 +152,8 @@ final class NewIdentityKeysTests: XCTestCase {
     /// network: 0 AUTHENTICATION MASTER ML-DSA-65 ECDSA P-384, 1
     /// AUTHENTICATION HIGH ML-DSA-44, 2 AUTHENTICATION CRITICAL and 3
     /// TRANSFER CRITICAL ML-DSA-65, then the two it holds for key exchanges,
-    /// 4 DECRYPTION MEDIUM ML-KEM-768 ECDH P-384 and 5 AUTHENTICATION HIGH
-    /// ML-DSA-65 ECDSA P-384, each bound to the key exchange contract's
+    /// 4 DECRYPTION MEDIUM ML-KEM-768 ECDH P-384 and 5 AUTHENTICATION MEDIUM
+    /// ECDSA P-384, each bound to the key exchange contract's
     /// `keyExchange` type. Every row comes back in order with its role, its
     /// full key data and its bounds, so keys 4 and 5 are registered bound.
     func testRowsOfTheProtocolVersion16SetKeepTheirRolesAndBounds() throws {
@@ -163,7 +167,7 @@ final class NewIdentityKeysTests: XCTestCase {
                 boundsKind: 2, boundsId: keyExchangeContractId, boundsDocumentType: "keyExchange"
             ),
             RowSpec(
-                keyId: 5, keyType: 11, purpose: 0, securityLevel: 2, publicKey: mlDsa65EcdsaP384Key(0xE5),
+                keyId: 5, keyType: 10, purpose: 0, securityLevel: 3, publicKey: ecdsaP384Key(0xE5),
                 boundsKind: 2, boundsId: keyExchangeContractId, boundsDocumentType: "keyExchange"
             ),
         ]
@@ -182,10 +186,10 @@ final class NewIdentityKeysTests: XCTestCase {
                    pubkeyBytes: mlDsa65Key(0xE3)),
             Pubkey(keyId: 4, keyType: .mlKem768EcdhP384, purpose: .decryption, securityLevel: .medium,
                    pubkeyBytes: mlKem768EcdhP384Key(0xE4), contractBounds: keyExchange),
-            Pubkey(keyId: 5, keyType: .mlDsa65EcdsaP384, purpose: .authentication, securityLevel: .high,
-                   pubkeyBytes: mlDsa65EcdsaP384Key(0xE5), contractBounds: keyExchange),
+            Pubkey(keyId: 5, keyType: .ecdsaP384, purpose: .authentication, securityLevel: .medium,
+                   pubkeyBytes: ecdsaP384Key(0xE5), contractBounds: keyExchange),
         ])
-        XCTAssertEqual(pubkeys.map(\.pubkeyBytes.count), [2001, 1312, 1952, 1952, 1233, 2001])
+        XCTAssertEqual(pubkeys.map(\.pubkeyBytes.count), [2001, 1312, 1952, 1952, 1233, 49])
     }
 
     /// Bounds of a whole contract (kind 1) and of a contract group (kind 3)
@@ -287,7 +291,7 @@ final class NewIdentityKeysTests: XCTestCase {
                 boundsKind: 2, boundsId: keyExchangeContractId, boundsDocumentType: "keyExchange"
             ),
             RowSpec(
-                keyId: 5, keyType: 11, purpose: 0, securityLevel: 2, publicKey: mlDsa65EcdsaP384Key(0xE5),
+                keyId: 5, keyType: 10, purpose: 0, securityLevel: 3, publicKey: ecdsaP384Key(0xE5),
                 boundsKind: 2, boundsId: keyExchangeContractId, boundsDocumentType: "keyExchange"
             ),
         ]
@@ -350,6 +354,187 @@ final class NewIdentityKeysTests: XCTestCase {
         XCTAssertTrue(keychain.allIdentityPrivateKeyMetadata().isEmpty)
     }
 
+    // MARK: - Provisioned identity
+
+    /// The struct `platform_wallet_provision_new_identity` hands back is read
+    /// at Rust's offsets: 40 bytes, the slot at 0, whether the DashPay pair
+    /// is among the keys at 4, and the keys struct at 8.
+    func testTheProvisionedIdentityStructHasRustsLayout() {
+        XCTAssertEqual(MemoryLayout<ProvisionedIdentityFFI>.size, 40)
+        XCTAssertEqual(MemoryLayout<ProvisionedIdentityFFI>.stride, 40)
+        XCTAssertEqual(MemoryLayout<ProvisionedIdentityFFI>.alignment, 8)
+        XCTAssertEqual(MemoryLayout<ProvisionedIdentityFFI>.offset(of: \.identity_index), 0)
+        XCTAssertEqual(MemoryLayout<ProvisionedIdentityFFI>.offset(of: \.includes_classical_dashpay_keys), 4)
+        XCTAssertEqual(MemoryLayout<ProvisionedIdentityFFI>.offset(of: \.keys), 8)
+    }
+
+    /// A provisioned identity carries the slot the wallet picked, the rows
+    /// as the other key exports' rows are read, the funding minimum for all
+    /// of them and Rust's two answers on the classical DashPay pair, each as
+    /// Rust gave it. Before protocol version 16, asked for the pair: the
+    /// classical four, then the pair at 4 and 5 bound to DashPay's
+    /// `contactRequest` type.
+    func testAProvisionedIdentityWithTheDashPayPairKeepsWhatRustGave() throws {
+        let dashpayContractId = Data((0..<32).map { UInt8(0xA2 &+ $0) })
+        let specs = [
+            RowSpec(keyId: 0, keyType: 0, purpose: 0, securityLevel: 0, publicKey: secp256k1Key(0xB0)),
+            RowSpec(keyId: 1, keyType: 0, purpose: 0, securityLevel: 1, publicKey: secp256k1Key(0xB1)),
+            RowSpec(keyId: 2, keyType: 0, purpose: 0, securityLevel: 2, publicKey: secp256k1Key(0xB2)),
+            RowSpec(keyId: 3, keyType: 0, purpose: 3, securityLevel: 1, publicKey: secp256k1Key(0xB3)),
+            RowSpec(
+                keyId: 4, keyType: 0, purpose: 1, securityLevel: 3, publicKey: secp256k1Key(0xB4),
+                boundsKind: 2, boundsId: dashpayContractId, boundsDocumentType: "contactRequest"
+            ),
+            RowSpec(
+                keyId: 5, keyType: 0, purpose: 2, securityLevel: 3, publicKey: secp256k1Key(0xB5),
+                boundsKind: 2, boundsId: dashpayContractId, boundsDocumentType: "contactRequest"
+            ),
+        ]
+
+        let provisioned = try withRows(specs, takesClassicalDashPayKeys: true) { keys in
+            try ManagedPlatformWallet.provisionedIdentity(fromProvisioned: ProvisionedIdentityFFI(
+                identity_index: 7,
+                includes_classical_dashpay_keys: true,
+                keys: keys
+            ))
+        }
+
+        XCTAssertEqual(provisioned.identityIndex, 7)
+        XCTAssertEqual(provisioned.fundingMinimumCredits, 366_789_000)
+        XCTAssertTrue(provisioned.takesClassicalDashPayKeys)
+        XCTAssertTrue(provisioned.includesClassicalDashPayKeys)
+        XCTAssertEqual(
+            provisioned.keys,
+            try withRows(specs) { try ManagedPlatformWallet.identityPubkeys(fromNewIdentityKeys: $0) }
+        )
+        let contactRequest = Bounds.singleContractDocumentType(
+            id: dashpayContractId, documentTypeName: "contactRequest"
+        )
+        XCTAssertEqual(Array(provisioned.keys.suffix(2)), [
+            Pubkey(keyId: 4, keyType: .ecdsaSecp256k1, purpose: .encryption, securityLevel: .medium,
+                   pubkeyBytes: secp256k1Key(0xB4), contractBounds: contactRequest),
+            Pubkey(keyId: 5, keyType: .ecdsaSecp256k1, purpose: .decryption, securityLevel: .medium,
+                   pubkeyBytes: secp256k1Key(0xB5), contractBounds: contactRequest),
+        ])
+    }
+
+    /// On protocol version 16 the network takes no pair, so none is among
+    /// the keys whatever was asked: the six keys, 4 and 5 bound to
+    /// `keyExchange`, with both answers `false`.
+    func testAProvisionedIdentityOnProtocolVersion16HasNoDashPayPair() throws {
+        let specs = [
+            RowSpec(keyId: 0, keyType: 11, purpose: 0, securityLevel: 0, publicKey: mlDsa65EcdsaP384Key(0xE0)),
+            RowSpec(keyId: 1, keyType: 12, purpose: 0, securityLevel: 2, publicKey: mlDsa44Key(0xE1)),
+            RowSpec(keyId: 2, keyType: 5, purpose: 0, securityLevel: 1, publicKey: mlDsa65Key(0xE2)),
+            RowSpec(keyId: 3, keyType: 5, purpose: 3, securityLevel: 1, publicKey: mlDsa65Key(0xE3)),
+            RowSpec(
+                keyId: 4, keyType: 13, purpose: 2, securityLevel: 3, publicKey: mlKem768EcdhP384Key(0xE4),
+                boundsKind: 2, boundsId: keyExchangeContractId, boundsDocumentType: "keyExchange"
+            ),
+            RowSpec(
+                keyId: 5, keyType: 10, purpose: 0, securityLevel: 3, publicKey: ecdsaP384Key(0xE5),
+                boundsKind: 2, boundsId: keyExchangeContractId, boundsDocumentType: "keyExchange"
+            ),
+        ]
+
+        let provisioned = try withRows(specs, takesClassicalDashPayKeys: false) { keys in
+            try ManagedPlatformWallet.provisionedIdentity(fromProvisioned: ProvisionedIdentityFFI(
+                identity_index: 0,
+                includes_classical_dashpay_keys: false,
+                keys: keys
+            ))
+        }
+
+        XCTAssertEqual(provisioned.identityIndex, 0)
+        XCTAssertFalse(provisioned.takesClassicalDashPayKeys)
+        XCTAssertFalse(provisioned.includesClassicalDashPayKeys)
+        XCTAssertEqual(provisioned.keys.map(\.keyId), [0, 1, 2, 3, 4, 5])
+        XCTAssertEqual(provisioned.keys.filter { $0.contractBounds != nil }.map(\.keyId), [4, 5])
+    }
+
+    /// A provisioned identity without rows is a broken contract, refused
+    /// with the export's name, as the other key exports' rows are.
+    func testAProvisionedIdentityWithoutRowsIsRefused() {
+        XCTAssertThrowsError(
+            try ManagedPlatformWallet.provisionedIdentity(fromProvisioned: ProvisionedIdentityFFI())
+        ) { error in
+            guard case PlatformWalletError.walletOperation(let message, _) = error else {
+                return XCTFail("expected walletOperation, got \(error)")
+            }
+            XCTAssertTrue(message.contains("provision_new_identity"), message)
+        }
+    }
+
+    /// Every returned key must have reached the Keychain: the key ids the
+    /// persister stored, in the order Rust called it, are the rows' key ids.
+    /// A key missing, an extra one or another order is refused, naming the
+    /// export.
+    func testEveryReturnedKeyMustHaveBeenPersistedInOrder() throws {
+        let keys = (0..<6).map { keyId in
+            Pubkey(keyId: UInt32(keyId), keyType: .ecdsaSecp256k1, purpose: .authentication,
+                   securityLevel: .high, pubkeyBytes: secp256k1Key(UInt8(keyId)))
+        }
+        XCTAssertNoThrow(try ManagedPlatformWallet.requireEveryKeyPersisted(
+            [0, 1, 2, 3, 4, 5], keys: keys, export: "provision_new_identity"
+        ))
+        for persisted: [UInt32] in [[0, 1, 2, 3], [0, 1, 2, 3, 4, 5, 6], [0, 1, 2, 3, 5, 4], []] {
+            XCTAssertThrowsError(
+                try ManagedPlatformWallet.requireEveryKeyPersisted(
+                    persisted, keys: keys, export: "provision_new_identity"
+                ),
+                "\(persisted)"
+            ) { error in
+                guard case PlatformWalletError.walletOperation(let message, _) = error else {
+                    return XCTFail("expected walletOperation, got \(error)")
+                }
+                XCTAssertTrue(message.hasPrefix("provision_new_identity returned keys"), message)
+            }
+        }
+    }
+
+    /// A wallet handle Rust does not know is refused as `.notFound`, with no
+    /// class, before any slot is held, the resolver is called or a key is
+    /// stored.
+    func testProvisioningForAnUnknownWalletHandleStoresNothing() async {
+        let keychain = KeychainManager(serviceName: "org.dashfoundation.tests.\(UUID().uuidString)")
+        let requests = MnemonicRequests()
+        let wallet = ManagedPlatformWallet(handle: NULL_HANDLE, walletId: walletId)
+        for withClassicalDashPayKeys in [false, true] {
+            do {
+                try await wallet.provisionNewIdentity(
+                    withClassicalDashPayKeys: withClassicalDashPayKeys,
+                    keychain: keychain,
+                    storage: RecordingWalletStorage(requests: requests)
+                )
+                XCTFail("an unknown wallet handle provisions no identity")
+            } catch PlatformWalletError.notFound(_, let payment) {
+                XCTAssertNil(payment, "refused at the FFI boundary, before any wallet error classified it")
+            } catch {
+                XCTFail("expected notFound, got \(error)")
+            }
+        }
+        XCTAssertFalse(requests.wereMade, "the resolver is not called")
+        XCTAssertTrue(keychain.allIdentityPrivateKeyMetadata().isEmpty, "the persister is not called")
+    }
+
+    /// Giving back a provisioned slot goes to
+    /// `platform_wallet_release_provisioned_identity_slot` with the wallet's
+    /// handle and the slot; a handle Rust does not know comes back as
+    /// `.notFound`, refused at the FFI boundary with no class.
+    func testReleasingAProvisionedSlotOfAnUnknownWalletHandleIsNotFound() async {
+        let wallet = ManagedPlatformWallet(handle: NULL_HANDLE, walletId: walletId)
+        for identityIndex: UInt32 in [0, 7] {
+            do {
+                try await wallet.releaseProvisionedIdentitySlot(identityIndex)
+                XCTFail("an unknown wallet handle holds no slot")
+            } catch PlatformWalletError.notFound(_, let payment) {
+                XCTAssertNil(payment)
+            } catch {
+                XCTFail("expected notFound, got \(error)")
+            }
+        }
+    }
+
     // MARK: - Funding minimum and wallet-selected registration
 
     /// The funding minimum goes to `platform_wallet_new_identity_funding_minimum`
@@ -366,6 +551,36 @@ final class NewIdentityKeysTests: XCTestCase {
             } catch {
                 XCTFail("expected notFound, got \(error)")
             }
+        }
+    }
+
+    /// The invitation minimum goes to `platform_wallet_invitation_minimum_duffs`
+    /// with the wallet's handle; a handle Rust does not know comes back as
+    /// `.notFound`, refused at the FFI boundary with no class.
+    func testTheInvitationMinimumOfAnUnknownWalletHandleIsNotFound() async {
+        let wallet = ManagedPlatformWallet(handle: NULL_HANDLE, walletId: walletId)
+        do {
+            _ = try await wallet.invitationMinimumDuffs()
+            XCTFail("an unknown wallet handle has no invitation minimum")
+        } catch PlatformWalletError.notFound(_, let payment) {
+            XCTAssertNil(payment)
+        } catch {
+            XCTFail("expected notFound, got \(error)")
+        }
+    }
+
+    /// The invitation amount check goes to
+    /// `platform_wallet_invitation_amount_check` with the wallet's handle; a
+    /// handle Rust does not know comes back as `.notFound`.
+    func testTheInvitationAmountCheckOfAnUnknownWalletHandleIsNotFound() async {
+        let wallet = ManagedPlatformWallet(handle: NULL_HANDLE, walletId: walletId)
+        do {
+            _ = try await wallet.invitationAmountCheck(amountDuffs: 300_000)
+            XCTFail("an unknown wallet handle checks no amount")
+        } catch PlatformWalletError.notFound(_, let payment) {
+            XCTAssertNil(payment)
+        } catch {
+            XCTFail("expected notFound, got \(error)")
         }
     }
 
@@ -528,7 +743,7 @@ final class NewIdentityKeysTests: XCTestCase {
     /// No rows from `platform_wallet_key_exchange_keys` mean the identity
     /// needs no key for key exchanges: no keys, not a broken contract.
     func testNoKeyExchangeRowsAreNoKeys() throws {
-        XCTAssertEqual(try ManagedPlatformWallet.keyExchangePubkeys(fromKeys: NewIdentityKeysFFI()), [])
+        XCTAssertEqual(try ManagedPlatformWallet.addedPubkeys(fromKeys: NewIdentityKeysFFI(), export: "key_exchange_keys"), [])
     }
 
     /// The rows of the two keys an identity adds for key exchanges come back
@@ -536,7 +751,7 @@ final class NewIdentityKeysTests: XCTestCase {
     /// identity's highest), their roles, their full key data and their bounds
     /// to the key exchange contract's `keyExchange` type: the ML-KEM-768 ECDH
     /// P-384 DECRYPTION MEDIUM key an exchange is written to, then the
-    /// ML-DSA-65 ECDSA P-384 AUTHENTICATION HIGH key that signs exchanges.
+    /// ECDSA P-384 AUTHENTICATION MEDIUM key that signs exchanges.
     func testKeyExchangeRowsKeepTheKeyIdsRolesAndBoundsRustGave() throws {
         let specs = [
             RowSpec(
@@ -544,20 +759,154 @@ final class NewIdentityKeysTests: XCTestCase {
                 boundsKind: 2, boundsId: keyExchangeContractId, boundsDocumentType: "keyExchange"
             ),
             RowSpec(
-                keyId: 8, keyType: 11, purpose: 0, securityLevel: 2, publicKey: mlDsa65EcdsaP384Key(0x98),
+                keyId: 8, keyType: 10, purpose: 0, securityLevel: 3, publicKey: ecdsaP384Key(0x98),
                 boundsKind: 2, boundsId: keyExchangeContractId, boundsDocumentType: "keyExchange"
             ),
         ]
 
-        let pubkeys = try withRows(specs) { try ManagedPlatformWallet.keyExchangePubkeys(fromKeys: $0) }
+        let pubkeys = try withRows(specs) {
+            try ManagedPlatformWallet.addedPubkeys(fromKeys: $0, export: "key_exchange_keys")
+        }
 
         let keyExchange = Bounds.singleContractDocumentType(id: keyExchangeContractId, documentTypeName: "keyExchange")
         XCTAssertEqual(pubkeys, [
             Pubkey(keyId: 7, keyType: .mlKem768EcdhP384, purpose: .decryption, securityLevel: .medium,
                    pubkeyBytes: mlKem768EcdhP384Key(0x97), contractBounds: keyExchange),
-            Pubkey(keyId: 8, keyType: .mlDsa65EcdsaP384, purpose: .authentication, securityLevel: .high,
-                   pubkeyBytes: mlDsa65EcdsaP384Key(0x98), contractBounds: keyExchange),
+            Pubkey(keyId: 8, keyType: .ecdsaP384, purpose: .authentication, securityLevel: .medium,
+                   pubkeyBytes: ecdsaP384Key(0x98), contractBounds: keyExchange),
         ])
+    }
+
+    // MARK: - Classical DashPay keys
+
+    /// Whether an identity needs the classical DashPay keys goes to
+    /// `platform_wallet_identity_needs_classical_dashpay_keys` with the
+    /// wallet's handle; a handle Rust does not know comes back as `.notFound`,
+    /// refused at the FFI boundary with no class.
+    func testWhetherAnIdentityOfAnUnknownWalletHandleNeedsClassicalDashPayKeysIsNotFound() async {
+        let wallet = ManagedPlatformWallet(handle: NULL_HANDLE, walletId: walletId)
+        do {
+            _ = try await wallet.identityNeedsClassicalDashPayKeys(identityId: identityId)
+            XCTFail("an unknown wallet handle has no answer")
+        } catch PlatformWalletError.notFound(_, let payment) {
+            XCTAssertNil(payment)
+        } catch {
+            XCTFail("expected notFound, got \(error)")
+        }
+    }
+
+    /// The classical DashPay keys of a wallet handle Rust does not know are
+    /// refused as `.notFound` before the resolver or the persister is called:
+    /// no mnemonic is read and nothing is stored.
+    func testTheClassicalDashPayKeysOfAnUnknownWalletHandleStoreNothing() async {
+        let keychain = KeychainManager(serviceName: "org.dashfoundation.tests.\(UUID().uuidString)")
+        let requests = MnemonicRequests()
+        let wallet = ManagedPlatformWallet(handle: NULL_HANDLE, walletId: walletId)
+        do {
+            _ = try await wallet.prePersistClassicalDashPayKeys(
+                identityId: identityId,
+                keychain: keychain,
+                storage: RecordingWalletStorage(requests: requests)
+            )
+            XCTFail("an unknown wallet handle derives no keys")
+        } catch PlatformWalletError.notFound(_, let payment) {
+            XCTAssertNil(payment, "refused at the FFI boundary, before any wallet error classified it")
+        } catch {
+            XCTFail("expected notFound, got \(error)")
+        }
+        XCTAssertFalse(requests.wereMade, "the resolver is not called")
+        XCTAssertTrue(keychain.allIdentityPrivateKeyMetadata().isEmpty, "the persister is not called")
+    }
+
+    /// An identity id that is not 32 bytes is refused as `.invalidParameter`
+    /// by both classical DashPay key calls before anything else: no trap, Rust
+    /// is not called, no mnemonic is read and nothing is stored.
+    func testAnIdentityIdOfTheWrongLengthIsRefusedBeforeAnyClassicalDashPayKeyCall() async {
+        let wallet = ManagedPlatformWallet(handle: NULL_HANDLE, walletId: walletId)
+        for length in [31, 33] {
+            let badId = Data(repeating: 0x6F, count: length)
+            do {
+                _ = try await wallet.identityNeedsClassicalDashPayKeys(identityId: badId)
+                XCTFail("a \(length)-byte identity id has no answer")
+            } catch PlatformWalletError.invalidParameter {
+            } catch {
+                XCTFail("\(length) bytes: expected invalidParameter, got \(error)")
+            }
+
+            let keychain = KeychainManager(serviceName: "org.dashfoundation.tests.\(UUID().uuidString)")
+            let requests = MnemonicRequests()
+            do {
+                _ = try await wallet.prePersistClassicalDashPayKeys(
+                    identityId: badId,
+                    keychain: keychain,
+                    storage: RecordingWalletStorage(requests: requests)
+                )
+                XCTFail("a \(length)-byte identity id derives no keys")
+            } catch PlatformWalletError.invalidParameter {
+            } catch {
+                XCTFail("\(length) bytes: expected invalidParameter, got \(error)")
+            }
+            XCTAssertFalse(requests.wereMade, "\(length) bytes: the resolver is not called")
+            XCTAssertTrue(
+                keychain.allIdentityPrivateKeyMetadata().isEmpty,
+                "\(length) bytes: the persister is not called"
+            )
+        }
+    }
+
+    /// No rows from `platform_wallet_classical_dashpay_keys` mean the identity
+    /// needs neither key: no keys, not a broken contract.
+    func testNoClassicalDashPayRowsAreNoKeys() throws {
+        XCTAssertEqual(
+            try ManagedPlatformWallet.addedPubkeys(fromKeys: NewIdentityKeysFFI(), export: "classical_dashpay_keys"),
+            []
+        )
+    }
+
+    /// The rows of the two classical DashPay keys come back in order with the
+    /// key ids Rust picked (here 6 and 7, after the six keys of an identity
+    /// created at protocol version 16), their roles, their key data and their
+    /// bounds to DashPay's `contactRequest` type: the ECDSA secp256k1
+    /// ENCRYPTION MEDIUM key, then the DECRYPTION MEDIUM one.
+    func testClassicalDashPayRowsKeepTheKeyIdsRolesAndBoundsRustGave() throws {
+        let dashPayContractId = Data((0..<32).map { UInt8(0x80 + $0) })
+        let specs = [
+            RowSpec(
+                keyId: 6, keyType: 0, purpose: 1, securityLevel: 3, publicKey: secp256k1Key(0xC6),
+                boundsKind: 2, boundsId: dashPayContractId, boundsDocumentType: "contactRequest"
+            ),
+            RowSpec(
+                keyId: 7, keyType: 0, purpose: 2, securityLevel: 3, publicKey: secp256k1Key(0xC7),
+                boundsKind: 2, boundsId: dashPayContractId, boundsDocumentType: "contactRequest"
+            ),
+        ]
+
+        let pubkeys = try withRows(specs) {
+            try ManagedPlatformWallet.addedPubkeys(fromKeys: $0, export: "classical_dashpay_keys")
+        }
+
+        let contactRequest = Bounds.singleContractDocumentType(id: dashPayContractId, documentTypeName: "contactRequest")
+        XCTAssertEqual(pubkeys, [
+            Pubkey(keyId: 6, keyType: .ecdsaSecp256k1, purpose: .encryption, securityLevel: .medium,
+                   pubkeyBytes: secp256k1Key(0xC6), contractBounds: contactRequest),
+            Pubkey(keyId: 7, keyType: .ecdsaSecp256k1, purpose: .decryption, securityLevel: .medium,
+                   pubkeyBytes: secp256k1Key(0xC7), contractBounds: contactRequest),
+        ])
+    }
+
+    /// A row Swift cannot read is refused naming the export it came from.
+    func testABrokenClassicalDashPayRowNamesItsExport() {
+        let spec = RowSpec(keyId: 6, keyType: 0, purpose: 1, securityLevel: 3, publicKey: Data())
+        XCTAssertThrowsError(
+            try withRows([spec]) {
+                try ManagedPlatformWallet.addedPubkeys(fromKeys: $0, export: "classical_dashpay_keys")
+            }
+        ) { error in
+            guard case PlatformWalletError.walletOperation(let message, _) = error else {
+                return XCTFail("expected walletOperation, got \(error)")
+            }
+            XCTAssertTrue(message.hasPrefix("classical_dashpay_keys returned"), message)
+        }
     }
 
     // MARK: - Persister and signer
@@ -737,11 +1086,13 @@ final class NewIdentityKeysTests: XCTestCase {
     /// The persister reads `private_key_len` bytes of private key, the size
     /// Rust gives for the key's type: the 80-byte ML-DSA-65 seed and P-384
     /// scalar of an ML-DSA-65 ECDSA P-384 key, the 32-byte seed of an
-    /// ML-DSA-65 key, and the 112-byte ML-KEM seed and P-384 scalar of the
-    /// ML-KEM-768 ECDH P-384 key a new identity holds for key exchanges. Each
+    /// ML-DSA-65 key, the 112-byte ML-KEM seed and P-384 scalar of the
+    /// ML-KEM-768 ECDH P-384 key a new identity holds for key exchanges, and
+    /// the 48-byte scalar of the ECDSA P-384 key that signs them. Each
     /// is stored whole under its key's type, and the signer signs the
     /// ML-DSA-65 ECDSA P-384 key with its stored private key during
-    /// registration (no SwiftData row yet): a 3,405-byte signature. The
+    /// registration (no SwiftData row yet), a 3,405-byte signature, and the
+    /// ECDSA P-384 key with its stored scalar, a 96-byte signature. The
     /// ML-KEM-768 ECDH P-384 key signs nothing, so it is only stored.
     func testThePersisterStoresEachPrivateKeyWholeAtTheLengthRustGives() throws {
         let compositePrivateKey = Data([UInt8](repeating: 0x5E, count: 32) + [UInt8](repeating: 0x5F, count: 48))
@@ -753,12 +1104,16 @@ final class NewIdentityKeysTests: XCTestCase {
         let kemCompositePrivateKey = Data([UInt8](repeating: 0x61, count: 64) + [UInt8](repeating: 0x62, count: 48))
         let kemCompositePublicKey = try identityKeyData(privateKey: kemCompositePrivateKey, keyType: .mlKem768EcdhP384)
         XCTAssertEqual(kemCompositePublicKey.count, 1233)
+        let p384PrivateKey = Data(repeating: 0x63, count: 48)
+        let p384PublicKey = try identityKeyData(privateKey: p384PrivateKey, keyType: .ecdsaP384)
+        XCTAssertEqual(p384PublicKey.count, 49)
         let keychain = KeychainManager(serviceName: "org.dashfoundation.tests.\(UUID().uuidString)")
         let persister = IdentityKeyPersister(keychain: keychain)
         let compositePath = "m/9'/1'/5'/0'/11'/0'/0'"
         let mlDsa65Path = "m/9'/1'/5'/0'/5'/0'/2'"
         let kemCompositePath = "m/9'/1'/5'/0'/13'/0'/4'"
-        let accounts = [compositePath, mlDsa65Path, kemCompositePath].map { identityKeyAccount($0) }
+        let p384Path = "m/9'/1'/5'/0'/10'/0'/5'"
+        let accounts = [compositePath, mlDsa65Path, kemCompositePath, p384Path].map { identityKeyAccount($0) }
         addTeardownBlock { accounts.forEach { keychain.deleteKeyData(identifier: $0) } }
 
         XCTAssertEqual(
@@ -783,13 +1138,30 @@ final class NewIdentityKeysTests: XCTestCase {
             ),
             UInt8(PERSIST_KEY_SUCCESS)
         )
+        XCTAssertEqual(
+            try persistKey(
+                persister, keyId: 5, keyType: .ecdsaP384, privateKey: p384PrivateKey,
+                publicKey: p384PublicKey, path: p384Path,
+                purpose: .authentication, securityLevel: .medium
+            ),
+            UInt8(PERSIST_KEY_SUCCESS)
+        )
 
         XCTAssertEqual(
             persister.persistedKeys.map(\.keyType),
-            [KeyType.mlDsa65EcdsaP384.rawValue, KeyType.mlDsa65.rawValue, KeyType.mlKem768EcdhP384.rawValue]
+            [
+                KeyType.mlDsa65EcdsaP384.rawValue, KeyType.mlDsa65.rawValue, KeyType.mlKem768EcdhP384.rawValue,
+                KeyType.ecdsaP384.rawValue,
+            ]
         )
         let stored = keychain.allIdentityPrivateKeyMetadata()
-        XCTAssertEqual(stored.count, 3)
+        XCTAssertEqual(stored.count, 4)
+        let storedP384Metadata = stored.first { $0.derivationPath == p384Path }
+        XCTAssertEqual(storedP384Metadata?.keyType, KeyType.ecdsaP384.rawValue)
+        XCTAssertEqual(storedP384Metadata?.securityLevel, SecurityLevel.medium.rawValue)
+        let storedP384 = keychain.retrieveIdentityPrivateKey(publicKeyHex: p384PublicKey.toHexString())
+        XCTAssertEqual(storedP384?.count, 48)
+        XCTAssertEqual(storedP384, p384PrivateKey)
         let storedKemMetadata = stored.first { $0.derivationPath == kemCompositePath }
         XCTAssertEqual(storedKemMetadata?.keyType, KeyType.mlKem768EcdhP384.rawValue)
         XCTAssertEqual(storedKemMetadata?.purpose, KeyPurpose.decryption.rawValue)
@@ -820,6 +1192,13 @@ final class NewIdentityKeysTests: XCTestCase {
             ).get().count,
             3405
         )
+        XCTAssertTrue(signer.canSign(publicKey: p384PublicKey, keyType: KeyType.ecdsaP384.rawValue))
+        XCTAssertEqual(
+            try signer.signOnDemand(
+                publicKey: p384PublicKey, keyType: KeyType.ecdsaP384.rawValue, data: payload
+            ).get().count,
+            96
+        )
     }
 
     /// A private key of length zero is refused: the callback fails, which
@@ -842,8 +1221,8 @@ final class NewIdentityKeysTests: XCTestCase {
         XCTAssertTrue(keychain.allIdentityPrivateKeyMetadata().isEmpty)
     }
 
-    /// A persister made for an existing identity (the key exchange keys)
-    /// names it, Base58, as the owner of each item it stores, so removing the
+    /// A persister made for an existing identity (the key exchange keys or
+    /// the classical DashPay keys) names it, Base58, as the owner of each item it stores, so removing the
     /// identity from the device removes the item even when no public key of
     /// it was recorded, as for an update that never landed. The default
     /// persister, for a new identity, still writes `pending`, and that item

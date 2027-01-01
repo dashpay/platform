@@ -823,7 +823,7 @@ mod tests {
                 &asset_lock_proof,
                 platform_version,
             );
-            let proven = unauthorized.create_proof(pk, &mut orchard_rng).unwrap();
+            let proven = orchard_prover::create_proof(unauthorized, pk, &mut orchard_rng).unwrap();
             let bundle = proven.apply_signatures(orchard_rng, sighash, &[]).unwrap();
 
             let (actions, _flags, value_balance, anchor_bytes, proof_bytes, binding_sig) =
@@ -1343,7 +1343,7 @@ mod tests {
                 &asset_lock_proof,
                 platform_version,
             );
-            let proven = unauthorized.create_proof(pk, &mut orchard_rng).unwrap();
+            let proven = orchard_prover::create_proof(unauthorized, pk, &mut orchard_rng).unwrap();
             let bundle = proven.apply_signatures(orchard_rng, sighash, &[]).unwrap();
 
             let (actions, _flags, value_balance, anchor_bytes, proof_bytes, binding_sig) =
@@ -1416,7 +1416,7 @@ mod tests {
                 &asset_lock_proof,
                 platform_version,
             );
-            let proven = unauthorized.create_proof(pk, &mut orchard_rng).unwrap();
+            let proven = orchard_prover::create_proof(unauthorized, pk, &mut orchard_rng).unwrap();
             let bundle = proven.apply_signatures(orchard_rng, sighash, &[]).unwrap();
 
             let (mut actions, _flags, value_balance, anchor_bytes, proof_bytes, binding_sig) =
@@ -1512,7 +1512,7 @@ mod tests {
                 &asset_lock_proof,
                 platform_version,
             );
-            let proven = unauthorized.create_proof(pk, &mut orchard_rng).unwrap();
+            let proven = orchard_prover::create_proof(unauthorized, pk, &mut orchard_rng).unwrap();
             let bundle = proven.apply_signatures(orchard_rng, sighash, &[]).unwrap();
 
             let (actions, _flags, value_balance, anchor_bytes, proof_bytes, binding_sig) =
@@ -1697,7 +1697,7 @@ mod tests {
                 &asset_lock_proof,
                 platform_version,
             );
-            let proven = unauthorized.create_proof(pk, &mut orchard_rng).unwrap();
+            let proven = orchard_prover::create_proof(unauthorized, pk, &mut orchard_rng).unwrap();
             let bundle = proven.apply_signatures(orchard_rng, sighash, &[]).unwrap();
 
             let (actions, _flags, value_balance, anchor_bytes, proof_bytes, binding_sig) =
@@ -1911,7 +1911,8 @@ mod tests {
                     asset_lock_proof,
                     platform_version,
                 );
-                let proven = unauthorized.create_proof(pk, &mut orchard_rng).unwrap();
+                let proven =
+                    orchard_prover::create_proof(unauthorized, pk, &mut orchard_rng).unwrap();
                 let bundle = proven.apply_signatures(orchard_rng, sighash, &[]).unwrap();
                 serialize_authorized_bundle_with_flags(&bundle)
             };
@@ -2145,7 +2146,7 @@ mod tests {
                 asset_lock_proof,
                 platform_version,
             );
-            let proven = unauthorized.create_proof(pk, &mut orchard_rng).unwrap();
+            let proven = orchard_prover::create_proof(unauthorized, pk, &mut orchard_rng).unwrap();
             let bundle = proven.apply_signatures(orchard_rng, sighash, &[]).unwrap();
 
             let (actions, _flags, value_balance, anchor_bytes, proof_bytes, binding_sig) =
@@ -2427,7 +2428,7 @@ mod tests {
                 asset_lock_proof,
                 platform_version,
             );
-            let proven = unauthorized.create_proof(pk, &mut orchard_rng).unwrap();
+            let proven = orchard_prover::create_proof(unauthorized, pk, &mut orchard_rng).unwrap();
             let bundle = proven.apply_signatures(orchard_rng, sighash, &[]).unwrap();
 
             let (actions, _flags, value_balance, anchor_bytes, proof_bytes, binding_sig) =

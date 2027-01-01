@@ -60,7 +60,7 @@ import org.dashfoundation.example.util.toHex
 import org.dashfoundation.example.util.truncateMiddle
 
 /**
- * Owned-document actions for one document — the DOC-03 replace / DOC-04
+ * Actions on one document — the DOC-03 replace / DOC-04
  * delete / DOC-05 transfer flows the iOS document ops menu ships, plus the
  * erase (`ManagedPlatformWallet.replaceDocument` / `deleteDocument` /
  * `eraseDocumentAndObserve` / `transferDocument`). Reached from a document row's
@@ -71,9 +71,11 @@ import org.dashfoundation.example.util.truncateMiddle
  * the acting-identity ownership badge and the replace-field prefill reflect
  * on-chain state. Replace reuses [DocumentPropertyField] / [buildPropertiesJson]
  * (the create form's schema-driven field dispatch); all three actions sign
- * through [resolveWallet] / [submitDocumentTransaction] on the current
- * owner's wallet, so cross-wallet ownership is honored; the Rust wallet
- * picks the signing key.
+ * through [resolveWallet] / [submitDocumentTransaction] on the acting
+ * identity's wallet, so cross-wallet ownership is honored; the Rust wallet
+ * picks the signing key. Only the owner is offered them, except on a type with
+ * permission rules (protocol version 16), where Platform judges who may act
+ * ([mayOfferDocumentAction]).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -101,7 +103,8 @@ fun DocumentActionsScreen(
     val identities by remember(network.ffiValue) {
         container.database.identityDao().observeWalletOwnedByNetwork(network.ffiValue)
     }.collectEachAsStateWithLifecycle(initialValue = emptyList())
-    var actingIdentity by remember { mutableStateOf<IdentityEntity?>(null) }
+    // The identity picked by hand, which stands whatever document is shown
+    var pickedIdentity by remember { mutableStateOf<IdentityEntity?>(null) }
 
     var documentIdText by rememberSaveable { mutableStateOf(initialDocumentId) }
     var isLoading by remember { mutableStateOf(false) }
@@ -124,7 +127,7 @@ fun DocumentActionsScreen(
     val seededLists = remember { mutableStateMapOf<String, List<String>>() }
     var seededForId by remember { mutableStateOf<String?>(null) }
 
-    var recipient by remember { mutableStateOf<RecipientSelection?>(null) }
+    var pickedRecipient by remember { mutableStateOf<RecipientSelection?>(null) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showEraseConfirm by remember { mutableStateOf(false) }
 
@@ -160,15 +163,7 @@ fun DocumentActionsScreen(
     val canBeDeleted = capabilities.canBeDeleted
     val canBeErased = capabilities.canBeErased
 
-    // Default acting identity to the on-chain owner when it's one of ours,
-    // else the first identity — replace/delete/transfer require ownership.
-    LaunchedEffect(identities, probed) {
-        if (actingIdentity == null) {
-            val ownerB58 = probed?.ownerBase58
-            actingIdentity = identities.firstOrNull { Base58.encode(it.identityId) == ownerB58 }
-                ?: identities.firstOrNull()
-        }
-    }
+    val actingIdentity = actingIdentityFor(pickedIdentity, identities, probed?.ownerBase58)
 
     // Debounced probe (← DocumentWithPriceScreen's 0.5 s debounce; also fires
     // for the pre-seeded id from the row / catalog).
@@ -221,7 +216,11 @@ fun DocumentActionsScreen(
 
     val actingB58 = actingIdentity?.let { Base58.encode(it.identityId) }
     val probedDoc = probed
-    val isOwner = probedDoc != null && actingB58 != null && probedDoc.ownerBase58 == actingB58
+    val hasRules = hasPermissionRules(schema)
+    val mayOfferAction = mayOfferDocumentAction(schema, probedDoc?.ownerBase58, actingB58)
+    // Whoever signs, the document leaves its owner
+    val ownerIdHex = probedDoc?.ownerBase58?.let { Base58.decodeIdentifier(it) }?.toHex()
+    val recipient = transferRecipientFor(pickedRecipient, ownerIdHex)
 
     Scaffold(
         topBar = {
@@ -298,21 +297,28 @@ fun DocumentActionsScreen(
                                 ?: truncateMiddle(Base58.encode(it.identityId), 10, 6)
                         },
                         testTag = "documentActions.identityPicker",
-                        onSelected = { actingIdentity = it },
+                        onSelected = { pickedIdentity = it },
                     )
                     Text(
-                        if (isOwner) {
-                            "You own this document — replace, delete, or transfer it below."
-                        } else {
-                            "Only the current owner can replace, delete, or transfer a " +
-                                "document. Pick the owning identity."
+                        when {
+                            hasRules ->
+                                "This document type has permission rules. They decide who can " +
+                                    "replace, delete, or transfer a document, its owner " +
+                                    "included. Platform checks them when you submit, and can " +
+                                    "charge a fee for a refused action."
+                            mayOfferAction ->
+                                "You own this document — replace, delete, or transfer it below."
+                            else ->
+                                "Only the current owner can replace, delete, or transfer a " +
+                                    "document. Pick the owning identity."
                         },
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (isOwner) {
+                        color = if (hasRules || mayOfferAction) {
                             MaterialTheme.colorScheme.onSurfaceVariant
                         } else {
                             MaterialTheme.colorScheme.error
                         },
+                        modifier = Modifier.testTag("documentActions.actingIdentityNote"),
                     )
                 }
             }
@@ -338,7 +344,9 @@ fun DocumentActionsScreen(
                         // rejects a change, addition or removal of one as a
                         // PAID invalid transition (code 40128). A settable-once
                         // property stays open only while the stored document
-                        // has no value for it.
+                        // has no value for it. A property frozen under a
+                        // condition stays open and names the condition: only
+                        // Rust evaluates it.
                         val lock = immutablePropertyLock(
                             property = name,
                             immutability = immutability,
@@ -369,6 +377,15 @@ fun DocumentActionsScreen(
                                 color = MaterialTheme.colorScheme.tertiary,
                                 modifier = Modifier.testTag("replaceDocument.settableOnce.$name"),
                             )
+                            ImmutablePropertyLock.CONDITIONAL -> Text(
+                                "Immutable under a condition: Platform refuses a replace " +
+                                    "that changes, adds or removes it, and still charges " +
+                                    "for it, when " +
+                                    "${immutability.conditional[name]} holds.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.tertiary,
+                                modifier = Modifier.testTag("replaceDocument.conditional.$name"),
+                            )
                             ImmutablePropertyLock.EDITABLE -> Unit
                         }
                     }
@@ -391,13 +408,13 @@ fun DocumentActionsScreen(
                 SubmitButton(
                     text = "Replace Document",
                     isLoading = isSubmitting,
-                    enabled = !isSubmitting && !isHeld && isOwner && manager != null &&
+                    enabled = !isSubmitting && !isHeld && mayOfferAction && manager != null &&
                         documentsMutable,
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("replaceDocument.submitButton"),
                 ) {
-                    val owner = actingIdentity ?: return@SubmitButton
+                    val signer = actingIdentity ?: return@SubmitButton
                     val docIdBytes = Base58.decodeIdentifier(documentIdText.trim())
                         ?: return@SubmitButton
                     val propertiesJson = try {
@@ -452,10 +469,10 @@ fun DocumentActionsScreen(
                         fail = { error = it },
                         scope = scope,
                     ) {
-                        val (wallet, mgr) = resolveWallet(container, owner)
+                        val (wallet, mgr) = resolveWallet(container, signer)
                         val json = mgr.documentTransactions.replace(
                             walletHandle = wallet,
-                            ownerId = owner.identityId,
+                            ownerId = signer.identityId,
                             contractId = contractIdBytes,
                             documentType = typeName,
                             documentId = docIdBytes,
@@ -495,7 +512,7 @@ fun DocumentActionsScreen(
                 SubmitButton(
                     text = "Delete Document…",
                     isLoading = false,
-                    enabled = !isSubmitting && !isHeld && isOwner && manager != null &&
+                    enabled = !isSubmitting && !isHeld && mayOfferAction && manager != null &&
                         deleteSuccess == null && canBeDeleted,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -560,9 +577,9 @@ fun DocumentActionsScreen(
                 }
                 RecipientPicker(
                     selection = recipient,
-                    onSelectionChange = { recipient = it },
+                    onSelectionChange = { pickedRecipient = it },
                     networkRaw = network.ffiValue,
-                    excludeIdentityIdHex = actingIdentity?.identityId?.toHex(),
+                    excludeIdentityIdHex = ownerIdHex,
                 )
                 transferSuccess?.let {
                     Text(
@@ -574,13 +591,13 @@ fun DocumentActionsScreen(
                 SubmitButton(
                     text = "Transfer Document",
                     isLoading = isSubmitting,
-                    enabled = !isSubmitting && !isHeld && isOwner && manager != null &&
+                    enabled = !isSubmitting && !isHeld && mayOfferAction && manager != null &&
                         recipient != null && isTransferable,
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("transferDocument.submitButton"),
                 ) {
-                    val owner = actingIdentity ?: return@SubmitButton
+                    val signer = actingIdentity ?: return@SubmitButton
                     val recipientSel = recipient ?: return@SubmitButton
                     val docIdBytes = Base58.decodeIdentifier(documentIdText.trim())
                         ?: return@SubmitButton
@@ -592,10 +609,10 @@ fun DocumentActionsScreen(
                         fail = { error = it },
                         scope = scope,
                     ) {
-                        val (wallet, mgr) = resolveWallet(container, owner)
+                        val (wallet, mgr) = resolveWallet(container, signer)
                         mgr.documentTransactions.transfer(
                             walletHandle = wallet,
-                            ownerId = owner.identityId,
+                            ownerId = signer.identityId,
                             contractId = contractIdBytes,
                             documentType = typeName,
                             documentId = docIdBytes,
@@ -621,7 +638,7 @@ fun DocumentActionsScreen(
                 TextButton(
                     onClick = {
                         showDeleteConfirm = false
-                        val owner = actingIdentity ?: return@TextButton
+                        val signer = actingIdentity ?: return@TextButton
                         val docIdBytes = Base58.decodeIdentifier(documentIdText.trim())
                             ?: return@TextButton
                         submitDocumentTransaction(
@@ -631,10 +648,10 @@ fun DocumentActionsScreen(
                             fail = { error = it },
                             scope = scope,
                         ) {
-                            val (wallet, mgr) = resolveWallet(container, owner)
+                            val (wallet, mgr) = resolveWallet(container, signer)
                             mgr.documentTransactions.delete(
                                 walletHandle = wallet,
-                                ownerId = owner.identityId,
+                                ownerId = signer.identityId,
                                 contractId = contractIdBytes,
                                 documentType = typeName,
                                 documentId = docIdBytes,
@@ -811,3 +828,24 @@ private fun seedReplaceFields(
         }
     }
 }
+
+/**
+ * The recipient a transfer goes to: the one [picked], unless it owns the document shown now. It
+ * can come to own it after it was picked, by another document id or by the transfer itself.
+ */
+internal fun transferRecipientFor(picked: RecipientSelection?, ownerIdHex: String?): RecipientSelection? =
+    picked?.takeIf { it.identityIdHex != ownerIdHex }
+
+/**
+ * Who acts on the document: the identity [picked] by hand, else the document's owner when it
+ * is one of ours, else the first of [identities]: without permission rules only the owner may
+ * replace, delete or transfer. [ownerBase58] is null until the document is loaded, and stays so
+ * for a deleted one, which can still be erased.
+ */
+internal fun actingIdentityFor(
+    picked: IdentityEntity?,
+    identities: List<IdentityEntity>,
+    ownerBase58: String?,
+): IdentityEntity? = picked
+    ?: identities.firstOrNull { Base58.encode(it.identityId) == ownerBase58 }
+    ?: identities.firstOrNull()

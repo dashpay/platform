@@ -1,4 +1,5 @@
 use super::MockDashPlatformSdk;
+use dpp::asset_lock::StoredAssetLockInfo;
 use dpp::balances::total_single_token_balance::TotalSingleTokenBalance;
 use dpp::bincode::config::standard;
 use dpp::address_funds::{AddressPublicKey, PlatformAddress};
@@ -37,6 +38,10 @@ use dpp::voting::emergency_switch::{
 };
 use dpp::voting::vote_choices::yes_no_abstain_vote_choice::YesNoAbstainVoteChoice;
 use dpp::voting::vote_info_storage::yes_no_vote_poll_stored_info::YesNoVotePollStoredInfo;
+use drive_proof_verifier::types::contract_fee_shares::{
+    ContractFeeShareHolding, ContractFeeShareHoldingState, ContractFeeShareOffer, FeeSharesIndex,
+    FeeSharesPaidOut,
+};
 use drive_proof_verifier::types::contract_moderation::{
     ContractDocumentRemoval, ContractDocumentRemovalEntry, ContractDocumentRemovals,
     ContractDocumentRestoration, ContractFeePotLastClaim, ContractFeePotState, ContractFeePots, ContractModerationActionCounts, ContractModerationEntries,
@@ -769,6 +774,93 @@ impl MockResponse for ContractFeePots {
     }
 }
 
+/// A fee share holding as a fixture holds it: the shares, the settled index and the unclaimed
+/// credits.
+type EncodedContractFeeShareHolding = (u32, FeeSharesIndex, u64);
+
+fn encoded_fee_share_holding(holding: &ContractFeeShareHolding) -> EncodedContractFeeShareHolding {
+    (holding.shares, holding.settled_index, holding.unclaimed)
+}
+
+fn decoded_fee_share_holding(
+    (shares, settled_index, unclaimed): EncodedContractFeeShareHolding,
+) -> ContractFeeShareHolding {
+    ContractFeeShareHolding {
+        shares,
+        settled_index,
+        unclaimed,
+    }
+}
+
+impl MockResponse for ContractFeeShareHolding {
+    fn mock_serialize(&self, _sdk: &MockDashPlatformSdk) -> Vec<u8> {
+        bincode::encode_to_vec(encoded_fee_share_holding(self), BINCODE_CONFIG)
+            .expect("encode ContractFeeShareHolding")
+    }
+
+    fn mock_deserialize(_sdk: &MockDashPlatformSdk, buf: &[u8]) -> Self
+    where
+        Self: Sized,
+    {
+        let (holding, _) = bincode::decode_from_slice(buf, BINCODE_CONFIG)
+            .expect("decode ContractFeeShareHolding");
+        decoded_fee_share_holding(holding)
+    }
+}
+
+impl MockResponse for ContractFeeShareOffer {
+    fn mock_serialize(&self, _sdk: &MockDashPlatformSdk) -> Vec<u8> {
+        bincode::encode_to_vec((self.shares, self.price_per_share), BINCODE_CONFIG)
+            .expect("encode ContractFeeShareOffer")
+    }
+
+    fn mock_deserialize(_sdk: &MockDashPlatformSdk, buf: &[u8]) -> Self
+    where
+        Self: Sized,
+    {
+        let ((shares, price_per_share), _): ((u32, u64), usize) =
+            bincode::decode_from_slice(buf, BINCODE_CONFIG).expect("decode ContractFeeShareOffer");
+        ContractFeeShareOffer {
+            shares,
+            price_per_share,
+        }
+    }
+}
+
+impl MockResponse for ContractFeeShareHoldingState {
+    fn mock_serialize(&self, _sdk: &MockDashPlatformSdk) -> Vec<u8> {
+        let state = (
+            self.contract_id,
+            self.holding.as_ref().map(encoded_fee_share_holding),
+            self.pot_credits,
+            self.paid_out,
+        );
+        bincode::encode_to_vec(state, BINCODE_CONFIG).expect("encode ContractFeeShareHoldingState")
+    }
+
+    fn mock_deserialize(_sdk: &MockDashPlatformSdk, buf: &[u8]) -> Self
+    where
+        Self: Sized,
+    {
+        let ((contract_id, holding, pot_credits, paid_out), _): (
+            (
+                Identifier,
+                Option<EncodedContractFeeShareHolding>,
+                u64,
+                Option<FeeSharesPaidOut>,
+            ),
+            usize,
+        ) = bincode::decode_from_slice(buf, BINCODE_CONFIG)
+            .expect("decode ContractFeeShareHoldingState");
+        ContractFeeShareHoldingState {
+            contract_id,
+            holding: holding.map(decoded_fee_share_holding),
+            pot_credits,
+            paid_out,
+        }
+    }
+}
+
 /// One moderation list entry as a fixture holds it: the identity, the suspension end, the
 /// reason and the warnings. `ContractModerationEntry` has no bincode encoding of its own.
 type EncodedContractModerationEntry = (
@@ -1155,6 +1247,19 @@ impl MockResponse for TokenStatuses {
                 .expect(concat!("decode ", stringify!($name)));
 
         RetrievedValues::from_iter(vec)
+    }
+}
+
+impl MockResponse for StoredAssetLockInfo {
+    fn mock_serialize(&self, _sdk: &MockDashPlatformSdk) -> Vec<u8> {
+        serde_json::to_vec(self).expect("encode StoredAssetLockInfo")
+    }
+
+    fn mock_deserialize(_sdk: &MockDashPlatformSdk, buf: &[u8]) -> Self
+    where
+        Self: Sized,
+    {
+        serde_json::from_slice(buf).expect("decode StoredAssetLockInfo")
     }
 }
 

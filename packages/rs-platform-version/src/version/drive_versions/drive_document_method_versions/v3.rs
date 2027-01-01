@@ -3,7 +3,7 @@ use crate::version::drive_versions::drive_document_method_versions::{
     DriveDocumentExpirationMethodVersions, DriveDocumentIndexUniquenessMethodVersions,
     DriveDocumentInsertContestedMethodVersions, DriveDocumentInsertMethodVersions,
     DriveDocumentMethodVersions, DriveDocumentQueryMethodVersions,
-    DriveDocumentUpdateMethodVersions,
+    DriveDocumentTimeRangeTtlMethodVersions, DriveDocumentUpdateMethodVersions,
 };
 
 /// V3 differs from V2 in three method-version bumps that switch the
@@ -23,16 +23,19 @@ pub const DRIVE_DOCUMENT_METHOD_VERSIONS_V3: DriveDocumentMethodVersions =
         query: DriveDocumentQueryMethodVersions {
             fetch_document_lifecycle: None,
             fetch_document_type_sum: None,
+            has_document_history: None,
 
             query_documents: 0,
             query_chained_documents: 0,
             query_composite_documents: 0,
+            composite_sub_query_merge: 0,
             query_contested_documents: 0,
             query_contested_documents_vote_state: 0,
             query_documents_with_flags: 0,
             fetch_document_history_query: 0,
             fetch_document_history: 0,
             prove_document_history: 0,
+            aggregate_index_shape: None,
             detect_count_mode: 0,
             detect_sum_mode: 0,
             detect_ranked_mode: 0,
@@ -143,5 +146,11 @@ pub const DRIVE_DOCUMENT_METHOD_VERSIONS_V3: DriveDocumentMethodVersions =
             fetch_expired_documents: 0,
             remove_expired_documents: 0,
             add_estimation_costs_for_document_expiration: 0,
+        },
+        // Expired windows are removed inside writes before protocol version 16.
+        time_range_ttl: DriveDocumentTimeRangeTtlMethodVersions {
+            insert_time_range_ttl_windows_tree: None,
+            add_time_range_ttl_write_operations: None,
+            drain_due_time_range_windows: None,
         },
     };

@@ -83,5 +83,7 @@ pub fn split_batch_bundle(member: BatchedTransitionRef<'_>) -> Option<SplitBatch
             | TokenTransition::DirectPurchase(_)
             | TokenTransition::SetPriceForDirectPurchase(_) => None,
         },
+        // A fee share transition carries no bundle
+        BatchedTransitionRef::Share(_) => None,
     }
 }

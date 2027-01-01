@@ -139,7 +139,7 @@ pub async fn build_token_unshield_transition<S: Signer<IdentityPublicKey>, P: Or
 /// witness. The bundle, the outputs and the checks are those of
 /// [`build_token_unshield_transition`]. The bundle signs the split sighash of its slot, which
 /// binds through the signed part the token, the owner, the nonce, the recipient and the amount;
-/// the identity key signs the signed part. The split form must be available at
+/// the identity key signs its slot message. The split form must be available at
 /// `platform_version`; that is checked before proving.
 #[allow(clippy::too_many_arguments)]
 pub async fn build_split_token_unshield_transition<

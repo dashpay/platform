@@ -5,7 +5,7 @@ import generateTenderdashNodeKey from '../../../src/tenderdash/generateTenderdas
 import getDefaultSeedUpdates from '../../../src/tenderdash/getDefaultSeedUpdates.js';
 import seedSetHash from '../../../src/tenderdash/seedSetHash.js';
 
-// From the published Dashmate snapshots at fd25650206 and 3dce832c4b.
+// From the published Dashmate snapshots of each version.
 const readReleaseSeeds = version => JSON.parse(fs.readFileSync(
   new URL(`../../fixtures/tenderdash/${version}-seeds.json`, import.meta.url),
   'utf8',
@@ -139,6 +139,17 @@ describe('getDefaultSeedUpdates', () => {
         absentOwner: config(withoutSelf, { network, node: { id: 'f'.repeat(40) } }),
       })).to.deep.equal([]);
     });
+  }
+
+  for (const version of ['5.1.2', '5.1.3']) {
+    for (const [network, entries] of Object.entries(readReleaseSeeds(version))) {
+      it(`should refresh the ${version} ${network} list released from another branch`, () => {
+        const seeds = entries.map(([id, host, port]) => ({ id, host, port }));
+
+        expect(getDefaultSeedUpdates({ stock: config(seeds, { network }) }))
+          .to.deep.equal([['stock', tenderdashSeeds[network].seeds]]);
+      });
+    }
   }
 
   it('should refresh the full 5.0.3 mainnet list and preserve it with self removed', () => {

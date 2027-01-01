@@ -87,12 +87,22 @@ android {
     testOptions {
         unitTests {
             isIncludeAndroidResources = true
+            // `-PhostJniLibs=<repo>/target/debug` runs the tests that can use
+            // Rust itself against a library built for this machine:
+            // `cargo build -p rs-unified-sdk-jni --features test-hooks`.
+            all { test ->
+                project.findProperty("hostJniLibs")?.let { test.systemProperty("java.library.path", it) }
+                test.systemProperty("hostJniLibs", project.hasProperty("hostJniLibs"))
+            }
         }
     }
 
     sourceSets {
         // Exported Room schemas for migration tests / CI schema checks.
         getByName("androidTest").assets.srcDir("$projectDir/schemas")
+        // Cases that run on the JVM with stand-ins, and on a device with Rust.
+        getByName("test").java.srcDir("src/sharedTest/kotlin")
+        getByName("androidTest").java.srcDir("src/sharedTest/kotlin")
     }
 }
 
@@ -108,7 +118,8 @@ dependencies {
     // coroutines-core on its own compile classpath.
     api(libs.kotlinx.coroutines.core)
     implementation(libs.kotlinx.coroutines.android)
-    implementation(libs.kotlinx.serialization.json)
+    // Batch document properties and unknown result payloads expose JsonObject.
+    api(libs.kotlinx.serialization.json)
 
     api(libs.room.runtime)
     api(libs.room.ktx)

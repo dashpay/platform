@@ -8,8 +8,8 @@ use dpp::prelude::{CoreBlockHeight, DataContract, Identifier};
 use dpp::version::PlatformVersion;
 
 use crate::{
-    ContextProvider, ContextProviderError, ContractSource, QuorumKeyFuture, SpvSourceLease,
-    SpvSourceSlot,
+    ContextProvider, ContextProviderError, ContractSource, QuorumKeyFuture, SpvQuorumRead,
+    SpvQuorumReader, SpvReadiness, SpvSourceLease, SpvSourceSlot,
 };
 
 /// A quorum source answering every lookup with `[key_byte; 48]`.
@@ -226,11 +226,12 @@ pub(super) enum TrustedFetch {
 }
 
 /// A trusted quorum source with a cache of one key, `[0x11; 48]`, which
-/// counts the lookups it is asked.
+/// counts lookups and fetches.
 pub(super) struct TestTrusted {
     cached: Arc<AtomicBool>,
     fetch: TrustedFetch,
     lookups: AtomicUsize,
+    fetches: AtomicUsize,
 }
 
 impl TestTrusted {
@@ -239,7 +240,12 @@ impl TestTrusted {
             cached: Arc::new(AtomicBool::new(cached)),
             fetch,
             lookups: AtomicUsize::new(0),
+            fetches: AtomicUsize::new(0),
         })
+    }
+
+    pub(super) fn fetches(&self) -> usize {
+        self.fetches.load(Ordering::Acquire)
     }
 
     pub(super) fn lookups(&self) -> usize {
@@ -270,6 +276,7 @@ impl ContextProvider for TestTrusted {
         _quorum_hash: [u8; 32],
         _height: u32,
     ) -> Option<QuorumKeyFuture> {
+        self.fetches.fetch_add(1, Ordering::AcqRel);
         let result = match self.fetch {
             TrustedFetch::Key => Ok(Some([0x11; 48])),
             TrustedFetch::Unlisted => Ok(None),
@@ -307,6 +314,88 @@ impl ContextProvider for TestTrusted {
     }
 }
 
+/// Pair independently controlled test doubles. Only a real client can
+/// guarantee that the check and lookup use the same state.
+pub(super) fn reader(
+    provider: Arc<dyn ContextProvider>,
+    readiness: Arc<dyn Fn() -> Result<SpvReadiness, ContextProviderError> + Send + Sync>,
+) -> Arc<dyn SpvQuorumReader> {
+    struct Reader {
+        provider: Arc<dyn ContextProvider>,
+        readiness: Arc<dyn Fn() -> Result<SpvReadiness, ContextProviderError> + Send + Sync>,
+    }
+
+    impl SpvQuorumReader for Reader {
+        fn network(&self) -> Option<Network> {
+            self.provider.network()
+        }
+
+        fn readiness(&self) -> Result<SpvReadiness, ContextProviderError> {
+            (self.readiness)()
+        }
+
+        fn read_quorum_key(
+            &self,
+            quorum_type: u32,
+            hash: [u8; 32],
+            height: u32,
+        ) -> Result<SpvQuorumRead, ContextProviderError> {
+            let readiness = self.readiness()?;
+            if readiness == SpvReadiness::NotReady {
+                return Ok(SpvQuorumRead::NotReady);
+            }
+            Ok(SpvQuorumRead::Answered {
+                tip_is_stale: readiness == SpvReadiness::TipStale,
+                key: self
+                    .provider
+                    .get_quorum_public_key(quorum_type, hash, height),
+            })
+        }
+    }
+
+    Arc::new(Reader {
+        provider,
+        readiness,
+    })
+}
+
+/// A route chosen while ready can encounter a different client at lookup.
+#[derive(Default)]
+pub(super) struct RestartedSpv {
+    samples: AtomicUsize,
+    reads: AtomicUsize,
+}
+
+impl RestartedSpv {
+    pub(super) fn calls(&self) -> (usize, usize) {
+        (
+            self.samples.load(Ordering::Acquire),
+            self.reads.load(Ordering::Acquire),
+        )
+    }
+}
+
+impl SpvQuorumReader for RestartedSpv {
+    fn network(&self) -> Option<Network> {
+        Some(Network::Testnet)
+    }
+
+    fn readiness(&self) -> Result<SpvReadiness, ContextProviderError> {
+        self.samples.fetch_add(1, Ordering::AcqRel);
+        Ok(SpvReadiness::Ready)
+    }
+
+    fn read_quorum_key(
+        &self,
+        _: u32,
+        _: [u8; 32],
+        _: u32,
+    ) -> Result<SpvQuorumRead, ContextProviderError> {
+        self.reads.fetch_add(1, Ordering::AcqRel);
+        Ok(SpvQuorumRead::NotReady)
+    }
+}
+
 /// Claim `slot` and publish `provider` into it, with `ready` as its
 /// readiness.
 pub(super) fn publish(
@@ -315,7 +404,16 @@ pub(super) fn publish(
     ready: bool,
 ) -> SpvSourceLease {
     let lease = slot.claim().expect("empty slot");
-    lease.publish(provider, Arc::new(move || Ok(ready)));
+    lease.publish(reader(
+        provider,
+        Arc::new(move || {
+            Ok(if ready {
+                SpvReadiness::Ready
+            } else {
+                SpvReadiness::NotReady
+            })
+        }),
+    ));
     lease
 }
 

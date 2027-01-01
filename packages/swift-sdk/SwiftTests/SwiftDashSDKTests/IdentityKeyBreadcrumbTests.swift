@@ -266,6 +266,7 @@ final class IdentityKeyBreadcrumbTests: XCTestCase {
             (8, .mlDsa65EcdsaP384, Data(repeating: 0x1C, count: 2001)),
             (9, .mlDsa44, Data(repeating: 0x1D, count: 1312)),
             (10, .mlKem768EcdhP384, Data(repeating: 0x1E, count: 1233)),
+            (11, .mlDsa65EcdsaP384Hash256, Data(repeating: 0x1F, count: 32)),
         ]
         let entries = keys.map { key in
             PlatformWalletPersistenceHandler.IdentityKeyEntrySnapshot(
@@ -305,6 +306,7 @@ final class IdentityKeyBreadcrumbTests: XCTestCase {
         XCTAssertEqual(path(8), "m/9'/1'/5'/0'/11'/2'/8'")
         XCTAssertEqual(path(9), "m/9'/1'/5'/0'/12'/2'/9'")
         XCTAssertEqual(path(10), "m/9'/1'/5'/0'/13'/2'/10'")
+        XCTAssertEqual(path(11), "m/9'/1'/5'/0'/14'/2'/11'")
         // The BLS row is stored, and stored without a path: unwrap it first so
         // a dropped row cannot pass as a row without a breadcrumb.
         let blsRow = try XCTUnwrap(rows.first { $0.keyId == 4 }, "the BLS row is stored")
@@ -339,8 +341,8 @@ final class IdentityKeyBreadcrumbTests: XCTestCase {
         // Open a round and stage an (uncommitted) payment write.
         handler.beginChangeset(walletId: walletId)
         handler.persistDashpayPayments(
-            ownerIdentityId: ownerId,
-            payments: [
+            walletId: walletId,
+            entriesByOwner: [ownerId: [
                 DashPayPayment(
                     counterpartyId: counterpartyId,
                     amountDuffs: 1_000,
@@ -348,7 +350,7 @@ final class IdentityKeyBreadcrumbTests: XCTestCase {
                     status: .pending,
                     txid: "0011223344556677"
                 )
-            ]
+            ]]
         )
 
         // Backfill lands mid-round. It must defer: no breadcrumb written yet,
@@ -599,14 +601,15 @@ final class IdentityKeyBreadcrumbTests: XCTestCase {
     }
 
     /// The Swift preflight wrapper forwards to Rust's predicate
-    /// `dash_sdk_resolver_signs_identity_key_type`: the two ECDSA forms and
-    /// the post-quantum signature types (ML-DSA-65 ECDSA P-384 among them),
-    /// nothing else. Not the types the wallet derives but does not sign with
-    /// (EdDSA, ML-KEM, ML-KEM-768 ECDH P-384, ECDSA P-384).
+    /// `dash_sdk_resolver_signs_identity_key_type`: the two secp256k1 ECDSA
+    /// forms, ECDSA P-384 and the post-quantum signature types (ML-DSA-65
+    /// ECDSA P-384 and its hashed form among them), nothing else. Not the
+    /// types the wallet derives but does not sign with (EdDSA, ML-KEM,
+    /// ML-KEM-768 ECDH P-384).
     func testResolverCanDeriveSignMatchesRustSupportedSet() {
         let signed: [KeyType] = [
             .ecdsaSecp256k1, .ecdsaHash160, .mlDsa65, .slhDsaSha2128s, .mlDsa65Hash256, .mlDsa44,
-            .mlDsa65EcdsaP384,
+            .ecdsaP384, .mlDsa65EcdsaP384, .mlDsa65EcdsaP384Hash256,
         ]
         for keyType in KeyType.allCases {
             XCTAssertEqual(

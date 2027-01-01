@@ -28,6 +28,7 @@
 //! [`PutVote`]: super::vote::PutVote
 //! [`Signer`]: dpp::identity::signer::Signer
 
+use crate::platform::types::identity_with_keys::fetch_large_identity;
 use dpp::dashcore::ProTxHash;
 use dpp::identifier::MasternodeIdentifiers;
 use dpp::identity::accessors::IdentityGettersV0;
@@ -39,9 +40,9 @@ use dpp::platform_value::{BinaryData, Identifier};
 use dpp::identity::signer::Signer;
 use dpp::voting::votes::Vote;
 
+use crate::platform::transition::broadcast::TypedWaitResult;
 use crate::platform::transition::put_settings::PutSettings;
-use crate::platform::transition::vote::PutVote;
-use crate::platform::Fetch;
+use crate::platform::transition::vote::PutVoteWithWaitResult;
 use crate::{Error, Sdk};
 
 /// Why Platform refused to accept a vote's voting key.
@@ -235,7 +236,9 @@ pub async fn check_masternode_voting_key(
     pro_tx_hash: ProTxHash,
     voting_address: &[u8; 20],
 ) -> VotingKeyCheck {
-    let fetched = Identity::fetch(sdk, voter_identity_id(pro_tx_hash, voting_address)).await;
+    let fetched = fetch_large_identity(sdk, voter_identity_id(pro_tx_hash, voting_address), None)
+        .await
+        .map(|(identity, _)| identity);
     voting_key_check(pro_tx_hash, voting_address, fetched)
 }
 
@@ -579,14 +582,13 @@ pub async fn load_masternode_for_voting(
         match voting_address {
             Some(address) => Some((
                 address,
-                Identity::fetch_with_metadata(sdk, voter_identity_id(pro_tx_hash, address), None)
-                    .await,
+                fetch_large_identity(sdk, voter_identity_id(pro_tx_hash, address), None).await,
             )),
             None => None,
         }
     };
     let ((owner, owner_metadata), voter) =
-        fetch_owner_and_voter(Identity::fetch_with_metadata(sdk, owner_id, None), voter).await?;
+        fetch_owner_and_voter(fetch_large_identity(sdk, owner_id, None), voter).await?;
     let voter_height = voter
         .as_ref()
         .and_then(|(_, fetched)| fetched.as_ref().ok())
@@ -597,7 +599,7 @@ pub async fn load_masternode_for_voting(
         owner_metadata.height,
         voter_height,
         || async {
-            Identity::fetch_with_metadata(sdk, owner_id, None)
+            fetch_large_identity(sdk, owner_id, None)
                 .await
                 .map(|(identity, metadata)| (identity, metadata.height))
         },
@@ -608,7 +610,7 @@ pub async fn load_masternode_for_voting(
             let voter_id = voter_identity_id(pro_tx_hash, address);
             let fetched = fetched.map(|(identity, metadata)| (identity, metadata.height));
             let voter = voter_coherent_with_owner(voter_id, fetched, owner_height, || async move {
-                Identity::fetch_with_metadata(sdk, voter_id, None)
+                fetch_large_identity(sdk, voter_id, None)
                     .await
                     .map(|(identity, metadata)| (identity, metadata.height))
             })
@@ -862,9 +864,24 @@ pub async fn put_masternode_vote<S: Signer<IdentityPublicKey>>(
     signer: &S,
     settings: Option<PutSettings>,
 ) -> Result<Vote, MasternodeVoteFailure> {
+    put_masternode_vote_with_wait_result(sdk, vote, pro_tx_hash, voting_address, signer, settings)
+        .await
+        .map(|waited| waited.value)
+}
+
+/// [`put_masternode_vote`] that returns the recorded vote with what its wait established
+/// ([`PutVoteWithWaitResult::put_to_platform_and_wait_for_response_with_wait_result`]).
+pub async fn put_masternode_vote_with_wait_result<S: Signer<IdentityPublicKey>>(
+    sdk: &Sdk,
+    vote: &Vote,
+    pro_tx_hash: ProTxHash,
+    voting_address: &[u8; 20],
+    signer: &S,
+    settings: Option<PutSettings>,
+) -> Result<TypedWaitResult<Vote>, MasternodeVoteFailure> {
     let voting_key = voter_identity_voting_key(voting_address);
     let broadcast_error = match vote
-        .put_to_platform_and_wait_for_response(
+        .put_to_platform_and_wait_for_response_with_wait_result(
             Identifier::new(pro_tx_hash.to_byte_array()),
             &voting_key,
             sdk,
@@ -940,6 +957,8 @@ mod tests {
             code: 1,
             message: "rejected".to_string(),
             cause: Some(cause),
+            receipt: None,
+            state_around_block: None,
         })
     }
 
@@ -2010,6 +2029,8 @@ mod tests {
                 code: 2,
                 message: "connection reset".to_string(),
                 cause: None,
+                receipt: None,
+                state_around_block: None,
             });
         assert!(!is_voting_key_failure(&transport));
     }

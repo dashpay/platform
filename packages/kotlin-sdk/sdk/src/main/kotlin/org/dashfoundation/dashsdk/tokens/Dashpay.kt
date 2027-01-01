@@ -1,8 +1,13 @@
 package org.dashfoundation.dashsdk.tokens
 
+import org.dashfoundation.dashsdk.batch.WalletWriteResult
+import org.dashfoundation.dashsdk.batch.sendWithWaitResult
+import org.dashfoundation.dashsdk.batch.waitResultSlot
+import org.dashfoundation.dashsdk.batch.walletWriteResult
 import org.dashfoundation.dashsdk.errors.owningPaidHandle
 import org.dashfoundation.dashsdk.errors.readingPaidOutput
 import org.dashfoundation.dashsdk.wallet.op
+import org.dashfoundation.dashsdk.wallet.opReturningCompletedResult
 
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.Dispatchers
@@ -11,7 +16,9 @@ import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.errors.mapNativeErrors
 import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.dashfoundation.dashsdk.ffi.DashpayNative
+import org.dashfoundation.dashsdk.ffi.KeyExchangesNative
 import org.dashfoundation.dashsdk.ffi.NativeCleaner
+import org.dashfoundation.dashsdk.ffi.NativeLoader
 import org.dashfoundation.dashsdk.ffi.TokensNative
 
 /**
@@ -37,6 +44,9 @@ import org.dashfoundation.dashsdk.ffi.TokensNative
  */
 class Dashpay internal constructor(private val walletHandle: Long,
     private val gate: org.dashfoundation.dashsdk.wallet.TeardownGate? = null,
+    private val paymentNative: DashPayPaymentNativeCall =
+        DashPayPaymentNativeCall(TokensNative::sendDashPayPayment),
+    private val writes: DashpayWritesNative = DashpayWritesNative.Jni,
 ) {
 
     /**
@@ -46,31 +56,89 @@ class Dashpay internal constructor(private val walletHandle: Long,
      * [coreSignerHandle] — the manager's `MnemonicResolverHandle`
      * (`PlatformWalletManager.mnemonicResolverHandle`), matching the Swift
      * wrapper's internally-pinned `MnemonicResolver`. [accountLabel]
-     * (encrypted by the SDK) and [autoAcceptProof] are optional. Returns a
-     * [ContactRequestRef] wrapping the created native handle — close it
+     * (encrypted by the SDK) and [autoAcceptProof] are optional. [intent] is
+     * the user's to say, and so is [shieldedAddress]: whether the request gives
+     * the contact a shielded address. Returns the request the contact has, whether this
+     * call sent it, and why one it sent carries no shielded address — close it
      * (or `use {}`) when done.
      */
     suspend fun sendContactRequest(
         senderIdentityId: ByteArray,
         recipientIdentityId: ByteArray,
+        intent: ContactRequestIntent,
         signerHandle: Long,
         coreSignerHandle: Long,
         accountLabel: String? = null,
         autoAcceptProof: ByteArray? = null,
-    ): ContactRequestRef = gate.op {
-        val handle = mapNativeErrors {
-            TokensNative.sendContactRequest(
-                walletHandle, senderIdentityId, recipientIdentityId,
-                accountLabel, autoAcceptProof, signerHandle, coreSignerHandle,
-            )
-        }
-        // The request already went out: an owner Kotlin cannot build releases
-        // the handle and carries Rust's handback class.
-        owningPaidHandle(
-            "the sent contact request",
-            handle,
-            TokensNative::contactRequestDestroy,
-            own = ::ContactRequestRef,
+        shieldedAddress: ShieldedAddressChoice = ShieldedAddressChoice.GIVE,
+    ): ContactRequestResult = gate.opReturningCompletedResult {
+        val sent = sendContactRequestNative(
+            senderIdentityId, recipientIdentityId, intent, signerHandle, coreSignerHandle, accountLabel,
+            autoAcceptProof, shieldedAddress, null,
+        )
+        ContactRequestResult.of(sent)
+    }
+
+    /**
+     * [sendContactRequest] with the evidence of its wait beside the request: the same call,
+     * refusing, failing and succeeding exactly as it does, the reason a sent request carries no
+     * shielded address included. The evidence form of Swift's
+     * `ManagedPlatformWallet.sendContactRequest`.
+     *
+     * Its one step is
+     * [WriteStep.DashPayContactRequest][org.dashfoundation.dashsdk.batch.WriteStep.DashPayContactRequest].
+     * With [ContactRequestOutcome.SENT] it holds what the wait for the request established. With
+     * [ContactRequestOutcome.ALREADY_SENT] this call sent nothing: the step carries
+     * [AbsentWait.EarlierResultAdopted][org.dashfoundation.dashsdk.batch.AbsentWait.EarlierResultAdopted]
+     * where a proved read of this call returned the very request handed back (the same sender,
+     * recipient, account reference and kind), and the evidence has no steps where the wallet only
+     * tracked that request as sent already. Empty steps say that this call holds no result of a wait,
+     * and no more: never that nothing was sent, and not that any call waited for the request. A send
+     * that read one request and is handed a newer one the wallet tracked meanwhile returns the newer
+     * one with no step.
+     *
+     * A returned result means the send succeeded. A thrown error is the plain form's, and does not by
+     * itself mean that nothing was sent: read its payment class
+     * ([DashSdkError.delivery][org.dashfoundation.dashsdk.errors.DashSdkError.delivery],
+     * [isRetryable][org.dashfoundation.dashsdk.errors.DashSdkError.isRetryable]) before sending again.
+     * A panic in the native call comes back as
+     * [TransactionBroadcastUnconfirmed][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.TransactionBroadcastUnconfirmed]
+     * (maybe sent, not retryable): sync the sender's contact requests before sending it again.
+     */
+    suspend fun sendContactRequestWithWaitResult(
+        senderIdentityId: ByteArray,
+        recipientIdentityId: ByteArray,
+        intent: ContactRequestIntent,
+        signerHandle: Long,
+        coreSignerHandle: Long,
+        accountLabel: String? = null,
+        autoAcceptProof: ByteArray? = null,
+        shieldedAddress: ShieldedAddressChoice = ShieldedAddressChoice.GIVE,
+    ): WalletWriteResult<ContactRequestResult> = gate.opReturningCompletedResult {
+        val out = waitResultSlot()
+        val sent = sendContactRequestNative(
+            senderIdentityId, recipientIdentityId, intent, signerHandle, coreSignerHandle, accountLabel,
+            autoAcceptProof, shieldedAddress, out,
+        )
+        walletWriteResult(out) { ContactRequestResult.of(sent) }
+    }
+
+    /** The native call [sendContactRequest] and its twin share, the evidence going to [waitResultOut]. */
+    @Suppress("LongParameterList")
+    internal fun sendContactRequestNative(
+        senderIdentityId: ByteArray,
+        recipientIdentityId: ByteArray,
+        intent: ContactRequestIntent,
+        signerHandle: Long,
+        coreSignerHandle: Long,
+        accountLabel: String?,
+        autoAcceptProof: ByteArray?,
+        shieldedAddress: ShieldedAddressChoice,
+        waitResultOut: Array<String?>?,
+    ): LongArray? = mapNativeErrors {
+        writes.sendContactRequest(
+            walletHandle, senderIdentityId, recipientIdentityId, intent.ffiValue, shieldedAddress.leavesOut,
+            accountLabel, autoAcceptProof, signerHandle, coreSignerHandle, waitResultOut,
         )
     }
 
@@ -78,26 +146,63 @@ class Dashpay internal constructor(private val walletHandle: Long,
      * Accept the incoming request wrapped by [request], sending the
      * reciprocal request via [signerHandle] and keying the reciprocal
      * send + external-account registration through [coreSignerHandle]
-     * (the manager's `MnemonicResolverHandle`). Returns an
-     * [EstablishedContactRef] for the newly-established contact.
+     * (the manager's `MnemonicResolverHandle`). Returns the newly-established
+     * contact, and why a reply this call sent carries no shielded address
+     * ([shieldedAddress] says whether it gives one):
+     * close it (or `use {}`) when done.
      */
     suspend fun acceptContactRequest(
         request: ContactRequestRef,
         signerHandle: Long,
         coreSignerHandle: Long,
-    ): EstablishedContactRef = gate.op {
-        val handle = mapNativeErrors {
-            TokensNative.acceptContactRequest(
-                walletHandle, request.value, signerHandle, coreSignerHandle,
-            )
-        }
-        // The reply already went out: an owner Kotlin cannot build releases
-        // the handle and carries Rust's handback class.
-        owningPaidHandle(
-            "the established contact",
-            handle,
-            TokensNative::establishedContactDestroy,
-            own = ::EstablishedContactRef,
+        shieldedAddress: ShieldedAddressChoice = ShieldedAddressChoice.GIVE,
+    ): AcceptedContactRequest = gate.opReturningCompletedResult {
+        val accepted = acceptContactRequestNative(request.value, signerHandle, coreSignerHandle, shieldedAddress, null)
+        AcceptedContactRequest.of(accepted)
+    }
+
+    /**
+     * [acceptContactRequest] with the evidence of its wait beside the contact: the same call,
+     * refusing, failing and succeeding exactly as it does. The evidence form of Swift's
+     * `ManagedPlatformWallet.acceptContactRequest`.
+     *
+     * An accept sends one state transition at most, its reply, under
+     * [WriteStep.DashPayContactRequest][org.dashfoundation.dashsdk.batch.WriteStep.DashPayContactRequest]:
+     * the step holds what the wait for the reply established, or carries
+     * [AbsentWait.EarlierResultAdopted][org.dashfoundation.dashsdk.batch.AbsentWait.EarlierResultAdopted]
+     * where this call found the reply on Platform with a proved read. An accept that sent no reply,
+     * because the wallet tracked one already, has no steps: this call holds no result of a wait. That
+     * does not say that no reply was sent, nor that any call waited for it.
+     *
+     * A returned result means the accept succeeded. A thrown error is the plain form's, and does not
+     * by itself mean that nothing was sent: read its payment class
+     * ([DashSdkError.delivery][org.dashfoundation.dashsdk.errors.DashSdkError.delivery],
+     * [isRetryable][org.dashfoundation.dashsdk.errors.DashSdkError.isRetryable]) before accepting again.
+     * A panic in the native call comes back as
+     * [TransactionBroadcastUnconfirmed][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.TransactionBroadcastUnconfirmed]
+     * (maybe sent, not retryable): sync contact requests before accepting it again.
+     */
+    suspend fun acceptContactRequestWithWaitResult(
+        request: ContactRequestRef,
+        signerHandle: Long,
+        coreSignerHandle: Long,
+        shieldedAddress: ShieldedAddressChoice = ShieldedAddressChoice.GIVE,
+    ): WalletWriteResult<AcceptedContactRequest> = gate.opReturningCompletedResult {
+        val out = waitResultSlot()
+        val accepted = acceptContactRequestNative(request.value, signerHandle, coreSignerHandle, shieldedAddress, out)
+        walletWriteResult(out) { AcceptedContactRequest.of(accepted) }
+    }
+
+    /** The native call every accept and its twin share, the evidence going to [waitResultOut]. */
+    internal fun acceptContactRequestNative(
+        requestHandle: Long,
+        signerHandle: Long,
+        coreSignerHandle: Long,
+        shieldedAddress: ShieldedAddressChoice,
+        waitResultOut: Array<String?>?,
+    ): LongArray? = mapNativeErrors {
+        writes.acceptContactRequest(
+            walletHandle, requestHandle, shieldedAddress.leavesOut, signerHandle, coreSignerHandle, waitResultOut,
         )
     }
 
@@ -140,6 +245,16 @@ class Dashpay internal constructor(private val walletHandle: Long,
      * [amountDuffs] is in duffs (not DASH). Returns the 32-byte transaction
      * id plus the exact network fee (Σin − Σout, sub-dust change folded in)
      * — the Swift `sendPayment` `(txid, feeDuffs)` shape — or null.
+     *
+     * Cancellation: the native call cannot observe it, so a payment can go
+     * out after the caller was cancelled. Its result is then still returned
+     * to the immediate caller instead of a `CancellationException` (see
+     * `opReturningCompletedResult`), so the caller can tell the payment was
+     * sent and does not send it again. Swift's detached task hands its value
+     * back the same way. The calling coroutine stays cancelled: record the
+     * result before the next cancellable suspension. A cancellation that
+     * lands before the call is dispatched still throws, and nothing is sent.
+     * ← Swift `ManagedPlatformWallet.sendDashPayPayment(fromIdentityId:toContactIdentityId:amountDuffs:memo:)`.
      */
     suspend fun sendPayment(
         fromIdentityId: ByteArray,
@@ -147,14 +262,14 @@ class Dashpay internal constructor(private val walletHandle: Long,
         amountDuffs: Long,
         coreSignerHandle: Long,
         memo: String? = null,
-    ): SendPaymentResult? = gate.op {
+    ): SendPaymentResult? = gate.opReturningCompletedResult {
         require(amountDuffs > 0) { "amountDuffs must be positive, got $amountDuffs" }
         val packed = mapNativeErrors {
-            TokensNative.sendDashPayPayment(
+            paymentNative.call(
                 walletHandle, fromIdentityId, toContactIdentityId, amountDuffs, memo,
                 coreSignerHandle,
             )
-        } ?: return@op null
+        } ?: return@opReturningCompletedResult null
         // The payment already went out: a result Kotlin cannot read carries
         // Rust's handback class.
         readingPaidOutput("the DashPay payment result") {
@@ -177,7 +292,12 @@ class Dashpay internal constructor(private val walletHandle: Long,
         override fun hashCode(): Int = 31 * txid.contentHashCode() + feeDuffs.hashCode()
     }
 
-    /** Sync DashPay profiles for every managed identity. Returns the synced count. */
+    /**
+     * Refresh the cached DashPay profile of every managed identity from
+     * Platform. Returns how many of the wallet's identities have a profile
+     * there, whether or not a cached profile changed. Throws when the profiles
+     * cannot be fetched, leaving every cached profile as it was.
+     */
     suspend fun syncProfiles(): Int = gate.op {
         mapNativeErrors { TokensNative.syncDashPayProfiles(walletHandle) }
     }
@@ -189,7 +309,9 @@ class Dashpay internal constructor(private val walletHandle: Long,
      * corePaymentAddress / platformPaymentAddress / shieldedAddress in their
      * stored form as hex, rendered by [DashPayPaymentAddresses.string]) or
      * null when there is no cached profile. The Platform address is 21 bytes
-     * for a P2PKH or P2SH address and 33 for a post-quantum one.
+     * for a P2PKH or P2SH address and 33 for a post-quantum one. A loaded
+     * wallet holds the profile it stored last, before any sync; until a sync
+     * has read it, null does not say that the identity has no profile.
      */
     suspend fun getProfile(identityId: ByteArray): String? = withContext(Dispatchers.IO) {
         mapNativeErrors { TokensNative.getDashPayProfile(walletHandle, identityId) }
@@ -205,11 +327,66 @@ class Dashpay internal constructor(private val walletHandle: Long,
     /**
      * Sync incoming contact requests from Platform for every managed
      * identity on the wallet (applies them to in-memory state; a subsequent
-     * [contacts] call observes the result). Blocking; runs on IO. ← Swift
-     * `wallet.syncContactRequests()`.
+     * [contacts] call observes the result). Blocking; runs on IO. It fails only
+     * where not one identity could be read: [syncContactRequestsReporting] says
+     * which were missed. ← Swift `wallet.syncContactRequests()`.
      */
     suspend fun syncContactRequests(): Unit = gate.op {
         mapNativeErrors { TokensNative.syncContactRequests(walletHandle) }
+    }
+
+    /**
+     * What a read of the public contact requests did not cover
+     * ([syncContactRequestsReporting]). It names the identities it missed, not
+     * those it tried: list the wallet's own before the read
+     * ([org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet.inMemoryIdentityIds]),
+     * and take as read those that are in none of the three lists.
+     */
+    data class ContactSyncReport(
+        /** How many identities it tried. */
+        val attemptedCount: Long,
+        /** Whether the three lists are empty. */
+        val isComplete: Boolean,
+        /** Whether there were identities and Platform answered for none of them. */
+        val reachedNone: Boolean,
+        /** The requests to them could not be read, so nothing is known of them. */
+        val failedIdentities: List<ByteArray>,
+        /** The requests to them were read, those from them could not be. */
+        val degradedIdentities: List<ByteArray>,
+        /** Read, and not everything was stored. */
+        val unpersistedIdentities: List<ByteArray>,
+    ) {
+        internal companion object {
+            /**
+             * The report of the bytes `TokensNative.syncContactRequestsReporting`
+             * returns. Bytes that do not fit are an error, never a complete read.
+             */
+            fun of(blob: ByteArray): ContactSyncReport = try {
+                val bytes = java.nio.ByteBuffer.wrap(blob) // big-endian by default
+                fun flag(): Boolean = bytes.get().toInt() != 0
+                fun ids(): List<ByteArray> = List(bytes.int) { ByteArray(32).also(bytes::get) }
+                ContactSyncReport(
+                    attemptedCount = bytes.int.toUInt().toLong(),
+                    isComplete = flag(),
+                    reachedNone = flag(),
+                    failedIdentities = ids(),
+                    degradedIdentities = ids(),
+                    unpersistedIdentities = ids(),
+                ).also { check(!bytes.hasRemaining()) { "${bytes.remaining()} bytes left" } }
+            } catch (e: RuntimeException) {
+                throw IllegalStateException("cannot read the contact sync report of ${blob.size} bytes", e)
+            }
+        }
+    }
+
+    /**
+     * [syncContactRequests], and which identities it did not cover. It returns
+     * also when Platform answered for no identity, where [syncContactRequests]
+     * throws: see [ContactSyncReport.reachedNone]. An error means that no read
+     * ran.
+     */
+    suspend fun syncContactRequestsReporting(): ContactSyncReport = gate.op {
+        ContactSyncReport.of(mapNativeErrors { TokensNative.syncContactRequestsReporting(walletHandle) })
     }
 
     /**
@@ -268,34 +445,72 @@ class Dashpay internal constructor(private val walletHandle: Long,
      * contact crypto through [coreSignerHandle] — port of Swift's
      * `FriendsView.acceptRequest`. Snapshots the managed identity, looks up
      * the incoming request handle by sender, calls the (already-bridged)
-     * accept, and frees every transient handle. Returns false when no such
-     * incoming request is in local state (sync first).
+     * accept, and frees every transient handle. Gives what
+     * [acceptContactRequest] does, or null when no such incoming request is in
+     * local state (sync first).
      */
     suspend fun acceptIncomingRequest(
         ourIdentityId: ByteArray,
         senderId: ByteArray,
         signerHandle: Long,
         coreSignerHandle: Long,
-    ): Boolean = gate.op {
-        mapNativeErrors {
-            val identityHandle = managedIdentityHandleOrZero(ourIdentityId)
-            if (identityHandle == 0L) return@mapNativeErrors false
+        shieldedAddress: ShieldedAddressChoice = ShieldedAddressChoice.GIVE,
+    ): AcceptedContactRequest? = gate.opReturningCompletedResult {
+        acceptIncoming(ourIdentityId, senderId, signerHandle, coreSignerHandle, shieldedAddress, null) {
+            AcceptedContactRequest.of(it)
+        }
+    }
+
+    /**
+     * [acceptIncomingRequest] with the evidence of its wait beside the contact: the same call,
+     * returning null exactly where it does (no such incoming request in local state: nothing
+     * sent), and otherwise what [acceptContactRequestWithWaitResult] returns.
+     */
+    suspend fun acceptIncomingRequestWithWaitResult(
+        ourIdentityId: ByteArray,
+        senderId: ByteArray,
+        signerHandle: Long,
+        coreSignerHandle: Long,
+        shieldedAddress: ShieldedAddressChoice = ShieldedAddressChoice.GIVE,
+    ): WalletWriteResult<AcceptedContactRequest>? = gate.opReturningCompletedResult {
+        val out = waitResultSlot()
+        acceptIncoming(ourIdentityId, senderId, signerHandle, coreSignerHandle, shieldedAddress, out) {
+            walletWriteResult(out) { AcceptedContactRequest.of(it) }
+        }
+    }
+
+    /**
+     * The accept of the incoming request from [senderId], read by [decode] as soon as it returns,
+     * or null when no such request is in local state and nothing was sent. Every transient handle
+     * is freed. Inline, so nothing is allocated between the accept and [decode]'s handback guard.
+     */
+    @Suppress("LongParameterList")
+    private inline fun <T> acceptIncoming(
+        ourIdentityId: ByteArray,
+        senderId: ByteArray,
+        signerHandle: Long,
+        coreSignerHandle: Long,
+        shieldedAddress: ShieldedAddressChoice,
+        waitResultOut: Array<String?>?,
+        decode: (LongArray?) -> T,
+    ): T? = mapNativeErrors {
+        // As managedIdentityHandleOrZero, through the writes' seam.
+        val identityHandle = translateManagedIdentityNotFoundToZero {
+            writes.managedIdentity(walletHandle, ourIdentityId)
+        }
+        if (identityHandle == 0L) return@mapNativeErrors null
+        try {
+            val requestHandle = writes.incomingContactRequest(identityHandle, senderId)
+            if (requestHandle == 0L) return@mapNativeErrors null
             try {
-                val requestHandle =
-                    TokensNative.getIncomingContactRequest(identityHandle, senderId)
-                if (requestHandle == 0L) return@mapNativeErrors false
-                try {
-                    val established = TokensNative.acceptContactRequest(
-                        walletHandle, requestHandle, signerHandle, coreSignerHandle,
-                    )
-                    if (established != 0L) TokensNative.establishedContactDestroy(established)
-                    true
-                } finally {
-                    TokensNative.contactRequestDestroy(requestHandle)
-                }
+                decode(
+                    acceptContactRequestNative(requestHandle, signerHandle, coreSignerHandle, shieldedAddress, waitResultOut),
+                )
             } finally {
-                TokensNative.managedIdentityDestroy(identityHandle)
+                writes.contactRequestDestroy(requestHandle)
             }
+        } finally {
+            writes.managedIdentityDestroy(identityHandle)
         }
     }
 
@@ -319,7 +534,10 @@ class Dashpay internal constructor(private val walletHandle: Long,
         val receivedPrivately: Boolean,
         /** This identity's request to the contact went privately. */
         val sentPrivately: Boolean,
-        /** The 43-byte Orchard address the contact asked to be paid at privately. */
+        /**
+         * The 43-byte Orchard address the contact asked to be paid at privately,
+         * as far as the requests were read. It can be stored from an earlier launch.
+         */
         val shieldedAddress: ByteArray?,
     ) {
         override fun equals(other: Any?): Boolean =
@@ -443,11 +661,171 @@ class Dashpay internal constructor(private val walletHandle: Long,
     }
 
     /**
+     * What one read of the contact requests through a key exchange did
+     * ([org.dashfoundation.dashsdk.wallet.PlatformWalletManager.syncKeyExchangeContactRequests]),
+     * as Rust counted it. A read that ends without an error can still have left
+     * some for a later one: [disposition] says so, never the counts.
+     * ← Swift `KeyExchangeContactRequestsResult`.
+     */
+    data class KeyExchangeContactSyncResult(
+        /**
+         * The requests now tracked that were not before: from a new sender, or
+         * in place of an older request of theirs.
+         */
+        val newRequestCount: Long,
+        /** Entries read, over all pages. */
+        val entriesRead: Long,
+        /** Requests opened and kept, those in an identity's own direction included. */
+        val requestsOpened: Long,
+        /** Entries that opened but hold no request the type takes. */
+        val requestsRejected: Long,
+        /** Entries left for a later read. */
+        val entriesNotYet: Long,
+        /** Entries proved to exist that no page served yet. */
+        val entriesNotServed: Long,
+        /** The buckets whose pages were read. */
+        val bucketsReadCount: Long,
+        /** Identities that read nothing, because their exchanges were never read to the end yet. */
+        val identitiesWaitingCount: Long,
+        /** Identities with a request that was not stored; the next read tracks it. */
+        val unpersistedIdentityCount: Long,
+        /** Identities removed, or removed and loaded again, during the read. */
+        val identitiesReplacedCount: Long,
+        /**
+         * Whether an entry, or an exchange one may be under, was left for later
+         * because the Keystore refused the wrapping key as locked. Read again
+         * once the device is unlocked. A mnemonic it refuses is thrown instead.
+         */
+        val wrappingKeyUnavailable: Boolean,
+        /**
+         * Whether requests may be missing, and whether to read again. A read made
+         * while the wallet had no identity loaded is complete too, as there was
+         * nothing to read for
+         * ([org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet.inMemoryIdentityIds]).
+         */
+        val disposition: KeyExchangeReadDisposition,
+    ) {
+        internal companion object {
+            /** The result of the numbers `KeyExchangesNative.syncContactRequests` returns. */
+            fun of(counters: LongArray): KeyExchangeContactSyncResult {
+                check(counters.size == 12) { "expected 12 sync counters, got ${counters.size}" }
+                return KeyExchangeContactSyncResult(
+                    newRequestCount = counters[0],
+                    entriesRead = counters[1],
+                    requestsOpened = counters[2],
+                    requestsRejected = counters[3],
+                    entriesNotYet = counters[4],
+                    entriesNotServed = counters[5],
+                    bucketsReadCount = counters[6],
+                    identitiesWaitingCount = counters[7],
+                    unpersistedIdentityCount = counters[8],
+                    identitiesReplacedCount = counters[9],
+                    wrappingKeyUnavailable = counters[10] != 0L,
+                    disposition = KeyExchangeReadDisposition.of(counters[11]),
+                )
+            }
+        }
+    }
+
+    /**
+     * What the wallet says of a read through key exchanges as a whole
+     * (`KEY_EXCHANGE_READ_*`). It reads twice by itself where only entries that
+     * arrived meanwhile were left, so do not loop.
+     */
+    enum class KeyExchangeReadDisposition(internal val raw: Long) {
+        /** Everything the network held for the wallet's identities is read and tracked. */
+        COMPLETE(1),
+
+        /**
+         * Some is left, and another read right now would stop there too: the
+         * secure store is locked, an exchange's secret could not be opened again,
+         * or a node is behind.
+         */
+        BLOCKED(2),
+
+        /** Some is left that another read may reach. */
+        READ_AGAIN(3),
+        ;
+
+        internal companion object {
+            /** The disposition of Rust's number. One it does not have is an error, never complete. */
+            fun of(raw: Long): KeyExchangeReadDisposition =
+                checkNotNull(entries.firstOrNull { it.raw == raw }) { "unknown key exchange read disposition $raw" }
+        }
+    }
+
+    /**
+     * How an identity sends a contact request to a contact now, or replies to
+     * one from it, as Rust decides it (`CONTACT_REQUEST_ROUTE_*`). Follow it:
+     * a host holds no protocol version and no preference of its own.
+     */
+    enum class ContactRequestRoute(internal val raw: Int) {
+        /** One of DashPay's older request types: the older sends and accepts. */
+        CLASSICAL(0),
+
+        /**
+         * Through a key exchange, paid from shielded notes:
+         * [org.dashfoundation.dashsdk.wallet.sendKeyExchangeContactRequest] and
+         * [org.dashfoundation.dashsdk.wallet.acceptContactRequestThroughKeyExchange].
+         */
+        KEY_EXCHANGE(1),
+
+        /**
+         * No send yet: the request has to go through a key exchange, and the
+         * identity lacks a key for one. Add its key exchange keys first
+         * ([org.dashfoundation.dashsdk.identity.IdentityRegistration.keyExchangeKeys]).
+         */
+        KEY_EXCHANGE_KEYS_MISSING(2),
+
+        /**
+         * No send yet: the contact holds only the classical DashPay keys, and
+         * the identity lacks those. Add them first
+         * ([org.dashfoundation.dashsdk.identity.IdentityRegistration.classicalDashPayKeys]).
+         */
+        CLASSICAL_KEYS_MISSING(3),
+        ;
+
+        internal companion object {
+            /** The route of the number `KeyExchangesNative.contactRequestRoute` returns. */
+            fun of(raw: Int): ContactRequestRoute =
+                checkNotNull(entries.firstOrNull { it.raw == raw }) { "unknown contact request route $raw" }
+        }
+    }
+
+    /**
+     * How [identityId], an identity of this wallet, sends a contact request to
+     * [contactId] now, or replies to one from it. Rust reads the network's
+     * DashPay contract and both identities, proved, on every call. Without a
+     * [contactId] only the identity's own side is judged: ask again once the
+     * contact is known.
+     *
+     * Run
+     * [org.dashfoundation.dashsdk.wallet.PlatformWalletManager.syncKeyExchangeContactRequests]
+     * first, then ask, then send or accept. Until that read has run since the
+     * app started, and saved what it read, this and the older sends are refused
+     * with [DashSdkError.PlatformWallet.PrivateContactStoreNotRead] where the
+     * two identities may share a key exchange. Asking again alone does not help
+     * then; the read does. Nothing is sent, so any failure may be asked again.
+     */
+    suspend fun contactRequestRoute(
+        identityId: ByteArray,
+        contactId: ByteArray? = null,
+    ): ContactRequestRoute = gate.op {
+        ContactRequestRoute.of(
+            mapNativeErrors { KeyExchangesNative.contactRequestRoute(walletHandle, identityId, contactId) },
+        )
+    }
+
+    /**
      * How [ourIdentityId] and [contactId] exchanged private contact
      * requests: whether the contact's request came privately, whether ours
      * went privately, and the shielded address the contact asked to be paid
-     * at (only when its request came privately, and only once a private
-     * sync this launch has read it). Null when neither tracked request
+     * at (only when its request came privately, and only once a sync has read
+     * it). The wallet stores that address, so after a launch it is the one of
+     * an earlier run, which the contact may have replaced since: before paying
+     * it, sync the contact requests
+     * ([org.dashfoundation.dashsdk.wallet.PlatformWalletManager.syncKeyExchangeContactRequests])
+     * and check that the sync read all. Null when neither tracked request
      * between them came or went privately, or the identity isn't managed by
      * this wallet. Read from a fresh managed-identity snapshot; local read.
      * ← Swift `ManagedIdentity.privateContact(contactId:)`
@@ -514,7 +892,8 @@ class Dashpay internal constructor(private val walletHandle: Long,
      * proven never to execute (its anchor pruned, which the shielded sync
      * judges); an endpoint's refusal of the payment does not. A journal
      * record discharged since is applied first. Empty when the identity
-     * isn't managed.
+     * isn't managed. A request through a key exchange holds its pair too, but
+     * another read ends it: [keyExchangeRequestsPending] tells the two apart.
      * ← Swift `ManagedPlatformWallet.privatePairHeld(senderId:recipientId:)`
      * (packages/swift-sdk/Sources/SwiftDashSDK/PlatformWallet/PrivateContactRequests.swift).
      */
@@ -531,6 +910,35 @@ class Dashpay internal constructor(private val walletHandle: Long,
             } else {
                 contactIds.filter { DashpayNative.privatePairHeld(walletHandle, ourIdentityId, it) }
             }
+        }
+    }
+
+    /**
+     * The contacts among [contactIds] to which a contact request through a key
+     * exchange from [ourIdentityId] is being paid for, or was paid for and is
+     * not read back yet, as the wallet knows it
+     * (`DashPayState::key_exchange_request_pending`). Show them as pending and
+     * offer no second request. All of them are in [privateRepliesPending] too.
+     *
+     * [org.dashfoundation.dashsdk.wallet.PlatformWalletManager.syncKeyExchangeContactRequests]
+     * ends one by reading the request back. A pass that returns without doing
+     * so says nothing about the payment, so read this again after each. A
+     * payment that never executes stays here until the next request through a key
+     * exchange to that contact. After a restart it has a payment that may still
+     * land again once the wallet is bound to its shielded store, and not one that
+     * was seen to execute before its request was read back
+     * (dashpay/platform#7030). Empty when the identity isn't managed.
+     */
+    suspend fun keyExchangeRequestsPending(
+        ourIdentityId: ByteArray,
+        contactIds: List<ByteArray>,
+    ): List<ByteArray> = withContext(Dispatchers.IO) {
+        if (contactIds.isEmpty()) return@withContext emptyList()
+        mapNativeErrors {
+            // One snapshot, taken for this read, answers for every contact.
+            withManagedIdentity(ourIdentityId) { handle ->
+                contactIds.filter { KeyExchangesNative.managedIdentityContactRequestPending(handle, it) }
+            }.orEmpty()
         }
     }
 
@@ -602,10 +1010,9 @@ class Dashpay internal constructor(private val walletHandle: Long,
     /**
      * Read [identityId]'s DashPay payment history as a JSON array string
      * (empty array when none). Local read over a managed-identity
-     * snapshot — no network I/O. This getter is the ONLY durable source
-     * of payment rows: `PlatformWalletManager.refreshDashPayPayments`
-     * upserts its result into Room (the recurring sweep reconciles
-     * payments in-memory without persisting). Returns null when the
+     * snapshot — no network I/O. For display: the rows in Room are Rust's to
+     * write (`PlatformWalletManager.refreshDashPayPayments` has it store them
+     * again). Returns null when the
      * identity isn't managed by this wallet.
      * ← Swift `ManagedIdentity.getDashPayPayments()`.
      */
@@ -650,7 +1057,7 @@ class Dashpay internal constructor(private val walletHandle: Long,
     /**
      * Live DPNS prefix search against Platform (wallet-scoped — the call
      * path iOS `AddContactView` drives). Returns a JSON array string of
-     * `{"label":…,"identityId":…hex}`; [limit] 0 means no limit.
+     * `{"label":…,"identityId":…hex}`; [limit] 0 takes the SDK's default (currently 10).
      * Blocking network call; runs on IO.
      * ← Swift `ManagedPlatformWallet.searchDpnsNames(prefix:limit:)`.
      */
@@ -659,6 +1066,56 @@ class Dashpay internal constructor(private val walletHandle: Long,
             require(limit >= 0) { "limit must be non-negative, got $limit" }
             mapNativeErrors { DashpayNative.searchDpnsNames(walletHandle, prefix, limit) }
         }
+
+    /**
+     * Resolve a DPNS name (`"alice"` or `"alice.dash"`) to the 32-byte id of
+     * the identity that owns it, against Platform with proof
+     * (wallet-scoped). Returns null when the name is unregistered; a network
+     * or proof failure throws. Blocking network call; runs on IO.
+     *
+     * Counted by the teardown gate although it borrows no handle teardown
+     * frees: the native call holds the wallet registry's read lock for the
+     * whole network round trip, so a close that destroyed the wallet
+     * meanwhile would wait on that lock and hold up every other registry
+     * reader. Under the gate the close waits for the resolve first, holding
+     * no lock, and a resolve started during a close fails fast.
+     * ← Swift `ManagedPlatformWallet.resolveDpnsName(_:)`.
+     */
+    suspend fun resolveDpnsName(name: String): ByteArray? = gate.op {
+        mapNativeErrors { DashpayNative.resolveDpnsName(walletHandle, name) }
+    }
+
+    /**
+     * Reserve a fresh Core payout address of the established contact
+     * [toContactIdentityId] for [fromIdentityId], to send them a Platform or
+     * shielded withdrawal, keying the contact's account through
+     * [coreSignerHandle] (the manager's `MnemonicResolverHandle`,
+     * `PlatformWalletManager.mnemonicResolverHandle`). Call it only after
+     * the user confirmed the withdrawal: the wallet persists the reservation
+     * before returning, so each successful call consumes an address for
+     * good, shared with Core sends. It submits no payment and records no
+     * history. Returns the address string. Blocking; runs on IO.
+     *
+     * A caller cancelled while the native call runs still gets the address
+     * once the call returns, instead of a `CancellationException` (see
+     * `opReturningCompletedResult`): the reservation is already saved, so an
+     * address dropped here would be used up without anyone being told. Swift's
+     * detached task hands its value back the same way. Handle the address
+     * before suspending again: the coroutine stays cancelled.
+     * ← Swift `ManagedPlatformWallet.reserveDashPayPaymentAddress(fromIdentityId:toContactIdentityId:)`.
+     */
+    suspend fun reservePaymentAddress(
+        fromIdentityId: ByteArray,
+        toContactIdentityId: ByteArray,
+        coreSignerHandle: Long,
+    ): String = gate.opReturningCompletedResult {
+        val address = mapNativeErrors {
+            DashpayNative.reservePaymentAddress(
+                walletHandle, fromIdentityId, toContactIdentityId, coreSignerHandle,
+            )
+        }
+        checkNotNull(address) { "native reservePaymentAddress returned no address" }
+    }
 
     // ── DIP-15 auto-accept QR (upstream #3841 parity) ──────────────────
 
@@ -683,30 +1140,98 @@ class Dashpay internal constructor(private val walletHandle: Long,
     }
 
     /**
+     * The contact code [identityId] shows to be added as a contact, valid for an
+     * hour, with what the wallet says of it. A code belongs to the identity that
+     * showed it. Rust decides which kind it is, and records it on this device before
+     * it is given, so that [contactRequestsFromCode] can tell the requests that came
+     * from it. [username] and [coreSignerHandle] are as for [buildAutoAcceptQr].
+     * It asks the network, and can wait for the shielded store.
+     */
+    suspend fun showContactCode(
+        identityId: ByteArray,
+        username: String,
+        coreSignerHandle: Long,
+    ): ShownContactCode = gate.op {
+        ShownContactCode.of(
+            mapNativeErrors {
+                DashpayNative.showContactCode(walletHandle, identityId, username, coreSignerHandle)
+            },
+        )
+    }
+
+    /**
+     * The senders of the pending requests to [ourIdentityId] that came from a contact
+     * code it showed on this device, for an app to show those first. Each waits for the
+     * user as any other does, and one that is not among them is an ordinary request.
+     *
+     * Ask after each
+     * [org.dashfoundation.dashsdk.wallet.PlatformWalletManager.syncKeyExchangeContactRequests]
+     * and whenever the list is shown, and keep no copy: Rust makes the answer anew each
+     * time. The order says nothing of when they came. It asks neither the network nor a
+     * signer, but can wait for the shielded store. An identity the wallet does not manage
+     * is an error.
+     */
+    suspend fun contactRequestsFromCode(ourIdentityId: ByteArray): List<ByteArray> = gate.op {
+        decodeIdBlob(mapNativeErrors { TokensNative.contactRequestsFromCode(walletHandle, ourIdentityId) })
+    }
+
+    /**
      * Scan-to-send: parse an auto-accept QR [uri] and send the contact
      * request it describes from [senderIdentityId]. Blocking network
-     * call; runs on IO. Returns the created request wrapped as a
-     * [ContactRequestRef] — close it (or `use {}`) when done.
+     * call; runs on IO. [intent], [shieldedAddress] and the result are as for
+     * [sendContactRequest]; a request already sent is returned as it was
+     * sent, with or without the code's proof.
      * ← Swift `sendContactRequestFromQR`.
      */
     suspend fun sendContactRequestFromQr(
         senderIdentityId: ByteArray,
         uri: String,
+        intent: ContactRequestIntent,
         signerHandle: Long,
         coreSignerHandle: Long,
-    ): ContactRequestRef = gate.op {
-        val handle = mapNativeErrors {
-            DashpayNative.sendContactRequestFromQr(
-                walletHandle, senderIdentityId, uri, signerHandle, coreSignerHandle,
-            )
-        }
-        // The request already went out: an owner Kotlin cannot build releases
-        // the handle and carries Rust's handback class.
-        owningPaidHandle(
-            "the sent contact request",
-            handle,
-            TokensNative::contactRequestDestroy,
-            own = ::ContactRequestRef,
+        shieldedAddress: ShieldedAddressChoice = ShieldedAddressChoice.GIVE,
+    ): ContactRequestResult = gate.opReturningCompletedResult {
+        val sent = sendContactRequestFromQrNative(senderIdentityId, uri, intent, signerHandle, coreSignerHandle, shieldedAddress, null)
+        ContactRequestResult.of(sent)
+    }
+
+    /**
+     * [sendContactRequestFromQr] with the evidence of its wait beside the request: the same call,
+     * refusing, failing and succeeding exactly as it does. The evidence form of Swift's
+     * `ManagedPlatformWallet.sendContactRequestFromQR`; its evidence is as for
+     * [sendContactRequestWithWaitResult]: one
+     * [WriteStep.DashPayContactRequest][org.dashfoundation.dashsdk.batch.WriteStep.DashPayContactRequest]
+     * step, waited for a request this call sent, adopted for one a proved read of this call
+     * returned, and no steps for one the wallet only tracked as sent already (never that nothing
+     * was sent). A thrown error and a panic are read as there.
+     */
+    suspend fun sendContactRequestFromQrWithWaitResult(
+        senderIdentityId: ByteArray,
+        uri: String,
+        intent: ContactRequestIntent,
+        signerHandle: Long,
+        coreSignerHandle: Long,
+        shieldedAddress: ShieldedAddressChoice = ShieldedAddressChoice.GIVE,
+    ): WalletWriteResult<ContactRequestResult> = gate.opReturningCompletedResult {
+        val out = waitResultSlot()
+        val sent = sendContactRequestFromQrNative(senderIdentityId, uri, intent, signerHandle, coreSignerHandle, shieldedAddress, out)
+        walletWriteResult(out) { ContactRequestResult.of(sent) }
+    }
+
+    /** The native call [sendContactRequestFromQr] and its twin share, the evidence going to [waitResultOut]. */
+    @Suppress("LongParameterList")
+    internal fun sendContactRequestFromQrNative(
+        senderIdentityId: ByteArray,
+        uri: String,
+        intent: ContactRequestIntent,
+        signerHandle: Long,
+        coreSignerHandle: Long,
+        shieldedAddress: ShieldedAddressChoice,
+        waitResultOut: Array<String?>?,
+    ): LongArray? = mapNativeErrors {
+        writes.sendContactRequestFromQr(
+            walletHandle, senderIdentityId, uri, intent.ffiValue, shieldedAddress.leavesOut, signerHandle,
+            coreSignerHandle, waitResultOut,
         )
     }
 
@@ -731,6 +1256,50 @@ class Dashpay internal constructor(private val walletHandle: Long,
     }
 
     /**
+     * What the invitation behind [uri] holds and whether it was claimed,
+     * without claiming it. Asks the network, with the claim's own retries
+     * (up to ~12 s); runs on IO. The [uri] is a bearer credential: never log
+     * it.
+     * ← Swift `ManagedPlatformWallet.invitationClaimStatusForThisWallet(uri:)`.
+     *
+     * Throws `DashSdkError` for a malformed link, a link of the other
+     * network, or an answer that could not be had yet.
+     */
+    suspend fun invitationClaimStatusForThisWallet(uri: String): InvitationClaimStatus = gate.op {
+        val json = mapNativeErrors { DashpayNative.invitationClaimStatusForThisWallet(walletHandle, uri) }
+        InvitationClaimStatus.fromJson(requireNotNull(json) { "no invitation claim status" })
+    }
+
+    /**
+     * Whether an invitation holding [amountDuffs]
+     * ([InvitationClaimStatus.amountDuffs]) looks large enough to claim now,
+     * for a screen to warn first. Advice only: Platform decides, and its
+     * refusal (`DashSdkError.PlatformWallet.InvitationVoucherTooSmall`) does
+     * not consume the voucher. Asks the network; runs on IO. Throws as
+     * [invitationMinimumDuffs] does.
+     * ← Swift `ManagedPlatformWallet.invitationAmountCheck(amountDuffs:)`.
+     */
+    suspend fun invitationAmountCheck(amountDuffs: Long): InvitationAmountCheck = gate.op {
+        val json = mapNativeErrors { DashpayNative.invitationAmountCheck(walletHandle, amountDuffs) }
+        InvitationAmountCheck.fromJson(requireNotNull(json) { "no invitation amount check" })
+    }
+
+    /**
+     * The smallest amount, in duffs, [createInvitation] funds a voucher with
+     * from this wallet, for a screen to show and check first. Rust's figure:
+     * what a claim needs to register a new identity's keys at the protocol
+     * version the network proves now, or at the latest this build knows when
+     * that costs more. Needs no seed. Asks the network; runs on IO.
+     * ← Swift `ManagedPlatformWallet.invitationMinimumDuffs()`.
+     *
+     * Throws `DashSdkError` when the network's protocol version cannot be
+     * proved or is one this build does not know. Nothing is sent.
+     */
+    suspend fun invitationMinimumDuffs(): Long = gate.op {
+        mapNativeErrors { DashpayNative.invitationMinimumDuffs(walletHandle) }
+    }
+
+    /**
      * Create a DashPay invitation voucher and return the shareable
      * `dashpay://invite` link. Blocking (builds + broadcasts an L1 asset
      * lock at the DIP-13 invitation path and waits for its InstantSend
@@ -740,9 +1309,10 @@ class Dashpay internal constructor(private val walletHandle: Long,
      * ← Swift `ManagedPlatformWallet.createInvitation`
      * (packages/swift-sdk/Sources/SwiftDashSDK/PlatformWallet/ManagedPlatformWallet.swift).
      *
-     * Amount bounds ([minInvitationDuffs], [maxInvitationDuffs]) are
-     * enforced in Rust — a voucher below the floor could fund neither a
-     * claim nor a reclaim.
+     * Amount bounds ([invitationMinimumDuffs], [maxInvitationDuffs]) are
+     * enforced in Rust: a smaller voucher is refused with
+     * `DashSdkError.PlatformWallet.IdentityFundingBelowMinimum` before
+     * anything is funded.
      *
      * Pass a non-null [inviterIdentityId] (32 bytes) + [inviterUsername]
      * to opt into the contact-bootstrap (the link then carries the
@@ -794,6 +1364,10 @@ class Dashpay internal constructor(private val walletHandle: Long,
      * Broadcasts a real document state transition (blocking, network).
      * Returns the resulting profile JSON (same shape as [getProfile]).
      * ← Swift `createDashPayProfile` / `updateDashPayProfile`.
+     *
+     * Cancellation: a write that completed after its caller was cancelled
+     * still returns its profile ([opReturningCompletedResult]). Handle the
+     * result before the next suspension point.
      */
     @Suppress("LongParameterList")
     suspend fun createOrUpdateProfile(
@@ -807,17 +1381,75 @@ class Dashpay internal constructor(private val walletHandle: Long,
         corePaymentAddress: DashPayPaymentAddressUpdate = DashPayPaymentAddressUpdate.Keep,
         platformPaymentAddress: DashPayPaymentAddressUpdate = DashPayPaymentAddressUpdate.Keep,
         shieldedAddress: DashPayPaymentAddressUpdate = DashPayPaymentAddressUpdate.Keep,
-    ): String? = gate.op {
-        mapNativeErrors {
-            DashpayNative.createOrUpdateProfileWithAddresses(
-                walletHandle, identityId, displayName, publicMessage,
-                avatarUrl, avatarBytes,
-                corePaymentAddress.ffiAction, corePaymentAddress.ffiBytes,
-                platformPaymentAddress.ffiAction, platformPaymentAddress.ffiBytes,
-                shieldedAddress.ffiAction, shieldedAddress.ffiBytes,
-                doCreate, signerHandle,
+    ): String? = gate.opReturningCompletedResult {
+        writeProfile(
+            identityId, displayName, publicMessage, avatarUrl, avatarBytes, doCreate, signerHandle,
+            corePaymentAddress, platformPaymentAddress, shieldedAddress, null,
+        )
+    }
+
+    /**
+     * [createOrUpdateProfile] with the evidence of its wait beside the profile: the same call,
+     * refusing, failing and succeeding exactly as it does. The evidence form of Swift's
+     * `createDashPayProfile` / `updateDashPayProfile`.
+     *
+     * A profile write is one state transition, and its step holds what the wait for it
+     * established: [WriteStep.DashPayProfileCreate][org.dashfoundation.dashsdk.batch.WriteStep.DashPayProfileCreate]
+     * for a create, [WriteStep.DashPayProfileReplace][org.dashfoundation.dashsdk.batch.WriteStep.DashPayProfileReplace]
+     * for an update. A profile write that succeeds always sent and waited, so its steps are never
+     * empty.
+     *
+     * A returned result means the write succeeded. A thrown error is the plain form's, and does
+     * not by itself mean that nothing was sent: read its payment class
+     * ([DashSdkError.delivery][org.dashfoundation.dashsdk.errors.DashSdkError.delivery],
+     * [isRetryable][org.dashfoundation.dashsdk.errors.DashSdkError.isRetryable]) before writing
+     * again. A panic in the native call comes back as
+     * [WalletOperation][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.WalletOperation]
+     * (maybe sent, not retryable): sync profiles before writing it again.
+     */
+    @Suppress("LongParameterList")
+    suspend fun createOrUpdateProfileWithWaitResult(
+        identityId: ByteArray,
+        displayName: String?,
+        publicMessage: String?,
+        avatarUrl: String?,
+        avatarBytes: ByteArray? = null,
+        doCreate: Boolean,
+        signerHandle: Long,
+        corePaymentAddress: DashPayPaymentAddressUpdate = DashPayPaymentAddressUpdate.Keep,
+        platformPaymentAddress: DashPayPaymentAddressUpdate = DashPayPaymentAddressUpdate.Keep,
+        shieldedAddress: DashPayPaymentAddressUpdate = DashPayPaymentAddressUpdate.Keep,
+    ): WalletWriteResult<String?> = gate.opReturningCompletedResult {
+        sendWithWaitResult { out ->
+            writeProfile(
+                identityId, displayName, publicMessage, avatarUrl, avatarBytes, doCreate, signerHandle,
+                corePaymentAddress, platformPaymentAddress, shieldedAddress, out,
             )
         }
+    }
+
+    @Suppress("LongParameterList")
+    private fun writeProfile(
+        identityId: ByteArray,
+        displayName: String?,
+        publicMessage: String?,
+        avatarUrl: String?,
+        avatarBytes: ByteArray?,
+        doCreate: Boolean,
+        signerHandle: Long,
+        corePaymentAddress: DashPayPaymentAddressUpdate,
+        platformPaymentAddress: DashPayPaymentAddressUpdate,
+        shieldedAddress: DashPayPaymentAddressUpdate,
+        waitResultOut: Array<String?>?,
+    ): String? = mapNativeErrors {
+        writes.createOrUpdateProfile(
+            walletHandle, identityId, displayName, publicMessage,
+            avatarUrl, avatarBytes,
+            corePaymentAddress.ffiAction, corePaymentAddress.ffiBytes,
+            platformPaymentAddress.ffiAction, platformPaymentAddress.ffiBytes,
+            shieldedAddress.ffiAction, shieldedAddress.ffiBytes,
+            doCreate, signerHandle, waitResultOut,
+        )
     }
 
     /**
@@ -835,12 +1467,20 @@ class Dashpay internal constructor(private val walletHandle: Long,
 
     /**
      * Set the owner-private contactInfo (alias / note / [displayHidden])
-     * for `(identityId, contactId)`. Local state ALWAYS updates; the
-     * encrypted on-chain publish is DIP-15-gated — the returned
+     * for `(identityId, contactId)`. Every returned outcome means local state
+     * updated; the encrypted on-chain publish is DIP-15-gated — the returned
      * [ContactInfoPublishOutcome] tells the UI whether the change is
      * cross-device yet ([ContactInfoPublishOutcome.DEFERRED_UNTIL_TWO_CONTACTS]
      * means local-only until a second contact establishes; surface that,
-     * matching iOS). ← Swift `setDashPayContactInfo`.
+     * matching iOS). A thrown error refused before the document to write was
+     * known changes nothing locally: notably
+     * [DashSdkError.PlatformWallet.ContactInfoNotFullyReadable], where the
+     * contact's saved details hold data this wallet cannot read in full.
+     * Nothing is queued: the edit is not saved. ← Swift `setDashPayContactInfo`.
+     *
+     * Cancellation: a write that completed after its caller was cancelled
+     * still returns its outcome ([opReturningCompletedResult]). Handle the
+     * result before the next suspension point.
      */
     @Suppress("LongParameterList")
     suspend fun setContactInfo(
@@ -851,14 +1491,68 @@ class Dashpay internal constructor(private val walletHandle: Long,
         displayHidden: Boolean,
         signerHandle: Long,
         coreSignerHandle: Long,
-    ): ContactInfoPublishOutcome = gate.op {
-        val raw = mapNativeErrors {
-            DashpayNative.setContactInfo(
-                walletHandle, identityId, contactId, alias, note,
-                displayHidden, signerHandle, coreSignerHandle,
-            )
-        }
-        ContactInfoPublishOutcome.fromRaw(raw)
+    ): ContactInfoPublishOutcome = gate.opReturningCompletedResult {
+        ContactInfoPublishOutcome.fromRaw(
+            writeContactInfo(identityId, contactId, alias, note, displayHidden, signerHandle, coreSignerHandle, null),
+        )
+    }
+
+    /**
+     * [setContactInfo] with the evidence of its wait beside the outcome: the same call, refusing,
+     * failing and succeeding exactly as it does. The evidence form of Swift's
+     * `setDashPayContactInfo`.
+     *
+     * With [ContactInfoPublishOutcome.PUBLISHED] its one step holds what the wait for the state
+     * transition established:
+     * [WriteStep.DashPayContactInfoCreate][org.dashfoundation.dashsdk.batch.WriteStep.DashPayContactInfoCreate]
+     * where the contact had no document yet,
+     * [WriteStep.DashPayContactInfoReplace][org.dashfoundation.dashsdk.batch.WriteStep.DashPayContactInfoReplace]
+     * where its document was rewritten. The two outcomes that store the edit and publish nothing
+     * ([ContactInfoPublishOutcome.DEFERRED_UNTIL_TWO_CONTACTS],
+     * [ContactInfoPublishOutcome.SKIPPED_WATCH_ONLY]) have no steps: there nothing was sent, and
+     * the outcome says why.
+     *
+     * A returned result means the write succeeded. A thrown error is the plain form's, and does
+     * not by itself mean that nothing was sent: read its payment class
+     * ([DashSdkError.delivery][org.dashfoundation.dashsdk.errors.DashSdkError.delivery],
+     * [isRetryable][org.dashfoundation.dashsdk.errors.DashSdkError.isRetryable]) before writing
+     * again. A panic in the native call comes back as
+     * [TransactionBroadcastUnconfirmed][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.TransactionBroadcastUnconfirmed]
+     * (maybe sent, not retryable). Run a DashPay sync and read the contact before deciding to save
+     * again, and do not take matching details alone as proof that the document was published: the
+     * wallet stores the edit locally before it sends and keeps it when the send fails, and a sync
+     * applies only documents it could fetch and decrypt.
+     */
+    @Suppress("LongParameterList")
+    suspend fun setContactInfoWithWaitResult(
+        identityId: ByteArray,
+        contactId: ByteArray,
+        alias: String?,
+        note: String?,
+        displayHidden: Boolean,
+        signerHandle: Long,
+        coreSignerHandle: Long,
+    ): WalletWriteResult<ContactInfoPublishOutcome> = gate.opReturningCompletedResult {
+        val out = waitResultSlot()
+        val raw = writeContactInfo(identityId, contactId, alias, note, displayHidden, signerHandle, coreSignerHandle, out)
+        walletWriteResult(out) { ContactInfoPublishOutcome.fromRaw(raw) }
+    }
+
+    @Suppress("LongParameterList")
+    private fun writeContactInfo(
+        identityId: ByteArray,
+        contactId: ByteArray,
+        alias: String?,
+        note: String?,
+        displayHidden: Boolean,
+        signerHandle: Long,
+        coreSignerHandle: Long,
+        waitResultOut: Array<String?>?,
+    ): Int = mapNativeErrors {
+        writes.setContactInfo(
+            walletHandle, identityId, contactId, alias, note, displayHidden, signerHandle, coreSignerHandle,
+            waitResultOut,
+        )
     }
 
     /**
@@ -911,21 +1605,52 @@ class Dashpay internal constructor(private val walletHandle: Long,
 
     companion object {
         /**
+         * The username the scanned contact [code] names (`dash:?du=<username>&dapk=<key>`),
+         * to show and look up before anything is sent. The wallet reads it as its own send
+         * from a code does, so what is refused here that refuses too. Signs, sends and looks
+         * up nothing, and needs no wallet. Throws for a text that is no contact code, with a
+         * message that can be shown.
+         */
+        fun contactCodeUsername(code: String): String {
+            NativeLoader.ensureLoaded()
+            return mapNativeErrors { DashpayNative.contactCodeUsername(code) }
+        }
+
+        /**
+         * Which kind of request the scanned contact [code] holds a key for. It does not
+         * say how a request to its owner goes: that is [contactRequestRoute]'s. Where the
+         * two differ, the request carries no proof that it came from the code
+         * ([ContactRequestRef.hasContactCodeProof]). Refuses what [contactCodeUsername] does.
+         */
+        fun contactCodeKind(code: String): ContactCodeKind {
+            NativeLoader.ensureLoaded()
+            return ContactCodeKind.of(mapNativeErrors { DashpayNative.contactCodeKind(code) })
+        }
+
+        /**
          * Upper bound, in duffs, on the amount an invitation voucher may
          * lock — the Rust-enforced cap [createInvitation] rejects above.
          * Read it rather than restating it: Rust owns the value, and a
          * client-side copy diverges the moment the constant moves.
          * ← Swift `ManagedPlatformWallet.maxInvitationDuffs`.
          */
-        val maxInvitationDuffs: Long get() = DashpayNative.invitationMaxDuffs()
+        val maxInvitationDuffs: Long
+            get() {
+                NativeLoader.ensureLoaded()
+                return DashpayNative.invitationMaxDuffs()
+            }
 
         /**
-         * Lower bound, in duffs, on the amount an invitation voucher may
-         * lock — the Rust-enforced floor [createInvitation] rejects below
-         * (a smaller voucher can fund neither a claim nor a reclaim).
+         * Fixed floor, in duffs, under every invitation voucher. Not the
+         * minimum a new one needs, which depends on the network: ask
+         * [invitationMinimumDuffs] for the amount [createInvitation] takes.
          * ← Swift `ManagedPlatformWallet.minInvitationDuffs`.
          */
-        val minInvitationDuffs: Long get() = DashpayNative.invitationMinDuffs()
+        val minInvitationDuffs: Long
+            get() {
+                NativeLoader.ensureLoaded()
+                return DashpayNative.invitationMinDuffs()
+            }
     }
 }
 
@@ -959,6 +1684,55 @@ enum class ContactInfoPublishOutcome(val raw: Int) {
     }
 }
 
+/** Which kind of contact request a contact code holds a key for (`CONTACT_CODE_KIND_*`). */
+enum class ContactCodeKind(internal val raw: Int) {
+    /** One of DashPay's older types. */
+    OLDER_REQUEST(1),
+
+    /** One through a key exchange. */
+    KEY_EXCHANGE_REQUEST(2),
+    ;
+
+    internal companion object {
+        fun of(raw: Int): ContactCodeKind =
+            checkNotNull(entries.firstOrNull { it.raw == raw }) { "unknown contact code kind $raw" }
+    }
+}
+
+/**
+ * A contact code to show ([Dashpay.showContactCode]).
+ *
+ * @property code what the QR code holds. It has a key in it, so it is for the screen alone:
+ *   never log it. [toString] leaves it out.
+ * @property validUntil when it expires, in Unix seconds.
+ * @property recorded whether this device can tell the requests that came from it
+ *   ([Dashpay.contactRequestsFromCode]). False for [ContactCodeKind.OLDER_REQUEST], which has
+ *   no record, and where none could be kept: the code works all the same, and requests from
+ *   it are ordinary ones here. Showing a code again tries again.
+ */
+data class ShownContactCode(
+    val code: String,
+    val kind: ContactCodeKind,
+    val validUntil: Long,
+    val recorded: Boolean,
+) {
+    override fun toString(): String = "ShownContactCode(kind=$kind, validUntil=$validUntil, recorded=$recorded)"
+
+    internal companion object {
+        private const val HEADER_SIZE = 6
+
+        /** The code of the bytes [DashpayNative.showContactCode] returns: kind, recorded, expiry (`u32`), text. */
+        fun of(blob: ByteArray?): ShownContactCode {
+            check(blob != null && blob.size > HEADER_SIZE) { "expected a contact code, got ${blob?.size} bytes" }
+            val header = java.nio.ByteBuffer.wrap(blob) // big-endian by default
+            val kind = ContactCodeKind.of(header.get().toInt())
+            val recorded = header.get() != 0.toByte()
+            val validUntil = Integer.toUnsignedLong(header.int)
+            return ShownContactCode(blob.decodeToString(HEADER_SIZE), kind, validUntil, recorded)
+        }
+    }
+}
+
 /** Owned native `ContactRequest` handle from [Dashpay.sendContactRequest]. */
 class ContactRequestRef internal constructor(handle: Long) : AutoCloseable {
     private val handleRef = AtomicLong(handle)
@@ -966,6 +1740,19 @@ class ContactRequestRef internal constructor(handle: Long) : AutoCloseable {
 
     internal val value: Long
         get() = handleRef.get().also { check(it != 0L) { "ContactRequestRef has been closed" } }
+
+    /**
+     * Whether the request carries the proof of a contact code of its own kind that was
+     * valid when it was sent. Of a request that a send from a scanned code returned, false
+     * means that the code holds a key for the other kind ([Dashpay.contactCodeKind]), that
+     * it had expired, or that the request had been sent before without one.
+     */
+    fun hasContactCodeProof(): Boolean = try {
+        mapNativeErrors { TokensNative.contactRequestHasContactCodeProof(value) }
+    } finally {
+        // Only the number crosses: without this the cleaner could free the handle during the call.
+        java.lang.ref.Reference.reachabilityFence(this)
+    }
 
     /** Idempotent: destroys the handle exactly once, on [close] or the GC backstop. */
     override fun close() {
@@ -1003,6 +1790,21 @@ class EstablishedContactRef internal constructor(handle: Long) : AutoCloseable {
     }
 }
 
+/**
+ * The JNI call behind [Dashpay.sendPayment] ([TokensNative.sendDashPayPayment]),
+ * replaceable in tests, which never load the native library.
+ */
+internal fun interface DashPayPaymentNativeCall {
+    fun call(
+        walletHandle: Long,
+        fromIdentityId: ByteArray,
+        toContactIdentityId: ByteArray,
+        amountDuffs: Long,
+        memo: String?,
+        coreSignerHandle: Long,
+    ): ByteArray?
+}
+
 // ── Free functions (unit-testable, no `this`) ─────────────────────────
 
 /**
@@ -1028,6 +1830,78 @@ internal inline fun translateManagedIdentityNotFoundToZero(getHandle: () -> Long
             DashSdkError.PLATFORM_WALLET_NOT_FOUND_CODE
         if (e.code == notFound) 0L else throw e
     }
+
+/**
+ * What an invitation holds and whether it was claimed, from
+ * [Dashpay.invitationClaimStatusForThisWallet]. Mirror of Swift
+ * `ManagedPlatformWallet.InvitationClaimStatus`.
+ */
+data class InvitationClaimStatus(
+    /** The identity a claim would create, 32 bytes in lower hex. */
+    val prospectiveIdentityIdHex: String,
+    /** What the voucher holds, in duffs. */
+    val amountDuffs: Long,
+    /** The claim would submit an InstantSend proof. */
+    val isInstant: Boolean,
+    /** The funding transaction is chain-locked. */
+    val isChainLocked: Boolean,
+    /**
+     * An identity already exists at [prospectiveIdentityIdHex]. False does
+     * not prove the voucher is unspent: a top-up reclaim consumes it without
+     * creating that identity.
+     */
+    val alreadyClaimed: Boolean,
+    /**
+     * Whether this wallet made the claim: true only when it records the
+     * identity, false when nobody claimed, null when it is not known.
+     */
+    val claimedByThisWallet: Boolean?,
+) {
+    companion object {
+        /** Decodes `DashpayNative.invitationClaimStatusForThisWallet`; throws on any other shape. */
+        internal fun fromJson(json: String): InvitationClaimStatus {
+            val obj = org.json.JSONObject(json)
+            return InvitationClaimStatus(
+                prospectiveIdentityIdHex = obj.getString("prospectiveIdentityId"),
+                amountDuffs = obj.getLong("amountDuffs"),
+                isInstant = obj.getBoolean("isInstant"),
+                isChainLocked = obj.getBoolean("isChainLocked"),
+                alreadyClaimed = obj.getBoolean("alreadyClaimed"),
+                claimedByThisWallet = if (obj.isNull("claimedByThisWallet")) {
+                    null
+                } else {
+                    obj.getBoolean("claimedByThisWallet")
+                },
+            )
+        }
+    }
+}
+
+/**
+ * Whether an invitation's voucher looks large enough to claim now, from
+ * [Dashpay.invitationAmountCheck]. Mirror of Swift
+ * `ManagedPlatformWallet.InvitationAmountCheck`.
+ */
+data class InvitationAmountCheck(
+    /** Rust's estimate, in duffs, of what a claim takes from the voucher. */
+    val estimatedDuffs: Long,
+    /**
+     * The voucher is below the estimate. The estimate errs high, so the claim
+     * may still succeed: warn, never refuse it or drop the link.
+     */
+    val mayBeTooSmall: Boolean,
+) {
+    companion object {
+        /** Decodes `DashpayNative.invitationAmountCheck`; throws on any other shape. */
+        internal fun fromJson(json: String): InvitationAmountCheck {
+            val obj = org.json.JSONObject(json)
+            return InvitationAmountCheck(
+                estimatedDuffs = obj.getLong("estimatedDuffs"),
+                mayBeTooSmall = obj.getBoolean("mayBeTooSmall"),
+            )
+        }
+    }
+}
 
 /**
  * Read-only preview of a `dashpay://invite` link, decoded off-chain by

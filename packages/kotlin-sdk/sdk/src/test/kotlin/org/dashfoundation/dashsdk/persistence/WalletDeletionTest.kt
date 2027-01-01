@@ -8,6 +8,8 @@ import org.dashfoundation.dashsdk.persistence.entities.AssetLockEntity
 import org.dashfoundation.dashsdk.persistence.entities.AccountEntity
 import org.dashfoundation.dashsdk.persistence.entities.IdentityEntity
 import org.dashfoundation.dashsdk.persistence.entities.PendingInputEntity
+import org.dashfoundation.dashsdk.persistence.entities.PendingOperationEntity
+import org.dashfoundation.dashsdk.persistence.entities.PendingOperationGateEntity
 import org.dashfoundation.dashsdk.persistence.entities.PlatformAddressesSyncStateEntity
 import org.dashfoundation.dashsdk.persistence.entities.PublicKeyEntity
 import org.dashfoundation.dashsdk.persistence.entities.ShieldedViewingKeyEntity
@@ -128,7 +130,7 @@ class WalletDeletionTest {
 
         db.platformAddressDao().upsertSyncState(
             PlatformAddressesSyncStateEntity(
-                walletId = syncStateScopeId(testnet),
+                walletId = walletId,
                 networkRaw = testnet,
                 syncHeight = 10,
                 syncTimestamp = 20,
@@ -146,7 +148,7 @@ class WalletDeletionTest {
         assertTrue(db.tokenDao().observeBalancesByIdentity(identityId).first().isEmpty())
         assertTrue(db.publicKeyDao().getByIdentityId(identityId.toBase58String()).isEmpty())
         assertTrue(db.documentDao().observePendingInputsByWallet(walletId).first().isEmpty())
-        assertNull(db.platformAddressDao().getSyncState(syncStateScopeId(testnet)))
+        assertNull(db.platformAddressDao().getSyncState(walletId))
 
         // Only the live transaction survives (pending + orphan swept).
         val transactions = db.transactionDao().observeAll().first()
@@ -282,29 +284,70 @@ class WalletDeletionTest {
     }
 
     @Test
-    fun deleteWalletDataKeepsNetworkSyncStateWhenSiblingWalletRemains() = runTest {
+    fun deleteWalletDataKeepsASiblingWalletsSyncState() = runTest {
         val walletId = ByteArray(32) { 0x99.toByte() }
         val siblingId = ByteArray(32) { 0xAA.toByte() }
 
         db.walletDao().upsert(WalletEntity(walletId = walletId, networkRaw = testnet))
         db.walletDao().upsert(WalletEntity(walletId = siblingId, networkRaw = testnet))
-        db.platformAddressDao().upsertSyncState(
-            PlatformAddressesSyncStateEntity(
-                walletId = syncStateScopeId(testnet),
-                networkRaw = testnet,
-                syncHeight = 10,
-                syncTimestamp = 20,
-                lastKnownRecentBlock = 30,
-            ),
-        )
+        for (key in listOf(walletId, siblingId, legacySyncStateKey(testnet))) {
+            db.platformAddressDao().upsertSyncState(
+                PlatformAddressesSyncStateEntity(
+                    walletId = key,
+                    networkRaw = testnet,
+                    syncHeight = 10,
+                    syncTimestamp = 20,
+                    lastKnownRecentBlock = 30,
+                ),
+            )
+        }
 
         handler.deleteWalletData(walletId)
 
         val wallets = db.walletDao().getByNetwork(testnet)
         assertEquals(1, wallets.size)
         assertTrue(siblingId.contentEquals(wallets.single().walletId))
-        // The shared sync-state row survives while a sibling remains.
         assertNull(db.walletDao().getByWalletId(walletId))
-        assertTrue(db.platformAddressDao().getSyncState(syncStateScopeId(testnet)) != null)
+        assertNull(db.platformAddressDao().getSyncState(walletId))
+        assertNull(db.platformAddressDao().getSyncState(legacySyncStateKey(testnet)))
+        assertTrue(db.platformAddressDao().getSyncState(siblingId) != null)
+    }
+
+    @Test
+    fun shouldRemoveTheWalletsPendingOperationsWithTheirGatesAndKeepASiblings() = runTest {
+        // Rust purges a wallet's rows when it removes the wallet, but for a
+        // wallet the manager does not hold it reports success before that
+        // purge, so the deletion pass removes them too.
+        val walletId = ByteArray(32) { 0x61 }
+        val sibling = ByteArray(32) { 0x62 }
+        db.walletDao().upsert(WalletEntity(walletId = walletId, networkRaw = testnet))
+        db.walletDao().upsert(WalletEntity(walletId = sibling, networkRaw = testnet))
+        val dao = db.pendingOperationDao()
+        fun row(id: Int, wallet: ByteArray) = PendingOperationEntity(
+            operationId = ByteArray(16) { id.toByte() },
+            networkRaw = testnet,
+            walletId = wallet,
+            intentKey = "intent-$id",
+            isOpen = true,
+            createdAt = 1L,
+            closedAt = null,
+            body = byteArrayOf(id.toByte()),
+        )
+        dao.insert(row(1, walletId))
+        dao.insert(row(2, sibling))
+        dao.insertGates(
+            listOf(
+                PendingOperationGateEntity(operationId = ByteArray(16) { 1 }, key = byteArrayOf(7)),
+                PendingOperationGateEntity(operationId = ByteArray(16) { 2 }, key = byteArrayOf(8)),
+            ),
+        )
+
+        handler.deleteWalletData(walletId)
+
+        val left = dao.getAll()
+        assertEquals(1, left.size)
+        assertTrue(left.single().walletId.contentEquals(sibling))
+        assertEquals(0, dao.gateKeys(ByteArray(16) { 1 }).size)
+        assertEquals(1, dao.gateKeys(ByteArray(16) { 2 }).size)
     }
 }

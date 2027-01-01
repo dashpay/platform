@@ -139,8 +139,7 @@ struct CreateWalletView: View {
                         .frame(width: 100, alignment: .leading)
                     SecureField("4-6 digits", text: $walletPin)
                         .keyboardType(.numberPad)
-                        .textContentType(.oneTimeCode)
-                        .autocorrectionDisabled()
+                        .secretTextEntry()
                         .focused($focusedField, equals: .pin)
                         .accessibilityIdentifier("createWallet.pinField")
                 }
@@ -150,8 +149,7 @@ struct CreateWalletView: View {
                         .frame(width: 100, alignment: .leading)
                     SecureField("4-6 digits", text: $confirmPin)
                         .keyboardType(.numberPad)
-                        .textContentType(.oneTimeCode)
-                        .autocorrectionDisabled()
+                        .secretTextEntry()
                         .focused($focusedField, equals: .confirmPin)
                         .accessibilityIdentifier("createWallet.confirmPinField")
                 }
@@ -170,11 +168,9 @@ struct CreateWalletView: View {
             if !showImportOption {
                 Section {
                     Picker("Word Count", selection: $selectedWordCount) {
-                        Text("12 words").tag(12)
-                        Text("15 words").tag(15)
-                        Text("18 words").tag(18)
-                        Text("21 words").tag(21)
-                        Text("24 words").tag(24)
+                        ForEach(RecoveryPhraseLength.all, id: \.self) { count in
+                            Text("\(count) words").tag(count)
+                        }
                     }
                     .pickerStyle(.menu)
                 } header: {
@@ -187,14 +183,13 @@ struct CreateWalletView: View {
             if showImportOption {
                 Section {
                     TextField("Enter recovery phrase (12–24 words)", text: $importMnemonic, axis: .vertical)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
+                        .secretTextEntry()
                         .lineLimit(3...6)
                         .focused($focusedField, equals: .mnemonic)
                 } header: {
                     Text("Recovery Phrase")
                 } footer: {
-                    Text("Enter your 12-word recovery phrase separated by spaces")
+                    Text(RecoveryPhraseLength.importText)
                 }
 
                 Section {
@@ -362,7 +357,7 @@ struct CreateWalletView: View {
                     // scoped `walletId` Rust returned, which is the
                     // Keychain key its mnemonic / metadata / `isImported`
                     // writes hang off of.
-                    var createdWallets: [(network: Network, walletId: Data)] = []
+                    var createdWallets: [(network: Network, walletId: Data, manager: PlatformWalletManager)] = []
                     // Real (non-"already exists") failures, surfaced to
                     // the user so a partial create isn't reported as
                     // success.
@@ -395,7 +390,7 @@ struct CreateWalletView: View {
                                 name: walletLabel,
                                 birthHeight: showImportOption ? importBirth : nil
                             )
-                            createdWallets.append((net, managed.walletId))
+                            createdWallets.append((net, managed.walletId, mgr))
                         } catch {
                             // A typed `walletAlreadyExists` throw means the
                             // wallet is already on this network — benign. We
@@ -502,6 +497,13 @@ struct CreateWalletView: View {
                             SDKLogger.error(
                                 "Failed to persist wallet metadata to keychain for \(created.network.displayName): \(error.localizedDescription)"
                             )
+                        }
+
+                        // An imported phrase may have used more post-quantum
+                        // addresses than the new wallet derived. Here, because
+                        // the search reads the mnemonic stored above.
+                        if showImportOption {
+                            created.manager.p2pqkhDiscoveryCoordinator.startSearch(walletId: walletId)
                         }
                     }
 

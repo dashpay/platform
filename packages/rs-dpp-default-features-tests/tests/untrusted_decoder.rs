@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
 
 use dpp::address_funds::PlatformAddress;
+use dpp::data_contract::config::fee_shares::ContractFeeShareOffer;
 use dpp::data_contract::config::v0::DataContractConfigV0;
 use dpp::data_contract::config::v1::DataContractConfigV1;
 use dpp::data_contract::config::v2::DataContractConfigV2;
@@ -23,12 +24,24 @@ use dpp::platform_value::{BinaryData, Identifier};
 use dpp::serialization::PlatformSerializable;
 use dpp::shielded::SerializedAction;
 use dpp::state_transition::batch_transition::batched_transition::document_transition::DocumentTransition;
+use dpp::state_transition::batch_transition::batched_transition::share_transition::ShareTransition;
 use dpp::state_transition::batch_transition::batched_transition::token_transition::TokenTransition;
 use dpp::state_transition::batch_transition::batched_transition::BatchedTransition;
 use dpp::state_transition::batch_transition::document_base_transition::v0::DocumentBaseTransitionV0;
 use dpp::state_transition::batch_transition::document_base_transition::DocumentBaseTransition;
 use dpp::state_transition::batch_transition::document_delete_transition::{
     DocumentDeleteTransition, DocumentDeleteTransitionV0,
+};
+use dpp::state_transition::batch_transition::share_base_transition::v0::ShareBaseTransitionV0;
+use dpp::state_transition::batch_transition::share_base_transition::ShareBaseTransition;
+use dpp::state_transition::batch_transition::share_purchase_transition::{
+    SharePurchaseTransition, SharePurchaseTransitionV0,
+};
+use dpp::state_transition::batch_transition::share_set_price_transition::{
+    ShareSetPriceTransition, ShareSetPriceTransitionV0,
+};
+use dpp::state_transition::batch_transition::share_transfer_transition::{
+    ShareTransferTransition, ShareTransferTransitionV0,
 };
 use dpp::state_transition::batch_transition::TokenClaimToPoolTransition;
 use dpp::state_transition::batch_transition::{BatchTransition, BatchTransitionV1};
@@ -44,13 +57,16 @@ use dpp::state_transition::identity_credit_transfer_to_addresses_transition::Ide
 use dpp::state_transition::identity_update_transition::v0::IdentityUpdateTransitionV0;
 use dpp::state_transition::identity_update_transition::IdentityUpdateTransition;
 use dpp::state_transition::private_document_create_from_shielded_pool_transition::v0::PrivateDocumentCreateFromShieldedPoolTransitionV0;
-use dpp::state_transition::private_document_create_from_shielded_pool_transition::v1::PrivateDocumentCreateFromShieldedPoolTransitionV1;
+use dpp::state_transition::private_document_create_from_shielded_pool_transition::v1::{
+    PrivateDocumentCreateFromShieldedPoolTransitionV1, PrivateDocumentEntriesTarget,
+};
 use dpp::state_transition::private_document_create_from_shielded_pool_transition::PrivateDocumentCreateFromShieldedPoolTransition;
 use dpp::state_transition::public_key_in_creation::v0::IdentityPublicKeyInCreationV0;
 use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 use dpp::state_transition::StateTransition;
 use dpp::version::feature_initial_protocol_versions::{
     ADDRESS_FUNDS_INITIAL_PROTOCOL_VERSION, CONTRACT_DEFINITIONS_INITIAL_PROTOCOL_VERSION,
+    CONTRACT_FEE_SHARES_INITIAL_PROTOCOL_VERSION,
     PRIVATE_DOCUMENT_BUCKETS_INITIAL_PROTOCOL_VERSION,
     TOKEN_CLAIM_TO_POOL_V1_INITIAL_PROTOCOL_VERSION,
 };
@@ -424,10 +440,12 @@ fn private_create(bucket: Option<u16>) -> StateTransition {
         ),
         Some(bucket) => PrivateDocumentCreateFromShieldedPoolTransition::V1(
             PrivateDocumentCreateFromShieldedPoolTransitionV1 {
-                data_contract_id: Identifier::from([2; 32]),
-                document_type_name: "secret".to_string(),
-                bucket,
-                entries: vec![BinaryData::new(vec![7; 64])],
+                targets: vec![PrivateDocumentEntriesTarget {
+                    data_contract_id: Identifier::from([2; 32]),
+                    document_type_name: "secret".to_string(),
+                    bucket,
+                    entries: vec![BinaryData::new(vec![7; 64])],
+                }],
                 actions: vec![action],
                 value_balance: 1_000,
                 anchor: [8; 32],
@@ -439,7 +457,7 @@ fn private_create(bucket: Option<u16>) -> StateTransition {
     StateTransition::PrivateDocumentCreateFromShieldedPool(transition)
 }
 
-// Version 1 of a private document create, which names a bucket, did not decode in any build
+// Version 1 of a private document create, which names its targets, did not decode in any build
 // before it existed: it decodes from protocol version 16, as a network takes it, and version 0
 // decodes at every version, as it did.
 #[test]
@@ -470,6 +488,69 @@ fn should_gate_only_the_nested_claim_to_pool_version_that_states_an_amount() {
             ..Default::default()
         }));
         assert_decoded_exactly_at("a claim to pool", &batch, start..=LATEST_VERSION);
+    }
+}
+
+// A fee share item of a batch (the `share` kind) did not decode in earlier binaries, and fee
+// shares exist from protocol version 16: a build without `validation` refuses a batch carrying
+// one at every version before it too, as a network does, and decodes it from 16.
+#[test]
+fn should_decode_a_batch_carrying_a_fee_share_item_only_from_protocol_version_16() {
+    let base = ShareBaseTransition::V0(ShareBaseTransitionV0 {
+        identity_contract_nonce: 3,
+        data_contract_id: Identifier::from([2; 32]),
+    });
+    let items = [
+        (
+            "a transfer of fee shares",
+            ShareTransition::Transfer(ShareTransferTransition::V0(ShareTransferTransitionV0 {
+                base: base.clone(),
+                recipient_id: Identifier::from([4; 32]),
+                shares: 5,
+            })),
+        ),
+        (
+            "an offer of fee shares for sale",
+            ShareTransition::SetPrice(ShareSetPriceTransition::V0(ShareSetPriceTransitionV0 {
+                base: base.clone(),
+                offer: Some(ContractFeeShareOffer {
+                    shares: 5,
+                    price_per_share: 7,
+                }),
+            })),
+        ),
+        (
+            "the withdrawal of an offer of fee shares",
+            ShareTransition::SetPrice(ShareSetPriceTransition::V0(ShareSetPriceTransitionV0 {
+                base: base.clone(),
+                offer: None,
+            })),
+        ),
+        (
+            "a purchase of fee shares",
+            ShareTransition::Purchase(SharePurchaseTransition::V0(SharePurchaseTransitionV0 {
+                base,
+                seller_id: Identifier::from([4; 32]),
+                shares: 5,
+                total_agreed_price: 35,
+            })),
+        ),
+    ];
+    for (what, item) in items {
+        let batch = StateTransition::Batch(BatchTransition::V1(BatchTransitionV1 {
+            owner_id: Identifier::from([8; 32]),
+            transitions: vec![BatchedTransition::Share(item)],
+            user_fee_increase: 0,
+            signature_public_key_id: 7,
+            signature: BinaryData::new(vec![0xEE; 65]),
+        }));
+        let active = batch.active_version_range();
+        assert_eq!(
+            active,
+            CONTRACT_FEE_SHARES_INITIAL_PROTOCOL_VERSION..=LATEST_VERSION
+        );
+        assert_eq!(*active.start(), 16);
+        assert_decoded_exactly_at(what, &batch, active);
     }
 }
 

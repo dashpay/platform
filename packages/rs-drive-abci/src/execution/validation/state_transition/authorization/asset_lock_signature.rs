@@ -72,7 +72,9 @@ pub enum AssetLockTransitionRef<'a> {
 }
 
 impl<'a> AssetLockTransitionRef<'a> {
-    pub(super) fn from_transition(transition: &'a StateTransition) -> Option<Self> {
+    pub(in crate::execution::validation::state_transition) fn from_transition(
+        transition: &'a StateTransition,
+    ) -> Option<Self> {
         match transition {
             StateTransition::IdentityCreate(st) => Some(st.into()),
             StateTransition::IdentityTopUp(st) => Some(st.into()),

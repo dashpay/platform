@@ -71,6 +71,8 @@ impl TokenPoolNullifiers {
                 | TokenTransitionAction::DirectPurchaseAction(_)
                 | TokenTransitionAction::SetPriceForDirectPurchaseAction(_) => return None,
             },
+            // A fee share action touches no shielded pool
+            BatchedTransitionAction::ShareAction(_) => return None,
             BatchedTransitionAction::DocumentAction(document) => {
                 let base = match document {
                     DocumentTransitionAction::CreateAction(action) => action.base(),
@@ -439,6 +441,7 @@ mod tests {
                     token_contract_id: Identifier::from([9; 32]),
                     token_contract_position: 0,
                 })),
+                external_token_payment: None,
             }
             .into();
             let document = Document::V0(DocumentV0::default());

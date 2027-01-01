@@ -3,6 +3,7 @@ package org.dashfoundation.dashsdk.wallet
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import org.dashfoundation.dashsdk.Network
 import org.dashfoundation.dashsdk.persistence.DashDatabase
 import org.dashfoundation.dashsdk.persistence.PlatformWalletPersistenceHandler
 import org.dashfoundation.dashsdk.persistence.UInt64Value
@@ -162,6 +163,7 @@ class IdentityDeviceRemovalTest {
 
     private suspend fun remove(
         id: ByteArray = identityId,
+        network: Network = Network.TESTNET,
         hostPass: (suspend () -> Unit)? = null,
         settleKeys: suspend WalletStorage.PrivateKeyExclusion.(
             Collection<String>,
@@ -169,8 +171,8 @@ class IdentityDeviceRemovalTest {
         ) -> Unit =
             { delete, settled -> settlePendingIdentityKeyDeletes(delete, settled) },
     ) = deleteIdentityFromDevice(
-        id, handler, db, storage, liveWallets, votingKeys, settleKeys,
-        hostPass ?: { handler.deleteIdentityDataLocked(id) },
+        id, network, handler, db, storage, liveWallets, votingKeys, settleKeys,
+        hostPass ?: { handler.deleteIdentityDataLocked(id, network.ffiValue) },
     )
 
     @Test
@@ -210,6 +212,51 @@ class IdentityDeviceRemovalTest {
         assertEquals(2, db.publicKeyDao().getByIdentityId(identityId.toBase58String()).size)
         assertTrue(storage.hasPrivateKey(ownKey.hex()))
         assertTrue(storage.hasPrivateKey(votingIdentifier))
+    }
+
+    @Test
+    fun `should refuse an identity stored for another network and delete nothing`() = runBlocking {
+        var asked = false
+        liveWallets = { asked = true; true }
+
+        val refusal = assertThrows(IllegalArgumentException::class.java) {
+            runBlocking { remove(network = Network.MAINNET) }
+        }
+
+        assertTrue(refusal.message.orEmpty().contains("testnet"))
+        assertFalse(asked)
+        assertNotNull(db.identityDao().getByIdentityId(identityId))
+        assertEquals(2, db.publicKeyDao().getByIdentityId(identityId.toBase58String()).size)
+        assertTrue(storage.hasPrivateKey(ownKey.hex()))
+        assertTrue(storage.hasPrivateKey(votingIdentifier))
+    }
+
+    @Test
+    fun `should remove an identity with no stored row from the live wallets`() = runBlocking {
+        val unknown = ByteArray(32) { 0x7e }
+        var asked: ByteArray? = null
+        liveWallets = { id -> asked = id; true }
+
+        assertTrue(remove(unknown, network = Network.MAINNET).wasManaged)
+        assertTrue(unknown.contentEquals(asked))
+        assertNotNull(db.identityDao().getByIdentityId(identityId))
+    }
+
+    @Test
+    fun `should keep another network's balances of an identity with no stored row`() = runBlocking {
+        val unknown = ByteArray(32) { 0x7d }
+        db.tokenDao().insertBalance(
+            TokenBalanceEntity(
+                tokenId = "token-unknown",
+                identityId = unknown,
+                balance = UInt64Value(7u),
+                networkRaw = testnet,
+            ),
+        )
+
+        remove(unknown, network = Network.MAINNET)
+
+        assertNotNull(db.tokenDao().getBalanceOnNetwork("token-unknown", unknown, testnet))
     }
 
     @Test
@@ -410,6 +457,154 @@ class IdentityDeviceRemovalTest {
             assertFalse(storage.hasPrivateKey(orphanKey.hex()))
             assertTrue(storage.withPrivateKeyExclusion { pendingIdentityKeyDeletes() }.isEmpty())
         }
+
+    /** Store a key for an update of [owner] that adds it, as the add-key flows do; no row names it. */
+    private suspend fun storeForUpdate(key: ByteArray, owner: ByteArray, wallet: ByteArray = walletId) =
+        storage.storePrivateKey(key.hex(), ByteArray(32) { 6 }, ownerWalletId = wallet, forIdentityId = owner)
+
+    private suspend fun storedFor() = storage.withPrivateKeyExclusion { keysStoredForIdentities() }
+
+    @Test
+    fun `should delete a key stored for an update that never landed`() = runBlocking {
+        val unlanded = ByteArray(33) { 0x6c }
+        val siblings = ByteArray(33) { 0x6d }
+        storeForUpdate(unlanded, identityId)
+        storeForUpdate(siblings, siblingId)
+
+        val result = remove()
+
+        assertTrue(result.keysLeft.isEmpty())
+        assertFalse(storage.hasPrivateKey(unlanded.hex()))
+        assertFalse(unlanded.hex() in storage.ownedPrivateKeyAliases(walletId))
+        assertTrue(storage.hasPrivateKey(siblings.hex()))
+        assertEquals(setOf(siblingId.hex()), storedFor().keys)
+    }
+
+    @Test
+    fun `should delete a key stored for an update when Rust's persisted removal took the rows`() = runBlocking {
+        val unlanded = ByteArray(33) { 0x6c }
+        storeForUpdate(unlanded, identityId)
+        liveWallets = {
+            handler.deleteIdentityDataLocked(it, testnet)
+            true
+        }
+
+        val result = remove()
+
+        assertTrue(result.keysLeft.isEmpty())
+        assertFalse(storage.hasPrivateKey(unlanded.hex()))
+        assertTrue(storedFor().isEmpty())
+    }
+
+    @Test
+    fun `should delete a key stored for an update when the removal stopped after Rust persisted it`() = runBlocking {
+        val unlanded = ByteArray(33) { 0x6c }
+        storeForUpdate(unlanded, identityId)
+        val persister = PlatformWalletPersistenceHandler(
+            db,
+            Dispatchers.Unconfined,
+            recordRemovedIdentityKeys = { id, keys ->
+                storage.withPrivateKeyExclusion { recordRemovedIdentityKeys(db, id, Network.TESTNET, keys) }
+            },
+        )
+        persister.onChangesetBegin(walletId)
+        persister.onPersistIdentityRemoval(walletId, identityId)
+        persister.onChangesetEnd(walletId, success = true)
+        assertNull(db.identityDao().getByIdentityId(identityId))
+        assertTrue(storage.hasPrivateKey(unlanded.hex()))
+
+        // What the manager settles at the next start.
+        storage.withPrivateKeyExclusion { settlePendingIdentityKeyDeletes(db, this, inFlight = emptySet()) }
+
+        assertFalse(storage.hasPrivateKey(unlanded.hex()))
+        assertFalse(storage.hasPrivateKey(ownKey.hex()))
+        assertTrue(storedFor().isEmpty())
+    }
+
+    @Test
+    fun `should keep a key stored for an update of an identity whose removal was refused`() = runBlocking {
+        val unlanded = ByteArray(33) { 0x6c }
+        storeForUpdate(unlanded, identityId)
+        liveWallets = { throw IllegalStateException("contact request in flight") }
+        assertThrows(IllegalStateException::class.java) { runBlocking { remove() } }
+        // Not named by a row, so it is no pending delete before the removal is accepted.
+        assertFalse(unlanded.hex() in storage.withPrivateKeyExclusion { pendingIdentityKeyDeletes() }.map { it.aliasHex })
+
+        liveWallets = { false }
+        remove(id = siblingId)
+
+        assertTrue(storage.hasPrivateKey(unlanded.hex()))
+        assertTrue(unlanded.hex() in storage.ownedPrivateKeyAliases(walletId))
+        assertTrue(storage.withPrivateKeyExclusion { pendingIdentityKeyDeletes() }.isEmpty())
+
+        remove()
+
+        assertFalse(storage.hasPrivateKey(unlanded.hex()))
+    }
+
+    @Test
+    fun `should keep another network's key stored for an update of an identity with no stored row`() = runBlocking {
+        val mainnetWallet = ByteArray(32) { 0x13 }
+        val unlanded = ByteArray(33) { 0x6c }
+        db.walletDao().upsert(WalletEntity(walletId = mainnetWallet, networkRaw = Network.MAINNET.ffiValue))
+        val rowless = ByteArray(32) { 0x7e }
+        storeForUpdate(unlanded, rowless, mainnetWallet)
+
+        remove(id = rowless)
+        assertTrue(storage.hasPrivateKey(unlanded.hex()))
+
+        remove(id = rowless, network = Network.MAINNET)
+        assertFalse(storage.hasPrivateKey(unlanded.hex()))
+    }
+
+    @Test
+    fun `should keep a key when the removal of an identity with no stored row is refused`() = runBlocking {
+        val unlanded = ByteArray(33) { 0x6c }
+        val rowless = ByteArray(32) { 0x7e }
+        storeForUpdate(unlanded, rowless)
+        liveWallets = { throw IllegalStateException("contact request in flight") }
+        assertThrows(IllegalStateException::class.java) { runBlocking { remove(id = rowless) } }
+
+        liveWallets = { false }
+        remove(id = siblingId)
+
+        assertTrue(storage.hasPrivateKey(unlanded.hex()))
+    }
+
+    @Test
+    fun `should keep a key stored for updates of two identities until the last is removed`() = runBlocking {
+        val shared = ByteArray(33) { 0x6c }
+        storeForUpdate(shared, identityId)
+        storeForUpdate(shared, siblingId)
+
+        remove()
+        assertTrue(storage.hasPrivateKey(shared.hex()))
+
+        remove(id = siblingId)
+        assertFalse(storage.hasPrivateKey(shared.hex()))
+        assertTrue(storedFor().isEmpty())
+    }
+
+    @Test
+    fun `should keep a key stored for an update while another wallet claims it`() = runBlocking {
+        val claimed = ByteArray(33) { 0x6c }
+        val otherWallet = ByteArray(32) { 0x12 }
+        storeForUpdate(claimed, identityId)
+        storage.storePrivateKey(claimed.hex(), ByteArray(32) { 6 }, ownerWalletId = otherWallet)
+
+        remove()
+
+        assertTrue(storage.hasPrivateKey(claimed.hex()))
+        assertFalse(claimed.hex() in storage.ownedPrivateKeyAliases(walletId))
+        assertTrue(claimed.hex() in storage.ownedPrivateKeyAliases(otherWallet))
+    }
+
+    @Test
+    fun `should refuse to store a key for an identity without its wallet`() {
+        assertThrows(IllegalArgumentException::class.java) {
+            runBlocking { storage.storePrivateKey("ab", ByteArray(32), forIdentityId = identityId) }
+        }
+    }
 
     @Test
     fun `should leave a pending delete untouched while an open round stages its alias`() = runBlocking {

@@ -53,7 +53,9 @@ use dpp::state_transition::identity_create_from_shielded_pool_transition::Identi
 use dpp::state_transition::identity_top_up_from_shielded_pool_transition::v0::IdentityTopUpFromShieldedPoolTransitionV0;
 use dpp::state_transition::identity_top_up_from_shielded_pool_transition::IdentityTopUpFromShieldedPoolTransition;
 use dpp::state_transition::private_document_create_from_shielded_pool_transition::v0::PrivateDocumentCreateFromShieldedPoolTransitionV0;
-use dpp::state_transition::private_document_create_from_shielded_pool_transition::v1::PrivateDocumentCreateFromShieldedPoolTransitionV1;
+use dpp::state_transition::private_document_create_from_shielded_pool_transition::v1::{
+    PrivateDocumentCreateFromShieldedPoolTransitionV1, PrivateDocumentEntriesTarget,
+};
 use dpp::state_transition::private_document_create_from_shielded_pool_transition::PrivateDocumentCreateFromShieldedPoolTransition;
 use dpp::state_transition::public_key_in_creation::accessors::{
     IdentityPublicKeyInCreationV0Getters, IdentityPublicKeyInCreationV0Setters,
@@ -428,8 +430,8 @@ impl Notes {
         self.identity_create_with_its_keys(note, seed).await.0
     }
 
-    /// An identity create from the shielded pool spending `note`, with two ML-DSA-65 keys whose
-    /// proofs of possession it carries; and the keys with their signer
+    /// An identity create from the shielded pool spending `note`, with a composite master key
+    /// and an ML-DSA-65 key whose proofs of possession it carries; and the keys with their signer
     async fn identity_create_with_its_keys(
         &self,
         note: usize,
@@ -459,13 +461,16 @@ impl Notes {
         let mut signer = SimpleSigner::default();
         let mut public_keys = vec![];
         let mut keys = vec![];
-        for (id, security_level) in [(0, SecurityLevel::MASTER), (1, SecurityLevel::CRITICAL)] {
-            let (key, private_key) = IdentityPublicKey::random_key_with_known_attributes(
+        for (id, security_level, key_type) in [
+            (0, SecurityLevel::MASTER, KeyType::ML_DSA_65_ECDSA_P384),
+            (1, SecurityLevel::CRITICAL, KeyType::ML_DSA_65),
+        ] {
+            let (key, private_key) = IdentityPublicKey::random_key_with_private_key_bytes(
                 id,
                 &mut rng,
                 Purpose::AUTHENTICATION,
                 security_level,
-                KeyType::ML_DSA_65,
+                key_type,
                 None,
                 platform_version,
             )
@@ -597,7 +602,7 @@ async fn should_process_spends_from_the_shielded_pool_alike_under_both_generatio
         assert_matches!(
             proof_of_possession_refused,
             StateTransitionExecutionResult::UnpaidConsensusError(ConsensusError::SignatureError(
-                SignatureError::BasicMLDSAError(_)
+                SignatureError::BasicMLDSAECDSAP384Error(_)
             ))
         );
     }
@@ -1012,10 +1017,12 @@ async fn should_refuse_unproved_bundles_of_every_other_kind_alike_under_both_gen
         .into(),
         PrivateDocumentCreateFromShieldedPoolTransition::V1(
             PrivateDocumentCreateFromShieldedPoolTransitionV1 {
-                data_contract_id,
-                document_type_name: "note".to_string(),
-                bucket: 0,
-                entries,
+                targets: vec![PrivateDocumentEntriesTarget {
+                    data_contract_id,
+                    document_type_name: "note".to_string(),
+                    bucket: 0,
+                    entries,
+                }],
                 actions: vec![unproved_action(79), unproved_action(80)],
                 value_balance: document_fee,
                 anchor: [42; 32],

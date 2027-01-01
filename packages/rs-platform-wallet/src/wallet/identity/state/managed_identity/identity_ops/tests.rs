@@ -1,5 +1,6 @@
 use super::*;
 use crate::{
+    changeset::Merge,
     test_support::{prelude::*, RecordingPersister},
     wallet::identity::PaymentEntry,
 };
@@ -285,6 +286,72 @@ fn dpns_store_count(persister: &RecordingPersister) -> usize {
     persister.stored_changesets().len()
 }
 
+/// The owned and contested labels of the last identity snapshot stored.
+fn stored_dpns_lists(persister: &RecordingPersister) -> (Vec<String>, Vec<String>) {
+    let entry = persister
+        .stored_changesets()
+        .into_iter()
+        .rev()
+        .find_map(|changeset| changeset.identities?.identities.pop_first())
+        .expect("an identity snapshot is stored")
+        .1;
+    (
+        entry
+            .dpns_names
+            .into_iter()
+            .map(|name| name.label)
+            .collect(),
+        entry.contested_dpns_names,
+    )
+}
+
+/// A name an earlier wallet stored as owned when it registered it, while the identity only
+/// contends for it, leaves the owned list once its contest is synced (Swift restores the
+/// stored owned names into the wallet on launch, so the label would otherwise come back).
+#[test]
+fn should_drop_an_owned_name_whose_contest_the_identity_contends_in() {
+    let (mut managed, persister, p) = dpns_test_identity();
+    managed.wallet_id = Some([0xAB; 32]);
+    managed.set_dpns_names(
+        vec![dpns_name("Bob", Some(10)), dpns_name("Keeper7", Some(20))],
+        &p,
+    );
+    let before = dpns_store_count(&persister);
+
+    managed.set_contested_dpns_names(vec!["b0b".to_string()], &p);
+
+    assert_eq!(managed.dpns_names, vec![dpns_name("Keeper7", Some(20))]);
+    assert_eq!(managed.contested_dpns_names, vec!["b0b".to_string()]);
+    assert_eq!(dpns_store_count(&persister), before + 1);
+    assert_eq!(
+        stored_dpns_lists(&persister),
+        (vec!["Keeper7".to_string()], vec!["b0b".to_string()])
+    );
+}
+
+#[test]
+fn should_drop_a_stale_owned_name_when_its_contest_is_added() {
+    let (mut managed, persister, p) = dpns_test_identity();
+    managed.set_dpns_names(vec![dpns_name("Bob", Some(10))], &p);
+    managed.add_contested_dpns_name("b0b".to_string(), &p);
+    let after_first = dpns_store_count(&persister);
+    assert_eq!(
+        stored_dpns_lists(&persister),
+        (Vec::new(), vec!["b0b".to_string()])
+    );
+
+    // The label is listed already and no owned name is in its contest: nothing to store
+    managed.add_contested_dpns_name("b0b".to_string(), &p);
+    assert_eq!(dpns_store_count(&persister), after_first);
+
+    // A stale owned name restored after the contest was listed still leaves
+    managed.dpns_names.push(dpns_name("BOB", None));
+    managed.add_contested_dpns_name("b0b".to_string(), &p);
+    assert!(managed.dpns_names.is_empty());
+    assert_eq!(managed.contested_dpns_names, vec!["b0b".to_string()]);
+    assert_eq!(dpns_store_count(&persister), after_first + 1);
+}
+
 #[test]
 fn complete_dpns_fetch_replaces_the_list_in_one_store() {
     let (mut managed, persister, p) = dpns_test_identity();
@@ -495,6 +562,93 @@ fn add_keys_surfaces_persist_failure() {
         &p,
     );
     assert!(result.is_err());
+}
+
+/// A snapshot without a profile reads the same for a profile that was removed and for one never
+/// read, so every change of the profile is named in `dashpay_profiles` too. That includes one of an
+/// observed identity: its stored profile would come back once the wallet has taken it in.
+#[test]
+fn should_name_a_set_and_a_removed_profile() {
+    let owner = identifier(1u8);
+    let mut owned = ManagedIdentity::new(fixtures::identity(owner, BTreeMap::new()), 0);
+    owned.wallet_id = Some([0xAB; 32]);
+    let observed = ManagedIdentity::new_out_of_wallet(fixtures::identity(owner, BTreeMap::new()));
+    for managed in [owned, observed] {
+        names_a_set_and_a_removed_profile(managed);
+    }
+}
+
+fn names_a_set_and_a_removed_profile(mut managed: ManagedIdentity) {
+    let owner = managed.id();
+    let capturing = Arc::new(RecordingPersister::default());
+    let persister = WalletPersister::new([0xAB; 32], capturing.clone() as _);
+    let profile = crate::wallet::identity::DashPayProfile {
+        display_name: Some("Alice".into()),
+        ..Default::default()
+    };
+
+    managed.set_dashpay_profile(Some(profile.clone()), &persister);
+    managed.set_dashpay_profile(None, &persister);
+
+    let mut stores = capturing.stored_changesets().to_vec();
+    assert_eq!(stores.len(), 2);
+    let named = |store: &PlatformWalletChangeSet| store.dashpay_profiles.clone();
+    assert_eq!(
+        named(&stores[0]),
+        Some([(owner, Some(profile.clone()))].into())
+    );
+    assert_eq!(named(&stores[1]), Some([(owner, None)].into()));
+
+    // Merged into one round, the later change stands, in either order.
+    let (set, removed) = (stores.remove(0), stores.remove(0));
+    let mut round = set.clone();
+    round.merge(removed.clone());
+    assert_eq!(named(&round), Some([(owner, None)].into()));
+    let mut round = removed;
+    round.merge(set);
+    assert_eq!(named(&round), Some([(owner, Some(profile))].into()));
+}
+
+/// The order in which a sync and the wallet's own write reach the cache does not matter: the
+/// answer proved at the higher block stands, and a refused one stores nothing.
+#[test]
+fn should_keep_the_profile_proved_at_the_higher_block() {
+    let named = |name: &str| {
+        Some(crate::wallet::identity::DashPayProfile {
+            display_name: Some(name.into()),
+            ..Default::default()
+        })
+    };
+    let owner = identifier(1u8);
+    let mut managed = ManagedIdentity::new(fixtures::identity(owner, BTreeMap::new()), 0);
+    let capturing = Arc::new(RecordingPersister::default());
+    let persister = WalletPersister::new([0xAB; 32], capturing.clone() as _);
+    let stored = || capturing.stored_changesets().len();
+
+    // The first answer is stored also when there is no profile: a row may be left.
+    managed.take_synced_dashpay_profile(None, 9, &persister);
+    assert_eq!(
+        capturing.stored_changesets()[0].dashpay_profiles,
+        Some([(owner, None)].into())
+    );
+    managed.take_synced_dashpay_profile(None, 9, &persister);
+    assert_eq!(stored(), 1);
+
+    managed.take_written_dashpay_profile(named("Alice"), 11, &persister);
+    assert_eq!(stored(), 2);
+    // A sync that proved absence before the write returns after it.
+    managed.take_synced_dashpay_profile(None, 10, &persister);
+    assert_eq!(managed.dashpay().profile, named("Alice"));
+    assert_eq!(stored(), 2);
+
+    // Another device renamed it, and the sync read that before this write was recorded.
+    managed.take_synced_dashpay_profile(named("Bobby"), 13, &persister);
+    managed.take_written_dashpay_profile(named("Carol"), 12, &persister);
+    assert_eq!(managed.dashpay().profile, named("Bobby"));
+
+    managed.take_synced_dashpay_profile(None, 14, &persister);
+    assert_eq!(managed.dashpay().profile, None);
+    assert_eq!(stored(), 4);
 }
 
 #[test]

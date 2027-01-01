@@ -42,9 +42,13 @@ final class P2pqkhAddressWalletTests: XCTestCase {
     /// that stores P2PQKH addresses or does not.
     private func withWallet(
         stores: Bool = true,
+        verifyLatestVersion: Bool = false,
         _ body: (Wallet, _ mnemonic: String) async throws -> Void
     ) async throws {
         let sdk = try SDK(mockVectorsDirectory: nil)
+        if verifyLatestVersion {
+            XCTAssertTrue(dash_sdk_mock_verify_latest_protocol_version(sdk.handle))
+        }
         let mnemonic = try Mnemonic.generate(wordCount: 12)
         let manager = PlatformWalletManager()
         try manager.configure(
@@ -319,11 +323,11 @@ final class P2pqkhAddressWalletTests: XCTestCase {
         "\([UInt8](address.storageBytes))"
     }
 
-    /// The mock network answers nothing, so each call fails on its first
-    /// request. That request names the addresses Rust was handed or chose, and
-    /// by then the mnemonic was read or left alone.
+    /// The mock answers only the version preflight. The first unanswered
+    /// request names the addresses Rust was handed or chose, and by then
+    /// the mnemonic was read or left alone.
     func testShouldReadTheMnemonicOnlyToSpendFromAnAddressTheWalletHolds() async throws {
-        try await withWallet { wallet, mnemonic in
+        try await withWallet(verifyLatestVersion: true) { wallet, mnemonic in
             let signer = try self.signer()
             let held = try XCTUnwrap(wallet.p2pqkhAddresses().last).address.destination
             let asksFor: (PlatformAddressDestination) -> (PlatformWalletError) -> Bool = { address in
@@ -442,7 +446,68 @@ final class P2pqkhAddressWalletTests: XCTestCase {
                 try await wallet.preflightWithdrawalWithP2pqkh(
                     accountIndex: 0, amountCredits: 1, coreFeePerByte: 1, signer: signer)
             }, notFound)
+        let destinations = [Credit(destination: p2pqkh, credits: 600_000)]
+        await assertThrows(
+            {
+                try await wallet.preflightTransferWithP2pqkh(
+                    accountIndex: 0, destinations: destinations, signer: signer)
+            }, notFound)
+        await assertThrows(
+            {
+                try await wallet.transferWithP2pqkh(
+                    accountIndex: 0, destinations: destinations, maxFeeCredits: 1,
+                    signer: signer, storage: storage)
+            }, notFound)
+        let core = "yMqShkrgjTRuReBGFpQr7FozEF1QcNBBYA"
+        await assertThrows(
+            {
+                try await wallet.withdrawWithP2pqkh(
+                    accountIndex: 0, coreAddress: core, coreFeePerByte: 1, maxFeeCredits: 1,
+                    signer: signer, storage: storage)
+            }, notFound)
+        await assertThrows(
+            {
+                try await wallet.withdrawWithP2pqkh(
+                    accountIndex: 0, coreAddress: core, amountCredits: 600_000,
+                    coreFeePerByte: 1, maxFeeCredits: 1, signer: signer, storage: storage)
+            }, notFound)
         XCTAssertEqual(storage.requests, 0)
+    }
+
+    /// The fee comes from the first input unless it is asked out of the first
+    /// destination.
+    func testShouldNameTheOneFeeStepATransferTakes() {
+        Wallet.withFeeStrategy(fromDestination: false) { steps in
+            XCTAssertEqual(steps.map(\.step_type), [0])
+            XCTAssertEqual(steps.map(\.index), [0])
+        }
+        Wallet.withFeeStrategy(fromDestination: true) { steps in
+            XCTAssertEqual(steps.map(\.step_type), [1])
+            XCTAssertEqual(steps.map(\.index), [0])
+        }
+    }
+
+    func testShouldCopyATransferPreflightAndKeepAnUnknownMaximumApartFromZero() {
+        var row = TransferPreflightFFI(
+            can_transfer: true, fee_reserve: 7, input_count: 2, p2pqkh_input_count: 1,
+            max_sendable: 9)
+        let funded = Wallet.TransferPreflight(row, message: "not a reason")
+        XCTAssertTrue(funded.canTransfer)
+        XCTAssertEqual(funded.feeReserve, 7)
+        XCTAssertEqual([funded.inputCount, funded.p2pqkhInputCount], [2, 1])
+        XCTAssertEqual(funded.maxSendable, 9)
+        XCTAssertNil(funded.reason)
+
+        row = TransferPreflightFFI(
+            can_transfer: false, fee_reserve: 0, input_count: 0, p2pqkh_input_count: 0,
+            max_sendable: 9)
+        let tooMuch = Wallet.TransferPreflight(row, message: "too much")
+        XCTAssertFalse(tooMuch.canTransfer)
+        XCTAssertEqual(tooMuch.maxSendable, 9)
+        XCTAssertEqual(tooMuch.reason, "too much")
+
+        row.max_sendable = 0
+        XCTAssertNil(Wallet.TransferPreflight(row, message: "unread").maxSendable)
     }
 
     /// An empty list must not become "take from any address".

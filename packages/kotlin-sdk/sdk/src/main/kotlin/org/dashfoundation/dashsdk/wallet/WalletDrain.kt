@@ -1,6 +1,7 @@
 package org.dashfoundation.dashsdk.wallet
 
 import org.dashfoundation.dashsdk.Network
+import org.dashfoundation.dashsdk.batch.WalletWriteEvidenceResult
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.dashfoundation.dashsdk.ffi.WalletDrainNative
@@ -134,9 +135,9 @@ class WalletDrainOutcome(
          * Bytes of a packed outcome before its error message: state,
          * has-outpoint flag, txid, vout, error code, consensus code,
          * consensus kind, payment delivery, retryable flag, held-lock flag,
-         * held lock (36).
+         * held lock (36), Platform refusal flag.
          */
-        const val HEADER_SIZE = 1 + 1 + 32 + 4 + 4 + 4 + 4 + 4 + 1 + 1 + 36
+        const val HEADER_SIZE = 1 + 1 + 32 + 4 + 4 + 4 + 4 + 4 + 1 + 1 + 36 + 1
 
         /**
          * The outcome a failed call leaves when nothing is known about the
@@ -148,8 +149,8 @@ class WalletDrainOutcome(
             WalletDrainOutcome(State.Pending, outpoint = null, error = error)
 
         /**
-         * Decode [WalletDrainNative.fundFromWalletDrainV4]'s (or
-         * [WalletDrainNative.statusV2]'s) result. Never throws: whatever
+         * Decode [WalletDrainNative.fundFromWalletDrainV6]'s (or
+         * [WalletDrainNative.statusV3]'s) result. Never throws: whatever
          * cannot be decoded becomes a pending outcome with the reason as
          * its error, keeping any outpoint that was readable.
          */
@@ -173,6 +174,7 @@ class WalletDrainOutcome(
             val retryable = buffer.get().toInt() != 0
             val hasHeldAssetLock = buffer.get().toInt() != 0
             val heldAssetLock = ByteArray(36).also { buffer.get(it) }
+            val platformRefusal = buffer.get().toInt() != 0
             val message = String(packed, HEADER_SIZE, packed.size - HEADER_SIZE, Charsets.UTF_8)
 
             var problem: DashSdkError? = null
@@ -202,6 +204,7 @@ class WalletDrainOutcome(
                         paymentDelivery,
                         retryable,
                         heldAssetLock.takeIf { hasHeldAssetLock },
+                        platformRefusal,
                     ),
                 )
             }
@@ -220,6 +223,22 @@ class WalletDrainOutcome(
         }
     }
 }
+
+/**
+ * A wallet drain's [outcome], exactly as `shieldedFundFromWalletDrain` returns it, with the
+ * evidence of its wait (`shieldedFundFromWalletDrainWithWaitResult`). Port of the
+ * `(outcome:, evidence:)` pair Swift's twin returns.
+ *
+ * The drain does not throw: it reports a failure in [WalletDrainOutcome.error], and the wallet
+ * writes evidence only for a drain that succeeded. So [evidence] is null whenever the outcome
+ * carries an error (read the outcome's [WalletDrainOutcome.state] for whether anything was sent,
+ * as for the plain call), and otherwise holds what the call handed back, or why there is none to
+ * read.
+ */
+data class WalletDrainWithEvidence(
+    val outcome: WalletDrainOutcome,
+    val evidence: WalletWriteEvidenceResult?,
+)
 
 /** What one read of [PlatformWalletManager.shieldedWalletDrainStatus] produced. */
 sealed interface WalletDrainStatusRead {

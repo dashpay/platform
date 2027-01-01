@@ -461,3 +461,87 @@ async fn should_keep_new_loop_cancellable_after_stop_then_quick_start() {
         "clean shutdown after restart: {report:?}"
     );
 }
+
+/// Records the pass id of every completion it is handed.
+struct PassIds(std::sync::Mutex<Vec<u64>>);
+
+impl EventHandler for PassIds {}
+
+impl PlatformEventHandler for PassIds {
+    fn on_platform_address_sync_completed(&self, summary: &PlatformAddressSyncSummary) {
+        self.0.lock().expect("not poisoned").push(summary.pass_id);
+    }
+}
+
+fn make_manager_recording_pass_ids() -> (Arc<PlatformAddressSyncManager>, Arc<PassIds>) {
+    let ids = Arc::new(PassIds(std::sync::Mutex::new(Vec::new())));
+    let event_manager = Arc::new(PlatformEventManager::new(vec![
+        Arc::clone(&ids) as Arc<dyn PlatformEventHandler>
+    ]));
+    let manager = Arc::new(PlatformAddressSyncManager::new(
+        Arc::new(ArcSwap::from_pointee(BTreeMap::new())),
+        event_manager,
+        ThreadRegistry::<WalletWorker>::new(),
+    ));
+    (manager, ids)
+}
+
+#[tokio::test]
+async fn should_number_passes_from_one_and_hand_the_event_the_summarys_id() {
+    let (mgr, ids) = make_manager_recording_pass_ids();
+
+    let first = mgr.sync_now().await;
+    let second = mgr.sync_now().await;
+
+    assert_eq!(first.pass_id, 1);
+    assert_eq!(second.pass_id, 2);
+    assert_eq!(*ids.0.lock().expect("not poisoned"), vec![1, 2]);
+}
+
+#[tokio::test]
+async fn should_give_a_pass_that_did_not_run_no_id_and_keep_numbering_after_a_reset() {
+    let (mgr, ids) = make_manager_recording_pass_ids();
+    assert_eq!(mgr.sync_now().await.pass_id, 1);
+
+    // A pass refused while the coordinator quiesces (as a reset of the sync
+    // state does) runs nothing, sends nothing and takes no number.
+    let guard = mgr.quiesce_held().await.expect("drains at once");
+    let skipped = mgr.sync_now().await;
+    assert_eq!(skipped.pass_id, 0);
+    assert_eq!(skipped.sync_unix_seconds, 0);
+    drop(guard);
+
+    // The next pass after the reset is told apart from every earlier one.
+    assert_eq!(mgr.sync_now().await.pass_id, 2);
+    assert_eq!(*ids.0.lock().expect("not poisoned"), vec![1, 2]);
+}
+
+/// A shutdown waits for the searches for `P2pqkh` addresses under way, which write to the
+/// store between their passes, and takes none afterwards.
+#[tokio::test]
+async fn should_wait_for_a_search_under_way_when_it_is_sealed_and_take_none_afterwards() {
+    let (mgr, _counter) = make_manager();
+
+    let under_way = mgr.discoveries.enter().expect("an open manager takes it");
+    assert!(
+        !mgr.quiesce_sealed_within(Duration::from_millis(100)).await,
+        "a search is still under way"
+    );
+    assert!(mgr.discoveries.closed.is_stopped(), "it was told to end");
+    drop(under_way);
+    assert!(mgr.quiesce_sealed_within(Duration::from_millis(100)).await);
+
+    assert!(mgr.discoveries.enter().is_none());
+    // Before the wallet is looked up or a seed read.
+    let no_seed = || panic!("a manager that shut down reads no seed");
+    let refused = mgr
+        .discover_p2pqkh_addresses(
+            &[7u8; 32],
+            dpp::identity::KeyType::ML_DSA_65,
+            &no_seed,
+            &crate::wallet::P2pqkhDiscoveryStop::new(),
+        )
+        .await
+        .expect("the search ends well");
+    assert_eq!(refused.end, crate::wallet::P2pqkhDiscoveryEnd::SyncClosed);
+}

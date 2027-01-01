@@ -135,6 +135,7 @@ fn test_document_base_v0() -> DocumentBaseTransitionActionV0 {
         contract_gas_fees_paid_by: GasFeesPaidBy::default(),
         declared_action_fee: None,
         shielded_token_payment: None,
+        external_token_payment: None,
     }
 }
 
@@ -2965,6 +2966,7 @@ fn stamp_test_create_action(protocol_version: u32) -> DocumentCreateTransitionAc
         contract_gas_fees_paid_by: GasFeesPaidBy::default(),
         declared_action_fee: None,
         shielded_token_payment: None,
+        external_token_payment: None,
     });
     DocumentCreateTransitionAction::V0(DocumentCreateTransitionActionV0 {
         base,
@@ -2993,6 +2995,7 @@ fn stamp_test_replace_action(protocol_version: u32) -> DocumentReplaceTransition
         contract_gas_fees_paid_by: GasFeesPaidBy::default(),
         declared_action_fee: None,
         shielded_token_payment: None,
+        external_token_payment: None,
     });
     DocumentReplaceTransitionAction::V0(DocumentReplaceTransitionActionV0 {
         base,
@@ -3384,7 +3387,21 @@ mod action_fees {
         ResolvedDocumentActionFee {
             contract_id: id(contract),
             contract_owner_id: id(contract_owner),
+            contract_declares_fee_shares: false,
             fee: DocumentActionFee { owner, moderators },
+        }
+    }
+
+    /// The same fee on a contract that declares fee shares
+    fn shared_fee(
+        contract: u8,
+        contract_owner: u8,
+        owner: u64,
+        moderators: u64,
+    ) -> ResolvedDocumentActionFee {
+        ResolvedDocumentActionFee {
+            contract_declares_fee_shares: true,
+            ..fee(contract, contract_owner, owner, moderators)
         }
     }
 
@@ -3444,6 +3461,60 @@ mod action_fees {
         let (removed, added) = summarize(action_fee_operations(id(9), &fees).expect("operations"));
         assert_eq!(removed, Some((id(9), 100)));
         assert_eq!(added, vec![(id(1), ContractFeePot::Moderators, 100)]);
+    }
+
+    /// On a contract that declares fee shares the owner pot belongs to the holders of the
+    /// shares, so the contract owner pays the owner part like anyone else: what the owner
+    /// owes, and the operations that charge it, are those of any other payer.
+    #[test]
+    fn should_charge_the_contract_owner_the_owner_part_on_a_contract_with_fee_shares() {
+        let fees = [shared_fee(1, 9, 10, 100)];
+        assert_eq!(action_fees_total(&id(9), &fees).expect("total"), 110);
+        assert_eq!(
+            fees[0].owed_by(&id(9)),
+            DocumentActionFee {
+                owner: 10,
+                moderators: 100
+            }
+        );
+        let (removed, added) = summarize(action_fee_operations(id(9), &fees).expect("operations"));
+        assert_eq!(removed, Some((id(9), 110)));
+        assert_eq!(
+            added,
+            vec![
+                (id(1), ContractFeePot::Owner, 10),
+                (id(1), ContractFeePot::Moderators, 100)
+            ]
+        );
+        // Anyone else pays what they always paid.
+        assert_eq!(action_fees_total(&id(5), &fees).expect("total"), 110);
+        assert_eq!(fees[0].owed_by(&id(5)), fees[0].owed_by(&id(9)));
+
+        // A fee with an owner part alone moves it, where a contract without fee shares
+        // charges its owner nothing.
+        let fees = [shared_fee(1, 9, 10, 0)];
+        assert_eq!(action_fees_total(&id(9), &fees).expect("total"), 10);
+        let (removed, added) = summarize(action_fee_operations(id(9), &fees).expect("operations"));
+        assert_eq!(removed, Some((id(9), 10)));
+        assert_eq!(added, vec![(id(1), ContractFeePot::Owner, 10)]);
+    }
+
+    /// One payer who owns both contracts: the waiver holds for the contract without fee
+    /// shares and not for the one with them.
+    #[test]
+    fn should_waive_the_owner_part_per_contract() {
+        let fees = [fee(1, 9, 10, 100), shared_fee(2, 9, 20, 200)];
+        assert_eq!(action_fees_total(&id(9), &fees).expect("total"), 320);
+        let (removed, added) = summarize(action_fee_operations(id(9), &fees).expect("operations"));
+        assert_eq!(removed, Some((id(9), 320)));
+        assert_eq!(
+            added,
+            vec![
+                (id(1), ContractFeePot::Moderators, 100),
+                (id(2), ContractFeePot::Owner, 20),
+                (id(2), ContractFeePot::Moderators, 200)
+            ]
+        );
     }
 
     #[test]
@@ -3790,10 +3861,10 @@ const SIGNER: Identifier = Identifier::new([0x51; 32]);
 const STORED_OWNER: Identifier = Identifier::new([0x52; 32]);
 const STORAGE_HOLDER: Identifier = Identifier::new([0x53; 32]);
 
-/// A replace or a price update by the owner, the only writer before document permissions,
-/// carries no stored owner or storage holder: the conversions of protocol version 16 write
-/// exactly what their predecessors write for it, with and without a token cost, and with the
-/// pricing history record the domain type keeps.
+/// A replace or a price update by the owner, the only writer before document permissions, is
+/// written by the conversions of protocol version 16 exactly as their predecessors write it,
+/// with and without a token cost, and with the pricing history record the domain type keeps.
+/// That hands the owner the storage another identity, a gas sponsor, held until then.
 #[test]
 fn should_write_an_owners_replace_and_price_update_as_the_previous_generations_do() {
     use dpp::tokens::token_amount_on_contract_token::DocumentActionTokenEffect;
@@ -3818,8 +3889,10 @@ fn should_write_an_owners_replace_and_price_update_as_the_previous_generations_d
         let shipped = DocumentTransitionAction::ReplaceAction(DocumentReplaceTransitionAction::V0(
             replaced.clone(),
         ));
-        // Protocol version 16 names the stored owner on every replace it judges: here the signer
+        // Protocol version 16 names the stored owner on every replace it judges: here the
+        // signer. On a type with permissions it also names who held the storage
         replaced.stored_owner_id = Some(SIGNER);
+        replaced.storage_holder_id = Some(STORAGE_HOLDER);
         let judged =
             DocumentTransitionAction::ReplaceAction(DocumentReplaceTransitionAction::V0(replaced));
         assert_eq!(
@@ -3834,6 +3907,7 @@ fn should_write_an_owners_replace_and_price_update_as_the_previous_generations_d
             properties: BTreeMap::from([("$price".to_string(), Value::U64(100))]),
             ..DocumentV0::default()
         });
+        priced.storage_holder_id = Some(STORAGE_HOLDER);
         let update_price = DocumentTransitionAction::UpdatePriceAction(
             DocumentUpdatePriceTransitionAction::V0(priced),
         );
@@ -3858,6 +3932,7 @@ fn should_write_an_owners_replace_and_price_update_as_the_previous_generations_d
     }
     let mut owners_replace = make_replace_v0();
     owners_replace.stored_owner_id = Some(SIGNER);
+    owners_replace.storage_holder_id = Some(STORAGE_HOLDER);
     assert_eq!(
         written_in_the_owners_name(&converted(
             DocumentTransitionAction::ReplaceAction(DocumentReplaceTransitionAction::V0(

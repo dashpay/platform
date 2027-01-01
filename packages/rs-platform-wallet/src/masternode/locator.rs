@@ -1,5 +1,6 @@
 //! Find a masternode from whatever the user has in hand.
 
+use crate::WalletResult;
 use dashcore::base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
 use dashcore::base64::{alphabet, Engine};
 use dashcore::eddsa::{EddsaPkBytes, EddsaPkHash};
@@ -8,7 +9,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 use dash_sdk::platform::types::identity::NonUniquePublicKeyHashQuery;
-use dash_sdk::platform::Fetch;
+use dash_sdk::platform::types::identity_with_keys::fetch_large_identity;
 use dashcore::blockdata::script::Script;
 use dashcore::crypto::ecdsa::EcdsaSecretKey;
 use dashcore::{Network, PrivateKey, PublicKey};
@@ -16,15 +17,16 @@ use dpp::bls::{PublicKey as BlsPublicKey, SecretKey as BlsSecretKey};
 use dpp::ed25519_dalek::SigningKey;
 use dpp::identifier::MasternodeIdentifiers;
 use dpp::identity::accessors::IdentityGettersV0;
-use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
-use dpp::identity::{Identity, Purpose};
+use dpp::identity::Identity;
 use dpp::prelude::Identifier;
 use zeroize::Zeroizing;
 
 use super::list::{find_in_summaries, MasternodeListQuery, MasternodeListSummary};
 use super::record::MasternodeRecord;
-use crate::error::PlatformWalletError;
-use crate::spv::SpvRuntime;
+use crate::spv::{MasternodeListNotCurrentError, SpvRuntime};
+use crate::wallet::identity::network::{
+    select_owner_withdrawal_key, select_transfer_withdrawal_key,
+};
 use crate::wallet::platform_wallet::WalletId;
 
 /// A private key's job on a masternode. The discriminants are the FFI wire values and line up with
@@ -427,10 +429,9 @@ pub struct LocateOptions {
 pub enum MasternodeLocateError {
     #[error(transparent)]
     Parse(#[from] LocatorParseError),
-    /// The deterministic masternode list isn't available (SPV not running
-    /// or masternode sync incomplete) — there is nothing to search yet.
-    #[error("the masternode list is not available yet")]
-    ListUnavailable,
+    /// A search requires a running, synced client and a current header tip.
+    #[error("the masternode list is not available yet: {0}")]
+    ListUnavailable(#[from] MasternodeListNotCurrentError),
 }
 
 /// secp256k1 key ids derived from the input, remembered for the Platform
@@ -564,36 +565,24 @@ pub fn platform_roles_from_identity(
     let mut wire = id_bytes;
     wire.reverse();
 
+    let keys = identity.public_keys().values();
+    let payout = select_transfer_withdrawal_key(keys.clone(), key_id).is_some();
     if let Some(summary) = summaries.iter().find(|s| s.pro_tx_hash == wire) {
-        let mut roles = BTreeSet::new();
-        for key in identity.public_keys().values() {
-            if key.data().as_slice() != key_id {
-                continue;
-            }
-            match key.purpose() {
-                Purpose::OWNER => {
-                    roles.insert(MasternodeKeyRole::Owner);
-                }
-                Purpose::TRANSFER => {
-                    roles.insert(MasternodeKeyRole::OwnerPayout);
-                }
-                _ => {}
-            }
-        }
-        return roles
-            .into_iter()
-            .map(|role| PlatformKeyRole {
-                pro_tx_hash: summary.pro_tx_hash,
-                role,
-            })
-            .collect();
+        let owner = select_owner_withdrawal_key(keys, key_id).is_some();
+        return [
+            owner.then_some(MasternodeKeyRole::Owner),
+            payout.then_some(MasternodeKeyRole::OwnerPayout),
+        ]
+        .into_iter()
+        .flatten()
+        .map(|role| PlatformKeyRole {
+            pro_tx_hash: summary.pro_tx_hash,
+            role,
+        })
+        .collect();
     }
 
-    if !identity
-        .public_keys()
-        .values()
-        .any(|k| k.data().as_slice() == key_id && k.purpose() == Purpose::TRANSFER)
-    {
+    if !payout {
         return Vec::new();
     }
     let id = identity.id();
@@ -632,11 +621,7 @@ impl MasternodeLocator {
         options: LocateOptions,
     ) -> Result<MasternodeLocateResult, MasternodeLocateError> {
         let parsed = parse_locator_input(text, self.network)?;
-        let summaries = self
-            .spv
-            .masternode_list_summaries()
-            .await
-            .ok_or(MasternodeLocateError::ListUnavailable)?;
+        let summaries = MasternodeListSummary::all_from_list(&self.spv.read_current_list().await?);
         let (mut matches, ecdsa) =
             locate_in_summaries(&parsed, &summaries, &self.in_wallet, &self.tracked);
 
@@ -698,7 +683,9 @@ impl MasternodeLocator {
                     key_hash: candidate.key_id,
                     after,
                 };
-                let identity = Identity::fetch(self.sdk.as_ref(), query)
+                // Anyone can register an identity with the hash: one of many keys must not
+                // hide the others
+                let (identity, _) = fetch_large_identity(self.sdk.as_ref(), query, None)
                     .await
                     .map_err(|e| e.to_string())?;
                 let Some(identity) = identity else {
@@ -782,9 +769,9 @@ impl MasternodeKeyReference {
     /// node's entry, `None` when the list does not hold it, or the reason the list was refused) and
     /// what the wallet records and the tracked registry know (`local`).
     pub fn resolve(
-        from_list: Result<Option<Self>, PlatformWalletError>,
+        from_list: WalletResult<Option<Self>>,
         local: Option<Self>,
-    ) -> Result<Option<Self>, PlatformWalletError> {
+    ) -> WalletResult<Option<Self>> {
         match (from_list, local) {
             (Ok(from_list), local) => Ok([from_list, local]
                 .into_iter()

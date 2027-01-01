@@ -4,9 +4,10 @@ use crate::{
     wallet::platform_addresses::{
         archive_reserve::{version_charging_archive_fee, version_without_archive_fee},
         p2pqkh::signer::P2pqkhSeedSigner,
-        transfer::p2pqkh_auto_select_tests::{wallet_on, SignsP2pqkhOnly},
+        transfer::p2pqkh_auto_select_tests::{full_wallet_on, wallet_on, SignsP2pqkhOnly},
         P2pqkhAddressBook, P2pqkhAddressBranch, DEFAULT_P2PQKH_KEY_TYPE,
     },
+    PaymentDelivery,
 };
 use dash_sdk::SdkBuilder;
 use dpp::{
@@ -386,7 +387,7 @@ impl Signer<PlatformAddress> for StoresItsPublicKeys {
 
 #[tokio::test]
 async fn should_refuse_an_automatic_withdrawal_whose_signer_stores_a_public_key() {
-    let (platform, _) = wallet_on(|addresses| {
+    let (wallet, _) = full_wallet_on(|addresses| {
         let mut sdk = cold_mock_sdk_on_network_at(16);
         answer_funding_the_first(&mut sdk, addresses);
         answer_funding_the_first(&mut sdk, &addresses[..1]);
@@ -394,7 +395,8 @@ async fn should_refuse_an_automatic_withdrawal_whose_signer_stores_a_public_key(
     })
     .await;
 
-    let error = platform
+    let error = wallet
+        .platform()
         .withdraw(
             0,
             InputSelection::Auto,
@@ -407,12 +409,77 @@ async fn should_refuse_an_automatic_withdrawal_whose_signer_stores_a_public_key(
         .await
         .unwrap_err();
 
-    assert_eq!(error.payment_delivery(), crate::PaymentDelivery::NotSent);
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
     assert!(
         error
             .to_string()
             .contains("asked Platform to store an input's public key"),
         "{error}"
+    );
+}
+
+/// A withdrawal whose plan would keep more for the fee than the limit is refused before
+/// anything is signed, with the fee it would keep. At the limit it goes on to its signer.
+#[tokio::test]
+async fn should_refuse_a_withdrawal_above_its_fee_limit_before_signing() {
+    let (wallet, addresses) = full_wallet_on(|addresses| {
+        let mut sdk = cold_mock_sdk_on_network_at(16);
+        answer_funding_the_first(&mut sdk, addresses);
+        answer_funding_the_first(&mut sdk, &addresses[..1]);
+        sdk
+    })
+    .await;
+    let platform = wallet.platform();
+    let fee = platform
+        .plan_withdrawal(0, Some(DASH), CORE_FEE_PER_BYTE, &SignsP2pqkhOnly, None)
+        .await
+        .unwrap()
+        .estimated_fee;
+    let withdraw = |inputs: InputSelection, limit: Option<Credits>| {
+        platform.withdraw_within_fee_limit(
+            0,
+            inputs,
+            CoreScript::new_p2pkh([7; 20]),
+            CORE_FEE_PER_BYTE,
+            vec![AddressFundsFeeStrategyStep::DeductFromInput(0)],
+            limit,
+            None,
+            &SignsP2pqkhOnly,
+        )
+    };
+
+    let refusal = withdraw(InputSelection::AutoForAmount(DASH), Some(fee - 1))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            refusal,
+            PlatformWalletError::AddressFeeAboveLimit { fee_credits, max_fee_credits }
+                if fee_credits == fee && max_fee_credits == fee - 1
+        ),
+        "{refusal}"
+    );
+    assert_eq!(refusal.payment_delivery(), crate::PaymentDelivery::NotSent);
+
+    // At the limit the withdrawal is built, and fails where this signer signs nothing.
+    let passed = withdraw(InputSelection::AutoForAmount(DASH), Some(fee))
+        .await
+        .unwrap_err();
+    assert!(
+        passed.to_string().contains("selection signs nothing"),
+        "{passed}"
+    );
+
+    // The wallet plans no fee for inputs the caller named, so it holds no limit for them.
+    let named = withdraw(
+        InputSelection::Explicit(BTreeMap::from([(addresses[0], DASH)])),
+        Some(fee),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(named, PlatformWalletError::InvalidParameter(_)),
+        "{named}"
     );
 }
 
@@ -457,12 +524,13 @@ async fn should_plan_no_p2pqkh_input_where_the_type_does_not_exist() {
 #[tokio::test]
 async fn should_refuse_a_named_p2pqkh_input_where_the_type_does_not_exist() {
     let since = POST_QUANTUM_PLATFORM_ADDRESSES_INITIAL_PROTOCOL_VERSION;
-    let (platform, addresses) = wallet_on(|_| cold_mock_sdk_on_network_at(since - 1)).await;
+    let (wallet, addresses) = full_wallet_on(|_| cold_mock_sdk_on_network_at(since - 1)).await;
     for inputs in [
         InputSelection::Explicit([(addresses[0], DASH)].into()),
         InputSelection::ExplicitWithNonces([(addresses[0], (1, DASH))].into()),
     ] {
-        let error = platform
+        let error = wallet
+            .platform()
             .withdraw(
                 0,
                 inputs,
@@ -474,9 +542,13 @@ async fn should_refuse_a_named_p2pqkh_input_where_the_type_does_not_exist() {
             )
             .await
             .unwrap_err();
-        std::assert_matches!(&error, PlatformWalletError::AddressOperation(message)
-                if message.contains("P2PQKH addresses exist from protocol version"),
-            "{error}");
+        std::assert_matches!(
+            &error,
+            PlatformWalletError::Sdk(dash_sdk::Error::ProtocolVersionNotActive { required, .. })
+                if *required == POST_QUANTUM_PLATFORM_ADDRESSES_INITIAL_PROTOCOL_VERSION,
+            "{error}"
+        );
+        assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
     }
 }
 

@@ -351,7 +351,7 @@ mod reference_expression_tests {
     /// A typed array's references are checked once for each distinct identifier the array
     /// holds: the block skips an element repeating an earlier one. Check tx reserves them the
     /// same way, so `[member, member]` is reserved what `[member]` is, the allowance of each of
-    /// the expression's two lookups once.
+    /// the expression's two lookups once, plus the create's by-id read.
     #[tokio::test]
     async fn should_reserve_the_lookups_of_a_repeated_element_once() {
         let (mut fixture, member, _, _) = ExpressionFixture::with_members().await;
@@ -374,7 +374,7 @@ mod reference_expression_tests {
             .fee_version
             .document_reference
             .lookup_query_credits_reserved;
-        assert_eq!(once, 2 * allowance);
+        assert_eq!(once, 3 * allowance);
         assert_eq!(twice, once);
     }
 
@@ -793,6 +793,7 @@ mod reference_expression_tests {
             data_contract: contract_fetch_info.expect("the contract is in state"),
             token_cost: None,
             shielded_token_payment: None,
+            external_token_payment: None,
             gas_fees_paid_by: GasFeesPaidBy::default(),
             contract_gas_fees_paid_by: GasFeesPaidBy::default(),
             declared_action_fee: None,
@@ -831,6 +832,7 @@ mod reference_expression_tests {
                 &BlockInfo::default(),
                 &mut Vec::new(),
                 None,
+                &mut BTreeMap::new(),
                 &mut BTreeMap::new(),
                 None,
                 &mut execution_context,
@@ -967,6 +969,7 @@ mod reference_expression_tests {
             data_contract: contract_fetch_info.expect("the contract is in state"),
             token_cost: None,
             shielded_token_payment: None,
+            external_token_payment: None,
             gas_fees_paid_by: GasFeesPaidBy::default(),
             contract_gas_fees_paid_by: GasFeesPaidBy::default(),
             declared_action_fee: None,
@@ -1002,6 +1005,7 @@ mod reference_expression_tests {
                 &BlockInfo::default(),
                 &mut Vec::new(),
                 None,
+                &mut BTreeMap::new(),
                 &mut BTreeMap::new(),
                 None,
                 &mut execution_context,

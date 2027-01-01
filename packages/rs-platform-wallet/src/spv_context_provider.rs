@@ -3,17 +3,52 @@
 use std::future::Future;
 use std::sync::Arc;
 
-use dash_context_provider::ContextProvider;
-use dash_context_provider::ContextProviderError;
-use dash_context_provider::{is_platform_quorum_type, platform_activation_height};
+use dash_context_provider::{
+    is_platform_quorum_type, ContextProviderError, SpvQuorumRead, SpvQuorumReader, SpvReadiness,
+};
+use dash_spv::error::MasternodeListResult;
+use dash_spv::MasternodeListNotCurrentError::{BehindTip, Disabled, NotRunning, Syncing, TipStale};
 use dashcore::sml::llmq_type::network::NetworkLLMQExt;
 use dashcore::Network;
-use dpp::data_contract::TokenConfiguration;
-use dpp::prelude::{CoreBlockHeight, DataContract, Identifier};
-use dpp::version::PlatformVersion;
 use tokio::runtime::RuntimeFlavor;
 
 use crate::spv::SpvRuntime;
+
+fn quorum_readiness(check: MasternodeListResult<()>) -> SpvReadiness {
+    match check {
+        Ok(()) => SpvReadiness::Ready,
+        Err(TipStale { .. }) => SpvReadiness::TipStale,
+        Err(Disabled | NotRunning | Syncing | BehindTip { .. }) => SpvReadiness::NotReady,
+    }
+}
+
+fn check_quorum_type(network: Network, quorum_type: u32) -> Result<(), ContextProviderError> {
+    // Reject any quorum type other than this network's Platform quorum. The
+    // proof's `quorum_type` is attacker-controlled and is folded into the
+    // signature digest, so without this check a malicious DAPI endpoint plus
+    // a compromised threshold of a lower-threshold quorum (e.g. LLMQ 50/60,
+    // which needs only 30 signers, vs Platform's 100/67) could authenticate
+    // forged Platform state. Pin the lookup to `network.platform_type()`.
+    if !is_platform_quorum_type(network, quorum_type) {
+        let platform_type = network.platform_type();
+        return Err(ContextProviderError::InvalidQuorum(format!(
+            "quorum type {quorum_type} is not the Platform quorum for {network:?} \
+                 (expected {platform_type:?})"
+        )));
+    }
+
+    Ok(())
+}
+
+fn read_at(readiness: SpvReadiness, key: Result<[u8; 48], ContextProviderError>) -> SpvQuorumRead {
+    match readiness {
+        SpvReadiness::NotReady => SpvQuorumRead::NotReady,
+        SpvReadiness::Ready | SpvReadiness::TipStale => SpvQuorumRead::Answered {
+            tip_is_stale: readiness == SpvReadiness::TipStale,
+            key,
+        },
+    }
+}
 
 fn hex_prefix(bytes: &[u8; 32]) -> String {
     use std::fmt::Write;
@@ -23,7 +58,7 @@ fn hex_prefix(bytes: &[u8; 32]) -> String {
     })
 }
 
-/// Context provider backed by an SPV client's synced masternode data.
+/// Quorum reader backed by an SPV client's synced masternode data.
 pub struct SpvQuorumSource {
     spv: Arc<SpvRuntime>,
     network: Network,
@@ -63,51 +98,45 @@ impl SpvQuorumSource {
         }
         Ok(tokio::task::block_in_place(|| handle.block_on(future)))
     }
-
-    /// Query dash-spv's existing progress snapshot without mirroring sync
-    /// state in a parallel readiness flag.
-    pub fn is_ready(&self) -> Result<bool, ContextProviderError> {
-        self.block_on_runtime(self.spv.is_ready())
-    }
 }
 
-impl ContextProvider for SpvQuorumSource {
-    fn get_quorum_public_key(
+impl SpvQuorumReader for SpvQuorumSource {
+    fn network(&self) -> Option<Network> {
+        Some(self.network)
+    }
+
+    fn readiness(&self) -> Result<SpvReadiness, ContextProviderError> {
+        self.block_on_runtime(self.spv.check_masternode_list())
+            .map(quorum_readiness)
+    }
+
+    fn read_quorum_key(
         &self,
         quorum_type: u32,
         quorum_hash: [u8; 32],
         core_chain_locked_height: u32,
-    ) -> Result<[u8; 48], ContextProviderError> {
-        // Reject any quorum type other than this network's Platform quorum. The
-        // proof's `quorum_type` is attacker-controlled and is folded into the
-        // signature digest, so without this check a malicious DAPI endpoint plus
-        // a compromised threshold of a lower-threshold quorum (e.g. LLMQ 50/60,
-        // which needs only 30 signers, vs Platform's 100/67) could authenticate
-        // forged Platform state. Pin the lookup to `network.platform_type()`.
-        if !is_platform_quorum_type(self.network, quorum_type) {
-            let platform_type = self.network.platform_type();
-            return Err(ContextProviderError::InvalidQuorum(format!(
-                "quorum type {quorum_type} is not the Platform quorum for {:?} \
-                 (expected {platform_type:?})",
-                self.network
-            )));
+    ) -> Result<SpvQuorumRead, ContextProviderError> {
+        // Readiness and the slot's stale-tip policy take precedence over a
+        // type refusal, even though this path needs no key.
+        if let Err(refusal) = check_quorum_type(self.network, quorum_type) {
+            return Ok(read_at(self.readiness()?, Err(refusal)));
         }
-
-        let result = self
-            .block_on_runtime(self.spv.get_quorum_public_key(
-                quorum_type,
-                quorum_hash,
-                core_chain_locked_height,
-            ))?
-            .map_err(|e| {
-                if self.spv.is_running() {
-                    e.quorum_lookup_context_error()
-                } else {
-                    ContextProviderError::QuorumSourceUnavailable(e.to_string())
-                }
-            });
-
-        match &result {
+        let checked = match self.block_on_runtime(self.spv.checked_quorum_public_key(
+            quorum_type,
+            quorum_hash,
+            core_chain_locked_height,
+        ))? {
+            Ok(checked) => checked,
+            Err(reason) => {
+                tracing::debug!(quorum_type, height = core_chain_locked_height, %reason,
+                    "SPV masternode list is not ready for quorum lookup");
+                return Ok(SpvQuorumRead::NotReady);
+            }
+        };
+        let key = checked
+            .key
+            .map_err(|error| error.quorum_lookup_context_error());
+        match &key {
             Ok(_) => tracing::debug!(
                 quorum_type,
                 height = core_chain_locked_height,
@@ -123,30 +152,10 @@ impl ContextProvider for SpvQuorumSource {
             ),
         }
 
-        result
-    }
-
-    fn get_platform_activation_height(&self) -> Result<CoreBlockHeight, ContextProviderError> {
-        Ok(platform_activation_height(self.network))
-    }
-
-    fn network(&self) -> Option<Network> {
-        Some(self.network)
-    }
-
-    fn get_data_contract(
-        &self,
-        _data_contract_id: &Identifier,
-        _platform_version: &PlatformVersion,
-    ) -> Result<Option<Arc<DataContract>>, ContextProviderError> {
-        Ok(None)
-    }
-
-    fn get_token_configuration(
-        &self,
-        _token_id: &Identifier,
-    ) -> Result<Option<TokenConfiguration>, ContextProviderError> {
-        Ok(None)
+        Ok(SpvQuorumRead::Answered {
+            tip_is_stale: checked.tip_is_stale,
+            key,
+        })
     }
 }
 
@@ -154,18 +163,41 @@ impl ContextProvider for SpvQuorumSource {
 mod tests {
     use std::sync::Arc;
 
-    use dash_context_provider::{ContextProvider, ContextProviderError};
+    use dash_context_provider::{ContextProviderError, SpvQuorumRead, SpvQuorumReader};
     use dashcore::sml::llmq_type::network::NetworkLLMQExt;
     use dashcore::Network;
     use key_wallet_manager::WalletManager;
     use tokio::sync::RwLock;
 
-    use super::SpvQuorumSource;
+    use super::{
+        check_quorum_type, quorum_readiness, read_at, BehindTip, Disabled, NotRunning,
+        SpvQuorumSource, SpvReadiness, Syncing, TipStale,
+    };
     use crate::events::PlatformEventManager;
     use crate::spv::SpvRuntime;
     use crate::wallet::platform_wallet::PlatformWalletInfo;
 
     const NETWORK: Network = Network::Testnet;
+
+    #[test]
+    fn should_map_every_list_refusal_to_a_quorum_readiness() {
+        assert_eq!(quorum_readiness(Ok(())), SpvReadiness::Ready);
+        assert_eq!(
+            quorum_readiness(Err(TipStale { tip_time: 1 })),
+            SpvReadiness::TipStale
+        );
+        for reason in [
+            NotRunning,
+            Disabled,
+            Syncing,
+            BehindTip {
+                list_height: 1,
+                header_tip: 5,
+            },
+        ] {
+            assert_eq!(quorum_readiness(Err(reason)), SpvReadiness::NotReady);
+        }
+    }
 
     fn unstarted_source() -> SpvQuorumSource {
         let wallet_manager = Arc::new(RwLock::new(WalletManager::<PlatformWalletInfo>::new(
@@ -181,12 +213,15 @@ mod tests {
 
     #[test]
     fn should_refuse_a_lookup_outside_a_tokio_runtime() {
-        let error = unstarted_source().is_ready().unwrap_err();
-        assert!(
-            matches!(error, ContextProviderError::QuorumSourceUnavailable(ref message)
-                if message.contains("outside a Tokio runtime")),
-            "{error}"
+        let source = unstarted_source();
+        std::assert_matches!(
+            source.read_quorum_key(platform_quorum_type(), [7; 32], 1),
+            Err(ContextProviderError::QuorumSourceUnavailable(_))
         );
+        let error = source.readiness().unwrap_err();
+        std::assert_matches!(error, ContextProviderError::QuorumSourceUnavailable(ref message)
+                if message.contains("outside a Tokio runtime"),
+            "{error}");
     }
 
     #[test]
@@ -194,40 +229,57 @@ mod tests {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
-            .expect("current-thread runtime");
+            .unwrap();
         let source = unstarted_source();
-        let error = runtime.block_on(async { source.is_ready() }).unwrap_err();
-        assert!(
-            matches!(error, ContextProviderError::QuorumSourceUnavailable(ref message)
-                if message.contains("multi-threaded Tokio runtime")),
-            "{error}"
+        std::assert_matches!(
+            runtime.block_on(async { source.read_quorum_key(platform_quorum_type(), [7; 32], 1) }),
+            Err(ContextProviderError::QuorumSourceUnavailable(_))
         );
+        let error = runtime.block_on(async { source.readiness() }).unwrap_err();
+        std::assert_matches!(error, ContextProviderError::QuorumSourceUnavailable(ref message)
+                if message.contains("multi-threaded Tokio runtime"),
+            "{error}");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn should_reach_the_spv_runtime_from_a_multi_thread_runtime() {
         let source = unstarted_source();
-        assert!(!source.is_ready().expect("readiness"));
-        let error = source
-            .get_quorum_public_key(platform_quorum_type(), [7; 32], 1)
-            .unwrap_err();
-        assert!(
-            matches!(error, ContextProviderError::QuorumSourceUnavailable(ref message)
-                if message.contains("not started")),
-            "{error}"
+        assert_eq!(source.readiness().unwrap(), SpvReadiness::NotReady);
+        std::assert_matches!(
+            source.read_quorum_key(platform_quorum_type(), [7; 32], 1),
+            Ok(SpvQuorumRead::NotReady)
         );
     }
 
+    #[test]
+    fn should_check_the_full_platform_quorum_type() {
+        let platform = platform_quorum_type();
+        check_quorum_type(NETWORK, platform).unwrap();
+        for kind in [platform + 1, platform + 256, u32::MAX] {
+            std::assert_matches!(check_quorum_type(NETWORK, kind),
+                Err(ContextProviderError::InvalidQuorum(message)) if message.contains("not the Platform quorum"));
+        }
+    }
+
+    #[test]
+    fn should_only_report_a_type_refusal_with_a_synced_list() {
+        let refused = || Err(check_quorum_type(NETWORK, platform_quorum_type() + 1).unwrap_err());
+        std::assert_matches!(
+            read_at(SpvReadiness::NotReady, refused()),
+            SpvQuorumRead::NotReady
+        );
+        for (readiness, stale) in [(SpvReadiness::Ready, false), (SpvReadiness::TipStale, true)] {
+            std::assert_matches!(read_at(readiness, refused()), SpvQuorumRead::Answered {
+                tip_is_stale, key: Err(ContextProviderError::InvalidQuorum(_))
+            } if tip_is_stale == stale);
+        }
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn should_reject_a_quorum_type_other_than_the_platform_one() {
-        let other_type = platform_quorum_type() + 1;
-        let error = unstarted_source()
-            .get_quorum_public_key(other_type, [7; 32], 1)
-            .unwrap_err();
-        assert!(
-            matches!(error, ContextProviderError::InvalidQuorum(ref message)
-                if message.contains("not the Platform quorum")),
-            "{error}"
+    async fn should_report_an_unstarted_client_even_for_a_wrong_quorum_type() {
+        std::assert_matches!(
+            unstarted_source().read_quorum_key(platform_quorum_type() + 1, [7; 32], 1),
+            Ok(SpvQuorumRead::NotReady)
         );
     }
 }
