@@ -1,16 +1,19 @@
-//! The rule about unfinished identity asset locks, and the way past it.
+//! The rule about unfinished asset locks, and the way past it.
 //!
-//! A new registration or top-up funds a new lock. While an earlier lock for the same purpose is
-//! unfinished it may still execute, and then both pay. So the wallet refuses the new payment and
-//! names the earlier locks: the user resumes one, or acknowledges them and pays with a new one
-//! knowingly.
+//! A new registration, a top-up, or a payment from Core to someone else's Platform addresses
+//! funds a new lock. While an earlier lock for the same purpose is unfinished it may still
+//! execute, and then both pay. So the wallet refuses the new payment and names the earlier locks:
+//! the user resumes one, or acknowledges them and pays with a new one knowingly.
 //!
 //! When the rule itself finds out that an earlier lock was used, that payment went through and the
 //! user, who pays again, does not know it. So this one payment is refused too, and the next one
 //! passes.
 //!
-//! What the rule counts is the list a host shows ([`IdentityWallet::unfinished_locks`]), so every
-//! lock a refusal names is one the user sees there.
+//! For an identity the rule counts the list a host shows ([`IdentityWallet::unfinished_locks`]), so
+//! every lock such a refusal names is one the user sees there. A payment to someone else is matched
+//! by who it pays, as its lock's row records it. Those locks are not in that list: a host finds
+//! them among its tracked locks by the outpoint. One without a record, built before rows had it or
+//! rebuilt from the chain, is not counted.
 
 use std::collections::BTreeSet;
 use std::sync::{MutexGuard, PoisonError};
@@ -20,21 +23,52 @@ use dpp::prelude::Identifier;
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 
 use super::identity_id_of;
-use super::list::{UnfinishedLock, UnfinishedLockAction};
+use super::list::{
+    is_unfinished_payment_to_an_address, LockToReconcile, UnfinishedLock, UnfinishedLockAction,
+};
+use crate::changeset::PlatformAddressRecipients;
 use crate::error::PlatformWalletError;
-use crate::wallet::asset_lock::tracked::AssetLockStatus;
+use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
 use crate::wallet::identity::network::{IdentityKeySeedResolver, IdentityWallet};
 use crate::wallet::platform_wallet::PlatformWalletInfo;
 use crate::WalletResult;
 
 /// A payment that funds a new asset lock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum NewLockPayment {
+pub(crate) enum NewLockPayment<'a> {
     /// The registration of an identity, at any slot.
     Registration,
     TopUp {
         identity_id: Identifier,
     },
+    /// A payment to Platform addresses of someone else.
+    ToPlatformAddresses {
+        recipients: &'a PlatformAddressRecipients,
+    },
+}
+
+impl NewLockPayment<'_> {
+    /// Whether `lock` was built to pay one of the same recipients. The amounts do not matter: a
+    /// user who repeats a payment may enter another one.
+    fn pays_a_recipient_of(&self, lock: &TrackedAssetLock) -> bool {
+        match self {
+            Self::Registration | Self::TopUp { .. } => false,
+            Self::ToPlatformAddresses { recipients } => lock
+                .platform_address_recipients
+                .as_ref()
+                .is_some_and(|recorded| recorded.shares_a_payee_with(recipients)),
+        }
+    }
+}
+
+/// An unfinished lock that stands against a new payment.
+struct BlockingLock {
+    lock: LockToReconcile,
+    /// Whether it is a top-up that a resume is known to pay with.
+    is_resumable_top_up: bool,
+    /// Whether the wallet knows it only from the chain: a past payment of a restored wallet, or one
+    /// of another device.
+    is_past_payment: bool,
 }
 
 impl UnfinishedLock {
@@ -43,7 +77,7 @@ impl UnfinishedLock {
     /// The slot of a registration does not matter: after a restart a host proposes the next free
     /// one, and the user means the same identity. A top-up lock whose identity the wallet does not
     /// know stands against no top-up.
-    fn is_for(&self, payment: NewLockPayment) -> bool {
+    fn is_for(&self, payment: NewLockPayment<'_>) -> bool {
         match payment {
             NewLockPayment::Registration => {
                 self.funding_type == AssetLockFundingType::IdentityRegistration
@@ -51,19 +85,14 @@ impl UnfinishedLock {
             NewLockPayment::TopUp { identity_id } => {
                 self.action == UnfinishedLockAction::TopUpIdentity { identity_id }
             }
+            NewLockPayment::ToPlatformAddresses { .. } => false,
         }
     }
 
-    /// Whether a resume is known to pay with this lock.
-    fn is_resumable(&self) -> bool {
+    /// Whether this is a top-up that a resume is known to pay with.
+    fn is_resumable_top_up(&self) -> bool {
         self.status.is_resumable()
-            && match self.action {
-                UnfinishedLockAction::RegisterIdentity { .. }
-                | UnfinishedLockAction::TopUpIdentity { .. } => true,
-                UnfinishedLockAction::RegistrationSlotTaken { .. }
-                | UnfinishedLockAction::LoadIdentity { .. }
-                | UnfinishedLockAction::AssignRecipient => false,
-            }
+            && matches!(self.action, UnfinishedLockAction::TopUpIdentity { .. })
     }
 }
 
@@ -74,7 +103,7 @@ impl UnfinishedLock {
 /// payments started at once, one is refused.
 pub(crate) struct NewLockAdmission<'a> {
     wallet: &'a IdentityWallet,
-    payment: NewLockPayment,
+    payment: NewLockPayment<'a>,
     /// The locks whose read the network does not serve. A build cannot ask again.
     not_served: BTreeSet<OutPoint>,
 }
@@ -88,36 +117,29 @@ impl NewLockAdmission<'_> {
         let blocking = self
             .wallet
             .locks_against(info, self.payment, &self.not_served)?;
-        self.wallet
-            .refused_beside()
-            .extend(blocking.iter().map(|lock| lock.out_point));
-        refuse_beside(self.payment, blocking)
+        if blocking.is_empty() {
+            return Ok(());
+        }
+        let out_points: Vec<_> = blocking.iter().map(|held| held.lock.out_point).collect();
+        self.wallet.refused_beside().extend(&out_points);
+        Err(PlatformWalletError::UnfinishedAssetLocks {
+            out_points,
+            // Only for a top-up. Any other refused payment holds nothing, whatever the earlier
+            // lock is for: the slot of a registration is free again, and must not be tied to the
+            // lock of another one.
+            top_up_to_resume: blocking
+                .iter()
+                .find(|held| held.is_resumable_top_up)
+                .map(|held| held.lock.out_point),
+        })
     }
-}
-
-fn refuse_beside(payment: NewLockPayment, blocking: Vec<UnfinishedLock>) -> WalletResult<()> {
-    if blocking.is_empty() {
-        return Ok(());
-    }
-    let top_up_to_resume = match payment {
-        // The refused registration holds nothing, whatever the earlier lock is for: its slot is
-        // free again, and must not be tied to the lock of another one.
-        NewLockPayment::Registration => None,
-        NewLockPayment::TopUp { .. } => blocking
-            .iter()
-            .find(|lock| lock.is_resumable())
-            .map(|lock| lock.out_point),
-    };
-    Err(PlatformWalletError::UnfinishedAssetLocks {
-        out_points: blocking.into_iter().map(|lock| lock.out_point).collect(),
-        top_up_to_resume,
-    })
 }
 
 impl IdentityWallet {
     /// Refuse `payment` with [`PlatformWalletError::UnfinishedAssetLocks`] while an unfinished lock
     /// of this wallet was built for the same: any registration lock for a registration, a lock that
-    /// pays the same identity for a top-up. Nothing is built or sent either way.
+    /// pays the same identity for a top-up, a lock whose row records one of the same recipients for
+    /// a payment to someone else. Nothing is built or sent either way.
     ///
     /// Only for a payment that funds a new lock. A resume pays with the lock it names, and an
     /// invitation is a new voucher each time.
@@ -141,18 +163,19 @@ impl IdentityWallet {
     /// device and interrupted before its proof looks the same, so until the network serves the read
     /// it does not block either.
     /// The other kinds need no exception: a used registration lock is settled by its identity,
-    /// which every network serves, and an unbound top-up rebuilt from the chain names no identity.
+    /// which every network serves, and an unbound top-up or a payment to someone else rebuilt from
+    /// the chain does not say who it pays.
     ///
     /// A lock the user acknowledged ([`Self::acknowledge_unfinished_lock`]) is neither asked about
     /// nor counted.
     ///
     /// Hand what it returns to the build of the new lock, which checks once more
     /// ([`NewLockAdmission`]).
-    pub(crate) async fn refuse_beside_an_unfinished_lock(
-        &self,
-        payment: NewLockPayment,
+    pub(crate) async fn refuse_beside_an_unfinished_lock<'a>(
+        &'a self,
+        payment: NewLockPayment<'a>,
         key_seed: Option<IdentityKeySeedResolver<'_>>,
-    ) -> WalletResult<NewLockAdmission<'_>> {
+    ) -> WalletResult<NewLockAdmission<'a>> {
         let mut admission = NewLockAdmission {
             wallet: self,
             payment,
@@ -160,36 +183,26 @@ impl IdentityWallet {
         };
         let (candidates, mut outcome_not_shown) = {
             let info = self.core.ledger().read().await?;
-            let candidates = self.locks_against(&info, payment, &admission.not_served)?;
-            let holds_its_identity = |lock: &UnfinishedLock| {
-                lock.funding_type == AssetLockFundingType::IdentityRegistration
+            let blocking = self.locks_against(&info, payment, &admission.not_served)?;
+            let holds_its_identity = |lock: &LockToReconcile| {
+                lock.registration_slot.is_some()
                     && info.identity_manager.is_done_with_its_lock(
                         &self.core.wallet_id,
                         &identity_id_of(&lock.out_point),
                     )
             };
-            let reported_used = self.reported_used();
-            // A row takes the recovered status from the chain only before it holds a proof, so
-            // before its lock can be submitted here. Such a lock that was used is a past payment
-            // of a restored wallet, or one of another device. A lock submitted here takes the
-            // status too when a node reports it used. An unbound top-up that counts here names its
-            // identity, which nothing on the chain does, so it is never a past payment.
-            let is_past_payment = |lock: &UnfinishedLock| {
-                lock.status == AssetLockStatus::RecoveredFromChain
-                    && lock.funding_type != AssetLockFundingType::IdentityTopUpNotBound
-                    && !reported_used.contains(&lock.out_point)
-            };
-            let outcome_not_shown: Vec<_> = candidates
+            let outcome_not_shown: Vec<_> = blocking
                 .iter()
-                .filter(|lock| !is_past_payment(lock) && !holds_its_identity(lock))
-                .map(|lock| lock.out_point)
+                .filter(|held| !held.is_past_payment && !holds_its_identity(&held.lock))
+                .map(|held| held.lock.out_point)
                 .collect();
+            let candidates: Vec<_> = blocking.into_iter().map(|held| held.lock).collect();
             (candidates, outcome_not_shown)
         };
         if candidates.is_empty() {
             return Ok(admission);
         }
-        admission.not_served = self.reconcile_locks(&candidates, key_seed).await.not_served;
+        admission.not_served = self.reconcile_locks(candidates, key_seed).await.not_served;
         {
             let info = self.core.ledger().read().await?;
             outcome_not_shown.retain(|out_point| {
@@ -220,27 +233,67 @@ impl IdentityWallet {
     fn locks_against(
         &self,
         info: &PlatformWalletInfo,
-        payment: NewLockPayment,
+        payment: NewLockPayment<'_>,
         not_served: &BTreeSet<OutPoint>,
-    ) -> WalletResult<Vec<UnfinishedLock>> {
-        let mut locks = self.unfinished_locks_of(info)?;
-        locks.retain(|lock| {
-            lock.is_for(payment)
-                && !lock.acknowledged
-                && !(lock.funding_type == AssetLockFundingType::IdentityTopUp
-                    && lock.status == AssetLockStatus::RecoveredFromChain
-                    && not_served.contains(&lock.out_point))
-        });
-        Ok(locks)
+    ) -> WalletResult<Vec<BlockingLock>> {
+        let reported_used = self.reported_used();
+        // A row takes the recovered status from the chain only before it holds a proof, so before
+        // its lock can be submitted here. A lock submitted here takes it too, when a node reports
+        // the lock used. An unbound top-up that counts here names its identity, which nothing on
+        // the chain does, so it is never a past payment.
+        let is_past_payment = |lock: &UnfinishedLock| {
+            lock.status == AssetLockStatus::RecoveredFromChain
+                && lock.funding_type != AssetLockFundingType::IdentityTopUpNotBound
+                && !reported_used.contains(&lock.out_point)
+        };
+        match payment {
+            NewLockPayment::Registration | NewLockPayment::TopUp { .. } => Ok(self
+                .unfinished_locks_of(info)?
+                .iter()
+                .filter(|lock| {
+                    lock.is_for(payment)
+                        && !lock.acknowledged
+                        && !(lock.funding_type == AssetLockFundingType::IdentityTopUp
+                            && lock.status == AssetLockStatus::RecoveredFromChain
+                            && not_served.contains(&lock.out_point))
+                })
+                .map(|lock| BlockingLock {
+                    lock: lock.into(),
+                    is_resumable_top_up: lock.is_resumable_top_up(),
+                    is_past_payment: is_past_payment(lock),
+                })
+                .collect()),
+            NewLockPayment::ToPlatformAddresses { .. } => {
+                let acknowledged = self.acknowledged_locks();
+                Ok(info
+                    .tracked_asset_locks
+                    .values()
+                    .filter(|lock| {
+                        is_unfinished_payment_to_an_address(lock)
+                            && payment.pays_a_recipient_of(lock)
+                            && !acknowledged.contains(&lock.out_point)
+                    })
+                    .map(|lock| BlockingLock {
+                        lock: LockToReconcile {
+                            out_point: lock.out_point,
+                            registration_slot: None,
+                        },
+                        is_resumable_top_up: false,
+                        // Its row says who it pays, which nothing on the chain does.
+                        is_past_payment: false,
+                    })
+                    .collect())
+            }
+        }
     }
 
     /// Record that the user agreed to pay with a new lock although the one at `out_point` is
-    /// unfinished: it no longer stands against a new registration or top-up. When it executes after
-    /// all, both pay, so ask the user with a warning that names this lock.
+    /// unfinished: it no longer stands against a new payment. When it executes after all, both pay,
+    /// so ask the user with a warning that names this lock.
     ///
     /// Holds for this lock only, until the wallet is loaded again: a lock built later at the same
-    /// outpoint is another one. The lock stays in [`Self::unfinished_locks`] and can still be
-    /// resumed.
+    /// outpoint is another one. The lock can still be resumed, and one of an identity stays in
+    /// [`Self::unfinished_locks`].
     ///
     /// # Errors
     ///
@@ -251,8 +304,8 @@ impl IdentityWallet {
     ///   A new payment is refused with a warning of its own when this one stands against it.
     /// - [`PlatformWalletError::AssetLockAlreadyConsumed`] for a lock that was used meanwhile. The
     ///   payment it was built for may have gone through, so look before paying again.
-    /// - [`PlatformWalletError::InvalidParameter`] for a lock that funds no registration or top-up
-    ///   of an identity.
+    /// - [`PlatformWalletError::InvalidParameter`] for a lock that stands against no payment: an
+    ///   invitation, a wallet drain, or one that pays an address and does not record which.
     pub async fn acknowledge_unfinished_lock(&self, out_point: &OutPoint) -> WalletResult<()> {
         let info = self.core.ledger().read().await?;
         let lock = info
@@ -264,18 +317,19 @@ impl IdentityWallet {
         }
         let free_slot = self.lowest_free_slot(&info)?;
         let mut acknowledged = self.acknowledged_locks();
-        UnfinishedLock::of(
+        let is_of_an_identity = UnfinishedLock::of(
             lock,
             &info.identity_manager,
             &self.core.wallet_id,
             free_slot,
             &acknowledged,
         )
-        .ok_or_else(|| {
-            PlatformWalletError::InvalidParameter(format!(
-                "asset lock {out_point} funds no registration or top-up of an identity"
-            ))
-        })?;
+        .is_some();
+        if !is_of_an_identity && !is_unfinished_payment_to_an_address(lock) {
+            return Err(PlatformWalletError::InvalidParameter(format!(
+                "no new payment is refused beside asset lock {out_point}"
+            )));
+        }
         if !self.refused_beside().contains(out_point) {
             return Err(PlatformWalletError::UnfinishedAssetLockNotNamed(*out_point));
         }

@@ -127,7 +127,7 @@ impl UnfinishedLock {
         })
     }
 
-    /// The slot the list names for a registration lock, `None` for a top-up.
+    /// The slot the list names for this lock if it is of a registration.
     fn registration_slot(&self) -> Option<u32> {
         match self.action {
             UnfinishedLockAction::RegisterIdentity { identity_index }
@@ -137,6 +137,41 @@ impl UnfinishedLock {
             UnfinishedLockAction::TopUpIdentity { .. }
             | UnfinishedLockAction::LoadIdentity { .. }
             | UnfinishedLockAction::AssignRecipient => None,
+        }
+    }
+}
+
+/// Whether `lock` is unfinished and pays Platform addresses its row records. They are someone
+/// else's, as an own funding records none.
+///
+/// A wallet drain is not counted: only its own resume can find it used.
+pub(super) fn is_unfinished_payment_to_an_address(lock: &TrackedAssetLock) -> bool {
+    !lock.status.is_consumed()
+        && lock.operation_id.is_none()
+        && match lock.funding_type {
+            AssetLockFundingType::AssetLockAddressTopUp => {
+                lock.platform_address_recipients.is_some()
+            }
+            AssetLockFundingType::IdentityRegistration
+            | AssetLockFundingType::IdentityTopUp
+            | AssetLockFundingType::IdentityTopUpNotBound
+            | AssetLockFundingType::IdentityInvitation
+            | AssetLockFundingType::AssetLockShieldedAddressTopUp => false,
+        }
+}
+
+/// A lock Platform is asked about.
+pub(super) struct LockToReconcile {
+    pub(super) out_point: OutPoint,
+    /// For a registration lock, the slot its identity is taken in at.
+    pub(super) registration_slot: Option<u32>,
+}
+
+impl From<&UnfinishedLock> for LockToReconcile {
+    fn from(lock: &UnfinishedLock) -> Self {
+        Self {
+            out_point: lock.out_point,
+            registration_slot: lock.registration_slot(),
         }
     }
 }
@@ -185,7 +220,8 @@ impl IdentityWallet {
     /// timeouts.
     pub async fn refresh_unfinished_locks(&self) -> WalletResult<UnfinishedLocksRefresh> {
         let locks = self.unfinished_locks().await?;
-        let unanswered = self.reconcile_locks(&locks, None).await;
+        let locks = locks.iter().map(LockToReconcile::from).collect();
+        let unanswered = self.reconcile_locks(locks, None).await;
         Ok(UnfinishedLocksRefresh {
             read_failed: unanswered.read_failed,
             not_served: unanswered.not_served.len(),
@@ -197,16 +233,16 @@ impl IdentityWallet {
     /// registration is settled as by a resume at the slot the list names.
     pub(super) async fn reconcile_locks(
         &self,
-        locks: &[UnfinishedLock],
+        locks: Vec<LockToReconcile>,
         key_seed: Option<IdentityKeySeedResolver<'_>>,
     ) -> Unanswered {
-        let locks: Vec<_> = locks
-            .iter()
-            .map(|lock| (lock.out_point, lock.registration_slot()))
-            .collect();
         let mut answers = stream::iter(locks)
-            .map(|(out_point, slot)| async move {
-                let resume = slot.zip(key_seed);
+            .map(|lock| async move {
+                let LockToReconcile {
+                    out_point,
+                    registration_slot,
+                } = lock;
+                let resume = registration_slot.zip(key_seed);
                 let answer = Box::pin(self.reconcile_unfinished_lock(&out_point, resume)).await;
                 (out_point, answer)
             })

@@ -511,14 +511,17 @@ pub enum PlatformWalletError {
     )]
     AssetLockConsumptionUnknown(dashcore::OutPoint),
 
-    /// A new identity registration or top-up was refused because earlier asset locks of this
-    /// wallet for the same purpose are unfinished: any registration lock for a registration, the
-    /// locks that pay the same identity for a top-up. Funding a new lock beside one that may still
+    /// A new payment from Core was refused because earlier asset locks of this wallet for the same
+    /// purpose are unfinished: any registration lock for the registration of an identity, the locks
+    /// that pay the same identity for a top-up, and for a payment to someone else's Platform
+    /// addresses the locks built to pay one of them. Funding a new lock beside one that may still
     /// execute can pay twice. Nothing was built, signed or sent.
     ///
-    /// Each lock is one [`IdentityWallet::unfinished_locks`] lists, with what takes it further. A
-    /// caller that wants to pay with a new lock anyway acknowledges every one of them first
-    /// ([`IdentityWallet::acknowledge_unfinished_lock`]). A registration then starts over from
+    /// For an identity each lock is one [`IdentityWallet::unfinished_locks`] lists, with what takes
+    /// it further. A lock that pays an address is not in that list: it is a tracked lock, resumed
+    /// as any other of its kind. A caller that wants to pay with a new lock anyway acknowledges
+    /// every one of them first ([`IdentityWallet::acknowledge_unfinished_lock`]). A registration
+    /// then starts over from
     /// [`IdentityWallet::provision_new_identity_keys`]: the refusal gave its slot back.
     ///
     /// [`IdentityWallet::provision_new_identity_keys`]: crate::IdentityWallet::provision_new_identity_keys
@@ -539,21 +542,21 @@ pub enum PlatformWalletError {
         top_up_to_resume: Option<dashcore::OutPoint>,
     },
 
-    /// A new identity registration or top-up was refused because the check before it found earlier
-    /// asset locks of this wallet for the same purpose used on Platform, which the wallet had not
-    /// known. The payment they were built for has most likely gone through, and the user may be
-    /// repeating it without knowing. Nothing was built, signed or sent. A lock the wallet
-    /// knows only from the chain is not told of: it is a past payment of a restored wallet, or one
-    /// of another device.
+    /// A new payment from Core was refused because the check before it
+    /// ([`Self::UnfinishedAssetLocks`]) found earlier asset locks of this wallet for the same
+    /// purpose used on Platform, which the wallet had not known. The payment they were built for
+    /// has most likely gone through, and the user may be repeating it without knowing. Nothing was
+    /// built, signed or sent. A lock the wallet knows only from the chain is not told of: it is a
+    /// past payment of a restored wallet, or one of another device.
     ///
-    /// What the earlier payment did is in the wallet by now where it could be read: the identity a
-    /// registration created, the balance of the identity a top-up pays. The refusal is made once:
-    /// the locks are recorded as used, so the same payment asked for again is a new one and goes
-    /// ahead.
+    /// What the earlier payment did to an identity is in the wallet by now where it could be read:
+    /// the identity a registration created, the balance of the identity a top-up pays. The refusal
+    /// is made once: the locks are recorded as used, so the same payment asked for again is a new
+    /// one and goes ahead.
     #[error(
         "Platform has used asset locks {} of an earlier payment of the same kind, so that payment \
-         has most likely gone through. Nothing was sent now. Check the identity and its balance, \
-         then pay again if it is still needed",
+         has most likely gone through. Nothing was sent now. Check what it paid, then pay again if \
+         it is still needed",
         joined(.out_points)
     )]
     EarlierAssetLocksUsed { out_points: Vec<dashcore::OutPoint> },

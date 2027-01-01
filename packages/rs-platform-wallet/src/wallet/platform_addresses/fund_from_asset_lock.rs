@@ -5,6 +5,7 @@ use crate::wallet::asset_lock::orchestration::{
     credits_a_deprecated_address, out_point_from_proof, verified_network_version, AssetLockFunding,
     ExistingLockAuthority, FundingResolution, ResolvedFunding,
 };
+use crate::wallet::asset_lock::unfinished::NewLockPayment;
 use crate::wallet::asset_lock::AssetLockBuiltObserver;
 use crate::wallet::platform_addresses::DEFAULT_P2PQKH_KEY_TYPE;
 use crate::wallet::{PlatformAddressWallet, PlatformWallet};
@@ -134,6 +135,11 @@ impl PlatformAddressWallet {
     /// The same signing, submission, unbounded ChainLock wait and cancellation rules apply. Both
     /// methods derive the fee strategy from the remainder; this one takes no legacy strategy
     /// argument.
+    ///
+    /// A new lock is refused, with nothing built, while an unfinished lock of this wallet was built
+    /// to pay one of the same external recipients, whatever the amounts: the earlier payment may
+    /// still execute ([`PlatformWalletError::UnfinishedAssetLocks`], and once
+    /// [`PlatformWalletError::EarlierAssetLocksUsed`] when this look finds that lock used).
     ///
     /// # Recovery
     ///
@@ -642,6 +648,24 @@ impl PlatformAddressWallet {
                 })?,
             ),
         };
+        // Last of the checks: a host warns its user about this refusal, so the payment has to be
+        // one that can go through. An owned funding pays nobody twice, and a resume or a refund
+        // pays with the lock it names.
+        let new_payment = match &requested {
+            Some(recipients) if funding.funds_a_new_lock() => Some((self.owner()?, recipients)),
+            _ => None,
+        };
+        let admission = match &new_payment {
+            Some((owner, recipients)) => Some(
+                Box::pin(owner.identity().refuse_beside_an_unfinished_lock(
+                    NewLockPayment::ToPlatformAddresses { recipients },
+                    None,
+                ))
+                .await
+                .map_err(PlatformWalletError::before_dispatch)?,
+            ),
+            None => None,
+        };
         let recipient = requested.clone().map(AssetLockRecipient::PlatformAddresses);
         // The ChainLock fallback checks the row again. A lock this call builds for an external
         // funding records its payees, so its row must still do so there, as one resumed to its
@@ -673,7 +697,7 @@ impl PlatformAddressWallet {
                 /* destination_index */ 0,
                 recipient,
                 authority,
-                None,
+                admission.as_ref(),
                 asset_lock_signer,
                 Some(&observe_built),
                 |_| {},

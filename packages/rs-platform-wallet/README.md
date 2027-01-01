@@ -24,11 +24,14 @@ The contracts are on the types they bind. These rules span more than one type:
   is no proof, because the block can be replaced, and nothing a node answers is.
 - **No new lock beside an unfinished one.** A registration is refused while any
   registration lock of the wallet is unfinished, a top-up while an unfinished
-  lock pays the same identity (`UnfinishedAssetLocks`): the earlier one may
-  still execute, and then both pay. The user resumes a lock of
-  `IdentityWallet::unfinished_locks`, or agrees to a warning that names them
-  all; the host then passes each to `IdentityWallet::acknowledge_unfinished_lock`
-  and starts a new payment. An agreement lasts until the wallet is loaded again.
+  lock pays the same identity, and a payment from Core to someone else's
+  Platform addresses while an unfinished lock was built to pay one of them
+  (`UnfinishedAssetLocks`): the earlier one may still execute, and then both
+  pay. The user resumes that lock, or agrees to a warning that names
+  them all; the host then passes each to
+  `IdentityWallet::acknowledge_unfinished_lock` and starts a new payment. An
+  agreement lasts until the wallet is loaded again. Those of an identity are
+  listed by `IdentityWallet::unfinished_locks`, the others are tracked locks.
   A refused registration has given its slot back, so the new one provisions a
   slot first. When the check itself finds that an earlier lock was used, it
   refuses the payment once (`EarlierAssetLocksUsed`), because the user may be
@@ -36,7 +39,8 @@ The contracts are on the types they bind. These rules span more than one type:
   wallet knows only from the chain, as after a restore, refuses nothing. The
   stored row of a bound top-up whose lock a node reported used without a proof
   looks the same, so that one refuses nothing once the wallet is loaded again.
-  Resumes, invitations and the lock builds of `AssetLockManager` are not refused.
+  Resumes, invitations, wallet drains that are resumed, payments to the wallet's
+  own addresses and the lock builds of `AssetLockManager` are not refused.
 - **A payment from Platform addresses counts from the first step of its call.**
   A transfer, a withdrawal to Core, a top-up of an identity and a shield from
   addresses are begun before anything is awaited for them, the host's recovery
