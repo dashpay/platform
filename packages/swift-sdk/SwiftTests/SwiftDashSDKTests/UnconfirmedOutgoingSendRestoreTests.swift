@@ -297,6 +297,25 @@ final class UnconfirmedOutgoingSendRestoreTests: XCTestCase {
         )
     }
 
+    /// Rust gives a send up for its age, and only this time tells it. Without
+    /// one the send counts as recent and is broadcast at every launch.
+    func testShouldHandOverWhenTheStoreFirstHadASend() throws {
+        let (handler, container) = try makeHandler()
+        try seed(in: container)
+        let context = ModelContext(container)
+        let send = try XCTUnwrap(
+            context.fetch(FetchDescriptor<PersistentTransaction>()).first { $0.txid == sendTxid })
+        send.firstSeen = 1_700_000_000
+        try context.save()
+
+        let loaded = handler.loadWalletList()
+        let entries = try XCTUnwrap(loaded.entries)
+        defer { handler.loadWalletListFree(entries: UnsafeRawPointer(entries)) }
+
+        XCTAssertEqual(entries[0].unconfirmed_outgoing_tx_records_count, 1)
+        XCTAssertEqual(entries[0].unconfirmed_outgoing_tx_records?[0].first_seen, 1_700_000_000)
+    }
+
     /// A payment built on a dead one is dead too, also when the dead one is no
     /// longer offered or was received. So the wallet's other unconfirmed
     /// transactions go along, but not another wallet's and no stub row.
