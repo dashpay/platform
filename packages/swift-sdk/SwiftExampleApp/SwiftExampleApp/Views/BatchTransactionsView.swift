@@ -737,13 +737,13 @@ private extension BatchItem {
 
     var detail: String {
         switch self {
-        case let .documentCreate(contractId, documentType, _, _, _, _):
+        case let .documentCreate(contractId, documentType, _, _, _, _, _):
             return "\(documentType) on \(contractId.toBase58())"
-        case let .documentReplace(contractId, documentType, documentId, _, _),
-             let .documentDelete(contractId, documentType, documentId, _),
-             let .documentTransfer(contractId, documentType, documentId, _, _),
-             let .documentUpdatePrice(contractId, documentType, documentId, _, _),
-             let .documentPurchase(contractId, documentType, documentId, _, _):
+        case let .documentReplace(contractId, documentType, documentId, _, _, _),
+             let .documentDelete(contractId, documentType, documentId, _, _),
+             let .documentTransfer(contractId, documentType, documentId, _, _, _),
+             let .documentUpdatePrice(contractId, documentType, documentId, _, _, _),
+             let .documentPurchase(contractId, documentType, documentId, _, _, _):
             return "\(documentType) \(documentId.toBase58()) on \(contractId.toBase58())"
         case let .tokenMint(contractId, position, amount, _, _, _),
              let .tokenBurn(contractId, position, amount, _, _),

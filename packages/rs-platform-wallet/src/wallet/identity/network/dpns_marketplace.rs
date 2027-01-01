@@ -984,6 +984,7 @@ impl IdentityWallet {
                 DPNS_DOCUMENT_TYPE,
                 &state.document_id,
                 price,
+                None,
                 &gated,
             )
             .await
@@ -1041,6 +1042,7 @@ impl IdentityWallet {
                 DPNS_DOCUMENT_TYPE,
                 &state.document_id,
                 owner_identity_id,
+                None,
                 &gated,
             )
             .await
@@ -1107,6 +1109,7 @@ impl IdentityWallet {
                 DPNS_DOCUMENT_TYPE,
                 &state.document_id,
                 recipient_id,
+                None,
                 &gated,
             )
             .await
@@ -1182,6 +1185,7 @@ impl IdentityWallet {
                 &state.document_id,
                 purchaser_identity_id,
                 expected_price,
+                None,
                 &gated,
             )
             .await

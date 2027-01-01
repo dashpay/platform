@@ -509,6 +509,9 @@ TransitionNative.broadcast(Long, ByteArray, ByteArray): String
 TransitionNative.pair(ByteArray, ByteArray): String
 TransitionNative.verifiedReceipt(Long, ByteArray, ByteArray): String
 TxDecodeNative.decodeTransaction(ByteArray, Int): ByteArray
+UnfinishedAssetLocksNative.acknowledgeUnfinishedAssetLock(Long, ByteArray, Int): Unit
+UnfinishedAssetLocksNative.refreshUnfinishedAssetLocks(Long): LongArray
+UnfinishedAssetLocksNative.unfinishedAssetLocks(Long): ByteArray
 WalletDpnsNative.fetchContestVoteState(Long, ByteArray, String): String
 WalletDpnsNative.syncDpnsNames(Long, ByteArray): Long
 WalletDrainNative.attemptFinished(Int): Boolean

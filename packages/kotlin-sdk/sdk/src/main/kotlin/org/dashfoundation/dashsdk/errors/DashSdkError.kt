@@ -1751,6 +1751,47 @@ sealed class DashSdkError(
         )
 
         /**
+         * `ErrorUnfinishedAssetLocks` (native code 132). A new identity
+         * registration or top-up was refused because earlier asset locks of
+         * the wallet, [outPoints] (every one, in the order of the list), were
+         * funded for the same purpose and are unfinished: paying with a new
+         * lock beside one that may still execute can pay twice. Nothing was
+         * built, signed or sent; not retryable as it is. From
+         * `IdentityRegistration.registerWithWalletFunding`,
+         * `IdentityCredits.topUpFromCore` and
+         * `IdentityCredits.topUpExternalIdentityFromCore`; a resume never
+         * reports it.
+         *
+         * Read what takes each lock further from
+         * [unfinishedAssetLocks][org.dashfoundation.dashsdk.wallet.unfinishedAssetLocks]:
+         * resume one, or warn the user that both may be paid, acknowledge
+         * every one of them
+         * ([acknowledgeUnfinishedAssetLock][org.dashfoundation.dashsdk.wallet.acknowledgeUnfinishedAssetLock],
+         * which also says when not to pay) and call again. That call is a new
+         * payment, refused again for a lock that became unfinished meanwhile.
+         *
+         * A registration is [PaymentDelivery.NOT_SENT] and its slot is free
+         * again: provision one before the new attempt. A top-up is
+         * [PaymentDelivery.LOCK_HELD] with the lock to resume in
+         * [heldAssetLock], or NOT_SENT when none is known to be resumable. So
+         * recognise the refusal by this type, not by its class.
+         *
+         * The outpoints come from the native message, the stable JSON
+         * `{"outPoints":["<txid>:<vout>",...]}`; a message that does not decode
+         * maps to [Generic] with code 132.
+         * ← Swift `PlatformWalletError.unfinishedAssetLocks`.
+         */
+        class UnfinishedAssetLocks(
+            val outPoints: List<AssetLockBuiltOutPoint>,
+            cause: Throwable? = null,
+        ) : PlatformWallet(
+            "An earlier payment of the same kind is unfinished: asset lock " +
+                outPoints.joinToString(", ") { it.outPointHex } +
+                ". A new payment could pay twice. Nothing was sent.",
+            cause,
+        )
+
+        /**
          * Any other `PlatformWalletFFIResultCode` without a dedicated type.
          * Carries the platform-wallet [nativeCode] (already de-offset) and
          * the Rust-supplied message.
@@ -2205,6 +2246,15 @@ sealed class DashSdkError(
             129 -> PlatformWallet.ContactInfoNotFullyReadable(message, cause)
             130 -> PlatformWallet.ShieldedBalanceHeld(message, cause)
             131 -> PlatformWallet.PublicContactRequestAlreadyDelivered(message, cause)
+            // ErrorUnfinishedAssetLocks.
+            132 -> parseErrorDetail(message)?.let { detail ->
+                runCatching {
+                    PlatformWallet.UnfinishedAssetLocks(
+                        outPoints = detail.requiredOutPoints("outPoints"),
+                        cause = cause,
+                    )
+                }.getOrNull()
+            } ?: PlatformWallet.Generic(code, message, cause)
             133 -> PlatformWallet.ShieldedTransferUnresolved(message, cause) // ErrorShieldedTransferUnresolved
             else ->
                 // @Deprecated fallback — see the code-6 arm; code 31 is the
@@ -2257,6 +2307,16 @@ sealed class DashSdkError(
         /** A JSON array of `u32` values. */
         private fun JsonObject.requiredU32List(name: String): List<Long> =
             getValue(name).jsonArray.map { u32Of(it.jsonPrimitive, name) }
+
+        /** A JSON array of `<txid>:<vout>` texts, the txid in display order. */
+        private fun JsonObject.requiredOutPoints(name: String): List<AssetLockBuiltOutPoint> =
+            getValue(name).jsonArray.map {
+                val text = it.jsonPrimitive
+                require(text.isString) { "$name holds a value that is not a string" }
+                requireNotNull(AssetLockBuiltOutPoint.fromOutPointHex(text.content)) {
+                    "$name holds a text that is not an outpoint"
+                }
+            }
 
         private fun u32Of(value: JsonPrimitive, name: String): Long {
             require(!value.isString) { "$name is a string, not a number" }

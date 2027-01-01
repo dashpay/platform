@@ -18,6 +18,10 @@ use dash_sdk::dpp::consensus::state::document::document_action_not_permitted_err
 use dash_sdk::dpp::consensus::state::identity::IdentityInsufficientBalanceError;
 use dash_sdk::dpp::consensus::ConsensusError;
 use dash_sdk::dpp::data_contract::accessors::v0::DataContractV0Getters;
+use dash_sdk::dpp::data_contract::document_type::action_fees::agreement::v0::DocumentActionFeeAgreementV0;
+use dash_sdk::dpp::data_contract::document_type::action_fees::agreement::{
+    AgreedFeeMultiplier, DocumentActionFeeAgreement,
+};
 use dash_sdk::dpp::document::{Document, DocumentV0};
 use dash_sdk::dpp::identity::IdentityPublicKey;
 use dash_sdk::dpp::platform_value::string_encoding::{encode, Encoding};
@@ -121,6 +125,7 @@ fn should_read_a_tagged_list_of_document_and_token_items() {
                 gas_fees_paid_by: GasFeesPaidBy::DocumentOwner,
                 ..
             })),
+            action_fee_agreement: None,
             contest_fund: None,
             properties,
             ..
@@ -149,6 +154,133 @@ fn should_read_a_tagged_list_of_document_and_token_items() {
             ..
         }
     ));
+}
+
+/// One item of each document kind, each agreeing to `action_fee_agreement`.
+fn document_items_agreeing_to(action_fee_agreement: Value) -> Value {
+    let contract = b58([3; 32]);
+    let item = |kind: &str, fields: Value| {
+        let mut item = json!({
+            "kind": kind,
+            "contract_id": contract,
+            "document_type": "note",
+            "action_fee_agreement": action_fee_agreement,
+        });
+        for (field, value) in fields.as_object().unwrap() {
+            item[field] = value.clone();
+        }
+        item
+    };
+    let document = b58([9; 32]);
+    json!([
+        item("document_create", json!({"properties": {}})),
+        item(
+            "document_replace",
+            json!({"document_id": document, "properties": {}})
+        ),
+        item("document_delete", json!({"document_id": document})),
+        item(
+            "document_transfer",
+            json!({"document_id": document, "recipient_id": b58([4; 32])})
+        ),
+        item(
+            "document_update_price",
+            json!({"document_id": document, "price": 1})
+        ),
+        item(
+            "document_purchase",
+            json!({"document_id": document, "price": 1})
+        ),
+    ])
+}
+
+fn action_fee_agreement_of(item: &BatchItemRequest) -> Option<DocumentActionFeeAgreement> {
+    match item {
+        BatchItemRequest::DocumentCreate {
+            action_fee_agreement,
+            ..
+        }
+        | BatchItemRequest::DocumentReplace {
+            action_fee_agreement,
+            ..
+        }
+        | BatchItemRequest::DocumentDelete {
+            action_fee_agreement,
+            ..
+        }
+        | BatchItemRequest::DocumentTransfer {
+            action_fee_agreement,
+            ..
+        }
+        | BatchItemRequest::DocumentUpdatePrice {
+            action_fee_agreement,
+            ..
+        }
+        | BatchItemRequest::DocumentPurchase {
+            action_fee_agreement,
+            ..
+        } => *action_fee_agreement,
+        other => panic!("not a document item: {other:?}"),
+    }
+}
+
+#[test]
+fn should_read_the_action_fee_agreement_of_every_document_item() {
+    let by_multiplier = json!({
+        "owner": 10,
+        "moderators": 20,
+        "fee_multiplier": {"known_permille": 1500, "increase_tolerance_percent": 25},
+    });
+    let agreed = |fee_multiplier| {
+        Some(
+            DocumentActionFeeAgreementV0 {
+                owner: 10,
+                moderators: 20,
+                fee_multiplier,
+            }
+            .into(),
+        )
+    };
+    for (agreement, expected) in [
+        (
+            by_multiplier,
+            agreed(Some(AgreedFeeMultiplier {
+                known_permille: 1500,
+                increase_tolerance_percent: 25,
+            })),
+        ),
+        (json!({"owner": 10, "moderators": 20}), agreed(None)),
+        (Value::Null, None),
+    ] {
+        let items = document_items_agreeing_to(agreement);
+        let read = batch_items_from_json(&items.to_string()).unwrap();
+        assert_eq!(read.len(), 6);
+        for item in &read {
+            assert_eq!(action_fee_agreement_of(item), expected, "{item:?}");
+        }
+    }
+}
+
+#[test]
+fn should_refuse_an_action_fee_agreement_with_a_field_it_does_not_know() {
+    for agreement in [
+        json!({"owner": 10, "moderators": 20, "feeMultiplier": null}),
+        json!({"owner": 10, "moderators": 20, "fee_multiplier":
+            {"known_permille": 1500, "increase_tolerance_percent": 25, "ceiling": 1}}),
+        json!({"owner": 10}),
+    ] {
+        for item in document_items_agreeing_to(agreement).as_array().unwrap() {
+            let error = batch_items_from_json(&json!([item]).to_string()).unwrap_err();
+            assert!(
+                matches!(error, FFIError::InvalidParameter(_)),
+                "{item}: {error:?}"
+            );
+        }
+    }
+    // Only a document item agrees to one.
+    let mut token = mint(&b58([3; 32]));
+    token["action_fee_agreement"] = json!({"owner": 10, "moderators": 20});
+    assert!(batch_items_from_json(&json!([token]).to_string()).is_err());
 }
 
 #[test]

@@ -50,6 +50,7 @@
     "dash_sdk_contract_moderation_get_team_actions": "packages/rs-sdk-ffi/src/contract_moderation/queries.rs",
     "dash_sdk_create_adaptive": "packages/rs-sdk-ffi/src/sdk.rs",
     "dash_sdk_decision_proposal_cast_vote_with_signer": "packages/rs-sdk-ffi/src/decision_proposal/transitions.rs",
+    "dash_sdk_document_action_fee_quote": "packages/rs-sdk-ffi/src/document/action_fee.rs",
     "dash_sdk_dpns_get_contest_fund_to_join": "packages/rs-sdk-ffi/src/dpns/queries/contest_fund.rs",
     "dash_sdk_get_context_provider_source": "packages/rs-sdk-ffi/src/sdk.rs",
     "dash_sdk_masternode_voting_address_from_private_key": "packages/rs-sdk-ffi/src/voting/masternode_vote.rs",
@@ -1518,7 +1519,8 @@
           "sdk": "partial",
           "example_app": "partial",
           "restart": "required",
-          "reason": "Kotlin wrappers and screens now reach compiled JNI registration-resume, top-up-resume, and tracked-lock list/free bridges; JNI rejects generic invitation authority and frees list/managed handles on failure paths. Shared tests cover exact Built-transaction rebroadcast, typed consumed/untracked failures, top-up path rederivation after restart, and voucher rejection. Rust refuses a registration resume at another slot than the tracked lock's (code 114) or with keys not derived at that slot (code 115) before the lock is relayed, for both hosts; Kotlin types both and no longer checks the slot itself. The app still picks the locks to show with its own filter over the tracked-lock list, not the shared unfinished list. Rust sends a lock left Built or Broadcast by an earlier run by itself after the wallet is loaded, here too; the reason a lock is stuck (platform_wallet_asset_lock_stuck_reason) and the way to give up one that is too small to send (platform_wallet_give_up_unsent_asset_lock) are not bridged. A new Core-funded registration or top-up refused beside unfinished locks (code 132) reaches Kotlin as an untyped error, and nothing calls platform_wallet_acknowledge_unfinished_asset_lock, so the app offers no way to pay anyway; it needs both before a release that contains the refusal. Remaining release gates are Android external-function/device execution across process death plus resolver teardown and foreign-wallet error mapping."
+          "caller": "KotlinExampleApp: TopUpIdentityFromCoreScreen and RegistrationProgressScreen list and acknowledge unfinished locks. React Native SDK: unfinishedAssetLocks, refreshUnfinishedAssetLocks and acknowledgeUnfinishedAssetLock on Android.",
+          "reason": "Kotlin wrappers and screens now reach compiled JNI registration-resume, top-up-resume, and tracked-lock list/free bridges; JNI rejects generic invitation authority and frees list/managed handles on failure paths. Shared tests cover exact Built-transaction rebroadcast, typed consumed/untracked failures, top-up path rederivation after restart, and voucher rejection. Rust refuses a registration resume at another slot than the tracked lock's (code 114) or with keys not derived at that slot (code 115) before the lock is relayed, for both hosts; Kotlin types both and no longer checks the slot itself. A new Core-funded registration or top-up that Rust refuses beside unfinished locks (code 132) is a typed error that names them (PlatformWallet.UnfinishedAssetLocks); the app shows them from the shared unfinished list (platform_wallet_unfinished_asset_locks) in a warning with a way to pay anyway (platform_wallet_acknowledge_unfinished_asset_lock). platform_wallet_refresh_unfinished_asset_locks is bridged for the React Native SDK. The app's pickers of a lock to resume still use its own filter over the tracked-lock list, not the shared unfinished list. Rust sends a lock left Built or Broadcast by an earlier run by itself after the wallet is loaded, here too; the reason a lock is stuck (platform_wallet_asset_lock_stuck_reason) and the way to give up one that is too small to send (platform_wallet_give_up_unsent_asset_lock) are not bridged. Remaining release gates are the interrupted runs across process death of ID-57 and ID-58, and Android external-function/device execution across process death plus resolver teardown and foreign-wallet error mapping."
         }
       },
       "verification": [
@@ -1607,9 +1609,39 @@
         },
         {
           "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/wallet/UnfinishedAssetLockDecodingTest.kt",
+          "id": "should map every action number Rust sends",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/services/assetlock/UnfinishedLockRefusalTest.kt",
+          "id": "should stop at a lock used since the warning and pass over one shown as finished",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
           "kind": "manual",
           "file": "packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md",
           "id": "ID-16",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "manual",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md",
+          "id": "ID-57",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "manual",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md",
+          "id": "ID-58",
           "covers_restart": false
         },
         {
@@ -3358,6 +3390,64 @@
           "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/services/transitions/StateTransitionDefinitionsTest.kt",
           "id": "document create routes to its dedicated bridged screen",
           "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "documents.action_fee_agreement",
+      "title": "A document write agrees to the action fee its document type charges, quoted from the contract the user was shown (protocol version 14)",
+      "area": "example_app",
+      "shared_apis": [
+        "dash_sdk_document_action_fee_quote"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "supported",
+          "example_app": "unsupported",
+          "restart": "not_applicable",
+          "caller": "React Native SDK: the quote and the agreement of each document write and batch item on iOS, in a follow-up change; nothing calls them yet.",
+          "reason": "SDK.documentActionFeeQuote (and PersistentDocumentType.actionFeeQuote over the stored contract) returns what a type charges for an action and the DocumentActionFeeAgreement to accept it. The seven ManagedPlatformWallet document writes, the six SDK document writes and the six document items of a batch take that agreement and pass it on; without it Platform refuses a write the type charges for (40132). Swift tests cover the quote through the FFI, the C struct and the batch JSON, and Rust tests that each wallet export signs the agreement it is given. SwiftExampleApp neither shows an action fee nor agrees to one, so it cannot write a document its type charges for. No run against a network is recorded. Nothing is stored."
+        },
+        "kotlin": {
+          "sdk": "unsupported",
+          "example_app": "unsupported",
+          "restart": "not_applicable",
+          "reason": "rs-unified-sdk-jni passes no agreement to the seven wallet writes and does not bridge the quote, and the Kotlin BatchItem has no field for an agreement, so a write its document type charges for is refused (40132)."
+        }
+      },
+      "verification": [
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-sdk-ffi/src/document/action_fee.rs",
+          "id": "should_quote_what_is_charged_at_the_multiplier_beside_the_declared_amounts",
+          "command": "cargo test -p rs-sdk-ffi --lib document::action_fee",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/document/action_fee_tests.rs",
+          "id": "should_sign_each_document_write_with_the_action_fee_agreement_it_is_given",
+          "command": "cargo test -p platform-wallet-ffi --lib document::action_fee_tests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/DocumentActionFeesTests.swift",
+          "id": "testAQuoteSaysWhatIsChargedBesideTheDeclaredAmounts",
+          "command": "swift test --package-path packages/swift-sdk --filter DocumentActionFeesTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/BatchMarshallingTests.swift",
+          "id": "testShouldWriteTheActionFeeAgreementOfEveryDocumentItem",
+          "command": "swift test --package-path packages/swift-sdk --filter BatchMarshallingTests",
           "covers_restart": false
         }
       ]

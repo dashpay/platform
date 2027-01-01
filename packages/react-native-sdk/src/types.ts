@@ -926,9 +926,11 @@ export type PaymentDelivery = 'notSent' | 'maybeSent' | 'lockHeld';
 export type ConsensusErrorKind = 'basic' | 'signature' | 'fee' | 'state' | 'unknown';
 
 /**
- * The asset lock a `lockHeld` failure holds: iOS
- * `PlatformPaymentDelivery.lockHeld(AssetLockBuiltOutPoint)`, Android
- * `DashSdkError.heldAssetLock`.
+ * An asset lock an error names by its outpoint. The one a `lockHeld` failure
+ * holds: iOS `PlatformPaymentDelivery.lockHeld(AssetLockBuiltOutPoint)`,
+ * Android `DashSdkError.heldAssetLock`. Or one that refused a new payment:
+ * iOS `PlatformWalletError.unfinishedAssetLocks`, Android
+ * `DashSdkError.PlatformWallet.UnfinishedAssetLocks`.
  */
 export interface HeldAssetLock {
   /** The lock's txid in display order (see {@link Txid}), as the resume calls take it. */
@@ -1028,6 +1030,18 @@ export interface DashSdkErrorInfo {
    * missing value as `null`. `DashSdkError.heldAssetLock` is never missing.
    */
   heldAssetLock?: HeldAssetLock | null;
+  /**
+   * The earlier asset locks a new Core-funded registration or top-up was
+   * refused beside, as the SDK error names them, every one: set for `wallet`
+   * code 132 (`UNFINISHED_ASSET_LOCKS_ERROR_CODE`), `null` for every other
+   * error. Nothing was sent. `unfinishedAssetLocks` says what takes each one
+   * further, and `acknowledgeUnfinishedAssetLock` records that the user agreed
+   * to pay beside one. Both native modules always set it; it is optional here
+   * only so that an error object built without it (code written before the
+   * field existed) still type-checks: read a missing value as `null`.
+   * `DashSdkError.unfinishedAssetLocks` is never missing.
+   */
+  unfinishedAssetLocks?: HeldAssetLock[] | null;
   /** Whether the SDK says the same call may be retried. Always `false` for `keystore` and `bridge` errors. */
   retryable: boolean;
   /**

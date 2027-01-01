@@ -23,6 +23,8 @@
 //!   `user_fee_increase` between attempts, so that a node still on a
 //!   dashmate before 5.2 checks the new bytes instead of answering with
 //!   its cached rejection.
+//! - [`highest_cl_height_retry_fee_increase`] — how far that wrapper may raise
+//!   the increase, for a caller that sizes the asset lock.
 
 use std::time::Duration;
 
@@ -36,7 +38,7 @@ use dpp::consensus::ConsensusError;
 use dpp::dashcore::OutPoint;
 use dpp::fee::archive_fee::{archive_fee, ArchiveBytes};
 use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
-use dpp::prelude::AssetLockProof;
+use dpp::prelude::{AssetLockProof, UserFeeIncrease};
 use dpp::version::PlatformVersion;
 
 use super::put_settings::PutSettings;
@@ -63,6 +65,19 @@ const CL_HEIGHT_RETRY_BUDGET: Duration = Duration::from_secs(210);
 /// the elapsed-time clock stalls, as a wall clock moved backward does on wasm32.
 const CL_HEIGHT_RETRY_MAX_ATTEMPTS: u32 =
     (CL_HEIGHT_RETRY_BUDGET.as_secs() / CL_HEIGHT_RETRY_DELAY.as_secs()) as u32 + 1;
+
+/// The highest `user_fee_increase` [`submit_with_cl_height_retry`] may submit with when it starts
+/// at `user_fee_increase`: every submission after the first raises it by 1.
+///
+/// From protocol version 16 Platform raises the minimum an asset lock must hold by the increase
+/// of the transition it pays for
+/// ([`min_fee_with_user_fee_increase`](dpp::fee::min_fee_with_user_fee_increase::min_fee_with_user_fee_increase)).
+/// A lock sized for the first submission alone can be too small for a later one, so a caller that
+/// builds the lock sizes it for this increase.
+pub fn highest_cl_height_retry_fee_increase(user_fee_increase: UserFeeIncrease) -> UserFeeIncrease {
+    const MAX_BUMPS: UserFeeIncrease = (CL_HEIGHT_RETRY_MAX_ATTEMPTS - 1) as UserFeeIncrease;
+    user_fee_increase.saturating_add(MAX_BUMPS)
+}
 
 /// Check whether an SDK error indicates that an InstantSend lock proof was
 /// rejected by Platform (e.g. the IS lock has expired).
@@ -561,6 +576,22 @@ mod tests {
                 "attempt #{i} (1-indexed retry) must carry user_fee_increase = {expected:?}, got {val:?}"
             );
         }
+
+        // A lock is sized for this increase, so it has to be the one the last attempt carried.
+        assert_eq!(
+            captured.last().copied().flatten(),
+            Some(highest_cl_height_retry_fee_increase(0))
+        );
+    }
+
+    #[test]
+    fn should_add_the_retries_to_the_chosen_fee_increase() {
+        assert_eq!(highest_cl_height_retry_fee_increase(0), 14);
+        assert_eq!(highest_cl_height_retry_fee_increase(100), 114);
+        assert_eq!(
+            highest_cl_height_retry_fee_increase(UserFeeIncrease::MAX - 1),
+            UserFeeIncrease::MAX
+        );
     }
 
     #[tokio::test(start_paused = true)]

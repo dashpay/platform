@@ -160,7 +160,9 @@ where
     })
 }
 
-fn known_network_version(network_version: u32) -> WalletResult<&'static PlatformVersion> {
+pub(super) fn known_network_version(
+    network_version: u32,
+) -> WalletResult<&'static PlatformVersion> {
     PlatformVersion::get(network_version).map_err(|_| {
         PlatformWalletError::NetworkProtocolVersionUnsupported {
             network: network_version,

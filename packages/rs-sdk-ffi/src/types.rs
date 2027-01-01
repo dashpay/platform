@@ -742,6 +742,33 @@ pub struct DashSDKTokenPaymentInfo {
     pub gas_fees_paid_by: DashSDKGasFeesPaidBy,
 }
 
+/// What the signer of a document create, replace, delete, transfer, price update or purchase
+/// agrees to pay in action fees (protocol version 14). Platform refuses an action its document
+/// type charges a fee for without one (40132), with one that is not the fee the type declares
+/// (40133), and when the executing epoch's fee multiplier is above what it tolerates (40134).
+/// One on an action that charges nothing is ignored. `dash_sdk_document_action_fee_quote` gives
+/// the values: from the contract the user was shown, never one fetched behind their back when
+/// they sign.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DashSDKDocumentActionFeeAgreement {
+    /// The owner part the document type declares for the action, in credits, before any
+    /// multiplier
+    pub owner: u64,
+    /// The moderators part the document type declares for the action, in credits, before any
+    /// multiplier. On a type an elected contract moderates it may name the share of it that the
+    /// contract's seated moderation charter takes.
+    pub moderators: u64,
+    /// Whether the fee is priced by the fee multiplier. `false` agrees to a fixed fee, and the
+    /// next two fields are then not read.
+    pub has_fee_multiplier: bool,
+    /// The fee multiplier the fee shown was priced with, in permille (1000 is 1x)
+    pub known_fee_multiplier_permille: u64,
+    /// How far above the known multiplier the one of the epoch the action executes in may be, in
+    /// percent of the known one: 20 accepts up to 1.2 times it. A lower one is always accepted.
+    pub fee_multiplier_increase_tolerance_percent: u16,
+}
+
 /// State transition creation options for advanced use cases
 #[repr(C)]
 pub struct DashSDKStateTransitionCreationOptions {
@@ -768,6 +795,12 @@ pub struct DashSDKStateTransitionCreationOptions {
     /// non-null pointer. Token transitions do not read it. When non-null it must point to 32
     /// readable bytes for the duration of the call.
     pub signer_identity_id: *const u8,
+    /// What the signer agrees to pay in action fees for a document create, replace, delete,
+    /// transfer, price update or purchase. Null agrees to nothing, which Platform refuses where
+    /// the document type charges for the action. An erase is never charged, and token
+    /// transitions do not read it. When non-null it must be readable for the duration of the
+    /// call.
+    pub action_fee_agreement: *const DashSDKDocumentActionFeeAgreement,
 }
 
 /// Free a string allocated by the FFI

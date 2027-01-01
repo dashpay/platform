@@ -6,7 +6,7 @@
  *
  * Both are read by a button, as this app makes no call by itself; the apps
  * watch the SDK. The banner shows when the SDK reports a stored seed that is
- * not this wallet's, contact setup being finished, or contact setup that
+ * not this wallet's, contact setup being finished, or DashPay setup that
  * waits for an unlock (`walletUnlockStatus`); only the last offers Unlock
  * (`unlockWallet`). What was read for one wallet or identity is not shown
  * for another.
@@ -83,12 +83,14 @@ export function unlockBanner(status: WalletUnlockStatus | null): {
   if (status.draining) {
     return { text: 'Finishing contact setup…', offersUnlock: false };
   }
-  const waiting = status.pendingAccountBuilds;
-  return waiting > 0
+  // The SDK counts operations, not contacts, and does not say of which kind
+  // they are: accounts of contacts to build, and requests made with a contact
+  // code to check (one whose code ran out waits too). The text names both and
+  // no number. Saved names and notes are not in the count, but the same Unlock
+  // reads them.
+  return status.pendingAccountBuilds > 0
     ? {
-        text: `${waiting} contact${
-          waiting === 1 ? '' : 's'
-        } waiting to finish setup`,
+        text: 'DashPay setup is waiting: contact accounts to build, or requests from your contact code to check. Unlock finishes it and reads the saved names and notes of contacts.',
         offersUnlock: true,
       }
     : null;

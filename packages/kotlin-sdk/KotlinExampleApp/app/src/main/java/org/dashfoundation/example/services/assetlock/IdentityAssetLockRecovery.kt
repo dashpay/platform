@@ -1,6 +1,8 @@
 package org.dashfoundation.example.services.assetlock
 
+import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet.AssetLockBuiltOutPoint
 import org.dashfoundation.dashsdk.wallet.TrackedAssetLock
+import org.dashfoundation.example.util.PaymentFailure
 import org.dashfoundation.example.util.toHex
 
 /** Pure presentation filtering; Rust remains the recovery state machine. */
@@ -39,6 +41,18 @@ object IdentityAssetLockRecovery {
         rows.filter {
             it.fundingType == TrackedAssetLock.FundingType.IDENTITY_TOP_UP_NOT_BOUND &&
                 it.identityRecipient == null
+        }
+
+    /**
+     * The lock a reloaded list starts with: [wanted], the one the user chose or
+     * a failure holds, and none when it is not among [rows], so a resume never
+     * pays with another lock than the one asked for. Without [wanted] the first.
+     */
+    fun preselect(rows: List<TrackedAssetLock>, wanted: AssetLockBuiltOutPoint?): TrackedAssetLock? =
+        if (wanted == null) {
+            rows.firstOrNull()
+        } else {
+            rows.firstOrNull { PaymentFailure.outPoint(it.outpointTxid, it.outpointVout) == wanted }
         }
 
     /** Resume-only dispatch: callers cannot accidentally select a fresh-funding operation. */
