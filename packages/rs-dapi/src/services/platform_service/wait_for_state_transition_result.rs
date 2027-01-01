@@ -8,7 +8,7 @@ use crate::clients::{TransactionEvent, TransactionResult};
 use crate::error::{DAPIResult, DapiError};
 use crate::server::grpc::IngressDeadline;
 use crate::services::platform_service::error_mapping::{
-    AbciErrorInfo, base64_decode, decode_abci_error_info,
+    base64_decode,
 };
 use crate::services::platform_service::{PlatformServiceImpl, TenderdashStatus};
 use crate::services::streaming_service::FilterType;
@@ -357,16 +357,10 @@ impl PlatformServiceImpl {
                 (answer, 0)
             }
             TransactionResult::Error { code, info, data } => {
-                let abci_info = if info.is_empty() {
-                    AbciErrorInfo::default()
-                } else {
-                    decode_abci_error_info(&info)
-                };
-                let error = TenderdashStatus::with_item_index(
-                    i64::from(code),
-                    data.or(abci_info.message),
-                    abci_info.consensus_error,
-                    abci_info.item_index,
+                let error = TenderdashStatus::from_abci_result(
+                    code,
+                    data.as_deref().unwrap_or_default(),
+                    &info,
                 );
                 (error_to_wait_response(error, options.version), code)
             }

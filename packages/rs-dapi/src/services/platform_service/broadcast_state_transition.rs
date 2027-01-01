@@ -13,7 +13,7 @@ use crate::error::DapiError;
 use crate::services::PlatformServiceImpl;
 use crate::services::platform_service::TenderdashStatus;
 use crate::services::platform_service::error_mapping::{
-    decode_abci_error_info, map_tenderdash_message, resource_exhausted_with_reset,
+    map_tenderdash_message, resource_exhausted_with_reset,
 };
 use crate::services::platform_service::shielded_proof_failure_budget::{
     INVALID_SHIELDED_PROOF_CODE, SourceKey, bundle_action_limit, orchard_action_count,
@@ -441,25 +441,19 @@ fn map_broadcast_error(code: u32, data: &str, info: &str) -> DapiError {
         return mapped_error;
     }
 
-    let abci_info = decode_abci_error_info(info);
-    // Prefer the message in `data`, then the text of the consensus error. Without either, `info`
-    // goes out as Drive encoded it: clients tell a failed CheckTx by that.
-    let message = [Some(data), abci_info.message.as_deref(), Some(info)]
-        .into_iter()
-        .flatten()
-        .find(|message| !message.is_empty())
-        .map(str::to_owned);
-    DapiError::TenderdashClientError(TenderdashStatus::with_item_index(
-        i64::from(code),
-        message,
-        abci_info.consensus_error,
-        abci_info.item_index,
-    ))
+    let mut status = TenderdashStatus::from_abci_result(code, data, info);
+    // Without a message or a consensus error, `info` goes out as Drive encoded it: clients tell a
+    // failed CheckTx by that.
+    if status.message.is_none() && !info.is_empty() {
+        status.message = Some(info.to_owned());
+    }
+    DapiError::TenderdashClientError(status)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::services::platform_service::error_mapping::{MAX_ERROR_HEADERS_SIZE, headers_size};
     use axum::extract::State;
     use axum::routing::post;
     use axum::{Json, Router};
@@ -1552,17 +1546,6 @@ mod tests {
         }})
     }
 
-    /// The bytes of the names and values of the headers `status` is sent in.
-    fn header_bytes(status: &tonic::Status) -> usize {
-        status
-            .clone()
-            .into_http::<()>()
-            .headers()
-            .iter()
-            .map(|(name, value)| name.as_str().len() + value.len())
-            .sum()
-    }
-
     /// The consensus error a client decodes out of `status`, under the budget it decodes with.
     fn consensus_error_of(status: &tonic::Status) -> Option<ConsensusError> {
         let bytes = status
@@ -1586,11 +1569,7 @@ mod tests {
         let (status, possibly_accepted) =
             classified_broadcast(vec![refused_at_check_tx(&refusal, Some(2))]).await;
 
-        assert!(
-            header_bytes(&status) <= 8 * 1024,
-            "{}",
-            header_bytes(&status)
-        );
+        assert!(headers_size(status.clone()) <= MAX_ERROR_HEADERS_SIZE);
         assert!(!possibly_accepted);
         assert_eq!(status.code(), Code::InvalidArgument);
         assert_eq!(status.metadata().get("code").unwrap(), "10101");
@@ -1668,11 +1647,7 @@ mod tests {
         let (status, possibly_accepted) =
             classified_broadcast(vec![refused_at_check_tx(&refusal, Some(1))]).await;
 
-        assert!(
-            header_bytes(&status) <= 8 * 1024,
-            "{}",
-            header_bytes(&status)
-        );
+        assert!(headers_size(status.clone()) <= MAX_ERROR_HEADERS_SIZE);
         assert!(!possibly_accepted);
         assert_eq!(status.code(), Code::InvalidArgument);
         assert_eq!(
@@ -1694,11 +1669,7 @@ mod tests {
         })])
         .await;
 
-        assert!(
-            header_bytes(&status) <= 8 * 1024,
-            "{}",
-            header_bytes(&status)
-        );
+        assert!(headers_size(status.clone()) <= MAX_ERROR_HEADERS_SIZE);
         assert_internal_with_code(&status, "13");
         assert!(!possibly_accepted);
         let received = TransportError::Grpc(status)

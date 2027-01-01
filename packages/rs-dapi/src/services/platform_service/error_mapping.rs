@@ -23,11 +23,11 @@ pub const ABCI_RESPONSE_INFO_ITEM_INDEX_KEY: &str = "itemIndex";
 /// a multi-item batch on immediate CheckTx refusals.
 pub const GRPC_METADATA_BATCH_ITEM_INDEX_KEY: &str = "dash-batch-item-index";
 
-/// The most bytes the headers of an error may take, names and values together.
+/// The most bytes the headers of an error may take, counted as HTTP/2 does: see [`headers_size`].
 ///
 /// A client that gets more than it accepts drops the whole answer, the code with it: Node.js and
 /// the HTTP/2 client of the native SDKs stop at 16 KiB, and gRPC's C core may refuse from 8 KiB.
-const MAX_ERROR_HEADERS_SIZE: usize = 8 * 1024;
+pub(super) const MAX_ERROR_HEADERS_SIZE: usize = 8 * 1024;
 
 /// What is left of a message once the headers are over [`MAX_ERROR_HEADERS_SIZE`]. Escaped, each
 /// byte can take three.
@@ -99,6 +99,27 @@ impl TenderdashStatus {
             data: None,
             committed_height: None,
         }
+    }
+
+    /// The refusal an ABCI result reports: `code`, and `data` or else the text of the consensus
+    /// error in `info` as its message.
+    pub(super) fn from_abci_result(code: u32, data: &str, info: &str) -> Self {
+        let error = if info.is_empty() {
+            AbciErrorInfo::default()
+        } else {
+            decode_abci_error_info(info)
+        };
+        let message = if data.is_empty() {
+            error.message
+        } else {
+            Some(data.to_owned())
+        };
+        Self::with_item_index(
+            i64::from(code),
+            message,
+            error.consensus_error,
+            error.item_index,
+        )
     }
 
     /// Whether Tenderdash answered that this node does not hold the height it was asked for.
@@ -276,14 +297,18 @@ fn is_consensus_code(code: i64) -> bool {
     (10_000..50_000).contains(&code)
 }
 
-/// The bytes the headers of `status` take, names and values together, with those tonic adds.
-fn headers_size(status: tonic::Status) -> usize {
+/// The bytes the headers of `status` take, with those tonic and HTTP/2 add. A header list is
+/// limited by its names and values and 32 bytes for each field (RFC 9113, section 6.5.2).
+pub(super) fn headers_size(status: tonic::Status) -> usize {
+    const FIELD_OVERHEAD: usize = 32;
+    let response_code = ":status".len() + "200".len() + FIELD_OVERHEAD;
     status
         .into_http::<()>()
         .headers()
         .iter()
-        .map(|(name, value)| name.as_str().len() + value.len())
-        .sum()
+        .map(|(name, value)| name.as_str().len() + value.len() + FIELD_OVERHEAD)
+        .sum::<usize>()
+        + response_code
 }
 
 /// `message` in [`SHORTENED_MESSAGE_SIZE`]. Drive's own failures reach clients as encoded error
@@ -586,11 +611,6 @@ fn decodable_consensus_error(bytes: Vec<u8>, error: ConsensusError) -> Option<Ve
         .filter(|bytes| clients_can_decode(bytes))
 }
 
-/// Decode Tenderdash consensus error metadata from base64 CBOR into raw consensus bytes.
-pub(super) fn decode_consensus_error(info_base64: String) -> Option<Vec<u8>> {
-    decode_abci_error_info(&info_base64).consensus_error
-}
-
 /// Best-effort decode of a Tenderdash `data` field: base64 → CBOR map →
 /// `message` text. Returns `None` whenever any step fails (input is plain
 /// text, base64 of non-CBOR, or CBOR without a `message` key) so the caller
@@ -871,7 +891,8 @@ mod tests {
     )]
     fn test_info_fixture(info_base64: &str) {
         setup_tracing();
-        let decoded = decode_consensus_error(info_base64.to_string())
+        let decoded = decode_abci_error_info(info_base64)
+            .consensus_error
             .expect("decode consensus error from fixture");
         ConsensusError::deserialize_from_bytes_untrusted(&decoded).expect("should deserialize");
     }
@@ -1305,18 +1326,18 @@ mod tests {
         assert_eq!(decoded, Some(b"hello".to_vec()));
     }
 
-    // -- decode_consensus_error with invalid data --
+    // -- decode_abci_error_info with invalid data --
 
     #[test]
     fn decode_consensus_error_invalid_base64() {
-        assert!(decode_consensus_error("!!!".to_string()).is_none());
+        assert_eq!(decode_abci_error_info("!!!"), AbciErrorInfo::default());
     }
 
     #[test]
     fn decode_consensus_error_not_cbor() {
         // Valid base64 but not valid CBOR
         let b64 = base64::prelude::BASE64_STANDARD.encode(b"not cbor data");
-        assert!(decode_consensus_error(b64).is_none());
+        assert_eq!(decode_abci_error_info(&b64), AbciErrorInfo::default());
     }
 
     // -- From<TenderdashStatus> for StateTransitionBroadcastError --
@@ -1611,15 +1632,9 @@ mod tests {
         let info = platform_value!({"data": {"serializedError": bytes, "itemIndex": 3u32}})
             .to_cbor_buffer()
             .expect("encode cbor");
-        let info = decode_abci_error_info(&base64::prelude::BASE64_STANDARD.encode(info));
+        let info = base64::prelude::BASE64_STANDARD.encode(info);
 
-        let response = TenderdashStatus::with_item_index(
-            10101,
-            info.message,
-            info.consensus_error,
-            info.item_index,
-        )
-        .into_wait_response_v1();
+        let response = TenderdashStatus::from_abci_result(10101, "", &info).into_wait_response_v1();
 
         let headers = tonic::Status::with_metadata(Code::Ok, "", response.metadata().clone());
         assert!(headers_size(headers) <= MAX_ERROR_HEADERS_SIZE);
@@ -1644,16 +1659,20 @@ mod tests {
     #[test]
     fn should_count_the_headers_tonic_adds_toward_the_limit() {
         let mut largest = 0;
-        for len in 3_300..3_600 {
-            let response = TenderdashStatus::new(10103, Some("a".repeat(len)), None)
-                .to_status()
-                .into_http::<()>();
-            let size: usize = response
+        for len in 2_000..3_600 {
+            // Mixed plain and escaped characters, as a quoted value has
+            let message = "aaaaaaa ".repeat(len / 8) + &"a".repeat(len % 8);
+            let status = TenderdashStatus::new(10103, Some(message), None).to_status();
+            let fields = status.clone().into_http::<()>().headers().len() + 1;
+            let size = headers_size(status.clone());
+            assert!(size <= MAX_ERROR_HEADERS_SIZE, "{len}: {size}");
+            let names_and_values: usize = status
+                .into_http::<()>()
                 .headers()
                 .iter()
                 .map(|(name, value)| name.as_str().len() + value.len())
                 .sum();
-            assert!(size <= MAX_ERROR_HEADERS_SIZE, "{len}: {size}");
+            assert_eq!(size, names_and_values + ":status200".len() + 32 * fields);
             largest = largest.max(size);
         }
         assert!(largest > MAX_ERROR_HEADERS_SIZE - 8, "{largest}");
