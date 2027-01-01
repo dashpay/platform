@@ -136,9 +136,8 @@ use crate::state_transition::address_funds_transfer_transition::{
 };
 use crate::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
 use crate::state_transition::batch_transition::batched_transition::document_transition::DocumentTransitionV0Methods;
+use crate::state_transition::batch_transition::batched_transition::share_transition::ShareTransition;
 use crate::state_transition::batch_transition::batched_transition::BatchedTransitionRef;
-#[cfg(feature = "state-transition-signing")]
-use crate::state_transition::batch_transition::resolvers::v0::BatchTransitionResolversV0;
 use crate::state_transition::batch_transition::TokenClaimToPoolTransition;
 use crate::state_transition::batch_transition::{
     BatchTransition, BatchTransitionSignable, BatchTransitionSplitContent,
@@ -1350,6 +1349,11 @@ impl DataContractInSerializationFormat {
 #[allow(clippy::reversed_empty_ranges)]
 const NO_VERSION: RangeInclusive<ProtocolVersion> = 1..=0;
 
+/// The active range of a batch carrying a fee share item: from the version fee shares start
+/// at.
+const FEE_SHARE_ITEM_VERSIONS: RangeInclusive<ProtocolVersion> =
+    CONTRACT_FEE_SHARES_INITIAL_PROTOCOL_VERSION..=LATEST_VERSION;
+
 fn batch_carries_a_version_1_claim_to_pool(batch: &BatchTransition) -> bool {
     batch.transitions_iter().any(|transition| {
         matches!(
@@ -1370,8 +1374,15 @@ fn batch_carries_a_version_2_document_base(batch_transition: &BatchTransition) -
             BatchedTransitionRef::Document(document_transition) => {
                 document_transition.base().feature_version() >= 2
             }
-            BatchedTransitionRef::Token(_) => false,
+            BatchedTransitionRef::Token(_) | BatchedTransitionRef::Share(_) => false,
         })
+}
+
+/// Whether `batch` carries a fee share item, the `share` kind of batched transition.
+fn batch_carries_a_share_transition(batch: &BatchTransition) -> bool {
+    batch
+        .transitions_iter()
+        .any(|transition| matches!(transition, BatchedTransitionRef::Share(_)))
 }
 
 impl StateTransition {
@@ -1442,6 +1453,9 @@ impl StateTransition {
         // A nested version 1 claim to pool did not decode in earlier binaries. Even without
         // `validation`, refuse it below protocol version 16 and leave version 0 unchanged.
         //
+        // A fee share item of a batch did not decode in earlier binaries either. Even without
+        // `validation`, refuse a batch carrying one wherever fee shares are not selected.
+        //
         // dpp's own tests always build with `validation` (its dev-dependency on itself enables
         // it), so this branch is tested from `packages/rs-dpp-default-features-tests`, which CI
         // builds on its own, without the feature: at every protocol version, the contract
@@ -1476,6 +1490,7 @@ impl StateTransition {
                 && !names_a_later_address_type
                 && !is_a_later_private_create_version
                 && !matches!(&state_transition, StateTransition::Batch(batch) if batch_carries_a_version_1_claim_to_pool(batch))
+                && !state_transition.carries_a_share_transition()
             {
                 return Ok(state_transition);
             }
@@ -1502,11 +1517,18 @@ impl StateTransition {
             ));
         }
         // A contract declaring fee shares is active only where the version tables select them
-        // (`validate_fee_shares`), which no protocol version does yet. Nothing changes below
-        // protocol version 16: only a version 3 config holds fee shares, and the range above
-        // has already refused every transition carrying one there (format 3 starts at 16,
-        // formats 0 and 1 carry a version 3 config at no version).
-        if self.declares_fee_shares() && !ContractFeeShares::is_active_at(platform_version) {
+        // (`validate_fee_shares`), which is from protocol version 16. Nothing changes below
+        // it: only a version 3 config holds fee shares, and the range above has already
+        // refused every transition carrying one there (format 3 starts at 16, formats 0 and 1
+        // carry a version 3 config at no version).
+        //
+        // So is a batch carrying a fee share item. The range above has already refused it on
+        // every protocol version up to 15, with the outcome of software that cannot decode
+        // the item, and every protocol version from 16 selects fee shares; this refuses it
+        // under a mock version, which the range does not bind, that does not select them.
+        if (self.declares_fee_shares() || self.carries_a_share_transition())
+            && !ContractFeeShares::is_active_at(platform_version)
+        {
             return Err(ProtocolError::StateTransitionError(
                 StateTransitionIsNotActiveError {
                     state_transition_type: CONTRACT_FEE_SHARES_FEATURE_NAME.to_string(),
@@ -1524,6 +1546,11 @@ impl StateTransition {
     fn declares_fee_shares(&self) -> bool {
         self.carried_contract()
             .is_some_and(|contract| contract.config().fee_shares().is_some())
+    }
+
+    /// Whether this is a batch carrying a fee share item.
+    fn carries_a_share_transition(&self) -> bool {
+        matches!(self, StateTransition::Batch(batch) if batch_carries_a_share_transition(batch))
     }
 
     /// The contract a create or update transition carries, `None` for every other transition.
@@ -1579,6 +1606,14 @@ impl StateTransition {
                 active_version_range_for_contract(data_contract_update_transition.data_contract())
             }
             StateTransition::Batch(batch_transition) => {
+                // A fee share item (the `share` kind) exists where the version tables select fee
+                // shares, which is from the version named here (16). Binaries from before the
+                // kind cannot decode it, so an earlier version rejects the batch without
+                // charging, exactly as they do. It is asked first: no other member is from a
+                // later version, so the batch is active where this one is.
+                if batch_carries_a_share_transition(batch_transition) {
+                    return FEE_SHARE_ITEM_VERSIONS;
+                }
                 // Earlier binaries cannot decode a nested V1 claim. Below protocol version 16
                 // both that decode failure and this range check give an unpaid InvalidEncoding in a block.
                 if batch_carries_a_version_1_claim_to_pool(batch_transition) {
@@ -1702,7 +1737,29 @@ impl StateTransition {
         )
     }
 
+    /// The credits the asset lock of this state transition has to hold before the transition is
+    /// processed: its minimum fee, raised from protocol version 16 by the `user_fee_increase` it
+    /// carries. An error for a transition no asset lock funds.
     pub fn required_asset_lock_balance_for_processing_start(
+        &self,
+        platform_version: &PlatformVersion,
+    ) -> Result<Credits, ProtocolError> {
+        match platform_version
+            .dpp
+            .state_transitions
+            .min_fee_with_user_fee_increase
+        {
+            0 => self.required_asset_lock_balance_for_processing_start_v0(platform_version),
+            1 => self.required_asset_lock_balance_for_processing_start_v1(platform_version),
+            version => Err(ProtocolError::UnknownVersionMismatch {
+                method: "required_asset_lock_balance_for_processing_start".to_string(),
+                known_versions: vec![0, 1],
+                received: version,
+            }),
+        }
+    }
+
+    fn required_asset_lock_balance_for_processing_start_v0(
         &self,
         platform_version: &PlatformVersion,
     ) -> Result<Credits, ProtocolError> {
@@ -1716,6 +1773,28 @@ impl StateTransition {
             StateTransition::AddressFundingFromAssetLock(st) => {
                 st.calculate_min_required_fee(platform_version)
             }
+            StateTransition::ShieldFromAssetLock(st) => {
+                st.calculate_min_required_fee(platform_version)
+            }
+            st => Err(ProtocolError::CorruptedCodeExecution(format!("{} is not an asset lock transaction, but we are calling required_asset_lock_balance_for_processing_start", st.name()))),
+        }
+    }
+
+    fn required_asset_lock_balance_for_processing_start_v1(
+        &self,
+        platform_version: &PlatformVersion,
+    ) -> Result<Credits, ProtocolError> {
+        match self {
+            StateTransition::IdentityCreate(st) => {
+                st.calculate_min_required_fee_with_user_fee_increase(platform_version)
+            }
+            StateTransition::IdentityTopUp(st) => {
+                st.calculate_min_required_fee_with_user_fee_increase(platform_version)
+            }
+            StateTransition::AddressFundingFromAssetLock(st) => {
+                st.calculate_min_required_fee_with_user_fee_increase(platform_version)
+            }
+            // It carries no fee increase
             StateTransition::ShieldFromAssetLock(st) => {
                 st.calculate_min_required_fee(platform_version)
             }
@@ -1805,6 +1884,15 @@ impl StateTransition {
                         }
                         BatchedTransitionRef::Token(TokenTransition::DirectPurchaseToPool(_)) => {
                             "TokenDirectPurchaseToPool"
+                        }
+                        BatchedTransitionRef::Share(ShareTransition::Transfer(_)) => {
+                            "ShareTransfer"
+                        }
+                        BatchedTransitionRef::Share(ShareTransition::SetPrice(_)) => {
+                            "ShareSetPrice"
+                        }
+                        BatchedTransitionRef::Share(ShareTransition::Purchase(_)) => {
+                            "SharePurchase"
                         }
                     };
                     document_transition_types.push(document_transition_name);
@@ -1959,7 +2047,14 @@ impl StateTransition {
         call_method!(self, calculate_min_required_fee, platform_version)
     }
 
-    /// The transaction id is a single hash of the data with the signature
+    /// The id the network knows this transition by when it is sent with its signatures inside:
+    /// the SHA-256 of its serialized bytes.
+    ///
+    /// A transition does not know how it is sent. In the split form, where the signatures travel
+    /// beside it, the network hashes other bytes, so for a transition signed for that form, or
+    /// decoded from it, this is an id no node knows. Use
+    /// [`RawStateTransition::id`](split_form::RawStateTransition::id) of the pair, which is right
+    /// for both forms.
     pub fn transaction_id(&self) -> Result<[u8; 32], ProtocolError> {
         Ok(hash_single(
             crate::serialization::PlatformSerializable::serialize_to_bytes(self)?,
@@ -2278,22 +2373,7 @@ impl StateTransition {
                 st.verify_public_key_is_enabled(identity_public_key)?;
             }
             StateTransition::Batch(st) => {
-                let allow_token_transfer_keys = st.transitions_len() == 1
-                    && (st
-                        .first_transition()
-                        .expect("expected first transition with len 1")
-                        .as_transition_token_claim()
-                        .is_some()
-                        || st
-                            .first_transition()
-                            .expect("expected first transition with len 1")
-                            .as_transition_token_transfer()
-                            .is_some());
-                let allowed_key_purposes = if allow_token_transfer_keys {
-                    vec![Purpose::AUTHENTICATION, Purpose::TRANSFER]
-                } else {
-                    vec![Purpose::AUTHENTICATION]
-                };
+                let allowed_key_purposes = st.purpose_requirement();
                 if !options.allow_signing_with_any_purpose
                     && !allowed_key_purposes.contains(&identity_public_key.purpose())
                 {
@@ -5644,19 +5724,19 @@ mod tests {
         }
     }
 
-    /// No protocol version selects fee shares yet. A contract create or update declaring them
-    /// decodes only under the test version that does: protocol version 16 refuses it as not
-    /// active by its version tables, naming fee shares, and every earlier version refuses the
-    /// format 3 contract that carries it, as it always did. The same contract without fee
-    /// shares is active from 16.
+    /// Fee shares exist from protocol version 16. A contract create or update declaring them
+    /// decodes from 16, and every earlier version refuses the format 3 contract that carries
+    /// it, as it always did: the same contract without fee shares is active from 16 too. A
+    /// mock version built on protocol version 15, which the range does not bind, refuses it
+    /// by its version tables, naming fee shares.
     #[test]
-    fn should_refuse_a_contract_transition_declaring_fee_shares_as_not_active_on_every_protocol_version(
+    fn should_refuse_a_contract_transition_declaring_fee_shares_as_not_active_before_protocol_version_16(
     ) {
         use crate::data_contract::config::fee_shares::v0::ContractFeeSharesV0;
         use crate::data_contract::config::fee_shares::ContractFeeShareAllocation;
         use crate::data_contract::config::v3::DataContractConfigV3;
         use crate::serialization::PlatformSerializable;
-        use platform_version::version::mocks::v10_test::TEST_PLATFORM_V10;
+        use platform_version::version::mocks::v4_test::TEST_PLATFORM_V4;
 
         let Ok(DataContractInSerializationFormat::V3(mut in_format_3)) =
             DataContractInSerializationFormat::try_from_data_contract_for_storage(
@@ -5700,8 +5780,9 @@ mod tests {
             )),
         ];
         for transition in transitions {
-            // The range speaks for the format alone: the version tables decide fee shares
+            // The range speaks for the format, which starts where fee shares do
             assert_eq!(transition.active_version_range(), 16..=LATEST_VERSION);
+            assert_eq!(CONTRACT_FEE_SHARES_INITIAL_PROTOCOL_VERSION, 16);
             let bytes =
                 PlatformSerializable::serialize_to_bytes(&transition).expect("serialize succeeds");
             for protocol_version in 1..=LATEST_VERSION {
@@ -5711,6 +5792,14 @@ mod tests {
                     &bytes,
                     platform_version,
                 );
+                if protocol_version >= 16 {
+                    assert_eq!(
+                        decoded.expect("a version from 16 decodes the transition"),
+                        transition,
+                        "protocol version {protocol_version}"
+                    );
+                    continue;
+                }
                 let Err(ProtocolError::StateTransitionError(StateTransitionIsNotActiveError {
                     state_transition_type,
                     active_version_range,
@@ -5719,28 +5808,29 @@ mod tests {
                 else {
                     panic!("protocol version {protocol_version}: {decoded:?}");
                 };
+                // Refused for its format, as before fee shares existed
                 assert_eq!(current_protocol_version, protocol_version);
-                if protocol_version < 16 {
-                    // Refused for its format, as before fee shares existed
-                    assert_eq!(state_transition_type, transition.name());
-                    assert_eq!(active_version_range, 16..=LATEST_VERSION);
-                } else {
-                    assert_eq!(state_transition_type, CONTRACT_FEE_SHARES_FEATURE_NAME);
-                    assert_eq!(
-                        *active_version_range.start(),
-                        CONTRACT_FEE_SHARES_INITIAL_PROTOCOL_VERSION
-                    );
-                    assert!(!active_version_range.contains(&protocol_version));
-                }
+                assert_eq!(state_transition_type, transition.name());
+                assert_eq!(active_version_range, 16..=LATEST_VERSION);
             }
-            assert_eq!(LATEST_VERSION, 16);
 
             let decoded = StateTransition::deserialize_from_bytes_untrusted_in_version(
                 &bytes,
-                &TEST_PLATFORM_V10,
-            )
-            .expect("the test version selecting fee shares decodes the transition");
-            assert_eq!(decoded, transition);
+                &TEST_PLATFORM_V4,
+            );
+            let Err(ProtocolError::StateTransitionError(StateTransitionIsNotActiveError {
+                state_transition_type,
+                active_version_range,
+                ..
+            })) = decoded
+            else {
+                panic!("the mock version: {decoded:?}");
+            };
+            assert_eq!(state_transition_type, CONTRACT_FEE_SHARES_FEATURE_NAME);
+            assert_eq!(
+                *active_version_range.start(),
+                CONTRACT_FEE_SHARES_INITIAL_PROTOCOL_VERSION
+            );
         }
     }
 

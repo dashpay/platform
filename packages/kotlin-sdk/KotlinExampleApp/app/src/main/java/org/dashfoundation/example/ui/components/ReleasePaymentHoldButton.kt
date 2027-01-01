@@ -36,24 +36,43 @@ fun ReleasePaymentHoldButton(
     onRelease: () -> Unit,
 ) {
     if (!failure.releasableAfterReconciliation) return
+    ConfirmedReleaseButton("$testTagPrefix.release", label, dialogTitle, dialogText, onRelease = onRelease)
+}
+
+/**
+ * A release that runs only after the user confirmed [dialogText]: the button
+ * ([testTag]) opens the dialog, and its Release (`<testTag>.confirm`) runs
+ * [onRelease]. For a hold that no [PaymentFailure] of this app stands for,
+ * as the wallet's own after a shielded transfer.
+ */
+@Composable
+fun ConfirmedReleaseButton(
+    testTag: String,
+    label: String,
+    dialogTitle: String,
+    dialogText: String,
+    enabled: Boolean = true,
+    onRelease: () -> Unit,
+) {
     var confirmingRelease by remember { mutableStateOf(false) }
     OutlinedButton(
         onClick = { confirmingRelease = true },
-        modifier = Modifier.fillMaxWidth().testTag("$testTagPrefix.release"),
+        enabled = enabled,
+        modifier = Modifier.fillMaxWidth().testTag(testTag),
     ) { Text(label) }
 
     if (confirmingRelease) {
         AlertDialog(
             onDismissRequest = { confirmingRelease = false },
             title = { Text(dialogTitle) },
-            text = { Text(dialogText) },
+            text = { Text(dialogText, modifier = Modifier.testTag("$testTag.warning")) },
             confirmButton = {
                 TextButton(
                     onClick = {
                         confirmingRelease = false
                         onRelease()
                     },
-                    modifier = Modifier.testTag("$testTagPrefix.release.confirm"),
+                    modifier = Modifier.testTag("$testTag.confirm"),
                 ) { Text("Release", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {

@@ -2,7 +2,7 @@
  * Forwarding cases of `addresses.ts` (native module `DashSdkAddresses`), run
  * by `tests/forwarding.test.ts`.
  */
-import { forward, M, W } from '../helpers/forwarding';
+import { forward, M, W, written } from '../helpers/forwarding';
 import type { ForwardCase } from '../helpers/forwarding';
 
 const HASH = '11'.repeat(20);
@@ -86,6 +86,19 @@ export const cases: ForwardCase[] = [
 
   // Withdrawals to Core
   forward('defaultWithdrawalCoreFeePerByte', [], 'defaultWithdrawalCoreFeePerByte', [], 1),
+  forward('withdrawalPayout', [M, '28360000'], 'withdrawalPayout', [M, '28360000', null], {
+    coreFee: '27360000',
+    payout: '1000000',
+    minimum: '28360000',
+  }),
+  forward(
+    'withdrawalPayout',
+    [M, '27000000', 144],
+    'withdrawalPayout',
+    [M, '27000000', 144],
+    { coreFee: '27360000', payout: '0', minimum: '28360000' },
+    'an amount that does not cover the Core fee',
+  ),
   forward('nextCoreReceiveAddress', [M, W, 0], 'nextCoreReceiveAddress', [M, W, 0], 'yAddress'),
   forward('preflightPlatformWithdrawal', [M, W, 0, 1], 'preflightPlatformWithdrawal', [M, W, 0, 1], preflight),
   forward(
@@ -141,6 +154,13 @@ export const cases: ForwardCase[] = [
     [],
   ),
   forward(
+    'fundPlatformAddressesFromAssetLockToDestinationsWithWaitResult',
+    [M, W, fundDestinationArgs],
+    'fundPlatformAddressesFromAssetLockToDestinationsWithWaitResult',
+    [M, W, fundDestinationArgs],
+    { value: [], evidence: written('address_funding_from_asset_lock') },
+  ),
+  forward(
     'resumeFundPlatformAddressesFromAssetLock',
     [M, W, resumeArgs],
     'resumeFundPlatformAddressesFromAssetLock',
@@ -153,6 +173,13 @@ export const cases: ForwardCase[] = [
     'resumeFundPlatformAddressesFromAssetLockToDestinations',
     [M, W, resumeDestinationArgs],
     [],
+  ),
+  forward(
+    'resumeFundPlatformAddressesFromAssetLockToDestinationsWithWaitResult',
+    [M, W, resumeDestinationArgs],
+    'resumeFundPlatformAddressesFromAssetLockToDestinationsWithWaitResult',
+    [M, W, resumeDestinationArgs],
+    { value: [], evidence: written('address_funding_from_asset_lock') },
   ),
   forward('walletAssetLocks', [M, W], 'walletAssetLocks', [M, W], []),
 

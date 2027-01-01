@@ -46,6 +46,35 @@ extension ManagedPlatformWallet {
         params: DecisionProposalParams,
         signer: KeychainSigner
     ) async throws -> (Identifier, String) {
+        try await createDecisionProposal(
+            ownerIdentityId: ownerIdentityId, params: params, signer: signer, waitEvidence: .discard
+        ).value
+    }
+
+    /// ``createDecisionProposal(ownerIdentityId:params:signer:)`` with the
+    /// evidence of its wait (``WalletWriteEvidence``) beside the proposal's
+    /// id and canonical JSON. Refuses, fails and succeeds exactly as the
+    /// plain call does.
+    ///
+    /// Its one step, ``WalletWriteStep/documentCreate``, always holds what
+    /// the wait established: this write gives no absent reason.
+    public func createDecisionProposalWithWaitResult(
+        ownerIdentityId: Identifier,
+        params: DecisionProposalParams,
+        signer: KeychainSigner
+    ) async throws -> WalletWriteResult<(Identifier, String)> {
+        let (value, evidence) = try await createDecisionProposal(
+            ownerIdentityId: ownerIdentityId, params: params, signer: signer,
+            waitEvidence: .keepWalletWrite)
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func createDecisionProposal<Evidence>(
+        ownerIdentityId: Identifier,
+        params: DecisionProposalParams,
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: (Identifier, String), evidence: Evidence) {
         // The FFI reads exactly 32 bytes of the identifier.
         guard ownerIdentityId.count == 32 else {
             throw PlatformWalletError.invalidParameter("ownerIdentityId must be exactly 32 bytes")
@@ -53,7 +82,8 @@ extension ManagedPlatformWallet {
         let handle = self.handle
         let signerHandle = signer.handle
         let ownerBytes = [UInt8](ownerIdentityId)
-        return try await Task.detached(priority: .userInitiated) { [self] in
+        return try await Task.detached(priority: .userInitiated) {
+            [self] () -> (value: (Identifier, String), evidence: Evidence) in
             var proposalIdBytes = [UInt8](repeating: 0, count: 32)
             // Receives an owned canonical-document JSON C string on success;
             // freed with `platform_wallet_string_free` below.
@@ -66,54 +96,56 @@ extension ManagedPlatformWallet {
             // the FFI is still using. Rust reads the C strings synchronously
             // inside the call, so the `withDecisionProposalCString` scopes
             // are long enough.
-            let result = try withExtendedLifetime((self, signer)) {
-                try ownerBytes.withUnsafeBufferPointer { ownerBp -> PlatformWalletFFIResult in
-                    try withDecisionProposalCString(
-                        params.title, field: "title", invalid: { PlatformWalletError.invalidParameter($0) }
-                    ) { titlePtr in
+            return try waitEvidence.walletCall({ waitResultOut in
+                try withExtendedLifetime((self, signer)) {
+                    try ownerBytes.withUnsafeBufferPointer { ownerBp -> PlatformWalletFFIResult in
                         try withDecisionProposalCString(
-                            params.description, field: "description",
-                            invalid: { PlatformWalletError.invalidParameter($0) }
-                        ) { descriptionPtr in
+                            params.title, field: "title", invalid: { PlatformWalletError.invalidParameter($0) }
+                        ) { titlePtr in
                             try withDecisionProposalCString(
-                                params.url, field: "url", invalid: { PlatformWalletError.invalidParameter($0) }
-                            ) { urlPtr in
-                                let ffiParams = DecisionProposalParamsFFI(
-                                    title: titlePtr,
-                                    description: descriptionPtr,
-                                    url: urlPtr,
-                                    pass_percent: params.passPercent,
-                                    minimum_turnout_percent: params.minimumTurnoutPercent,
-                                    end_date_ms: params.endDateMs
-                                )
-                                return withUnsafePointer(to: ffiParams) { paramsPtr in
-                                    proposalIdBytes.withUnsafeMutableBufferPointer { outBp in
-                                        platform_wallet_decision_proposal_create(
-                                            handle,
-                                            ownerBp.baseAddress!,
-                                            paramsPtr,
-                                            signerHandle,
-                                            outBp.baseAddress!,
-                                            &documentJsonPtr
-                                        )
+                                params.description, field: "description",
+                                invalid: { PlatformWalletError.invalidParameter($0) }
+                            ) { descriptionPtr in
+                                try withDecisionProposalCString(
+                                    params.url, field: "url", invalid: { PlatformWalletError.invalidParameter($0) }
+                                ) { urlPtr in
+                                    let ffiParams = DecisionProposalParamsFFI(
+                                        title: titlePtr,
+                                        description: descriptionPtr,
+                                        url: urlPtr,
+                                        pass_percent: params.passPercent,
+                                        minimum_turnout_percent: params.minimumTurnoutPercent,
+                                        end_date_ms: params.endDateMs
+                                    )
+                                    return withUnsafePointer(to: ffiParams) { paramsPtr in
+                                        proposalIdBytes.withUnsafeMutableBufferPointer { outBp in
+                                            platform_wallet_decision_proposal_create_with_wait_result(
+                                                handle,
+                                                ownerBp.baseAddress!,
+                                                paramsPtr,
+                                                signerHandle,
+                                                outBp.baseAddress!,
+                                                &documentJsonPtr,
+                                                waitResultOut
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
                     }
                 }
-            }
-
-            try result.check()
-            // On success the Rust side always writes the JSON; a null pointer
-            // is an FFI contract violation, not an empty proposal.
-            guard let jsonPtr = documentJsonPtr else {
-                throw PlatformWalletError.walletOperation(
-                    "decision_proposal_create returned no canonical document JSON",
-                    payment: .handbackFailure
-                )
-            }
-            return (Data(proposalIdBytes), String(cString: jsonPtr))
+            }, value: {
+                // On success the Rust side always writes the JSON; a null pointer
+                // is an FFI contract violation, not an empty proposal.
+                guard let jsonPtr = documentJsonPtr else {
+                    throw PlatformWalletError.walletOperation(
+                        "decision_proposal_create returned no canonical document JSON",
+                        payment: .handbackFailure
+                    )
+                }
+                return (Data(proposalIdBytes), String(cString: jsonPtr))
+            })
         }.value
     }
 
@@ -153,6 +185,38 @@ extension ManagedPlatformWallet {
         edit: DecisionProposalEdit,
         signer: KeychainSigner
     ) async throws -> String {
+        try await editDecisionProposal(
+            ownerIdentityId: ownerIdentityId, proposalId: proposalId, edit: edit, signer: signer,
+            waitEvidence: .discard
+        ).value
+    }
+
+    /// ``editDecisionProposal(ownerIdentityId:proposalId:edit:signer:)``
+    /// with the evidence of its wait (``WalletWriteEvidence``) beside the
+    /// proposal's canonical JSON. Refuses, fails and succeeds exactly as the
+    /// plain call does.
+    ///
+    /// Its one step, ``WalletWriteStep/documentReplace``, always holds what
+    /// the wait established: this write gives no absent reason.
+    public func editDecisionProposalWithWaitResult(
+        ownerIdentityId: Identifier,
+        proposalId: Identifier,
+        edit: DecisionProposalEdit,
+        signer: KeychainSigner
+    ) async throws -> WalletWriteResult<String> {
+        let (value, evidence) = try await editDecisionProposal(
+            ownerIdentityId: ownerIdentityId, proposalId: proposalId, edit: edit, signer: signer,
+            waitEvidence: .keepWalletWrite)
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func editDecisionProposal<Evidence>(
+        ownerIdentityId: Identifier,
+        proposalId: Identifier,
+        edit: DecisionProposalEdit,
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: String, evidence: Evidence) {
         // The FFI reads exactly 32 bytes of each identifier.
         guard ownerIdentityId.count == 32 else {
             throw PlatformWalletError.invalidParameter("ownerIdentityId must be exactly 32 bytes")
@@ -179,56 +243,59 @@ extension ManagedPlatformWallet {
             url = nil
             removeURL = true
         }
-        return try await Task.detached(priority: .userInitiated) { [self] in
+        return try await Task.detached(priority: .userInitiated) {
+            [self] () -> (value: String, evidence: Evidence) in
             var documentJsonPtr: UnsafeMutablePointer<CChar>? = nil
             defer { if let p = documentJsonPtr { platform_wallet_string_free(p) } }
 
             // Pin the wallet and `signer` for the whole FFI call, as the
             // create does.
-            let result = try withExtendedLifetime((self, signer)) {
-                try ownerBytes.withUnsafeBufferPointer { ownerBp -> PlatformWalletFFIResult in
-                    try proposalBytes.withUnsafeBufferPointer { proposalBp -> PlatformWalletFFIResult in
-                        try withDecisionProposalCString(
-                            edit.title, field: "title", invalid: { PlatformWalletError.invalidParameter($0) }
-                        ) { titlePtr in
+            return try waitEvidence.walletCall({ waitResultOut in
+                try withExtendedLifetime((self, signer)) {
+                    try ownerBytes.withUnsafeBufferPointer { ownerBp -> PlatformWalletFFIResult in
+                        try proposalBytes.withUnsafeBufferPointer { proposalBp -> PlatformWalletFFIResult in
                             try withDecisionProposalCString(
-                                edit.description, field: "description",
-                                invalid: { PlatformWalletError.invalidParameter($0) }
-                            ) { descriptionPtr in
+                                edit.title, field: "title", invalid: { PlatformWalletError.invalidParameter($0) }
+                            ) { titlePtr in
                                 try withDecisionProposalCString(
-                                    url, field: "url", invalid: { PlatformWalletError.invalidParameter($0) }
-                                ) { urlPtr in
-                                    let ffiEdit = DecisionProposalEditFFI(
-                                        title: titlePtr,
-                                        description: descriptionPtr,
-                                        url: urlPtr,
-                                        remove_url: removeURL
-                                    )
-                                    return withUnsafePointer(to: ffiEdit) { editPtr in
-                                        platform_wallet_decision_proposal_edit(
-                                            handle,
-                                            ownerBp.baseAddress!,
-                                            proposalBp.baseAddress!,
-                                            editPtr,
-                                            signerHandle,
-                                            &documentJsonPtr
+                                    edit.description, field: "description",
+                                    invalid: { PlatformWalletError.invalidParameter($0) }
+                                ) { descriptionPtr in
+                                    try withDecisionProposalCString(
+                                        url, field: "url", invalid: { PlatformWalletError.invalidParameter($0) }
+                                    ) { urlPtr in
+                                        let ffiEdit = DecisionProposalEditFFI(
+                                            title: titlePtr,
+                                            description: descriptionPtr,
+                                            url: urlPtr,
+                                            remove_url: removeURL
                                         )
+                                        return withUnsafePointer(to: ffiEdit) { editPtr in
+                                            platform_wallet_decision_proposal_edit_with_wait_result(
+                                                handle,
+                                                ownerBp.baseAddress!,
+                                                proposalBp.baseAddress!,
+                                                editPtr,
+                                                signerHandle,
+                                                &documentJsonPtr,
+                                                waitResultOut
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
                     }
                 }
-            }
-
-            try result.check()
-            guard let jsonPtr = documentJsonPtr else {
-                throw PlatformWalletError.walletOperation(
-                    "decision_proposal_edit returned no canonical document JSON",
-                    payment: .handbackFailure
-                )
-            }
-            return String(cString: jsonPtr)
+            }, value: {
+                guard let jsonPtr = documentJsonPtr else {
+                    throw PlatformWalletError.walletOperation(
+                        "decision_proposal_edit returned no canonical document JSON",
+                        payment: .handbackFailure
+                    )
+                }
+                return String(cString: jsonPtr)
+            })
         }.value
     }
 }

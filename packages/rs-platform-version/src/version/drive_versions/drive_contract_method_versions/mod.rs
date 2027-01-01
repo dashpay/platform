@@ -16,6 +16,7 @@ pub struct DriveContractMethodVersions {
     pub get: DriveContractGetMethodVersions,
     pub moderation: DriveContractModerationMethodVersions,
     pub fee_pots: DriveContractFeePotMethodVersions,
+    pub fee_shares: DriveContractFeeShareMethodVersions,
 }
 
 /// Drive methods for contract moderation: the banlist and the suspension list a moderated
@@ -77,6 +78,51 @@ pub struct DriveContractFeePotMethodVersions {
     pub set_contract_last_fee_claim: FeatureVersion,
     pub prove_contract_fee_pots: FeatureVersion,
     pub add_estimation_costs_for_contract_fee_pot_update: FeatureVersion,
+}
+
+/// Drive methods for the fee shares a contract declares (`config.feeShares`): the tree under
+/// key `80` of the contract's other tree (`[64, id, 2]`) holding who holds how many shares, the
+/// offers and what the shareholders were paid out. `None` before protocol version 16, whose
+/// configs cannot declare fee shares, so nothing asks. `Some(0)` from 16, where a contract may
+/// declare them (the contract tables' `validate_fee_shares` is `Some(0)`).
+#[derive(Clone, Debug, Default)]
+pub struct DriveContractFeeShareMethodVersions {
+    /// Creates the fee shares tree of a contract with one holding per allocation of its
+    /// declaration
+    pub insert_contract_fee_shares: OptionalFeatureVersion,
+    /// Reads one identity's holding of a contract's fee shares
+    pub fetch_contract_fee_share_holding: OptionalFeatureVersion,
+    /// Reads what the shareholders of a contract were paid out of its owner fee pot
+    pub fetch_contract_fee_shares_paid_out: OptionalFeatureVersion,
+    pub add_estimation_costs_for_contract_fee_shares: OptionalFeatureVersion,
+    /// Reads the credits in one of a contract's fee pots without its last claim, which the
+    /// claim of a holding has no use for
+    pub fetch_contract_fee_pot_credits: OptionalFeatureVersion,
+    /// Writes one identity's holding of a contract's fee shares
+    pub set_contract_fee_share_holding: OptionalFeatureVersion,
+    /// Removes one identity's holding of a contract's fee shares
+    pub remove_contract_fee_share_holding: OptionalFeatureVersion,
+    /// Adds to what the shareholders of a contract were paid out of its owner fee pot
+    pub add_to_contract_fee_shares_paid_out: OptionalFeatureVersion,
+    /// Proves one identity's holding of a contract's fee shares, the owner fee pot and what the
+    /// shareholders were paid out of it, for the query
+    pub prove_contract_fee_share_holding_state: OptionalFeatureVersion,
+    /// Reads one page of the holders of a contract's fee shares, for the query
+    pub fetch_contract_fee_share_holders: OptionalFeatureVersion,
+    /// Proves one page of the holders of a contract's fee shares, for the query
+    pub prove_contract_fee_share_holders: OptionalFeatureVersion,
+    /// Reads one page of the open offers of a contract's fee shares for sale, for the query
+    pub fetch_contract_fee_share_offers: OptionalFeatureVersion,
+    /// Proves one page of the open offers of a contract's fee shares for sale, for the query
+    pub prove_contract_fee_share_offers: OptionalFeatureVersion,
+    /// Reads one identity's offer of a contract's fee shares for sale
+    pub fetch_contract_fee_share_offer: OptionalFeatureVersion,
+    /// Writes one identity's offer of a contract's fee shares for sale
+    pub set_contract_fee_share_offer: OptionalFeatureVersion,
+    /// Removes one identity's offer of a contract's fee shares for sale
+    pub remove_contract_fee_share_offer: OptionalFeatureVersion,
+    /// Describes the layers of a write to a contract's offers of fee shares for sale
+    pub add_estimation_costs_for_contract_fee_share_offers: OptionalFeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]

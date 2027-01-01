@@ -39,6 +39,7 @@
 //! multiplier is taken at its default.
 
 use crate::fee::archive_fee::{archive_fee, ArchiveBytes};
+use crate::fee::min_fee_with_user_fee_increase::fee_with_user_fee_increase;
 use crate::fee::Credits;
 use crate::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use crate::identity::IdentityPublicKey;
@@ -130,7 +131,7 @@ pub(crate) fn estimated_identity_create_fee<'a>(
         .saturating_mul(PROCESSING_CHARGES_PER_STORED_BYTE)
         .saturating_add(verification)
         .saturating_add(fixed_processing);
-    let fee = storage_fee.saturating_add(processing_with_user_fee_increase(
+    let fee = storage_fee.saturating_add(fee_with_user_fee_increase(
         processing_fee,
         user_fee_increase,
     ));
@@ -138,38 +139,4 @@ pub(crate) fn estimated_identity_create_fee<'a>(
     Ok(fee
         .saturating_add(fee.saturating_mul(ESTIMATE_MARGIN_PERCENT) / 100)
         .saturating_add(archive))
-}
-
-/// `processing_fee` raised by `user_fee_increase` percent, the way Drive raises the processing
-/// component of a fee before it checks that the payer can afford it
-/// (`FeeResult::apply_user_fee_increase`).
-fn processing_with_user_fee_increase(
-    processing_fee: Credits,
-    user_fee_increase: UserFeeIncrease,
-) -> Credits {
-    let additional = u128::from(processing_fee).saturating_mul(u128::from(user_fee_increase)) / 100;
-    processing_fee.saturating_add(Credits::try_from(additional).unwrap_or(Credits::MAX))
-}
-
-#[cfg(all(test, feature = "fee-distribution"))]
-mod tests {
-    use super::*;
-    use crate::fee::fee_result::FeeResult;
-
-    /// The processing component is raised exactly as Drive raises it, and saturates where it
-    /// does.
-    #[test]
-    fn should_raise_the_processing_component_as_drive_does() {
-        for processing_fee in [0, 1, 99, 3_976_780, u64::MAX / 3, u64::MAX] {
-            for user_fee_increase in [0, 1, 7, 100, 2_000, UserFeeIncrease::MAX] {
-                let mut drive = FeeResult::default_with_fees(0, processing_fee);
-                drive.apply_user_fee_increase(user_fee_increase);
-                assert_eq!(
-                    processing_with_user_fee_increase(processing_fee, user_fee_increase),
-                    drive.processing_fee,
-                    "{processing_fee} raised by {user_fee_increase}"
-                );
-            }
-        }
-    }
 }

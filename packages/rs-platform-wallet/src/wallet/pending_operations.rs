@@ -1,32 +1,48 @@
 //! The wallet's side of its pending operations: settling an earlier one
-//! before a new request is signed, and writing an address top-up's outcome
-//! to the wallet's state.
+//! before a new request is signed, sending a recorded one and waiting for
+//! its result, and writing an address top-up's outcome to the wallet's
+//! state.
 
 use std::collections::BTreeSet;
 
 use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
 use dash_sdk::error::StaleNodeError;
+use dash_sdk::platform::transition::put_settings::PutSettings;
 use dash_sdk::platform::{Fetch, FetchMany};
 use dash_sdk::query_types::{AddressInfo, AddressInfos, IdentityBalance};
+use dashcore::OutPoint;
 use dpp::address_funds::PlatformAddress;
+use dpp::consensus::ConsensusError;
 use dpp::fee::Credits;
-use dpp::prelude::Identifier;
+use dpp::identity::state_transition::OptionallyAssetLockProved;
+use dpp::prelude::{AssetLockProof, Identifier, UserFeeIncrease};
 use dpp::state_transition::identity_topup_from_addresses_transition::accessors::IdentityTopUpFromAddressesTransitionAccessorsV0;
+use dpp::state_transition::proof_result::StateTransitionProofGuarantee;
+use dpp::state_transition::split_form::RawStateTransition;
 use dpp::state_transition::{StateTransition, StateTransitionWitnessSigned};
+use dpp::version::PlatformVersion;
 use tokio::sync::RwLockReadGuard;
 
-use super::identity::network::{bind_to_submitted_nonces, proved_top_up};
+use super::identity::network::{
+    bind_to_submitted_nonces, proved_identity_and_addresses, result_unless_refused, unconfirmed,
+    SpendAnswer, WaitedResult,
+};
 use super::platform_wallet::PlatformWallet;
 use crate::broadcast_outcome::BroadcastDelivery;
 use crate::error::PlatformWalletError;
-use crate::outbox::kind::{AddressTopUp, ApplyError, Attribution, DurablyApplied, Evidence};
+use crate::outbox::admission::Admission;
+use crate::outbox::kind::{
+    AddressTopUp, ApplyError, Attribution, DurablyApplied, Evidence, OperationKind,
+};
 use crate::outbox::now;
 use crate::outbox::policy::{ResumePolicy, ResumeSchedule};
 use crate::outbox::record::{
-    Gate, IntentKey, LandedBy, OperationId, OperationState, PendingOperation,
+    Attempt, Gate, LandedBy, OperationId, OperationState, OperationSummary, PendingOperation,
 };
 use crate::outbox::resolve::{OutcomeSource, Resolution, ResolveError};
 use crate::outbox::store::OutboxStoreError;
+use crate::outbox::{FurtherAttemptError, Reservation, SendError, Sent, SentDelivery};
+use crate::write_evidence::split_wait;
 
 /// Where settling a pending operation left it.
 enum Settled {
@@ -39,10 +55,34 @@ enum Settled {
     Gone,
 }
 
+/// An operation that executed.
+#[derive(Debug)]
+pub(crate) struct LandedOperation {
+    pub(crate) id: OperationId,
+    /// Its kind, with what it was signed over.
+    pub(crate) kind: OperationKind,
+    /// The height it is shown at.
+    pub(crate) height: u64,
+}
+
+/// What this wallet signed over an asset lock before, in the operations the store still holds,
+/// closed ones included.
+#[derive(Debug, Default)]
+pub(crate) struct SignedOverLock {
+    /// The highest user fee increase, `None` when nothing that can be read was signed.
+    pub(crate) highest_fee_increase: Option<UserFeeIncrease>,
+    /// Whether a transition with an InstantSend proof, or one that cannot be read, has no proved
+    /// outcome: it may be the proof that nodes refuse.
+    pub(crate) may_need_a_chain_lock_proof: bool,
+}
+
 impl PlatformWallet {
     /// Settle, before a new request is signed, every operation of this
     /// wallet that was sent with an unknown outcome and that is the same
-    /// request (`intent`) or holds one of `gates`.
+    /// request (the one `admission` was given for) or holds one of `gates`.
+    /// The operations of the request that this call overlapped
+    /// ([`Admission::earlier`]) are settled with them, so that one closed
+    /// since this call began refuses it as well.
     ///
     /// Each is resolved from proved reads ([`Self::settle`]). One that is
     /// closed without having executed frees the request. One that executed
@@ -70,62 +110,310 @@ impl PlatformWallet {
     ///   another operation, and the gate is free once the record is closed;
     /// - the same request when the record was closed as unattributed before
     ///   this call (by the resume loop, or by another request that shared a
-    ///   gate with it): a closed record is not among the open ones read
-    ///   here.
+    ///   gate with it): a closed record is neither open nor overlapped.
     ///
     /// Nothing is signed or sent for the new request here. Called outside
     /// the lifecycle gate, which resolving takes itself.
-    pub(crate) async fn settle_earlier_operations(
-        &self,
-        intent: Option<&IntentKey>,
-        gates: &[Gate],
-    ) -> Result<(), PlatformWalletError> {
-        self.settle_earlier_operations_from(self.sdk(), intent, gates)
-            .await
-    }
-
-    /// [`Self::settle_earlier_operations`], reading outcomes from `source`:
-    /// a seam so a test can script the proved reads.
-    pub(crate) async fn settle_earlier_operations_from(
+    pub(crate) async fn settle_operations_before(
         &self,
         source: &impl OutcomeSource,
-        intent: Option<&IntentKey>,
+        admission: &Admission,
         gates: &[Gate],
     ) -> Result<(), PlatformWalletError> {
+        let overlapped = admission.earlier();
         let open = self
             .outbox()
             .open_operations(self.wallet_id())
             .map_err(store_error)?;
+        // Each with whether it is the same request.
+        let mut earlier: Vec<(OperationId, bool)> =
+            overlapped.iter().map(|id| (*id, true)).collect();
         for record in open {
-            let same_request = intent.is_some_and(|intent| *intent == record.intent_key);
-            if !same_request && !record.gates.iter().any(|gate| gates.contains(gate)) {
-                continue;
+            let same_request = *admission.intent_key() == record.intent_key;
+            if !overlapped.contains(&record.id)
+                && (same_request || record.gates.iter().any(|gate| gates.contains(gate)))
+            {
+                earlier.push((record.id, same_request));
             }
+        }
+        for (id, same_request) in earlier {
             match self
-                .settle(source, record.id, &ResumePolicy::DEFAULT, now())
+                .settle(source, id, &ResumePolicy::DEFAULT, now())
                 .await?
             {
                 Settled::Closed(OperationState::Landed { .. }) if same_request => {
                     return Err(PlatformWalletError::EarlierOperationExecuted {
-                        operation: record.id.to_string(),
+                        operation: id.to_string(),
                     });
                 }
                 // It may have executed, and its record is closed now: the caller is told
                 // once, and the same request made again is a new one.
                 Settled::Closed(OperationState::Unattributed { .. }) if same_request => {
                     return Err(PlatformWalletError::EarlierOperationUnattributed {
-                        operation: record.id.to_string(),
+                        operation: id.to_string(),
                     });
                 }
                 Settled::Closed(_) | Settled::Gone => {}
                 Settled::Open => {
                     return Err(PlatformWalletError::PendingOperationInProgress {
-                        operation: record.id.to_string(),
+                        operation: id.to_string(),
                     });
                 }
             }
         }
         Ok(self.outbox().ensure_gates_free(self.wallet_id(), gates)?)
+    }
+
+    /// Settle, before the asset lock at `out_point` is resumed, the operations of this wallet
+    /// that it paid for, and return the one that executed: the resume then has nothing left to
+    /// sign, whatever the lock's row says. `None` when none executed and none may still.
+    ///
+    /// Asked before anything else is asked of the lock. The outcome of an operation that executed
+    /// marks the row used, and a resume that read the row first would refuse a lock whose payment
+    /// went through. A closed operation is found too, for as long as the store keeps it, by the
+    /// lock its kind names.
+    ///
+    /// An operation still open refuses the resume
+    /// ([`PlatformWalletError::PendingOperationInProgress`]), and so does, once, one that this
+    /// call closes with nothing to show whether it executed
+    /// ([`PlatformWalletError::EarlierOperationUnattributed`]). One closed without having executed
+    /// does not. An open record this build cannot read is left to
+    /// [`Self::settle_operations_before`], which refuses by the lock's gate.
+    pub(crate) async fn settle_operations_of_lock(
+        &self,
+        source: &impl OutcomeSource,
+        out_point: &OutPoint,
+    ) -> Result<Option<LandedOperation>, PlatformWalletError> {
+        let mut refusal = None;
+        for (kind, summary) in self.operations_of_lock(out_point)? {
+            let state = if !summary.open {
+                summary.state
+            } else if !summary.readable {
+                None
+            } else {
+                let settled = self
+                    .settle(source, summary.id, &ResumePolicy::DEFAULT, now())
+                    .await?;
+                match settled {
+                    Settled::Closed(state) => {
+                        if matches!(state, OperationState::Unattributed { .. }) {
+                            refusal = Some(PlatformWalletError::EarlierOperationUnattributed {
+                                operation: summary.id.to_string(),
+                            });
+                        }
+                        Some(state)
+                    }
+                    Settled::Gone => None,
+                    // Open with its outcome known when that is not in the wallet's state yet.
+                    Settled::Open => {
+                        refusal = Some(PlatformWalletError::PendingOperationInProgress {
+                            operation: summary.id.to_string(),
+                        });
+                        let record = self.outbox().store().get(summary.id).map_err(store_error)?;
+                        record.map(|record| record.state)
+                    }
+                }
+            };
+            if let Some(OperationState::Landed { height, .. }) = state {
+                return Ok(Some(LandedOperation {
+                    id: summary.id,
+                    kind,
+                    height,
+                }));
+            }
+        }
+        refusal.map_or(Ok(None), Err)
+    }
+
+    /// The operations of this wallet that the asset lock at `out_point` pays for, open or closed,
+    /// oldest first, each with its kind.
+    fn operations_of_lock(
+        &self,
+        out_point: &OutPoint,
+    ) -> Result<Vec<(OperationKind, OperationSummary)>, PlatformWalletError> {
+        let listed = self
+            .outbox()
+            .summaries(self.wallet_id())
+            .map_err(store_error)?;
+        Ok(listed
+            .into_iter()
+            .filter_map(|summary| {
+                let kind = summary.kind.clone()?;
+                (kind.asset_lock_out_point() == Some(*out_point)).then_some((kind, summary))
+            })
+            .collect())
+    }
+
+    /// What this wallet signed over the asset lock at `out_point` before.
+    ///
+    /// A closed operation this build cannot read may have signed anything. That is no reason to
+    /// refuse the lock for as long as the store keeps the operation.
+    pub(crate) fn signed_over_lock(
+        &self,
+        out_point: &OutPoint,
+    ) -> Result<SignedOverLock, PlatformWalletError> {
+        let mut before = SignedOverLock::default();
+        for (_, summary) in self.operations_of_lock(out_point)? {
+            let record = match self.outbox().store().get(summary.id) {
+                Ok(Some(record)) => record,
+                Ok(None) => continue,
+                Err(OutboxStoreError::Unreadable(_)) if !summary.open => {
+                    before.may_need_a_chain_lock_proof = true;
+                    continue;
+                }
+                Err(error) => return Err(store_error(error)),
+            };
+            let has_a_proved_outcome = match record.state {
+                OperationState::Landed { .. }
+                | OperationState::FailedPaid { .. }
+                | OperationState::CannotLand { .. } => true,
+                OperationState::Recorded
+                | OperationState::Dispatched
+                | OperationState::AttemptFailedPaid { .. }
+                | OperationState::Abandoned
+                | OperationState::Unattributed { .. } => false,
+            };
+            for signed in record.attempts.iter().map(Attempt::transition) {
+                let is_chain_locked = signed.as_ref().is_some_and(|signed| {
+                    matches!(
+                        signed.optional_asset_lock_proof(),
+                        Some(AssetLockProof::Chain(_))
+                    )
+                });
+                before.may_need_a_chain_lock_proof |= !has_a_proved_outcome && !is_chain_locked;
+                before.highest_fee_increase = before
+                    .highest_fee_increase
+                    .max(signed.map(|signed| signed.user_fee_increase()));
+            }
+        }
+        Ok(before)
+    }
+
+    /// Send the signed transition `raw` of a recorded operation
+    /// ([`crate::outbox::Outbox::send_recorded`]) and wait for its result. `noun` is what a
+    /// message calls the operation, and `failure` the error an SDK error that proves nothing was
+    /// sent ends with.
+    ///
+    /// The transition's exact bytes are stored, and its record marked dispatched, before the
+    /// first dispatch; a store that cannot write either sends nothing, and nothing is sent for
+    /// a removed wallet. The send takes the wallet generation's lifecycle gate itself, so the
+    /// caller must not hold it.
+    ///
+    /// The operation is returned with what the network answered, which is not judged:
+    /// [`crate::outbox::Outbox::resolve`] alone closes the record. A node that refused the
+    /// transition is not waited on when its refusal is the reason the send ended
+    /// ([`result_unless_refused`]).
+    pub(crate) async fn send_recorded_and_wait(
+        &self,
+        reservation: Reservation,
+        raw: &RawStateTransition,
+        settings: Option<PutSettings>,
+        noun: &str,
+        failure: impl FnOnce(dash_sdk::Error) -> PlatformWalletError,
+        version: &PlatformVersion,
+    ) -> Result<(OperationId, SpendAnswer), PlatformWalletError> {
+        let operation = reservation.id();
+        let sent = self
+            .outbox()
+            .send_recorded(self.sdk(), self, reservation, raw, settings, version)
+            .await;
+        let (delivery, refusal) = match sent {
+            Ok(Sent {
+                id,
+                hash,
+                delivery,
+                refusal,
+            }) => {
+                if id != operation || hash != raw.id() {
+                    return Err(unconfirmed(dash_sdk::Error::Generic(format!(
+                        "the recorded {noun} does not match the submission"
+                    ))));
+                }
+                (delivery, refusal)
+            }
+            Err(SendError::NeverSent(error)) => return Err(failure(error).before_dispatch()),
+            Err(SendError::WalletRemoved) => {
+                return Err(PlatformWalletError::WalletRemovedBeforeSend(hex::encode(
+                    self.wallet_id(),
+                )))
+            }
+            Err(
+                error @ (SendError::NotReplayable | SendError::Store(_) | SendError::OtherWallet),
+            ) => {
+                return Err(
+                    PlatformWalletError::PendingOperationStore(error.to_string()).before_dispatch(),
+                )
+            }
+            // Nothing was sent, but the record stays and its bytes may be sent later: not a
+            // transition that never left the wallet, and no result to wait for now.
+            Err(error @ (SendError::NotWithdrawn { .. } | SendError::NotRetracted { .. })) => {
+                tracing::warn!(%operation, %error,
+                    "an unsent {noun} stays among the pending operations; it may be sent later");
+                return Err(unconfirmed(dash_sdk::Error::Generic(format!(
+                    "the {noun} stays pending: {error}"
+                ))));
+            }
+            Err(SendError::StoreAfterDispatch(error)) => (
+                SentDelivery::MaybeDelivered(dash_sdk::Error::Generic(error.to_string())),
+                None,
+            ),
+        };
+        let answer = self
+            .answer_to(operation, raw, settings, noun, delivery, refusal, version)
+            .await;
+        Ok((operation, answer))
+    }
+
+    /// Send `raw` as the next attempt of the dispatched `operation`
+    /// ([`crate::outbox::Outbox::send_further_attempt`]) and wait for its result, as
+    /// [`Self::send_recorded_and_wait`] does for a first one.
+    pub(crate) async fn send_further_and_wait(
+        &self,
+        operation: OperationId,
+        raw: &RawStateTransition,
+        settings: Option<PutSettings>,
+        noun: &str,
+        version: &PlatformVersion,
+    ) -> Result<SpendAnswer, FurtherAttemptError> {
+        let Sent {
+            delivery, refusal, ..
+        } = self
+            .outbox()
+            .send_further_attempt(self.sdk(), self, operation, raw, settings, version)
+            .await?;
+        Ok(self
+            .answer_to(operation, raw, settings, noun, delivery, refusal, version)
+            .await)
+    }
+
+    /// What the network answers to `raw`, an attempt of `operation` whose send ended with
+    /// `delivery` and `refusal` ([`result_unless_refused`]).
+    #[allow(clippy::too_many_arguments)]
+    async fn answer_to(
+        &self,
+        operation: OperationId,
+        raw: &RawStateTransition,
+        settings: Option<PutSettings>,
+        noun: &str,
+        delivery: SentDelivery,
+        refusal: Option<Box<ConsensusError>>,
+        version: &PlatformVersion,
+    ) -> SpendAnswer {
+        result_unless_refused(operation, noun, delivery, refusal, || async {
+            self.sdk()
+                .wait_for_raw_outcome_in_version(
+                    raw,
+                    StateTransitionProofGuarantee::AffectedState,
+                    settings,
+                    version,
+                )
+                .await
+                .map(|wait| {
+                    let (result, wait) = split_wait(wait);
+                    WaitedResult { result, wait }
+                })
+        })
+        .await
     }
 
     /// Look for the outcome of every operation of this wallet that was sent
@@ -223,12 +511,12 @@ impl PlatformWallet {
             Ok(Resolution::Closed(outcome)) => Ok(Settled::Closed(outcome)),
             Ok(Resolution::StillPossible) => {
                 // Judged by when its bytes were last sent, so before they are sent again.
-                let free_nonce = self.unadmitted_withdrawal_nonce(id, now);
+                let free_nonce = self.identity().unadmitted_nonce(id, now);
                 let sent = self
                     .outbox()
                     .rebroadcast_if_due(self.sdk(), self, id, policy, now)
                     .await;
-                // Given only now: a withdrawal a node admitted as its bytes were sent again
+                // Offered only now: an operation a node admitted as its bytes were sent again
                 // is expected to execute, and keeps its nonce.
                 let admitted = match &sent {
                     Ok(Some(BroadcastDelivery::Admitted)) => true,
@@ -242,7 +530,7 @@ impl PlatformWallet {
                     | Err(_) => false,
                 };
                 if let (Some(free), false) = (free_nonce, admitted) {
-                    self.give_nonce_to_next_transition(free);
+                    self.identity().offer_nonce_to_next_transition(free);
                 }
                 match sent {
                     // Whatever the node answered decides nothing.
@@ -313,7 +601,16 @@ impl PlatformWallet {
                     "a pending operation's outcome could not be read");
                 Ok(Settled::Open)
             }
-            Err(ResolveError::Handler(error)) => Err(*error),
+            Err(ResolveError::Handler(error)) => match *error {
+                error @ PlatformWalletError::PendingOperationStore(_) => Err(error),
+                // A read of the operation's effect that did not answer, after
+                // the read of its nonce did: the same as above.
+                error => {
+                    tracing::warn!(operation = %id, %error,
+                        "whether a pending operation executed could not be read");
+                    Ok(Settled::Open)
+                }
+            },
             Err(ResolveError::Store(error)) => Err(store_error(error)),
         }
     }
@@ -353,7 +650,7 @@ impl PlatformWallet {
     /// Close the pending operation of a top-up whose proof its sender
     /// holds, or leave it open, with its outcome recorded, when the outcome
     /// is not durably in the wallet's state: the next request that meets it
-    /// applies it again ([`Self::settle_earlier_operations`]).
+    /// applies it again ([`Self::settle_operations_before`]).
     ///
     /// A store that fails here leaves the record dispatched, which the same
     /// later request resolves from the network. Logged, never returned: the
@@ -393,15 +690,19 @@ impl PlatformWallet {
     ) -> Result<Attribution, PlatformWalletError> {
         match evidence {
             Evidence::WaitProof { result, metadata } => {
-                let bound = proved_top_up(top_up.identity_id, &top_up.submitted, result)
-                    .map_err(PlatformWalletError::from)
-                    .and_then(|(address_infos, balance)| {
-                        bind_to_submitted_nonces(
-                            &top_up.submitted,
-                            top_up.balance_before,
-                            (address_infos, balance, metadata.clone()),
-                        )
-                    });
+                let bound = proved_identity_and_addresses(
+                    top_up.identity_id,
+                    top_up.submitted.keys(),
+                    result,
+                )
+                .map_err(PlatformWalletError::from)
+                .and_then(|(address_infos, balance)| {
+                    bind_to_submitted_nonces(
+                        &top_up.submitted,
+                        top_up.balance_before,
+                        (address_infos, balance, metadata.clone()),
+                    )
+                });
                 Ok(match bound {
                     Ok(_) => Attribution::Landed {
                         height: metadata.height,
@@ -462,9 +763,12 @@ impl PlatformWallet {
     /// after a write that did not reach the disk.
     ///
     /// A top-up that executed has the identity's balance and the input
-    /// addresses read again, proved, and written as a confirmed one is.
-    /// Any other outcome changes nothing the wallet tracks from this
-    /// transition: an address sync shows what the addresses hold now.
+    /// addresses read again, proved, and written as a confirmed one is. So
+    /// has one whose outcome is not known, which may have executed: the user
+    /// is told to check the balance before topping up again, and must not be
+    /// shown the one from before. Any other outcome changes nothing the
+    /// wallet tracks from this transition: an address sync shows what the
+    /// addresses hold now.
     pub(crate) async fn apply_address_top_up_outcome(
         &self,
         top_up: &AddressTopUp,
@@ -472,13 +776,16 @@ impl PlatformWallet {
         lifecycle: &RwLockReadGuard<'_, ()>,
     ) -> Result<DurablyApplied, ApplyError> {
         match outcome {
-            OperationState::Landed { height, .. } => {
+            OperationState::Landed { height, .. }
+            | OperationState::Unattributed {
+                consumed_by_height: height,
+            } => {
                 let handler = |error: dash_sdk::Error| {
                     ApplyError::Handler(Box::new(PlatformWalletError::from(error)))
                 };
-                // A node behind the block the top-up landed in proves the state from before
-                // it, and writing that would close the record over stale rows. Asked again
-                // later.
+                // A node behind the block the top-up landed in, or that used its nonces up,
+                // proves the state from before it, and writing that would close the record
+                // over stale rows. Asked again later.
                 let at_or_past_landing = |metadata: &ResponseMetadata| {
                     if metadata.height < *height {
                         return Err(handler(dash_sdk::Error::StaleNode(
@@ -521,7 +828,6 @@ impl PlatformWallet {
             }
             OperationState::FailedPaid { .. }
             | OperationState::CannotLand { .. }
-            | OperationState::Unattributed { .. }
             | OperationState::Abandoned => Ok(DurablyApplied::nothing_to_store()),
             // Not outcomes: nothing to write, and nothing to close.
             OperationState::Recorded
@@ -566,6 +872,6 @@ pub(crate) fn signed_top_up_credits(
     credits.all(|other| other == Some(first)).then_some(first)
 }
 
-fn store_error(error: OutboxStoreError) -> PlatformWalletError {
+pub(crate) fn store_error(error: OutboxStoreError) -> PlatformWalletError {
     PlatformWalletError::PendingOperationStore(error.to_string())
 }

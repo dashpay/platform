@@ -23,22 +23,26 @@ use key_wallet::wallet::Wallet;
 use key_wallet::AddressInfo;
 use parking_lot::Mutex;
 use std::str::FromStr;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::types::{FFINetwork, Network};
 use platform_wallet::changeset::provider_key_account::{
     rebuild_provider_key_account, ProviderAccountRebuildError,
 };
-use platform_wallet::changeset::record_accounting;
 use platform_wallet::changeset::{
-    AccountAddressPoolEntry, AccountRegistrationEntry, ClientStartState, ClientWalletStartState,
-    ContactChangeSet, ListedCoreTxid, PersistenceCapabilities, PersistenceError,
-    PersistenceErrorKind, PlatformWalletChangeSet, PlatformWalletPersistence,
-    PrivateContactRequestsPosition, ProviderKeyAccountEntry, ProviderKeyExtendedPubKey,
-    UnaccountedHistory, WalletAccounting, PERSISTENCE_CAPABILITIES_VERSION,
+    order_unconfirmed_outgoing, AccountAddressPoolEntry, AccountRegistrationEntry, ChainTruncation,
+    ClientStartState, ClientWalletStartState, ContactChangeSet, ListedCoreTxid,
+    PersistenceCapabilities, PersistenceError, PersistenceErrorKind, PlatformWalletChangeSet,
+    PlatformWalletPersistence, PrivateContactRequestsPosition, ProviderKeyAccountEntry,
+    ProviderKeyExtendedPubKey, UnaccountedHistory, WalletAccounting,
+    PERSISTENCE_CAPABILITIES_VERSION,
 };
 use platform_wallet::manager::{restore_account_address_pools, AddressPoolRestoreStats};
 use platform_wallet::wallet::asset_lock::restored_record::held_output_details;
 use platform_wallet::wallet::core::stored_coin::{reconcile_with_parent, StoredParentState};
+use platform_wallet::wallet::core::stored_send::{
+    leave_out_transactions_that_cannot_confirm, StoredInputCoin,
+};
 use platform_wallet::wallet::platform_wallet::WalletId;
 #[cfg(feature = "shielded")]
 use platform_wallet::wallet::shielded::ShieldedActivityStatus;
@@ -53,6 +57,7 @@ use std::slice;
 use crate::asset_lock_persistence::{
     build_asset_lock_entries, decode_lock_recovery, outpoint_to_bytes, AssetLockEntryFFI,
 };
+use crate::chain_fork::{ChainForkPlannerFFI, ChainTruncationFFI};
 use crate::contact_persistence::{
     free_contact_requests_ffi, ContactIgnoredSenderFFI, ContactRequestFFI,
     ContactRequestRemovalFFI, PrivateContactRequestsPositionFFI, PrivateShieldedAddressFFI,
@@ -60,13 +65,16 @@ use crate::contact_persistence::{
 use crate::core_address_types::{AddressPoolTypeTagFFI, CoreAddressEntryFFI, KeyTypeTagFFI};
 use crate::core_wallet_types::{
     account_type_to_tags, build_account_balances_for_callback,
-    build_dashpay_backfill_covered_for_callback, build_outpoint_locks_for_callback,
-    build_sweep_batches_for_callback, build_utxo_credit_verdicts_for_callback,
-    free_wallet_changeset_ffi, AccountBalanceChangeFFI, CoreHistoryTransactionFFI,
-    DashPayBackfillCoveredContactFFI, OutPointFFI, OutpointLockFFI, SweepBatchFFI,
-    TransactionAccountingFFI, UtxoCreditVerdictFFI, WalletChangeSetFFI,
+    build_dashpay_backfill_covered_for_callback, build_instant_locks_for_callback,
+    build_outpoint_locks_for_callback, build_sweep_batches_for_callback,
+    build_utxo_credit_verdicts_for_callback, free_wallet_changeset_ffi, AccountBalanceChangeFFI,
+    CoreHistoryTransactionFFI, DashPayBackfillCoveredContactFFI, OutPointFFI, OutpointLockFFI,
+    SweepBatchFFI, TransactionAccountingFFI, UtxoCreditVerdictFFI, WalletChangeSetFFI,
 };
-use crate::dashpay_payment::{build_payment_persist_entries, DashpayPaymentPersistEntryFFI};
+use crate::dashpay_payment::{
+    build_payment_persist_entries, DashpayPaymentDirectionFFI, DashpayPaymentPersistEntryFFI,
+    DashpayPaymentStatusFFI,
+};
 use crate::dpns_name_state_persistence::{
     build_dpns_name_state_entries, free_dpns_name_state_entries, DpnsNameStateFFI,
     DpnsNameStateKeyFFI,
@@ -83,8 +91,9 @@ use crate::wallet_registration_persistence::AccountAddressPoolFFI;
 use crate::wallet_restore_types::{
     AccountSpecFFI, AccountTypeTagFFI, ContactProfileRestoreEntryFFI, IdentityKeyRestoreFFI,
     IdentityRestoreEntryFFI, LoadWalletListFreeFn, PaymentRestoreEntryFFI,
-    ProviderSpecialTxRestoreEntryFFI, StandardAccountTypeTagFFI, UnconfirmedOutgoingTxRecordFFI,
-    UnresolvedAssetLockTxRecordFFI, UtxoRestoreEntryFFI, WalletRestoreEntryFFI,
+    ProviderSpecialTxRestoreEntryFFI, StandardAccountTypeTagFFI, UnconfirmedInputCoinFFI,
+    UnconfirmedOutgoingTxRecordFFI, UnresolvedAssetLockTxRecordFFI, UtxoRestoreEntryFFI,
+    WalletRestoreEntryFFI,
 };
 use dashcore::OutPoint;
 use dpp::address_funds::PlatformAddress;
@@ -112,6 +121,8 @@ pub(crate) const TX_CONTEXT_RAW_IN_BLOCK: u32 = 2;
 pub(crate) const TX_CONTEXT_RAW_IN_CHAIN_LOCKED_BLOCK: u32 = 3;
 /// The InstantSend discriminant of the same encoding.
 pub(crate) const TX_CONTEXT_RAW_INSTANT_SEND: u32 = 1;
+/// The mempool discriminant of the same encoding.
+pub(crate) const TX_CONTEXT_RAW_MEMPOOL: u32 = 0;
 
 /// Byte budget for decoding a host-supplied account extended public key.
 ///
@@ -668,6 +679,58 @@ pub type LoadAssetLockPlatformAddressRecipientsFn = unsafe extern "C" fn(
     out_recipients_len: *mut usize,
 ) -> i32;
 
+/// Follow a chain fork: take the blocks above `truncation->height` out of
+/// what the host stores of `wallet_id`. The contract is the one of
+/// [`PlatformWalletPersistence::store_chain_truncation`]. The host
+///
+/// 1. reads its rows and passes them to
+///    [`platform_wallet_plan_chain_fork`](crate::chain_fork::platform_wallet_plan_chain_fork)
+///    with `planner`, exactly once,
+/// 2. writes the plan it gets back. A hold a sweep left goes when its winner
+///    is removed or its coin becomes unspent; other holds stay. Where wallets
+///    share a transaction's row, only this wallet's part goes, and
+///    [`platform_wallet_shared_transaction_keeps_block`](crate::chain_fork::platform_wallet_shared_transaction_keeps_block)
+///    says whether the row keeps its block for the others,
+/// 3. gives a DashPay payment it stores for a removed transaction the status
+///    of `platform_wallet_dashpay_payment_status_after_fork`,
+/// 4. lowers the stored sync heights to `truncation->height`, never raising
+///    one.
+///
+/// Rust takes what the host removed from the plan, so a host that returns 0
+/// without having asked for one fails the round.
+///
+/// The call is alone between its begin and end callbacks, so the round is the
+/// fork and nothing else. `truncation`, `planner` and the plan are valid until
+/// it returns.
+///
+/// A non-zero return rolls the round back.
+/// [`PLATFORM_WALLET_PERSIST_RC_TRANSIENT`] has the fork offered again every
+/// second, with every later wallet event waiting for it, so a host returns it
+/// only for a failure that can pass.
+pub type PersistChainTruncationFn = unsafe extern "C" fn(
+    context: *mut c_void,
+    wallet_id: *const u8,
+    truncation: *const ChainTruncationFFI,
+    planner: *mut ChainForkPlannerFFI,
+) -> i32;
+
+/// Carries the transactions whose InstantSend lock the round brings, as raw
+/// 32-byte txids. Fired inside the round's begin/end bracket, after
+/// `on_persist_wallet_changeset_fn`, so the rows of the round are there, and
+/// only when there is a lock.
+///
+/// A lock is a fact about the transaction beside its context: a mined one
+/// keeps its block. The host remembers it, because a locked transaction whose
+/// block a chain fork drops is mined again and stays
+/// ([`ReplacedTransactionFFI::has_instant_lock`](crate::chain_fork::ReplacedTransactionFFI::has_instant_lock)).
+/// A non-zero return fails the round.
+pub type PersistWalletChangesetInstantLocksFn = unsafe extern "C" fn(
+    context: *mut c_void,
+    wallet_id: *const u8,
+    txids: *const [u8; 32],
+    txids_count: usize,
+) -> i32;
+
 /// Carries a round's `P2pqkh` platform addresses (see
 /// [`P2pqkhAddressEntryFFI`]): newly derived addresses, new proven states,
 /// or both. The host keeps one row per `(wallet_id, account_index,
@@ -890,8 +953,8 @@ pub struct PersistenceCallbacksExtension {
             verdicts_count: usize,
         ) -> i32,
     >,
-    /// Additive sidecar: never change the stride of `IdentityEntryFFI` or
-    /// `IdentityRestoreEntryFFI`, which old hosts still allocate unchanged.
+    /// Additive sidecar: a host without it keeps working, its balances just
+    /// come back without their block time.
     pub on_persist_identity_balance_block_time_fn: Option<
         unsafe extern "C" fn(
             context: *mut c_void,
@@ -1214,6 +1277,31 @@ pub struct PersistenceCallbacksExtension {
             out_recipients_len: *mut usize,
         ) -> i32,
     >,
+    /// Follow a chain fork (see [`PersistChainTruncationFn`]). Appended under
+    /// the same version as every slot above. The host follows forks only with
+    /// the begin/end pair and a declared `ATOMIC_CHANGESETS`: without them, or
+    /// with a `struct_size` that stops before the slot, it is never called and
+    /// the host keeps the replaced blocks until a rescan.
+    pub on_persist_chain_truncation_fn: Option<
+        unsafe extern "C" fn(
+            context: *mut c_void,
+            wallet_id: *const u8,
+            truncation: *const ChainTruncationFFI,
+            planner: *mut ChainForkPlannerFFI,
+        ) -> i32,
+    >,
+    /// The round's InstantSend locks (see
+    /// [`PersistWalletChangesetInstantLocksFn`]). Appended under the same
+    /// version as every slot above. A host without it learns of a lock only
+    /// from an unconfirmed record.
+    pub on_persist_wallet_changeset_instant_locks_fn: Option<
+        unsafe extern "C" fn(
+            context: *mut c_void,
+            wallet_id: *const u8,
+            txids: *const [u8; 32],
+            txids_count: usize,
+        ) -> i32,
+    >,
 }
 
 impl Default for PersistenceCallbacksExtension {
@@ -1257,6 +1345,8 @@ impl Default for PersistenceCallbacksExtension {
             on_persist_core_history_accounted_fn: None,
             on_persist_asset_lock_platform_address_recipients_fn: None,
             on_load_asset_lock_platform_address_recipients_fn: None,
+            on_persist_chain_truncation_fn: None,
+            on_persist_wallet_changeset_instant_locks_fn: None,
         }
     }
 }
@@ -1303,6 +1393,8 @@ pub struct PersistenceExtensionCallbacks {
         Option<PersistAssetLockPlatformAddressRecipientsFn>,
     pub load_asset_lock_platform_address_recipients:
         Option<LoadAssetLockPlatformAddressRecipientsFn>,
+    pub persist_chain_truncation: Option<PersistChainTruncationFn>,
+    pub wallet_changeset_instant_locks: Option<PersistWalletChangesetInstantLocksFn>,
 }
 
 /// Return value by which a persistence callback reports a **retryable**
@@ -2286,6 +2378,12 @@ pub struct FFIPersister {
     load_core_history_for_accounting_callback: Option<LoadCoreHistoryForAccountingFn>,
     load_core_history_for_accounting_free_callback: Option<FreeCoreHistoryForAccountingFn>,
     persist_core_history_accounted_callback: Option<PersistCoreHistoryAccountedFn>,
+    /// Extension-negotiated fork slot. A host without it keeps replaced
+    /// blocks until a rescan.
+    persist_chain_truncation_callback: Option<PersistChainTruncationFn>,
+    /// Extension-negotiated InstantSend lock slot. A host without it does not
+    /// learn of the lock of a mined transaction.
+    wallet_changeset_instant_locks_callback: Option<PersistWalletChangesetInstantLocksFn>,
     /// Semantic capability declaration supplied separately from the callback
     /// vtable by the additive manager-create API. Keeping this out of
     /// `PersistenceCallbacks` preserves that established C struct's size.
@@ -2427,6 +2525,8 @@ impl FFIPersister {
             load_core_history_for_accounting_free_callback: extensions
                 .load_core_history_for_accounting_free,
             persist_core_history_accounted_callback: extensions.persist_core_history_accounted,
+            persist_chain_truncation_callback: extensions.persist_chain_truncation,
+            wallet_changeset_instant_locks_callback: extensions.wallet_changeset_instant_locks,
             declared_capabilities,
             round_lock: Mutex::new(RoundGuardState::default()),
         }
@@ -2449,6 +2549,74 @@ impl FFIPersister {
             }
             kind => kind,
         }
+    }
+
+    /// Run `write` as a round of its own, under `round_lock`: the begin
+    /// callback, `write`, and the end callback, which commits it or, when
+    /// `write` recorded a failure, rolls it back.
+    ///
+    /// `Ok` carries the outcome of the closed round, a failure included. `Err`
+    /// means `write` did not run: the host refused the round, or lacks the
+    /// begin/end pair without which nothing would make it one step. `action`
+    /// names the round in that error.
+    fn run_round(
+        &self,
+        wallet_id: &WalletId,
+        action: &str,
+        write: impl FnOnce(&mut RoundOutcome),
+    ) -> Result<RoundOutcome, PersistenceError> {
+        let (Some(begin), Some(end)) = (
+            self.callbacks.on_changeset_begin_fn,
+            self.callbacks.on_changeset_end_fn,
+        ) else {
+            return Err(PersistenceError::backend(format!(
+                "{action} needs the changeset begin/end pair to commit atomically; nothing was \
+                 written"
+            )));
+        };
+        let mut round = self.round_lock.lock();
+        round.begin_round()?;
+        let result = unsafe { begin(self.callbacks.context, wallet_id.as_ptr()) };
+        if result != 0 {
+            let _ = round.end_round();
+            return Err(persist_callback_error(
+                result,
+                format!(
+                    "changeset-begin callback returned error code {result}; {action} aborted \
+                     before any write"
+                ),
+            ));
+        }
+        let mut outcome = RoundOutcome::default();
+        write(&mut outcome);
+        let result = unsafe {
+            end(
+                self.callbacks.context,
+                wallet_id.as_ptr(),
+                outcome.is_success(),
+            )
+        };
+        if result != 0 {
+            // A failed commit applied nothing, so the host's classification
+            // stands. After a failed rollback nobody knows what is applied,
+            // which is never retryable.
+            if outcome.is_success() {
+                outcome.record(result);
+            } else {
+                outcome.record_fatal();
+            }
+        }
+        round.end_round()?;
+        Ok(outcome)
+    }
+
+    /// The fork slot, when the host follows a fork as one step: only with the
+    /// begin/end pair and a declared atomic round.
+    fn chain_truncation_callback(&self) -> Option<PersistChainTruncationFn> {
+        self.persist_chain_truncation_callback.filter(|_| {
+            self.persistence_capabilities()
+                .contains(PersistenceCapabilities::ATOMIC_CHANGESETS)
+        })
     }
 
     /// Hand every outpoint lock the host stored for `wallet_id` back to the
@@ -3211,67 +3379,29 @@ impl PlatformWalletPersistence for FFIPersister {
         ) else {
             return Ok(());
         };
-        // Rows and marker must commit as one unit; without the round pair
-        // nothing would make them, so nothing is written.
-        let (Some(begin), Some(end)) = (
-            self.callbacks.on_changeset_begin_fn,
-            self.callbacks.on_changeset_end_fn,
-        ) else {
-            return Err(PersistenceError::backend(
-                "the accounting backfill needs the changeset begin/end pair to commit \
-                 atomically; nothing was written",
-            ));
-        };
-        let mut round = self.round_lock.lock();
-        round.begin_round()?;
-        let result = unsafe { begin(self.callbacks.context, wallet_id.as_ptr()) };
-        if result != 0 {
-            let _ = round.end_round();
-            return Err(persist_callback_error(
-                result,
-                format!(
-                    "changeset-begin callback returned error code {result}; \
-                     accounting backfill aborted before any write"
-                ),
-            ));
-        }
-        let mut outcome = RoundOutcome::default();
-        if !rows.is_empty() {
-            let rows: Vec<TransactionAccountingFFI> =
-                rows.iter().map(TransactionAccountingFFI::from).collect();
-            let result = unsafe {
-                persist_rows(
-                    self.callbacks.context,
-                    wallet_id.as_ptr(),
-                    rows.as_ptr(),
-                    rows.len(),
-                )
-            };
-            if result != 0 {
-                outcome.record(result);
+        let outcome = self.run_round(&wallet_id, "the accounting backfill", |outcome| {
+            if !rows.is_empty() {
+                let rows: Vec<TransactionAccountingFFI> =
+                    rows.iter().map(TransactionAccountingFFI::from).collect();
+                let result = unsafe {
+                    persist_rows(
+                        self.callbacks.context,
+                        wallet_id.as_ptr(),
+                        rows.as_ptr(),
+                        rows.len(),
+                    )
+                };
+                if result != 0 {
+                    outcome.record(result);
+                }
             }
-        }
-        if complete && outcome.is_success() {
-            let result = unsafe { accounted(self.callbacks.context, wallet_id.as_ptr()) };
-            if result != 0 {
-                outcome.record(result);
+            if complete && outcome.is_success() {
+                let result = unsafe { accounted(self.callbacks.context, wallet_id.as_ptr()) };
+                if result != 0 {
+                    outcome.record(result);
+                }
             }
-        }
-        let result = unsafe {
-            end(
-                self.callbacks.context,
-                wallet_id.as_ptr(),
-                outcome.is_success(),
-            )
-        };
-        if result != 0 {
-            if outcome.is_success() {
-                outcome.record(result);
-            } else {
-                outcome.record_fatal();
-            }
-        }
-        round.end_round()?;
+        })?;
         match outcome.failure_kind() {
             Some(kind) => Err(PersistenceError::backend_with_kind(
                 self.reportable_round_kind(kind),
@@ -3386,69 +3516,83 @@ impl PlatformWalletPersistence for FFIPersister {
         out_point: OutPoint,
         identity: Identifier,
     ) -> Result<(), PersistenceError> {
-        let (Some(begin), Some(end), Some(persist_recipient)) = (
-            self.callbacks.on_changeset_begin_fn,
-            self.callbacks.on_changeset_end_fn,
-            self.tracked_masternodes_callbacks
-                .persist_asset_lock_identity_recipient,
-        ) else {
+        let Some(persist_recipient) = self
+            .tracked_masternodes_callbacks
+            .persist_asset_lock_identity_recipient
+        else {
             return Err(PersistenceError::backend_with_kind(
                 PersistenceErrorKind::Fatal,
-                "assigning an asset-lock identity recipient needs the changeset round \
-                 callbacks and the identity-recipient slot",
+                "assigning an asset-lock identity recipient needs the identity-recipient slot",
             ));
         };
-        let mut round = self.round_lock.lock();
-        round.begin_round()?;
-        let result = unsafe { begin(self.callbacks.context, wallet_id.as_ptr()) };
-        if result != 0 {
-            let _ = round.end_round();
-            return Err(persist_callback_error(
-                result,
-                format!(
-                    "changeset-begin callback returned error code {result}; the identity \
-                     recipient was not assigned"
-                ),
-            ));
-        }
-        let mut outcome = RoundOutcome::default();
         let out_point_bytes = outpoint_to_bytes(&out_point);
         let identity_bytes = identity.to_buffer();
-        let result = unsafe {
-            persist_recipient(
-                self.callbacks.context,
-                wallet_id.as_ptr(),
-                out_point_bytes.as_ptr(),
-                identity_bytes.as_ptr(),
-            )
-        };
-        if result != 0 {
-            outcome.record(result);
-        }
-        let result = unsafe {
-            end(
-                self.callbacks.context,
-                wallet_id.as_ptr(),
-                outcome.is_success(),
-            )
-        };
-        if result != 0 {
-            // A failed commit applied nothing; a failed rollback of a round
-            // whose only write was refused has nothing to undo, but its state
-            // is the host's to report, so it is never retryable.
-            if outcome.is_success() {
-                outcome.record(result);
-            } else {
-                outcome.record_fatal();
-            }
-        }
-        round.end_round()?;
+        let outcome = self.run_round(
+            &wallet_id,
+            "assigning an asset-lock identity recipient",
+            |outcome| {
+                let result = unsafe {
+                    persist_recipient(
+                        self.callbacks.context,
+                        wallet_id.as_ptr(),
+                        out_point_bytes.as_ptr(),
+                        identity_bytes.as_ptr(),
+                    )
+                };
+                if result != 0 {
+                    outcome.record(result);
+                }
+            },
+        )?;
         match outcome.failure_kind() {
             Some(kind) => Err(PersistenceError::backend_with_kind(
                 kind,
                 format!("the identity recipient at {out_point} was not assigned"),
             )),
             None => Ok(()),
+        }
+    }
+
+    /// A round of its own that carries the fork alone, so what the host stored
+    /// before it belongs to the replaced blocks and what it stores after it to
+    /// the new ones.
+    fn store_chain_truncation(
+        &self,
+        wallet_id: WalletId,
+        truncation: &ChainTruncation,
+    ) -> Result<Option<Vec<dashcore::Txid>>, PersistenceError> {
+        let Some(follow) = self.chain_truncation_callback() else {
+            return Ok(None);
+        };
+        let mut planner = ChainForkPlannerFFI::new(truncation);
+        let host_truncation = planner.truncation();
+        let planner_ptr = std::ptr::addr_of_mut!(planner);
+        let outcome = self.run_round(&wallet_id, "following a chain fork", |outcome| {
+            let result = unsafe {
+                follow(
+                    self.callbacks.context,
+                    wallet_id.as_ptr(),
+                    &host_truncation,
+                    planner_ptr,
+                )
+            };
+            if result != 0 {
+                outcome.record(result);
+            } else if unsafe { !(*planner_ptr).is_planned() } {
+                // Nobody knows what such a host removed, if anything.
+                tracing::error!("the host followed a chain fork without asking for a plan");
+                outcome.record_fatal();
+            }
+        })?;
+        match (outcome.failure_kind(), planner.into_plan()) {
+            (None, Some(plan)) => Ok(Some(plan.removed.into_iter().collect())),
+            (kind, _) => Err(PersistenceError::backend_with_kind(
+                kind.unwrap_or(PersistenceErrorKind::Fatal),
+                format!(
+                    "the host did not follow the chain fork at height {}",
+                    truncation.height
+                ),
+            )),
         }
     }
 
@@ -3892,6 +4036,29 @@ impl PlatformWalletPersistence for FFIPersister {
                 }
             }
 
+            // After the changeset callback, so the coins the round brings are
+            // there to be marked. A mined record does not show its lock.
+            if !core_cs.instant_locks_for_non_final_records.is_empty() {
+                if let Some(cb) = self.wallet_changeset_instant_locks_callback {
+                    let txids = build_instant_locks_for_callback(core_cs);
+                    let result = unsafe {
+                        cb(
+                            self.callbacks.context,
+                            wallet_id.as_ptr(),
+                            txids.as_ptr(),
+                            txids.len(),
+                        )
+                    };
+                    if result != 0 {
+                        tracing::error!(
+                            result,
+                            "the host did not store the round's InstantSend locks"
+                        );
+                        outcome.record(result);
+                    }
+                }
+            }
+
             // Per-wallet accounting rides its own size-negotiated slot: the
             // frozen `TransactionRecordFFI` stride cannot say "this record
             // carries no accounting", and this row can, by being absent.
@@ -3899,9 +4066,7 @@ impl PlatformWalletPersistence for FFIPersister {
             // the transaction rows these belong to.
             if let Some(cb) = self.persist_transaction_accounting_callback {
                 let rows: Vec<TransactionAccountingFFI> = core_cs
-                    .records
-                    .iter()
-                    .filter_map(record_accounting)
+                    .accounting()
                     .map(|row| TransactionAccountingFFI::from(&row))
                     .collect();
                 if !rows.is_empty() {
@@ -4120,7 +4285,12 @@ impl PlatformWalletPersistence for FFIPersister {
                 let mut upserts: Vec<IdentityEntryFFI> = id_cs
                     .identities
                     .values()
-                    .map(IdentityEntryFFI::from_entry)
+                    .map(|entry| {
+                        IdentityEntryFFI::from_entry_with_profiles(
+                            entry,
+                            changeset.dashpay_profiles.as_ref(),
+                        )
+                    })
                     .collect();
                 let removed: Vec<[u8; 32]> =
                     id_cs.removed.iter().map(|id| id.to_buffer()).collect();
@@ -6953,29 +7123,119 @@ impl Drop for LoadGuard {
     }
 }
 
-/// Decode the unconfirmed outgoing sends the host staged for replay.
+/// Decode the unconfirmed outgoing sends the host staged for replay, in replay order.
+fn decode_unconfirmed_outgoing(
+    entry: &WalletRestoreEntryFFI,
+) -> Vec<dashcore::blockdata::transaction::Transaction> {
+    // SAFETY: the host keeps the array valid for the callback window.
+    let recs = unsafe {
+        slice_from_raw(
+            entry.unconfirmed_outgoing_tx_records,
+            entry.unconfirmed_outgoing_tx_records_count,
+        )
+    };
+    let mut sends = decode_unconfirmed_records(entry, recs);
+    sends.sort_by_key(|(first_seen, _)| *first_seen);
+    order_unconfirmed_outgoing(sends.into_iter().map(|(_, tx)| tx).collect())
+}
+
+/// Decode what the host's store says about the wallet's unconfirmed
+/// transactions, have those that can never confirm left out of `state`, and
+/// log the counts.
+///
+/// Only the host's coin rows can show such a transaction: in the loaded wallet
+/// a coin another transaction took is missing, like one that never was the
+/// wallet's.
+fn leave_out_dead_transactions(entry: &WalletRestoreEntryFFI, state: &mut ClientWalletStartState) {
+    // SAFETY: the host keeps all three arrays valid for the callback window.
+    let (sends, related, coins) = unsafe {
+        (
+            slice_from_raw(
+                entry.unconfirmed_outgoing_tx_records,
+                entry.unconfirmed_outgoing_tx_records_count,
+            ),
+            slice_from_raw(
+                entry.unconfirmed_related_tx_records,
+                entry.unconfirmed_related_tx_records_count,
+            ),
+            slice_from_raw(
+                entry.unconfirmed_input_coins,
+                entry.unconfirmed_input_coins_count,
+            ),
+        )
+    };
+    let related: Vec<_> = decode_unconfirmed_records(entry, related)
+        .into_iter()
+        .map(|(_, tx)| tx)
+        .collect();
+    let coins: Vec<StoredInputCoin> = coins.iter().map(stored_input_coin).collect();
+    let first_seen = sends
+        .iter()
+        .map(|send| (dashcore::Txid::from_byte_array(send.txid), send.first_seen))
+        .collect();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |time| time.as_secs());
+
+    let offered = sends.len();
+    let unreadable = offered - state.unconfirmed_outgoing_txs.len();
+    let left_out =
+        leave_out_transactions_that_cannot_confirm(state, &related, &coins, &first_seen, now);
+    let cannot_confirm = left_out.cannot_confirm.len();
+    if offered == 0 && cannot_confirm == 0 {
+        return;
+    }
+    tracing::info!(
+        wallet_id = %hex::encode(entry.wallet_id),
+        offered,
+        unreadable,
+        left_off_cannot_confirm = left_out.sends,
+        left_off_too_old = left_out.too_old,
+        cannot_confirm,
+        coins_left_out = left_out.coins,
+        "load: unconfirmed sends"
+    );
+    // Also through `log`, because `tracing` does not reach logcat. The counts
+    // come with every read of the store, several in a session.
+    log::info!(
+        "load: unconfirmed sends offered={offered} unreadable={unreadable} \
+         left_off_cannot_confirm={} left_off_too_old={} cannot_confirm={cannot_confirm} \
+         coins_left_out={}",
+        left_out.sends,
+        left_out.too_old,
+        left_out.coins
+    );
+    tracing::debug!(?left_out, "load: what can never confirm, and why");
+}
+
+/// A host's row for a coin an unconfirmed transaction spends.
+fn stored_input_coin(row: &UnconfirmedInputCoinFFI) -> StoredInputCoin {
+    let (mut creating_txid, mut vout) = ([0; 32], [0; 4]);
+    creating_txid.copy_from_slice(&row.outpoint[..32]);
+    vout.copy_from_slice(&row.outpoint[32..]);
+    StoredInputCoin {
+        outpoint: OutPoint {
+            txid: dashcore::Txid::from_byte_array(creating_txid),
+            vout: u32::from_le_bytes(vout),
+        },
+        spender: dashcore::Txid::from_byte_array(row.spending_txid),
+        spender_state: stored_parent_state(row.spender_context, row.spender_block_height),
+    }
+}
+
+/// Decode the unconfirmed transactions the host staged, each with its
+/// `first_seen`.
 ///
 /// Fail-closed on identity: a record must decode AND hash to the txid of the
 /// row it was selected from. The replay applies each transaction through the
 /// ordinary state-update path, so bytes that do not belong to that row would
 /// move accounting for inputs and outputs unrelated to the send — a stale or
 /// partially-written `transactionData` must drop out rather than be applied.
-fn decode_unconfirmed_outgoing(
+fn decode_unconfirmed_records(
     entry: &WalletRestoreEntryFFI,
-) -> Vec<dashcore::blockdata::transaction::Transaction> {
+    recs: &[UnconfirmedOutgoingTxRecordFFI],
+) -> Vec<(u64, dashcore::blockdata::transaction::Transaction)> {
     use dashcore::consensus::Decodable;
-    let recs: &[UnconfirmedOutgoingTxRecordFFI] = if entry.unconfirmed_outgoing_tx_records.is_null()
-        || entry.unconfirmed_outgoing_tx_records_count == 0
-    {
-        &[]
-    } else {
-        unsafe {
-            slice::from_raw_parts(
-                entry.unconfirmed_outgoing_tx_records,
-                entry.unconfirmed_outgoing_tx_records_count,
-            )
-        }
-    };
     let mut decoded: Vec<(u64, dashcore::blockdata::transaction::Transaction)> =
         Vec::with_capacity(recs.len());
     let mut dropped_decode = 0usize;
@@ -6998,7 +7258,7 @@ fn decode_unconfirmed_outgoing(
                     wallet_id = %hex::encode(entry.wallet_id),
                     expected = %hex::encode(rec.txid),
                     decoded = %tx.txid(),
-                    "load: unconfirmed outgoing record does not hash to its row; dropped"
+                    "load: unconfirmed tx record does not hash to its row; dropped"
                 );
                 dropped_identity += 1;
             }
@@ -7010,48 +7270,10 @@ fn decode_unconfirmed_outgoing(
             wallet_id = %hex::encode(entry.wallet_id),
             dropped_decode,
             dropped_identity,
-            "load: unconfirmed outgoing tx records were dropped"
+            "load: unconfirmed tx records were dropped"
         );
     }
-    order_unconfirmed_outgoing(decoded)
-}
-
-/// Put a batch of unconfirmed outgoing sends into replay order.
-///
-/// `first_seen` establishes the baseline, but the host records it in whole
-/// seconds, so two sends a moment apart share one and their relative order is
-/// undefined. A dependency pass then moves any send that spends another send
-/// in the same batch behind it — replaying a child first leaves it with no
-/// input to spend, so it is discarded as irrelevant and that send's replay is
-/// silently lost.
-fn order_unconfirmed_outgoing(
-    mut decoded: Vec<(u64, dashcore::blockdata::transaction::Transaction)>,
-) -> Vec<dashcore::blockdata::transaction::Transaction> {
-    decoded.sort_by_key(|(first_seen, _)| *first_seen);
-
-    let in_batch: std::collections::HashSet<_> = decoded.iter().map(|(_, tx)| tx.txid()).collect();
-    let mut emitted: std::collections::HashSet<_> = std::collections::HashSet::new();
-    let mut ordered = Vec::with_capacity(decoded.len());
-    let mut queue: std::collections::VecDeque<_> = decoded.into_iter().collect();
-    // Bounded: a full lap with nothing emitted means the remainder depends on
-    // itself, which valid transactions cannot do. Emit in `first_seen` order
-    // rather than spin.
-    let mut passed_over = 0usize;
-    while let Some((first_seen, tx)) = queue.pop_front() {
-        let waits_on_batch_peer = tx.input.iter().any(|input| {
-            let parent = input.previous_output.txid;
-            in_batch.contains(&parent) && !emitted.contains(&parent)
-        });
-        if waits_on_batch_peer && passed_over <= queue.len() {
-            queue.push_back((first_seen, tx));
-            passed_over += 1;
-            continue;
-        }
-        emitted.insert(tx.txid());
-        ordered.push(tx);
-        passed_over = 0;
-    }
-    ordered
+    decoded
 }
 
 /// Map a provider-account rebuild failure to a load error naming the
@@ -7471,7 +7693,7 @@ fn build_wallet_start_state(
         // to what its transaction's row says.
         reconcile_with_parent(
             &mut utxo,
-            stored_parent_state(u),
+            stored_parent_state(u.parent_context, u.parent_block_height),
             wallet_info.metadata.last_processed_height,
         );
         // Route into the target funds-bearing account. Match on the
@@ -7595,6 +7817,10 @@ fn build_wallet_start_state(
     // when the InstantSend lock or block arrives, key-wallet re-emits
     // this record and the store takes those coins' new flags from it.
     // Without them the change would stay unconfirmed in the store.
+    //
+    // An unconfirmed record put back here has no spend behind it, so the
+    // lock's inputs still count as coins. The load replaces it with one
+    // that spends them (`replay_unsettled_lock_spends` in platform-wallet).
     let unresolved_recs: &[UnresolvedAssetLockTxRecordFFI] =
         if entry.unresolved_asset_lock_tx_records.is_null()
             || entry.unresolved_asset_lock_tx_records_count == 0
@@ -7771,21 +7997,11 @@ fn build_wallet_start_state(
     // together, so the replay happens at the async boundary in
     // `manager::load::load_from_persistor`. See
     // `ClientWalletStartState::unconfirmed_outgoing_txs`.
-    //
-    // Ordered so a parent send is replayed before a child that spends its
-    // change — a child applied first finds its input absent and is dropped
-    // as irrelevant, silently losing that send's replay.
-    //
-    // `first_seen` alone cannot express this: the host stores it in whole
-    // seconds, and two sends a moment apart share one. So the `first_seen`
-    // sort only establishes a stable starting order, and a dependency pass
-    // then moves any send that spends another send in the same batch behind
-    // it.
     let unconfirmed_outgoing_txs = decode_unconfirmed_outgoing(entry);
 
     let dashpay_backfill = decode_dashpay_backfill(entry);
 
-    let wallet_state = ClientWalletStartState {
+    let mut wallet_state = ClientWalletStartState {
         wallet,
         wallet_info,
         identity_manager,
@@ -7794,6 +8010,7 @@ fn build_wallet_start_state(
         dashpay_backfill,
         funding_issuance_floors,
     };
+    leave_out_dead_transactions(entry, &mut wallet_state);
 
     let platform_address_state = if per_account.is_empty()
         && entry.platform_sync_height == 0
@@ -8474,6 +8691,7 @@ fn build_wallet_identity_bucket(
         unsafe { restore_dashpay_payments(spec, &mut managed) };
         unsafe { restore_dashpay_ignored(spec, &mut managed) };
         unsafe { restore_contact_profiles(spec, &mut managed) };
+        unsafe { restore_own_profile(spec, &mut managed) };
         bucket.insert(spec.identity_index, managed);
     }
 
@@ -8544,7 +8762,7 @@ fn apply_ignored_rows(rows: &[[u8; 32]], managed: &mut ManagedIdentity) {
 /// Each row's `txid`/`memo` pointers must be null or point at valid
 /// NUL-terminated c-strings for the call's duration.
 unsafe fn apply_payment_rows(rows: &[PaymentRestoreEntryFFI], managed: &mut ManagedIdentity) {
-    use platform_wallet::wallet::identity::{PaymentDirection, PaymentEntry, PaymentStatus};
+    use platform_wallet::wallet::identity::PaymentEntry;
 
     for row in rows {
         if row.txid.is_null() {
@@ -8554,25 +8772,19 @@ unsafe fn apply_payment_rows(rows: &[PaymentRestoreEntryFFI], managed: &mut Mana
             Ok(s) => s.to_string(),
             Err(_) => continue,
         };
-        let direction = match row.direction_raw {
-            0 => PaymentDirection::Sent,
-            1 => PaymentDirection::Received,
-            other => {
-                tracing::warn!(
-                    direction = other,
-                    "skipping payment row with unknown direction"
-                );
-                continue;
-            }
+        let Some(direction) = DashpayPaymentDirectionFFI::from_raw(row.direction_raw) else {
+            tracing::warn!(
+                direction = row.direction_raw,
+                "skipping payment row with unknown direction"
+            );
+            continue;
         };
-        let status = match row.status_raw {
-            0 => PaymentStatus::Pending,
-            1 => PaymentStatus::Confirmed,
-            2 => PaymentStatus::Failed,
-            other => {
-                tracing::warn!(status = other, "skipping payment row with unknown status");
-                continue;
-            }
+        let Some(status) = DashpayPaymentStatusFFI::from_raw(row.status_raw) else {
+            tracing::warn!(
+                status = row.status_raw,
+                "skipping payment row with unknown status"
+            );
+            continue;
         };
         let memo = if row.memo.is_null() {
             None
@@ -8614,6 +8826,24 @@ unsafe fn restore_contact_profiles(spec: &IdentityRestoreEntryFFI, managed: &mut
     }
     let rows = slice::from_raw_parts(spec.contact_profiles, spec.contact_profiles_count);
     apply_contact_profile_rows(rows, managed);
+}
+
+/// Restore the profile the identity publishes itself from the row the host
+/// stored, so that the wallet knows it before the first DashPay sync. No row
+/// leaves it unknown.
+///
+/// The identity is built anew here, and a load skips a wallet that is already
+/// registered, so a profile a sync has read is never replaced.
+///
+/// # Safety
+///
+/// `spec.dashpay_profile` must be either null or point at a valid
+/// [`ContactProfileRestoreEntryFFI`] whose c-strings the host owns for the
+/// duration of the load callback.
+unsafe fn restore_own_profile(spec: &IdentityRestoreEntryFFI, managed: &mut ManagedIdentity) {
+    if let Some(row) = spec.dashpay_profile.as_ref() {
+        *managed.dashpay_profile_mut() = Some(profile_from_restore_row(row));
+    }
 }
 
 /// Copy a host-owned profile row into a [`DashPayProfile`].
@@ -9127,14 +9357,14 @@ fn is_legacy_removed_account_tag(type_tag: u8) -> bool {
         || type_tag == AccountTypeTagFFI::IdentityAuthenticationBls as u8
 }
 
-/// Read `len` bytes from a Swift-owned pointer as a `&[u8]`.
+/// Read `len` items from a host-owned pointer as a slice; empty for null.
 ///
 /// # Safety
 ///
-/// `ptr` must point to at least `len` valid bytes for the duration of
+/// `ptr` must point to at least `len` valid items for the duration of
 /// the callback. Caller holds the callback window open via
 /// `LoadGuard`.
-unsafe fn slice_from_raw<'a>(ptr: *const u8, len: usize) -> &'a [u8] {
+unsafe fn slice_from_raw<'a, T>(ptr: *const T, len: usize) -> &'a [T] {
     if ptr.is_null() || len == 0 {
         &[]
     } else {
@@ -9158,14 +9388,12 @@ impl UnresolvedRestoreStats {
     }
 }
 
-/// What the host's row for a restored coin's creating transaction says,
-/// decoded from the raw context the host copied.
-fn stored_parent_state(u: &UtxoRestoreEntryFFI) -> StoredParentState {
-    match u.parent_context {
+/// What the host's row for a transaction says, decoded from the raw context
+/// and block height the host copied.
+fn stored_parent_state(context: u32, height: u32) -> StoredParentState {
+    match context {
         TX_CONTEXT_RAW_IN_BLOCK | TX_CONTEXT_RAW_IN_CHAIN_LOCKED_BLOCK => {
-            StoredParentState::InBlock {
-                height: u.parent_block_height,
-            }
+            StoredParentState::InBlock { height }
         }
         TX_CONTEXT_RAW_INSTANT_SEND => StoredParentState::InstantLocked,
         // Mempool, no row, or a value this build does not know: no evidence.
@@ -9525,27 +9753,18 @@ mod tests {
         }
     }
 
-    mod unconfirmed_outgoing_order {
-        use super::super::order_unconfirmed_outgoing;
+    mod unconfirmed_outgoing {
+        use super::super::decode_unconfirmed_outgoing;
+        use crate::wallet_restore_types::{UnconfirmedOutgoingTxRecordFFI, WalletRestoreEntryFFI};
         use dashcore::blockdata::transaction::Transaction;
-        use dashcore::{OutPoint, ScriptBuf, TxIn, TxOut};
+        use dashcore::consensus::encode::serialize;
+        use dashcore::{ScriptBuf, TxIn, TxOut, Txid};
 
-        fn tx_spending(parents: &[(dashcore::Txid, u32)], value: u64) -> Transaction {
+        fn send(value: u64) -> Transaction {
             Transaction {
                 version: 2,
                 lock_time: 0,
-                input: parents
-                    .iter()
-                    .map(|(txid, vout)| TxIn {
-                        previous_output: OutPoint {
-                            txid: *txid,
-                            vout: *vout,
-                        },
-                        script_sig: ScriptBuf::new(),
-                        sequence: 0xffff_ffff,
-                        witness: Default::default(),
-                    })
-                    .collect(),
+                input: vec![TxIn::default()],
                 output: vec![TxOut {
                     value,
                     script_pubkey: ScriptBuf::new(),
@@ -9554,135 +9773,63 @@ mod tests {
             }
         }
 
-        fn root(value: u64) -> Transaction {
-            tx_spending(
-                &[(
-                    "0000000000000000000000000000000000000000000000000000000000000001"
-                        .parse()
-                        .expect("static txid"),
-                    0,
-                )],
-                value,
-            )
-        }
-
-        /// The host stores `first_seen` in whole seconds, so a parent and the
-        /// child spending its change can share one. Replaying the child first
-        /// leaves it with no input and it is dropped as irrelevant — that
-        /// send's replay is then silently lost, which is the whole failure
-        /// this ordering exists to prevent.
-        #[test]
-        fn a_child_sharing_its_parents_second_is_replayed_after_it() {
-            let parent = root(50_000);
-            let child = tx_spending(&[(parent.txid(), 0)], 40_000);
-
-            // Child offered first, identical timestamps: nothing but the
-            // dependency pass can separate them.
-            let ordered = order_unconfirmed_outgoing(vec![
-                (1_700_000_000, child.clone()),
-                (1_700_000_000, parent.clone()),
-            ]);
-
-            assert_eq!(
-                ordered.iter().map(|tx| tx.txid()).collect::<Vec<_>>(),
-                vec![parent.txid(), child.txid()],
-                "the parent must be replayed before the child that spends it"
-            );
-        }
-
-        /// A chain of three, offered fully reversed and all in one second.
-        #[test]
-        fn a_reversed_chain_is_restored_to_dependency_order() {
-            let a = root(90_000);
-            let b = tx_spending(&[(a.txid(), 0)], 80_000);
-            let c = tx_spending(&[(b.txid(), 0)], 70_000);
-
-            let ordered = order_unconfirmed_outgoing(vec![
-                (1_700_000_000, c.clone()),
-                (1_700_000_000, b.clone()),
-                (1_700_000_000, a.clone()),
-            ]);
-
-            assert_eq!(
-                ordered.iter().map(|tx| tx.txid()).collect::<Vec<_>>(),
-                vec![a.txid(), b.txid(), c.txid()]
-            );
-        }
-
-        /// A record whose bytes do not hash to the txid of the row it came
-        /// from is dropped, not replayed.
-        ///
-        /// The replay runs through the ordinary state-update path, so a stale
-        /// or partially-written `transactionData` would not merely be ignored
-        /// — it would move accounting for whatever inputs and outputs those
-        /// bytes happen to describe.
-        #[test]
-        fn a_record_that_does_not_hash_to_its_row_is_dropped() {
-            use crate::wallet_restore_types::{
-                UnconfirmedOutgoingTxRecordFFI, WalletRestoreEntryFFI,
-            };
-            use dashcore::consensus::encode::serialize;
-
-            let honest = root(50_000);
-            let impostor = root(60_000);
-
-            let mut honest_bytes = serialize(&honest);
-            let mut impostor_bytes = serialize(&impostor);
-            let honest_txid = *dashcore::hashes::Hash::as_byte_array(&honest.txid());
-            let impostor_txid = *dashcore::hashes::Hash::as_byte_array(&impostor.txid());
-
-            let records = [
-                UnconfirmedOutgoingTxRecordFFI {
-                    txid: honest_txid,
-                    tx_bytes: honest_bytes.as_mut_ptr(),
-                    tx_bytes_len: honest_bytes.len(),
-                    first_seen: 1_700_000_000,
-                },
-                // Same shape, but the bytes belong to a different transaction.
-                UnconfirmedOutgoingTxRecordFFI {
-                    txid: impostor_txid,
-                    tx_bytes: honest_bytes.as_mut_ptr(),
-                    tx_bytes_len: honest_bytes.len(),
-                    first_seen: 1_700_000_001,
-                },
-            ];
-
+        /// What the load makes of rows with this txid, body and `first_seen`.
+        fn decoded(rows: &[(Txid, &Transaction, u64)]) -> Vec<Txid> {
+            let mut bodies: Vec<_> = rows.iter().map(|(_, body, _)| serialize(*body)).collect();
+            let records: Vec<_> = rows
+                .iter()
+                .zip(&mut bodies)
+                .map(
+                    |((txid, _, first_seen), body)| UnconfirmedOutgoingTxRecordFFI {
+                        txid: *txid.as_byte_array(),
+                        tx_bytes: body.as_mut_ptr(),
+                        tx_bytes_len: body.len(),
+                        first_seen: *first_seen,
+                    },
+                )
+                .collect();
             let entry = WalletRestoreEntryFFI {
                 unconfirmed_outgoing_tx_records: records.as_ptr(),
                 unconfirmed_outgoing_tx_records_count: records.len(),
                 ..Default::default()
             };
-
-            let decoded = super::super::decode_unconfirmed_outgoing(&entry);
-
-            assert_eq!(
-                decoded.iter().map(|tx| tx.txid()).collect::<Vec<_>>(),
-                vec![honest.txid()],
-                "only the record whose bytes match its row may be replayed"
-            );
-            let _ = impostor_bytes.as_mut_ptr();
+            decode_unconfirmed_outgoing(&entry)
+                .iter()
+                .map(Transaction::txid)
+                .collect()
         }
 
-        /// Sends that do not depend on each other keep the order `first_seen`
-        /// gave them — the dependency pass must not reshuffle the baseline.
+        /// The replay runs through the ordinary state-update path, so the bytes of another
+        /// transaction would not merely be ignored: they would move accounting for whatever
+        /// inputs and outputs they describe.
         #[test]
-        fn independent_sends_keep_their_first_seen_order() {
-            let older = root(10_000);
-            let newer = root(20_000);
-
-            let ordered = order_unconfirmed_outgoing(vec![
-                (1_700_000_050, newer.clone()),
-                (1_700_000_000, older.clone()),
-            ]);
-
+        fn should_drop_a_record_that_does_not_hash_to_its_row() {
+            let (honest, impostor) = (send(50_000), send(60_000));
             assert_eq!(
-                ordered.iter().map(|tx| tx.txid()).collect::<Vec<_>>(),
-                vec![older.txid(), newer.txid()]
+                decoded(&[
+                    (honest.txid(), &honest, 1_700_000_000),
+                    (impostor.txid(), &honest, 1_700_000_001),
+                ]),
+                [honest.txid()]
+            );
+        }
+
+        #[test]
+        fn should_replay_independent_sends_in_first_seen_order() {
+            let (older, newer) = (send(10_000), send(20_000));
+            assert_eq!(
+                decoded(&[
+                    (newer.txid(), &newer, 1_700_000_050),
+                    (older.txid(), &older, 1_700_000_000),
+                ]),
+                [older.txid(), newer.txid()]
             );
         }
     }
 
     use super::*;
+    use crate::chain_fork::{platform_wallet_plan_chain_fork, ReplacedTransactionFFI};
+    use crate::error::PlatformWalletFFIResultCode;
 
     #[test]
     fn should_restore_identity_balance_watermark_without_changing_legacy_rows() {
@@ -13092,7 +13239,8 @@ mod tests {
     /// row per record that carries details. A detail-less record (an asset
     /// lock's funding record rebuilt at load and re-emitted when a chain
     /// lock promotes it) crosses as NO row, so the host keeps what it stored
-    /// instead of overwriting it with the placeholder 0. A host without the
+    /// instead of overwriting it with the placeholder 0. So does a record that
+    /// lacks an input of the wallet, whose amount is wrong. A host without the
     /// slot still succeeds.
     #[test]
     fn store_delivers_transaction_accounting_after_the_changeset_skipping_detailless_records() {
@@ -13169,9 +13317,17 @@ mod tests {
             Vec::new(),
             0,
         );
+        let mut lacking_input = received.clone();
+        lacking_input.transaction = spend_of(&[outside(5)], vec![pay(5_000, &foreign_address(2))]);
+        lacking_input.txid = lacking_input.transaction.txid();
         let round = || PlatformWalletChangeSet {
             core: Some(CoreChangeSet {
-                records: vec![received.clone(), restored_lock.clone()],
+                records: vec![
+                    received.clone(),
+                    restored_lock.clone(),
+                    lacking_input.clone(),
+                ],
+                records_lacking_inputs: [lacking_input.txid].into(),
                 ..Default::default()
             }),
             ..Default::default()
@@ -14001,6 +14157,387 @@ mod tests {
             .assign_asset_lock_identity_recipient([42; 32], out_point, identity)
             .is_err());
         assert!(bare.recipients.is_empty() && bare.ends.is_empty());
+    }
+
+    /// A host that follows forks, for the tests of the fork slot. It logs
+    /// every callback, and what the slot was handed.
+    #[derive(Default)]
+    struct ForkHost {
+        calls: Vec<&'static str>,
+        begin_rc: i32,
+        follow_rc: i32,
+        end_rc: i32,
+        /// The transactions it stores above the fork.
+        replaced: Vec<[u8; 32]>,
+        asks_for_no_plan: bool,
+        /// The height and restored coins of each fork.
+        seen: Vec<(u32, Vec<dashcore::OutPoint>)>,
+    }
+
+    impl ForkHost {
+        unsafe extern "C" fn begin(ctx: *mut c_void, _: *const u8) -> i32 {
+            let host = &mut *(ctx as *mut Self);
+            host.calls.push("begin");
+            host.begin_rc
+        }
+
+        unsafe extern "C" fn end(ctx: *mut c_void, _: *const u8, success: bool) -> i32 {
+            let host = &mut *(ctx as *mut Self);
+            host.calls
+                .push(if success { "commit" } else { "roll back" });
+            host.end_rc
+        }
+
+        unsafe extern "C" fn store(ctx: *mut c_void, _: *const u8) -> i32 {
+            (*(ctx as *mut Self)).calls.push("store");
+            0
+        }
+
+        unsafe extern "C" fn follow(
+            ctx: *mut c_void,
+            wallet_id: *const u8,
+            truncation: *const ChainTruncationFFI,
+            planner: *mut ChainForkPlannerFFI,
+        ) -> i32 {
+            let host = &mut *(ctx as *mut Self);
+            host.calls.push("follow");
+            assert_eq!(slice::from_raw_parts(wallet_id, 32), [42; 32]);
+            let truncation = &*truncation;
+            let restored = if truncation.restored_outpoints_count == 0 {
+                assert!(truncation.restored_outpoints.is_null());
+                Vec::new()
+            } else {
+                slice::from_raw_parts(
+                    truncation.restored_outpoints,
+                    truncation.restored_outpoints_count,
+                )
+                .iter()
+                .map(dashcore::OutPoint::from)
+                .collect()
+            };
+            host.seen.push((truncation.height, restored));
+            if host.asks_for_no_plan {
+                return host.follow_rc;
+            }
+            let replaced: Vec<ReplacedTransactionFFI> = host
+                .replaced
+                .iter()
+                .map(|txid| ReplacedTransactionFFI {
+                    txid: *txid,
+                    has_instant_lock: false,
+                    funds_locked_asset_lock: false,
+                })
+                .collect();
+            let mut plan = std::mem::MaybeUninit::uninit();
+            let planned = platform_wallet_plan_chain_fork(
+                planner,
+                replaced.as_ptr(),
+                replaced.len(),
+                std::ptr::null(),
+                0,
+                plan.as_mut_ptr(),
+            );
+            assert_eq!(planned.code, PlatformWalletFFIResultCode::Success);
+            host.follow_rc
+        }
+
+        fn callbacks(&mut self) -> PersistenceCallbacks {
+            PersistenceCallbacks {
+                context: std::ptr::from_mut(self).cast(),
+                on_changeset_begin_fn: Some(Self::begin),
+                on_changeset_end_fn: Some(Self::end),
+                on_store_fn: Some(Self::store),
+                ..Default::default()
+            }
+        }
+
+        fn persister(&mut self) -> FFIPersister {
+            FFIPersister::new_with_persistence_capabilities_and_extensions(
+                self.callbacks(),
+                PersistenceCapabilities::ATOMIC_CHANGESETS,
+                PersistenceExtensionCallbacks {
+                    persist_chain_truncation: Some(Self::follow),
+                    ..Default::default()
+                },
+            )
+        }
+    }
+
+    fn fork_txid(byte: u8) -> dashcore::Txid {
+        dashcore::Txid::from_byte_array([byte; 32])
+    }
+
+    #[test]
+    fn should_have_the_host_follow_a_fork_in_a_round_of_its_own() {
+        let truncation = ChainTruncation {
+            height: 1_234,
+            txids: vec![fork_txid(1), fork_txid(2)],
+            unconfirmed_txids: vec![fork_txid(3)],
+            restored_outpoints: vec![dashcore::OutPoint {
+                txid: fork_txid(4),
+                vout: 7,
+            }],
+        };
+        let mut host = ForkHost {
+            // One the wallet dropped, one it kept, and one it could not name.
+            replaced: vec![[1; 32], [3; 32], [9; 32]],
+            ..Default::default()
+        };
+        let persister = host.persister();
+
+        let removed = persister
+            .store_chain_truncation([42; 32], &truncation)
+            .expect("the host follows the fork");
+
+        // The host reports nothing itself, and the wallet's own list is in the
+        // answer whether or not the host stores it.
+        assert_eq!(
+            removed,
+            Some(vec![fork_txid(1), fork_txid(2), fork_txid(9)])
+        );
+        assert_eq!(host.seen, [(1_234, truncation.restored_outpoints)]);
+        assert_eq!(host.calls, ["begin", "follow", "commit"]);
+    }
+
+    /// Rust cannot know what such a host removed, so it must not take the fork
+    /// for followed.
+    #[test]
+    fn should_fail_the_round_of_a_host_that_asked_for_no_plan() {
+        let mut host = ForkHost {
+            asks_for_no_plan: true,
+            ..Default::default()
+        };
+        let persister = host.persister();
+
+        let error = persister
+            .store_chain_truncation([42; 32], &ChainTruncation::default())
+            .expect_err("no plan, no fork");
+
+        assert_eq!(error.kind(), Some(PersistenceErrorKind::Fatal));
+        assert_eq!(host.seen, [(0, Vec::new())]);
+        assert_eq!(host.calls, ["begin", "follow", "roll back"]);
+    }
+
+    /// A lock that comes after the block, or merged into one changeset with
+    /// it, shows in no record, so the host gets it beside the changeset.
+    #[test]
+    fn should_hand_the_host_the_lock_of_a_mined_transaction_after_its_coins() {
+        use dashcore::ephemerealdata::instant_lock::InstantLock;
+        use key_wallet::managed_account::transaction_record::{
+            TransactionDirection, TransactionRecord,
+        };
+        use key_wallet::transaction_checking::{BlockInfo, TransactionContext, TransactionType};
+        use platform_wallet::changeset::{CoreChangeSet, Merge};
+
+        #[derive(Default)]
+        struct Host {
+            calls: Vec<(&'static str, Vec<[u8; 32]>)>,
+            refuses_locks: bool,
+        }
+        unsafe extern "C" fn changeset(
+            ctx: *mut c_void,
+            _: *const u8,
+            _: *const WalletChangeSetFFI,
+        ) -> i32 {
+            (*(ctx as *mut Host)).calls.push(("changeset", Vec::new()));
+            0
+        }
+        unsafe extern "C" fn locks(
+            ctx: *mut c_void,
+            wallet_id: *const u8,
+            txids: *const [u8; 32],
+            count: usize,
+        ) -> i32 {
+            assert_eq!(slice::from_raw_parts(wallet_id, 32), [42; 32]);
+            let host = &mut *(ctx as *mut Host);
+            let txids = slice::from_raw_parts(txids, count).to_vec();
+            host.calls.push(("locks", txids));
+            i32::from(host.refuses_locks)
+        }
+
+        let transaction = synthetic_minimal_tx();
+        let txid = transaction.txid();
+        let mined = || CoreChangeSet {
+            records: vec![TransactionRecord::new(
+                transaction.clone(),
+                AccountType::Standard {
+                    index: ChildIndex::ZERO,
+                    standard_account_type: StandardAccountType::BIP44Account,
+                },
+                TransactionContext::InBlock(BlockInfo::new(
+                    5,
+                    dashcore::BlockHash::from_byte_array([8; 32]),
+                    0,
+                )),
+                TransactionType::Standard,
+                TransactionDirection::Incoming,
+                Vec::new(),
+                Vec::new(),
+                0,
+            )],
+            ..Default::default()
+        };
+        let locked = || CoreChangeSet {
+            instant_locks_for_non_final_records: [(txid, InstantLock::default())].into(),
+            ..Default::default()
+        };
+        let mut locked_then_mined = locked();
+        locked_then_mined.merge(mined());
+
+        let mut host = Host::default();
+        let persister = FFIPersister::new_with_persistence_capabilities_and_extensions(
+            PersistenceCallbacks {
+                context: std::ptr::addr_of_mut!(host).cast(),
+                on_persist_wallet_changeset_fn: Some(changeset),
+                ..Default::default()
+            },
+            PersistenceCapabilities::NONE,
+            PersistenceExtensionCallbacks {
+                wallet_changeset_instant_locks: Some(locks),
+                ..Default::default()
+            },
+        );
+        let store = |core| {
+            persister.store(
+                [42; 32],
+                PlatformWalletChangeSet {
+                    core: Some(core),
+                    ..Default::default()
+                },
+            )
+        };
+
+        store(mined()).expect("stored");
+        store(locked()).expect("stored");
+        store(locked_then_mined).expect("stored");
+        let raw = *txid.as_byte_array();
+        assert_eq!(
+            host.calls,
+            [
+                ("changeset", vec![]),
+                ("changeset", vec![]),
+                ("locks", vec![raw]),
+                ("changeset", vec![]),
+                ("locks", vec![raw]),
+            ]
+        );
+
+        host.refuses_locks = true;
+        store(locked()).expect_err("a lock the host did not store fails the round");
+    }
+
+    /// Without the slot, the round pair or the declared atomic round the host
+    /// cannot follow a fork as one step, and no callback runs.
+    #[test]
+    fn should_call_nothing_for_a_fork_when_the_host_cannot_follow_it() {
+        let with_slot = PersistenceExtensionCallbacks {
+            persist_chain_truncation: Some(ForkHost::follow),
+            ..Default::default()
+        };
+        let mut host = ForkHost::default();
+        let cases = [
+            (
+                "no slot",
+                host.callbacks(),
+                PersistenceCapabilities::ATOMIC_CHANGESETS,
+                PersistenceExtensionCallbacks::default(),
+            ),
+            (
+                "atomic rounds not declared",
+                host.callbacks(),
+                PersistenceCapabilities::NONE,
+                with_slot,
+            ),
+            (
+                "no begin callback",
+                PersistenceCallbacks {
+                    on_changeset_begin_fn: None,
+                    ..host.callbacks()
+                },
+                PersistenceCapabilities::ATOMIC_CHANGESETS,
+                with_slot,
+            ),
+            (
+                "no end callback",
+                PersistenceCallbacks {
+                    on_changeset_end_fn: None,
+                    ..host.callbacks()
+                },
+                PersistenceCapabilities::ATOMIC_CHANGESETS,
+                with_slot,
+            ),
+        ];
+        for (case, callbacks, declared, extensions) in cases {
+            let persister = FFIPersister::new_with_persistence_capabilities_and_extensions(
+                callbacks, declared, extensions,
+            );
+            let answer = persister.store_chain_truncation(
+                [42; 32],
+                &ChainTruncation {
+                    height: 5,
+                    txids: vec![fork_txid(1)],
+                    ..Default::default()
+                },
+            );
+            assert!(matches!(answer, Ok(None)), "{case}: {answer:?}");
+        }
+        assert!(host.calls.is_empty(), "{:?}", host.calls);
+    }
+
+    #[test]
+    fn should_report_a_fork_the_host_did_not_follow_with_the_hosts_own_classification() {
+        use PersistenceErrorKind::{Constraint, Fatal, Transient};
+        const TRANSIENT: i32 = PLATFORM_WALLET_PERSIST_RC_TRANSIENT;
+        const CONSTRAINT: i32 = PLATFORM_WALLET_PERSIST_RC_CONSTRAINT;
+
+        // Return codes of begin, the fork slot and end, the error they make,
+        // and the callbacks that ran.
+        let rolled_back: &[&str] = &["begin", "follow", "roll back"];
+        let committed: &[&str] = &["begin", "follow", "commit"];
+        let refused: &[&str] = &["begin"];
+        let cases = [
+            ((TRANSIENT, 0, 0), Transient, refused),
+            ((1, 0, 0), Fatal, refused),
+            ((0, TRANSIENT, 0), Transient, rolled_back),
+            ((0, CONSTRAINT, 0), Constraint, rolled_back),
+            ((0, 1, 0), Fatal, rolled_back),
+            // A rollback that failed leaves the round's state unknown.
+            ((0, TRANSIENT, TRANSIENT), Fatal, rolled_back),
+            ((0, 0, TRANSIENT), Transient, committed),
+            ((0, 0, CONSTRAINT), Constraint, committed),
+            ((0, 0, 1), Fatal, committed),
+        ];
+        for ((begin_rc, follow_rc, end_rc), kind, calls) in cases {
+            let case = format!("begin {begin_rc}, slot {follow_rc}, end {end_rc}");
+            let mut host = ForkHost {
+                begin_rc,
+                follow_rc,
+                end_rc,
+                replaced: vec![[9; 32]],
+                ..Default::default()
+            };
+            let persister = host.persister();
+            let truncation = ChainTruncation {
+                height: 5,
+                ..Default::default()
+            };
+
+            let error = persister
+                .store_chain_truncation([42; 32], &truncation)
+                .expect_err(&case);
+            assert_eq!(error.kind(), Some(kind), "{case}");
+            assert_eq!(host.calls, calls, "{case}");
+
+            // The refused round is closed: the same fork can be offered again.
+            (host.begin_rc, host.follow_rc, host.end_rc) = (0, 0, 0);
+            assert_eq!(
+                persister
+                    .store_chain_truncation([42; 32], &truncation)
+                    .expect(&case),
+                Some(vec![fork_txid(9)]),
+                "{case}"
+            );
+        }
     }
 
     #[test]
@@ -15512,6 +16049,26 @@ mod tests {
                 PersistenceCallbacksExtension,
                 on_load_asset_lock_platform_address_recipients_fn
             ) + std::mem::size_of::<Option<LoadAssetLockPlatformAddressRecipientsFn>>(),
+            std::mem::offset_of!(
+                PersistenceCallbacksExtension,
+                on_persist_chain_truncation_fn
+            )
+        );
+        assert_eq!(
+            std::mem::offset_of!(
+                PersistenceCallbacksExtension,
+                on_persist_chain_truncation_fn
+            ) + std::mem::size_of::<Option<PersistChainTruncationFn>>(),
+            std::mem::offset_of!(
+                PersistenceCallbacksExtension,
+                on_persist_wallet_changeset_instant_locks_fn
+            )
+        );
+        assert_eq!(
+            std::mem::offset_of!(
+                PersistenceCallbacksExtension,
+                on_persist_wallet_changeset_instant_locks_fn
+            ) + std::mem::size_of::<Option<PersistWalletChangesetInstantLocksFn>>(),
             std::mem::size_of::<PersistenceCallbacksExtension>()
         );
         assert_eq!(
@@ -16156,6 +16713,8 @@ mod tests {
 
     #[test]
     fn should_keep_stored_accounting_when_a_restored_lock_gains_finality() {
+        use platform_wallet::changeset::record_accounting;
+
         let rt = tokio::runtime::Runtime::new().expect("runtime");
         let (mut ctx, lock, change) =
             reloaded_after_unlocked_asset_lock(&rt, ChangeTo::FundingAccount);
@@ -17010,6 +17569,166 @@ mod tests {
         assert!(!above_this_wallet.is_confirmed);
     }
 
+    /// A dead send and one that is too old are not replayed, and neither their
+    /// coins nor those of a send built on one are in the restored wallet. The
+    /// host's coin rows decide that: a host that hands over none gets every
+    /// send and every coin.
+    #[test]
+    fn should_leave_dead_sends_and_their_coins_out_only_on_the_hosts_rows() {
+        let wallet = Wallet::from_seed(
+            Seed::new([0x42; 64]),
+            Network::Testnet,
+            key_wallet::wallet::initialization::WalletAccountCreationOptions::Default,
+        )
+        .expect("seeded wallet");
+        let bip44 = AccountType::Standard {
+            index: ChildIndex::ZERO,
+            standard_account_type: StandardAccountType::BIP44Account,
+        };
+        let xpub = wallet.accounts.standard_bip44_accounts[&ChildIndex::ZERO].account_xpub;
+        let xpub_bytes = bincode::encode_to_vec(xpub, config::standard()).expect("encode xpub");
+        let specs = [build_account_spec_ffi(&bip44, &xpub_bytes)];
+        let script = TestWalletContext::new_random()
+            .receive_address
+            .script_pubkey();
+
+        let funding = |byte: u8| OutPoint::new(Txid::from_byte_array([byte; 32]), 0);
+        let spending = |inputs: &[OutPoint]| dashcore::Transaction {
+            version: 2,
+            lock_time: 0,
+            input: inputs
+                .iter()
+                .map(|previous_output| dashcore::TxIn {
+                    previous_output: *previous_output,
+                    ..Default::default()
+                })
+                .collect(),
+            output: Vec::new(),
+            special_transaction_payload: None,
+        };
+        let newer = spending(&[funding(1)]);
+        let older = spending(&[funding(2)]);
+        let lost = spending(&[funding(3), funding(4)]);
+        // Not offered: its only coin is the winner's. An offered send is built on its change.
+        let related = spending(&[funding(5)]);
+        let child = spending(&[OutPoint::new(related.txid(), 0), funding(6)]);
+        // Its coin is its own, but no node keeps it any more.
+        let forgotten = spending(&[funding(8)]);
+        // As old, but its change is confirmed, so only its own row is behind.
+        let settled = spending(&[funding(10)]);
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("a clock after 1970")
+            .as_secs();
+        let transactions = [
+            &newer, &older, &lost, &child, &forgotten, &settled, &related,
+        ];
+        let mut bodies = transactions.map(serialize);
+        let records: Vec<_> = transactions
+            .iter()
+            .zip(&mut bodies)
+            .zip([now, 1, 2, 3, 4, 5, 0])
+            .map(|((tx, body), first_seen)| UnconfirmedOutgoingTxRecordFFI {
+                txid: *tx.txid().as_byte_array(),
+                tx_bytes: body.as_mut_ptr(),
+                tx_bytes_len: body.len(),
+                first_seen,
+            })
+            .collect();
+        let (offered, related_records) = records.split_at(6);
+        let claim = |coin, spending_txid, spender_context| UnconfirmedInputCoinFFI {
+            outpoint: outpoint_to_bytes(&coin),
+            spending_txid,
+            spender_context,
+            spender_block_height: 0,
+        };
+        let claims = [
+            claim(funding(1), *newer.txid().as_byte_array(), 0),
+            claim(funding(3), *lost.txid().as_byte_array(), 0),
+            claim(funding(4), [9; 32], TX_CONTEXT_RAW_IN_BLOCK),
+            claim(funding(5), [9; 32], TX_CONTEXT_RAW_IN_BLOCK),
+            claim(funding(8), *forgotten.txid().as_byte_array(), 0),
+            claim(funding(10), *settled.txid().as_byte_array(), 0),
+        ];
+
+        let coin = |(txid, vout): (Txid, u32), value_duffs, is_confirmed| UtxoRestoreEntryFFI {
+            type_tag: specs[0].type_tag,
+            standard_tag: specs[0].standard_tag,
+            account_index: specs[0].index,
+            registration_index: specs[0].registration_index,
+            key_class: specs[0].key_class,
+            user_identity_id: specs[0].user_identity_id,
+            friend_identity_id: specs[0].friend_identity_id,
+            prev_txid: *txid.as_byte_array(),
+            vout,
+            value_duffs,
+            script_pubkey: script.as_bytes().as_ptr(),
+            script_pubkey_len: script.len(),
+            height: if is_confirmed { 500 } else { 0 },
+            is_coinbase: false,
+            is_confirmed,
+            is_instantlocked: false,
+            is_locked: false,
+            parent_context: 0,
+            parent_block_height: 0,
+        };
+        let utxos = [
+            coin((funding(7).txid, 0), 1, true),
+            coin((newer.txid(), 0), 10, false),
+            coin((lost.txid(), 0), 100, false),
+            coin((related.txid(), 1), 1_000, false),
+            coin((child.txid(), 0), 10_000, false),
+            // Confirmed by its own row, so its transaction is not dead after all.
+            coin((lost.txid(), 1), 100_000, true),
+            coin((forgotten.txid(), 0), 1_000_000, false),
+            coin((settled.txid(), 0), 10_000_000, true),
+        ];
+        let mut entry = WalletRestoreEntryFFI {
+            wallet_id: wallet.wallet_id,
+            network: Network::Testnet.into(),
+            accounts: specs.as_ptr(),
+            accounts_count: specs.len(),
+            utxos: utxos.as_ptr(),
+            utxos_count: utxos.len(),
+            synced_height: 1_000,
+            last_processed_height: 1_000,
+            unconfirmed_outgoing_tx_records: offered.as_ptr(),
+            unconfirmed_outgoing_tx_records_count: offered.len(),
+            ..Default::default()
+        };
+        let restored = |entry: &WalletRestoreEntryFFI| {
+            let (state, _) = build_wallet_start_state(entry).expect("the wallet restores");
+            let balance = state.wallet_info.balance;
+            (
+                state.unconfirmed_outgoing_txs,
+                (balance.confirmed(), balance.unconfirmed()),
+            )
+        };
+        assert_eq!(
+            restored(&entry),
+            (
+                vec![
+                    older.clone(),
+                    lost,
+                    child,
+                    forgotten,
+                    settled.clone(),
+                    newer.clone()
+                ],
+                (10_100_001, 1_011_110)
+            )
+        );
+
+        entry.unconfirmed_related_tx_records = related_records.as_ptr();
+        entry.unconfirmed_related_tx_records_count = related_records.len();
+        entry.unconfirmed_input_coins = claims.as_ptr();
+        entry.unconfirmed_input_coins_count = claims.len();
+        assert_eq!(
+            restored(&entry),
+            (vec![older, settled, newer], (10_100_001, 10))
+        );
+    }
+
     /// The BLS xpub decoder is the only account-xpub graph with a
     /// length-prefixed field (the public key bytes). A host-supplied blob
     /// whose prefix claims a gigabyte must fail on the decode budget, before
@@ -17382,6 +18101,224 @@ mod tests {
             assert_eq!(restore(buffer, 34, true), None, "{address:?}");
             assert_eq!(restore(buffer, u8::MAX, true), None, "{address:?}");
         }
+    }
+
+    /// A host that keeps the own profile of one identity the way the SDKs do: it copies what the
+    /// identity callback hands it, deletes on a removal, and hands the row back at the load.
+    #[derive(Default)]
+    struct OwnProfileHost {
+        row: std::sync::Mutex<Option<StoredOwnProfile>>,
+        /// The restore structs of the running load, freed by the free callback.
+        frees: std::sync::atomic::AtomicUsize,
+    }
+
+    struct StoredOwnProfile {
+        row: ContactProfileRestoreEntryFFI,
+        /// Display name, bio, avatar URL and public message, which `row` points into.
+        _text: [Option<std::ffi::CString>; 4],
+    }
+    // SAFETY: the row's pointers are into the strings stored beside it.
+    unsafe impl Send for StoredOwnProfile {}
+
+    const OWN_PROFILE_WALLET: [u8; 32] = [42; 32];
+    const OWN_PROFILE_IDENTITY: [u8; 32] = [7; 32];
+
+    impl OwnProfileHost {
+        unsafe extern "C" fn persist(
+            ctx: *mut c_void,
+            _: *const u8,
+            upserts: *const IdentityEntryFFI,
+            upserts_count: usize,
+            _: *const [u8; 32],
+            _: usize,
+        ) -> i32 {
+            let host = &*(ctx as *const Self);
+            for e in slice::from_raw_parts(upserts, upserts_count) {
+                assert!(!(e.dashpay_profile_present && e.dashpay_profile_removed));
+                if e.dashpay_profile_removed {
+                    *host.row.lock().unwrap() = None;
+                }
+                if !e.dashpay_profile_present {
+                    continue;
+                }
+                let text = [
+                    e.dashpay_profile_display_name,
+                    e.dashpay_profile_bio,
+                    e.dashpay_profile_avatar_url,
+                    e.dashpay_profile_public_message,
+                ]
+                .map(|text| (!text.is_null()).then(|| CStr::from_ptr(text).to_owned()));
+                let pointer = |i: usize| text[i].as_ref().map_or(std::ptr::null(), |t| t.as_ptr());
+                let row = ContactProfileRestoreEntryFFI {
+                    contact_id: e.identity_id,
+                    display_name: pointer(0),
+                    bio: pointer(1),
+                    avatar_url: pointer(2),
+                    avatar_hash: e.dashpay_profile_avatar_hash,
+                    avatar_hash_present: e.dashpay_profile_avatar_hash_present,
+                    avatar_fingerprint: e.dashpay_profile_avatar_fingerprint,
+                    avatar_fingerprint_present: e.dashpay_profile_avatar_fingerprint_present,
+                    core_payment_address: e.dashpay_profile_core_payment_address,
+                    core_payment_address_present: e.dashpay_profile_core_payment_address_present,
+                    platform_payment_address: e.dashpay_profile_platform_payment_address,
+                    platform_payment_address_present: e
+                        .dashpay_profile_platform_payment_address_present,
+                    platform_payment_address_len: e.dashpay_profile_platform_payment_address_len,
+                    shielded_address: e.dashpay_profile_shielded_address,
+                    shielded_address_present: e.dashpay_profile_shielded_address_present,
+                    public_message: pointer(3),
+                    checked_at_ms: 0,
+                };
+                *host.row.lock().unwrap() = Some(StoredOwnProfile { row, _text: text });
+            }
+            0
+        }
+
+        unsafe extern "C" fn load(
+            ctx: *mut c_void,
+            entries: *mut *const WalletRestoreEntryFFI,
+            count: *mut usize,
+        ) -> i32 {
+            let host = &*(ctx as *const Self);
+            // Integers and raw pointers only, so all-zero is a valid row.
+            let mut identity: IdentityRestoreEntryFFI = std::mem::zeroed();
+            identity.identity_id = OWN_PROFILE_IDENTITY;
+            if let Some(stored) = host.row.lock().unwrap().as_ref() {
+                identity.dashpay_profile = &stored.row;
+            }
+            *entries = Box::into_raw(Box::new(WalletRestoreEntryFFI {
+                wallet_id: OWN_PROFILE_WALLET,
+                identities: Box::into_raw(Box::new(identity)),
+                identities_count: 1,
+                ..Default::default()
+            }));
+            *count = 1;
+            0
+        }
+
+        unsafe extern "C" fn free(
+            ctx: *mut c_void,
+            entries: *const WalletRestoreEntryFFI,
+            _: usize,
+        ) {
+            let row = Box::from_raw(entries.cast_mut());
+            drop(Box::from_raw(row.identities.cast_mut()));
+            (*(ctx as *const Self))
+                .frees
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+
+        fn persister(&self) -> FFIPersister {
+            FFIPersister::new(PersistenceCallbacks {
+                context: (self as *const Self).cast_mut().cast(),
+                on_persist_identities_fn: Some(Self::persist),
+                on_load_wallet_list_fn: Some(Self::load),
+                on_load_wallet_list_free_fn: Some(Self::free),
+                ..Default::default()
+            })
+        }
+
+        /// Store the identity with `profile`; `named` is what the round's `dashpay_profiles` says.
+        fn store(&self, profile: Option<&DashPayProfile>, named: bool) {
+            let id = Identifier::from(OWN_PROFILE_IDENTITY);
+            let mut managed = ManagedIdentity::new(
+                Identity::V0(IdentityV0 {
+                    id,
+                    ..Default::default()
+                }),
+                0,
+            );
+            managed.wallet_id = Some(OWN_PROFILE_WALLET);
+            *managed.dashpay_profile_mut() = profile.cloned();
+            let mut identities = platform_wallet::changeset::IdentityChangeSet::default();
+            identities.identities.insert(
+                id,
+                platform_wallet::changeset::IdentityEntry::from_managed(&managed),
+            );
+            self.persister()
+                .store(
+                    OWN_PROFILE_WALLET,
+                    PlatformWalletChangeSet {
+                        identities: Some(identities),
+                        dashpay_profiles: named.then(|| [(id, profile.cloned())].into()),
+                        ..Default::default()
+                    },
+                )
+                .expect("store the identity");
+        }
+
+        /// The own profile a wallet that starts now holds.
+        fn restored(&self) -> Option<DashPayProfile> {
+            let freed_before = self.frees.load(std::sync::atomic::Ordering::SeqCst);
+            let state = self.persister().load().expect("load the wallet");
+            assert_eq!(
+                self.frees.load(std::sync::atomic::Ordering::SeqCst),
+                freed_before + 1,
+                "the host gets its rows back once"
+            );
+            // Read after the host freed its rows: the wallet holds copies.
+            state.wallets[&OWN_PROFILE_WALLET]
+                .identity_manager
+                .wallet_identities[&OWN_PROFILE_WALLET][&0]
+                .dashpay()
+                .profile
+                .clone()
+        }
+    }
+
+    /// dashpay/platform#8274: a restarted wallet knows the profile its identity publishes, with
+    /// every field that was stored, before any sync.
+    #[test]
+    fn should_restore_the_own_profile_the_host_stored() {
+        let post_quantum = dpp::address_funds::PlatformAddress::P2pqkh([0x5A; 32]).to_bytes();
+        assert_eq!(post_quantum.len(), 33);
+        let full = DashPayProfile {
+            display_name: Some("Alice".into()),
+            bio: Some("bio".into()),
+            avatar_url: Some("https://example.com/a.png".into()),
+            avatar_hash: Some([0; 32]),
+            avatar_fingerprint: Some([0x22; 8]),
+            public_message: Some("gm".into()),
+            core_payment_address: Some(transparent_address(0x00, 0xC1).to_vec()),
+            platform_payment_address: Some(post_quantum),
+            shielded_address: Some(shielded_fixture().to_vec()),
+        };
+        let older_address = DashPayProfile {
+            platform_payment_address: Some(transparent_address(0x01, 0xD1).to_vec()),
+            ..full.clone()
+        };
+        let name_only = DashPayProfile {
+            display_name: Some("Alice".into()),
+            ..Default::default()
+        };
+        let host = OwnProfileHost::default();
+        for profile in [full, older_address, name_only] {
+            host.store(Some(&profile), true);
+            assert_eq!(host.restored(), Some(profile));
+        }
+    }
+
+    /// A profile that was never read is no removal: the host has no row, or keeps the one it has.
+    /// A removed one takes the row along, so it does not come back with the next start.
+    #[test]
+    fn should_restore_no_removed_own_profile_and_keep_one_a_snapshot_does_not_carry() {
+        let profile = DashPayProfile {
+            display_name: Some("Alice".into()),
+            ..Default::default()
+        };
+        let host = OwnProfileHost::default();
+        host.store(None, false);
+        assert_eq!(host.restored(), None, "never read");
+
+        host.store(Some(&profile), true);
+        host.store(None, false);
+        assert_eq!(host.restored(), Some(profile.clone()), "no update");
+
+        host.store(None, true);
+        assert_eq!(host.restored(), None, "removed");
+
+        host.store(Some(&profile), true);
+        assert_eq!(host.restored(), Some(profile), "published again");
     }
 
     /// Regression: ignored senders must be restored at load so a

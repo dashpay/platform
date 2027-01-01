@@ -149,6 +149,7 @@ impl Drive {
                 known_contracts_provider_fn,
                 Self::proof_carries_owner_balance(query_platform_version)?,
                 Self::proof_names_identity_keys(query_platform_version)?,
+                Self::proof_of_owner_pot_claim_covers_fee_shares(query_platform_version)?,
                 Self::proof_document_history_layout(query_platform_version)?,
                 Self::producer_registers_contracts_from_definitions(query_platform_version)?,
                 Self::producer_writes_in_the_owners_name(query_platform_version)?,
@@ -190,6 +191,7 @@ impl Drive {
                     known_contracts_provider_fn,
                     carries_owner_balance,
                     Self::proof_names_identity_keys(query_platform_version)?,
+                    Self::proof_of_owner_pot_claim_covers_fee_shares(query_platform_version)?,
                     Self::proof_document_history_layout(query_platform_version)?,
                     Self::producer_registers_contracts_from_definitions(query_platform_version)?,
                     // Every generation knows how the producer writes a replace, though this one
@@ -403,6 +405,31 @@ impl Drive {
     /// balance and revision where it changes them: generation 2 of `prove_state_transition`
     /// does, generations 0 and 1 prove every key the identity holds.
     pub(in crate::verify::state_transition) fn proof_names_identity_keys(
+        query_platform_version: &PlatformVersion,
+    ) -> Result<bool, Error> {
+        match query_platform_version
+            .drive
+            .methods
+            .prove
+            .prove_state_transition
+        {
+            0 | 1 => Ok(false),
+            2 => Ok(true),
+            version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
+                method: "prove_state_transition".to_string(),
+                known_versions: vec![0, 1, 2],
+                received: version,
+            })),
+        }
+    }
+
+    /// Whether a producer at `query_platform_version` proves the claim of a contract's owner
+    /// fee pot as one set of keys whatever the contract declares
+    /// (`Drive::contract_owner_pot_claim_queries`): generation 2 of `prove_state_transition`
+    /// does, the first one of a protocol version that can hold a contract with fee shares.
+    /// Generations 0 and 1 prove the pot, its last claim and the balances of the recipients
+    /// the contract names.
+    pub(in crate::verify::state_transition) fn proof_of_owner_pot_claim_covers_fee_shares(
         query_platform_version: &PlatformVersion,
     ) -> Result<bool, Error> {
         match query_platform_version

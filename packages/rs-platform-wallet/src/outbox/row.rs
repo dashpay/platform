@@ -1079,6 +1079,22 @@ impl MemoryRows {
         row.body = record.encode();
     }
 
+    /// Make the attempts of the stored row `id` ones of a protocol version
+    /// this build does not know: as a later build would have signed them. The
+    /// record is read, and its transitions are not.
+    pub(crate) fn set_unknown_protocol_version(&self, id: [u8; 16]) {
+        let mut rows = self.rows();
+        let row = rows
+            .iter_mut()
+            .find(|row| row.id == id)
+            .expect("the row is stored");
+        let mut record = RawRecord::decode(&row.body).expect("a body");
+        for attempt in &mut record.attempts {
+            attempt.protocol_version = u32::MAX;
+        }
+        row.body = record.encode();
+    }
+
     /// Change the stored body of the row `id` as damage would, leaving the
     /// row's plain fields as they are.
     pub(crate) fn damage_body(&self, id: [u8; 16], damage: impl FnOnce(&mut Vec<u8>)) {
@@ -1303,6 +1319,33 @@ mod body_tests {
         assert_eq!(operation.state, OperationState::Dispatched);
         assert_eq!(operation.intent_key, IntentKey::new("top-up"));
         assert_eq!(operation.attempts[0].dispatch, DispatchState::MaybeSent);
+    }
+
+    /// The last byte of the body is the delivery of its attempt. A build that does not know the
+    /// value there holds the record as one it cannot read, still open.
+    #[test]
+    fn should_read_every_delivery_a_version_3_body_can_hold() {
+        let read = |tag: u8| {
+            let mut body = version_3_body();
+            *body.last_mut().expect("a byte") = tag;
+            let record = RawRecord::decode(&body).expect("a version 3 body");
+            assert!(record.is_open());
+            assert_eq!(record.encode(), body);
+            record
+                .read()
+                .map(|operation| operation.attempts[0].dispatch)
+        };
+
+        for (tag, delivery) in [
+            (0, DispatchState::NotYet),
+            (1, DispatchState::MaybeSent),
+            (2, DispatchState::Admitted),
+            (3, DispatchState::Refused),
+        ] {
+            assert_eq!(read(tag), Some(delivery));
+            assert_eq!(delivery.tag(), tag);
+        }
+        assert_eq!(read(4), None);
     }
 
     /// The body's own version picks its decoder, not the version this build

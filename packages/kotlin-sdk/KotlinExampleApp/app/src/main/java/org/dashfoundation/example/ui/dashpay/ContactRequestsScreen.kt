@@ -31,7 +31,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -45,8 +44,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
 import org.dashfoundation.dashsdk.wallet.PlatformWalletManager
@@ -57,6 +54,7 @@ import org.dashfoundation.example.ui.components.SectionHeader
 import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
 import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Key
 import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Kind
+import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Place
 import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Request
 import org.dashfoundation.example.ui.shielded.rememberProverReady
 import org.dashfoundation.example.util.hexToBytes
@@ -75,9 +73,8 @@ import org.dashfoundation.example.util.toHex
  * shielded balance, so the user is asked first, unless the read before the
  * route found the request answered already: then the row just leaves. Every
  * reply runs in [ContactRequestCoordinator], past this screen: its row shows
- * that it runs, also when the screen is opened again, and how it ended. While
- * one that may have been sent holds the row, the user can have the wallet look
- * at it again ([HeldRequestRetryButton]).
+ * that it runs, also when the screen is opened again, and how it ended. Whether
+ * a row can be answered is the wallet's to say ([ContactRequestAnswers]).
  *
  * Deviation from Swift: the cross-screen optimistic *sent* overlay is dropped
  * (AddContact is a separate route here, not a child sharing a `@Binding`); a
@@ -134,33 +131,14 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
     // The contact (lower hex) whose request would be accepted with a reply paid from
     // the shielded balance, and how, while the user is asked.
     var acceptToConfirm by rememberSaveable { mutableStateOf<Pair<String, CollisionAccept>?>(null) }
+    // The contacts (lower hex) whose reply is to give them no shielded address.
+    var noShieldedAddressFor by rememberSaveable { mutableStateOf(emptySet<String>()) }
     // The first proof does not wait for the prover's key then.
     rememberProverReady(active = container.shieldedService.isAvailable && acceptToConfirm != null)
     var isRefreshing by remember { mutableStateOf(false) }
-    // Hex ids whose pair the wallet holds for a private request, as a send
-    // decides it, or for a public request awaiting its outcome
-    // (`contactRequestHolds`): the row stays pending or "being checked",
-    // without its buttons, until the wallet's read says the pair is free.
-    // Read from the wallet, not kept by this screen, so leaving and reopening it keeps the
-    // state. Re-read on composition and row changes, after an accept, on
-    // refresh and after each sync pass. A failed read keeps the last snapshot
-    // and leaves every row without its buttons until a read succeeds.
-    var walletPending by remember { mutableStateOf(PrivateRepliesPendingSnapshot()) }
-    // How many requests of this app had ended when it was read: a
-    // read from before one ended says nothing about it.
-    var walletReadAfter by remember { mutableIntStateOf(0) }
-    val holds = walletPending.during(requests.busyContacts(identityIdHex, walletReadAfter))
     // Whose requests came from this identity's contact code, as the wallet said last. It is
-    // asked again with every read of the holds below, and nothing else keeps it.
+    // asked again when a request or a sync of them ended, and nothing else keeps it.
     var fromCode by remember { mutableStateOf(emptySet<String>()) }
-    // Why the shielded store could not be opened, as last read with the
-    // pending state; null when it is open.
-    var shieldedStoreFailure by remember { mutableStateOf<String?>(null) }
-    var pendingReadVersion by remember { mutableStateOf(0) }
-    // The automatic refreshes made since the wallet's private payments were
-    // last read restored (`PrivatePaymentsRecovery.recheckDelayMs`).
-    var readinessRechecks by remember { mutableStateOf(0) }
-
     // Prune the optimistic-removal overlay against the backing query: keep a
     // hex only while its pair is STILL incoming-only, so an entry is dropped
     // exactly when Room reflects the action's own change (accept promotes the
@@ -174,13 +152,13 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
             group.any { !it.isOutgoing } && group.none { it.isOutgoing }
         }.toSet()
     }
-    // The rows a reply answered, or a first request that was found to have
-    // landed: they leave the list, as those of the overlay above, until Room
+    // The rows a reply answered, or a first request that was found to have been
+    // sent: they leave the list, as those of the overlay above, until Room
     // has the reply.
     val answeredIds = requests.ended
         .filter { (key, ended) ->
             val isAnswer = ended.request.kind == Kind.REPLY && ended.end.isDelivered
-            key.identityIdHex == identityIdHex && (isAnswer || ended.end == ContactRequestEnd.Landed)
+            key.identityIdHex == identityIdHex && (isAnswer || (ended.end as? ContactRequestEnd.Settled)?.isSent == true)
         }
         .keys.mapTo(mutableSetOf()) { it.contactIdHex }
 
@@ -236,7 +214,10 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
         )
     }
     // The line stands on this screen only.
-    ScreenLeftEffect(navController) { coordinator.toldDelivered(identityIdHex) }
+    ScreenLeftEffect(navController) {
+        coordinator.toldDelivered(identityIdHex)
+        coordinator.forgetSyncFailures(identityIdHex, Place.REQUESTS)
+    }
 
     val outgoingPending = remember(rows, profilesByHex, metaVersion, network) {
         rows.groupBy { it.contactIdentityId.toHex() }
@@ -253,59 +234,22 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
             .sortedByDescending { it.createdAtMillis }
     }
 
-    // On its own, as it can wait for the shielded store.
-    LaunchedEffect(wallet, rows, pendingReadVersion) { fromCode = requestsFromCode(wallet, idBytes) }
-    LaunchedEffect(wallet, rows, pendingReadVersion, requests.ends) {
-        val readAfter = requests.ends
-        val contactIds = rows.filter { !it.isOutgoing }.map { it.contactIdentityId }
-        // Recovery first: the readiness shown is read after the wallet was
-        // asked to retry a restoration its payments still wait for.
-        val refreshed = PrivatePaymentsRecovery.refresh(
-            lastReadiness = walletPending.readiness,
-            storeFailure = container.shieldedStoreFailure.value,
-            readReadiness = { privateContactReadiness(wallet, idBytes) },
-            configureAgain = { container.configureShieldedStoreAgain() },
-        )
-        shieldedStoreFailure = refreshed.storeFailure
-        val read = contactRequestHolds(
-            wallet = wallet,
-            ourIdentityId = idBytes,
-            contactIds = contactIds,
-        )
-        // A reply that may have been sent and is there now: its row goes, and the line above says so.
-        coordinator.settleLanded(identityIdHex) { sentThroughKeyExchange(manager, wallet, idBytes, it) }
-        coordinator.settleUnseen(idBytes, hasReadAll = false, wallet, manager)
-        walletPending = requests.markOutcomes(walletPending, identityIdHex, walletReadAfter)
-            .withReadiness(refreshed.read?.readiness, refreshed.read?.restoreFailure)
-            .recorded(read, contactIds.map { it.toHex() })
-        walletReadAfter = readAfter
-        // While the payments stay unrestored, refresh again after a pause, for
-        // as long as the screen is shown: a restoration the wallet deferred
-        // behind a busy store completes later and changes no key of this
-        // effect.
-        if (PrivatePaymentsRecovery.waitForRecheck(walletPending.readiness, readinessRechecks)) {
-            readinessRechecks++
-            pendingReadVersion++
-        } else if (walletPending.readiness?.privatePaymentsRestored == true) {
-            readinessRechecks = 0
-        }
-    }
-    // Binding the shielded account restores the wallet's private payments:
-    // read the readiness again then.
-    LaunchedEffect(container.shieldedService) {
-        container.shieldedService.isBound.collect { pendingReadVersion++ }
-    }
-    // A deferred restoration runs once the shielded scan holding the store
-    // ends: refresh then too, ahead of the timer.
-    LaunchedEffect(container.shieldedService) {
-        container.shieldedService.state
-            .map { it.isSyncing }
-            .distinctUntilChanged()
-            .collect { syncing -> if (!syncing) pendingReadVersion++ }
-    }
-    LaunchedEffect(manager) {
-        manager?.dashPaySyncIsSyncing?.collect { syncing -> if (!syncing) pendingReadVersion++ }
-    }
+    // How the wallet says that the requests of each incoming row stand, and of the contacts of
+    // whom a line says that one may be on its way.
+    val asked = (incomingPending.map { keyOf(it.contactId.toHex()) } + requests.unsettledKeys(setOf(identityIdHex)))
+        .distinct()
+    val answers = rememberContactRequestAnswers(asked, manager) { wallet }
+    fun stateOf(hex: String): IncomingRequestState = IncomingRequestState.of(
+        keyOf(hex),
+        requests,
+        answers.standing(keyOf(hex), requests),
+        isWorking = hex in inFlightIds || hex in checkingIds,
+        rowError = rowErrors[hex]
+            ?: STOPPED_WITH_SCREEN_MESSAGE.takeIf { hex in looks.stopped }
+            ?: readErrors[hex],
+    )
+    val syncs by ContactRequestSyncs.ended.collectAsStateWithLifecycle()
+    LaunchedEffect(wallet, rows, syncs, requests.ends) { fromCode = requestsFromCode(wallet, idBytes) }
 
     // Sends [request] with [run], as the user agreed to. It runs on when this
     // screen is left.
@@ -329,12 +273,13 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
     // first, unless [checked] says that it was read just now.
     fun reply(hex: String, accept: CollisionAccept, checked: Boolean = false) {
         val contactId = hex.hexToBytes()
+        val shieldedAddress = shieldedAddressChoice(leavesOut = hex in noShieldedAddressFor)
         submit(hex, Request(Kind.REPLY, nameInText(hex), accept.way)) { w, m ->
             if (checked) {
                 val route = ContactRequestRouteState.Loaded(accept.route)
-                replyToRequest(w, m, idBytes, contactId, accept) { route }
+                replyToRequest(w, m, idBytes, contactId, accept, shieldedAddress) { route }
             } else {
-                replyToRequest(w, m, idBytes, contactId, accept)
+                replyToRequest(w, m, idBytes, contactId, accept, shieldedAddress)
             }
         }
     }
@@ -377,18 +322,22 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
                     } else {
                         rowErrors = rowErrors + (hex to result.message)
                     }
-                is AcceptResult.AskFirst -> acceptToConfirm = hex to result.accept
+                is AcceptResult.AskFirst ->
+                    if (result.accept == CollisionAccept.ThroughKeyExchange && hex in noShieldedAddressFor) {
+                        rowErrors = rowErrors + (hex to SHIELDED_ADDRESS_ALWAYS_GIVEN_MESSAGE)
+                    } else {
+                        acceptToConfirm = hex to result.accept
+                    }
                 AcceptResult.Missing -> rowErrors = rowErrors + (hex to AcceptResult.Missing.message)
                 AcceptResult.AlreadyAnswered -> {
                     removedOverlayIds = removedOverlayIds + hex
                     kickDashPaySync(scope, m)
                 }
-                AcceptResult.Accepted -> if (publicGoesOut) {
+                is AcceptResult.Accepted -> if (publicGoesOut) {
                     looks.sends(look, hex)
                     reply(hex, CollisionAccept.PublicReply, checked = true)
                 }
             }
-            pendingReadVersion++
         }
     }
     // Rows that were being checked when the screen went: that ended with it, or, where
@@ -421,21 +370,30 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
             readErrors = emptyMap()
             coordinator.forgetFailedReads(identityIdHex)
         }
-        pendingReadVersion++
     }
 
+    // Runs every sync that can settle what the contacts [waiting] wait for.
+    fun settle(waiting: List<Key>) {
+        val row = identity ?: return
+        scope.launch { container.settleContactRequests(row, manager, waiting, Place.REQUESTS) }
+    }
+
+    // Reads the requests. While a row waits for one to be settled, this is the sync that its
+    // text asks for too.
     fun refresh() {
+        val row = identity ?: return
+        val waiting = incomingPending.map { it.contactId.toHex() }.filter { stateOf(it).sync != null }.map(::keyOf)
         scope.launch {
             isRefreshing = true
-            identity?.let { container.refreshContactRequests(it, manager) }
-            // Read now: the user may try again, and the wallet decides.
-            val read = identity?.let { container.contactRequestReads.state.value.of(ContactRequestReads.Key.of(it)) }
-            coordinator.settleAfterSync(
-                identityIdHex,
-                contactIds = incomingPending.map { it.contactId.toHex() },
-                hasReadAll = wallet != null && read == ContactRequestReadState.Complete,
-            ) { sentThroughKeyExchange(manager, wallet, idBytes, it) }
-            isRefreshing = false
+            try {
+                if (waiting.isEmpty()) {
+                    container.refreshContactRequests(row, manager)
+                } else {
+                    container.settleContactRequests(row, manager, waiting, Place.REQUESTS)
+                }
+            } finally {
+                isRefreshing = false
+            }
         }
     }
 
@@ -469,13 +427,6 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
                 if (notices.isNotEmpty()) {
                     item { ContactRequestNotices(notices, onDismiss = coordinator::told) }
                 }
-                val unseen = requests.unseenMessages(
-                    identityIdHex,
-                    except = incomingPending.mapTo(mutableSetOf()) { it.contactId.toHex() },
-                )
-                if (unseen.isNotEmpty()) {
-                    item { UnseenRequestNotes(unseen, isSyncing = isRefreshing, onSync = { refresh() }) }
-                }
                 contactRequestReadItems(
                     state = readState,
                     isListEmpty = isListEmpty,
@@ -492,50 +443,19 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
                         item { SectionHeader("Incoming (${incomingPending.size})") }
                         items(incomingPending, key = { "in:${it.contactId.toHex()}" }) { row ->
                             val hex = row.contactId.toHex()
-                            val isInFlight = hex in inFlightIds || hex in checkingIds
-                            // An incoming row has no request of ours yet, so
-                            // what is held is never a rotation.
-                            val offers = requests.offers(keyOf(hex), holds, sentThroughKeyExchange = false)
-                            val ended = requests.ended[keyOf(hex)]
                             IncomingRequestRow(
                                 item = row,
                                 isFromCode = hex in fromCode,
-                                // No Accept beside a text that an earlier one may be on its way.
-                                isInFlight = isInFlight || !offers.submit,
-                                runningMessage = requests.running[keyOf(hex)]?.runningMessage,
-                                errorMessage = ContactRequestSubmissionOutcome.rowMessage(
-                                    pending = holds.isPending(hex),
-                                    awaitingOutcome = holds.isAwaitingOutcome(hex),
-                                    restoring = holds.isRestoringPrivatePayments,
-                                    restoreFailure = holds.restoreFailure,
-                                    shieldedStoreFailure = shieldedStoreFailure,
-                                    unavailable = holds.isUnavailable(hex),
-                                    keyExchangePending = holds.isKeyExchangePending(hex),
-                                    error = rowErrors[hex]
-                                        ?: STOPPED_WITH_SCREEN_MESSAGE.takeIf { hex in looks.stopped }
-                                        ?: requests.unsettledMessage(keyOf(hex), holds, sentThroughKeyExchange = false)
-                                        ?: readErrors[hex]
-                                        ?: requests.stillToSay(keyOf(hex), holds, sentThroughKeyExchange = false) {
-                                            it.messageBesideHolds(hex, holds)
-                                        },
-                                ),
+                                state = stateOf(hex),
+                                isSyncing = readState == ContactRequestReadState.Reading,
+                                noShieldedAddress = hex in noShieldedAddressFor,
+                                onNoShieldedAddressChange = { isOn ->
+                                    noShieldedAddressFor =
+                                        if (isOn) noShieldedAddressFor + hex else noShieldedAddressFor - hex
+                                },
+                                onSync = { settle(listOf(keyOf(hex))) },
                                 onAccept = { accept(row.contactId) },
                                 onIgnore = { ignore(row.contactId) },
-                                // Shown beside the row's pending text, which
-                                // alone would not say that the wallet was asked.
-                                retryAnswer = ended?.takeIf { it.request.isRetry }?.messageBesideHolds(hex, holds),
-                                // The same request, which need not be an
-                                // accept: the wallet decides whether anything is
-                                // sent, as the user was told.
-                                onRetryHeld = requests.retryOf(keyOf(hex))
-                                    ?.takeIf { offers.retry && !isInFlight }
-                                    ?.let { request ->
-                                        {
-                                            submit(hex, request) { w, m ->
-                                                sendThroughKeyExchange(w, m, idBytes, row.contactId, request)
-                                            }
-                                        }
-                                    },
                             )
                         }
                     }
@@ -551,10 +471,12 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
     }
 
     acceptToConfirm?.let { (contactId, accept) ->
+        val now = answers.standing(keyOf(contactId), requests)
         PaidAcceptDialog(
             contactName = nameInText(contactId),
             // It can come back with the screen before the wallet is loaded.
-            canAccept = wallet != null && manager != null,
+            canAccept = wallet != null && manager != null && now.offersSubmission &&
+                keyOf(contactId) !in requests.running,
             onAccept = {
                 acceptToConfirm = null
                 reply(contactId, accept)
@@ -613,16 +535,16 @@ internal fun IncomingRequestRow(
     item: RequestRowItem,
     /** It came from this identity's contact code, as the wallet says. */
     isFromCode: Boolean,
-    isInFlight: Boolean,
-    /** That a reply to the contact runs, null when none does. */
-    runningMessage: String?,
-    errorMessage: String?,
+    state: IncomingRequestState,
+    /** A read of the requests runs, the sync that the row's text asks for included. */
+    isSyncing: Boolean,
+    /** The reply is to give them no shielded address. */
+    noShieldedAddress: Boolean,
+    onNoShieldedAddressChange: (Boolean) -> Unit,
+    /** Runs the sync that the row's text asks for. */
+    onSync: () -> Unit,
     onAccept: () -> Unit,
     onIgnore: () -> Unit,
-    /** What the wallet answered when it was last asked again, while it still holds the contact. */
-    retryAnswer: String?,
-    /** Asks the wallet again about a held reply; null when there is none to ask about. */
-    onRetryHeld: (() -> Unit)?,
 ) {
     Column(
         modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
@@ -651,14 +573,20 @@ internal fun IncomingRequestRow(
                 )
             }
         }
-        if (isInFlight) {
+        if (state.isBusy) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
                 CircularProgressIndicator(
                     modifier = Modifier.size(20.dp).testTag("dashpay.request.busy"),
                     strokeWidth = 2.dp,
                 )
             }
-        } else {
+        }
+        if (state.offersAnswer) {
+            NoShieldedAddressCheckbox(
+                checked = noShieldedAddress,
+                testTag = "dashpay.request.noShieldedAddress",
+                onChange = onNoShieldedAddressChange,
+            )
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Button(onClick = onAccept, modifier = Modifier.testTag("dashpay.request.accept")) {
                     Text("Accept")
@@ -671,33 +599,23 @@ internal fun IncomingRequestRow(
                 }
             }
         }
-        if (runningMessage != null) {
+        state.running?.let {
             Text(
-                runningMessage,
+                it,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.testTag("dashpay.request.running"),
             )
         }
-        if (errorMessage != null) {
+        state.message?.let {
             Text(
-                errorMessage,
+                it,
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error,
+                color = if (state.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.testTag("dashpay.request.message"),
             )
         }
-        if (onRetryHeld != null) {
-            if (retryAnswer != null && retryAnswer != errorMessage) {
-                Text(
-                    retryAnswer,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.testTag("dashpay.request.retryAnswer"),
-                )
-            }
-            HeldRequestRetryButton(testTag = "dashpay.request.retryHeld", onConfirm = onRetryHeld)
-        }
+        state.sync?.let { ContactRequestSyncButton(it, "dashpay.request", isSyncing, onSync) }
     }
 }
 

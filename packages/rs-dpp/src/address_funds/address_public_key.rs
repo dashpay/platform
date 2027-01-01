@@ -221,6 +221,13 @@ impl TryFrom<UncheckedAddressPublicKey> for AddressPublicKey {
 }
 
 impl AddressPublicKey {
+    /// Every key type a `P2pqkh` address may use ([`Self::is_allowed_key_type`]).
+    pub const ALLOWED_KEY_TYPES: [KeyType; 3] = [
+        KeyType::ML_DSA_65,
+        KeyType::SLH_DSA_SHA2_128S,
+        KeyType::ML_DSA_65_ECDSA_P384,
+    ];
+
     /// Whether a `P2pqkh` address may use a key of `key_type`: `ML_DSA_65`,
     /// `SLH_DSA_SHA2_128S` and `ML_DSA_65_ECDSA_P384`.
     pub const fn is_allowed_key_type(key_type: KeyType) -> bool {
@@ -546,6 +553,7 @@ mod tests {
                 KeyType::ML_DSA_65_ECDSA_P384
             ]
         );
+        assert_eq!(allowed, AddressPublicKey::ALLOWED_KEY_TYPES);
         for key_type in KeyType::iter() {
             let from_private_key = AddressPublicKey::from_private_key(key_type, &SEED);
             let signed = AddressPublicKey::sign_witness(

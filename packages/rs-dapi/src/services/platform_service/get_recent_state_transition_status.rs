@@ -8,7 +8,6 @@
 
 use crate::clients::tenderdash_client::{is_missing_from_index, is_missing_from_mempool};
 use crate::error::DapiError;
-use crate::services::platform_service::error_mapping::decode_consensus_error;
 use crate::services::platform_service::wait_for_state_transition_result::validate_state_transition_hash;
 use crate::services::platform_service::{PlatformServiceImpl, TenderdashStatus};
 use base64::Engine;
@@ -190,16 +189,7 @@ fn committed_status(tx: TxResponse) -> Option<TransitionStatus> {
     }
     let result = tx.tx_result;
     let error = (result.code != 0).then(|| {
-        TenderdashStatus::new(
-            i64::from(result.code),
-            (!result.data.is_empty()).then_some(result.data),
-            if result.info.is_empty() {
-                None
-            } else {
-                decode_consensus_error(result.info)
-            },
-        )
-        .into()
+        TenderdashStatus::from_abci_result(result.code, &result.data, &result.info).into()
     });
     Some(TransitionStatus::Committed(Committed {
         height: u64::try_from(tx.height).unwrap_or_default(),
@@ -224,6 +214,12 @@ fn metadata_reaches(status: &TransitionStatus, metadata: &ResponseMetadata) -> b
 mod tests {
     use super::*;
     use crate::clients::tenderdash_client::ExecTxResult;
+    use dpp::consensus::ConsensusError;
+    use dpp::consensus::basic::value_error::ValueError;
+    use dpp::consensus::codes::ErrorWithCode;
+    use dpp::platform_value::platform_value;
+    use dpp::serialization::PlatformSerializableWithPlatformVersion;
+    use dpp::version::PlatformVersion;
     use std::cell::RefCell;
     use std::collections::VecDeque;
 
@@ -346,6 +342,35 @@ mod tests {
             .error
             .expect("a failed transition carries its error");
         assert_eq!(error.code, 40100);
+    }
+
+    /// The message is whole even when the error beside it is too long for a client to decode.
+    #[test]
+    fn should_give_the_text_of_a_long_refusal() {
+        let refusal = ConsensusError::from(ValueError::new_from_string("long ".repeat(2_000)));
+        let bytes = refusal
+            .serialize_to_bytes_with_platform_version(PlatformVersion::latest())
+            .expect("serialize");
+        let info = platform_value!({ "data": { "serializedError": bytes } })
+            .to_cbor_buffer()
+            .expect("encode cbor");
+        let tx = TxResponse {
+            height: 77,
+            tx_result: ExecTxResult {
+                code: refusal.code(),
+                info: BASE64_STANDARD.encode(info),
+                ..ExecTxResult::default()
+            },
+            ..TxResponse::default()
+        };
+
+        let Some(TransitionStatus::Committed(committed)) = committed_status(tx) else {
+            panic!("expected a committed status");
+        };
+        let error = committed.error.expect("the refusal");
+        assert_eq!(error.code, refusal.code());
+        assert_eq!(error.message, refusal.to_string());
+        assert!(error.data.is_empty());
     }
 
     #[test]

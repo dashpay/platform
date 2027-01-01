@@ -4965,6 +4965,575 @@ export namespace GetContractFeePotsResponse {
   }
 }
 
+export class ContractFeeShareHolding extends jspb.Message {
+  getShares(): number;
+  setShares(value: number): void;
+
+  getSettledIndex(): Uint8Array | string;
+  getSettledIndex_asU8(): Uint8Array;
+  getSettledIndex_asB64(): string;
+  setSettledIndex(value: Uint8Array | string): void;
+
+  getUnclaimed(): string;
+  setUnclaimed(value: string): void;
+
+  serializeBinary(): Uint8Array;
+  toObject(includeInstance?: boolean): ContractFeeShareHolding.AsObject;
+  static toObject(includeInstance: boolean, msg: ContractFeeShareHolding): ContractFeeShareHolding.AsObject;
+  static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+  static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+  static serializeBinaryToWriter(message: ContractFeeShareHolding, writer: jspb.BinaryWriter): void;
+  static deserializeBinary(bytes: Uint8Array): ContractFeeShareHolding;
+  static deserializeBinaryFromReader(message: ContractFeeShareHolding, reader: jspb.BinaryReader): ContractFeeShareHolding;
+}
+
+export namespace ContractFeeShareHolding {
+  export type AsObject = {
+    shares: number,
+    settledIndex: Uint8Array | string,
+    unclaimed: string,
+  }
+}
+
+export class GetContractFeeShareHoldingRequest extends jspb.Message {
+  hasV0(): boolean;
+  clearV0(): void;
+  getV0(): GetContractFeeShareHoldingRequest.GetContractFeeShareHoldingRequestV0 | undefined;
+  setV0(value?: GetContractFeeShareHoldingRequest.GetContractFeeShareHoldingRequestV0): void;
+
+  getVersionCase(): GetContractFeeShareHoldingRequest.VersionCase;
+  serializeBinary(): Uint8Array;
+  toObject(includeInstance?: boolean): GetContractFeeShareHoldingRequest.AsObject;
+  static toObject(includeInstance: boolean, msg: GetContractFeeShareHoldingRequest): GetContractFeeShareHoldingRequest.AsObject;
+  static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+  static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+  static serializeBinaryToWriter(message: GetContractFeeShareHoldingRequest, writer: jspb.BinaryWriter): void;
+  static deserializeBinary(bytes: Uint8Array): GetContractFeeShareHoldingRequest;
+  static deserializeBinaryFromReader(message: GetContractFeeShareHoldingRequest, reader: jspb.BinaryReader): GetContractFeeShareHoldingRequest;
+}
+
+export namespace GetContractFeeShareHoldingRequest {
+  export type AsObject = {
+    v0?: GetContractFeeShareHoldingRequest.GetContractFeeShareHoldingRequestV0.AsObject,
+  }
+
+  export class GetContractFeeShareHoldingRequestV0 extends jspb.Message {
+    getContractId(): Uint8Array | string;
+    getContractId_asU8(): Uint8Array;
+    getContractId_asB64(): string;
+    setContractId(value: Uint8Array | string): void;
+
+    getIdentityId(): Uint8Array | string;
+    getIdentityId_asU8(): Uint8Array;
+    getIdentityId_asB64(): string;
+    setIdentityId(value: Uint8Array | string): void;
+
+    getProve(): boolean;
+    setProve(value: boolean): void;
+
+    serializeBinary(): Uint8Array;
+    toObject(includeInstance?: boolean): GetContractFeeShareHoldingRequestV0.AsObject;
+    static toObject(includeInstance: boolean, msg: GetContractFeeShareHoldingRequestV0): GetContractFeeShareHoldingRequestV0.AsObject;
+    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static serializeBinaryToWriter(message: GetContractFeeShareHoldingRequestV0, writer: jspb.BinaryWriter): void;
+    static deserializeBinary(bytes: Uint8Array): GetContractFeeShareHoldingRequestV0;
+    static deserializeBinaryFromReader(message: GetContractFeeShareHoldingRequestV0, reader: jspb.BinaryReader): GetContractFeeShareHoldingRequestV0;
+  }
+
+  export namespace GetContractFeeShareHoldingRequestV0 {
+    export type AsObject = {
+      contractId: Uint8Array | string,
+      identityId: Uint8Array | string,
+      prove: boolean,
+    }
+  }
+
+  export enum VersionCase {
+    VERSION_NOT_SET = 0,
+    V0 = 1,
+  }
+}
+
+export class GetContractFeeShareHoldingResponse extends jspb.Message {
+  hasV0(): boolean;
+  clearV0(): void;
+  getV0(): GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0 | undefined;
+  setV0(value?: GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0): void;
+
+  getVersionCase(): GetContractFeeShareHoldingResponse.VersionCase;
+  serializeBinary(): Uint8Array;
+  toObject(includeInstance?: boolean): GetContractFeeShareHoldingResponse.AsObject;
+  static toObject(includeInstance: boolean, msg: GetContractFeeShareHoldingResponse): GetContractFeeShareHoldingResponse.AsObject;
+  static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+  static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+  static serializeBinaryToWriter(message: GetContractFeeShareHoldingResponse, writer: jspb.BinaryWriter): void;
+  static deserializeBinary(bytes: Uint8Array): GetContractFeeShareHoldingResponse;
+  static deserializeBinaryFromReader(message: GetContractFeeShareHoldingResponse, reader: jspb.BinaryReader): GetContractFeeShareHoldingResponse;
+}
+
+export namespace GetContractFeeShareHoldingResponse {
+  export type AsObject = {
+    v0?: GetContractFeeShareHoldingResponse.GetContractFeeShareHoldingResponseV0.AsObject,
+  }
+
+  export class ContractFeeShareHoldingState extends jspb.Message {
+    hasHolding(): boolean;
+    clearHolding(): void;
+    getHolding(): ContractFeeShareHolding | undefined;
+    setHolding(value?: ContractFeeShareHolding): void;
+
+    getPotCredits(): string;
+    setPotCredits(value: string): void;
+
+    hasPaidOut(): boolean;
+    clearPaidOut(): void;
+    getPaidOut(): Uint8Array | string;
+    getPaidOut_asU8(): Uint8Array;
+    getPaidOut_asB64(): string;
+    setPaidOut(value: Uint8Array | string): void;
+
+    serializeBinary(): Uint8Array;
+    toObject(includeInstance?: boolean): ContractFeeShareHoldingState.AsObject;
+    static toObject(includeInstance: boolean, msg: ContractFeeShareHoldingState): ContractFeeShareHoldingState.AsObject;
+    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static serializeBinaryToWriter(message: ContractFeeShareHoldingState, writer: jspb.BinaryWriter): void;
+    static deserializeBinary(bytes: Uint8Array): ContractFeeShareHoldingState;
+    static deserializeBinaryFromReader(message: ContractFeeShareHoldingState, reader: jspb.BinaryReader): ContractFeeShareHoldingState;
+  }
+
+  export namespace ContractFeeShareHoldingState {
+    export type AsObject = {
+      holding?: ContractFeeShareHolding.AsObject,
+      potCredits: string,
+      paidOut: Uint8Array | string,
+    }
+  }
+
+  export class GetContractFeeShareHoldingResponseV0 extends jspb.Message {
+    hasHoldingState(): boolean;
+    clearHoldingState(): void;
+    getHoldingState(): GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState | undefined;
+    setHoldingState(value?: GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState): void;
+
+    hasProof(): boolean;
+    clearProof(): void;
+    getProof(): Proof | undefined;
+    setProof(value?: Proof): void;
+
+    hasMetadata(): boolean;
+    clearMetadata(): void;
+    getMetadata(): ResponseMetadata | undefined;
+    setMetadata(value?: ResponseMetadata): void;
+
+    getResultCase(): GetContractFeeShareHoldingResponseV0.ResultCase;
+    serializeBinary(): Uint8Array;
+    toObject(includeInstance?: boolean): GetContractFeeShareHoldingResponseV0.AsObject;
+    static toObject(includeInstance: boolean, msg: GetContractFeeShareHoldingResponseV0): GetContractFeeShareHoldingResponseV0.AsObject;
+    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static serializeBinaryToWriter(message: GetContractFeeShareHoldingResponseV0, writer: jspb.BinaryWriter): void;
+    static deserializeBinary(bytes: Uint8Array): GetContractFeeShareHoldingResponseV0;
+    static deserializeBinaryFromReader(message: GetContractFeeShareHoldingResponseV0, reader: jspb.BinaryReader): GetContractFeeShareHoldingResponseV0;
+  }
+
+  export namespace GetContractFeeShareHoldingResponseV0 {
+    export type AsObject = {
+      holdingState?: GetContractFeeShareHoldingResponse.ContractFeeShareHoldingState.AsObject,
+      proof?: Proof.AsObject,
+      metadata?: ResponseMetadata.AsObject,
+    }
+
+    export enum ResultCase {
+      RESULT_NOT_SET = 0,
+      HOLDING_STATE = 1,
+      PROOF = 2,
+    }
+  }
+
+  export enum VersionCase {
+    VERSION_NOT_SET = 0,
+    V0 = 1,
+  }
+}
+
+export class GetContractFeeShareHoldersRequest extends jspb.Message {
+  hasV0(): boolean;
+  clearV0(): void;
+  getV0(): GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0 | undefined;
+  setV0(value?: GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0): void;
+
+  getVersionCase(): GetContractFeeShareHoldersRequest.VersionCase;
+  serializeBinary(): Uint8Array;
+  toObject(includeInstance?: boolean): GetContractFeeShareHoldersRequest.AsObject;
+  static toObject(includeInstance: boolean, msg: GetContractFeeShareHoldersRequest): GetContractFeeShareHoldersRequest.AsObject;
+  static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+  static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+  static serializeBinaryToWriter(message: GetContractFeeShareHoldersRequest, writer: jspb.BinaryWriter): void;
+  static deserializeBinary(bytes: Uint8Array): GetContractFeeShareHoldersRequest;
+  static deserializeBinaryFromReader(message: GetContractFeeShareHoldersRequest, reader: jspb.BinaryReader): GetContractFeeShareHoldersRequest;
+}
+
+export namespace GetContractFeeShareHoldersRequest {
+  export type AsObject = {
+    v0?: GetContractFeeShareHoldersRequest.GetContractFeeShareHoldersRequestV0.AsObject,
+  }
+
+  export class GetContractFeeShareHoldersRequestV0 extends jspb.Message {
+    getContractId(): Uint8Array | string;
+    getContractId_asU8(): Uint8Array;
+    getContractId_asB64(): string;
+    setContractId(value: Uint8Array | string): void;
+
+    hasStartAfter(): boolean;
+    clearStartAfter(): void;
+    getStartAfter(): Uint8Array | string;
+    getStartAfter_asU8(): Uint8Array;
+    getStartAfter_asB64(): string;
+    setStartAfter(value: Uint8Array | string): void;
+
+    hasLimit(): boolean;
+    clearLimit(): void;
+    getLimit(): number;
+    setLimit(value: number): void;
+
+    getProve(): boolean;
+    setProve(value: boolean): void;
+
+    serializeBinary(): Uint8Array;
+    toObject(includeInstance?: boolean): GetContractFeeShareHoldersRequestV0.AsObject;
+    static toObject(includeInstance: boolean, msg: GetContractFeeShareHoldersRequestV0): GetContractFeeShareHoldersRequestV0.AsObject;
+    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static serializeBinaryToWriter(message: GetContractFeeShareHoldersRequestV0, writer: jspb.BinaryWriter): void;
+    static deserializeBinary(bytes: Uint8Array): GetContractFeeShareHoldersRequestV0;
+    static deserializeBinaryFromReader(message: GetContractFeeShareHoldersRequestV0, reader: jspb.BinaryReader): GetContractFeeShareHoldersRequestV0;
+  }
+
+  export namespace GetContractFeeShareHoldersRequestV0 {
+    export type AsObject = {
+      contractId: Uint8Array | string,
+      startAfter: Uint8Array | string,
+      limit: number,
+      prove: boolean,
+    }
+  }
+
+  export enum VersionCase {
+    VERSION_NOT_SET = 0,
+    V0 = 1,
+  }
+}
+
+export class GetContractFeeShareHoldersResponse extends jspb.Message {
+  hasV0(): boolean;
+  clearV0(): void;
+  getV0(): GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0 | undefined;
+  setV0(value?: GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0): void;
+
+  getVersionCase(): GetContractFeeShareHoldersResponse.VersionCase;
+  serializeBinary(): Uint8Array;
+  toObject(includeInstance?: boolean): GetContractFeeShareHoldersResponse.AsObject;
+  static toObject(includeInstance: boolean, msg: GetContractFeeShareHoldersResponse): GetContractFeeShareHoldersResponse.AsObject;
+  static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+  static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+  static serializeBinaryToWriter(message: GetContractFeeShareHoldersResponse, writer: jspb.BinaryWriter): void;
+  static deserializeBinary(bytes: Uint8Array): GetContractFeeShareHoldersResponse;
+  static deserializeBinaryFromReader(message: GetContractFeeShareHoldersResponse, reader: jspb.BinaryReader): GetContractFeeShareHoldersResponse;
+}
+
+export namespace GetContractFeeShareHoldersResponse {
+  export type AsObject = {
+    v0?: GetContractFeeShareHoldersResponse.GetContractFeeShareHoldersResponseV0.AsObject,
+  }
+
+  export class ContractFeeShareHolder extends jspb.Message {
+    getIdentityId(): Uint8Array | string;
+    getIdentityId_asU8(): Uint8Array;
+    getIdentityId_asB64(): string;
+    setIdentityId(value: Uint8Array | string): void;
+
+    hasHolding(): boolean;
+    clearHolding(): void;
+    getHolding(): ContractFeeShareHolding | undefined;
+    setHolding(value?: ContractFeeShareHolding): void;
+
+    serializeBinary(): Uint8Array;
+    toObject(includeInstance?: boolean): ContractFeeShareHolder.AsObject;
+    static toObject(includeInstance: boolean, msg: ContractFeeShareHolder): ContractFeeShareHolder.AsObject;
+    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static serializeBinaryToWriter(message: ContractFeeShareHolder, writer: jspb.BinaryWriter): void;
+    static deserializeBinary(bytes: Uint8Array): ContractFeeShareHolder;
+    static deserializeBinaryFromReader(message: ContractFeeShareHolder, reader: jspb.BinaryReader): ContractFeeShareHolder;
+  }
+
+  export namespace ContractFeeShareHolder {
+    export type AsObject = {
+      identityId: Uint8Array | string,
+      holding?: ContractFeeShareHolding.AsObject,
+    }
+  }
+
+  export class ContractFeeShareHolders extends jspb.Message {
+    clearHoldersList(): void;
+    getHoldersList(): Array<GetContractFeeShareHoldersResponse.ContractFeeShareHolder>;
+    setHoldersList(value: Array<GetContractFeeShareHoldersResponse.ContractFeeShareHolder>): void;
+    addHolders(value?: GetContractFeeShareHoldersResponse.ContractFeeShareHolder, index?: number): GetContractFeeShareHoldersResponse.ContractFeeShareHolder;
+
+    serializeBinary(): Uint8Array;
+    toObject(includeInstance?: boolean): ContractFeeShareHolders.AsObject;
+    static toObject(includeInstance: boolean, msg: ContractFeeShareHolders): ContractFeeShareHolders.AsObject;
+    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static serializeBinaryToWriter(message: ContractFeeShareHolders, writer: jspb.BinaryWriter): void;
+    static deserializeBinary(bytes: Uint8Array): ContractFeeShareHolders;
+    static deserializeBinaryFromReader(message: ContractFeeShareHolders, reader: jspb.BinaryReader): ContractFeeShareHolders;
+  }
+
+  export namespace ContractFeeShareHolders {
+    export type AsObject = {
+      holdersList: Array<GetContractFeeShareHoldersResponse.ContractFeeShareHolder.AsObject>,
+    }
+  }
+
+  export class GetContractFeeShareHoldersResponseV0 extends jspb.Message {
+    hasHolders(): boolean;
+    clearHolders(): void;
+    getHolders(): GetContractFeeShareHoldersResponse.ContractFeeShareHolders | undefined;
+    setHolders(value?: GetContractFeeShareHoldersResponse.ContractFeeShareHolders): void;
+
+    hasProof(): boolean;
+    clearProof(): void;
+    getProof(): Proof | undefined;
+    setProof(value?: Proof): void;
+
+    hasMetadata(): boolean;
+    clearMetadata(): void;
+    getMetadata(): ResponseMetadata | undefined;
+    setMetadata(value?: ResponseMetadata): void;
+
+    getResultCase(): GetContractFeeShareHoldersResponseV0.ResultCase;
+    serializeBinary(): Uint8Array;
+    toObject(includeInstance?: boolean): GetContractFeeShareHoldersResponseV0.AsObject;
+    static toObject(includeInstance: boolean, msg: GetContractFeeShareHoldersResponseV0): GetContractFeeShareHoldersResponseV0.AsObject;
+    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static serializeBinaryToWriter(message: GetContractFeeShareHoldersResponseV0, writer: jspb.BinaryWriter): void;
+    static deserializeBinary(bytes: Uint8Array): GetContractFeeShareHoldersResponseV0;
+    static deserializeBinaryFromReader(message: GetContractFeeShareHoldersResponseV0, reader: jspb.BinaryReader): GetContractFeeShareHoldersResponseV0;
+  }
+
+  export namespace GetContractFeeShareHoldersResponseV0 {
+    export type AsObject = {
+      holders?: GetContractFeeShareHoldersResponse.ContractFeeShareHolders.AsObject,
+      proof?: Proof.AsObject,
+      metadata?: ResponseMetadata.AsObject,
+    }
+
+    export enum ResultCase {
+      RESULT_NOT_SET = 0,
+      HOLDERS = 1,
+      PROOF = 2,
+    }
+  }
+
+  export enum VersionCase {
+    VERSION_NOT_SET = 0,
+    V0 = 1,
+  }
+}
+
+export class GetContractFeeShareOffersRequest extends jspb.Message {
+  hasV0(): boolean;
+  clearV0(): void;
+  getV0(): GetContractFeeShareOffersRequest.GetContractFeeShareOffersRequestV0 | undefined;
+  setV0(value?: GetContractFeeShareOffersRequest.GetContractFeeShareOffersRequestV0): void;
+
+  getVersionCase(): GetContractFeeShareOffersRequest.VersionCase;
+  serializeBinary(): Uint8Array;
+  toObject(includeInstance?: boolean): GetContractFeeShareOffersRequest.AsObject;
+  static toObject(includeInstance: boolean, msg: GetContractFeeShareOffersRequest): GetContractFeeShareOffersRequest.AsObject;
+  static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+  static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+  static serializeBinaryToWriter(message: GetContractFeeShareOffersRequest, writer: jspb.BinaryWriter): void;
+  static deserializeBinary(bytes: Uint8Array): GetContractFeeShareOffersRequest;
+  static deserializeBinaryFromReader(message: GetContractFeeShareOffersRequest, reader: jspb.BinaryReader): GetContractFeeShareOffersRequest;
+}
+
+export namespace GetContractFeeShareOffersRequest {
+  export type AsObject = {
+    v0?: GetContractFeeShareOffersRequest.GetContractFeeShareOffersRequestV0.AsObject,
+  }
+
+  export class GetContractFeeShareOffersRequestV0 extends jspb.Message {
+    getContractId(): Uint8Array | string;
+    getContractId_asU8(): Uint8Array;
+    getContractId_asB64(): string;
+    setContractId(value: Uint8Array | string): void;
+
+    hasStartAfter(): boolean;
+    clearStartAfter(): void;
+    getStartAfter(): Uint8Array | string;
+    getStartAfter_asU8(): Uint8Array;
+    getStartAfter_asB64(): string;
+    setStartAfter(value: Uint8Array | string): void;
+
+    hasLimit(): boolean;
+    clearLimit(): void;
+    getLimit(): number;
+    setLimit(value: number): void;
+
+    getProve(): boolean;
+    setProve(value: boolean): void;
+
+    serializeBinary(): Uint8Array;
+    toObject(includeInstance?: boolean): GetContractFeeShareOffersRequestV0.AsObject;
+    static toObject(includeInstance: boolean, msg: GetContractFeeShareOffersRequestV0): GetContractFeeShareOffersRequestV0.AsObject;
+    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static serializeBinaryToWriter(message: GetContractFeeShareOffersRequestV0, writer: jspb.BinaryWriter): void;
+    static deserializeBinary(bytes: Uint8Array): GetContractFeeShareOffersRequestV0;
+    static deserializeBinaryFromReader(message: GetContractFeeShareOffersRequestV0, reader: jspb.BinaryReader): GetContractFeeShareOffersRequestV0;
+  }
+
+  export namespace GetContractFeeShareOffersRequestV0 {
+    export type AsObject = {
+      contractId: Uint8Array | string,
+      startAfter: Uint8Array | string,
+      limit: number,
+      prove: boolean,
+    }
+  }
+
+  export enum VersionCase {
+    VERSION_NOT_SET = 0,
+    V0 = 1,
+  }
+}
+
+export class GetContractFeeShareOffersResponse extends jspb.Message {
+  hasV0(): boolean;
+  clearV0(): void;
+  getV0(): GetContractFeeShareOffersResponse.GetContractFeeShareOffersResponseV0 | undefined;
+  setV0(value?: GetContractFeeShareOffersResponse.GetContractFeeShareOffersResponseV0): void;
+
+  getVersionCase(): GetContractFeeShareOffersResponse.VersionCase;
+  serializeBinary(): Uint8Array;
+  toObject(includeInstance?: boolean): GetContractFeeShareOffersResponse.AsObject;
+  static toObject(includeInstance: boolean, msg: GetContractFeeShareOffersResponse): GetContractFeeShareOffersResponse.AsObject;
+  static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+  static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+  static serializeBinaryToWriter(message: GetContractFeeShareOffersResponse, writer: jspb.BinaryWriter): void;
+  static deserializeBinary(bytes: Uint8Array): GetContractFeeShareOffersResponse;
+  static deserializeBinaryFromReader(message: GetContractFeeShareOffersResponse, reader: jspb.BinaryReader): GetContractFeeShareOffersResponse;
+}
+
+export namespace GetContractFeeShareOffersResponse {
+  export type AsObject = {
+    v0?: GetContractFeeShareOffersResponse.GetContractFeeShareOffersResponseV0.AsObject,
+  }
+
+  export class ContractFeeShareOffer extends jspb.Message {
+    getSellerId(): Uint8Array | string;
+    getSellerId_asU8(): Uint8Array;
+    getSellerId_asB64(): string;
+    setSellerId(value: Uint8Array | string): void;
+
+    getShares(): number;
+    setShares(value: number): void;
+
+    getPricePerShare(): string;
+    setPricePerShare(value: string): void;
+
+    serializeBinary(): Uint8Array;
+    toObject(includeInstance?: boolean): ContractFeeShareOffer.AsObject;
+    static toObject(includeInstance: boolean, msg: ContractFeeShareOffer): ContractFeeShareOffer.AsObject;
+    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static serializeBinaryToWriter(message: ContractFeeShareOffer, writer: jspb.BinaryWriter): void;
+    static deserializeBinary(bytes: Uint8Array): ContractFeeShareOffer;
+    static deserializeBinaryFromReader(message: ContractFeeShareOffer, reader: jspb.BinaryReader): ContractFeeShareOffer;
+  }
+
+  export namespace ContractFeeShareOffer {
+    export type AsObject = {
+      sellerId: Uint8Array | string,
+      shares: number,
+      pricePerShare: string,
+    }
+  }
+
+  export class ContractFeeShareOffers extends jspb.Message {
+    clearOffersList(): void;
+    getOffersList(): Array<GetContractFeeShareOffersResponse.ContractFeeShareOffer>;
+    setOffersList(value: Array<GetContractFeeShareOffersResponse.ContractFeeShareOffer>): void;
+    addOffers(value?: GetContractFeeShareOffersResponse.ContractFeeShareOffer, index?: number): GetContractFeeShareOffersResponse.ContractFeeShareOffer;
+
+    serializeBinary(): Uint8Array;
+    toObject(includeInstance?: boolean): ContractFeeShareOffers.AsObject;
+    static toObject(includeInstance: boolean, msg: ContractFeeShareOffers): ContractFeeShareOffers.AsObject;
+    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static serializeBinaryToWriter(message: ContractFeeShareOffers, writer: jspb.BinaryWriter): void;
+    static deserializeBinary(bytes: Uint8Array): ContractFeeShareOffers;
+    static deserializeBinaryFromReader(message: ContractFeeShareOffers, reader: jspb.BinaryReader): ContractFeeShareOffers;
+  }
+
+  export namespace ContractFeeShareOffers {
+    export type AsObject = {
+      offersList: Array<GetContractFeeShareOffersResponse.ContractFeeShareOffer.AsObject>,
+    }
+  }
+
+  export class GetContractFeeShareOffersResponseV0 extends jspb.Message {
+    hasOffers(): boolean;
+    clearOffers(): void;
+    getOffers(): GetContractFeeShareOffersResponse.ContractFeeShareOffers | undefined;
+    setOffers(value?: GetContractFeeShareOffersResponse.ContractFeeShareOffers): void;
+
+    hasProof(): boolean;
+    clearProof(): void;
+    getProof(): Proof | undefined;
+    setProof(value?: Proof): void;
+
+    hasMetadata(): boolean;
+    clearMetadata(): void;
+    getMetadata(): ResponseMetadata | undefined;
+    setMetadata(value?: ResponseMetadata): void;
+
+    getResultCase(): GetContractFeeShareOffersResponseV0.ResultCase;
+    serializeBinary(): Uint8Array;
+    toObject(includeInstance?: boolean): GetContractFeeShareOffersResponseV0.AsObject;
+    static toObject(includeInstance: boolean, msg: GetContractFeeShareOffersResponseV0): GetContractFeeShareOffersResponseV0.AsObject;
+    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static serializeBinaryToWriter(message: GetContractFeeShareOffersResponseV0, writer: jspb.BinaryWriter): void;
+    static deserializeBinary(bytes: Uint8Array): GetContractFeeShareOffersResponseV0;
+    static deserializeBinaryFromReader(message: GetContractFeeShareOffersResponseV0, reader: jspb.BinaryReader): GetContractFeeShareOffersResponseV0;
+  }
+
+  export namespace GetContractFeeShareOffersResponseV0 {
+    export type AsObject = {
+      offers?: GetContractFeeShareOffersResponse.ContractFeeShareOffers.AsObject,
+      proof?: Proof.AsObject,
+      metadata?: ResponseMetadata.AsObject,
+    }
+
+    export enum ResultCase {
+      RESULT_NOT_SET = 0,
+      OFFERS = 1,
+      PROOF = 2,
+    }
+  }
+
+  export enum VersionCase {
+    VERSION_NOT_SET = 0,
+    V0 = 1,
+  }
+}
+
 export class GetContractGroupsForContractRequest extends jspb.Message {
   hasV0(): boolean;
   clearV0(): void;
@@ -8466,6 +9035,11 @@ export namespace WaitForStateTransitionResultResponse {
     getTransactionReceipt(): WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt | undefined;
     setTransactionReceipt(value?: WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt): void;
 
+    hasStateAfterBlock(): boolean;
+    clearStateAfterBlock(): void;
+    getStateAfterBlock(): WaitForStateTransitionResultResponse.StateAfterBlock | undefined;
+    setStateAfterBlock(value?: WaitForStateTransitionResultResponse.StateAfterBlock): void;
+
     getResultCase(): WaitForStateTransitionResultResponseV1.ResultCase;
     serializeBinary(): Uint8Array;
     toObject(includeInstance?: boolean): WaitForStateTransitionResultResponseV1.AsObject;
@@ -8485,6 +9059,7 @@ export namespace WaitForStateTransitionResultResponse {
       metadata?: ResponseMetadata.AsObject,
       stateBeforeBlock?: WaitForStateTransitionResultResponse.StateBeforeBlock.AsObject,
       transactionReceipt?: WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt.AsObject,
+      stateAfterBlock?: WaitForStateTransitionResultResponse.StateAfterBlock.AsObject,
     }
 
     export class Error extends jspb.Message {
@@ -8595,6 +9170,34 @@ export namespace WaitForStateTransitionResultResponse {
   }
 
   export namespace StateBeforeBlock {
+    export type AsObject = {
+      proof?: Proof.AsObject,
+      metadata?: ResponseMetadata.AsObject,
+    }
+  }
+
+  export class StateAfterBlock extends jspb.Message {
+    hasProof(): boolean;
+    clearProof(): void;
+    getProof(): Proof | undefined;
+    setProof(value?: Proof): void;
+
+    hasMetadata(): boolean;
+    clearMetadata(): void;
+    getMetadata(): ResponseMetadata | undefined;
+    setMetadata(value?: ResponseMetadata): void;
+
+    serializeBinary(): Uint8Array;
+    toObject(includeInstance?: boolean): StateAfterBlock.AsObject;
+    static toObject(includeInstance: boolean, msg: StateAfterBlock): StateAfterBlock.AsObject;
+    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static serializeBinaryToWriter(message: StateAfterBlock, writer: jspb.BinaryWriter): void;
+    static deserializeBinary(bytes: Uint8Array): StateAfterBlock;
+    static deserializeBinaryFromReader(message: StateAfterBlock, reader: jspb.BinaryReader): StateAfterBlock;
+  }
+
+  export namespace StateAfterBlock {
     export type AsObject = {
       proof?: Proof.AsObject,
       metadata?: ResponseMetadata.AsObject,

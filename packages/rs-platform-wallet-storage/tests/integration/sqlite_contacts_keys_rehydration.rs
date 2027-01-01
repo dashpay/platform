@@ -21,7 +21,9 @@ use platform_wallet::changeset::{
     IdentityKeysChangeSet, PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
     ReceivedContactRequestKey, SentContactRequestKey,
 };
-use platform_wallet::wallet::identity::{ContactRequest, EstablishedContact, IdentityStatus};
+use platform_wallet::wallet::identity::{
+    ContactRequest, DashPayProfile, EstablishedContact, IdentityStatus,
+};
 use platform_wallet::wallet::platform_wallet::WalletId;
 use platform_wallet_storage::WalletStorageError;
 
@@ -830,4 +832,51 @@ fn tc10_cross_wallet_scoping_preserved() {
             .as_slice(),
         &[0xBB; 33]
     );
+}
+
+/// The profile an identity publishes itself loads with it, every field included, and a removed
+/// one does not come back.
+#[test]
+fn should_load_the_own_profile_until_it_is_removed() {
+    let (persister, _tmp, path) = fresh_persister();
+    let w = wid(0xC4);
+    ensure_wallet_meta(&persister, &w);
+    let id = Identifier::from([0x1C; 32]);
+    let profile = DashPayProfile {
+        display_name: Some("Alice".into()),
+        bio: Some("bio".into()),
+        avatar_url: Some("https://example.com/a.png".into()),
+        avatar_hash: Some([0x11; 32]),
+        avatar_fingerprint: Some([0x22; 8]),
+        public_message: Some("gm".into()),
+        core_payment_address: Some(vec![0x00; 21]),
+        // A post-quantum address: type byte 2 and a 32-byte hash.
+        platform_payment_address: Some([&[0x02][..], &[0x5A; 32]].concat()),
+        shielded_address: Some(vec![0x03; 43]),
+    };
+    // What `ManagedIdentity::set_dashpay_profile` stores.
+    let set = |profile: Option<DashPayProfile>| PlatformWalletChangeSet {
+        identities: Some(id_changeset([IdentityEntry {
+            dashpay_profile: profile.clone(),
+            ..wallet_identity_entry(id, w, 0)
+        }])),
+        dashpay_profiles: Some([(id, profile)].into()),
+        ..Default::default()
+    };
+    let loaded = |persister: &platform_wallet_storage::SqlitePersister| {
+        let state = persister.load().expect("load");
+        state.wallets[&w].identity_manager.wallet_identities[&w][&0]
+            .dashpay()
+            .profile
+            .clone()
+    };
+
+    persister.store(w, set(Some(profile.clone()))).unwrap();
+    drop(persister);
+    let persister = reopen(&path);
+    assert_eq!(loaded(&persister), Some(profile));
+
+    persister.store(w, set(None)).unwrap();
+    drop(persister);
+    assert_eq!(loaded(&reopen(&path)), None);
 }

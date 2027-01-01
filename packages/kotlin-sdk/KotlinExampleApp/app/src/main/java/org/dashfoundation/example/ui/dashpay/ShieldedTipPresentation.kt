@@ -53,24 +53,51 @@ internal data class ReviewedShieldedTip(
     val review: ShieldedTipReview,
 )
 
+/** Which account pays a reviewed tip, as far as its exact fee can be planned. */
+internal sealed interface ShieldedTipPayer {
+    /** The account is known: the tip is sent as its plan only. */
+    data class Known(val account: Int) : ShieldedTipPayer
+
+    /** The wallet said the identity's account is not proved yet; it proves it when the tip is sent. */
+    data object NotProved : ShieldedTipPayer
+
+    /** Not read, or the read failed: nothing is sent until it is known. */
+    data object NotKnown : ShieldedTipPayer
+
+    companion object {
+        fun of(source: ShieldedTipSourceChoice, identityBalance: ShieldedIdentityBalance?): ShieldedTipPayer =
+            when (source) {
+                ShieldedTipSourceChoice.MAIN_ACCOUNT -> Known(SHIELDED_TIP_MAIN_ACCOUNT)
+                ShieldedTipSourceChoice.IDENTITY -> when (identityBalance) {
+                    is ShieldedIdentityBalance.Available -> Known(identityBalance.account)
+                    is ShieldedIdentityBalance.Unavailable -> Known(identityBalance.account)
+                    ShieldedIdentityBalance.Unverified -> NotProved
+                    null -> NotKnown
+                }
+            }
+    }
+}
+
 /** The saved contact a tip was opened from: its identity (lowercase hex) and DPNS name. */
 data class ShieldedTipContact(val identityIdHex: String, val username: String)
 
 /**
  * The paying identity's shielded balance as last read from the wallet.
  * A busy read ([DashSdkError.PlatformWallet.ShieldedBalanceBusy]: a scan or
- * spend holds the store) keeps the last state for the next trigger to read
- * again; any other failure replaces the state, is shown, and is not retried.
+ * spend holds the store) keeps the last balance, to read again, but no failure
+ * before it; any other failure takes the place of the balance, is shown, and is
+ * not retried.
  */
 internal data class ShieldedIdentityBalanceRead(
     val balance: ShieldedIdentityBalance? = null,
     val failure: String? = null,
+    val isBusy: Boolean = false,
 ) {
     fun applySuccess(balance: ShieldedIdentityBalance) = ShieldedIdentityBalanceRead(balance, null)
 
     fun applyFailure(error: Throwable): ShieldedIdentityBalanceRead =
         if (error is DashSdkError.PlatformWallet.ShieldedBalanceBusy) {
-            this
+            ShieldedIdentityBalanceRead(balance, isBusy = true)
         } else {
             // Error only: an earlier state must not drive the form (for
             // example a stale Unverified offering Prepare).
@@ -79,7 +106,13 @@ internal data class ShieldedIdentityBalanceRead(
 
     val text: String
         get() = failure?.let { "Could not read: $it" } ?: ShieldedTipMessages.identityBalanceText(balance)
+
+    /** Said while the wallet is busy: there is no balance yet, or the last one can be out of date. */
+    val busyText: String? get() = STORE_BUSY_TEXT.takeIf { isBusy }
 }
+
+/** Shown beside what was read last while a scan or a spend holds the shielded store. */
+internal const val STORE_BUSY_TEXT = "The shielded store is busy. Reading again shortly."
 
 /** The fields a review reads, as they were when it started: the name, the amount and the payer. */
 internal data class ShieldedTipDraft(
@@ -125,6 +158,10 @@ internal fun shieldedTipReviewStep(
 
 /** Wording for a shielded tip. */
 internal object ShieldedTipMessages {
+    const val ACCOUNT_READY =
+        "This identity's shielded account is ready now, so the exact fee can be shown. Nothing was sent. " +
+            "Review the tip again."
+
     const val SENDING =
         "Sending the tip. Building the proof takes tens of seconds; leaving this " +
             "screen does not stop it, and its outcome is shown when you come back."

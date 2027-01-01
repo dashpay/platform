@@ -31,6 +31,8 @@ opens are its own: for another host the alias is not open.
 | `derive_shielded_address` | The wallet's shielded address. |
 | `propose_transfer` | The exact fee of a transfer to a shielded address, and an id to send it with. |
 | `create_transfer` | Sends a proposed transfer. |
+| `transfer_hold` | The transfers whose outcome is not known. While there is one, `create_transfer` is refused as `NOT_SENT`. |
+| `release_transfer_hold`, `release_unreadable_transfer_hold` | Ends that hold on the user's word, for a listed transfer or for saved ones that do not read back. Cancels nothing: the earlier transfer may still be paid. |
 | `unshield` | Moves shielded value to a transparent Platform address. |
 | `shielded_withdraw` | Moves shielded value to a Core chain address. |
 | `platform_receive_address` | A transparent Platform address of this wallet, for an unshield. |

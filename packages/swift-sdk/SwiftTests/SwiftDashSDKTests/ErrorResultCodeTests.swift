@@ -62,7 +62,7 @@ final class ErrorResultCodeTests: XCTestCase {
         }
         // The mirror's codes other than `success`. A code added to or removed
         // from the mirror changes this number, so this test is read again.
-        XCTAssertEqual(checked, 120, "the mirror's codes were not all visited")
+        XCTAssertEqual(checked, 121, "the mirror's codes were not all visited")
     }
 
     /// The catch-all builds two cases, and a detail that does not decode
@@ -108,7 +108,8 @@ final class ErrorResultCodeTests: XCTestCase {
                 consensus_code: 0,
                 consensus_kind: ConsensusErrorKindNone,
                 consensus_detail: nil,
-                refusal_receipt: nil
+                refusal_receipt: nil,
+                refusal_state_around_block: nil
             ))
             XCTAssertEqual(error.resultCode, raw, "code \(raw), decoded as \(error)")
         }
@@ -123,7 +124,8 @@ final class ErrorResultCodeTests: XCTestCase {
             consensus_code: 10422,
             consensus_kind: ConsensusErrorKindBasic,
             consensus_detail: nil,
-            refusal_receipt: nil
+            refusal_receipt: nil,
+            refusal_state_around_block: nil
         ))
         guard case .consensusRejection = verdict else {
             return XCTFail("expected consensusRejection, got \(verdict)")
@@ -137,7 +139,8 @@ final class ErrorResultCodeTests: XCTestCase {
             consensus_code: 0,
             consensus_kind: ConsensusErrorKindNone,
             consensus_detail: nil,
-            refusal_receipt: nil
+            refusal_receipt: nil,
+            refusal_state_around_block: nil
         ))
         guard case .unknown = unnamed else {
             return XCTFail("expected unknown, got \(unnamed)")

@@ -38,9 +38,8 @@ pub struct AbciConfig {
     #[serde(default, deserialize_with = "from_opt_str_or_number")]
     pub proposer_tx_processing_time_limit: Option<u16>,
 
-    /// Local limit on batch journal rewinds while preparing one proposal.
-    /// A trial reserves two rewinds for the item prefix and the outer scope.
-    /// A limit below two delays every multi-item batch on this proposer.
+    /// Accepted and ignored. Nothing reads this value. It stays because
+    /// this structure only gains fields.
     #[serde(default = "AbciConfig::default_proposer_batch_rewind_limit")]
     pub proposer_batch_rewind_limit: u16,
 

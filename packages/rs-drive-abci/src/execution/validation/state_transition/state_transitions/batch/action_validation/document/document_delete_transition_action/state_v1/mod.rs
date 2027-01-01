@@ -15,6 +15,7 @@ use drive::state_transition_action::batch::batched_transition::document_transiti
 use drive::state_transition_action::batch::batched_transition::document_transition::document_delete_transition_action::v0::DocumentDeleteTransitionActionAccessorsV0;
 use crate::error::Error;
 use crate::execution::types::state_transition_execution_context::StateTransitionExecutionContext;
+use crate::execution::validation::state_transition::batch::charge_list_reads;
 use crate::execution::validation::state_transition::batch::action_validation::document::document_delete_transition_action::state_v0::fetch_owned_document;
 use crate::execution::validation::state_transition::batch::transformer::v0::property_constraint_aggregates::read_delete_constraint_aggregates;
 use crate::platform_types::platform::PlatformStateRef;
@@ -121,6 +122,16 @@ pub(in crate::execution::validation::state_transition::state_transitions::batch:
         transaction,
         platform_version,
     )?;
+    // The delete is charged for the list elements the rules may look through in the stored
+    // document, before any is judged. In place, inert before protocol version 16, where the
+    // count is 0
+    charge_list_reads(
+        document_type
+            .delete_constraint_list_reads(&data, platform_version)
+            .map_err(Error::Protocol)?,
+        execution_context,
+        platform_version,
+    );
     document_type
         .validate_delete_constraints(
             document.id(),

@@ -67,6 +67,7 @@ use rs_sdk_ffi::{SignerHandle, VTableSigner};
 use std::collections::BTreeMap;
 use std::convert::TryFrom;
 use std::ffi::{CStr, CString};
+use std::os::raw::c_char;
 use std::ptr;
 use std::slice;
 
@@ -78,7 +79,9 @@ use crate::identity_keys_from_mnemonic::zeroize_and_free_row;
 use crate::identity_registration::{IdentityFundingInputFFI, IdentityFundingOutputFFI};
 use crate::platform_address_types::PlatformAddressDestinationCreditFFI;
 use crate::runtime::{block_on_worker, ensure_not_on_runtime};
+use crate::wait_result::{guarded_write, keep, WritePanic};
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
+use rs_sdk_ffi::wait_result::WaitEvidence;
 
 /// One identity authentication public key the caller has already
 /// derived (via [`crate::dash_sdk_derive_identity_keys_from_mnemonic`]
@@ -403,6 +406,13 @@ pub(crate) unsafe fn decode_identity_pubkeys(
     Ok(keys_map)
 }
 
+/// What a host should know after a registration funded from Platform addresses panicked: the
+/// panic can come after the broadcast, and a second registration would spend the addresses
+/// again.
+pub(crate) const REGISTRATION_FROM_ADDRESSES_PANIC_GUIDANCE: &str = "The registration may have \
+     been signed and broadcast and may still execute: do NOT submit it again before the \
+     identity's and the addresses' state on Platform is known.";
+
 /// Register a new identity funded by Platform-address balances, using
 /// **two** external [`SignerHandle`]s — one for the new identity's
 /// state-transition keys, one for the input platform addresses.
@@ -462,6 +472,98 @@ pub unsafe extern "C" fn platform_wallet_register_identity_with_signer(
     out_identity_id: *mut [u8; 32],
     out_identity_handle: *mut Handle,
 ) -> PlatformWalletFFIResult {
+    guarded_write(
+        "platform_wallet_register_identity_with_signer",
+        WritePanic::maybe_sent(REGISTRATION_FROM_ADDRESSES_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            register_identity_with_listed_funding(
+                wallet_handle,
+                identity_index,
+                identity_pubkeys,
+                identity_pubkeys_count,
+                signer_identity_handle,
+                signer_address_handle,
+                inputs,
+                inputs_count,
+                output,
+                out_identity_id,
+                out_identity_handle,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_wallet_register_identity_with_signer`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_register_identity_with_signer_with_wait_result(
+    wallet_handle: Handle,
+    identity_index: u32,
+    identity_pubkeys: *const IdentityPubkeyFFI,
+    identity_pubkeys_count: usize,
+    signer_identity_handle: *mut SignerHandle,
+    signer_address_handle: *mut SignerHandle,
+    inputs: *const IdentityFundingInputFFI,
+    inputs_count: usize,
+    output: *const IdentityFundingOutputFFI,
+    out_identity_id: *mut [u8; 32],
+    out_identity_handle: *mut Handle,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        "platform_wallet_register_identity_with_signer",
+        WritePanic::maybe_sent(REGISTRATION_FROM_ADDRESSES_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            register_identity_with_listed_funding(
+                wallet_handle,
+                identity_index,
+                identity_pubkeys,
+                identity_pubkeys_count,
+                signer_identity_handle,
+                signer_address_handle,
+                inputs,
+                inputs_count,
+                output,
+                out_identity_id,
+                out_identity_handle,
+                evidence,
+            )
+        },
+    )
+}
+
+/// Body of
+/// [`platform_wallet_register_identity_with_signer`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`.
+///
+/// # Safety
+/// The contract of the exports that call it.
+#[allow(clippy::too_many_arguments)]
+unsafe fn register_identity_with_listed_funding(
+    wallet_handle: Handle,
+    identity_index: u32,
+    identity_pubkeys: *const IdentityPubkeyFFI,
+    identity_pubkeys_count: usize,
+    signer_identity_handle: *mut SignerHandle,
+    signer_address_handle: *mut SignerHandle,
+    inputs: *const IdentityFundingInputFFI,
+    inputs_count: usize,
+    output: *const IdentityFundingOutputFFI,
+    out_identity_id: *mut [u8; 32],
+    out_identity_handle: *mut Handle,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
     check_ptr!(inputs);
     check_ptr!(identity_pubkeys);
     check_ptr!(signer_identity_handle);
@@ -515,6 +617,7 @@ pub unsafe extern "C" fn platform_wallet_register_identity_with_signer(
         output_map,
         out_identity_id,
         out_identity_handle,
+        evidence,
     )
 }
 
@@ -555,6 +658,98 @@ pub unsafe extern "C" fn platform_wallet_register_identity_with_signer_typed(
     output: *const PlatformAddressDestinationCreditFFI,
     out_identity_id: *mut [u8; 32],
     out_identity_handle: *mut Handle,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        "platform_wallet_register_identity_with_signer_typed",
+        WritePanic::maybe_sent(REGISTRATION_FROM_ADDRESSES_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            register_identity_with_typed_funding(
+                wallet_handle,
+                identity_index,
+                identity_pubkeys,
+                identity_pubkeys_count,
+                signer_identity_handle,
+                signer_address_handle,
+                inputs,
+                inputs_count,
+                output,
+                out_identity_id,
+                out_identity_handle,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_wallet_register_identity_with_signer_typed`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_register_identity_with_signer_typed_with_wait_result(
+    wallet_handle: Handle,
+    identity_index: u32,
+    identity_pubkeys: *const IdentityPubkeyFFI,
+    identity_pubkeys_count: usize,
+    signer_identity_handle: *mut SignerHandle,
+    signer_address_handle: *mut SignerHandle,
+    inputs: *const IdentityFundingInputFFI,
+    inputs_count: usize,
+    output: *const PlatformAddressDestinationCreditFFI,
+    out_identity_id: *mut [u8; 32],
+    out_identity_handle: *mut Handle,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        "platform_wallet_register_identity_with_signer_typed",
+        WritePanic::maybe_sent(REGISTRATION_FROM_ADDRESSES_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            register_identity_with_typed_funding(
+                wallet_handle,
+                identity_index,
+                identity_pubkeys,
+                identity_pubkeys_count,
+                signer_identity_handle,
+                signer_address_handle,
+                inputs,
+                inputs_count,
+                output,
+                out_identity_id,
+                out_identity_handle,
+                evidence,
+            )
+        },
+    )
+}
+
+/// Body of
+/// [`platform_wallet_register_identity_with_signer_typed`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`.
+///
+/// # Safety
+/// The contract of the exports that call it.
+#[allow(clippy::too_many_arguments)]
+unsafe fn register_identity_with_typed_funding(
+    wallet_handle: Handle,
+    identity_index: u32,
+    identity_pubkeys: *const IdentityPubkeyFFI,
+    identity_pubkeys_count: usize,
+    signer_identity_handle: *mut SignerHandle,
+    signer_address_handle: *mut SignerHandle,
+    inputs: *const IdentityFundingInputFFI,
+    inputs_count: usize,
+    output: *const PlatformAddressDestinationCreditFFI,
+    out_identity_id: *mut [u8; 32],
+    out_identity_handle: *mut Handle,
+    evidence: &mut WaitEvidence,
 ) -> PlatformWalletFFIResult {
     check_ptr!(inputs);
     check_ptr!(identity_pubkeys);
@@ -599,6 +794,7 @@ pub unsafe extern "C" fn platform_wallet_register_identity_with_signer_typed(
         output_map,
         out_identity_id,
         out_identity_handle,
+        evidence,
     )
 }
 
@@ -635,6 +831,94 @@ pub unsafe extern "C" fn platform_wallet_register_identity_with_signer_auto(
     out_identity_id: *mut [u8; 32],
     out_identity_handle: *mut Handle,
 ) -> PlatformWalletFFIResult {
+    guarded_write(
+        "platform_wallet_register_identity_with_signer_auto",
+        WritePanic::maybe_sent(REGISTRATION_FROM_ADDRESSES_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            register_identity_with_selected_funding(
+                wallet_handle,
+                identity_index,
+                identity_pubkeys,
+                identity_pubkeys_count,
+                signer_identity_handle,
+                signer_address_handle,
+                account_index,
+                amount_credits,
+                out_identity_id,
+                out_identity_handle,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_wallet_register_identity_with_signer_auto`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_register_identity_with_signer_auto_with_wait_result(
+    wallet_handle: Handle,
+    identity_index: u32,
+    identity_pubkeys: *const IdentityPubkeyFFI,
+    identity_pubkeys_count: usize,
+    signer_identity_handle: *mut SignerHandle,
+    signer_address_handle: *mut SignerHandle,
+    account_index: u32,
+    amount_credits: u64,
+    out_identity_id: *mut [u8; 32],
+    out_identity_handle: *mut Handle,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        "platform_wallet_register_identity_with_signer_auto",
+        WritePanic::maybe_sent(REGISTRATION_FROM_ADDRESSES_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            register_identity_with_selected_funding(
+                wallet_handle,
+                identity_index,
+                identity_pubkeys,
+                identity_pubkeys_count,
+                signer_identity_handle,
+                signer_address_handle,
+                account_index,
+                amount_credits,
+                out_identity_id,
+                out_identity_handle,
+                evidence,
+            )
+        },
+    )
+}
+
+/// Body of
+/// [`platform_wallet_register_identity_with_signer_auto`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`.
+///
+/// # Safety
+/// The contract of the exports that call it.
+#[allow(clippy::too_many_arguments)]
+unsafe fn register_identity_with_selected_funding(
+    wallet_handle: Handle,
+    identity_index: u32,
+    identity_pubkeys: *const IdentityPubkeyFFI,
+    identity_pubkeys_count: usize,
+    signer_identity_handle: *mut SignerHandle,
+    signer_address_handle: *mut SignerHandle,
+    account_index: u32,
+    amount_credits: u64,
+    out_identity_id: *mut [u8; 32],
+    out_identity_handle: *mut Handle,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
     check_ptr!(identity_pubkeys);
     check_ptr!(signer_identity_handle);
     check_ptr!(signer_address_handle);
@@ -660,6 +944,7 @@ pub unsafe extern "C" fn platform_wallet_register_identity_with_signer_auto(
         None,
         out_identity_id,
         out_identity_handle,
+        evidence,
     )
 }
 
@@ -711,6 +996,7 @@ unsafe fn register_from_addresses(
     output_map: Option<(PlatformAddress, Credits)>,
     out_identity_id: *mut [u8; 32],
     out_identity_handle: *mut Handle,
+    evidence: &mut WaitEvidence,
 ) -> PlatformWalletFFIResult {
     // Blocking on the runtime panics inside a Tokio context (a wallet
     // callback runs on it), and the panic cannot unwind through `extern "C"`:
@@ -760,7 +1046,7 @@ unsafe fn register_from_addresses(
         })
     });
     let result = unwrap_option_or_return!(option);
-    let identity = unwrap_result_or_return!(result);
+    let identity = keep(evidence, unwrap_result_or_return!(result));
     let id_bytes: [u8; 32] = identity.id().to_buffer();
     *out_identity_id = id_bytes;
     let managed = platform_wallet::ManagedIdentity::new(identity, identity_index);

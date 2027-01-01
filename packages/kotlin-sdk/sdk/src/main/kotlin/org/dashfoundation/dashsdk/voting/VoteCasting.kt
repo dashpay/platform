@@ -1,7 +1,8 @@
 package org.dashfoundation.dashsdk.voting
 
-import org.dashfoundation.dashsdk.batch.waitEvidenceOf
-import org.dashfoundation.dashsdk.batch.WaitEvidence
+import org.dashfoundation.dashsdk.batch.WaitEvidenceResult
+import org.dashfoundation.dashsdk.batch.WalletWriteEvidenceResult
+import org.dashfoundation.dashsdk.batch.waitEvidenceResult
 import org.dashfoundation.dashsdk.wallet.op
 
 import kotlinx.coroutines.Dispatchers
@@ -84,8 +85,17 @@ class VoteCasting internal constructor() {
     }
 
     /**
-     * [castVote], also returning what Rust verified of the vote's wait: the receipt, the
-     * proof's guarantee and the state before the vote's block.
+     * [castVote], also returning the evidence of the vote's wait: the same vote, refused and failing
+     * exactly as [castVote] is. A returned result means the vote went through, whatever it holds:
+     * - [WaitEvidenceResult.Available]: what Rust verified of the wait, the receipt, the proof's
+     *   guarantee and the state before the vote's block;
+     * - [WalletWriteEvidenceResult.NotWritten]: the call returned no evidence, a bug on the Rust
+     *   side, which logs it, or a JVM that could not hold its text;
+     * - [WalletWriteEvidenceResult.Unreadable]: evidence this SDK version cannot read, with what
+     *   did not read.
+     *
+     * Neither of the last two means that the vote failed, so neither is a reason to send it
+     * again.
      */
     suspend fun castVoteWithWaitResult(
         sdk: org.dashfoundation.dashsdk.Sdk,
@@ -97,8 +107,8 @@ class VoteCasting internal constructor() {
         proTxHash: ByteArray,
         votingPrivateKey: ByteArray,
         networkOrd: Int,
-    ): WaitEvidence =
-        waitEvidenceOf(sendCastVote(sdk, dataContractId, documentTypeName, indexName, indexValues, choice, proTxHash, votingPrivateKey, networkOrd, wantWaitResult = true))
+    ): WaitEvidenceResult =
+        waitEvidenceResult(sendCastVote(sdk, dataContractId, documentTypeName, indexName, indexValues, choice, proTxHash, votingPrivateKey, networkOrd, wantWaitResult = true))
 
     private suspend fun sendCastVote(
         sdk: org.dashfoundation.dashsdk.Sdk,
@@ -168,8 +178,17 @@ class VoteCasting internal constructor() {
     }
 
     /**
-     * [castVote], also returning what Rust verified of the vote's wait: the receipt, the
-     * proof's guarantee and the state before the vote's block.
+     * [castVote], also returning the evidence of the vote's wait: the same vote, refused and failing
+     * exactly as [castVote] is. A returned result means the vote went through, whatever it holds:
+     * - [WaitEvidenceResult.Available]: what Rust verified of the wait, the receipt, the proof's
+     *   guarantee and the state before the vote's block;
+     * - [WalletWriteEvidenceResult.NotWritten]: the call returned no evidence, a bug on the Rust
+     *   side, which logs it, or a JVM that could not hold its text;
+     * - [WalletWriteEvidenceResult.Unreadable]: evidence this SDK version cannot read, with what
+     *   did not read.
+     *
+     * Neither of the last two means that the vote failed, so neither is a reason to send it
+     * again.
      */
     suspend fun castVoteWithWaitResult(
         sdk: org.dashfoundation.dashsdk.Sdk,
@@ -180,8 +199,8 @@ class VoteCasting internal constructor() {
         choice: VoteChoice,
         proTxHash: ByteArray,
         voter: MasternodeVotingSigner,
-    ): WaitEvidence =
-        waitEvidenceOf(sendCastVote(sdk, dataContractId, documentTypeName, indexName, indexValues, choice, proTxHash, voter, wantWaitResult = true))
+    ): WaitEvidenceResult =
+        waitEvidenceResult(sendCastVote(sdk, dataContractId, documentTypeName, indexName, indexValues, choice, proTxHash, voter, wantWaitResult = true))
 
     private suspend fun sendCastVote(
         sdk: org.dashfoundation.dashsdk.Sdk,

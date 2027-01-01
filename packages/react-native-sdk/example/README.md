@@ -12,17 +12,29 @@ of screens. The screens so far, by tab:
   `validateMnemonic`, `createWallet`, `deleteWallet`,
   `unlockWalletWithMnemonic`, `lockWallet`, `walletIdentityIds`,
   `discoverIdentities`.
+- **Wallets > Pending operations** (`walletPendingOperations`, also from Wallet
+  detail): `pendingOperationStoreStatus`, `pendingOperations` and
+  `abandonPendingOperation`: the writes whose outcome the wallet does not know,
+  and giving one up. A `pendingOperationResolved` event is counted there, and the
+  list is read again with its button.
 - **Identities > DPNS names** (`names`): `resolveName`, `searchNames`.
 - **DashPay > Profiles and DashPay sync** (`profiles`): `getOwnProfile`,
   `getContactProfile`, `fetchProfile`, `paymentAddressString`, and the DashPay
   sync (`startDashPaySync`, `stopDashPaySync`, `setDashPaySyncInterval`,
-  `dashPaySyncNow`) that fills the cache the first two read.
+  `dashPaySyncNow`) that refreshes the cache the first two read.
 - **Wallets > Shielded pool** (`shielded`): `bindShielded`, `startShieldedSync`, `stopShieldedSync`,
   `setShieldedSyncInterval`, `syncShieldedNow`, `shieldedBalance`,
   `shieldedActivity`, `shieldedDefaultAddress`,
   `prepareShieldedIdentityAddress`, `shieldedIdentityBalance`,
+  `receivedShieldedPayments`,
   `parseShieldedTipAmount`, `reviewShieldedTip`, `sendShieldedTip`,
-  `shieldedTransfer`, `shieldFromPlatformAddress`, `shieldFromIdentity`.
+  `shieldedTransfer`, `shieldFromPlatformAddress`, `shieldFromIdentity`. While
+  an earlier shielded transfer of unknown outcome holds the wallet, the screen
+  shows it (`ShieldedTransferHoldNotice.tsx`) with its release, and the shielded
+  transfers are off. The hold is the wallet's (`shieldedTransferHold`): the app
+  reads it when the screen opens, after every shielded sync and after every
+  send, and keeps none of its own. Fund from Core and, above `deleteWallet`,
+  Manager and wallets show it too, and turn nothing off.
 - **DashPay > Contacts** (`contacts`): `sendContactRequest`, `sendPrivateContactRequest`,
   `syncContactRequests`, `syncContactRequestsReporting`,
   `syncPrivateContactRequests`, `syncKeyExchangeContactRequests`,
@@ -41,13 +53,17 @@ of screens. The screens so far, by tab:
   addresses (`platformAddressMinAmounts`, `transferPlatformCredits`,
   `transferPlatformCreditsToDestinations`), Withdraw to Core
   (`defaultWithdrawalCoreFeePerByte`, `nextCoreReceiveAddress`, the three
-  preflights, `withdrawPlatformCredits`, `withdrawPlatformCreditsAmount`),
+  preflights, `withdrawalPayout`, `withdrawPlatformCredits`, `withdrawPlatformCreditsAmount`),
   Top up from Core (`fundPlatformAddressesFromAssetLock`,
   `fundPlatformAddressesFromAssetLockToDestinations`), Asset-lock top-ups
   (`walletAssetLocks`, each resumable lock opening Resume top-up with the two
   `resumeFundPlatformAddresses…` calls), Post-quantum addresses (the
-  seven `postQuantum…` calls; open the manager with
-  `storesPostQuantumAddresses: true`). Run the Sync tab's Platform address
+  seven `postQuantum…` calls and `discoverPostQuantumAddresses`; open the
+  manager with `storesPostQuantumAddresses: true`, and the app searches each
+  wallet by itself once `loadWallets`, `createWallet` or
+  `unlockWalletWithMnemonic` returns, never in the background, and a failed
+  one once more after a Platform address sync pass succeeded for its wallet).
+  Run the Sync tab's Platform address
   sync before reading balances, and start SPV before a top-up.
 - **Settings > Platform queries** (`addresses`): Address info
   (`platformAddressStorageBytes`, `getAddressInfo`, `getAddressInfos`,
@@ -108,35 +124,47 @@ KotlinExampleApp. They are flows, not single calls: each reads the requests
 through key exchanges, asks `contactRequestRoute`, and only then makes the one
 call that pays.
 
-- **They outlive their screen.** What runs, how it ended and what the wallet
-  holds is kept in `src/screens/dashpay/contactRequests.ts`, outside the React
-  tree. One runs at a time for an identity and a contact, whatever its kind.
-  Meanwhile no screen offers another one, and the calls' own buttons for that pair
-  make no call: their output says so. A line on the DashPay tab's home, on
-  Contacts and requests and on Add contact says what runs and how it ended, until
-  it is dismissed.
-- **One that may be paid for is never sent anew.** After the call that pays was
-  made, only the wallet's own `notSent` says that nothing went out; an error with
-  no class counts as possibly paid. A first request or an accept can then only be
-  asked for again behind a confirmation, which makes the same call, and Rust
-  decides. That stays so, however often it fails, until one ended as sent, or the
-  wallet has the request or says that nothing is on its way. A rotation cannot be
-  asked for again. A new one is offered once the wallet says that one can follow
-  (`rotation` is `possible`), which **Check** and the sync on the contact's page ask
-  it for.
+- **They outlive their screen.** What runs and how it ended is kept in
+  `src/screens/dashpay/contactRequests.ts`, outside the React tree. One call at a
+  time runs for an identity and a contact, whatever its kind. Meanwhile no screen
+  offers another one, and the calls' own buttons for that pair make no call: their
+  output says so. A line on the DashPay tab's home, on Contacts and requests and on
+  Add contact says what runs and how it ended, until it is dismissed.
+- **The wallet's one answer decides what is offered.** Every control that sends to a
+  contact, and the sentence beside it, follows `latestContactRequests`
+  (`src/screens/dashpay/contactStanding.ts`). The app keeps no hold of its own but
+  that a call of this session still runs. A first request and an accept are offered
+  where the wallet says that nothing is on its way, also where it has not read every
+  request yet, as each reads them before it decides. A rotation is offered only for
+  `possible`. `privatePairHeld`, `keyExchangeRequestPending` and
+  `publicContactRequestUnconfirmed` only word the text of a request that is not
+  settled. The calls' own buttons are refused here only while a call runs, or where
+  the wallet, asked again, says that an earlier request is not settled.
+- **These screens ask by themselves**, unlike most of this app: as one is shown with a
+  whole contact id, when a call ended on any screen, and whenever a sync ended,
+  whoever started it (`contactRequestWatch.ts`). The shielded and the DashPay sync
+  tell by their events, and the app asks after every sync that it starts itself. A
+  recurring DashPay pass of less than about a second sends no event, so its last time is
+  read every five seconds, and only while such a screen is shown.
+- **How a call ended is text alone.** After the call that pays was made, only the
+  wallet's own `notSent` says that nothing went out; an error with no class counts as
+  possibly sent, and is told so. Once the wallet says that nothing is on its way, what
+  became of the request takes the place of that text on every screen: it was sent, it
+  did not arrive and can be sent again, or the earlier one that stood in its way is
+  settled. **Sync private requests** beside such a text runs every sync that can
+  settle a request, in the order they need (`settleRequests` in `refresh.ts`).
 - **A contact code** is pasted, as the app has no camera library. **Read the code**
   has the wallet read it, looks its username up and checks how its owner is reached,
   with the same form as Add contact (`FirstRequestForm.tsx`). The request is sent
   from the code, and what is said of it is what the wallet says: whether it carries
-  the proof that it came from the code. The code stays in the store for **Ask the
-  wallet again**, and is never shown there.
+  the proof that it came from the code. The code is kept by the form alone.
 - **Requests that came from the identity's own code** stand first under Incoming
   requests, marked **From your code**. The wallet is asked for them with every
   Refresh and whenever the list is shown. A mark stays only on the row it was read
   for: `dashPayContactRequests` alone does not ask the wallet, so it marks no new
   one. They wait for a tap like any other.
-- **A reload loses the store**, as the end of the app does. Rust's saved payment
-  decides then.
+- **A reload loses the store**, as the end of the app does, and deleting a wallet
+  forgets what is kept of it. The wallet's answer decides then as before.
 - **How far the requests were read** is kept in
   `src/screens/dashpay/contactRequestReads.ts`. A list is called empty only after
   a read that went to the end.
@@ -362,8 +390,8 @@ The suggested values are `configureShielded`'s `dbPath`,
 `<files folder>/shielded-<network>.db`, and `startSpv`'s `dataDir`,
 `<files folder>/SPV/<network>`, each following the network of the open
 manager until it is edited. For a devnet `<network>` is `devnet-<name>`. The rescan buttons of `rescanSpvFilters` fill
-its `fromHeight` with a height counted back from the SPV progress shown, as
-SwiftExampleApp does. The files folder is the iOS Documents
+its `fromHeight` with a height counted back from the SPV progress shown; the
+two that count back are off while no height is known. The files folder is the iOS Documents
 directory or Android's `Context.getFilesDir()`, passed by the native side at
 launch as the root component's `filesDirectory` prop (the `SceneDelegate` in
 `ios/DashSdkExample/AppDelegate.swift`, `MainActivity.kt`).

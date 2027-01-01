@@ -16,6 +16,7 @@ use dpp::prelude::Identifier;
 use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
 use dash_sdk::platform::dashpay::ProfileFields;
 use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
+use dash_sdk::platform::transition::broadcast::TypedWaitResult;
 use dash_sdk::platform::Fetch;
 use dash_sdk::Sdk;
 use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
@@ -35,6 +36,7 @@ use crate::wallet::identity::{
     calculate_avatar_hash, calculate_dhash_fingerprint, normalize_persisted_profile,
     ContactProfileEntry, DashPayProfile, PaymentAddressUpdate, ProfileUpdate,
 };
+use crate::write_evidence::{WriteEvidence, WriteStep, Written};
 use crate::{
     published_platform_address, valid_platform_payment_address, valid_transparent_payment_address,
     validated_shielded_address, ProfilePaymentAddressKind, ProfilePaymentAddressSupport,
@@ -77,8 +79,10 @@ fn required_profile_signing_key(
 impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// Fetch the DashPay profile of every identity the wallet holds from
     /// Platform and cache it on [`ManagedIdentity`]. Only a profile that
-    /// changed is stored, and an identity whose profile is gone from Platform
-    /// has its cached one cleared.
+    /// changed is stored, or the first answer that there is none, and an
+    /// identity whose profile is gone from Platform has its cached one
+    /// cleared. An answer proved below the cached profile is not taken: the
+    /// profile may have been written while the read was under way.
     ///
     /// Returns how many of the wallet's identities have a profile document on
     /// Platform, whether or not their cached profile changed. A document with
@@ -101,29 +105,28 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 
         let dashpay_contract = super::dashpay_contract()?;
 
-        // Keyed by owner: a present key is a profile document on Platform, its
-        // value the profile the wallet caches from it.
-        let found = self
-            .fetch_profiles(&dashpay_contract, &identity_ids)
-            .await?;
+        // Every id answered: its profile document on Platform, if any, and the
+        // height of the proof.
+        let answers = self
+            .core
+            .sdk
+            .get_profiles_with_heights(&dashpay_contract, &identity_ids)
+            .await
+            .map_err(PlatformWalletError::Sdk)?;
 
         let mut with_profile = 0u32;
         let Ok(mut info) = self.core.ledger().write().await else {
             return Ok(0);
         };
-        for identity_id in identity_ids {
+        for (identity_id, (document, height)) in answers {
             let Some(managed) = info.identity_manager.managed_identity_mut(&identity_id) else {
                 continue;
             };
-            let document = found.get(&identity_id);
             if document.is_some() {
                 with_profile += 1;
             }
-            let profile = document.cloned().flatten();
-            if managed.dashpay().profile == profile {
-                continue;
-            }
-            managed.set_dashpay_profile(profile, &self.persister);
+            let profile = document.and_then(|document| cacheable_profile(document.properties()));
+            managed.take_synced_dashpay_profile(profile, height, &self.persister);
         }
 
         Ok(with_profile)
@@ -136,7 +139,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         identity_id: &Identifier,
         input: ProfileUpdate,
         signer: &S,
-    ) -> WalletResult<DashPayProfile>
+    ) -> WalletResult<Written<DashPayProfile>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -153,14 +156,14 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         .await
         .map_err(PlatformWalletError::before_dispatch)?;
         let (dashpay_contract, fields) = (&dashpay_contract, &fields);
-        let (created, owner_balance, metadata) = signer
+        let created = signer
             .sign_with_a_usable_key_after(
                 first_key,
                 || self.profile_signing_key_now(identity_id, dashpay_contract.id(), signer),
                 |signing_key| async move {
                     self.core
                         .sdk
-                        .create_profile_with_owner_balance_and_metadata(
+                        .create_profile_with_wait_result(
                             dashpay_contract,
                             *identity_id,
                             fields.clone(),
@@ -176,7 +179,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .map_err(|error| signer.before_dispatch_unless_signed(error))?;
 
         Ok(self
-            .record_own_profile_write(identity_id, &created, owner_balance, metadata)
+            .own_profile_written(identity_id, WriteStep::DashPayProfileCreate, created)
             .await)
     }
 
@@ -185,7 +188,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         identity_id: &Identifier,
         input: ProfileUpdate,
         signer: &S,
-    ) -> WalletResult<DashPayProfile>
+    ) -> WalletResult<Written<DashPayProfile>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -202,14 +205,14 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         .await
         .map_err(PlatformWalletError::before_dispatch)?;
         let (dashpay_contract, fields) = (&dashpay_contract, &fields);
-        let (merged, owner_balance, metadata) = signer
+        let merged = signer
             .sign_with_a_usable_key_after(
                 first_key,
                 || self.profile_signing_key_now(identity_id, dashpay_contract.id(), signer),
                 |signing_key| async move {
                     self.core
                         .sdk
-                        .update_profile_with_owner_balance_and_metadata(
+                        .update_profile_with_wait_result(
                             dashpay_contract,
                             *identity_id,
                             fields.clone(),
@@ -225,8 +228,32 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .map_err(|error| signer.before_dispatch_unless_signed(error))?;
 
         Ok(self
-            .record_own_profile_write(identity_id, &merged, owner_balance, metadata)
+            .own_profile_written(identity_id, WriteStep::DashPayProfileReplace, merged)
             .await)
+    }
+
+    /// What a profile write comes to once its wait returned `written`: the profile is recorded
+    /// ([`Self::record_own_profile_write`]) and handed back with what the wait established, under
+    /// `step`, the create or the replace.
+    pub(super) async fn own_profile_written(
+        &self,
+        identity_id: &Identifier,
+        step: WriteStep,
+        written: TypedWaitResult<Document>,
+    ) -> Written<DashPayProfile> {
+        let (document, wait) = written.split();
+        let profile = self
+            .record_own_profile_write(
+                identity_id,
+                &document,
+                wait.owner_balance,
+                wait.metadata.clone(),
+            )
+            .await;
+        Written {
+            value: profile,
+            evidence: WriteEvidence::waited(step, wait),
+        }
     }
 
     async fn profile_write_contract(
@@ -268,13 +295,14 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         owner_balance: Option<Credits>,
         metadata: ResponseMetadata,
     ) -> DashPayProfile {
+        let height = metadata.height;
         self.persist_proven_owner_balance(identity_id, owner_balance, metadata)
             .await;
         let profile = cacheable_profile(document.properties());
         let mut state = self.core.ledger().write().await;
         if let Ok(info) = &mut state {
             if let Some(managed) = info.identity_manager.managed_identity_mut(identity_id) {
-                managed.set_dashpay_profile(profile.clone(), &self.persister);
+                managed.take_written_dashpay_profile(profile.clone(), height, &self.persister);
             }
         }
         profile.unwrap_or_default()
@@ -638,7 +666,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                     continue;
                 }
                 match self.persister.store(managed.snapshot_changeset().into()) {
-                    Ok(()) => *managed.dashpay_contact_profile_sync_mut().2 = false,
+                    Ok(()) => {
+                        *managed.dashpay_contact_profile_sync_mut().2 = false;
+                        managed.note_snapshot_stored();
+                    }
                     Err(e) => tracing::warn!(
                         owner = %owner_id,
                         error = %e,

@@ -62,7 +62,7 @@ async function withFixture(
   ) => Promise<void>,
   batch?: sdk.StateTransition,
   reply?: 'paid' | 'unverified' | 'legacy' | 'success' | 'execution' | 'pair' | 'tampered-pair',
-  hangWait = false,
+  hungWaits = 0,
 ): Promise<void> {
   const pair = reply === 'pair' || reply === 'tampered-pair';
   let vector = vectors.snapshot;
@@ -153,7 +153,7 @@ async function withFixture(
         }
         await checkRequest(request, vector.wait_request_bytes);
         counts.waits += 1;
-        if (hangWait) {
+        if (counts.waits <= hungWaits) {
           return new Promise<Response>(() => {});
         }
         return respond(grpcResponse(responseBytes));
@@ -282,10 +282,96 @@ describe('Verified state transition waits', () => {
         } finally {
           raw.free();
         }
-      }, undefined, undefined, true);
+      }, undefined, undefined, 1);
     });
   }
 
+  // A panic in the timer never settles the wait and keeps the client borrowed. The second wait and
+  // the fixture's `client.free()` both need the first to have ended cleanly.
+  it('should complete a second wait on the same client after a timeout', async () => {
+    await withFixture(async (client, transition, counts) => {
+      const error = await client.waitForAffectedState(transition, { waitTimeoutMs: 100 })
+        .catch((cause: unknown) => cause);
+      if (!(error instanceof sdk.WasmSdkError)) {
+        throw new Error('Expected a typed timeout');
+      }
+      expect(error.kind).to.equal(sdk.WasmSdkErrorKind.TimeoutReached);
+      error.free();
+
+      const wait = await client.waitForAffectedState(transition, { waitTimeoutMs: 500 });
+      expect(wait.guarantee).to.equal('AffectedState');
+      expect(counts).to.deep.equal({ broadcasts: 0, waits: 2 });
+      wait.free();
+    }, undefined, undefined, 1);
+  });
+
+  // The timer underneath a wait is `setTimeout`, whose delay the HTML standard keeps in a signed
+  // 32-bit integer. A caller reaching for a very large `waitTimeoutMs` means "wait indefinitely",
+  // so neither value may fire early, and neither may panic the module.
+  for (const waitTimeoutMs of [2 ** 31, Number.MAX_SAFE_INTEGER]) {
+    it(`should wait for the answer with waitTimeoutMs ${waitTimeoutMs}`, async () => {
+      await withFixture(async (client, transition) => {
+        const answer = globalThis.fetch;
+        // Hold the answer back, so a timer that fires early beats it to the wait.
+        globalThis.fetch = async (...args: Parameters<typeof fetch>) => {
+          const response = await answer(...args);
+          await new Promise((resolve) => { setTimeout(resolve, 200); });
+          return response;
+        };
+        try {
+          const wait = await client.waitForAffectedState(transition, { waitTimeoutMs });
+          expect(wait.guarantee).to.equal('AffectedState');
+          wait.free();
+        } finally {
+          globalThis.fetch = answer;
+        }
+      });
+    });
+  }
+
+  // The timer a wait sets runs in a task of its own, detached from the future that awaits it, so
+  // it outlives the wait: an answer that arrives first used to leave the `setTimeout` armed for
+  // the rest of `waitTimeoutMs`. Node holds its event loop open for an armed timer, so a script
+  // that already had its answer still sat out the whole limit before it could exit. Clearing the
+  // timer is what dropping it does, so the fix is visible as a `clearTimeout` for the one the
+  // wait armed.
+  it('should clear the wait timer when the answer arrives first', async () => {
+    const waitTimeoutMs = 30_000;
+    const realSetTimeout = globalThis.setTimeout;
+    const realClearTimeout = globalThis.clearTimeout;
+    const outstanding = new Set<unknown>();
+    let armed = 0;
+
+    globalThis.setTimeout = ((...args: Parameters<typeof globalThis.setTimeout>) => {
+      const id = realSetTimeout(...args);
+      // The wait is the only caller asking for exactly its own limit.
+      if (args[1] === waitTimeoutMs) {
+        armed += 1;
+        outstanding.add(id);
+      }
+      return id;
+    }) as typeof globalThis.setTimeout;
+    globalThis.clearTimeout = ((id?: Parameters<typeof globalThis.clearTimeout>[0]) => {
+      outstanding.delete(id);
+      return realClearTimeout(id);
+    }) as typeof globalThis.clearTimeout;
+
+    try {
+      await withFixture(async (client, transition) => {
+        const wait = await client.waitForAffectedState(transition, { waitTimeoutMs });
+        expect(wait.guarantee).to.equal('AffectedState');
+        wait.free();
+      });
+      // The task holding the timer still has to be polled to drop it; a macrotask turn runs it.
+      await new Promise((resolve) => { realSetTimeout(resolve, 0); });
+    } finally {
+      globalThis.setTimeout = realSetTimeout;
+      globalThis.clearTimeout = realClearTimeout;
+    }
+
+    expect(armed, 'the wait armed no timer of its own, so this test proves nothing').to.equal(1);
+    expect(outstanding.size, 'the wait left its timer armed').to.equal(0);
+  });
   it('should authenticate and return an affected-state result through the public JS API', async () => {
     await withFixture(async (client, transition, counts) => {
       const wait = await client.broadcastAndWaitForAffectedState(transition);
@@ -362,6 +448,8 @@ describe('Verified state transition waits', () => {
   for (const method of [
     'broadcastAndWait', 'waitForResponse', 'broadcastAndWaitForAffectedState', 'waitForAffectedState',
   ] as const) {
+    const isCombined = method.startsWith('broadcast');
+
     it(`should use Wait V0 on protocol 15 through ${method}`, async () => {
       await withFixture(async (client, transition, counts) => {
         const error = await client[method](transition).catch((e: unknown) => e);
@@ -369,13 +457,22 @@ describe('Verified state transition waits', () => {
           throw new Error('Expected a V0 refusal');
         }
         try {
+          // A wait after a separate send gives the error of the call that sends and waits: the
+          // refusal's own kind and code, unconfirmed (no proof settles a V0 refusal), never
+          // retriable. Only the message differs, as it did not broadcast.
           expect(error.kind).to.equal(sdk.WasmSdkErrorKind.StateTransitionBroadcastError);
           expect(error.code).to.equal(10431);
-          if (method.startsWith('broadcast')) {
+          expect(error.isResultUnconfirmed).to.equal(true);
+          expect(error.isRetriable).to.equal(false);
+          expect(error.refusalReceipt).to.equal(undefined);
+          expect(error.refusalStateAroundBlock).to.equal(undefined);
+          if (isCombined) {
             expect(error.message).to.include('Failed to wait for state transition result: broadcast accepted');
-            expect(error.isRetriable).to.equal(false);
+          } else {
+            expect(error.message).to.match(/^state transition outcome is unconfirmed: /);
+            expect(error.message).not.to.include('broadcast accepted');
           }
-          expect(counts).to.deep.equal({ broadcasts: Number(method.startsWith('broadcast')), waits: 1 });
+          expect(counts).to.deep.equal({ broadcasts: Number(isCombined), waits: 1 });
         } finally {
           error.free();
         }
@@ -564,6 +661,19 @@ describe('Verified state transition waits', () => {
           expect(attempt.id()).to.deep.equal(
             new Uint8Array(await crypto.subtle.digest('SHA-256', transaction)),
           );
+          // Its signature travels beside it, so the transition alone does not give that id.
+          let error: unknown;
+          try {
+            transition.hash(false);
+          } catch (cause) {
+            error = cause;
+          }
+          if (!(error instanceof sdk.WasmDppError)) {
+            throw new Error('Expected hash(false) to refuse a transition signed beside');
+          }
+          expect(error.name).to.equal('InvalidArgument');
+          expect(error.message).to.include('intent.attempts()');
+          error.free();
         } finally {
           attempts.forEach((attempt) => attempt.free());
           transition.free();

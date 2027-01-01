@@ -26,6 +26,7 @@ import React, { useState } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
 import {
   claimInvitation,
+  claimInvitationWithWaitResult,
   createInvitation,
   isDashSdkError,
   invitationDuffsLimits,
@@ -33,7 +34,9 @@ import {
   invitations,
   parseInvitation,
   reclaimInvitationAsNewIdentity,
+  reclaimInvitationAsNewIdentityWithWaitResult,
   reclaimInvitationAsTopUp,
+  reclaimInvitationAsTopUpWithWaitResult,
 } from '@dashevo/react-native-sdk';
 import type {
   CreateInvitationArgs,
@@ -273,6 +276,21 @@ export function InvitationDetailScreen({ params }: ScreenProps) {
       </Action>
 
       <Action
+        call="reclaimInvitationAsTopUpWithWaitResult"
+        note="The same reclaim into the identity above, returning its new balance with the evidence of its wait. It consumes the invitation as the plain reclaim does: press one of the two."
+        run={() => {
+          const vout = requiredNumberArg(outPointVout);
+          return trackReclaim(outPointTxid, vout, () =>
+            reclaimInvitationAsTopUpWithWaitResult(managerId, walletId, {
+              identityId: topUpIdentityId,
+              outPointTxid,
+              outPointVout: vout,
+            }),
+          );
+        }}
+      />
+
+      <Action
         call="prepareReclaimKeys"
         note={`Uses managerId and walletId. ${PREPARE_NOTE} A reclaim registers the identity's own keys only, as the reference apps do: withClassicalDashPayKeys false. Pressed again, it first gives back the slot of keys no reclaim was sent with (releaseProvisionedIdentitySlot).`}
         run={() => {
@@ -303,6 +321,25 @@ export function InvitationDetailScreen({ params }: ScreenProps) {
           return own === null ? reclaim() : trackReclaim(outPointTxid, vout, reclaim);
         }}
       />
+
+      <Action
+        call="reclaimInvitationAsNewIdentityWithWaitResult"
+        note="The same reclaim with the keys prepared above, returning the new identity's id with the evidence of its wait. It consumes the invitation and the prepared keys as the plain reclaim does: press one of the two."
+        run={() => {
+          const vout = requiredNumberArg(outPointVout);
+          const args = {
+            outPointTxid,
+            outPointVout: vout,
+            identityIndex: own?.identityIndex as number,
+            keys: own?.keys as IdentityKeys,
+          };
+          const reclaim = () =>
+            withPrepared(own, setPrepared, () =>
+              reclaimInvitationAsNewIdentityWithWaitResult(managerId, walletId, args),
+            );
+          return own === null ? reclaim() : trackReclaim(outPointTxid, vout, reclaim);
+        }}
+      />
     </>
   );
 }
@@ -316,6 +353,14 @@ export function ClaimInvitationScreen() {
   const prepareKeys = usePrepareIdentityKeys();
   const [nowUnix, setNowUnix] = useState(nowUnixSeconds);
   const [claimedId, setClaimedId] = useState('');
+
+  /** The claim's arguments: the link, the keys prepared above at their slot, and the time. */
+  const claimArgs = () => ({
+    uri,
+    identityIndex: own?.identityIndex as number,
+    keys: own?.keys as IdentityKeys,
+    nowUnix,
+  });
 
   return (
     <>
@@ -352,12 +397,7 @@ export function ClaimInvitationScreen() {
         call="claimInvitation"
         note="Uses managerId and walletId, the link above and the keys prepared above, at their slot. Registers a new identity of the wallet funded by the voucher; resolves its id. Prepare the keys first: without them the native module refuses the call."
         run={() => {
-          const args = {
-            uri,
-            identityIndex: own?.identityIndex as number,
-            keys: own?.keys as IdentityKeys,
-            nowUnix,
-          };
+          const args = claimArgs();
           return withPrepared(own, setPrepared, () => claimInvitation(managerId, walletId, args));
         }}
         onSuccess={value => setClaimedId(typeof value === 'string' ? value : '')}
@@ -369,6 +409,16 @@ export function ClaimInvitationScreen() {
           onChangeText={setNowUnix}
         />
       </Action>
+
+      <Action
+        call="claimInvitationWithWaitResult"
+        note="The same claim with the link, the keys and the time above, returning the new identity's id as value beside the evidence of its wait (one step, identity_create). A claim the wallet adopted has it absent: earlierResultAdopted (an earlier claim created the identity) or effectProvedByLaterRead (found after a submission of this call with no known result; which transition created it is not shown). Press one of the two. A maybeSent rejection may have claimed it: read the claim status before claiming again."
+        run={() => {
+          const args = claimArgs();
+          return withPrepared(own, setPrepared, () => claimInvitationWithWaitResult(managerId, walletId, args));
+        }}
+        onSuccess={written => setClaimedId(typeof written?.value === 'string' ? written.value : '')}
+      />
 
       {claimedId === '' ? null : (
         <Section

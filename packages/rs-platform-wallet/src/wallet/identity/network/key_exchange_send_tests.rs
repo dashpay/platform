@@ -16,6 +16,8 @@ use crate::wallet::identity::network::key_exchange_send::{
     KeyExchangeSendOutcome, KeyExchangeSignature, KeyExchangeToSend, KeyExchangeWriteSource,
     KeyExchangeWriterCryptoProvider, KEY_EXCHANGE_SEND_MAX_PROOF_AGE_MS,
 };
+use crate::write_evidence::test_waits::{full_wait_in, metadata, waited_at};
+use crate::write_evidence::{WriteEvidence, WriteStep};
 use crate::{BlockTime, PaymentDelivery};
 
 // Sending a contact request under an exchange, with the same parties, signer and bound wallet.
@@ -2323,9 +2325,11 @@ mod whole_send {
     ) {
         let id = SubwalletId::new(wallet.wallet_id(), 0);
         let mut store = coordinator.store().write().await;
+        store
+            .note_key_exchange_settled(wallet.wallet_id(), 1_000)
+            .expect("noted");
         store.clear_redrive(id, &SAVED_SPEND).expect("dropped");
         store.clear_pending(id, &FUNDED_NULLIFIER).expect("free");
-        store.note_spend_scan_height(1_000).expect("noted");
     }
 
     /// Saves the spend that appends `targets`, as a payment does before it is broadcast. `pair` is the
@@ -2676,7 +2680,7 @@ mod whole_send {
                     let paid = &paid;
                     async move {
                         paid.lock().await.push((bucket, entry));
-                        Ok(1_000)
+                        Ok(full_wait_in((), metadata(1_000)))
                     }
                 },
             )
@@ -2685,7 +2689,16 @@ mod whole_send {
         let (bucket, entry) = paid.lock().await.pop().expect("the payment took the entry");
         assert_eq!(bucket, key_exchange_bucket(alice.row(), bob.column()));
         assert_eq!(entry.len(), KEY_EXCHANGE_ENTRY_LEN);
-        let KeyExchangeSendOutcome::NotYetProved(sent) = outcome else {
+        // The payment's wait comes back whole, under the key exchange's step.
+        assert_eq!(
+            outcome.evidence,
+            WriteEvidence::waited(WriteStep::KeyExchange, full_wait_in((), metadata(1_000)))
+        );
+        assert_eq!(
+            outcome.evidence.wait_of(WriteStep::KeyExchange),
+            Some(&full_wait_in((), metadata(1_000)))
+        );
+        let KeyExchangeSendOutcome::NotYetProved(sent) = outcome.value else {
             panic!("the entry is not in its bucket yet: {outcome:?}");
         };
         assert_eq!(
@@ -2734,16 +2747,22 @@ mod whole_send {
                 &source,
                 &to_carol,
                 |bucket, entry| {
-                    let source = &source;
+                    let (source, coordinator, wallet) = (&source, &coordinator, &wallet);
                     async move {
                         source.0.lock().await.append(bucket, entry);
-                        Ok(COUNTED_AT_HEIGHT + 1)
+                        // As the payment does
+                        let settled_at = COUNTED_AT_HEIGHT + 1;
+                        let mut store = coordinator.store().write().await;
+                        store
+                            .note_key_exchange_settled(wallet.wallet_id(), settled_at)
+                            .expect("kept");
+                        Ok(waited_at(metadata(settled_at)))
                     }
                 },
             )
             .await
             .expect("paid for");
-        let KeyExchangeSendOutcome::Proved(to_carol_sent) = outcome else {
+        let KeyExchangeSendOutcome::Proved(to_carol_sent) = outcome.value else {
             panic!("the entry is in its bucket: {outcome:?}");
         };
         assert_eq!(
@@ -2794,46 +2813,36 @@ mod whole_send {
         assert!(behind.is_retryable());
     }
 
-    /// A payment the shielded sync settled leaves a floor that outlives the process. A scan
-    /// that marks notes spent keeps its height in the shielded store before it drops the saved
-    /// record of the payment those notes paid for, so a wallet that never saw a payment settle
-    /// itself is still held to counts of that block, and the height is there for a store
-    /// opened again. A send only reads that height: the block its own payment settled in is
-    /// kept in memory, and holds its later sends until the process ends.
-    #[tokio::test]
+    /// The block a payment of the wallet settled in is kept in the shielded store's file. After a
+    /// restart a send is still held to counts of that block, and to no block another shielded action
+    /// was read in.
+    #[tokio::test(flavor = "multi_thread")]
     async fn should_hold_a_send_to_the_block_a_payment_settled_in_across_a_restart() {
-        use crate::wallet::shielded::FileBackedShieldedStore;
-
         let alice = Party::new(0xA0, &[(5, 0x45)]);
         let bob = Party::new(0xB0, &[(5, 0x47)]);
-        let carol = Party::new(0xC0, &[(5, 0x49)]);
         let crypto = WriterCrypto::of(&[&alice]);
-        let source = SharedSource(AsyncMutex::new(TestSource::new(&[&alice, &bob, &carol])));
-        let dir = tempfile::tempdir().expect("temporary shielded store");
-        let (_manager, wallet, coordinator) = bound_wallet_of(dir.path(), &alice, true).await;
-        let kept = |coordinator: &Arc<NetworkShieldedCoordinator>| {
-            let coordinator = Arc::clone(coordinator);
-            async move {
-                coordinator
-                    .store()
-                    .read()
-                    .await
-                    .spend_scan_height()
-                    .expect("the height reads")
-            }
-        };
-        assert_eq!(kept(&coordinator).await, 0);
-
-        // A scan proved past the counts' block marked notes spent: this wallet settled no
-        // payment itself, and is held to that block
-        coordinator
-            .store()
-            .write()
-            .await
-            .note_spend_scan_height(COUNTED_AT_HEIGHT + 1)
-            .expect("kept");
-        assert_eq!(kept(&coordinator).await, COUNTED_AT_HEIGHT + 1);
+        let source = SharedSource(AsyncMutex::new(TestSource::new(&[&alice, &bob])));
         let to_bob = LiveWrites::new(&alice, &bob, &source);
+        let dir = tempfile::tempdir().expect("temporary shielded store");
+        let (manager, wallet, coordinator) = bound_wallet_of(dir.path(), &alice, true).await;
+        {
+            let mut store = coordinator.store().write().await;
+            store
+                .note_spend_scan_height(COUNTED_AT_HEIGHT + 1)
+                .expect("kept");
+        }
+        let settled = || wallet.identity().key_exchange_settled_height();
+        assert_eq!(settled().await.expect("read"), 0);
+        {
+            let mut store = coordinator.store().write().await;
+            store
+                .note_key_exchange_settled(wallet.wallet_id(), COUNTED_AT_HEIGHT + 1)
+                .expect("kept");
+        }
+        assert!(manager.shutdown().await.all_clean());
+        drop((manager, wallet, coordinator));
+
+        let (_manager, wallet, coordinator) = bound_wallet_of(dir.path(), &alice, true).await;
         let behind = wallet
             .send_key_exchange_through(
                 &coordinator,
@@ -2846,7 +2855,7 @@ mod whole_send {
                 |_, _| async { panic!("nothing is paid for") },
             )
             .await
-            .expect_err("the counts are of a block before the scan's");
+            .expect_err("the counts are of a block before the payment's");
         assert!(
             matches!(
                 behind,
@@ -2855,58 +2864,6 @@ mod whole_send {
             "{behind:?}"
         );
         assert_eq!(crypto.signatures(), 0);
-
-        // A send's own settlement is not written to the store, which the shielded scan owns:
-        // it holds the wallet's later sends from memory
-        let dir = tempfile::tempdir().expect("temporary shielded store");
-        let (_manager, wallet, coordinator) = bound_wallet_of(dir.path(), &alice, true).await;
-        let to_carol = LiveWrites::new(&alice, &carol, &source);
-        wallet
-            .send_key_exchange_through(
-                &coordinator,
-                0,
-                &alice.id,
-                &carol.id,
-                &crypto,
-                &source,
-                &to_carol,
-                |_, _| async { Ok(COUNTED_AT_HEIGHT + 1) },
-            )
-            .await
-            .expect("paid for");
-        assert_eq!(kept(&coordinator).await, 0);
-        let behind = wallet
-            .send_key_exchange_through(
-                &coordinator,
-                0,
-                &alice.id,
-                &bob.id,
-                &crypto,
-                &source,
-                &to_bob,
-                |_, _| async { panic!("nothing is paid for") },
-            )
-            .await
-            .expect_err("the counts are of a block before the send's own payment");
-        assert!(
-            matches!(
-                behind,
-                PlatformWalletError::KeyExchangeScanBehind { entries_left: 0 }
-            ),
-            "{behind:?}"
-        );
-
-        // The store keeps it in its file: a store opened again reads it, and it only rises
-        let dir = tempfile::tempdir().expect("temporary shielded store");
-        let path = dir.path().join("tree.sqlite");
-        {
-            let mut store = FileBackedShieldedStore::open_path(&path, 100).expect("opens");
-            assert_eq!(store.spend_scan_height().expect("reads"), 0);
-            store.note_spend_scan_height(1_234).expect("kept");
-            store.note_spend_scan_height(1_000).expect("kept");
-        }
-        let store = FileBackedShieldedStore::open_path(&path, 100).expect("opens again");
-        assert_eq!(store.spend_scan_height().expect("reads"), 1_234);
     }
 
     /// A payment whose result is unknown ends the send with the payment's own error and class:

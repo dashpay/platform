@@ -35,6 +35,7 @@ impl WalletInfoInterface for PlatformWalletInfo {
             tracked_asset_locks: std::collections::BTreeMap::new(),
             observed_input_conflicts: Default::default(),
             finalized_spends: Default::default(),
+            replayed_lock_spends: Default::default(),
             dpns_name_states: std::collections::BTreeMap::new(),
             dashpay_backfill: Default::default(),
             rewind_barrier: Default::default(),
@@ -54,6 +55,7 @@ impl WalletInfoInterface for PlatformWalletInfo {
             tracked_asset_locks: std::collections::BTreeMap::new(),
             observed_input_conflicts: Default::default(),
             finalized_spends: Default::default(),
+            replayed_lock_spends: Default::default(),
             dpns_name_states: std::collections::BTreeMap::new(),
             dashpay_backfill: Default::default(),
             rewind_barrier: Default::default(),
@@ -215,6 +217,14 @@ impl WalletInfoInterface for PlatformWalletInfo {
             .map(|record| (record.account_type, record.context.clone()))
             .collect();
         let changed = self.core_wallet.mark_instant_send_utxos(txid, lock);
+        // key-wallet names no transaction that the lock beats, and reports no change for a lock on
+        // one that is in a block already.
+        let accounts = self.core_wallet.accounts.all_accounts();
+        let locked = accounts.iter().find_map(|it| it.transactions().get(txid));
+        if let Some(locked) = locked {
+            let sends = self.generation.sends_in_flight();
+            sends.note_locked(&locked.transaction);
+        }
         if confirmed.is_empty() {
             return changed;
         }
@@ -305,6 +315,7 @@ impl WalletTransactionChecker for PlatformWalletInfo {
         update_state: bool,
         update_balance: bool,
     ) -> TransactionCheckResult {
+        let locked = matches!(context, TransactionContext::InstantSend(_));
         // TODO: some logic must here - restore
         let mut result = self
             .core_wallet
@@ -312,6 +323,12 @@ impl WalletTransactionChecker for PlatformWalletInfo {
             .await;
         if update_state {
             self.lock_arrived_tracked_collaterals(tx, &mut result);
+            // A winner in a block sweeps as well, but that block can still be replaced.
+            if locked {
+                let sends = self.generation.sends_in_flight();
+                sends.note_swept(&result.swept_transactions, tx.txid());
+                sends.note_locked(tx);
+            }
         }
         if DROPS_FINALIZED_RECORDS && update_state && result.is_relevant {
             self.finalized_spends.extend(owned_spends(

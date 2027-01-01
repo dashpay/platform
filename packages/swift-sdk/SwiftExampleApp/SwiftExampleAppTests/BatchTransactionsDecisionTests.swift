@@ -10,11 +10,12 @@ final class BatchTransactionsDecisionTests: XCTestCase {
 
     private static let receipt = VerifiedTransactionReceipt(blockHeight: 42, code: 0, gasUsed: 7)
 
-    private static func record(_ state: BatchIntent.State) -> BatchIntent {
+    private static func record(_ state: BatchIntent.State, mayStillExecute: Bool = true) -> BatchIntent {
         BatchIntent(
             intentId: id(2),
             attempts: [BatchIntent.Attempt(id: id(2), form: .split)],
-            state: state)
+            state: state,
+            mayStillExecute: mayStillExecute)
     }
 
     private static let unresolvedError = BatchError.unresolvedAfterSigning(
@@ -30,10 +31,12 @@ final class BatchTransactionsDecisionTests: XCTestCase {
             "a resolution that proved nothing keeps the warning")
         XCTAssertFalse(
             BatchTransactionsUI.warnsNotToSignAgain(
-                error, settled: Self.record(.included(attemptId: Self.id(2), receipt: Self.receipt))),
+                error, settled: Self.record(
+                    .included(attemptId: Self.id(2), receipt: Self.receipt), mayStillExecute: false)),
             "a proved inclusion settles it")
         XCTAssertFalse(
-            BatchTransactionsUI.warnsNotToSignAgain(error, settled: Self.record(.firstNonceConsumed)),
+            BatchTransactionsUI.warnsNotToSignAgain(
+                error, settled: Self.record(.firstNonceConsumed, mayStillExecute: false)),
             "a consumed first nonce settles it")
         XCTAssertTrue(
             BatchTransactionsUI.warnsNotToSignAgain(
@@ -46,7 +49,8 @@ final class BatchTransactionsDecisionTests: XCTestCase {
         XCTAssertTrue(BatchTransactionsUI.warnsNotToSignAgain(.unreadableOutcome("unreadable"), settled: nil))
         let neverSent = BatchError.signedNotSent(
             underlyingMessage: "not stored",
-            intent: BatchIntent(intentId: Self.id(2), attempts: [], state: .unresolved, neverSent: true),
+            intent: BatchIntent(
+                intentId: Self.id(2), attempts: [], state: .unresolved, mayStillExecute: false, neverSent: true),
             isRetryable: true)
         XCTAssertFalse(BatchTransactionsUI.warnsNotToSignAgain(neverSent, settled: nil))
     }

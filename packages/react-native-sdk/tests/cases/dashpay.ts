@@ -9,8 +9,44 @@ import {
   I,
   M,
   W,
+  written,
 } from '../helpers/forwarding';
 import type { ForwardCase } from '../helpers/forwarding';
+import type { WalletWriteEvidenceResult } from '../../src/tokens';
+
+/** A reclaim as a top-up: its one step waited for, with no receipt sent. */
+const toppedUpEvidence: WalletWriteEvidenceResult = {
+  kind: 'available',
+  steps: [
+    {
+      step: 'identity_top_up',
+      wait: {
+        kind: 'waited',
+        evidence: {
+          guarantee: { type: 'executionProved' },
+          executionProved: true,
+          ownerBalance: null,
+          metadata: {
+            height: '43',
+            coreChainLockedHeight: 7,
+            epoch: 3,
+            timeMs: '1800000000043',
+            protocolVersion: 16,
+            chainId: 'dash-test-1',
+          },
+          receipt: null,
+          stateBeforeBlock: { type: 'notInResponse' },
+        },
+      },
+    },
+  ],
+};
+
+/** A reclaim as a new identity that took in the identity an earlier reclaim of the voucher registered. */
+const adoptedEvidence: WalletWriteEvidenceResult = {
+  kind: 'available',
+  steps: [{ step: 'identity_create', wait: { kind: 'absent', reason: { type: 'earlierResultAdopted' } } }],
+};
 
 const profile = {
   displayName: 'Alice',
@@ -106,6 +142,21 @@ const invitation = {
 
 const URI = 'dashpay://invite?du=alice';
 
+/** A request a proved read of the same call found on Platform: no wait of this call. */
+const adoptedRequest: WalletWriteEvidenceResult = {
+  kind: 'available',
+  steps: [{ step: 'dashpay_contact_request', wait: { kind: 'absent', reason: { type: 'earlierResultAdopted' } } }],
+};
+
+/** A write that holds no result of a wait: a tracked request or reply, or contact info that published nothing. */
+const noSteps: WalletWriteEvidenceResult = { kind: 'available', steps: [] };
+
+/** A claim whose identity a proved read found after a submission of the same call with no known result. */
+const claimEffectProvedLater: WalletWriteEvidenceResult = {
+  kind: 'available',
+  steps: [{ step: 'identity_create', wait: { kind: 'absent', reason: { type: 'effectProvedByLaterRead' } } }],
+};
+
 /** The calls of `dashpay.ts`, over the native module `DashSdkDashPay`. */
 export const cases: ForwardCase[] = [
   // Profiles
@@ -119,6 +170,20 @@ export const cases: ForwardCase[] = [
     'omitted fields are not added',
   ),
   forward('updateProfile', [M, W, profileArgs], 'updateProfile', [M, W, profileArgs], profile),
+  forward(
+    'createProfileWithWaitResult',
+    [M, W, profileArgs],
+    'createProfileWithWaitResult',
+    [M, W, profileArgs],
+    { value: profile, evidence: written('dashpay_profile_create') },
+  ),
+  forward(
+    'updateProfileWithWaitResult',
+    [M, W, profileArgs],
+    'updateProfileWithWaitResult',
+    [M, W, profileArgs],
+    { value: profile, evidence: written('dashpay_profile_replace') },
+  ),
   forward('syncProfiles', [M, W], 'syncProfiles', [M, W], 2),
   forward(
     'paymentAddressSupport',
@@ -144,10 +209,26 @@ export const cases: ForwardCase[] = [
   forward('buildAutoAcceptQr', [M, W, I, ''], 'buildAutoAcceptQr', [M, W, I, ''], 'dash:?du=alice', 'empty username'),
   forward(
     'sendContactRequestFromQr',
-    [M, W, I, 'dash:?du=bob&dapk=ef'],
+    [M, W, I, 'dash:?du=bob&dapk=ef', 'first'],
     'sendContactRequestFromQr',
-    [M, W, I, 'dash:?du=bob&dapk=ef'],
-    undefined,
+    [M, W, I, 'dash:?du=bob&dapk=ef', 'first', null],
+    { outcome: 'sent', missingShieldedAddress: null },
+  ),
+  forward(
+    'sendContactRequestFromQr',
+    [M, W, I, 'dash:?du=bob&dapk=ef', 'first', 'leaveOut'],
+    'sendContactRequestFromQr',
+    [M, W, I, 'dash:?du=bob&dapk=ef', 'first', 'leaveOut'],
+    { outcome: 'sent', missingShieldedAddress: { reason: 'notWanted', isExpected: true } },
+    'no shielded address wanted',
+  ),
+  forward(
+    'sendContactRequestFromQrWithWaitResult',
+    [M, W, I, 'dash:?du=bob&dapk=ef', 'first'],
+    'sendContactRequestFromQrWithWaitResult',
+    [M, W, I, 'dash:?du=bob&dapk=ef', 'first', null],
+    { value: { outcome: 'alreadySent', missingShieldedAddress: null }, evidence: adoptedRequest },
+    'a request a proved read of this call found',
   ),
   forward('showContactCode', [M, W, I, 'alice'], 'showContactCode', [M, W, I, 'alice'], {
     code: 'dash:?du=alice&dapk=abcd',
@@ -176,6 +257,21 @@ export const cases: ForwardCase[] = [
     'deferredUntilTwoContacts',
     'no alias or note',
   ),
+  forward(
+    'setContactInfoWithWaitResult',
+    [M, W, { identityId: I, contactId: C, alias: 'Bob', hidden: false }],
+    'setContactInfoWithWaitResult',
+    [M, W, { identityId: I, contactId: C, alias: 'Bob', hidden: false }],
+    { value: 'published', evidence: written('dashpay_contact_info_create') },
+  ),
+  forward(
+    'setContactInfoWithWaitResult',
+    [M, W, { identityId: I, contactId: C, hidden: true }],
+    'setContactInfoWithWaitResult',
+    [M, W, { identityId: I, contactId: C, hidden: true }],
+    { value: 'deferredUntilTwoContacts', evidence: noSteps },
+    'published nothing',
+  ),
   forward('ignoreContactSender', [M, W, I, C], 'ignoreContactSender', [M, W, I, C], undefined),
   forward('unignoreContactSender', [M, W, I, C], 'unignoreContactSender', [M, W, I, C], undefined),
   forward(
@@ -185,8 +281,54 @@ export const cases: ForwardCase[] = [
     [M, I],
     [{ ownerIdentityId: I, ignoredSenderId: C, ignoredAtMs: '1765000000000' }],
   ),
-  forward('acceptPrivateContactRequest', [M, W, I, C, 0], 'acceptPrivateContactRequest', [M, W, I, C, 0], undefined),
-  forward('acceptPublicContactRequest', [M, W, I, C], 'acceptPublicContactRequest', [M, W, I, C], undefined),
+  forward('acceptPrivateContactRequest', [M, W, I, C, 0], 'acceptPrivateContactRequest', [M, W, I, C, 0, null], {
+    missingShieldedAddress: { reason: 'shieldedNotSetUp', isExpected: false },
+  }),
+  forward(
+    'acceptPrivateContactRequest',
+    [M, W, I, C, 0, 'leaveOut'],
+    'acceptPrivateContactRequest',
+    [M, W, I, C, 0, 'leaveOut'],
+    { missingShieldedAddress: { reason: 'notWanted', isExpected: true } },
+    'no shielded address wanted',
+  ),
+  forward(
+    'acceptPrivateContactRequestWithWaitResult',
+    [M, W, I, C, 0],
+    'acceptPrivateContactRequestWithWaitResult',
+    [M, W, I, C, 0, null],
+    {
+      value: { missingShieldedAddress: { reason: 'shieldedNotSetUp', isExpected: false } },
+      evidence: written('dashpay_private_contact_request'),
+    },
+  ),
+  forward(
+    'acceptPrivateContactRequestWithWaitResult',
+    [M, W, I, C, 0, 'leaveOut'],
+    'acceptPrivateContactRequestWithWaitResult',
+    [M, W, I, C, 0, 'leaveOut'],
+    { value: { missingShieldedAddress: null }, evidence: noSteps },
+    'a reply the wallet tracked already',
+  ),
+  forward('acceptPublicContactRequest', [M, W, I, C], 'acceptPublicContactRequest', [M, W, I, C, null], {
+    missingShieldedAddress: null,
+  }),
+  forward(
+    'acceptPublicContactRequest',
+    [M, W, I, C, 'leaveOut'],
+    'acceptPublicContactRequest',
+    [M, W, I, C, 'leaveOut'],
+    { missingShieldedAddress: { reason: 'notWanted', isExpected: true } },
+    'no shielded address wanted',
+  ),
+  forward(
+    'acceptPublicContactRequestWithWaitResult',
+    [M, W, I, C],
+    'acceptPublicContactRequestWithWaitResult',
+    [M, W, I, C, null],
+    { value: { missingShieldedAddress: null }, evidence: noSteps },
+    'a reply the wallet tracked already',
+  ),
   forward(
     'privateContactReadiness',
     [M, W, I],
@@ -254,11 +396,48 @@ export const cases: ForwardCase[] = [
     { outcome: 'sent', hasContactCodeProof: null },
   ),
   forward(
+    'sendKeyExchangeContactRequestWithWaitResult',
+    [M, W, { account: 0, senderId: I, recipientId: C, intent: 'first', accountLabel: 'Main' }],
+    'sendKeyExchangeContactRequestWithWaitResult',
+    [M, W, { account: 0, senderId: I, recipientId: C, intent: 'first', accountLabel: 'Main' }],
+    { value: 'sent', evidence: written('dashpay_key_exchange_contact_request') },
+  ),
+  forward(
+    'sendKeyExchangeContactRequestWithWaitResult',
+    [M, W, { account: 1, senderId: I, recipientId: C, intent: 'rotation' }],
+    'sendKeyExchangeContactRequestWithWaitResult',
+    [M, W, { account: 1, senderId: I, recipientId: C, intent: 'rotation' }],
+    { value: 'alreadySent', evidence: noSteps },
+    'a request the wallet had sent',
+  ),
+  forward(
+    'sendKeyExchangeContactRequestFromCodeWithWaitResult',
+    [M, W, { account: 0, senderId: I, recipientId: C, code: 'dash:?du=bob&dapk=ef' }],
+    'sendKeyExchangeContactRequestFromCodeWithWaitResult',
+    [M, W, { account: 0, senderId: I, recipientId: C, code: 'dash:?du=bob&dapk=ef' }],
+    { value: { outcome: 'sent', hasContactCodeProof: true }, evidence: written('dashpay_key_exchange_contact_request') },
+  ),
+  forward(
     'acceptContactRequestThroughKeyExchange',
     [M, W, I, C, 0],
     'acceptContactRequestThroughKeyExchange',
     [M, W, I, C, 0],
     undefined,
+  ),
+  forward(
+    'acceptContactRequestThroughKeyExchangeWithWaitResult',
+    [M, W, I, C, 0],
+    'acceptContactRequestThroughKeyExchangeWithWaitResult',
+    [M, W, I, C, 0],
+    written('dashpay_key_exchange_contact_request'),
+  ),
+  forward(
+    'acceptContactRequestThroughKeyExchangeWithWaitResult',
+    [M, W, I, C, 1],
+    'acceptContactRequestThroughKeyExchangeWithWaitResult',
+    [M, W, I, C, 1],
+    adoptedRequest,
+    'a public request a proved read of this call returned, taken as the reply',
   ),
   forward('keyExchangeRequestPending', [M, W, I, C], 'keyExchangeRequestPending', [M, W, I, C], true),
   forward('latestContactRequests', [M, W, I, C], 'latestContactRequests', [M, W, I, C], {
@@ -347,6 +526,13 @@ export const cases: ForwardCase[] = [
     C,
   ),
   forward(
+    'claimInvitationWithWaitResult',
+    [M, W, { uri: URI, identityIndex: 2, keys: claimKeys, nowUnix: '1765000000' }],
+    'claimInvitationWithWaitResult',
+    [M, W, { uri: URI, identityIndex: 2, keys: claimKeys, nowUnix: '1765000000' }],
+    { value: C, evidence: claimEffectProvedLater },
+  ),
+  forward(
     'reclaimInvitationAsTopUp',
     [M, W, { identityId: I, outPointTxid: 'cd'.repeat(32), outPointVout: 1 }],
     'reclaimInvitationAsTopUp',
@@ -354,10 +540,24 @@ export const cases: ForwardCase[] = [
     '12000000000',
   ),
   forward(
+    'reclaimInvitationAsTopUpWithWaitResult',
+    [M, W, { identityId: I, outPointTxid: 'cd'.repeat(32), outPointVout: 1 }],
+    'reclaimInvitationAsTopUpWithWaitResult',
+    [M, W, { identityId: I, outPointTxid: 'cd'.repeat(32), outPointVout: 1 }],
+    { value: '12000000000', evidence: toppedUpEvidence },
+  ),
+  forward(
     'reclaimInvitationAsNewIdentity',
     [M, W, { outPointTxid: 'cd'.repeat(32), outPointVout: 1, identityIndex: 3, keys: [claimKeys[0]] }],
     'reclaimInvitationAsNewIdentity',
     [M, W, { outPointTxid: 'cd'.repeat(32), outPointVout: 1, identityIndex: 3, keys: [claimKeys[0]] }],
     C,
+  ),
+  forward(
+    'reclaimInvitationAsNewIdentityWithWaitResult',
+    [M, W, { outPointTxid: 'cd'.repeat(32), outPointVout: 1, identityIndex: 3, keys: [claimKeys[0]] }],
+    'reclaimInvitationAsNewIdentityWithWaitResult',
+    [M, W, { outPointTxid: 'cd'.repeat(32), outPointVout: 1, identityIndex: 3, keys: [claimKeys[0]] }],
+    { value: C, evidence: adoptedEvidence },
   ),
 ];

@@ -21,6 +21,7 @@ pub mod spv;
 pub mod test_support;
 mod util;
 pub mod wallet;
+pub mod write_evidence;
 
 #[cfg(feature = "spv-context")]
 pub mod spv_context_provider;
@@ -73,8 +74,8 @@ pub use spv::{SpvQuorumPublicKey, SpvRuntime};
 pub use wallet::asset_lock::manager::AssetLockManager;
 pub use wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
 pub use wallet::asset_lock::{
-    AssetLockBuiltObserver, AssetLockFunding, UnfinishedLock, UnfinishedLockAction,
-    UnfinishedLocksRefresh, UNKNOWN_REGISTRATION_SLOT,
+    AssetLockBuiltObserver, AssetLockFunding, AssetLockStuckReason, UnfinishedLock,
+    UnfinishedLockAction, UnfinishedLocksRefresh, UNKNOWN_REGISTRATION_SLOT,
 };
 pub use wallet::core::WalletBalance;
 pub use wallet::core::{
@@ -83,7 +84,8 @@ pub use wallet::core::{
     ASSET_LOCK_FUNDING_SOURCES, CORE_FEE_RATE_DUFFS_PER_KB, SEND_FUNDING_SOURCES,
 };
 pub use wallet::core_address_key::{CoreAddressKeyError, CoreAddressPrivateKey};
-pub use wallet::identity::network::ContactRequestRoute;
+#[cfg(feature = "shielded")]
+pub use wallet::identity::network::AskedContactRequest;
 pub use wallet::identity::network::ShownContactCode;
 pub use wallet::identity::network::TokenConfigUpdateOutcome;
 pub use wallet::identity::network::{
@@ -116,6 +118,10 @@ pub use wallet::identity::network::{
     PRIVATE_DOCUMENT_CREATE_FEE_PREVIEW_ACTIONS,
 };
 pub use wallet::identity::network::{
+    AcceptedContactRequest, ContactRequestIntent, ContactRequestOutcome, ContactRequestRoute,
+    MissingShieldedAddress, ShieldedAddressChoice,
+};
+pub use wallet::identity::network::{
     IdentityFundingInputs, IdentityWithdrawalAmounts, PendingBatchRecoveryError,
 };
 pub use wallet::identity::network::{
@@ -124,13 +130,13 @@ pub use wallet::identity::network::{
     PrivateContactRequestV2SyncReport,
 };
 #[cfg(feature = "shielded")]
-pub use wallet::identity::network::{
-    KeyExchangeRequestIntent, KeyExchangeRequestOutcome, LatestContactRequest,
-    LatestContactRequests, RotationReadiness,
-};
+pub use wallet::identity::network::{KeyExchangeRequestIntent, KeyExchangeRequestOutcome};
 pub use wallet::identity::network::{
     KeyExchangeSendOutcome, KeyExchangeSignature, KeyExchangeWriterCryptoProvider,
     KEY_EXCHANGE_SEND_MAX_PROOF_AGE_MS,
+};
+pub use wallet::identity::network::{
+    LatestContactRequest, LatestContactRequests, RotationReadiness,
 };
 #[allow(deprecated)]
 pub use wallet::identity::pubkey_binds_expected_key_data;
@@ -171,8 +177,12 @@ pub use wallet::PlatformAddressTag;
 pub use wallet::PlatformWallet;
 pub use wallet::{
     P2pqkhAddressBook, P2pqkhAddressBranch, P2pqkhAddressEntry, P2pqkhAddressHash,
-    P2pqkhAddressRecord, P2pqkhAddressSlot, P2pqkhBalance, P2pqkhSeedSigner, WithP2pqkhSigner,
-    DEFAULT_P2PQKH_KEY_TYPE, P2PQKH_GAP_LIMIT,
+    P2pqkhAddressRecord, P2pqkhAddressSlot, P2pqkhBalance, P2pqkhDiscovery, P2pqkhDiscoveryEnd,
+    P2pqkhDiscoveryStop, P2pqkhSeedResolver, P2pqkhSeedSigner, WithP2pqkhSigner,
+    DEFAULT_P2PQKH_KEY_TYPE, P2PQKH_DISCOVERY_PASS_LIMIT, P2PQKH_GAP_LIMIT,
+};
+pub use write_evidence::{
+    AbsentWait, StepEvidence, StepWait, WaitResult, WriteEvidence, WriteStep, Written,
 };
 
 pub use changeset::Merge;

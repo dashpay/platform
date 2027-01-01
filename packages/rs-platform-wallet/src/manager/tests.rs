@@ -645,6 +645,48 @@ async fn should_rejoin_the_adapter_after_a_cancelled_shutdown() {
     assert!(slot.is_none());
 }
 
+/// A wallet of `manager`, built the way a host's wallets are.
+async fn wallet_of(manager: &PlatformWalletManager<NoopTestPersister>) -> Arc<PlatformWallet> {
+    const TEST_MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon \
+         abandon abandon abandon abandon abandon about";
+    let seed = Mnemonic::from_phrase(TEST_MNEMONIC).unwrap().to_seed("");
+    manager
+        .create_wallet_from_seed_bytes(
+            Network::Testnet,
+            &seed,
+            WalletAccountCreationOptions::Default,
+            Some(0),
+        )
+        .await
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_end_asset_lock_waits_without_deadline_of_its_wallets_on_shutdown() {
+    let manager = make_manager();
+    let wallet = wallet_of(&manager).await;
+    assert!(!wallet.core().closing().is_cancelled());
+
+    assert!(manager.shutdown().await.all_clean());
+
+    assert!(wallet.core().closing().is_cancelled());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_end_asset_lock_waits_without_deadline_when_asked_and_stay_usable_otherwise() {
+    let manager = make_manager();
+    let wallet = wallet_of(&manager).await;
+
+    assert!(!manager.asset_lock_waits_without_deadline_ended());
+
+    manager.end_asset_lock_waits_without_deadline();
+    manager.end_asset_lock_waits_without_deadline();
+
+    assert!(manager.asset_lock_waits_without_deadline_ended());
+    assert!(wallet.core().closing().is_cancelled());
+    assert!(manager.shutdown().await.all_clean());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn dropping_the_manager_does_not_abort_the_adapter_task() {
     let manager = make_manager();

@@ -12,7 +12,7 @@ use dpp::serialization::JsonConvertible;
 use platform_wallet::wallet::identity::network::{
     DocumentEraseNotSubmittedReason, DocumentEraseOutcome, DocumentLifecycleObservation,
 };
-use platform_wallet::PlatformWalletError;
+use platform_wallet::{PlatformWalletError, Written};
 use rs_sdk_ffi::{SignerHandle, VTableSigner};
 
 use crate::check_ptr;
@@ -20,7 +20,9 @@ use crate::error::*;
 use crate::handle::*;
 use crate::runtime::block_on_worker;
 use crate::types::read_identifier;
+use crate::wait_result::{guarded_write, keep, WritePanic, WRITE_PANIC_GUIDANCE};
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
+use rs_sdk_ffi::wait_result::WaitEvidence;
 
 /// Create + broadcast a new document on `contract_id`'s
 /// `document_type_name`, owned by `owner_identity_id`, signed via the
@@ -76,6 +78,90 @@ pub unsafe extern "C" fn platform_wallet_create_document_with_signer(
     out_document_id: *mut u8,
     out_document_json: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
+    guarded_write(
+        "platform_wallet_create_document_with_signer",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            create_document(
+                wallet_handle,
+                owner_identity_id,
+                contract_id,
+                document_type_name,
+                properties_json,
+                contest_fund,
+                signer_handle,
+                out_document_id,
+                out_document_json,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_wallet_create_document_with_signer`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_create_document_with_signer_with_wait_result(
+    wallet_handle: Handle,
+    owner_identity_id: *const u8,
+    contract_id: *const u8,
+    document_type_name: *const c_char,
+    properties_json: *const c_char,
+    contest_fund: u64,
+    signer_handle: *mut SignerHandle,
+    out_document_id: *mut u8,
+    out_document_json: *mut *mut c_char,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        "platform_wallet_create_document_with_signer",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            create_document(
+                wallet_handle,
+                owner_identity_id,
+                contract_id,
+                document_type_name,
+                properties_json,
+                contest_fund,
+                signer_handle,
+                out_document_id,
+                out_document_json,
+                evidence,
+            )
+        },
+    )
+}
+
+/// Body of
+/// [`platform_wallet_create_document_with_signer`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`.
+///
+/// # Safety
+/// The contract of the exports that call it.
+#[allow(clippy::too_many_arguments)]
+unsafe fn create_document(
+    wallet_handle: Handle,
+    owner_identity_id: *const u8,
+    contract_id: *const u8,
+    document_type_name: *const c_char,
+    properties_json: *const c_char,
+    contest_fund: u64,
+    signer_handle: *mut SignerHandle,
+    out_document_id: *mut u8,
+    out_document_json: *mut *mut c_char,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
     check_ptr!(signer_handle);
     check_ptr!(document_type_name);
     check_ptr!(properties_json);
@@ -104,29 +190,27 @@ pub unsafe extern "C" fn platform_wallet_create_document_with_signer(
 
     let option = PLATFORM_WALLET_STORAGE.with_item(wallet_handle, |wallet| {
         let identity_wallet = wallet.identity().clone();
-        let result: Result<(Identifier, Result<String, PlatformWalletError>), PlatformWalletError> =
-            block_on_worker(async move {
-                let signer: &VTableSigner = &*(signer_addr as *const VTableSigner);
-                let confirmed: Document = identity_wallet
-                    .create_document_with_signer(
-                        &owner_id_for_async,
-                        &contract_id_for_async,
-                        &document_type_str,
-                        properties_str,
-                        contest_fund,
-                        signer,
-                    )
-                    .await?;
-                // Serialize the confirmed document to its canonical query-side
-                // JSON — the same representation a DOC-01 list query returns —
-                // so the persisted body matches what a later query yields.
-                let json_string = confirmed_document_to_json(&confirmed);
-                Ok::<_, PlatformWalletError>((confirmed.id(), json_string))
-            });
+        let result: Result<ConfirmedDocument, PlatformWalletError> = block_on_worker(async move {
+            let signer: &VTableSigner = &*(signer_addr as *const VTableSigner);
+            let confirmed = identity_wallet
+                .create_document_with_signer(
+                    &owner_id_for_async,
+                    &contract_id_for_async,
+                    &document_type_str,
+                    properties_str,
+                    contest_fund,
+                    signer,
+                )
+                .await?;
+            // Serialize the confirmed document to its canonical query-side
+            // JSON — the same representation a DOC-01 list query returns —
+            // so the persisted body matches what a later query yields.
+            Ok(confirmed.map(id_and_json))
+        });
         result
     });
     let result = unwrap_option_or_return!(option);
-    let (document_id, document_json) = unwrap_result_or_return!(result);
+    let (document_id, document_json) = keep(evidence, unwrap_result_or_return!(result));
 
     // Allocate the owned C string for the JSON body. A NUL byte inside
     // the JSON would be a serializer bug, but guard against it rather
@@ -149,6 +233,15 @@ pub unsafe extern "C" fn platform_wallet_create_document_with_signer(
     // and the JSON are populated together on the success path.
     *out_document_json = json_cstring;
     PlatformWalletFFIResult::ok()
+}
+
+/// A confirmed document as a write hands it to the host, its id and its JSON, with the
+/// evidence of the write's wait.
+type ConfirmedDocument = Written<(Identifier, Result<String, PlatformWalletError>)>;
+
+/// The id of a confirmed document and its JSON ([`confirmed_document_to_json`]).
+fn id_and_json(confirmed: Document) -> (Identifier, Result<String, PlatformWalletError>) {
+    (confirmed.id(), confirmed_document_to_json(&confirmed))
 }
 
 /// Serialize a confirmed document in the same form as a `dash_sdk_document_search`
@@ -205,6 +298,90 @@ pub unsafe extern "C" fn platform_wallet_document_replace(
     out_document_id: *mut u8,
     out_document_json: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
+    guarded_write(
+        "platform_wallet_document_replace",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            replace_document(
+                wallet_handle,
+                owner_identity_id,
+                contract_id,
+                document_type_name,
+                document_id,
+                properties_json,
+                signer_handle,
+                out_document_id,
+                out_document_json,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_wallet_document_replace`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_document_replace_with_wait_result(
+    wallet_handle: Handle,
+    owner_identity_id: *const u8,
+    contract_id: *const u8,
+    document_type_name: *const c_char,
+    document_id: *const u8,
+    properties_json: *const c_char,
+    signer_handle: *mut SignerHandle,
+    out_document_id: *mut u8,
+    out_document_json: *mut *mut c_char,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        "platform_wallet_document_replace",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            replace_document(
+                wallet_handle,
+                owner_identity_id,
+                contract_id,
+                document_type_name,
+                document_id,
+                properties_json,
+                signer_handle,
+                out_document_id,
+                out_document_json,
+                evidence,
+            )
+        },
+    )
+}
+
+/// Body of
+/// [`platform_wallet_document_replace`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`.
+///
+/// # Safety
+/// The contract of the exports that call it.
+#[allow(clippy::too_many_arguments)]
+unsafe fn replace_document(
+    wallet_handle: Handle,
+    owner_identity_id: *const u8,
+    contract_id: *const u8,
+    document_type_name: *const c_char,
+    document_id: *const u8,
+    properties_json: *const c_char,
+    signer_handle: *mut SignerHandle,
+    out_document_id: *mut u8,
+    out_document_json: *mut *mut c_char,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
     check_ptr!(signer_handle);
     check_ptr!(document_type_name);
     check_ptr!(properties_json);
@@ -224,26 +401,24 @@ pub unsafe extern "C" fn platform_wallet_document_replace(
 
     let option = PLATFORM_WALLET_STORAGE.with_item(wallet_handle, |wallet| {
         let identity_wallet = wallet.identity().clone();
-        let result: Result<(Identifier, Result<String, PlatformWalletError>), PlatformWalletError> =
-            block_on_worker(async move {
-                let signer: &VTableSigner = &*(signer_addr as *const VTableSigner);
-                let confirmed: Document = identity_wallet
-                    .replace_document_with_signer(
-                        &owner_id,
-                        &contract_id_value,
-                        &document_type_str,
-                        &document_id_value,
-                        properties_str,
-                        signer,
-                    )
-                    .await?;
-                let json_string = confirmed_document_to_json(&confirmed);
-                Ok::<_, PlatformWalletError>((confirmed.id(), json_string))
-            });
+        let result: Result<ConfirmedDocument, PlatformWalletError> = block_on_worker(async move {
+            let signer: &VTableSigner = &*(signer_addr as *const VTableSigner);
+            let confirmed = identity_wallet
+                .replace_document_with_signer(
+                    &owner_id,
+                    &contract_id_value,
+                    &document_type_str,
+                    &document_id_value,
+                    properties_str,
+                    signer,
+                )
+                .await?;
+            Ok(confirmed.map(id_and_json))
+        });
         result
     });
     let result = unwrap_option_or_return!(option);
-    let (confirmed_id, document_json) = unwrap_result_or_return!(result);
+    let (confirmed_id, document_json) = keep(evidence, unwrap_result_or_return!(result));
 
     let document_json = unwrap_result_or_return!(paid_output(
         document_json,
@@ -280,6 +455,82 @@ pub unsafe extern "C" fn platform_wallet_document_delete(
     signer_handle: *mut SignerHandle,
     out_document_id: *mut u8,
 ) -> PlatformWalletFFIResult {
+    guarded_write(
+        "platform_wallet_document_delete",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            delete_document(
+                wallet_handle,
+                owner_identity_id,
+                contract_id,
+                document_type_name,
+                document_id,
+                signer_handle,
+                out_document_id,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_wallet_document_delete`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_document_delete_with_wait_result(
+    wallet_handle: Handle,
+    owner_identity_id: *const u8,
+    contract_id: *const u8,
+    document_type_name: *const c_char,
+    document_id: *const u8,
+    signer_handle: *mut SignerHandle,
+    out_document_id: *mut u8,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        "platform_wallet_document_delete",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            delete_document(
+                wallet_handle,
+                owner_identity_id,
+                contract_id,
+                document_type_name,
+                document_id,
+                signer_handle,
+                out_document_id,
+                evidence,
+            )
+        },
+    )
+}
+
+/// Body of
+/// [`platform_wallet_document_delete`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`.
+///
+/// # Safety
+/// The contract of the exports that call it.
+#[allow(clippy::too_many_arguments)]
+unsafe fn delete_document(
+    wallet_handle: Handle,
+    owner_identity_id: *const u8,
+    contract_id: *const u8,
+    document_type_name: *const c_char,
+    document_id: *const u8,
+    signer_handle: *mut SignerHandle,
+    out_document_id: *mut u8,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
     check_ptr!(signer_handle);
     check_ptr!(document_type_name);
     check_ptr!(out_document_id);
@@ -295,23 +546,23 @@ pub unsafe extern "C" fn platform_wallet_document_delete(
 
     let option = PLATFORM_WALLET_STORAGE.with_item(wallet_handle, |wallet| {
         let identity_wallet = wallet.identity().clone();
-        let result: Result<Identifier, PlatformWalletError> = block_on_worker(async move {
-            let signer: &VTableSigner = &*(signer_addr as *const VTableSigner);
-            let deleted_id: Identifier = identity_wallet
-                .delete_document_with_signer(
-                    &owner_id,
-                    &contract_id_value,
-                    &document_type_str,
-                    &document_id_value,
-                    signer,
-                )
-                .await?;
-            Ok::<_, PlatformWalletError>(deleted_id)
-        });
+        let result: Result<Written<Identifier>, PlatformWalletError> =
+            block_on_worker(async move {
+                let signer: &VTableSigner = &*(signer_addr as *const VTableSigner);
+                identity_wallet
+                    .delete_document_with_signer(
+                        &owner_id,
+                        &contract_id_value,
+                        &document_type_str,
+                        &document_id_value,
+                        signer,
+                    )
+                    .await
+            });
         result
     });
     let result = unwrap_option_or_return!(option);
-    let deleted_id = unwrap_result_or_return!(result);
+    let deleted_id = keep(evidence, unwrap_result_or_return!(result));
 
     let bytes = deleted_id.to_buffer();
     let dst = slice::from_raw_parts_mut(out_document_id, 32);
@@ -352,6 +603,86 @@ pub unsafe extern "C" fn platform_wallet_document_delete_by_values(
     signer_handle: *mut SignerHandle,
     out_document_id: *mut u8,
 ) -> PlatformWalletFFIResult {
+    guarded_write(
+        "platform_wallet_document_delete_by_values",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            delete_document_by_values(
+                wallet_handle,
+                owner_identity_id,
+                contract_id,
+                document_type_name,
+                document_id,
+                properties_json,
+                signer_handle,
+                out_document_id,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_wallet_document_delete_by_values`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_document_delete_by_values_with_wait_result(
+    wallet_handle: Handle,
+    owner_identity_id: *const u8,
+    contract_id: *const u8,
+    document_type_name: *const c_char,
+    document_id: *const u8,
+    properties_json: *const c_char,
+    signer_handle: *mut SignerHandle,
+    out_document_id: *mut u8,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        "platform_wallet_document_delete_by_values",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            delete_document_by_values(
+                wallet_handle,
+                owner_identity_id,
+                contract_id,
+                document_type_name,
+                document_id,
+                properties_json,
+                signer_handle,
+                out_document_id,
+                evidence,
+            )
+        },
+    )
+}
+
+/// Body of
+/// [`platform_wallet_document_delete_by_values`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`.
+///
+/// # Safety
+/// The contract of the exports that call it.
+#[allow(clippy::too_many_arguments)]
+unsafe fn delete_document_by_values(
+    wallet_handle: Handle,
+    owner_identity_id: *const u8,
+    contract_id: *const u8,
+    document_type_name: *const c_char,
+    document_id: *const u8,
+    properties_json: *const c_char,
+    signer_handle: *mut SignerHandle,
+    out_document_id: *mut u8,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
     check_ptr!(signer_handle);
     check_ptr!(document_type_name);
     check_ptr!(properties_json);
@@ -370,24 +701,24 @@ pub unsafe extern "C" fn platform_wallet_document_delete_by_values(
 
     let option = PLATFORM_WALLET_STORAGE.with_item(wallet_handle, |wallet| {
         let identity_wallet = wallet.identity().clone();
-        let result: Result<Identifier, PlatformWalletError> = block_on_worker(async move {
-            let signer: &VTableSigner = &*(signer_addr as *const VTableSigner);
-            let deleted_id: Identifier = identity_wallet
-                .delete_document_by_values_with_signer(
-                    &owner_id,
-                    &contract_id_value,
-                    &document_type_str,
-                    &document_id_value,
-                    &properties_str,
-                    signer,
-                )
-                .await?;
-            Ok::<_, PlatformWalletError>(deleted_id)
-        });
+        let result: Result<Written<Identifier>, PlatformWalletError> =
+            block_on_worker(async move {
+                let signer: &VTableSigner = &*(signer_addr as *const VTableSigner);
+                identity_wallet
+                    .delete_document_by_values_with_signer(
+                        &owner_id,
+                        &contract_id_value,
+                        &document_type_str,
+                        &document_id_value,
+                        &properties_str,
+                        signer,
+                    )
+                    .await
+            });
         result
     });
     let result = unwrap_option_or_return!(option);
-    let deleted_id = unwrap_result_or_return!(result);
+    let deleted_id = keep(evidence, unwrap_result_or_return!(result));
 
     let bytes = deleted_id.to_buffer();
     let dst = slice::from_raw_parts_mut(out_document_id, 32);
@@ -533,6 +864,82 @@ pub unsafe extern "C" fn platform_wallet_document_erase_and_observe(
     signer_handle: *mut SignerHandle,
     out: *mut DocumentEraseOutcomeFFI,
 ) -> PlatformWalletFFIResult {
+    guarded_write(
+        "platform_wallet_document_erase_and_observe",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            erase_document_and_observe(
+                wallet_handle,
+                submitting_identity_id,
+                contract_id,
+                document_type_name,
+                document_id,
+                signer_handle,
+                out,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_wallet_document_erase_and_observe`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_document_erase_and_observe_with_wait_result(
+    wallet_handle: Handle,
+    submitting_identity_id: *const u8,
+    contract_id: *const u8,
+    document_type_name: *const c_char,
+    document_id: *const u8,
+    signer_handle: *mut SignerHandle,
+    out: *mut DocumentEraseOutcomeFFI,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        "platform_wallet_document_erase_and_observe",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            erase_document_and_observe(
+                wallet_handle,
+                submitting_identity_id,
+                contract_id,
+                document_type_name,
+                document_id,
+                signer_handle,
+                out,
+                evidence,
+            )
+        },
+    )
+}
+
+/// Body of
+/// [`platform_wallet_document_erase_and_observe`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`.
+///
+/// # Safety
+/// The contract of the exports that call it.
+#[allow(clippy::too_many_arguments)]
+unsafe fn erase_document_and_observe(
+    wallet_handle: Handle,
+    submitting_identity_id: *const u8,
+    contract_id: *const u8,
+    document_type_name: *const c_char,
+    document_id: *const u8,
+    signer_handle: *mut SignerHandle,
+    out: *mut DocumentEraseOutcomeFFI,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
     check_ptr!(out);
     *out = DocumentEraseOutcomeFFI::default();
     check_ptr!(signer_handle);
@@ -558,7 +965,7 @@ pub unsafe extern "C" fn platform_wallet_document_erase_and_observe(
             )
             .await
     });
-    *out = unwrap_result_or_return!(result).into();
+    *out = keep(evidence, unwrap_result_or_return!(result)).into();
     PlatformWalletFFIResult::ok()
 }
 
@@ -593,6 +1000,90 @@ pub unsafe extern "C" fn platform_wallet_document_transfer(
     out_document_id: *mut u8,
     out_document_json: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
+    guarded_write(
+        "platform_wallet_document_transfer",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            transfer_document(
+                wallet_handle,
+                owner_identity_id,
+                contract_id,
+                document_type_name,
+                document_id,
+                recipient_id,
+                signer_handle,
+                out_document_id,
+                out_document_json,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_wallet_document_transfer`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_document_transfer_with_wait_result(
+    wallet_handle: Handle,
+    owner_identity_id: *const u8,
+    contract_id: *const u8,
+    document_type_name: *const c_char,
+    document_id: *const u8,
+    recipient_id: *const u8,
+    signer_handle: *mut SignerHandle,
+    out_document_id: *mut u8,
+    out_document_json: *mut *mut c_char,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        "platform_wallet_document_transfer",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            transfer_document(
+                wallet_handle,
+                owner_identity_id,
+                contract_id,
+                document_type_name,
+                document_id,
+                recipient_id,
+                signer_handle,
+                out_document_id,
+                out_document_json,
+                evidence,
+            )
+        },
+    )
+}
+
+/// Body of
+/// [`platform_wallet_document_transfer`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`.
+///
+/// # Safety
+/// The contract of the exports that call it.
+#[allow(clippy::too_many_arguments)]
+unsafe fn transfer_document(
+    wallet_handle: Handle,
+    owner_identity_id: *const u8,
+    contract_id: *const u8,
+    document_type_name: *const c_char,
+    document_id: *const u8,
+    recipient_id: *const u8,
+    signer_handle: *mut SignerHandle,
+    out_document_id: *mut u8,
+    out_document_json: *mut *mut c_char,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
     check_ptr!(signer_handle);
     check_ptr!(document_type_name);
     check_ptr!(out_document_id);
@@ -611,26 +1102,24 @@ pub unsafe extern "C" fn platform_wallet_document_transfer(
 
     let option = PLATFORM_WALLET_STORAGE.with_item(wallet_handle, |wallet| {
         let identity_wallet = wallet.identity().clone();
-        let result: Result<(Identifier, Result<String, PlatformWalletError>), PlatformWalletError> =
-            block_on_worker(async move {
-                let signer: &VTableSigner = &*(signer_addr as *const VTableSigner);
-                let confirmed: Document = identity_wallet
-                    .transfer_document_with_signer(
-                        &owner_id,
-                        &contract_id_value,
-                        &document_type_str,
-                        &document_id_value,
-                        &recipient_id_value,
-                        signer,
-                    )
-                    .await?;
-                let json_string = confirmed_document_to_json(&confirmed);
-                Ok::<_, PlatformWalletError>((confirmed.id(), json_string))
-            });
+        let result: Result<ConfirmedDocument, PlatformWalletError> = block_on_worker(async move {
+            let signer: &VTableSigner = &*(signer_addr as *const VTableSigner);
+            let confirmed = identity_wallet
+                .transfer_document_with_signer(
+                    &owner_id,
+                    &contract_id_value,
+                    &document_type_str,
+                    &document_id_value,
+                    &recipient_id_value,
+                    signer,
+                )
+                .await?;
+            Ok(confirmed.map(id_and_json))
+        });
         result
     });
     let result = unwrap_option_or_return!(option);
-    let (confirmed_id, document_json) = unwrap_result_or_return!(result);
+    let (confirmed_id, document_json) = keep(evidence, unwrap_result_or_return!(result));
 
     let document_json = unwrap_result_or_return!(paid_output(
         document_json,
@@ -678,6 +1167,90 @@ pub unsafe extern "C" fn platform_wallet_document_set_price(
     out_document_id: *mut u8,
     out_document_json: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
+    guarded_write(
+        "platform_wallet_document_set_price",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            set_document_price(
+                wallet_handle,
+                owner_identity_id,
+                contract_id,
+                document_type_name,
+                document_id,
+                price,
+                signer_handle,
+                out_document_id,
+                out_document_json,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_wallet_document_set_price`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_document_set_price_with_wait_result(
+    wallet_handle: Handle,
+    owner_identity_id: *const u8,
+    contract_id: *const u8,
+    document_type_name: *const c_char,
+    document_id: *const u8,
+    price: u64,
+    signer_handle: *mut SignerHandle,
+    out_document_id: *mut u8,
+    out_document_json: *mut *mut c_char,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        "platform_wallet_document_set_price",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            set_document_price(
+                wallet_handle,
+                owner_identity_id,
+                contract_id,
+                document_type_name,
+                document_id,
+                price,
+                signer_handle,
+                out_document_id,
+                out_document_json,
+                evidence,
+            )
+        },
+    )
+}
+
+/// Body of
+/// [`platform_wallet_document_set_price`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`.
+///
+/// # Safety
+/// The contract of the exports that call it.
+#[allow(clippy::too_many_arguments)]
+unsafe fn set_document_price(
+    wallet_handle: Handle,
+    owner_identity_id: *const u8,
+    contract_id: *const u8,
+    document_type_name: *const c_char,
+    document_id: *const u8,
+    price: u64,
+    signer_handle: *mut SignerHandle,
+    out_document_id: *mut u8,
+    out_document_json: *mut *mut c_char,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
     check_ptr!(signer_handle);
     check_ptr!(document_type_name);
     check_ptr!(out_document_id);
@@ -695,26 +1268,24 @@ pub unsafe extern "C" fn platform_wallet_document_set_price(
 
     let option = PLATFORM_WALLET_STORAGE.with_item(wallet_handle, |wallet| {
         let identity_wallet = wallet.identity().clone();
-        let result: Result<(Identifier, Result<String, PlatformWalletError>), PlatformWalletError> =
-            block_on_worker(async move {
-                let signer: &VTableSigner = &*(signer_addr as *const VTableSigner);
-                let confirmed: Document = identity_wallet
-                    .set_document_price_with_signer(
-                        &owner_id,
-                        &contract_id_value,
-                        &document_type_str,
-                        &document_id_value,
-                        price,
-                        signer,
-                    )
-                    .await?;
-                let json_string = confirmed_document_to_json(&confirmed);
-                Ok::<_, PlatformWalletError>((confirmed.id(), json_string))
-            });
+        let result: Result<ConfirmedDocument, PlatformWalletError> = block_on_worker(async move {
+            let signer: &VTableSigner = &*(signer_addr as *const VTableSigner);
+            let confirmed = identity_wallet
+                .set_document_price_with_signer(
+                    &owner_id,
+                    &contract_id_value,
+                    &document_type_str,
+                    &document_id_value,
+                    price,
+                    signer,
+                )
+                .await?;
+            Ok(confirmed.map(id_and_json))
+        });
         result
     });
     let result = unwrap_option_or_return!(option);
-    let (confirmed_id, document_json) = unwrap_result_or_return!(result);
+    let (confirmed_id, document_json) = keep(evidence, unwrap_result_or_return!(result));
 
     let document_json = unwrap_result_or_return!(paid_output(
         document_json,
@@ -758,6 +1329,90 @@ pub unsafe extern "C" fn platform_wallet_document_purchase(
     out_document_id: *mut u8,
     out_document_json: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
+    guarded_write(
+        "platform_wallet_document_purchase",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            purchase_document(
+                wallet_handle,
+                purchaser_id,
+                contract_id,
+                document_type_name,
+                document_id,
+                price,
+                signer_handle,
+                out_document_id,
+                out_document_json,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_wallet_document_purchase`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_document_purchase_with_wait_result(
+    wallet_handle: Handle,
+    purchaser_id: *const u8,
+    contract_id: *const u8,
+    document_type_name: *const c_char,
+    document_id: *const u8,
+    price: u64,
+    signer_handle: *mut SignerHandle,
+    out_document_id: *mut u8,
+    out_document_json: *mut *mut c_char,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        "platform_wallet_document_purchase",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            purchase_document(
+                wallet_handle,
+                purchaser_id,
+                contract_id,
+                document_type_name,
+                document_id,
+                price,
+                signer_handle,
+                out_document_id,
+                out_document_json,
+                evidence,
+            )
+        },
+    )
+}
+
+/// Body of
+/// [`platform_wallet_document_purchase`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`.
+///
+/// # Safety
+/// The contract of the exports that call it.
+#[allow(clippy::too_many_arguments)]
+unsafe fn purchase_document(
+    wallet_handle: Handle,
+    purchaser_id: *const u8,
+    contract_id: *const u8,
+    document_type_name: *const c_char,
+    document_id: *const u8,
+    price: u64,
+    signer_handle: *mut SignerHandle,
+    out_document_id: *mut u8,
+    out_document_json: *mut *mut c_char,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
     check_ptr!(signer_handle);
     check_ptr!(document_type_name);
     check_ptr!(out_document_id);
@@ -775,26 +1430,24 @@ pub unsafe extern "C" fn platform_wallet_document_purchase(
 
     let option = PLATFORM_WALLET_STORAGE.with_item(wallet_handle, |wallet| {
         let identity_wallet = wallet.identity().clone();
-        let result: Result<(Identifier, Result<String, PlatformWalletError>), PlatformWalletError> =
-            block_on_worker(async move {
-                let signer: &VTableSigner = &*(signer_addr as *const VTableSigner);
-                let confirmed: Document = identity_wallet
-                    .purchase_document_with_signer(
-                        &purchaser_id_value,
-                        &contract_id_value,
-                        &document_type_str,
-                        &document_id_value,
-                        price,
-                        signer,
-                    )
-                    .await?;
-                let json_string = confirmed_document_to_json(&confirmed);
-                Ok::<_, PlatformWalletError>((confirmed.id(), json_string))
-            });
+        let result: Result<ConfirmedDocument, PlatformWalletError> = block_on_worker(async move {
+            let signer: &VTableSigner = &*(signer_addr as *const VTableSigner);
+            let confirmed = identity_wallet
+                .purchase_document_with_signer(
+                    &purchaser_id_value,
+                    &contract_id_value,
+                    &document_type_str,
+                    &document_id_value,
+                    price,
+                    signer,
+                )
+                .await?;
+            Ok(confirmed.map(id_and_json))
+        });
         result
     });
     let result = unwrap_option_or_return!(option);
-    let (confirmed_id, document_json) = unwrap_result_or_return!(result);
+    let (confirmed_id, document_json) = keep(evidence, unwrap_result_or_return!(result));
 
     let document_json = unwrap_result_or_return!(paid_output(
         document_json,

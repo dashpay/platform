@@ -21,8 +21,8 @@ use crate::error::{
 use crate::handle::{Handle, PLATFORM_WALLET_STORAGE};
 use crate::runtime::{runtime, PANIC_ON_NEXT_USE};
 use crate::test_fixtures::{
-    expect_balances, message, mock_manager_over, p2pqkh_storing_persister, CountingResolver,
-    HostSigner,
+    assert_overtaken, expect_balances, message, mock_manager_over, p2pqkh_storing_persister,
+    CountingResolver, HostSigner,
 };
 
 const IDENTITY: [u8; 32] = [9; 32];
@@ -275,6 +275,38 @@ fn should_top_up_from_a_p2pqkh_address_with_a_key_from_the_seed() {
     assert_signed_and_broadcast(&result);
     assert_eq!(resolver.asked(), 1);
     assert!(signer.asked().is_empty());
+    assert_eq!(balance, UNTOUCHED);
+}
+
+/// Another top-up of the identity is recorded, executes and is closed while
+/// the host looks up the recovery phrase: this one was asked for before, so it
+/// is told and not paid as well.
+#[test]
+fn should_refuse_a_top_up_overtaken_while_the_mnemonic_was_read() {
+    let classical = classical_addresses();
+    let sdk = sdk_at(SINCE);
+    let wallet = wallet_over(sdk.clone());
+    let own = own_addresses(&wallet);
+    let candidates: Vec<_> = classical.iter().chain(&own).copied().collect();
+    fund(&sdk, &candidates, &own[5..6]);
+    let signer = HostSigner::holding_every_key();
+    let other = Arc::clone(&wallet);
+    let resolver =
+        CountingResolver::new(Some(TEST_PLATFORM_WALLET_MNEMONIC)).meanwhile(move || {
+            let begun = other
+                .begin_top_up_from_account_addresses(
+                    &Identifier::from(IDENTITY),
+                    0,
+                    AMOUNT,
+                    Some(RESERVE),
+                )
+                .expect("begun");
+            runtime().block_on(begun.execute_for_test());
+        });
+
+    let (refused, balance) = top_up(&wallet, &signer, &resolver);
+
+    assert_overtaken(&refused, &signer, &resolver);
     assert_eq!(balance, UNTOUCHED);
 }
 

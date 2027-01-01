@@ -134,6 +134,40 @@ public final class DashShieldedImpl: NSObject, Sendable {
         }
     }
 
+    @objc(transferHold:resolve:reject:)
+    public func transferHold(
+        _ alias: Any?, resolve: @escaping DashShieldedResolve, reject: @escaping DashShieldedReject
+    ) {
+        Self.run(Result { try Self.string(alias, "alias") }, resolve, reject) { [host] in
+            dash_shielded_transfer_hold(host, $0)
+        }
+    }
+
+    @objc(releaseTransferHold:account:txid:acknowledgePossibleExecution:resolve:reject:)
+    public func releaseTransferHold(
+        _ alias: Any?, account: Double, txid: Any?, acknowledgePossibleExecution: Bool,
+        resolve: @escaping DashShieldedResolve, reject: @escaping DashShieldedReject
+    ) {
+        let arguments = Result {
+            (alias: try Self.string(alias, "alias"),
+             account: try Self.index(account, "account"),
+             txid: try Self.string(txid, "txid"))
+        }
+        Self.run(arguments, resolve, reject) { [host] in
+            dash_shielded_release_transfer_hold(host, $0.alias, $0.account, $0.txid, acknowledgePossibleExecution)
+        }
+    }
+
+    @objc(releaseUnreadableTransferHold:acknowledgePossibleExecution:resolve:reject:)
+    public func releaseUnreadableTransferHold(
+        _ alias: Any?, acknowledgePossibleExecution: Bool,
+        resolve: @escaping DashShieldedResolve, reject: @escaping DashShieldedReject
+    ) {
+        Self.run(Result { try Self.string(alias, "alias") }, resolve, reject) { [host] in
+            dash_shielded_release_unreadable_transfer_hold(host, $0, acknowledgePossibleExecution)
+        }
+    }
+
     @objc(unshield:toAddress:amountCredits:mnemonicSeed:resolve:reject:)
     public func unshield(
         _ alias: Any?, toAddress: Any?, amountCredits: Any?, mnemonicSeed: Any?,

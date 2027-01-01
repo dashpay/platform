@@ -430,13 +430,8 @@ static CREATIONS: LazyLock<Creations> = LazyLock::new(|| {
         )
         .unwrap();
     let mut rng = StdRng::seed_from_u64(73);
-    let proved = builder
-        .build::<i64>(&mut rng)
-        .unwrap()
-        .unwrap()
-        .0
-        .create_proof(get_proving_key(), &mut rng)
-        .unwrap();
+    let proved = builder.build::<i64>(&mut rng).unwrap().unwrap().0;
+    let proved = orchard_prover::create_proof(proved, get_proving_key(), &mut rng).unwrap();
     let mut sign = |hash| {
         serialize_authorized_bundle(
             &proved

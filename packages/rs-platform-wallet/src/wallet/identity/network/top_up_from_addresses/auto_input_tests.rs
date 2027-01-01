@@ -30,6 +30,7 @@ use super::{
 use crate::error::PlatformWalletError;
 use crate::outbox::kind::{AddressTopUp, OperationKind};
 use crate::outbox::record::Gate;
+use crate::test_support::overlap::assert_waits;
 use crate::test_support::scenario::WalletScenario;
 use crate::test_support::P2pqkhStoringTestPersister;
 use crate::wallet::platform_addresses::version_charging_archive_fee;
@@ -633,6 +634,35 @@ async fn should_refuse_an_automatic_top_up_with_no_fee_reserve_named() {
     assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
     assert!(error.to_string().contains("keeps for the fee"), "{error}");
     assert!(signer.signed_for.lock().unwrap().is_empty());
+}
+
+/// An automatic top-up is the same request as one with its inputs named: while another top-up of
+/// the identity looks at the earlier operations and has not recorded its own, this one waits.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_make_an_automatic_top_up_wait_for_one_that_is_not_recorded_yet() {
+    let (wallet, funded, _sdk) = wallet_with(10 * AMOUNT).await;
+    let target = Identifier::from(TARGET);
+    let signer = SignsP2pkh::default();
+    let other = wallet
+        .outbox()
+        .admit(wallet.wallet_id(), top_up_intent_key(&target))
+        .await
+        .expect("admitted");
+    let mut top_up = Box::pin(wallet.top_up_identity_from_account_addresses(
+        &target,
+        0,
+        AMOUNT,
+        Some(RESERVE),
+        &signer,
+        None,
+    ));
+
+    assert_waits(top_up.as_mut()).await;
+    assert!(signer.signed_for.lock().unwrap().is_empty());
+    drop(other);
+    let error = top_up.await.expect_err("the mock answers no broadcast");
+
+    assert_eq!(*signer.signed_for.lock().unwrap(), vec![funded], "{error}");
 }
 
 /// The address the selection picks is held by a pending operation of the wallet, here a

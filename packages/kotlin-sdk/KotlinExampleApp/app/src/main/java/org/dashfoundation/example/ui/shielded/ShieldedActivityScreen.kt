@@ -57,11 +57,12 @@ import org.dashfoundation.example.util.toHex
  * row labeled + signed by its kind / direction.
  *
  * Above them, In-Progress Identity Shields lists the identity shields
- * (Type 21) whose outcome is not known yet, read from Rust's durable records
- * (`shieldedIdentityDebitRecoveryRecords`), so one interrupted by a crash or
- * a killed process is listed again after relaunch (SH-23). They are read on
- * open, on every resume, after any shielded sync result for this wallet, and
- * after Stop Retrying.
+ * (Type 21) an older build of the app sent and whose outcome is not known yet
+ * (`shieldedIdentityDebitRecoveryRecords`). One this build sends is a pending
+ * operation of the wallet and is listed on
+ * [org.dashfoundation.example.ui.wallet.PendingOperationsScreen], also after a
+ * relaunch (SH-23). The old records are read on open, on every resume, after
+ * any shielded sync result for this wallet, and after Stop Retrying.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -126,7 +127,9 @@ fun ShieldedActivityScreen(walletIdHex: String, navController: NavHostController
             recovery.applyFailure(e.message ?: "unknown error")
         }
     }
-    LaunchedEffect(manager, walletIdHex, identityLabels, activity.size, readEpoch, requestReads) {
+    // Read again when a bind succeeded: it says nothing of which wallet, so it decides nothing here
+    val isShieldedBound by container.shieldedService.isBound.collectAsStateWithLifecycle()
+    LaunchedEffect(manager, walletIdHex, identityLabels, activity.size, readEpoch, requestReads, isShieldedBound) {
         val activeManager = manager?.takeIf { hasShielded } ?: return@LaunchedEffect
         val wallet = activeManager.wallet(walletId) ?: return@LaunchedEffect
         while (true) {

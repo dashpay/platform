@@ -9,6 +9,19 @@ use versioned_feature_core::{FeatureVersion, FeatureVersionBounds, OptionalFeatu
 #[derive(Clone, Debug, Default)]
 pub struct DriveAbciQueryVersions {
     pub max_returned_elements: u16,
+    /// Most keys a request answered with every key of an identity is answered with: `getIdentity`
+    /// V0, `getIdentityByPublicKeyHash` V0 and `getIdentityByNonUniquePublicKeyHash` V0 and V1,
+    /// with and without a proof. An identity that holds more is refused, with an error that names
+    /// the requests that select keys. It is no limit on the keys an identity may hold, and no
+    /// block reads it.
+    ///
+    /// `None` at the protocol versions that do not serve those requests: there an answer without
+    /// a proof holds the first `IDENTITY_MAX_KEYS` (15,000) keys and a proved one every key.
+    ///
+    /// What a client accepts in one answer follows from it: the decode budget of an `Identity`
+    /// (rs-dpp) is this many times the budget of one key, and an answer of this many of the
+    /// largest key, proved or not, is inside the 4 MiB a gRPC client receives by default.
+    pub max_whole_identity_keys: Option<u16>,
     pub response_metadata: FeatureVersion,
     pub proofs_query: FeatureVersion,
     pub asset_lock_outpoint_info: FeatureVersionBounds,
@@ -133,6 +146,18 @@ pub struct DriveAbciQueryContractModerationVersions {
     pub contract_moderation_action_counts: FeatureVersionBounds,
     /// The two fee pots a contract's document action fees collect in
     pub contract_fee_pots: FeatureVersionBounds,
+    /// One identity's holding of a contract's fee shares, with the owner fee pot and what was
+    /// paid out of it. The Drive reads it serves (`fetch_contract_fee_share_holding`,
+    /// `prove_contract_fee_share_holding_state`) are not active before protocol version 16
+    pub contract_fee_share_holding: FeatureVersionBounds,
+    /// One page of the holders of a contract's fee shares. The Drive reads it serves
+    /// (`fetch_contract_fee_share_holders`, `prove_contract_fee_share_holders`) are not active
+    /// before protocol version 16
+    pub contract_fee_share_holders: FeatureVersionBounds,
+    /// One page of the open offers of a contract's fee shares for sale. The Drive reads it
+    /// serves (`fetch_contract_fee_share_offers`, `prove_contract_fee_share_offers`) are not
+    /// active before protocol version 16
+    pub contract_fee_share_offers: FeatureVersionBounds,
 }
 
 /// The contract group queries: a group's stored information, one page of its members of one

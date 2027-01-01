@@ -8,5 +8,6 @@ mod purchase;
 mod set_price;
 mod transfer;
 mod update_config;
+pub(crate) mod write_step;
 
 pub use update_config::TokenConfigUpdateOutcome;

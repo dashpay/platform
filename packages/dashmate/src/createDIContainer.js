@@ -37,6 +37,8 @@ import renderServiceTemplatesFactory from './templates/renderServiceTemplatesFac
 import writeServiceConfigsFactory from './templates/writeServiceConfigsFactory.js';
 
 import DockerCompose from './docker/DockerCompose.js';
+import DockerImageCleanup from './docker/DockerImageCleanup.js';
+import getConfiguredDockerImagesFactory from './docker/getConfiguredDockerImagesFactory.js';
 import StartedContainers from './docker/StartedContainers.js';
 import stopAllContainersFactory from './docker/stopAllContainersFactory.js';
 import { prepareDockerImageFactory } from './docker/inspectDockerImage.js';
@@ -88,6 +90,7 @@ import waitForNodeToBeReadyTaskFactory from './listr/tasks/platform/waitForNodeT
 import syncConsensusEngineDataTaskFactory from './listr/tasks/platform/syncConsensusEngineDataTaskFactory.js';
 import enableSingleNodeQuorumsTaskFactory from './listr/tasks/setup/local/enableSingleNodeQuorumsTaskFactory.js';
 import enableCoreQuorumsTaskFactory from './listr/tasks/setup/local/enableCoreQuorumsTaskFactory.js';
+import enableRotatingQuorumsTaskFactory from './listr/tasks/setup/local/enableRotatingQuorumsTaskFactory.js';
 import startGroupNodesTaskFactory from './listr/tasks/startGroupNodesTaskFactory.js';
 import buildServicesTaskFactory from './listr/tasks/buildServicesTaskFactory.js';
 import reindexNodeTaskFactory from './listr/tasks/reindexNodeTaskFactory.js';
@@ -275,6 +278,8 @@ export default async function createDIContainer(options = {}, { signal } = {}) {
       new Docker(dockerOptions)
     )).singleton(),
     dockerCompose: asClass(DockerCompose).singleton(),
+    dockerImageCleanup: asClass(DockerImageCleanup).singleton(),
+    getConfiguredDockerImages: asFunction(getConfiguredDockerImagesFactory).singleton(),
     startedContainers: asFunction(() => (
       new StartedContainers()
     )).singleton(),
@@ -353,6 +358,7 @@ export default async function createDIContainer(options = {}, { signal } = {}) {
     syncConsensusEngineDataTask: asFunction(syncConsensusEngineDataTaskFactory).singleton(),
     enableSingleNodeQuorumsTask: asFunction(enableSingleNodeQuorumsTaskFactory).singleton(),
     enableCoreQuorumsTask: asFunction(enableCoreQuorumsTaskFactory).singleton(),
+    enableRotatingQuorumsTask: asFunction(enableRotatingQuorumsTaskFactory).singleton(),
     registerMasternodeGuideTask: asFunction(registerMasternodeGuideTaskFactory).singleton(),
     obtainZeroSSLCertificateTask: asFunction(obtainZeroSSLCertificateTaskFactory).singleton(),
     cleanupZeroSSLCertificatesTask: asFunction(cleanupZeroSSLCertificatesTaskFactory).singleton(),

@@ -34,17 +34,16 @@ struct DashPayContact: Identifiable {
 // MARK: - Send payment sheet
 
 /// Modal sheet for sending a Dash payment to an established DashPay
-/// contact via the platform-wallet FFI
-/// (`ManagedPlatformWallet.sendDashPayPayment`). Rust handles the
-/// address derivation (DIP-14) + Core-chain broadcast + recording
-/// a `PaymentEntry` on the sender's `ManagedIdentity`; the
-/// identity changeset callback (5f5ac06d6) forwards the state
-/// update to SwiftData.
+/// contact in two steps (`ContactPaymentFlow`): **Review** has the wallet
+/// sign the payment, which gives its exact fee and sends nothing, and
+/// **Send** broadcasts that payment. Rust handles the address derivation
+/// (DIP-14), the coins it holds meanwhile, the broadcast and the record of
+/// the payment; the identity changeset callback forwards the state update
+/// to SwiftData.
 struct SendDashPayPaymentSheet: View {
     let senderIdentity: PersistentIdentity
     let contact: DashPayContact
-    /// Fires with the 32-byte txid once the transaction has been
-    /// broadcast. Parent uses this to refresh its contact state
+    /// Fires once the transaction has been broadcast. Parent uses this to refresh its contact state
     /// (recording a payment may auto-establish a contact on the
     /// Rust side if a reciprocal request just came in).
     let onSent: () -> Void
@@ -57,9 +56,9 @@ struct SendDashPayPaymentSheet: View {
     /// human-readable (a 0.001 DASH payment is `0.001` in the
     /// field, not `100000`).
     @State private var amountText = ""
-    @State private var isSending = false
-    @State private var errorMessage: String?
-    @State private var successTxid: Data?
+    @StateObject private var flow: ContactPaymentFlow<PreparedDashPayPayment>
+    /// Keeps a payment that may have gone through after the sheet is closed.
+    @ObservedObject private var slots = IdentityPaymentSlots.contactPayments
 
     /// Cached recipient profile resolved from the platform-wallet
     /// cache on appear. Empty until the first lookup completes; the
@@ -74,6 +73,19 @@ struct SendDashPayPaymentSheet: View {
     /// while the async fetch is in flight or if the wallet handle
     /// can't be resolved.
     @State private var senderBalanceDuffs: UInt64?
+
+    init(senderIdentity: PersistentIdentity, contact: DashPayContact, onSent: @escaping () -> Void) {
+        self.senderIdentity = senderIdentity
+        self.contact = contact
+        self.onSent = onSent
+        _flow = StateObject(wrappedValue: ContactPaymentFlow(slot: Self.slot(senderIdentity, contact)))
+    }
+
+    private static func slot(_ sender: PersistentIdentity, _ contact: DashPayContact) -> Data {
+        IdentityPaymentSlots.contactPaymentSlot(from: sender.identityId, to: contact.identityId)
+    }
+
+    private var slot: Data { Self.slot(senderIdentity, contact) }
 
     /// DASH → duffs. Returns nil when the input isn't a parseable
     /// non-negative decimal or overflows `UInt64`.
@@ -195,7 +207,7 @@ struct SendDashPayPaymentSheet: View {
                     // load resolves to 0, swap the interactive form
                     // for an explanation instead of an
                     // always-disabled field.
-                    if senderBalanceDuffs == 0 {
+                    if senderBalanceDuffs == 0, flow.isEditing {
                         Text("Your balance is 0 DASH — top up your wallet before sending.")
                             .font(.caption)
                             .foregroundColor(.secondary)
@@ -204,6 +216,7 @@ struct SendDashPayPaymentSheet: View {
                             .keyboardType(.decimalPad)
                             .autocorrectionDisabled()
                             .textInputAutocapitalization(.never)
+                            .disabled(!flow.isEditing)
                             .accessibilityIdentifier("dashpay.send.amount")
                     }
                     if let balanceText = senderBalanceText {
@@ -215,14 +228,16 @@ struct SendDashPayPaymentSheet: View {
                             Text(balanceText)
                                 .font(.caption)
                                 .fontWeight(.medium)
-                                .foregroundColor(exceedsBalance ? .red : .secondary)
+                                .foregroundColor(exceedsBalance && flow.isEditing ? .red : .secondary)
                         }
+                        .accessibilityElement(children: .combine)
+                        .accessibilityIdentifier("dashpay.send.balance")
                     }
                     if !amountText.isEmpty, amountDuffs == nil {
                         Text("Enter a valid decimal Dash amount")
                             .font(.caption)
                             .foregroundColor(.red)
-                    } else if exceedsBalance {
+                    } else if exceedsBalance, flow.isEditing {
                         Text("Amount exceeds your spendable balance")
                             .font(.caption)
                             .foregroundColor(.red)
@@ -238,46 +253,120 @@ struct SendDashPayPaymentSheet: View {
                 // wallet could populate from elsewhere if needed;
                 // the payment sheet stays honest by omitting it.
 
-                if let successTxid = successTxid {
-                    Section {
-                        Text("Sent! txid: \(txidDisplayHex(successTxid).prefix(16))…")
-                            .font(.caption)
-                            .foregroundColor(.green)
-                    }
-                } else if let errorMessage = errorMessage {
-                    Section {
-                        Text(errorMessage)
-                            .font(.caption)
-                            .foregroundColor(.red)
-                    }
+                if let payment = flow.payment {
+                    reviewSection(payment)
                 }
+                resultSection
             }
             .navigationTitle("Send Dash")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
-                    Button("Cancel") { dismiss() }
-                        .disabled(isSending)
+                    Button(isSent ? "Done" : "Cancel") { dismiss() }
+                        .disabled(flow.isBusy)
                         .accessibilityIdentifier("dashpay.send.cancel")
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    if isSending {
-                        ProgressView()
-                    } else {
-                        Button("Send") { send() }
-                            .disabled(
-                                amountDuffs == nil
-                                || (amountDuffs ?? 0) == 0
-                                || exceedsBalance
-                                || senderBalanceDuffs == 0
-                            )
-                            .accessibilityIdentifier("dashpay.send.confirm")
-                    }
+                    submitControl
                 }
             }
             .task {
                 await loadRecipientMetadata()
                 await loadSenderBalance()
+            }
+            .interactiveDismissDisabled(flow.isBusy)
+            // A signed payment that the user walked away from gives its coins
+            // back.
+            .onDisappear { drop() }
+        }
+    }
+
+    private var isSent: Bool {
+        if case .sent = flow.phase { return true }
+        return false
+    }
+
+    /// **Review** while the amount is edited, then **Send** for the payment shown.
+    @ViewBuilder
+    private var submitControl: some View {
+        switch flow.phase {
+        case .signing, .sending:
+            ProgressView()
+        case .editing:
+            Button("Review", action: review)
+                .disabled(
+                    (amountDuffs ?? 0) == 0 || exceedsBalance || senderBalanceDuffs == 0 || wallet == nil
+                        || !slots.permitsPayment(from: slot))
+                .accessibilityIdentifier("dashpay.send.review")
+        case .signed:
+            Button("Send", action: send)
+                .accessibilityIdentifier("dashpay.send.confirm")
+        case .sent:
+            EmptyView()
+        }
+    }
+
+    /// The signed payment, before it is sent.
+    private func reviewSection(_ payment: PreparedDashPayPayment) -> some View {
+        Section {
+            reviewRow("The contact gets", dash(payment.amountDuffs), "review.amount")
+            reviewRow("Exact fee", dash(payment.feeDuffs), "review.fee")
+            reviewRow("Leaves your wallet", dash(payment.totalDuffs), "review.total")
+            Text(txidDisplayHex(payment.txid))
+                .font(.caption2.monospaced())
+                .foregroundColor(.secondary)
+                .textSelection(.enabled)
+                .accessibilityIdentifier("dashpay.send.review.txid")
+            Button("Change the payment", action: drop)
+                .disabled(flow.isBusy)
+                .accessibilityIdentifier("dashpay.send.drop")
+        } header: {
+            Text("Not sent yet")
+        } footer: {
+            Text("The payment is signed and its coins are held. Send broadcasts exactly this transaction.")
+        }
+    }
+
+    private func reviewRow(_ label: String, _ value: String, _ name: String) -> some View {
+        LabeledContent(label, value: value)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("dashpay.send.\(name)")
+    }
+
+    private func dash(_ duffs: UInt64) -> String { formatTokenAmount(duffs, decimals: 8) + " DASH" }
+
+    /// An earlier payment to this contact that may have gone through.
+    private var heldFailure: PaymentFailure? {
+        slots.failure(of: slot).flatMap { $0.holdsSlot ? $0 : nil }
+    }
+
+    /// What the last step came to, and a payment that may have gone through,
+    /// also on a sheet opened again.
+    @ViewBuilder
+    private var resultSection: some View {
+        if case .sent(let txid) = flow.phase {
+            Section {
+                Text("Sent! txid: \(txidDisplayHex(txid))")
+                    .font(.caption)
+                    .foregroundColor(.green)
+                    .textSelection(.enabled)
+                    .accessibilityIdentifier("dashpay.send.result")
+            }
+        } else if let problem = flow.problem ?? heldFailure?.message {
+            Section {
+                Text(problem)
+                    .font(.caption)
+                    .foregroundColor(slots.failure(of: slot)?.mark.tint ?? .red)
+                    .accessibilityIdentifier("dashpay.send.result")
+                if let txid = slots.heldTransaction(of: slot) {
+                    Text("Look for transaction \(txidDisplayHex(txid))")
+                        .font(.caption2)
+                        .textSelection(.enabled)
+                        .accessibilityIdentifier("dashpay.send.unsettledTxid")
+                }
+                if let failure = slots.failure(of: slot) {
+                    ReleasePaymentHoldButton(failure: failure) { flow.release() }
+                }
             }
         }
     }
@@ -338,50 +427,53 @@ struct SendDashPayPaymentSheet: View {
         }
     }
 
-    /// Broadcast the payment via the platform-wallet FFI. Memo is
-    /// currently passed to the Rust side but the signing path
-    /// doesn't embed it in the transaction yet — it's recorded on
-    /// the local `PaymentEntry` so the payment-history UI (when
-    /// wired) has context.
+    // MARK: - The payment
+
+    private var wallet: ManagedPlatformWallet? {
+        senderIdentity.wallet.flatMap { walletManager.wallet(for: $0.walletId) }
+    }
+
+    /// The flow's wallet calls. `memo: nil`: a contact payment is a plain Core
+    /// transaction, which carries none.
+    private func actions(_ wallet: ManagedPlatformWallet) -> ContactPaymentFlow<PreparedDashPayPayment>.Actions {
+        let (fromId, toId) = (senderIdentity.identityId, contact.identityId)
+        return .init(
+            sign: { amountDuffs in
+                try await wallet.prepareDashPayPayment(
+                    fromIdentityId: fromId, toContactIdentityId: toId, amountDuffs: amountDuffs, memo: nil)
+            },
+            send: { _ = try await wallet.sendPreparedDashPayPayment($0) },
+            drop: { try await wallet.abandonPreparedDashPayPayment($0) })
+    }
+
+    private func review() {
+        Keyboard.close()
+        guard let wallet, let duffs = amountDuffs, duffs > 0 else { return }
+        Task {
+            await flow.sign(duffs, actions(wallet))
+            // The coins of a signed payment are held
+            await loadSenderBalance()
+        }
+    }
+
     private func send() {
-        guard let walletId = senderIdentity.wallet?.walletId,
-              let wallet = walletManager.wallet(for: walletId) else {
-            errorMessage = "No wallet available for this identity"
-            return
-        }
-        guard let duffs = amountDuffs, duffs > 0 else {
-            errorMessage = "Amount must be greater than zero"
-            return
-        }
-
-        isSending = true
-        errorMessage = nil
-
-        Task { @MainActor in
-            defer { isSending = false }
-            do {
-                // `memo: nil` — DashPay payments don't carry memos
-                // on-chain or via a document, so there's nothing
-                // useful to pass. The Rust-side
-                // `PaymentEntry.memo` slot stays available for
-                // future local-note wiring.
-                let (txid, _) = try await wallet.sendDashPayPayment(
-                    fromIdentityId: senderIdentity.identityId,
-                    toContactIdentityId: contact.identityId,
-                    amountDuffs: duffs,
-                    memo: nil
-                )
-                successTxid = txid
-                onSent()
-                kickDashPaySync(walletManager)
-                // Small settle-in before dismissing so the user
-                // sees the confirmation row. Mirrors the pattern in
-                // `RegisterNameView`.
-                try? await Task.sleep(nanoseconds: 1_500_000_000)
-                dismiss()
-            } catch {
-                errorMessage = error.localizedDescription
+        guard let wallet else { return }
+        Task {
+            await flow.send(actions(wallet))
+            guard case .sent = flow.phase else {
+                await loadSenderBalance()
+                return
             }
+            onSent()
+            kickDashPaySync(walletManager)
+        }
+    }
+
+    private func drop() {
+        guard let wallet else { return }
+        Task {
+            await flow.drop(actions(wallet))
+            await loadSenderBalance()
         }
     }
 }

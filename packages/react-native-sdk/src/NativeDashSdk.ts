@@ -33,6 +33,10 @@
  * `userInfo` holding `domain`, `code`, `consensusCode`, `consensusKind`,
  * `documentActionNotPermitted`, `delivery`, `heldAssetLock`, `retryable`, `platformRefusal` and `message`
  * (see `DashSdkErrorInfo` in `types.ts`).
+ *
+ * A `...WithWaitResult` method resolves with a `WalletWriteResult` or a
+ * `WalletWriteEvidenceResult` of `tokens.ts`, a union codegen cannot
+ * declare, so its result is an `UnsafeObject`.
  */
 import type { CodegenTypes, TurboModule } from 'react-native';
 import { TurboModuleRegistry } from 'react-native';
@@ -108,6 +112,34 @@ export type NativeShieldedIdentityBalance = {
   credits?: string;
 };
 
+/** Plain shape of `PaidShieldedAddress`: `kind` is `other`, `contact` (with `contactId`) or `unknownContact`. */
+export type NativePaidShieldedAddress = {
+  kind: string;
+  contactId?: string;
+};
+
+/** Plain shape of `ReceivedShieldedPayment`. */
+export type NativeReceivedShieldedPayment = {
+  noteCommitment: string;
+  paidTo: NativePaidShieldedAddress;
+  credits: string;
+  seenAtHeight: string;
+  firstSeenMs: string | null;
+  isSpent: boolean;
+  needsOthersToSpend: boolean;
+};
+
+/** Plain shape of `ReceivedShieldedPayments`. */
+export type NativeReceivedShieldedPayments = {
+  isEstablished: boolean;
+  isAccountProved: boolean;
+  isEveryContactKnown: boolean;
+  loneTransferFee: string;
+  movableCredits: string;
+  unspentFromContacts: string;
+  payments: Array<NativeReceivedShieldedPayment>;
+};
+
 /** Plain shape of `ShieldedActivityEntry`. */
 export type NativeShieldedActivityEntry = {
   account: number;
@@ -123,6 +155,7 @@ export type NativeShieldedActivityEntry = {
   counterparty: string | null;
   memo: string | null;
   memoText: string | null;
+  noteCommitments: Array<string>;
 };
 
 /** Plain shape of `ContactLists`. */
@@ -130,6 +163,23 @@ export type NativeContactLists = {
   incoming: Array<string>;
   outgoing: Array<string>;
   established: Array<string>;
+};
+
+/** Plain shape of `MissingShieldedAddress`. */
+export type NativeMissingShieldedAddress = {
+  reason: string;
+  isExpected: boolean;
+};
+
+/** Plain shape of `ContactRequestResult`. */
+export type NativeContactRequestResult = {
+  outcome: string;
+  missingShieldedAddress: NativeMissingShieldedAddress | null;
+};
+
+/** Plain shape of `AcceptedContactRequest`. */
+export type NativeAcceptedContactRequest = {
+  missingShieldedAddress: NativeMissingShieldedAddress | null;
 };
 
 /** Plain shape of `PrivateContactInfo`. */
@@ -157,6 +207,44 @@ export type NativePrivateContactSyncReport = {
 };
 
 /**
+ * Plain shape of `PendingOperationKind`: `identityId`, `recipientId` and `tag`
+ * only for the kinds that have them.
+ */
+export type NativePendingOperationKind = {
+  kind: string;
+  identityId?: string;
+  recipientId?: string;
+  tag?: number;
+};
+
+/**
+ * Plain shape of `PendingOperationStatus`: `height`, `code` and `raw` only for
+ * the statuses that have them.
+ */
+export type NativePendingOperationStatus = {
+  kind: string;
+  height?: string;
+  code?: number;
+  raw?: number;
+};
+
+/** Plain shape of `PendingOperation`, which the `pendingOperationResolved` event carries. */
+export type NativePendingOperation = {
+  id: string;
+  walletId: string;
+  kind: NativePendingOperationKind;
+  status: NativePendingOperationStatus;
+  isOpen: boolean;
+  outcomeApplied: boolean;
+  isStalled: boolean;
+  canAbandon: boolean;
+  createdAtUnixSeconds: string;
+  lastAttemptAtUnixSeconds: string | null;
+  closedAtUnixSeconds: string | null;
+  rebroadcasts: number;
+};
+
+/**
  * Plain shape of `DashSdkEvent`: `type` names the variant and only that
  * variant's fields are set.
  */
@@ -173,6 +261,7 @@ export type NativeEvent = {
   syncUnixSeconds?: string;
   walletCount?: number;
   syncing?: boolean;
+  operation?: NativePendingOperation;
 };
 
 export interface Spec extends TurboModule {
@@ -230,6 +319,11 @@ export interface Spec extends TurboModule {
     walletId: string,
     identityId: string,
   ): Promise<NativeShieldedIdentityBalance>;
+  receivedShieldedPayments(
+    managerId: string,
+    walletId: string,
+    identityId: string,
+  ): Promise<NativeReceivedShieldedPayments>;
   parseShieldedTipAmount(managerId: string, text: string): Promise<string>;
   reviewShieldedTip(
     managerId: string,
@@ -239,9 +333,18 @@ export interface Spec extends TurboModule {
     contactIdentityId: string | null,
   ): Promise<NativeShieldedTipReview>;
   sendShieldedTip(managerId: string, args: CodegenTypes.UnsafeObject): Promise<void>;
+  sendShieldedTipWithWaitResult(managerId: string, args: CodegenTypes.UnsafeObject): Promise<CodegenTypes.UnsafeObject>;
   shieldedTransfer(managerId: string, args: CodegenTypes.UnsafeObject): Promise<void>;
+  shieldedTransferWithWaitResult(
+    managerId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   shieldFromPlatformAddress(managerId: string, args: CodegenTypes.UnsafeObject): Promise<void>;
   shieldFromIdentity(managerId: string, args: CodegenTypes.UnsafeObject): Promise<string>;
+  shieldFromIdentityWithWaitResult(
+    managerId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
 
   // DashPay sync
   startDashPaySync(managerId: string): Promise<void>;
@@ -250,12 +353,26 @@ export interface Spec extends TurboModule {
   dashPaySyncNow(managerId: string): Promise<NativeDashPaySyncSummary>;
 
   // Contacts
-  sendContactRequest(managerId: string, walletId: string, args: CodegenTypes.UnsafeObject): Promise<void>;
+  sendContactRequest(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<NativeContactRequestResult>;
+  sendContactRequestWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   sendPrivateContactRequest(
     managerId: string,
     walletId: string,
     args: CodegenTypes.UnsafeObject,
-  ): Promise<void>;
+  ): Promise<NativeContactRequestResult>;
+  sendPrivateContactRequestWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   syncContactRequests(managerId: string, walletId: string): Promise<void>;
   syncPrivateContactRequests(
     managerId: string,
@@ -269,7 +386,8 @@ export interface Spec extends TurboModule {
     ourIdentityId: string,
     senderIdentityId: string,
     account: number | null,
-  ): Promise<void>;
+    shieldedAddress: string | null,
+  ): Promise<NativeAcceptedContactRequest>;
   privateContact(
     managerId: string,
     walletId: string,

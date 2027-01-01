@@ -4,7 +4,7 @@
 //! for tokens that can be purchased directly.
 
 use crate::platform::tokens::builders::set_price::TokenChangeDirectPurchasePriceTransitionBuilder;
-use crate::platform::transition::broadcast::{BroadcastStateTransition, TypedWaitResult};
+use crate::platform::transition::broadcast::TypedWaitResult;
 use crate::{Error, Sdk};
 use dpp::data_contract::group::GroupSumPower;
 use dpp::document::Document;
@@ -12,7 +12,9 @@ use dpp::group::group_action_status::GroupActionStatus;
 use dpp::identity::signer::Signer;
 use dpp::identity::IdentityPublicKey;
 use dpp::platform_value::Identifier;
-use dpp::state_transition::proof_result::StateTransitionProofResult;
+use dpp::state_transition::proof_result::{
+    StateTransitionProofGuarantee, StateTransitionProofResult,
+};
 use dpp::tokens::token_pricing_schedule::TokenPricingSchedule;
 
 /// Result types returned from setting token price operations.
@@ -90,18 +92,19 @@ impl Sdk {
 
         let put_settings = set_price_transition_builder.settings;
 
-        let state_transition = set_price_transition_builder
-            .sign(self, signing_key, signer, platform_version)
-            .await?;
-
-        state_transition
-            // Whether this operation's proof binds execution depends on the token's
-            // keeps-history configuration (and group usage), which the SDK cannot
-            // know statically: accept the affected-state tag and treat no-history
-            // results as height-pinned snapshots, not execution evidence.
-            .broadcast_and_wait_for_affected_state_with_wait_result::<StateTransitionProofResult>(
-                self,
+        // Whether this operation's proof binds execution depends on the token's
+        // keeps-history configuration (and group usage), which the SDK cannot
+        // know statically: accept the affected-state tag and treat no-history
+        // results as height-pinned snapshots, not execution evidence.
+        self
+            .sign_and_wait::<StateTransitionProofResult, _, _>(
+                StateTransitionProofGuarantee::AffectedState,
                 put_settings,
+                || {
+                    set_price_transition_builder
+                    .clone()
+                    .sign(self, signing_key, signer, platform_version)
+                },
             )
             .await?
             .try_map(|proof_result| match proof_result {

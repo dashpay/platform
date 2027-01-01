@@ -3,26 +3,31 @@
  * activity (rows with their detail, as the reference apps list it) and
  * addresses, shielded tips, transfers and shielding.
  */
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   bindShielded,
   parseShieldedTipAmount,
   prepareShieldedIdentityAddress,
+  receivedShieldedPayments,
   reviewShieldedTip,
   sendShieldedTip,
+  sendShieldedTipWithWaitResult,
   setShieldedSyncInterval,
   shieldedActivity,
   shieldedBalance,
   shieldedDefaultAddress,
   shieldedIdentityBalance,
   shieldedTransfer,
+  shieldedTransferWithWaitResult,
   shieldFromIdentity,
+  shieldFromIdentityWithWaitResult,
   shieldFromPlatformAddress,
   startShieldedSync,
   stopShieldedSync,
   syncShieldedNow,
 } from '@dashevo/react-native-sdk';
 import type {
+  ReceivedShieldedPayments,
   SendShieldedTipArgs,
   ShieldedActivityEntry,
   ShieldedTipRecipient,
@@ -38,23 +43,65 @@ import {
   requiredNumberArg,
   withoutOmitted,
 } from '../../inputs';
+import { useScopedRead } from '../../scoped';
 import { useSession } from '../../session';
+import { thenAskShown } from '../dashpay/contactRequestWatch';
+import { PrivateBalance } from './PrivateBalance';
+import {
+  NEEDS_OTHERS_NOTE,
+  originOfEntry,
+  originsOf,
+  originText,
+  spentText,
+} from './receivedPayments';
 import { Rows, rowsOf, short } from './Rows';
+import { ShieldedTransferHoldNotice } from './ShieldedTransferHoldNotice';
+import { isHeld, thenReadHold, useWalletHold } from './shieldedTransferHolds';
 
-/** An activity entry's line: status, direction and kind as the SDK numbers them. */
-function activityLabel(entry: ShieldedActivityEntry): string {
-  return `#${entry.account} ${entry.amount} credits, status ${entry.status}, kind ${entry.kind}, direction ${entry.direction}, ${short(entry.entryId)}`;
+/**
+ * An activity entry's line: status, direction and kind as the SDK numbers them,
+ * and for a private payment the session identity received whose address was paid.
+ */
+function activityLabel(
+  entry: ShieldedActivityEntry,
+  origins: ReadonlyMap<string, string>,
+): string {
+  const origin = originOfEntry(origins, entry);
+  return [
+    `#${entry.account} ${entry.amount} credits, status ${entry.status}, kind ${
+      entry.kind
+    }, direction ${entry.direction}, ${short(entry.entryId)}`,
+    ...(origin === null ? [] : [origin]),
+  ].join(', ');
 }
 
 const SOURCE_KINDS = ['account', 'identity'] as const;
 
 export function ShieldedScreen() {
   const { managerId, walletId, identityId } = useSession();
+  const walletHold = useWalletHold(managerId, walletId);
+  /** Makes a call that can change what holds the wallet, or what the wallet can say of it. */
+  const thenRead = <T,>(call: () => Promise<T>) =>
+    thenReadHold(managerId, walletId, call);
 
   const [bindAccounts, setBindAccounts] = useState('');
   const [syncSeconds, setSyncSeconds] = useState('');
   const [defaultAddressAccount, setDefaultAddressAccount] = useState('');
   const [activity, setActivity] = useState<ShieldedActivityEntry[]>([]);
+  const [received, startRead] = useScopedRead<ReceivedShieldedPayments>(
+    `${managerId}\n${walletId}\n${identityId}`,
+  );
+  const origins = useMemo(() => originsOf(received), [received]);
+  const readReceived = async () => {
+    const setReceived = startRead();
+    const answer = await receivedShieldedPayments(
+      managerId,
+      walletId,
+      identityId,
+    );
+    setReceived(answer);
+    return answer;
+  };
 
   const [amountText, setAmountText] = useState('');
   const [reviewUsername, setReviewUsername] = useState('');
@@ -106,6 +153,33 @@ export function ShieldedScreen() {
     setTipExpectedRecipient('');
   }, [payer]);
 
+  // What the fields describe, for a call and its `...WithWaitResult` form.
+  const tipArgs = () =>
+    withoutOmitted<SendShieldedTipArgs>({
+      walletId,
+      source: tipSource,
+      username: tipUsername,
+      expectedRecipient: jsonArg(tipExpectedRecipient) as ShieldedTipRecipient,
+      contactIdentityId: optionalText(tipContactIdentityId),
+      amount: tipAmount,
+      memo: optionalText(tipMemo),
+    });
+  const transferArgs = () =>
+    withoutOmitted<ShieldedTransferArgs>({
+      walletId,
+      account: requiredNumberArg(transferAccount),
+      recipient: transferRecipient,
+      amount: transferAmount,
+      memo: optionalText(transferMemo),
+    });
+  const shieldFromIdentityArgs = () =>
+    withoutOmitted({
+      walletId,
+      shieldedAccount: requiredNumberArg(identityShieldedAccount),
+      identityId,
+      amount: identityAmount,
+    });
+
   return (
     <>
       <Section
@@ -117,7 +191,9 @@ export function ShieldedScreen() {
         call="bindShielded"
         note="Uses managerId and walletId. Reads the stored mnemonic."
         run={() =>
-          bindShielded(managerId, walletId, numberListArg(bindAccounts))
+          thenRead(() =>
+            bindShielded(managerId, walletId, numberListArg(bindAccounts)),
+          )
         }
       >
         <TextField
@@ -156,7 +232,9 @@ export function ShieldedScreen() {
       <Action
         call="syncShieldedNow"
         note="Uses managerId. Resolves when the pass ends."
-        run={() => syncShieldedNow(managerId)}
+        run={() =>
+          thenRead(() => thenAskShown(() => syncShieldedNow(managerId)))
+        }
       />
 
       <Section
@@ -180,7 +258,7 @@ export function ShieldedScreen() {
         list="shieldedActivity"
         title="Activity entry"
         rows={activity}
-        label={activityLabel}
+        label={entry => activityLabel(entry, origins)}
       />
 
       <Action
@@ -214,6 +292,33 @@ export function ShieldedScreen() {
         call="shieldedIdentityBalance"
         note="Uses managerId, walletId and identityId."
         run={() => shieldedIdentityBalance(managerId, walletId, identityId)}
+      />
+
+      <Action
+        call="receivedShieldedPayments"
+        note="Uses managerId, walletId and identityId. What the identity was paid in its own shielded account. The activity entries above then say whose address was paid, which does not prove who paid."
+        run={readReceived}
+      />
+      <Rows
+        list="receivedShieldedPayments"
+        title="Private payment"
+        rows={received?.payments ?? []}
+        label={payment =>
+          `${payment.credits} credits ${originText(payment.paidTo)}${spentText(
+            payment,
+          )}${
+            payment.needsOthersToSpend && !payment.isSpent
+              ? `. ${NEEDS_OTHERS_NOTE}`
+              : ''
+          }`
+        }
+      />
+
+      <PrivateBalance
+        managerId={managerId}
+        walletId={walletId}
+        identityId={identityId}
+        walletHold={walletHold}
       />
 
       <Section
@@ -276,20 +381,7 @@ export function ShieldedScreen() {
         call="sendShieldedTip"
         note="Uses managerId and walletId, and identityId for the source identity. Reads the stored mnemonic. A maybeSent rejection may still execute: do not send it again. Wallet code 85 sent nothing."
         run={() =>
-          sendShieldedTip(
-            managerId,
-            withoutOmitted<SendShieldedTipArgs>({
-              walletId,
-              source: tipSource,
-              username: tipUsername,
-              expectedRecipient: jsonArg(
-                tipExpectedRecipient,
-              ) as ShieldedTipRecipient,
-              contactIdentityId: optionalText(tipContactIdentityId),
-              amount: tipAmount,
-              memo: optionalText(tipMemo),
-            }),
-          )
+          thenRead(() => sendShieldedTip(managerId, tipArgs()))
         }
       >
         <ChoiceField
@@ -339,26 +431,31 @@ export function ShieldedScreen() {
         />
       </Action>
 
+      <Action
+        call="sendShieldedTipWithWaitResult"
+        note="The same tip with the fields above, returning the evidence of its wait (one step, shielded_transfer). It is a tip of its own and pays again: press one of the two. A maybeSent rejection may still execute and keeps its notes reserved: never send it again."
+        run={() =>
+          thenRead(() => sendShieldedTipWithWaitResult(managerId, tipArgs()))
+        }
+      />
+
       <Section
         title="Transfers and shielding"
-        note="Amounts are credits as decimal strings: 10^11 credits are one DASH."
-      />
+        note="Amounts are credits as decimal strings: 10^11 credits are one DASH. While an earlier shielded transfer holds the wallet, it stands here, and the two buttons of a shielded transfer are off. Press syncShieldedNow to settle it."
+      >
+        <ShieldedTransferHoldNotice
+          name="shieldedTransfer"
+          managerId={managerId}
+          walletId={walletId}
+          walletHold={walletHold}
+        />
+      </Section>
 
       <Action
         call="shieldedTransfer"
         note="Uses managerId and walletId. Reads the stored mnemonic."
-        run={() =>
-          shieldedTransfer(
-            managerId,
-            withoutOmitted<ShieldedTransferArgs>({
-              walletId,
-              account: requiredNumberArg(transferAccount),
-              recipient: transferRecipient,
-              amount: transferAmount,
-              memo: optionalText(transferMemo),
-            }),
-          )
-        }
+        disabled={isHeld(walletHold)}
+        run={() => thenRead(() => shieldedTransfer(managerId, transferArgs()))}
       >
         <TextField
           testID="shieldedTransfer-account-input"
@@ -387,17 +484,28 @@ export function ShieldedScreen() {
       </Action>
 
       <Action
+        call="shieldedTransferWithWaitResult"
+        note="The same transfer with the fields above, returning the evidence of its wait (one step, shielded_transfer). It is a transfer of its own: press one of the two."
+        disabled={isHeld(walletHold)}
+        run={() =>
+          thenRead(() => shieldedTransferWithWaitResult(managerId, transferArgs()))
+        }
+      />
+
+      <Action
         call="shieldFromPlatformAddress"
         note="Uses managerId and walletId. Rust picks the account's Platform addresses, post-quantum ones included."
         run={() =>
-          shieldFromPlatformAddress(
-            managerId,
-            withoutOmitted({
-              walletId,
-              shieldedAccount: requiredNumberArg(platformShieldedAccount),
-              paymentAccount: requiredNumberArg(platformPaymentAccount),
-              amount: platformAmount,
-            }),
+          thenRead(() =>
+            shieldFromPlatformAddress(
+              managerId,
+              withoutOmitted({
+                walletId,
+                shieldedAccount: requiredNumberArg(platformShieldedAccount),
+                paymentAccount: requiredNumberArg(platformPaymentAccount),
+                amount: platformAmount,
+              }),
+            ),
           )
         }
       >
@@ -425,15 +533,7 @@ export function ShieldedScreen() {
         call="shieldFromIdentity"
         note="Uses managerId, walletId and identityId (the identity debited)."
         run={() =>
-          shieldFromIdentity(
-            managerId,
-            withoutOmitted({
-              walletId,
-              shieldedAccount: requiredNumberArg(identityShieldedAccount),
-              identityId,
-              amount: identityAmount,
-            }),
-          )
+          thenRead(() => shieldFromIdentity(managerId, shieldFromIdentityArgs()))
         }
       >
         <TextField
@@ -449,6 +549,16 @@ export function ShieldedScreen() {
           onChangeText={setIdentityAmount}
         />
       </Action>
+
+      <Action
+        call="shieldFromIdentityWithWaitResult"
+        note="The same shield with the fields above, returning the identity's balance with the evidence of its wait (one step, shield_from_identity: waited, or absent with provedByLaterRead or effectProvedByLaterRead when its wait returned nothing and a proved block holds the shield, or only its nonce and nullifiers show it). It debits the identity again: press one of the two. One that may have been sent is a pending operation (Wallets > Pending operations) until its outcome is known."
+        run={() =>
+          thenRead(() =>
+            shieldFromIdentityWithWaitResult(managerId, shieldFromIdentityArgs()),
+          )
+        }
+      />
     </>
   );
 }

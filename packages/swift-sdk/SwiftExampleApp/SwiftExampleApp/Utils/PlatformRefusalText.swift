@@ -24,9 +24,9 @@ enum PlatformRefusalText {
     enum ConsensusCode {
         /// A document type that takes no new documents.
         static let documentCreationNotAllowed: UInt32 = 10416
-        /// A classical key that may no longer be added: a MASTER key, a type
-        /// other than ECDSA secp256k1 and P-384, or a P-384 key above MEDIUM
-        /// without an expiry.
+        /// A classical key that may no longer be added: a type other than
+        /// ECDSA secp256k1 and P-384, a P-384 key at MASTER, or one above
+        /// MEDIUM without an expiry.
         static let classicalIdentityPublicKeyNotAllowed: UInt32 = 10541
         /// A temporary classical key with no total budget, or one too high.
         static let temporaryIdentityPublicKeyBudget: UInt32 = 10542
@@ -58,6 +58,8 @@ enum PlatformRefusalText {
         case networkVersionUnsupported
         /// Other shielded notes are held by an unsettled payment (FFI 130).
         case shieldedBalanceHeld
+        /// An earlier shielded transfer holds the wallet (FFI 133).
+        case shieldedTransferUnsettled
         /// No spendable shielded notes to pay for a key exchange (FFI 120).
         case keyExchangeNoShieldedFunds
         /// The shielded balance is not scanned yet (FFI 121).
@@ -92,6 +94,8 @@ enum PlatformRefusalText {
                 return .networkVersionUnsupported
             case .shieldedBalanceHeld:
                 return .shieldedBalanceHeld
+            case .shieldedTransferUnresolved:
+                return .shieldedTransferUnsettled
             case .keyExchangeNoShieldedFunds:
                 return .keyExchangeNoShieldedFunds
             case .keyExchangeShieldedBalanceNotKnown:
@@ -252,9 +256,9 @@ enum PlatformRefusalText {
             return "The network no longer registers the classical DashPay keys with a new identity. "
                 + "Create the identity again without them."
         case .classicalKeyNotAllowed:
-            return "The network no longer accepts this key. Choose a post-quantum key type, or an ECDSA "
-                + "secp256k1 key below MASTER. An ECDSA P-384 key is taken for authentication only: at "
-                + "MEDIUM, or at HIGH or CRITICAL with an expiry and a budget."
+            return "The network no longer accepts this key. Choose a post-quantum key type or an ECDSA "
+                + "secp256k1 key. An ECDSA P-384 key is taken for authentication only: at MEDIUM, or at "
+                + "HIGH or CRITICAL with an expiry and a budget."
         case .temporaryKeyOutOfBounds:
             return "The network does not accept this expiry or spending limit for a temporary key."
         case .platformAddressTypeRetired:
@@ -265,6 +269,11 @@ enum PlatformRefusalText {
         case .shieldedBalanceHeld:
             return "Your free shielded funds do not cover this payment. Others are held by an earlier "
                 + "payment that is not settled yet. Let the shielded sync settle it, then try again."
+        case .shieldedTransferUnsettled:
+            return "An earlier shielded transfer from this wallet is not settled. Until a shielded sync settles "
+                + "it, or you release it, the wallet sends no other shielded transfer, and no payment into "
+                + "the pool for the recipient of that transfer, unless that is this wallet itself. Where the "
+                + "wallet cannot read that recipient, it sends none for anyone but itself."
         case .keyExchangeNoShieldedFunds:
             return "This wallet has no shielded funds to pay with. Shield some funds, then try again."
         case .keyExchangeShieldedBalanceNotKnown:

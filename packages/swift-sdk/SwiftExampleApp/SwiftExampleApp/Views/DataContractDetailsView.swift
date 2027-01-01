@@ -5,21 +5,17 @@ import UIKit
 import SwiftDashSDK
 
 struct DataContractDetailsView: View {
+    /// A saved contract, or the row of a preview (`ContractPreviewState`,
+    /// which says what the screens below may do with it). The environment is
+    /// the app's store in both cases.
     let contract: PersistentDataContract
-    /// Optional "Save to Device" hook. Set when the view is rendered
-    /// against a preview-only contract held in an in-memory
-    /// `ModelContainer`. Tapping the Save button calls this closure;
+    /// Optional "Save to Device" hook. Set for a preview. Tapping the Save button calls this closure;
     /// the parent runs the persist pipeline and dismisses the sheet.
     /// Nil for the normal saved-contract path.
     var onSave: (() -> Void)? = nil
     /// In-flight indicator for the Save button. Owned by the parent
     /// (the persist call lives there); we just toggle the spinner.
     var isSaving: Bool = false
-    /// The app's store, which holds the wallets' identities and keys. Set
-    /// when this view itself runs on a preview container: the moderation
-    /// hub then reads identities and signs against the app's store, not the
-    /// preview's. Nil when this view already runs on the app's store.
-    var appModelContainer: ModelContainer? = nil
     /// `AppState.sdkGeneration` of the SDK this contract was read through.
     /// Set for a preview fetched from the network: the moderation hub is
     /// scoped to that connection, so after an SDK rebuild it asks the user
@@ -96,7 +92,10 @@ struct DataContractDetailsView: View {
                 IdentityDetailView(identityId: route.identityId, network: appState.currentNetwork)
             }
             .navigationDestination(for: ModerationRoute.self) { route in
-                moderationHub(for: route)
+                ContractModerationView(
+                    scope: route.scope,
+                    documentTypeNames: route.documentTypeNames
+                )
             }
             // A boolean route on the stack itself, not a link inside a
             // section, so a re-render of this list cannot pop it (see the
@@ -239,33 +238,12 @@ struct DataContractDetailsView: View {
         }
     }
 
-    /// Owner row for `contractInfoSection`. Three modes:
-    ///  - `ownerIdentity` is set → tappable navigation link to the
-    ///    identity detail view, showing the identity's
-    ///    `displayName` plus an "Owner" subtitle.
-    ///  - `ownerId` is set but the identity isn't held locally →
-    ///    show the truncated base58 owner id (non-tappable, in the
-    ///    same style the previous implementation used).
-    ///  - Both are nil (system contracts) → omit the row entirely.
+    /// Owner row for `contractInfoSection`, omitted for a contract that
+    /// names no owner (system contracts).
     @ViewBuilder
     private var ownerRow: some View {
-        if let owner = contract.ownerIdentity {
-            NavigationLink(value: OwnerRoute(identityId: owner.identityId)) {
-                HStack {
-                    Text("Owner:")
-                        .foregroundColor(.secondary)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(owner.displayName)
-                            .font(.body)
-                            .foregroundColor(.blue)
-                        Text("Owner")
-                            .font(.caption2)
-                            .foregroundColor(.secondary)
-                    }
-                }
-            }
-        } else if let ownerId = contract.ownerIdBase58 {
-            InfoRow(label: "Owner:", value: ownerId, font: .caption, truncate: true)
+        if let ownerId = contract.ownerId {
+            ContractOwnerRow(ownerId: ownerId, network: contract.network)
         }
     }
 
@@ -333,22 +311,6 @@ struct DataContractDetailsView: View {
         }
     }
 
-    /// The moderation hub for `route`, on the app's store when this view
-    /// runs on a preview container (``appModelContainer``). The hub asks the
-    /// wallets of the identities in that store and signs with their keys.
-    @ViewBuilder
-    private func moderationHub(for route: ModerationRoute) -> some View {
-        let hub = ContractModerationView(
-            scope: route.scope,
-            documentTypeNames: route.documentTypeNames
-        )
-        if let appModelContainer {
-            hub.modelContainer(appModelContainer)
-        } else {
-            hub
-        }
-    }
-
     @ViewBuilder
     private var actionsSection: some View {
         Section {
@@ -407,14 +369,6 @@ struct DataContractDetailsView: View {
         let position: Int
         let requiredPower: Int
         let members: [GroupMember]
-    }
-
-    /// Value-based navigation route for the owner-identity drill-down.
-    /// A thin wrapper around the owner's `identityId` so the
-    /// `.navigationDestination(for:)` route type is unambiguous (a bare
-    /// `Data` value could collide with any other `Data`-keyed route).
-    private struct OwnerRoute: Hashable {
-        let identityId: Data
     }
 
     /// Value-based navigation route for the moderation screen.
@@ -497,7 +451,7 @@ struct DataContractDetailsView: View {
     private func updateLastAccessedDate() {
         contract.lastAccessedAt = Date()
         do {
-            try modelContext.save()
+            try contract.ownContext(or: modelContext).save()
         } catch {
             print("Failed to update last accessed date: \(error)")
         }
@@ -505,6 +459,53 @@ struct DataContractDetailsView: View {
 }
 
 // MARK: - Supporting Views
+
+/// Value-based navigation route for the owner-identity drill-down.
+/// A thin wrapper around the owner's `identityId` so the
+/// `.navigationDestination(for:)` route type is unambiguous (a bare
+/// `Data` value could collide with any other `Data`-keyed route).
+private struct OwnerRoute: Hashable {
+    let identityId: Data
+}
+
+/// A contract's owner: a link to the identity when this device holds it on
+/// the contract's network, the truncated base58 id otherwise. Looked up by
+/// id, because a previewed contract is in another store than the identities.
+private struct ContractOwnerRow: View {
+    let ownerId: Data
+    @Query private var matches: [PersistentIdentity]
+
+    init(ownerId: Data, network: Network) {
+        self.ownerId = ownerId
+        let targetNetwork = network.rawValue
+        _matches = Query(
+            filter: #Predicate<PersistentIdentity> { identity in
+                identity.identityId == ownerId && identity.networkRaw == targetNetwork
+            }
+        )
+    }
+
+    var body: some View {
+        if let owner = matches.first {
+            NavigationLink(value: OwnerRoute(identityId: ownerId)) {
+                HStack {
+                    Text("Owner:")
+                        .foregroundColor(.secondary)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(owner.displayName)
+                            .font(.body)
+                            .foregroundColor(.blue)
+                        Text("Owner")
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                    }
+                }
+            }
+        } else {
+            InfoRow(label: "Owner:", value: ownerId.toBase58String(), font: .caption, truncate: true)
+        }
+    }
+}
 
 struct InfoRow: View {
     let label: String

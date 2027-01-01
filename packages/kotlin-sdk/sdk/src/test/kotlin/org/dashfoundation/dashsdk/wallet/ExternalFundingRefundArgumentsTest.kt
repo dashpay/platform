@@ -6,8 +6,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * What `externalFundingIsUnpayable` and `refundUnpayableExternalFunding`
- * refuse before the native library is called, which JVM tests cannot load.
+ * What `externalFundingIsUnpayable` and `refundUnpayableExternalFunding`, and
+ * the refund's `...WithWaitResult` twin, refuse before the native library is
+ * called, which JVM tests cannot load.
  * `FundFromAssetLockBindingTest` covers the native side.
  */
 class ExternalFundingRefundArgumentsTest {
@@ -18,6 +19,7 @@ class ExternalFundingRefundArgumentsTest {
         val calls = listOf<suspend (ByteArray, Int) -> Unit>(
             { txid, vout -> wallet.externalFundingIsUnpayable(txid, vout) },
             { txid, vout -> wallet.refundUnpayableExternalFunding(txid, vout, emptyList(), 1L, 1L) },
+            { txid, vout -> wallet.refundUnpayableExternalFundingWithWaitResult(txid, vout, emptyList(), 1L, 1L) },
         )
         for (call in calls) {
             for ((txid, vout, message) in listOf(

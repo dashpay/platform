@@ -376,13 +376,37 @@ class TrackedMasternodeDetailViewModelTest {
             calls.withdrawals,
         )
         assertEquals(900_000_000L, model.balance)
-        assertEquals("Withdrawal submitted. New balance: 0.009 DASH", model.withdrawResult)
+        assertEquals(
+            "Withdrawal submitted. Withdrawn: 0.01 DASH. Core fee: 0.0002736 DASH. " +
+                "Arrives at the address: 0.0097264 DASH. New balance: 0.009 DASH",
+            model.withdrawResult,
+        )
         assertFalse(model.withdrawFormOpen)
         assertFalse(model.withdrawing)
         assertNull(model.withdrawError)
         assertFalse(model.outcomeUnconfirmed)
         assertEquals("the key is gone after the call", "", model.keyText)
         assertEquals("no balance read replaced what the call returned", 1, balances.reads.size)
+    }
+
+    /** A payout Rust cannot name hides nothing else of a withdrawal that succeeded. */
+    @Test
+    fun shouldShowTheResultWithoutAPayoutRustCannotName() = runTest(dispatcher) {
+        val calls = FakeCalls(records = listOf(record(1)))
+        calls.withdraw = { 900_000_000L }
+        calls.payout = { error("no manager") }
+        val model = opened(calls)
+        fill(model)
+
+        assertNull(model.withdrawalPayout(1_000_000_000L))
+        model.withdraw()
+        advanceUntilIdle()
+
+        assertEquals(
+            "Withdrawal submitted. Withdrawn: 0.01 DASH. New balance: 0.009 DASH",
+            model.withdrawResult,
+        )
+        assertFalse(model.outcomeUnconfirmed)
     }
 
     /** The owner key pays the registered payout address: no destination goes with it. */

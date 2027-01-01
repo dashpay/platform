@@ -101,6 +101,19 @@ internal object WalletArgs {
         return DeriveAtSlot(identityIndex, keyId, keyType, args.optBytes("expectedPublicKeyData"))
     }
 
+    /** The arguments of `abandonPendingOperation`, converted. */
+    class AbandonPendingOperation(val operationId: ByteArray, val acknowledged: Boolean)
+
+    /** `AbandonPendingOperationArgs`: both fields are required. */
+    fun abandonPendingOperation(map: ReadableMap?): AbandonPendingOperation {
+        val args = Args.of(map, "args")
+        val operationId = args.hex("operationId", ByteLength.PENDING_OPERATION_ID)
+        return AbandonPendingOperation(
+            operationId,
+            boolean(Marshal.present(map, "args"), "args", "acknowledgePossibleExecution"),
+        )
+    }
+
     /** `WalletKeychainMetadataInput`, as the Kotlin SDK's [WalletMetadata]. */
     fun keychainMetadata(map: ReadableMap?): WalletMetadata {
         val args = Args.of(map, "metadata")

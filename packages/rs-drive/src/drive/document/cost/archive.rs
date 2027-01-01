@@ -1,11 +1,10 @@
-use super::document::sized_document_skipping;
+use super::document::{as_stored, sized_sent_document};
 use super::{
-    document_create_cost, document_type_create_cost, ContractCharge, CostAssumptions,
+    document_create_cost_validated_as, document_type_create_cost, ContractCharge, CostAssumptions,
     DocumentCreateCost, FieldChoice, ProcessingCost, Scenarios,
 };
 use crate::error::drive::DriveError;
 use crate::error::Error;
-use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use dpp::data_contract::document_type::action_fees::agreement::{
     AgreedFeeMultiplier, DocumentActionFeeAgreement,
 };
@@ -25,8 +24,7 @@ use dpp::state_transition::StateTransition;
 use dpp::tokens::token_payment_info::v0::TokenPaymentInfoV0;
 use dpp::util::witness_signature::identity_entry_len;
 use dpp::version::PlatformVersion;
-use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 /// A document create estimate with its signed legacy batch's archive fee.
 #[derive(Clone, Debug, PartialEq)]
@@ -78,27 +76,14 @@ pub fn document_type_create_cost_with_archive(
         });
     }
 
-    let (document, fields) = sized_document_skipping(
-        contract,
-        document_type,
-        choices,
-        &BTreeSet::new(),
-        platform_version,
-    )?;
-    let transient_fields = document_type.transient_fields();
-    let stored = if transient_fields.is_empty() {
-        Cow::Borrowed(&document)
-    } else {
-        let mut stored = document.clone();
-        stored
-            .properties_mut()
-            .retain(|name, _| !transient_fields.contains(name));
-        Cow::Owned(stored)
-    };
-    let mut cost = document_create_cost(
+    let (document, fields) =
+        sized_sent_document(contract, document_type, choices, platform_version)?;
+    let stored = as_stored(&document, document_type);
+    let mut cost = document_create_cost_validated_as(
         contract,
         document_type,
         &stored,
+        &document,
         assumptions,
         platform_version,
     )?;

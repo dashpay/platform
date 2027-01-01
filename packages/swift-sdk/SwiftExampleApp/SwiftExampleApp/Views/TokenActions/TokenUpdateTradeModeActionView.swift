@@ -155,7 +155,8 @@ struct TokenUpdateTradeModeActionView: View {
                         outcome,
                         contractId: contractId,
                         network: network,
-                        modelContext: modelContext
+                        token: token,
+                        appContext: modelContext
                     ) {
                         self.formAlert = FormAlert(
                             title: "Trade mode updated",

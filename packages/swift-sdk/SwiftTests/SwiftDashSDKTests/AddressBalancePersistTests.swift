@@ -114,7 +114,7 @@ final class AddressBalancePersistTests: XCTestCase {
         let removal: [(UInt8, Data, UInt64, UInt32, UInt32, UInt32, UInt64)] = [
             (0, removedHash, 0, 0, accountIndex, conflictingIndex, 379_790)
         ]
-        handler.persistAddressBalances(walletId: walletId, entries: removal)
+        try handler.persistAddressBalances(walletId: walletId, entries: removal)
 
         let funded = try XCTUnwrap(loadedRow(handler, hashByte: 0x77))
         let removed = try XCTUnwrap(loadedRow(handler, hashByte: 0x22))
@@ -161,7 +161,7 @@ final class AddressBalancePersistTests: XCTestCase {
         let update: [(UInt8, Data, UInt64, UInt32, UInt32, UInt32, UInt64)] = [
             (0, fundedHash, 1_000, 7, accountIndex, fundedIndex, 379_784)
         ]
-        handler.persistAddressBalances(walletId: walletId, entries: update)
+        try handler.persistAddressBalances(walletId: walletId, entries: update)
 
         let funded = try XCTUnwrap(loadedRow(handler, hashByte: 0x77))
         XCTAssertEqual(funded.balance, 1_000)
@@ -181,7 +181,7 @@ final class AddressBalancePersistTests: XCTestCase {
         let update: [(UInt8, Data, UInt64, UInt32, UInt32, UInt32, UInt64)] = [
             (0, removedHash, 42, 1, accountIndex, conflictingIndex, 100)
         ]
-        handler.persistAddressBalances(walletId: walletId, entries: update)
+        try handler.persistAddressBalances(walletId: walletId, entries: update)
 
         XCTAssertTrue(
             handler.loadCachedBalances(walletId: walletId).isEmpty,

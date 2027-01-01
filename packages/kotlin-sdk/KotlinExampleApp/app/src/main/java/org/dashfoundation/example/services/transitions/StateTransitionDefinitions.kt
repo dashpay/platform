@@ -277,7 +277,7 @@ object StateTransitionDefinitions {
             key = "documentUpdatePrice",
             category = TransitionCategory.DOCUMENT,
             label = "Update Document Price",
-            description = "Set or remove a document's marketplace price",
+            description = "Set a document's marketplace price",
             inputs = listOf(
                 TransitionInput("contractId", contractPicker, "Data contract", true),
                 TransitionInput("documentType", docTypePicker, "Document type", true),

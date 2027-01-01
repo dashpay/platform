@@ -3,6 +3,7 @@ pub mod address_public_keys;
 pub mod chained_document;
 pub mod composite_document;
 pub mod contract_fee_pots;
+pub mod contract_fee_shares;
 pub mod contract_group;
 pub mod contract_moderation;
 pub mod data_contract;
@@ -11,6 +12,8 @@ pub mod document_ranked;
 pub mod epoch;
 pub mod group;
 pub mod identity;
+#[cfg(all(test, target_arch = "wasm32"))]
+mod not_found_tests;
 pub mod protocol;
 pub mod shielded;
 pub mod subscriptions;

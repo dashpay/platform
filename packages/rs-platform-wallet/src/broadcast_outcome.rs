@@ -26,48 +26,6 @@ pub(crate) fn wait_refusal_cause(err: &dash_sdk::Error) -> Option<&ConsensusErro
     }
 }
 
-/// A final consensus or server refusal, failed connection or lack of addresses can explain a
-/// failed call, not establish non-delivery. Responses are unauthenticated; a reset can follow
-/// delivery and the client retains only the last attempt. Timeouts, cancellation and ambiguous
-/// server failures are not verdicts.
-///
-/// Never use this classification to release inputs or sign a replacement. Only the identity
-/// shield uses it, with a durable guard on the exact signed transition. New-transition retries
-/// require [`broadcast_tracking_delivery`].
-#[cfg(feature = "shielded")]
-pub(crate) fn broadcast_was_refused(e: &dash_sdk::Error) -> bool {
-    use dash_sdk::dapi_client::transport::TransportError;
-    use dash_sdk::dapi_client::DapiClientError;
-    use dash_sdk::dapi_grpc::tonic::Code;
-
-    fn status_is_verdict(t: &TransportError) -> bool {
-        let TransportError::Grpc(status) = t;
-        !matches!(
-            status.code(),
-            Code::DeadlineExceeded
-                | Code::Cancelled
-                | Code::Unknown
-                | Code::Internal
-                | Code::Aborted
-                | Code::DataLoss
-        )
-    }
-
-    if carries_consensus_rejection(e) {
-        return true;
-    }
-    match e {
-        dash_sdk::Error::AlreadyExists(_) => false,
-        dash_sdk::Error::DapiClientError(DapiClientError::Transport(t)) => status_is_verdict(t),
-        dash_sdk::Error::DapiClientError(DapiClientError::NoAvailableAddresses) => true,
-        dash_sdk::Error::DapiClientError(DapiClientError::NoAvailableAddressesToRetry(t)) => {
-            status_is_verdict(t)
-        }
-        dash_sdk::Error::NoAvailableAddressesToRetry(inner) => broadcast_was_refused(inner),
-        _ => false,
-    }
-}
-
 /// What the dispatches of one transition's broadcast proved about its
 /// delivery ([`broadcast_tracking_delivery`]).
 #[derive(Debug)]

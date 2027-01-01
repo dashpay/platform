@@ -3670,8 +3670,8 @@ mod tests {
             }
         }
 
-        /// An ECDSA_SECP256K1 key may still be added below MASTER at the latest protocol
-        /// version: without limits, and with an expiry beyond the longest a temporary classical
+        /// An ECDSA_SECP256K1 key may still be added at the latest protocol version: without
+        /// limits, and with an expiry beyond the longest a temporary classical
         /// key may last and no budget, since it is no temporary key.
         #[tokio::test]
         async fn should_register_a_lasting_secp256k1_key_and_one_with_any_expiry() {
@@ -6115,6 +6115,56 @@ mod tests {
             }
         }
 
+        /// At protocol version 15, the last shipped, a transition naming an EdDSA or a script
+        /// hash key as its signing key is refused for the key's type, unpaid: dpp's signature
+        /// check passes such a key, so the identity-signed key type check alone refuses it.
+        #[tokio::test]
+        async fn should_refuse_unpaid_an_eddsa_or_script_hash_signing_key_at_protocol_version_15() {
+            let platform_version = PlatformVersion::get(15).expect("expected protocol version 15");
+            for key_type in [KeyType::EDDSA_25519_HASH160, KeyType::BIP13_SCRIPT_HASH] {
+                let platform = new_platform(platform_version);
+                let signing_key: IdentityPublicKey = IdentityPublicKeyV0 {
+                    id: ADDED_KEY_ID,
+                    purpose: Purpose::AUTHENTICATION,
+                    security_level: SecurityLevel::MASTER,
+                    contract_bounds: None,
+                    key_type,
+                    read_only: false,
+                    data: vec![0x20; 20].into(),
+                    disabled_at: None,
+                }
+                .into();
+                let owner = owner(&platform, 15, vec![signing_key], platform_version);
+                let transition = update(
+                    &owner,
+                    1,
+                    vec![key_to_add(
+                        2,
+                        KeyType::ECDSA_HASH160,
+                        Purpose::AUTHENTICATION,
+                        vec![0x16; 20],
+                    )],
+                    Some((ADDED_KEY_ID, vec![0x30; 65])),
+                )
+                .await;
+                assert_refused_unpaid(
+                    &platform,
+                    &owner,
+                    &transition,
+                    |error| {
+                        matches!(
+                            error,
+                            ConsensusError::SignatureError(
+                                SignatureError::InvalidIdentityPublicKeyTypeError(e)
+                            ) if e.public_key_type() == key_type
+                        )
+                    },
+                    &key_type.to_string(),
+                    platform_version,
+                );
+            }
+        }
+
         /// The key types exist from protocol version 16. Before it an identity update adding an
         /// ML-KEM key is not active: check_tx refuses it and a block refuses it unpaid, as
         /// software that cannot decode the key type does, and the identity is left as it was.
@@ -8434,6 +8484,8 @@ mod tests {
                     KeyType::ML_DSA_65_ECDSA_P384,
                     KeyType::ML_DSA_65_ECDSA_P384_HASH256,
                     KeyType::SLH_DSA_SHA2_128S,
+                    // Still taken while identities move to post-quantum keys.
+                    ECDSA_SECP256K1,
                 ] {
                     let platform = new_platform(platform_version);
                     let (owner, transition) =
@@ -8461,8 +8513,8 @@ mod tests {
 
         /// A new master key that rests on ML-DSA alone fails basic structure validation: check_tx
         /// refuses the update and a block refuses it unpaid, with the error that names the key
-        /// and its type. A classical one keeps the error every classical key gets. The identity
-        /// is left as it was.
+        /// and its type. A classical one other than ECDSA_SECP256K1 keeps the error every
+        /// classical key gets. The identity is left as it was.
         #[tokio::test]
         async fn should_refuse_unpaid_a_new_master_key_of_another_type() {
             let platform_version = PlatformVersion::latest();
@@ -8470,7 +8522,6 @@ mod tests {
                 (KeyType::ML_DSA_65, 10543),
                 (KeyType::ML_DSA_65_HASH256, 10543),
                 (KeyType::ML_DSA_44, 10543),
-                (ECDSA_SECP256K1, 10541),
                 (KeyType::ECDSA_P384, 10541),
             ] {
                 let platform = new_platform(platform_version);

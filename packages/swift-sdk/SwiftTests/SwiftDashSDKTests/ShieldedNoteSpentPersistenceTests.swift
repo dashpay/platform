@@ -49,7 +49,7 @@ final class ShieldedNoteSpentPersistenceTests: XCTestCase {
         try saveNote(handler, isSpent: false)
         // A send's round marks the note spent.
         handler.beginChangeset(walletId: walletId)
-        handler.persistShieldedNullifiersSpent(
+        try handler.persistShieldedNullifiersSpent(
             walletId: walletId,
             entries: [(walletId: walletId, accountIndex: 0, nullifier: nullifier)]
         )
@@ -129,7 +129,7 @@ final class ShieldedNoteSpentPersistenceTests: XCTestCase {
 
         for position: UInt64 in [4_096, 0] {
             handler.beginChangeset(walletId: walletId)
-            handler.persistShieldedSyncedIndices(
+            try handler.persistShieldedSyncedIndices(
                 walletId: walletId,
                 entries: [(walletId: walletId, accountIndex: 0, lastSyncedIndex: position)]
             )

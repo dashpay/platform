@@ -272,6 +272,25 @@ jobs:
             --locked \
             -- --no-deps -D warnings
 
+      # The drive-proof-verifier fuzz crate is its own workspace, so the steps
+      # above never see it; lint it here so an API change it depends on fails
+      # the PR instead of the nightly fuzz run. It resolves from the workspace
+      # lock (plus libfuzzer-sys) and shares the workspace target/.
+      - name: Lint the proof-verifier fuzz target
+        if: >-
+          steps.scope.outputs.full == 'true'
+          || contains(steps.scope.outputs.crates, '|drive-proof-verifier|')
+          || contains(steps.scope.outputs.crates, '|dash-platform-queries|')
+        run: |
+          cp Cargo.lock packages/rs-drive-proof-verifier/fuzz/
+          cargo fmt --manifest-path packages/rs-drive-proof-verifier/fuzz/Cargo.toml --check
+          cargo clippy \
+            --manifest-path packages/rs-drive-proof-verifier/fuzz/Cargo.toml \
+            --target-dir target \
+            --bins \
+            --lib \
+            -- --no-deps -D warnings
+
       - name: Install repository-pinned cargo-machete
         if: runner.environment == 'github-hosted'
         run: cargo install cargo-machete --version "$CI_CARGO_MACHETE_VERSION" --locked
@@ -399,6 +418,8 @@ jobs:
       # C++ side from the staged headers and archive alone.
       - name: Link dash-sdk-cxx from C++
         if: steps.scope.outputs.full == 'true' || contains(steps.scope.outputs.crates, '|dash-sdk-cxx|')
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
         run: packages/rs-sdk-cxx/scripts/cxx-smoke.sh
 
       - name: Detect immutable structure changes
@@ -892,13 +913,13 @@ jobs:
           cargo llvm-cov clean --profraw-only
 
       # Skipped when none of the crates it tests is affected, and on a pull
-      # request also when nothing shielded-relevant changed: see `shielded` in
-      # .github/scripts/rust-test-scope.py.
+      # request also when nothing shielded-relevant changed. See the
+      # `shielded-crates` output of .github/scripts/rust-test-scope.py.
       - name: Run shielded tests with cargo test (shared process for VK reuse)
         id: shielded-tests
         if: >-
           steps.coverage-cache.outputs.reuse == 'false'
-          && steps.scope.outputs.shielded == 'true'
+          && (steps.scope.outputs.full == 'true' || steps.scope.outputs.shielded-crates != '')
         run: |
           # `--tests` selects every test target except doctests, which have
           # their own gated step at the end of the job. cargo-llvm-cov adds
@@ -911,7 +932,7 @@ jobs:
             RUN=(cargo test)
           fi
           # Cargo starts each test binary through the runner, which runs those of
-          # the shielded crates and passes over the rest. The path is relative,
+          # the affected shielded crates and passes over the rest. The path is relative,
           # because cargo splits this value at spaces.
           HOST=$(rustc -vV | sed -n 's/^host: //p')
           export "CARGO_TARGET_$(tr 'a-z-' 'A-Z_' <<< "$HOST")_RUNNER=.github/scripts/run-tests-of.sh"
@@ -923,7 +944,7 @@ jobs:
             --locked \
             -- shield
         env:
-          RUN_TESTS_OF: dpp drive drive-abci dash-sdk drive-proof-verifier
+          RUN_TESTS_OF: ${{ steps.scope.outputs.shielded-crates }}
           RUST_MIN_STACK: 4194304
           CARGO_PROFILE_DEV_DEBUG: "0"
           CARGO_PROFILE_DEV_CODEGEN_UNITS: "256"

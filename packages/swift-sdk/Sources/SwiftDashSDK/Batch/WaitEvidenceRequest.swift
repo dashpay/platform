@@ -8,7 +8,9 @@ import DashSDKFFI
 /// public methods over it. The plain method passes ``discard``, which hands
 /// the C function a null `wait_result_json_out` and so gets the plain form's
 /// behaviour; the `...WithWaitResult` method passes ``keep``, which reads the
-/// evidence the call wrote.
+/// evidence the call wrote, or why there is none (``WaitEvidenceError``).
+/// Reading it never throws, so the evidence cannot turn a write that
+/// succeeded into a failure, or lose the value the write returned.
 ///
 /// The body owns the C string the call writes. It declares the slot and its
 /// free before the call, so the string is freed exactly once on every path,
@@ -24,14 +26,19 @@ import DashSDKFFI
 ///
 /// and reads it (``read(_:)``, ``result(_:_:)``) only after the call
 /// succeeded, before the `defer` runs.
+///
+/// A wallet write over a `platform_wallet_*_with_wait_result` function does the
+/// same through ``walletCall(_:value:freeString:)``, which frees the string
+/// with `platform_wallet_string_free`; its `.keepWalletWrite` reads a
+/// `WalletWriteEvidence`, or why there is none, the same way.
 struct WaitEvidenceRequest<Evidence: Sendable>: Sendable {
     /// Whether the call gets a slot to write the evidence to.
     let wanted: Bool
-    private let decode: @Sendable (UnsafeMutablePointer<CChar>?) throws -> Evidence
+    private let decode: @Sendable (UnsafeMutablePointer<CChar>?) -> Evidence
 
-    private init(
+    init(
         wanted: Bool,
-        decode: @escaping @Sendable (UnsafeMutablePointer<CChar>?) throws -> Evidence
+        decode: @escaping @Sendable (UnsafeMutablePointer<CChar>?) -> Evidence
     ) {
         self.wanted = wanted
         self.decode = decode
@@ -49,26 +56,21 @@ struct WaitEvidenceRequest<Evidence: Sendable>: Sendable {
         return try withUnsafeMutablePointer(to: &json) { try call($0) }
     }
 
-    /// The evidence a successful call wrote to `json`; `json` is not freed.
-    func read(_ json: UnsafeMutablePointer<CChar>?) throws -> Evidence {
-        try decode(json)
+    /// The evidence a successful call wrote to `json`, or why there is none;
+    /// `json` is not freed.
+    func read(_ json: UnsafeMutablePointer<CChar>?) -> Evidence {
+        decode(json)
     }
 
-    /// `value` with the evidence a successful call wrote to `json`, or the
-    /// error of reading it, ready for a continuation. The result holds only
-    /// `value` and the decoded (`Sendable`) evidence, never `json`, so it can
-    /// be sent although `json` shares the call's region.
+    /// `value` with the evidence a successful call wrote to `json`, or why
+    /// there is none, ready for a continuation. The result holds only `value`
+    /// and the decoded (`Sendable`) evidence, never `json`, so it can be sent
+    /// although `json` shares the call's region.
     func result<Value>(
         _ value: sending Value,
         _ json: UnsafeMutablePointer<CChar>?
-    ) -> sending Result<(value: Value, evidence: Evidence), Error> {
-        let evidence: Evidence
-        do {
-            evidence = try decode(json)
-        } catch {
-            return .failure(error)
-        }
-        return .success((value, evidence))
+    ) -> sending (value: Value, evidence: Evidence) {
+        (value, decode(json))
     }
 }
 
@@ -79,9 +81,10 @@ extension WaitEvidenceRequest where Evidence == Void {
     }
 }
 
-extension WaitEvidenceRequest where Evidence == WaitEvidence {
-    /// For a `...WithWaitResult` method: the evidence the call wrote is read.
-    static var keep: WaitEvidenceRequest<WaitEvidence> {
-        WaitEvidenceRequest(wanted: true) { try WaitEvidence.read($0) }
+extension WaitEvidenceRequest where Evidence == Result<WaitEvidence, WaitEvidenceError> {
+    /// For a `...WithWaitResult` method: the evidence the call wrote is read
+    /// (``WaitEvidence/read(_:)``), and reading it never fails the write.
+    static var keep: WaitEvidenceRequest<Result<WaitEvidence, WaitEvidenceError>> {
+        WaitEvidenceRequest(wanted: true) { WaitEvidence.read($0) }
     }
 }

@@ -3,21 +3,19 @@
 
 use dash_sdk::platform::dashpay::ROOT_OUTPUTS_ARE_ACTIVE;
 use dash_sdk::platform::key_exchange::{key_exchange_initiator_keys, key_exchange_recipient_keys};
-use dash_sdk::platform::Fetch;
+use dash_sdk::platform::types::identity_with_keys::fetch_large_identity;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
-#[cfg(feature = "shielded")]
-use dpp::identity::IdentityPublicKey;
-use dpp::identity::{Identity, KeyType};
+use dpp::identity::{Identity, IdentityPublicKey, KeyType};
 use dpp::prelude::{Identifier, TimestampMillis};
 
+use super::contact_request_standing::are_requests_read;
 use super::contact_requests::{
     select_own_encryption_key, select_recipient_key_index, CONTACT_REQUEST_DOCUMENT_TYPE_NAME,
 };
 use super::key_admission::network_has_key_exchanges_at;
 use super::new_identity_keys::network_protocol_version_now;
 use super::private_contact_requests::PRIVATE_RECIPIENT_LOOKUP;
-use super::private_contact_requests_v2::requests_read_with;
 use super::IdentityWallet;
 use crate::error::PlatformWalletError;
 use crate::util::now_ms;
@@ -87,7 +85,7 @@ fn holds_key_exchange_keys(identity: &Identity, now: TimestampMillis) -> bool {
 
 /// Whether a key exchange between the two can exist: one of them holds, or held, a key that signs
 /// one and the other a key one is written to. Keys are disabled, never removed.
-fn may_share_a_key_exchange(one: &Identity, other: &Identity) -> bool {
+pub(super) fn may_share_a_key_exchange(one: &Identity, other: &Identity) -> bool {
     let held = |identity: &Identity, key_type: KeyType| {
         identity
             .public_keys()
@@ -103,7 +101,6 @@ fn may_share_a_key_exchange(one: &Identity, other: &Identity) -> bool {
 /// Whether `managed` can be in a key exchange with anyone, as [`may_share_a_key_exchange`] tells it
 /// for two: never on a network without those keys. The wallet's copy of the identity may be older
 /// than a key, and not have the one an exchange it keeps was written with.
-#[cfg(feature = "shielded")]
 pub(super) fn may_have_a_key_exchange(managed: &ManagedIdentity) -> bool {
     let is_for_exchanges = |key: &IdentityPublicKey| {
         matches!(
@@ -124,14 +121,16 @@ pub(super) fn may_have_a_key_exchange(managed: &ManagedIdentity) -> bool {
 /// ([`request_kind`]); sent already, as it ranks above every older one of the same sender
 /// (`freshness`) and the contact would pass over this one; paid for and not read back
 /// ([`PlatformWalletError::PrivateContactRequestPending`]); or possibly sent, from another device or
-/// before a restore, and not read yet ([`PlatformWalletError::PrivateContactStoreNotRead`]). A
-/// `contactRequest` would besides publish a relationship that was private.
+/// before a restore, and not read yet, or by a payment that settled at `settled_at_height`, which the
+/// requests are not read to ([`PlatformWalletError::PrivateContactStoreNotRead`]). A `contactRequest`
+/// would besides publish a relationship that was private.
 ///
 /// An older send cannot read those requests itself, as its signer has no secure store for the
 /// exchanges' secrets. [`IdentityWallet::sync_private_contact_requests_v2`] does.
 pub(super) fn refuse_older_request_behind_key_exchange(
     managed: &ManagedIdentity,
     recipient_identity: &Identity,
+    settled_at_height: u64,
 ) -> WalletResult<()> {
     let recipient = &recipient_identity.id();
     let dashpay = managed.dashpay();
@@ -159,7 +158,7 @@ pub(super) fn refuse_older_request_behind_key_exchange(
         ));
     }
     if may_share_a_key_exchange(&managed.identity, recipient_identity)
-        && requests_read_with(managed, recipient)?.is_none()
+        && !are_requests_read(managed, recipient, settled_at_height)?
     {
         return Err(PlatformWalletError::PrivateContactStoreNotRead(
             managed.id(),
@@ -174,7 +173,7 @@ struct ThroughKeyExchange {
     /// A request through a key exchange was sent, or is paid for and not read back.
     sent: bool,
     received: bool,
-    /// This process has read all of them ([`requests_read_with`]).
+    /// This process has read all of them ([`are_requests_read`]).
     read: bool,
 }
 
@@ -318,6 +317,7 @@ impl IdentityWallet {
         identity_id: &Identifier,
         contact_id: Option<&Identifier>,
     ) -> WalletResult<ThroughKeyExchange> {
+        let settled_at_height = self.key_exchange_settled_height().await?;
         let info = self.core.ledger().read().await?;
         let managed = info
             .identity_manager
@@ -335,21 +335,18 @@ impl IdentityWallet {
             received: dashpay
                 .incoming_request(contact_id)
                 .is_some_and(ContactRequest::came_through_key_exchange),
-            read: requests_read_with(managed, contact_id)?.is_some(),
+            read: are_requests_read(managed, contact_id, settled_at_height)?,
         })
     }
 
     async fn contact_identity(&self, contact_id: &Identifier) -> WalletResult<Identity> {
         // As a private request looks its recipient up: the route may turn out to be one
-        let (contact, _) = Identity::fetch_with_metadata(
-            &self.core.sdk,
-            *contact_id,
-            Some(PRIVATE_RECIPIENT_LOOKUP),
-        )
-        .await
-        .map_err(PlatformWalletError::identity_failure(
-            "Failed to fetch the contact's identity",
-        ))?;
+        let (contact, _) =
+            fetch_large_identity(&self.core.sdk, *contact_id, Some(PRIVATE_RECIPIENT_LOOKUP))
+                .await
+                .map_err(PlatformWalletError::identity_failure(
+                    "Failed to fetch the contact's identity",
+                ))?;
         contact.ok_or(PlatformWalletError::IdentityNotFound(*contact_id))
     }
 }

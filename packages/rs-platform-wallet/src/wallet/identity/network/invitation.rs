@@ -19,10 +19,10 @@ use crate::changeset::PersistenceCapabilities;
 
 use dash_sdk::platform::transition::put_settings::PutSettings;
 
-use dash_sdk::platform::dashpay::InvitationError;
 pub use dash_sdk::platform::dashpay::{
     InvitationClaimStatus, MAX_INVITATION_DUFFS, MAX_INVITATION_TTL_SECS, MIN_INVITATION_DUFFS,
 };
+use dash_sdk::platform::dashpay::{InvitationClaimed, InvitationError};
 
 use crate::error::{invitation_claim_sdk_error, PlatformWalletError};
 use crate::wallet::asset_lock::sync::tracking::TrackedResumeMetadata;
@@ -34,6 +34,7 @@ use crate::wallet::identity::network::contact_requests::ContactCryptoProvider;
 use crate::wallet::identity::network::key_admission::refuse_classical_dashpay_keys_now;
 use crate::wallet::identity::network::new_identity_keys::network_protocol_version_now;
 use crate::wallet::identity::state::manager::NewIdentityKeyOrigin;
+use crate::write_evidence::{AbsentWait, WriteEvidence, WriteStep, Written};
 
 use super::*;
 
@@ -573,6 +574,28 @@ impl IdentityWallet {
     ///
     /// A failure with nothing sent ends the hold a provisioning keeps on `identity_index`
     /// ([`Self::provision_new_identity_keys`]), so the slot can be provisioned again.
+    ///
+    /// # The evidence
+    ///
+    /// A claim is one state transition, the identity create the voucher's asset lock pays for
+    /// ([`WriteStep::IdentityCreate`]). Where a submission of this call created the identity,
+    /// it comes with what the wait for that submission established (the islock proof, or the
+    /// ChainLock fallback).
+    ///
+    /// The SDK adopts a claim that landed earlier, when Platform refuses this one because the
+    /// voucher is spent and a proved read finds, at the invitation's id, an identity carrying
+    /// exactly the keys submitted (`InvitationClaimed::Adopted`). Nothing was waited for then,
+    /// and the step carries the reason instead of a wait:
+    /// - [`AbsentWait::EarlierResultAdopted`] where this call's one submission was refused
+    ///   outright: an earlier call's claim created the identity;
+    /// - [`AbsentWait::EffectProvedByLaterRead`] where the refusal came after a submission of
+    ///   this call whose result is not known (the islock proof before the ChainLock fallback,
+    ///   or a broadcast that got no answer): this call sent a claim, its wait returned no
+    ///   result, and the read then found the identity.
+    ///
+    /// Either read shows the effect and no more: an identity with those keys is at the
+    /// invitation's id. It does not show which state transition created it, so in the second
+    /// case the identity may still be an earlier call's, which is what that reason says.
     pub async fn claim_invitation<S>(
         &self,
         invitation: ParsedInvitation,
@@ -580,7 +603,7 @@ impl IdentityWallet {
         keys_map: BTreeMap<u32, IdentityPublicKey>,
         identity_signer: &S,
         settings: Option<PutSettings>,
-    ) -> WalletResult<Identity>
+    ) -> WalletResult<Written<Identity>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -600,7 +623,8 @@ impl IdentityWallet {
     /// [`Self::claim_invitation`] for an invitation link as the user pasted or opened it: the
     /// link is parsed first ([`parse_invitation_link_for_claim`]), and a malformed one is refused,
     /// with nothing looked up or sent, ending the hold a provisioning keeps on `identity_index`
-    /// as every claim refused before anything was sent does.
+    /// as every claim refused before anything was sent does. The evidence is
+    /// [`Self::claim_invitation`]'s.
     pub async fn claim_invitation_link<S>(
         &self,
         uri: &str,
@@ -608,7 +632,7 @@ impl IdentityWallet {
         keys_map: BTreeMap<u32, IdentityPublicKey>,
         identity_signer: &S,
         settings: Option<PutSettings>,
-    ) -> WalletResult<Identity>
+    ) -> WalletResult<Written<Identity>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -637,25 +661,55 @@ impl IdentityWallet {
         keys_map: BTreeMap<u32, IdentityPublicKey>,
         identity_signer: &S,
         settings: Option<PutSettings>,
-    ) -> WalletResult<Identity>
+    ) -> WalletResult<Written<Identity>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
         refuse_classical_dashpay_keys_now(&self.core.sdk, keys_map.values()).await?;
-        let identity = match self
+        let claimed = match self
             .core
             .sdk
-            .claim_invitation(invitation, keys_map, identity_signer, settings)
+            .claim_invitation_with_wait_result(invitation, keys_map, identity_signer, settings)
             .await
         {
-            Ok(identity) => identity,
+            Ok(claimed) => claimed,
             Err(error) => return Err(self.claim_refusal(error).await),
+        };
+        Ok(self.record_claimed_identity(identity_index, claimed).await)
+    }
+
+    /// What a claim comes to once the SDK returned `claimed`: the identity is recorded in this
+    /// wallet at `identity_index`, and handed back with the evidence of its create
+    /// ([`WriteStep::IdentityCreate`]): what the wait established where a submission of this
+    /// call created it, and the reason there is none where the SDK adopted it from a read
+    /// ([`Self::claim_invitation`] says which reason).
+    pub(super) async fn record_claimed_identity(
+        &self,
+        identity_index: u32,
+        claimed: InvitationClaimed,
+    ) -> Written<Identity> {
+        let step = WriteStep::IdentityCreate;
+        let (identity, evidence) = match claimed {
+            InvitationClaimed::Created(created) => {
+                let (identity, wait) = created.split();
+                (identity, WriteEvidence::waited(step, wait))
+            }
+            InvitationClaimed::Adopted(adopted) => {
+                // The read shows an identity with the submitted keys at the invitation's id,
+                // not which claim created it: this call's own, when one of its submissions may
+                // have landed, is not told from an earlier call's.
+                let reason = if adopted.own_submission_may_have_landed {
+                    AbsentWait::EffectProvedByLaterRead
+                } else {
+                    AbsentWait::EarlierResultAdopted
+                };
+                (adopted.identity, WriteEvidence::absent(step, reason))
+            }
         };
 
         // Best-effort local bookkeeping — Platform has already accepted the
-        // registration, so a local failure must NOT propagate (mirrors
-        // `register_identity_with_funding` Step 4). An identity this step
-        // misses is not restored by a routine re-sync; see
+        // registration, so a local failure must NOT propagate. An identity
+        // this step misses is not restored by a routine re-sync; see
         // `IdentityManager::record_new_identity`. This flow has no seed to
         // check the keys against, so a key of a type not stamped by type alone
         // (`ML_DSA_65` among them) takes no derivation breadcrumb here: a
@@ -685,7 +739,10 @@ impl IdentityWallet {
             }
         }
 
-        Ok(identity)
+        Written {
+            value: identity,
+            evidence,
+        }
     }
 }
 

@@ -47,8 +47,9 @@ describe('IdentitiesFacade', () => {
   let identityUpdateStub: SinonStub;
   let identityUpdateKeyLimitsStub: SinonStub;
 
+  before(() => init());
+
   beforeEach(async function setup() {
-    await init();
     const builder = wasmSDKPackage.WasmSdkBuilder.testnet();
     wasmSdk = await builder.build();
     client = EvoSDK.fromWasm(wasmSdk);
@@ -270,14 +271,15 @@ describe('IdentitiesFacade', () => {
   describe('keysRemainingBudgets()', () => {
     it('should fetch the remaining budgets of the given keys', async () => {
       const identityId = '5mjGWa9mruHnLBht3ntBi8CZ6sNk3hZZsQMgTvgQobjS';
-      getIdentityKeysRemainingBudgetsStub.resolves(new Map([[3, BigInt(1000)], [4, null]]));
+      getIdentityKeysRemainingBudgetsStub.resolves(new Map([[3, BigInt(1000)], [4, undefined]]));
 
       const budgets = await client.identities.keysRemainingBudgets(identityId, [3, 4]);
 
       expect(getIdentityKeysRemainingBudgetsStub)
         .to.be.calledOnceWithExactly(identityId, [3, 4]);
       expect(budgets.get(3)).to.equal(BigInt(1000));
-      expect(budgets.get(4)).to.equal(null);
+      expect(budgets.has(4)).to.equal(true);
+      expect(budgets.get(4)).to.equal(undefined);
     });
   });
 

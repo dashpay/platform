@@ -30,7 +30,8 @@ final class ShieldedSpendPlanTests: XCTestCase {
         ShieldedSpendPlan(
             kind: kind, coreFeePerByte: kind == .withdrawal ? 5 : 0, amount: 1, recipientAmount: 1,
             fee: 2, totalInput: 3, totalDebited: 3, noteCount: 1,
-            digest: Data(repeating: 9, count: digestCount))
+            digest: Data(repeating: 9, count: digestCount),
+            nullifiers: [Data(repeating: 1, count: 32)])
     }
 
     private func assertThrows(
@@ -78,7 +79,10 @@ final class ShieldedSpendPlanTests: XCTestCase {
         ffi.fee = .max
         ffi.total_input = 300
         ffi.total_debited = 200
-        ffi.note_count = .max
+        ffi.note_count = 2
+        withUnsafeMutableBytes(of: &ffi.nullifiers) { raw in
+            for index in raw.indices { raw[index] = index < 64 ? UInt8(index / 32 + 1) : 0 }
+        }
         withUnsafeMutableBytes(of: &ffi.digest) { raw in
             for index in raw.indices { raw[index] = UInt8(index) }
         }
@@ -86,8 +90,20 @@ final class ShieldedSpendPlanTests: XCTestCase {
             try ShieldedSpendPlan(ffi: ffi),
             ShieldedSpendPlan(
                 kind: .withdrawal, coreFeePerByte: .max, amount: 100, recipientAmount: 60, fee: .max,
-                totalInput: 300, totalDebited: 200, noteCount: .max,
-                digest: Data((0..<32).map(UInt8.init))))
+                totalInput: 300, totalDebited: 200, noteCount: 2,
+                digest: Data((0..<32).map(UInt8.init)),
+                nullifiers: [Data(repeating: 1, count: 32), Data(repeating: 2, count: 32)]))
+    }
+
+    func testShouldDecodeEveryNullifierOfAFullPlan() throws {
+        var ffi = ShieldedSpendPlanFFI()
+        ffi.note_count = 16
+        withUnsafeMutableBytes(of: &ffi.nullifiers) { raw in
+            for index in raw.indices { raw[index] = UInt8(index / 32 + 1) }
+        }
+        XCTAssertEqual(
+            try ShieldedSpendPlan(ffi: ffi).nullifiers,
+            (1...16).map { Data(repeating: UInt8($0), count: 32) })
     }
 
     /// A withdrawal plan without its Core fee rate is refused before the FFI.
@@ -103,6 +119,13 @@ final class ShieldedSpendPlanTests: XCTestCase {
                 coreFeePerByte: 1)
         }
         await manager.shutdown()
+    }
+
+    /// A count above what the layout holds is refused: the list is never shortened.
+    func testShouldRejectAPlanWithMoreNotesThanItCarries() {
+        var ffi = ShieldedSpendPlanFFI()
+        ffi.note_count = 17
+        XCTAssertThrowsError(try ShieldedSpendPlan(ffi: ffi))
     }
 
     func testShouldRejectAPlanKindTheFFINeverWrites() {
@@ -345,8 +368,8 @@ final class ShieldedSpendPlanTests: XCTestCase {
             PlatformWalletFFIResult(code: PLATFORM_WALLET_FFI_RESULT_CODE_SUCCESS, message: nil)
         }
         return PlatformWalletNativeShieldedTipCalls(
-            sendTip: { _, _, _, _, _, _, _, _, _, _, _ in log.record("sendTip", nil); return ok() },
-            sendTipWithPlan: { _, _, _, _, _, _, _, _, _, _, _, d in
+            sendTip: { _, _, _, _, _, _, _, _, _, _, _, _ in log.record("sendTip", nil); return ok() },
+            sendTipWithPlan: { _, _, _, _, _, _, _, _, _, _, _, d, _ in
                 log.record("sendTipWithPlan", d); return ok()
             })
     }
@@ -359,7 +382,8 @@ final class ShieldedSpendPlanTests: XCTestCase {
         let digest = Data((0..<32).map { UInt8($0 * 5 + 3) })
         let plan = ShieldedSpendPlan(
             kind: .transfer, coreFeePerByte: 0, amount: 1, recipientAmount: 1, fee: 2,
-            totalInput: 3, totalDebited: 3, noteCount: 1, digest: digest)
+            totalInput: 3, totalDebited: 3, noteCount: 1, digest: digest,
+            nullifiers: [Data(repeating: 1, count: 32)])
         let resolver = MnemonicResolver()
         let cases: [(String, (PlatformWalletManager) async throws -> Void)] = [
             ("sendTipWithPlan", { manager in
@@ -440,41 +464,41 @@ final class ShieldedSpendPlanTests: XCTestCase {
                 ?? { _, _, _, _, _, _, _, _ in log.record("planSpend", nil); return ok() },
             planWithdrawal: planWithdrawal
                 ?? { _, _, _, _, _, _, _, _ in log.record("planWithdrawal", nil); return ok() },
-            transfer: { _, _, _, _, _, _, _ in log.record("transfer", nil); return ok() },
-            transferWithPlan: { _, _, _, _, _, _, _, d in log.record("transferWithPlan", d); return ok() },
-            shield: { _, _, _, _, _, _ in log.record("shield", nil); return ok() },
-            shieldFromIdentity: { _, _, _, _, _, _, _ in log.record("shieldFromIdentity", nil); return ok() },
-            shieldToRecipient: { _, _, _, _, _, _, _, _ in log.record("shieldToRecipient", nil); return ok() },
-            shieldWithP2pqkh: { _, _, _, _, _, _, _ in log.record("shieldWithP2pqkh", nil); return ok() },
-            shieldToRecipientWithP2pqkh: { _, _, _, _, _, _, _, _, _ in
+            transfer: { _, _, _, _, _, _, _, _ in log.record("transfer", nil); return ok() },
+            transferWithPlan: { _, _, _, _, _, _, _, d, _ in log.record("transferWithPlan", d); return ok() },
+            shield: { _, _, _, _, _, _, _ in log.record("shield", nil); return ok() },
+            shieldFromIdentity: { _, _, _, _, _, _, _, _ in log.record("shieldFromIdentity", nil); return ok() },
+            shieldToRecipient: { _, _, _, _, _, _, _, _, _ in log.record("shieldToRecipient", nil); return ok() },
+            shieldWithP2pqkh: { _, _, _, _, _, _, _, _ in log.record("shieldWithP2pqkh", nil); return ok() },
+            shieldToRecipientWithP2pqkh: { _, _, _, _, _, _, _, _, _, _ in
                 log.record("shieldToRecipientWithP2pqkh", nil); return ok()
             },
-            shieldWithinFeeLimit: { _, _, _, _, _, _, _ in
+            shieldWithinFeeLimit: { _, _, _, _, _, _, _, _ in
                 log.record("shieldWithinFeeLimit", nil); return ok()
             },
-            shieldToRecipientWithinFeeLimit: { _, _, _, _, _, _, _, _, _ in
+            shieldToRecipientWithinFeeLimit: { _, _, _, _, _, _, _, _, _, _ in
                 log.record("shieldToRecipientWithinFeeLimit", nil); return ok()
             },
-            shieldWithP2pqkhWithinFeeLimit: { _, _, _, _, _, _, _, _ in
+            shieldWithP2pqkhWithinFeeLimit: { _, _, _, _, _, _, _, _, _ in
                 log.record("shieldWithP2pqkhWithinFeeLimit", nil); return ok()
             },
-            shieldToRecipientWithP2pqkhWithinFeeLimit: { _, _, _, _, _, _, _, _, _, _ in
+            shieldToRecipientWithP2pqkhWithinFeeLimit: { _, _, _, _, _, _, _, _, _, _, _ in
                 log.record("shieldToRecipientWithP2pqkhWithinFeeLimit", nil); return ok()
             },
-            unshield: { _, _, _, _, _, _ in log.record("unshield", nil); return ok() },
-            unshieldWithPlan: { _, _, _, _, _, _, d in log.record("unshieldWithPlan", d); return ok() },
-            identityTopUpFromPool: { _, _, _, _, _, _ in log.record("topUp", nil); return ok() },
-            identityTopUpFromPoolWithPlan: { _, _, _, _, _, _, d in
+            unshield: { _, _, _, _, _, _, _ in log.record("unshield", nil); return ok() },
+            unshieldWithPlan: { _, _, _, _, _, _, d, _ in log.record("unshieldWithPlan", d); return ok() },
+            identityTopUpFromPool: { _, _, _, _, _, _, _ in log.record("topUp", nil); return ok() },
+            identityTopUpFromPoolWithPlan: { _, _, _, _, _, _, d, _ in
                 log.record("topUpWithPlan", d); return ok()
             },
-            tokenPurchaseFromPool: { _, _, _, _, _, _, _, _ in
+            tokenPurchaseFromPool: { _, _, _, _, _, _, _, _, _ in
                 log.record("tokenPurchaseFromPool", nil); return ok()
             },
-            withdraw: { _, _, _, _, _, _, rate in log.record("withdraw", nil, rate: rate); return ok() },
-            withdrawWithPlan: { _, _, _, _, _, _, rate, d in
+            withdraw: { _, _, _, _, _, _, rate, _ in log.record("withdraw", nil, rate: rate); return ok() },
+            withdrawWithPlan: { _, _, _, _, _, _, rate, d, _ in
                 log.record("withdrawWithPlan", d, rate: rate); return ok()
             },
-            identityCreateFromPool: { _, _, _, _, _, _, _, _, _, _, _, _ in
+            identityCreateFromPool: { _, _, _, _, _, _, _, _, _, _, _, _, _ in
                 log.record("identityCreateFromPool", nil); return ok()
             },
             abandonIdentityDebit: { _, _, _, _, _ in log.record("abandonIdentityDebit", nil); return ok() })
@@ -491,7 +515,7 @@ final class ShieldedSpendPlanTests: XCTestCase {
             ShieldedSpendPlan(
                 kind: kind, coreFeePerByte: kind == .withdrawal ? 5 : 0, amount: 1,
                 recipientAmount: 1, fee: 2, totalInput: 3, totalDebited: 3, noteCount: 1,
-                digest: digest)
+                digest: digest, nullifiers: [Data(repeating: 1, count: 32)])
         }
         let cases: [(String, (PlatformWalletManager) async throws -> Void)] = [
             ("transferWithPlan", { try await $0.shieldedTransfer(

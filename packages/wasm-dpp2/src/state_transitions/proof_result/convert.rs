@@ -13,6 +13,10 @@ use super::data_contract::{
     VerifiedDataContractWasm,
 };
 use super::document::VerifiedDocumentsWasm;
+use super::fee_shares::{
+    VerifiedContractFeeShareClaimWasm, VerifiedContractFeeShareOfferWasm,
+    VerifiedContractFeeSharePurchaseWasm, VerifiedContractFeeShareTransferWasm,
+};
 use super::helpers::{
     action_status_to_string, build_address_infos_map, build_nullifier_map, doc_to_wasm,
 };
@@ -93,7 +97,11 @@ export type StateTransitionProofResultType =
   | VerifiedPartialIdentityWithShieldedNullifiers
   | VerifiedCreatedIdentity
   | VerifiedCreatedIdentityWithAddressInfos
-  | VerifiedCreatedIdentityWithShieldedNullifiers;
+  | VerifiedCreatedIdentityWithShieldedNullifiers
+  | VerifiedContractFeeShareClaim
+  | VerifiedContractFeeShareTransfer
+  | VerifiedContractFeeShareOffer
+  | VerifiedContractFeeSharePurchase;
 "#;
 
 #[wasm_bindgen]
@@ -515,6 +523,18 @@ pub fn convert_proof_result(
             build_nullifier_map(nullifiers),
         )
         .into(),
+        StateTransitionProofResult::VerifiedContractFeeShareClaim(state) => {
+            VerifiedContractFeeShareClaimWasm::from(state).into()
+        }
+        StateTransitionProofResult::VerifiedContractFeeShareTransfer(state) => {
+            VerifiedContractFeeShareTransferWasm::from(state).into()
+        }
+        StateTransitionProofResult::VerifiedContractFeeShareOffer(state) => {
+            VerifiedContractFeeShareOfferWasm::from(state).into()
+        }
+        StateTransitionProofResult::VerifiedContractFeeSharePurchase(state) => {
+            VerifiedContractFeeSharePurchaseWasm::from(state).into()
+        }
     };
 
     Ok(js_value.into())

@@ -1,10 +1,11 @@
-use super::transfer_to_addresses_failure;
 use crate::error::PlatformWalletError;
+use crate::outbox::kind::IdentityCreditTransferToAddresses;
 use crate::test_support::cold_mock_sdk_on_network_at;
 use crate::test_support::prelude::*;
 use crate::test_support::signing::{
     wallet_with_signing_keys_on, wallet_with_transfer_keys, MismatchedStoredKeys,
 };
+use crate::wallet::identity::network::CreditSpend;
 use crate::wallet::platform_addresses::p2pqkh::p2pqkh_addresses_since;
 use crate::PaymentDelivery;
 use dash_sdk::error::StateTransitionBroadcastError;
@@ -17,6 +18,14 @@ use dpp::prelude::Identifier;
 use dpp::version::PlatformVersion;
 use std::assert_matches;
 
+/// The error a transfer to addresses the SDK failed ends with.
+fn failure(error: dash_sdk::Error) -> PlatformWalletError {
+    CreditSpend::TransferToAddresses(IdentityCreditTransferToAddresses {
+        identity_id: Identifier::default(),
+    })
+    .failure(error)
+}
+
 async fn transfer_to(
     recipient: PlatformAddress,
     network: Option<u32>,
@@ -24,8 +33,7 @@ async fn transfer_to(
     let wallet = wallet_with_transfer_keys(network).await;
     let signer = MismatchedStoredKeys::new(&[3]);
     let error = wallet
-        .identity()
-        .transfer_credits_to_addresses_with_external_signer(
+        .transfer_identity_credits_to_addresses(
             &Identifier::default(),
             [(recipient, 1_000_000)].into(),
             &signer,
@@ -102,8 +110,7 @@ async fn should_refuse_a_post_quantum_recipient_as_not_active_on_a_network_witho
         let signer = MismatchedStoredKeys::new(&[3]);
 
         let error = wallet
-            .identity()
-            .transfer_credits_to_addresses_with_external_signer(
+            .transfer_identity_credits_to_addresses(
                 &Identifier::default(),
                 [(recipient, 1_000_000)].into(),
                 &signer,
@@ -141,11 +148,12 @@ fn should_keep_platform_s_verdict_of_a_refused_transfer() {
             message: cause.to_string(),
             cause: Some(cause.clone()),
             receipt: None,
+            state_around_block: None,
         }),
         dash_sdk::Error::Protocol(dpp::ProtocolError::ConsensusError(Box::new(cause.clone()))),
     ];
     for refusal in refusals {
-        let error = transfer_to_addresses_failure(refusal);
+        let error = failure(refusal);
 
         assert_matches!(&error, PlatformWalletError::Sdk(_), "{error:?}");
         assert_eq!(error.consensus_error(), Some(&cause));
@@ -155,7 +163,7 @@ fn should_keep_platform_s_verdict_of_a_refused_transfer() {
 
 #[test]
 fn should_keep_the_context_of_a_failed_transfer_without_a_verdict() {
-    let error = transfer_to_addresses_failure(dash_sdk::Error::Generic("no node answered".into()));
+    let error = failure(dash_sdk::Error::Generic("no node answered".into()));
 
     assert_matches!(&error, PlatformWalletError::InvalidIdentityData(message)
         if message == "Failed to transfer credits to addresses: SDK error: no node answered");

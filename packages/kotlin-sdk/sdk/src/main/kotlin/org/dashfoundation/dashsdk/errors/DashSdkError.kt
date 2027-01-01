@@ -1,5 +1,6 @@
 package org.dashfoundation.dashsdk.errors
 
+import org.dashfoundation.dashsdk.batch.RefusalStateAroundBlock
 import org.dashfoundation.dashsdk.batch.VerifiedTransactionReceipt
 import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet.AssetLockBuiltOutPoint
@@ -159,6 +160,25 @@ sealed class DashSdkError(
      */
     val refusalReceipt: VerifiedTransactionReceipt?
         get() = native?.refusalReceipt
+
+    /**
+     * The verified state of the refused transition's keys around the block
+     * that refused it, `null` when the native layer verified none: what those
+     * keys held at the block before [refusalReceipt]'s block
+     * ([RefusalStateAroundBlock.before]) and at that block
+     * ([RefusalStateAroundBlock.after]). It comes only with [refusalReceipt].
+     * Read as rs-sdk-ffi wrote it (`DashSDKError.refusal_state_around_block`),
+     * never decided here.
+     *
+     * The pair shows what the block changed in those keys, the other
+     * transitions of that block included; the cost of the refusal alone is
+     * [VerifiedTransactionReceipt.gasUsed]. It settles nothing, as the receipt
+     * does not: on a [StateTransitionResultUnconfirmed] the outcome is still
+     * unconfirmed. `null` when the node sent no pair, which is an ordinary
+     * answer, and for every platform-wallet result.
+     */
+    val refusalStateAroundBlock: RefusalStateAroundBlock?
+        get() = native?.refusalStateAroundBlock
 
     class InvalidParameter(message: String, cause: Throwable? = null) :
         DashSdkError(message, cause)
@@ -959,9 +979,11 @@ sealed class DashSdkError(
 
         /**
          * `ErrorShieldedIdentityDebitPending` (native code 55). An earlier
-         * identity-funded shield is unresolved. This request was not built
-         * or broadcast. Wait for shielded sync to reconcile the earlier
-         * debit before starting another shield from this identity.
+         * debit of this identity is unresolved: a shield of credits that an
+         * older build of the app sent (one this build sent is
+         * [PendingOperationInProgress]), or a deposit into a token's shielded
+         * pool. This request was not built or broadcast. Wait for shielded
+         * sync to reconcile the earlier debit before starting another.
          * Mirrors Swift's `PlatformWalletError.shieldedIdentityDebitPending`
          * in `PlatformWalletResult.swift`.
          */
@@ -1264,6 +1286,24 @@ sealed class DashSdkError(
          * ← Swift `PlatformWalletError.shieldedTipPending`.
          */
         class ShieldedTipPending(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause)
+
+        /**
+         * `ErrorShieldedTransferUnresolved` (native code 133). A shielded
+         * transfer, or a payment into the pool for the recipient of one, was
+         * refused before anything was selected, built or sent: an earlier
+         * shielded transfer from this wallet is not settled. It is being
+         * sent, or it may have been sent and its outcome is not known, or a
+         * saved shielded spend of the wallet does not read. This call sent
+         * nothing. The hold is the wallet's own, read from the records it
+         * saved before sending, so a host keeps no record of its own. It
+         * ends when a shielded sync sees the earlier transfer executed or
+         * proves that it can never execute. Distinct from
+         * [ShieldedSpendUnconfirmed] (18), which the earlier transfer
+         * returned.
+         * ← Swift `PlatformWalletError.shieldedTransferUnresolved`.
+         */
+        class ShieldedTransferUnresolved(message: String, cause: Throwable? = null) :
             PlatformWallet(message, cause)
 
         /**
@@ -1592,8 +1632,7 @@ sealed class DashSdkError(
          * signed or paid: the two identities are linked on chain already,
          * which a private request cannot undo. Not retryable as it is. Say
          * that the public request was delivered and let the user choose
-         * whether to send a private one too; the same call, made again, sends
-         * it.
+         * whether to send a private one too, with `ContactRequestIntent.AGAIN`.
          * ← Swift `PlatformWalletError.publicContactRequestAlreadyDelivered`.
          */
         class PublicContactRequestAlreadyDelivered(message: String, cause: Throwable? = null) :
@@ -2166,6 +2205,7 @@ sealed class DashSdkError(
             129 -> PlatformWallet.ContactInfoNotFullyReadable(message, cause)
             130 -> PlatformWallet.ShieldedBalanceHeld(message, cause)
             131 -> PlatformWallet.PublicContactRequestAlreadyDelivered(message, cause)
+            133 -> PlatformWallet.ShieldedTransferUnresolved(message, cause) // ErrorShieldedTransferUnresolved
             else ->
                 // @Deprecated fallback — see the code-6 arm; code 31 is the
                 // real discriminator.

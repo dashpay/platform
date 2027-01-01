@@ -71,6 +71,8 @@ impl TokenPoolNullifiers {
                 | TokenTransitionAction::DirectPurchaseAction(_)
                 | TokenTransitionAction::SetPriceForDirectPurchaseAction(_) => return None,
             },
+            // A fee share action touches no shielded pool
+            BatchedTransitionAction::ShareAction(_) => return None,
             BatchedTransitionAction::DocumentAction(document) => {
                 let base = match document {
                     DocumentTransitionAction::CreateAction(action) => action.base(),

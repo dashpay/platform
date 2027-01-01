@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet.AssetLockBuiltOutPoint
+import org.dashfoundation.example.ui.wallet.ShieldedTransferHoldText
 import org.dashfoundation.example.util.PaymentFailure
 
 /**
@@ -139,7 +140,9 @@ class ShieldedFundFromAssetLockController(
                 body()
                 _phase.value = Phase.Completed
             } catch (e: Throwable) {
-                _phase.value = Phase.Failed(PaymentFailure.of(e))
+                // A payment into the pool: the wallet's refusal for an
+                // unsettled shielded transfer to this recipient says so.
+                _phase.value = Phase.Failed(ShieldedTransferHoldText.poolPaymentFailure(e))
             }
         }
     }

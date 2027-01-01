@@ -1,10 +1,10 @@
 //! Withdrawals that spend the wallet's own `P2pqkh` addresses, and their preflights.
 
 use super::*;
-use crate::runtime::PANIC_ON_NEXT_USE;
+use crate::runtime::{runtime, PANIC_ON_NEXT_USE};
 use crate::test_fixtures::{
-    expect_balances, message, noop_persister, p2pqkh_storing_persister, wallet_over,
-    CountingResolver, HostSigner,
+    assert_overtaken, expect_balances, message, noop_persister, p2pqkh_storing_persister,
+    wallet_over, CountingResolver, HostSigner,
 };
 use dpp::address_funds::PlatformAddress;
 use dpp::fee::Credits;
@@ -229,13 +229,17 @@ fn input(bytes: &[u8], credits: Credits) -> PlatformAddressDestinationCreditFFI 
     }
 }
 
-/// The mock SDK answers the nonce lookup and no broadcast, so a withdrawal that was signed for
-/// every input fails at the broadcast.
-fn assert_signed_and_broadcast(result: &PlatformWalletFFIResult) {
+/// The mock SDK answers the nonce lookup, and neither the broadcast nor the result wait, so a
+/// withdrawal that was signed for every input is sent and its outcome stays unknown.
+fn assert_signed_and_sent(result: &PlatformWalletFFIResult) {
     let message = message(result);
     assert!(
-        message.contains("BroadcastStateTransitionRequest"),
+        message.contains("WaitForStateTransitionResultRequest"),
         "{message}"
+    );
+    assert_eq!(
+        result.payment_delivery,
+        PlatformWalletFFIPaymentDelivery::MaybeSent
     );
 }
 
@@ -266,9 +270,11 @@ fn should_withdraw_from_p2pqkh_addresses_alone_what_the_preflight_promised() {
     assert!(!too_much.can_withdraw);
     assert_eq!(too_much.max_withdrawable, everything.net_withdrawable);
 
+    // A wallet for each: the outcome of a withdrawal is not known here, which holds the account.
     for take in [Take::Everything, Take::Amount(most.amount)] {
+        let wallet = wallet_over(sdk.clone(), p2pqkh_storing_persister());
         let resolver = CountingResolver::new(Some(TEST_PLATFORM_WALLET_MNEMONIC));
-        assert_signed_and_broadcast(&withdraw(&wallet, take, &signer, &resolver));
+        assert_signed_and_sent(&withdraw(&wallet, take, &signer, &resolver));
         assert_eq!(resolver.asked(), 1);
     }
     let resolver = CountingResolver::new(Some(TEST_PLATFORM_WALLET_MNEMONIC));
@@ -312,9 +318,10 @@ fn should_withdraw_from_addresses_of_both_kinds_what_the_preflight_promised() {
         Take::Amount(amount),
         Take::From(&funded, FUNDED / 2),
     ] {
+        let wallet = wallet_over(sdk.clone(), p2pqkh_storing_persister());
         let signer = HostSigner::holding_every_key();
         let resolver = CountingResolver::new(Some(TEST_PLATFORM_WALLET_MNEMONIC));
-        assert_signed_and_broadcast(&withdraw(&wallet, take, &signer, &resolver));
+        assert_signed_and_sent(&withdraw(&wallet, take, &signer, &resolver));
         assert_eq!(resolver.asked(), 1);
         assert_eq!(signer.asked(), vec![hash_of(&classical[0])]);
     }
@@ -337,7 +344,7 @@ fn should_not_promise_credits_the_host_cannot_sign_for() {
     let (_, everything) = preflight(&wallet, &signer);
     assert_leaves_the_fee(&everything, 1, FUNDED);
     let resolver = CountingResolver::new(Some(TEST_PLATFORM_WALLET_MNEMONIC));
-    assert_signed_and_broadcast(&withdraw(&wallet, Take::Everything, &signer, &resolver));
+    assert_signed_and_sent(&withdraw(&wallet, Take::Everything, &signer, &resolver));
     assert!(signer.asked().is_empty());
 }
 
@@ -360,9 +367,10 @@ fn should_read_no_mnemonic_for_a_withdrawal_from_p2pkh_addresses_alone() {
         Take::Amount(FUNDED / 2),
         Take::From(&named, FUNDED / 2),
     ] {
+        let wallet = wallet_over(sdk.clone(), noop_persister());
         let signer = HostSigner::default();
         let resolver = CountingResolver::new(None);
-        assert_signed_and_broadcast(&withdraw(&wallet, take, &signer, &resolver));
+        assert_signed_and_sent(&withdraw(&wallet, take, &signer, &resolver));
         assert_eq!(resolver.asked(), 0);
         assert_eq!(signer.asked(), vec![hash_of(&classical[0])]);
     }
@@ -374,7 +382,7 @@ fn should_read_no_mnemonic_for_a_withdrawal_from_p2pkh_addresses_alone() {
     let signer = HostSigner::default();
     let resolver = CountingResolver::new(None);
     let take = Take::From(&named, FUNDED / 2);
-    assert_signed_and_broadcast(&withdraw(&wallet, take, &signer, &resolver));
+    assert_signed_and_sent(&withdraw(&wallet, take, &signer, &resolver));
     assert_eq!(resolver.asked(), 0);
 }
 
@@ -395,9 +403,10 @@ fn should_leave_p2pqkh_addresses_alone_below_protocol_version_16() {
     assert!(everything.can_withdraw);
     assert_leaves_the_fee(&everything, 1, FUNDED);
     for take in [Take::Everything, Take::Amount(FUNDED / 2)] {
+        let wallet = wallet_over(sdk.clone(), p2pqkh_storing_persister());
         let signer = HostSigner::default();
         let resolver = CountingResolver::new(None);
-        assert_signed_and_broadcast(&withdraw(&wallet, take, &signer, &resolver));
+        assert_signed_and_sent(&withdraw(&wallet, take, &signer, &resolver));
         assert_eq!(resolver.asked(), 0);
         assert_eq!(signer.asked(), vec![hash_of(&classical[0])]);
     }
@@ -411,6 +420,62 @@ fn should_leave_p2pqkh_addresses_alone_below_protocol_version_16() {
         PlatformWalletFFIResultCode::ErrorSdkPinnedBelowProtocolVersion
     );
     assert_not_sent(&refused, &signer, &resolver);
+}
+
+/// While the outcome of a withdrawal is not known, the next one from the account answers with the
+/// code of a pending operation, as not sent, and the host is not asked to sign it.
+#[test]
+fn should_refuse_a_second_withdrawal_while_the_outcome_of_the_first_is_not_known() {
+    let classical = classical_addresses();
+    let sdk = sdk_at(SINCE);
+    let wallet = wallet_over(sdk.clone(), p2pqkh_storing_persister());
+    fund(&sdk, &classical, &classical[..1], &classical[..1]);
+    let resolver = CountingResolver::new(None);
+    let first = Take::From(&classical[..1], FUNDED / 2);
+    assert_signed_and_sent(&withdraw(&wallet, first, &HostSigner::default(), &resolver));
+
+    let signer = HostSigner::default();
+    let second = Take::From(&classical[1..2], FUNDED / 2);
+    let refused = withdraw(&wallet, second, &signer, &resolver);
+
+    assert_eq!(
+        refused.code,
+        PlatformWalletFFIResultCode::ErrorPendingOperationInProgress,
+        "{}",
+        message(&refused)
+    );
+    assert_not_sent(&refused, &signer, &resolver);
+}
+
+/// Another withdrawal of the account is recorded, executes and is closed while the host looks up
+/// the recovery phrase: this one was asked for before, so it is told and not paid as well.
+#[test]
+fn should_refuse_a_withdrawal_overtaken_while_the_mnemonic_was_read() {
+    let sdk = sdk_at(SINCE);
+    let wallet = wallet_over(sdk.clone(), p2pqkh_storing_persister());
+    let own = own_addresses(&wallet)[5];
+    expect_balances(&sdk, &[(own, FUNDED)]);
+    let other = wallet.clone();
+    let resolver =
+        CountingResolver::new(Some(TEST_PLATFORM_WALLET_MNEMONIC)).meanwhile(move || {
+            let begun = other
+                .begin_withdrawal(
+                    0,
+                    InputSelection::Auto,
+                    CoreScript::new_p2pkh([0x33; 20]),
+                    CORE_FEE_PER_BYTE,
+                    unsafe { parse_fee_strategy(std::ptr::null(), 0) },
+                    None,
+                )
+                .expect("begun");
+            runtime().block_on(begun.execute_for_test());
+        });
+
+    let signer = HostSigner::default();
+    let take = Take::From(&[own], FUNDED / 2);
+    let refused = withdraw(&wallet, take, &signer, &resolver);
+
+    assert_overtaken(&refused, &signer, &resolver);
 }
 
 fn assert_not_sent(
@@ -501,7 +566,7 @@ fn should_refuse_malformed_arguments_before_the_mnemonic_is_read() {
     let wallet = wallet_over(sdk_at(SINCE), p2pqkh_storing_persister());
     let own = own_addresses(&wallet)[0].to_bytes();
     let core_address = CString::new(TESTNET_ADDRESS).expect("no interior NUL");
-    let handle = PLATFORM_ADDRESS_WALLET_STORAGE.insert(wallet);
+    let handle = PLATFORM_ADDRESS_WALLET_STORAGE.insert(wallet.clone());
     let host = HostSigner::default();
     let signer = host.handle();
     let counting = CountingResolver::new(Some(TEST_PLATFORM_WALLET_MNEMONIC));
@@ -635,7 +700,7 @@ fn should_leave_the_preflight_untouched_when_the_call_cannot_be_made() {
 #[test]
 fn should_report_a_panic_in_a_preflight_as_a_failed_read() {
     let wallet = wallet_over(sdk_at(SINCE), p2pqkh_storing_persister());
-    let handle = PLATFORM_ADDRESS_WALLET_STORAGE.insert(wallet);
+    let handle = PLATFORM_ADDRESS_WALLET_STORAGE.insert(wallet.clone());
     let host = HostSigner::default();
     let signer = host.handle();
     let mut everything = WithdrawalPreflightFFI {

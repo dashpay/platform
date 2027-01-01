@@ -72,17 +72,22 @@ use crate::version::system_limits::SystemLimits;
 ///   `max_private_document_entries_per_transition` (16).
 /// * A V1 document and token batch takes up to 10 items (one before). V0 keeps its
 ///   one-item limit. Multi-item execution applies each item in order within an undo scope.
-/// * Merged batch proof keys (`max_batch_proof_keys`, zero before): 46 covers 16 nullifiers,
-///   two signer branches for that bundle, nine more grouped items of three keys each and
-///   the batch signer's balance.
+/// * Merged batch proof keys (`max_batch_proof_keys`, zero before): 55 covers 16 nullifiers,
+///   two signer branches for that bundle, nine purchases of fee shares of four keys each
+///   beside the batch signer's balance, and that balance. A grouped token item names three.
 /// * Merged batch proof bytes (`max_batch_proof_bytes`, zero before): 16 MiB leaves space
 ///   for the wait response envelope within DAPI's 32 MiB message limit.
-/// * Paid batch rewinds (`max_paid_rewinds_per_block`, `None` before) are limited to four
-///   per block during multi-item execution.
 /// * Generated text (`max_document_generated_bytes`, `None` before): the `generatedFrom`
 ///   values the platform writes into one document that leaves them out take at most 65,535
 ///   bytes together, the size of the largest transition, so what the platform adds to a
 ///   document is never more than a transition could have carried.
+/// * Pattern matching (`max_state_transition_pattern_match_fee`, `None` before): one
+///   transition is charged at most 50,000,000 credits for matching the texts of its
+///   documents against the patterns of their document types, which holds that matching to
+///   about 50 milliseconds on the hardware the prices were measured on, where a credit
+///   buys at most a nanosecond of it (`FEE_DOCUMENT_VALIDATION_VERSION1`). The document
+///   that would take a transition past it is refused before it is matched. No document of a
+///   type registered on mainnet or testnet can come to a tenth of it.
 /// * Referenced contracts (`max_referenced_contracts_per_document`, `None` before): the
 ///   references of one document write read at most 16 different contracts, and a document
 ///   type names at most 16 other contracts in its references and roles.
@@ -100,7 +105,7 @@ pub const SYSTEM_LIMITS_V6: SystemLimits = SystemLimits {
     max_p2pqsh_keys: Some(16), // changed: a P2pqsh address is the hash of at most 16 keys
     max_temporary_classical_key_lifetime_ms: Some(14 * 24 * 60 * 60 * 1000), // changed: a temporary classical key lasts at most 14 days from the block that sets its expiry
     max_temporary_classical_key_budget: Some(1_000_000_000_000), // changed: a temporary classical key carries a total budget of at most 10 Dash
-    max_batch_proof_keys: 46,
+    max_batch_proof_keys: 55,
     max_batch_proof_bytes: 16 * 1024 * 1024,
     max_withdrawal_amount: 400_000_000_000_000, // changed: 4000 Dash (500 Dash before)
     withdrawal_pooling_candidates_per_block_limit: Some(16), // changed: pooling reads the first 16 queued withdrawals and passes over one that does not fit
@@ -110,10 +115,12 @@ pub const SYSTEM_LIMITS_V6: SystemLimits = SystemLimits {
     max_private_document_stores_per_contract: Some(1024), // changed: the private types of one contract hold at most 1024 stores together
     max_private_document_targets_per_transition: Some(4), // changed: one private document create appends to up to 4 stores, of one contract or of several
     max_transitions_in_documents_batch: 10,
-    max_paid_rewinds_per_block: Some(4),
     max_document_generated_bytes: Some(65_535), // changed: the platform writes at most 65,535 bytes of generated text into one document
+    max_state_transition_pattern_match_fee: Some(50_000_000), // changed: one transition is charged at most 50,000,000 credits for matching the texts of its documents against patterns
     max_referenced_contracts_per_document: Some(16), // changed: the references of one document write read at most 16 different contracts
     min_time_range_ttl_drop_operations_per_write: None, // changed: a write removes no expired window
     max_time_range_ttl_drops_per_block: Some(1_024), // changed: the block end removes expired windows, this many trees and queue entries per block
+    min_contract_fee_share_time_ms: Some(1_000_000_000_000), // changed: a fee shares declaration names no time before 9 September 2001, so none in seconds
+    max_contract_fee_share_time_ms: Some(9_999_999_999_999), // changed: nor one after 20 November 2286, so none in microseconds or nanoseconds
     ..SYSTEM_LIMITS_V5
 };

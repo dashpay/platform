@@ -16,6 +16,7 @@ import {
   castContestedResourceVote,
   castContestedResourceVoteWithWaitResult,
   castMasternodeContestedResourceVote,
+  castMasternodeContestedResourceVoteWithWaitResult,
   contestedIndexValueText,
   fetchContestVoteState,
   normalizeDpnsLabel,
@@ -198,7 +199,7 @@ export function ContestDetailScreen({ params }: ScreenProps) {
 
       <Action
         call="castContestedResourceVoteWithWaitResult"
-        note="The same vote with the poll, the choice and the voter above, returning what the SDK verified of its wait: the receipt, the proof's guarantee and the state before the block. It is a vote of its own: press one of the two."
+        note="The same vote with the poll, the choice and the voter above, returning the evidence of its wait: kind available with what the SDK verified (the receipt, the proof's guarantee and the state before the block), or the reason there is none, notWritten or unreadable. Either way the vote went through: do not vote again for it. It is a vote of its own: press one of the two."
         run={() =>
           castContestedResourceVoteWithWaitResult(managerId, {
             ...poll,
@@ -238,6 +239,23 @@ export function ContestDetailScreen({ params }: ScreenProps) {
           onChangeText={setKeyIndexHint}
         />
       </Action>
+
+      <Action
+        call="castMasternodeContestedResourceVoteWithWaitResult"
+        note="The same vote with the fields above, returning the key's index with the evidence of its wait (one step, masternode_vote). It is a vote of its own: press one of the two."
+        run={() =>
+          castMasternodeContestedResourceVoteWithWaitResult(
+            managerId,
+            walletId,
+            withoutOmitted({
+              ...poll,
+              proTxHash: walletProTxHash,
+              choice: choice(),
+              votingKeyIndexHint: numberArg(keyIndexHint),
+            }),
+          )
+        }
+      />
     </>
   );
 }

@@ -181,7 +181,7 @@ struct TokenResumeActionView: View {
                         // the next contract re-parse reconciles). Log
                         // for diagnosability instead of swallowing.
                         do {
-                            try modelContext.save()
+                            try token.ownContext(or: modelContext).save()
                         } catch {
                             print("⚠️ TokenResumeActionView: failed to persist isPaused flip: \(error)")
                         }

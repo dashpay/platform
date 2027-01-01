@@ -29,7 +29,7 @@ use std::ptr;
 
 /// The SDK's protocol version observation as JSON:
 /// `{"verifiedVersion":n|null,"effectiveVersion":n,"maximumSupportedVersion":n,
-/// "newerProtocolAvailable":bool}`. Null after throwing.
+/// "newerProtocolAvailable":bool,"zeroPriceIsFree":bool|null}`. Null after throwing.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_PlatformInfoNative_protocolVersionInfo(
     mut env: JNIEnv,

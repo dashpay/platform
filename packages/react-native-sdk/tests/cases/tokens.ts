@@ -2,10 +2,11 @@
  * Forwarding cases of `tokens.ts` (native module `DashSdkTokens`), run by
  * `tests/forwarding.test.ts`.
  */
-import { C, forward, I, M, W } from '../helpers/forwarding';
+import { C, forward, I, M, W, written } from '../helpers/forwarding';
 import type { ForwardCase } from '../helpers/forwarding';
 import type { BatchIntent } from '../../src/types';
 import type {
+  BatchOutcome,
   BatchResult,
   ExecuteBatchArgs,
   GetTokenPreProgrammedDistributionsArgs,
@@ -248,7 +249,7 @@ const pendingIntent: BatchIntent = {
   attempts: [{ id: A, form: 'split' }],
   state: { type: 'unresolved' },
   mayStillExecute: true,
-  neverSent: null,
+  neverSent: false,
   wallet: {
     identityId: I,
     firstContract: C,
@@ -267,8 +268,9 @@ const includedIntent: BatchIntent = {
     receipt: { blockHeight: '18446744073709551615', code: 0, gasUsed: '-1' },
   },
   mayStillExecute: false,
-  neverSent: false,
 };
+
+const batchOutcome = (result: BatchResult): BatchOutcome => ({ kind: 'available', result });
 
 const batchResult: BatchResult = {
   items: [
@@ -438,6 +440,80 @@ export const cases: ForwardCase[] = [
     minimumVersion: 3,
     reason: 'no fetch at the confirmation height',
   }),
+
+  // Token actions with the evidence of their wait
+  forward('tokenTransferWithWaitResult', [M, W, transfer], 'tokenTransferWithWaitResult', [M, W, transfer], {
+    value: balances,
+    evidence: written('token_transfer'),
+  }),
+  forward('tokenMintWithWaitResult', [M, W, mint], 'tokenMintWithWaitResult', [M, W, mint], {
+    value: {},
+    evidence: written('token_mint'),
+  }),
+  forward('tokenBurnWithWaitResult', [M, W, burn], 'tokenBurnWithWaitResult', [M, W, burn], {
+    value: null,
+    evidence: written('token_burn'),
+  }, 'Android with no balances'),
+  forward('tokenFreezeWithWaitResult', [M, W, frozen], 'tokenFreezeWithWaitResult', [M, W, frozen], written('token_freeze')),
+  forward(
+    'tokenUnfreezeWithWaitResult',
+    [M, W, frozen],
+    'tokenUnfreezeWithWaitResult',
+    [M, W, frozen],
+    written('token_unfreeze'),
+  ),
+  forward(
+    'tokenDestroyFrozenFundsWithWaitResult',
+    [M, W, frozen],
+    'tokenDestroyFrozenFundsWithWaitResult',
+    [M, W, frozen],
+    written('token_destroy_frozen_funds'),
+  ),
+  forward('tokenPauseWithWaitResult', [M, W, emergency], 'tokenPauseWithWaitResult', [M, W, emergency], written('token_pause')),
+  forward(
+    'tokenResumeWithWaitResult',
+    [M, W, emergency],
+    'tokenResumeWithWaitResult',
+    [M, W, emergency],
+    written('token_resume'),
+  ),
+  forward('tokenClaimWithWaitResult', [M, W, claim], 'tokenClaimWithWaitResult', [M, W, claim], written('token_claim')),
+  forward(
+    'tokenSetPriceWithWaitResult',
+    [M, W, setPrice],
+    'tokenSetPriceWithWaitResult',
+    [M, W, setPrice],
+    written('token_set_price'),
+  ),
+  forward(
+    'tokenSetPriceTiersWithWaitResult',
+    [M, W, tiers],
+    'tokenSetPriceTiersWithWaitResult',
+    [M, W, tiers],
+    written('token_set_price'),
+  ),
+  forward(
+    'tokenPurchaseWithWaitResult',
+    [M, W, purchase],
+    'tokenPurchaseWithWaitResult',
+    [M, W, purchase],
+    written('token_direct_purchase'),
+  ),
+  forward(
+    'tokenUpdateConfigWithWaitResult',
+    [M, W, maxSupply],
+    'tokenUpdateConfigWithWaitResult',
+    [M, W, { ...maxSupply, change: withNulls(maxSupply.change, 'maxSupply') }],
+    { value: applied, evidence: written('token_config_update') },
+    'null removes the max supply, named for iOS as by the plain form',
+  ),
+  forward(
+    'tokenCoSignConfigUpdateWithWaitResult',
+    [M, W, coSign],
+    'tokenCoSignConfigUpdateWithWaitResult',
+    [M, W, coSign],
+    { value: pending, evidence: written('token_config_update') },
+  ),
   forward(
     'persistProvenTokenBalances',
     [M, { contractId: C, tokenPosition: 0, tokenRowId: storedToken.rowId, balances }],
@@ -554,14 +630,30 @@ export const cases: ForwardCase[] = [
   forward('getContractGroupInfo', [M, A], 'getContractGroupInfo', [M, A], null, 'Android, no such group'),
 
   // Batch transactions
-  forward('executeBatch', [M, W, batch], 'executeBatch', [M, W, batchAsSent], batchResult),
+  forward('executeBatch', [M, W, batch], 'executeBatch', [M, W, batchAsSent], batchOutcome(batchResult)),
   forward(
     'executeBatch',
     [M, W, { ...batch, userFeeIncrease: 2 }],
     'executeBatch',
     [M, W, { ...batchAsSent, userFeeIncrease: 2 }],
-    { ...batchResult, receipt: null, ownerBalance: null },
+    batchOutcome({ ...batchResult, receipt: null, ownerBalance: null }),
     'a fee increase, and an answer without a receipt',
+  ),
+  forward(
+    'executeBatch',
+    [M, W, batch],
+    'executeBatch',
+    [M, W, batchAsSent],
+    { kind: 'notWritten' } satisfies BatchOutcome,
+    'a batch that went through with no outcome written',
+  ),
+  forward(
+    'executeBatch',
+    [M, W, batch],
+    'executeBatch',
+    [M, W, batchAsSent],
+    { kind: 'unreadable', reason: '$.result.items: missing' } satisfies BatchOutcome,
+    'a batch that went through with an outcome that does not read',
   ),
   forward('listPendingBatches', [M, W, I], 'listPendingBatches', [M, W, I], [pendingIntent]),
   forward('listPendingBatches', [M, W, I], 'listPendingBatches', [M, W, I], [], 'nothing pending'),

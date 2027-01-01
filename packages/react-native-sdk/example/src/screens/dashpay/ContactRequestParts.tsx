@@ -1,9 +1,8 @@
 /**
  * What the contact screens share about requests through a key exchange: a line
  * of text, a question asked in place, the lines about requests that run past
- * their screen, asking the wallet again, and the sync that ends a hold. The
- * testIDs are the accessibility identifiers of SwiftExampleApp and the test tags
- * of KotlinExampleApp.
+ * their screen, and the sync that settles a request. The testIDs are the
+ * accessibility identifiers of SwiftExampleApp and the test tags of KotlinExampleApp.
  */
 import React, {
   ReactNode,
@@ -13,25 +12,28 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { ActivityIndicator, Keyboard, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, StyleSheet, View } from 'react-native';
 import { useInView } from '../../components/answers';
 import type { Answers } from '../../components/answers';
 import { Button, Section } from '../../components/fields';
 import { IdText } from '../../components/identified';
 import { useScoped } from '../../scoped';
+import { useSession } from '../../session';
 import { usePalette } from '../../theme';
-import { requestLines } from './contactRequestNotices';
+import { requestLines, unsettledPairs } from './contactRequestNotices';
 import type { Tone } from './contactRequestNotices';
 import { contactRequestReads } from './contactRequestReads';
 import {
   contactRequests,
   pairKey,
   readsOf,
-  useContactRequests,
   untilDeleted,
+  useContactRequests,
 } from './contactRequests';
+import { askShown, useAsksWallet } from './contactRequestWatch';
 import type { ContactPair } from './contactRequestRoutes';
 import { idInText } from './contactRequestRuns';
+import { unsettledRequest } from './contactStanding';
 import { settleRequests } from './refresh';
 
 export function Message({
@@ -58,20 +60,20 @@ export function Message({
 }
 
 /**
- * What a request to the contact waits for: one may be paid for, so it stands above
+ * What the contact waits for (`waitOf`): a request may be paid for, so it stands above
  * everything a read or a send leaves to say. The form scrolls to it when it is
  * opened or typed for such a contact, when it changes, and after a tap that left it.
  * Returns the view as well, which an answer is kept in view with.
  */
-export function useHold(
+export function useWait(
   testID: string,
   text: string | null,
   answers: Answers,
-): { hold: ReactNode; view: RefObject<View | null> } {
+): { wait: ReactNode; view: RefObject<View | null> } {
   const view = useInView(answers.isBusy ? null : text);
   return {
     view,
-    hold:
+    wait:
       text === null ? null : (
         <View ref={view} collapsable={false}>
           <Message testID={testID} tone="waiting">
@@ -135,57 +137,16 @@ export function Question({
   );
 }
 
-const HELD_REQUEST_RETRY_EXPLANATION =
-  'The wallet checks the earlier request again. If it arrived, nothing is sent. While its payment ' +
-  'may still go through, the wallet sends nothing either. Only if it cannot go through any more ' +
-  'does the wallet send the request and pay for it now. It never pays twice for one request.';
-
-/**
- * Lets the user have the wallet look again at a first request, or a reply, that
- * may have been paid for. `onConfirm` repeats that one (`askWalletAgain`), and
- * Rust decides. Never for a rotation, which is paid for again when it is
- * repeated.
- */
-export function HeldRequestRetry({
-  testID,
-  onConfirm,
-}: {
-  testID: string;
-  onConfirm: () => void;
-}) {
-  const [isAsking, setIsAsking] = useState(false);
-  return isAsking ? (
-    <Question
-      title="Ask the wallet again?"
-      text={HELD_REQUEST_RETRY_EXPLANATION}
-      answers={[
-        {
-          testID: `${testID}.confirm`,
-          title: 'Check, and send if needed',
-          onPress: () => {
-            setIsAsking(false);
-            onConfirm();
-          },
-        },
-        {
-          testID: `${testID}.cancel`,
-          title: 'Cancel',
-          onPress: () => setIsAsking(false),
-        },
-      ]}
-    />
-  ) : (
-    <Buttons>
-      <Button
-        testID={testID}
-        title="Ask the wallet again"
-        onPress={() => {
-          Keyboard.dismiss();
-          setIsAsking(true);
-        }}
-      />
-    </Buttons>
+/** Asks the wallet what became of a request that a line speaks of. */
+function LineAsker({ pair }: { pair: ContactPair }) {
+  const session = useSession();
+  // The manager may have been opened again since, which gives it a new id.
+  const isOfSession =
+    session.walletId.toLowerCase() === pair.walletId.toLowerCase();
+  useAsksWallet(
+    isOfSession ? { ...pair, managerId: session.managerId } : pair,
   );
+  return null;
 }
 
 /**
@@ -202,9 +163,13 @@ export function RequestLines({
   /** The pair the screen tells of itself. */
   except?: string;
 }) {
-  const lines = requestLines(useContactRequests(), ours, except);
+  const requests = useContactRequests();
+  const lines = requestLines(requests, ours, except);
   return (
     <>
+      {unsettledPairs(requests, ours, except).map(pair => (
+        <LineAsker key={pairKey(pair)} pair={pair} />
+      ))}
       {lines.map(line => (
         <View key={line.key} style={styles.line}>
           {line.isRunning ? (
@@ -269,35 +234,34 @@ export function useIsMounted(): { readonly current: boolean } {
 }
 
 /**
- * The sync that ends what the wallet holds for the pair, or says that it does
- * not (`settleRequests`). What an earlier refusal said is over once the private
- * stores were read.
+ * Every sync that can settle what the contact waits for (`settleRequests`). It is over
+ * once the wallet was asked after it, so what the screen says is of that answer.
  */
 export function useRequestSync(pair: ContactPair): {
   isSyncing: boolean;
-  /** What the last sync of this pair left, or `null`. */
-  notice: string | null;
-  clearNotice: () => void;
+  /** What the last sync of this pair left, until the requests were read, or `null`. */
+  failure: string | null;
+  clearFailure: () => void;
   sync: () => void;
 } {
   const key = pairKey(pair);
   const [syncing, setSyncing] = useState(0);
-  const [last, setLast] = useState<{ key: string; notice: string } | null>(
-    null,
+  const [failure, setFailure] = useUntilRead<string>(
+    `${pair.managerId}\n${key}`,
+    pair,
+    () => true,
   );
   const isMounted = useIsMounted();
   const sync = async () => {
     setSyncing(count => count + 1);
-    setLast(null);
+    setFailure(null);
     const before = contactRequests.current().ended[key];
     const isSameWallet = untilDeleted(pair.walletId);
-    const { notice, isAsked } = await settleRequests(
-      pair.managerId,
-      pair.walletId,
-    );
-    // First what the wallet holds: it may have the request by now.
-    await contactRequests.readHolds(pair, isAsked && isSameWallet());
-    if (isAsked && isSameWallet() && notice === null && before !== undefined) {
+    const isPublic = (await unsettledRequest(pair)) === 'public';
+    const left = await settleRequests(pair, isPublic);
+    await askShown({ also: pair });
+    // What was said before the tap. What became of a request stays.
+    if (before !== undefined && before.end.kind !== 'settled') {
       contactRequests.forget(key, before);
     }
     await contactRequestReads
@@ -305,13 +269,13 @@ export function useRequestSync(pair: ContactPair): {
       .catch(() => undefined);
     if (isMounted.current) {
       setSyncing(count => count - 1);
-      setLast(notice === null ? null : { key, notice });
+      setFailure(isSameWallet() ? left : null);
     }
   };
   return {
     isSyncing: syncing > 0,
-    notice: last?.key === key ? last.notice : null,
-    clearNotice: () => setLast(null),
+    failure,
+    clearFailure: () => setFailure(null),
     sync: () => {
       sync();
     },

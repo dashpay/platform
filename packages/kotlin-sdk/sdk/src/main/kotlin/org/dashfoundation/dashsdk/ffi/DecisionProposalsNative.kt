@@ -3,9 +3,9 @@ package org.dashfoundation.dashsdk.ffi
 /**
  * Raw JNI surface for decision proposals (protocol version 15): mirrors
  * `rs-unified-sdk-jni/src/decision_proposals.rs`, one export per C function: each
- * `dash_sdk_decision_proposal_*` function of `rs-sdk-ffi` (the contract's names, the reads
- * and the masternode vote), and `platform_wallet_decision_proposal_create` / `_edit` of
- * `platform-wallet-ffi` (the create and the edit).
+ * `dash_sdk_decision_proposal_*` function of `rs-sdk-ffi` (the contract's names, the reads and the
+ * masternode vote), and `platform_wallet_decision_proposal_create_with_wait_result` /
+ * `_edit_with_wait_result` of `platform-wallet-ffi` (the create and the edit).
  *
  * Internal: the public API is [org.dashfoundation.dashsdk.voting.DecisionProposals] (reads
  * and the masternode vote) and [org.dashfoundation.dashsdk.voting.DecisionProposalTransactions]
@@ -13,6 +13,11 @@ package org.dashfoundation.dashsdk.ffi
  * is `Sdk.handle`, `walletHandle` a `ManagedPlatformWallet` handle and `signerHandle` the
  * manager's `PlatformWalletManager.signerHandle`. Ids are base58 strings except where a
  * `ByteArray` is named. Errors throw [DashSDKException].
+ *
+ * The wallet writes take the evidence of their waits as `CreditsNative` does
+ * (`rs-unified-sdk-jni/src/wait_result.rs`): each takes `waitResultOut`, null
+ * for none or a one-element array that receives the text on success. No text
+ * means none was asked for or none was written.
  */
 internal object DecisionProposalsNative {
 
@@ -26,11 +31,11 @@ internal object DecisionProposalsNative {
     external fun documentTypeName(): String
 
     /**
-     * Create + broadcast a decision proposal of [ownerId] asking [title], with its rule,
-     * signed via [signerHandle]. Bridges `platform_wallet_decision_proposal_create`: the
-     * wallet builds the proposal, whose create states the decision proposal fund (paid by
-     * the owner on top of the fees), picks the signing key, broadcasts and waits for
-     * Platform to confirm.
+     * Create + broadcast a decision proposal of [ownerId] asking [title], with its rule, signed
+     * via [signerHandle]. Bridges `platform_wallet_decision_proposal_create_with_wait_result`: the
+     * wallet builds the proposal, whose create states the decision proposal fund (paid by the
+     * owner on top of the fees), picks the signing key, broadcasts and waits for Platform to
+     * confirm.
      *
      * @param ownerId the proposer's 32-byte identity id.
      * @param url null for none.
@@ -52,13 +57,14 @@ internal object DecisionProposalsNative {
         endDateMs: Long,
         signerHandle: Long,
         outProposalId: ByteArray,
+        waitResultOut: Array<String?>?,
     ): String
 
     /**
-     * Give the proposal [proposalId] of [ownerId] new text and broadcast the replace, signed
-     * via [signerHandle]. Bridges `platform_wallet_decision_proposal_edit`: the wallet reads
-     * the proposal once, edits it at the revision after the one read and picks the signing
-     * key as [create] does.
+     * Give the proposal [proposalId] of [ownerId] new text and broadcast the replace, signed via
+     * [signerHandle]. Bridges `platform_wallet_decision_proposal_edit_with_wait_result`: the
+     * wallet reads the proposal once, edits it at the revision after the one read and picks the
+     * signing key as [create] does.
      *
      * @param ownerId the proposer's 32-byte identity id.
      * @param proposalId the proposal's 32-byte id.
@@ -77,6 +83,7 @@ internal object DecisionProposalsNative {
         url: String?,
         removeUrl: Boolean,
         signerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): String
 
     /** A proposal as JSON, or null when there is none. Bridges `dash_sdk_decision_proposal_fetch`. */
@@ -137,7 +144,7 @@ internal object DecisionProposalsNative {
 
     /**
      * Vote on [proposalId] for a masternode and wait for the response. Bridges
-     * `dash_sdk_decision_proposal_cast_vote`.
+     * `dash_sdk_decision_proposal_cast_vote_with_wait_result`.
      *
      * @param voteChoice `0` yes, `1` no, `2` abstain.
      * @param voterProTxHash 32 bytes in wire order (the reverse of the hex Core displays).
@@ -156,7 +163,7 @@ internal object DecisionProposalsNative {
 
     /**
      * Vote on [proposalId] for a masternode with a host signer and wait for the response.
-     * Bridges `dash_sdk_decision_proposal_cast_vote_with_signer`: Rust builds the
+     * Bridges `dash_sdk_decision_proposal_cast_vote_with_signer_with_wait_result`: Rust builds the
      * ECDSA_HASH160 voting key from [votingAddress] and asks [signerHandle] to sign with it.
      *
      * @param voteChoice `0` yes, `1` no, `2` abstain.

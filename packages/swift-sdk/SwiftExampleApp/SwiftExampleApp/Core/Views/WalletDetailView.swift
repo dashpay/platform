@@ -451,25 +451,69 @@ struct WalletInfoView: View {
     /// the user asked to delete it; the confirmation says what deleting
     /// means for them. `nil` when they could not be listed.
     @State private var openPendingOperationsAtDelete: Int? = 0
+    /// What the wallet said holds its shielded transfers when the user asked
+    /// to delete it. `nil` when it could not say.
+    @State private var shieldedTransferHoldAtDelete: ShieldedTransferHold? = Self.noShieldedTransferHold
+
+    static let noShieldedTransferHold = ShieldedTransferHold(transfers: [], unreadable: false)
 
     /// The Delete Wallet confirmation. With open pending operations it also
-    /// says that deleting only removes their records.
-    static func deleteWalletMessage(openPendingOperations: Int?) -> String {
-        let base = "Are you sure you want to delete this wallet? This action cannot be undone and you will lose access to all funds unless you have backed up your recovery phrase."
-        if openPendingOperations == 0 { return base }
-        let subject: String
-        switch openPendingOperations {
-        case nil:
-            // Not listed is not none: the warning stays.
-            subject = "This wallet's pending operations could not be read. Any whose outcome is not known"
-        case 1:
-            subject = "This wallet has 1 pending operation whose outcome is not known. It"
-        case let count?:
-            subject = "This wallet has \(count) pending operations whose outcome is not known. They"
+    /// says that deleting only removes their records. Rust lists no shielded
+    /// transfer among them: the wallet holds itself by the record of one whose
+    /// outcome is not known, or of a saved spend that it cannot read, and keeps
+    /// that record through its removal, so the confirmation says that apart,
+    /// from the wallet's own read
+    /// (`shieldedTransferHold`, `nil` where it could not be read). The app
+    /// keeps nothing of its own, but for the file an earlier version of it left,
+    /// which is still there only where that read failed (`heldByEarlierVersion`,
+    /// `EarlierShieldedTransferFiles`).
+    static func deleteWalletMessage(
+        openPendingOperations: Int?,
+        shieldedTransferHold: ShieldedTransferHold? = noShieldedTransferHold,
+        heldByEarlierVersion: Bool = false
+    ) -> String {
+        var message = "Are you sure you want to delete this wallet? This action cannot be undone and you will lose access to all funds unless you have backed up your recovery phrase."
+        if openPendingOperations != 0 {
+            let subject: String
+            switch openPendingOperations {
+            case nil:
+                // Not listed is not none: the warning stays.
+                subject = "This wallet's pending operations could not be read. Any whose outcome is not known"
+            case 1:
+                subject = "This wallet has 1 pending operation whose outcome is not known. It"
+            case let count?:
+                subject = "This wallet has \(count) pending operations whose outcome is not known. They"
+            }
+            message += "\n\n" + subject + " may already have executed or may still execute. "
+                + "Deleting the wallet does not cancel anything: it only removes the records, and the "
+                + "wallet stops looking for the outcome."
         }
-        return base + "\n\n" + subject + " may already have executed or may still execute. "
-            + "Deleting the wallet does not cancel anything: it only removes the records, and the "
-            + "wallet stops looking for the outcome."
+        if heldByEarlierVersion {
+            message += "\n\nAn earlier version of this app recorded a shielded transfer of this wallet that "
+                + "may have gone through. Deleting the wallet does not cancel it, and this device keeps that "
+                + "record: if you add the wallet again, it sends no other shielded transfer until the wallet's "
+                + "own record of it has been read."
+        }
+        let staysHeld = "Deleting the wallet does not cancel it, and the wallet keeps its record of it: if "
+            + "you add the wallet again from its recovery phrase, it stays held, and sends no other shielded "
+            + "transfer until "
+        let untilSettled = staysHeld + "a shielded sync settles this one or you release it."
+        guard let hold = shieldedTransferHold else {
+            // Not read is not none: the warning stays.
+            return message + "\n\nWhether a shielded transfer of this wallet is not settled could not be "
+                + "read. One that is may already have gone through or may still do so. " + untilSettled
+        }
+        if !hold.transfers.isEmpty {
+            message += "\n\nA shielded transfer of this wallet is not settled: it may already have gone "
+                + "through or may still do so. " + untilSettled
+        }
+        if hold.unreadable {
+            // No sync settles a record that cannot be read
+            message += "\n\nA saved shielded spend of this wallet cannot be read, so what it pays is not "
+                + "known. It may already have gone through or may still do so. " + staysHeld
+                + "you release it."
+        }
+        return message
     }
     @State private var isDeleting = false
 
@@ -743,7 +787,14 @@ struct WalletInfoView: View {
                         openPendingOperationsAtDelete =
                             (try? walletManager.pendingOperations(walletId: wallet.walletId))?
                             .filter(\.isOpen).count
-                        showDeleteConfirmation = true
+                        Task {
+                            // Read now: the confirmation states what the wallet says at this moment
+                            let holds = ShieldedTransferHolds.shared
+                            await holds.read(wallet.walletId, from: walletManager)
+                            let hold = holds.hold(of: wallet.walletId)
+                            shieldedTransferHoldAtDelete = hold.readFailure == nil ? hold.answer : nil
+                            showDeleteConfirmation = true
+                        }
                     }) {
                         HStack {
                             Spacer()
@@ -788,7 +839,11 @@ struct WalletInfoView: View {
                     }
                 }
             } message: {
-                Text(Self.deleteWalletMessage(openPendingOperations: openPendingOperationsAtDelete))
+                Text(Self.deleteWalletMessage(
+                    openPendingOperations: openPendingOperationsAtDelete,
+                    shieldedTransferHold: shieldedTransferHoldAtDelete,
+                    heldByEarlierVersion: ShieldedTransferHolds.shared.hold(of: wallet.walletId)
+                        .isHeldByEarlierVersion))
             }
             .sheet(
                 isPresented: Binding(
@@ -1036,6 +1091,9 @@ struct WalletInfoView: View {
                     "Failed to persist mnemonic to keychain for \(network.displayName): \(error.localizedDescription)"
                 )
             }
+            // The phrase may have used post-quantum addresses on this network
+            // before. After the store above, as the search reads the mnemonic.
+            mgr.p2pqkhDiscoveryCoordinator.startSearch(walletId: created.walletId)
             do {
                 // Birth height is a chain-block number, so it must come
                 // from the TARGET network's freshly-created row — NOT the
@@ -1104,8 +1162,13 @@ struct WalletInfoView: View {
         // cascade + orphan sweep (transactions / pending inputs /
         // identities the @Relationship rule doesn't reach), and the
         // Keychain mnemonic + metadata blobs.
+        // The manager refuses it while a search for post-quantum addresses runs.
+        let discovery = walletManager.p2pqkhDiscoveryCoordinator
         do {
-            try walletManager.deleteWallet(walletId: walletId)
+            try await discovery.withSearchesPaused {
+                try walletManager.deleteWallet(walletId: walletId)
+                discovery.forgetWallet(walletId: walletId)
+            }
         } catch {
             SDKLogger.error(
                 "Failed to fully delete wallet: \(error.localizedDescription)"
@@ -1129,6 +1192,8 @@ struct WalletInfoView: View {
                 "Wallet deleted, but its Max transfer markers were not removed: \(error.localizedDescription)"
             )
         }
+        // The record of a shielded transfer that may have gone through stays, as the
+        // confirmation said: a re-imported wallet could pay a second time.
 
         await MainActor.run {
             isDeleting = false

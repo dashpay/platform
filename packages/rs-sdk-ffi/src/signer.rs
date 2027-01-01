@@ -518,8 +518,12 @@ impl Signer<IdentityPublicKey> for VTableSigner {
 // the `Callback` variant (the iOS production path) or supply a separate
 // signer.
 
-/// The error a signer returns for a `P2pqkh` or `P2pqsh` address: no wallet
-/// derives post-quantum address keys yet.
+/// The error the signers of this crate return for a `P2pqkh` or `P2pqsh`
+/// address. The platform wallet signs for its own `P2pqkh` addresses from its
+/// seed, without asking them. No shipped signer signs for a `P2pqsh` address
+/// (a key set with a threshold): a spend from one is a co-signing flow between
+/// the holders of its keys, and its witness is made with dpp alone
+/// (`AddressWitness::p2pqsh_from_keys`).
 pub(crate) fn post_quantum_address_signing_not_supported() -> ProtocolError {
     ProtocolError::Generic(
         "post-quantum platform address (P2PQKH or P2PQSH) signing is not supported by this \
@@ -633,8 +637,8 @@ impl Signer<PlatformAddress> for VTableSigner {
                 let hash: &[u8; 20] = match platform_address {
                     PlatformAddress::P2pkh(h) => h,
                     PlatformAddress::P2sh(h) => h,
-                    // The vtable carries a 20-byte hash and no wallet holds a
-                    // post-quantum address key yet.
+                    // The vtable carries a 20-byte hash; see
+                    // `post_quantum_address_signing_not_supported`.
                     PlatformAddress::P2pqkh(_) | PlatformAddress::P2pqsh(_) => return false,
                 };
                 // SAFETY: vtable is non-null for the Callback variant.

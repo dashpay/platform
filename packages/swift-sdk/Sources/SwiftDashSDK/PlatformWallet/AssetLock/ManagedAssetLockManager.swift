@@ -9,9 +9,9 @@ import DashSDKFFI
 /// immutable `let handle: Handle` (an `Int64`, trivially Sendable) and
 /// no other state. `deinit` calls `asset_lock_manager_destroy` exactly
 /// once when the last retain drops — Swift's reference counting
-/// guarantees no concurrent dispatch into `deinit`, so background
-/// catch-up tasks can hold their own retain on this wrapper across
-/// `Task` boundaries without a lifetime race.
+/// guarantees no concurrent dispatch into `deinit`, so a background
+/// `Task` can hold its own retain on this wrapper without a lifetime
+/// race.
 ///
 /// `final` is required because subclasses could add mutable state and
 /// invalidate the Sendable claim.
@@ -64,7 +64,8 @@ public final class ManagedAssetLockManager: @unchecked Sendable {
         /// explicit resume may consume one; Platform rejects an
         /// already-spent outpoint with a typed error.
         case recoveredFromChain = 5
-        /// The wallet drain was proven and its owned output recorded durably.
+        /// The wallet drain's asset lock was proved used up in full and that
+        /// recorded durably, which does not prove that the recipient was paid.
         case drainCompleted = 6
         /// An external Platform-address funding whose recorded recipients were
         /// not paid: the network could no longer credit them, and
@@ -354,44 +355,5 @@ public final class ManagedAssetLockManager: @unchecked Sendable {
             proofBytes: Data(bytes: proofPtr, count: Int(proofLen)),
             derivationPath: path
         )
-    }
-
-    /// Fire-and-forget catch-up for a tracked asset lock — the
-    /// app-launch / app-foreground variant of [`resume`].
-    ///
-    /// Drives the same `resume_asset_lock` path as [`resume`] but
-    /// discards the returned proof + derivation-path tuple. The proof
-    /// reaches the UI via the `AssetLockChangeSet` that
-    /// `advance_asset_lock_status` queues — `statusRaw = 3 +
-    /// proofBytes` lands on the `PersistentAssetLock` row, the UI
-    /// observes it through `@Query`, no Swift-side state to plumb.
-    ///
-    /// Blocking: the Rust side polls the resume on its own big-stack
-    /// thread while this call blocks the calling thread for up to
-    /// `timeoutSeconds`. Callers MUST schedule this on a background
-    /// queue / `Task.detached`.
-    public func catchUpBlocking(
-        txid: Data,
-        vout: UInt32 = 0,
-        timeoutSeconds: UInt64 = 300
-    ) throws {
-        guard txid.count == 32 else {
-            throw PlatformWalletError.invalidParameter(
-                "txid must be 32 bytes, got \(txid.count)"
-            )
-        }
-
-        var txidTuple: FFIByteTuple32 =
-            (0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0)
-        txid.withUnsafeBytes { buf in
-            withUnsafeMutableBytes(of: &txidTuple) { dst in
-                dst.copyBytes(from: buf.prefix(32))
-            }
-        }
-
-        // No report class asked for: this call throws its own failure.
-        try asset_lock_manager_catch_up_blocking(
-            handle, &txidTuple, vout, timeoutSeconds, nil
-        ).check()
     }
 }

@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -29,7 +28,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
@@ -38,6 +36,7 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import org.dashfoundation.dashsdk.persistence.entities.IdentityEntity
+import org.dashfoundation.dashsdk.queries.protocolVersionInfo
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.di.LocalAppState
 import org.dashfoundation.example.ui.components.AccessiblePicker
@@ -49,7 +48,6 @@ import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
 import org.dashfoundation.example.util.Base58
 import org.dashfoundation.example.util.LenientJson
 import org.dashfoundation.example.util.errorMessageWithCode
-import org.dashfoundation.example.util.formatCredits
 import org.dashfoundation.example.util.hexToBytes
 import org.dashfoundation.example.util.mayHaveGoneThroughMessage
 import org.dashfoundation.example.util.paymentMayHaveGoneThrough
@@ -68,8 +66,9 @@ import org.dashfoundation.example.util.truncateMiddle
  * - When the acting identity owns the document, the owner path offers
  *   Set Price via `DocumentTransactions.setPrice`
  *   (`platform_wallet_document_set_price`).
- * - Otherwise (and when a price is set) the buyer path purchases via
- *   `DocumentTransactions.purchase` (`platform_wallet_document_purchase`);
+ * - Otherwise the buyer path purchases via `DocumentTransactions.purchase`
+ *   (`platform_wallet_document_purchase`) where the price offers it
+ *   ([DocumentPriceOffer]: a price of 0 is free, no price is not for sale);
  *   consensus rejects self-buys, so the UI gates the owner out of it.
  * - A type without a trade mode takes neither ([refusesTrading]): both
  *   buttons stay off and say why, as Transfer does on [DocumentActionsScreen]
@@ -150,7 +149,9 @@ fun DocumentWithPriceScreen(
             if (json == null) {
                 probeError = "Document not found"
             } else {
-                documentJson = parseProbedDocument(json)
+                // Read after the fetch, whose proved answer shows the network's version
+                val zeroPriceIsFree = currentSdk.protocolVersionInfo().zeroPriceIsFree
+                documentJson = parseProbedDocument(json, zeroPriceIsFree)
             }
         } catch (e: Exception) {
             probeError = e.message ?: "Fetch failed"
@@ -162,7 +163,6 @@ fun DocumentWithPriceScreen(
     val probed = documentJson
     val actingBase58 = actingIdentity?.let { Base58.encode(it.identityId) }
     val isOwner = probed != null && actingBase58 != null && probed.ownerBase58 == actingBase58
-    val price = probed?.price
 
     Scaffold(
         topBar = {
@@ -214,12 +214,8 @@ fun DocumentWithPriceScreen(
                             "Owner",
                             truncateMiddle(probed.ownerBase58 ?: "unknown", 10, 6),
                         )
-                        when {
-                            isOwner -> LabeledContent("Ownership", "You are the owner")
-                            price != null && price > 0 ->
-                                LabeledContent("Price", formatCredits(price))
-                            else -> LabeledContent("Price", "Not for sale")
-                        }
+                        if (isOwner) LabeledContent("Ownership", "You are the owner")
+                        LabeledContent("Price", probed.offer.priceText)
                     }
                     documentIdText.isNotBlank() -> Text(
                         "Enter a valid document ID to see its price",
@@ -275,22 +271,7 @@ fun DocumentWithPriceScreen(
             if (isOwner) {
                 FormSection(title = "Set Price") {
                     if (noTrading) NoTradingWarning()
-                    OutlinedTextField(
-                        value = newPriceText,
-                        onValueChange = { newPriceText = it.filter(Char::isDigit) },
-                        label = { Text("New price (credits)") },
-                        supportingText = {
-                            Text(
-                                "0 lists the document for free purchase (PV16+). This app " +
-                                    "cannot take it off sale: that takes a transfer to the " +
-                                    "current owner from another client.",
-                            )
-                        },
-                        singleLine = true,
-                        enabled = !isSubmitting,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier.fillMaxWidth().testTag("documentWithPrice.newPrice"),
-                    )
+                    NewPriceField(newPriceText, enabled = !isSubmitting) { newPriceText = it }
                     SubmitButton(
                         text = "Set Price",
                         isLoading = isSubmitting,
@@ -325,49 +306,34 @@ fun DocumentWithPriceScreen(
                     }
                 }
             } else {
-                FormSection(title = "Purchase") {
-                    val purchasable = price != null && price > 0
-                    if (noTrading) {
-                        NoTradingWarning()
-                    } else if (!purchasable && probed != null) {
-                        Text(
-                            "This document is not currently for sale.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    SubmitButton(
-                        text = "Purchase" + (price?.takeIf { it > 0 }
-                            ?.let { " for ${formatCredits(it)}" } ?: ""),
-                        isLoading = isSubmitting,
-                        enabled = !isSubmitting && !isHeld && manager != null && purchasable &&
-                            actingIdentity != null && !noTrading,
-                        modifier = Modifier.fillMaxWidth().testTag("documentWithPrice.purchase"),
+                PurchaseSection(
+                    offer = probed?.offer,
+                    noTrading = noTrading,
+                    canSubmit = !isSubmitting && !isHeld && manager != null && actingIdentity != null,
+                    isSubmitting = isSubmitting,
+                ) { purchasePrice ->
+                    val purchaser = actingIdentity ?: return@PurchaseSection
+                    val docIdBytes = Base58.decodeIdentifier(documentIdText.trim())
+                        ?: return@PurchaseSection
+                    submitDocumentTransaction(
+                        begin = { isSubmitting = true; successMessage = null },
+                        end = { isSubmitting = false },
+                        hold = { isHeld = true },
+                        fail = { error = it },
+                        scope = scope,
                     ) {
-                        val purchaser = actingIdentity ?: return@SubmitButton
-                        val purchasePrice = price ?: return@SubmitButton
-                        val docIdBytes = Base58.decodeIdentifier(documentIdText.trim())
-                            ?: return@SubmitButton
-                        submitDocumentTransaction(
-                            begin = { isSubmitting = true; successMessage = null },
-                            end = { isSubmitting = false },
-                            hold = { isHeld = true },
-                            fail = { error = it },
-                            scope = scope,
-                        ) {
-                            val (wallet, mgr) = resolveWallet(container, purchaser)
-                            mgr.documentTransactions.purchase(
-                                walletHandle = wallet,
-                                purchaserId = purchaser.identityId,
-                                contractId = contractIdBytes,
-                                documentType = typeName,
-                                documentId = docIdBytes,
-                                price = purchasePrice,
-                                signerHandle = mgr.signerHandle,
-                            )
-                            successMessage = "Purchase confirmed — you are the new owner."
-                            probeTick++ // re-probe so ownership flips in the UI
-                        }
+                        val (wallet, mgr) = resolveWallet(container, purchaser)
+                        mgr.documentTransactions.purchase(
+                            walletHandle = wallet,
+                            purchaserId = purchaser.identityId,
+                            contractId = contractIdBytes,
+                            documentType = typeName,
+                            documentId = docIdBytes,
+                            price = purchasePrice,
+                            signerHandle = mgr.signerHandle,
+                        )
+                        successMessage = "Purchase confirmed — you are the new owner."
+                        probeTick++ // re-probe so ownership flips in the UI
                     }
                 }
             }
@@ -379,7 +345,7 @@ fun DocumentWithPriceScreen(
 
 /** Why neither a price nor a purchase is offered on a type [refusesTrading] names. */
 @Composable
-private fun NoTradingWarning() {
+internal fun NoTradingWarning() {
     Text(
         "This document type has no trade mode — a price or a purchase will be " +
             "rejected by consensus.",
@@ -450,18 +416,18 @@ internal fun resolveWallet(
 /** The fields the probe reads off the fetched document object. */
 private data class ProbedDocument(
     val ownerBase58: String?,
-    /** `$price` in credits, or null when the document has none. */
-    val price: Long?,
+    /** What its `$price` offers a buyer. */
+    val offer: DocumentPriceOffer,
 )
 
 /** Read `$ownerId` / `$price` (root or `data`-nested) from document JSON. */
-private fun parseProbedDocument(json: String): ProbedDocument? = try {
+private fun parseProbedDocument(json: String, zeroPriceIsFree: Boolean?): ProbedDocument? = try {
     val root = LenientJson.parseToJsonElement(json).jsonObject
     val data = root["data"] as? kotlinx.serialization.json.JsonObject
     val owner = ((root["\$ownerId"] ?: root["ownerId"]) as? JsonPrimitive)?.content
     val price = ((root["\$price"] ?: data?.get("\$price")) as? JsonPrimitive)
         ?.content?.toLongOrNull()
-    ProbedDocument(ownerBase58 = owner, price = price)
+    ProbedDocument(ownerBase58 = owner, offer = DocumentPriceOffer.of(price, zeroPriceIsFree))
 } catch (_: Exception) {
     null
 }

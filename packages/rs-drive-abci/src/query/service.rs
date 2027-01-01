@@ -35,8 +35,11 @@ use dapi_grpc::platform::v0::{
     GetContestedResourceVotersForIdentityRequest, GetContestedResourceVotersForIdentityResponse,
     GetContestedResourcesRequest, GetContestedResourcesResponse,
     GetContractDocumentRemovalsRequest, GetContractDocumentRemovalsResponse,
-    GetContractFeePotsRequest, GetContractFeePotsResponse, GetContractGroupInfoRequest,
-    GetContractGroupInfoResponse, GetContractGroupMembersRequest, GetContractGroupMembersResponse,
+    GetContractFeePotsRequest, GetContractFeePotsResponse, GetContractFeeShareHoldersRequest,
+    GetContractFeeShareHoldersResponse, GetContractFeeShareHoldingRequest,
+    GetContractFeeShareHoldingResponse, GetContractFeeShareOffersRequest,
+    GetContractFeeShareOffersResponse, GetContractGroupInfoRequest, GetContractGroupInfoResponse,
+    GetContractGroupMembersRequest, GetContractGroupMembersResponse,
     GetContractGroupsForContractRequest, GetContractGroupsForContractResponse,
     GetContractModerationActionCountsRequest, GetContractModerationActionCountsResponse,
     GetContractModerationEntriesRequest, GetContractModerationEntriesResponse,
@@ -570,6 +573,42 @@ impl PlatformService for QueryService {
             request,
             Platform::<DefaultCoreRPC>::query_contract_fee_pots,
             "get_contract_fee_pots",
+        )
+        .await
+    }
+
+    async fn get_contract_fee_share_holding(
+        &self,
+        request: Request<GetContractFeeShareHoldingRequest>,
+    ) -> Result<Response<GetContractFeeShareHoldingResponse>, Status> {
+        self.handle_blocking_query(
+            request,
+            Platform::<DefaultCoreRPC>::query_contract_fee_share_holding,
+            "get_contract_fee_share_holding",
+        )
+        .await
+    }
+
+    async fn get_contract_fee_share_holders(
+        &self,
+        request: Request<GetContractFeeShareHoldersRequest>,
+    ) -> Result<Response<GetContractFeeShareHoldersResponse>, Status> {
+        self.handle_blocking_query(
+            request,
+            Platform::<DefaultCoreRPC>::query_contract_fee_share_holders,
+            "get_contract_fee_share_holders",
+        )
+        .await
+    }
+
+    async fn get_contract_fee_share_offers(
+        &self,
+        request: Request<GetContractFeeShareOffersRequest>,
+    ) -> Result<Response<GetContractFeeShareOffersResponse>, Status> {
+        self.handle_blocking_query(
+            request,
+            Platform::<DefaultCoreRPC>::query_contract_fee_share_offers,
+            "get_contract_fee_share_offers",
         )
         .await
     }

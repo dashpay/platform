@@ -109,7 +109,7 @@ async fn pay_from_pool(
 async fn pay(
     wallet: &PlatformWallet,
     coordinator: &Arc<NetworkShieldedCoordinator>,
-) -> WalletResult<ResponseMetadata> {
+) -> WalletResult<WaitResult> {
     let keyset = fixtures::orchard_keys(&SEED, 0);
     wallet
         .pay_private_contact_request(
@@ -314,7 +314,7 @@ async fn should_coalesce_deferred_restorations_and_keep_a_restored_wallet_availa
 async fn buy_token(
     wallet: &PlatformWallet,
     coordinator: &Arc<NetworkShieldedCoordinator>,
-) -> WalletResult<ShieldedTokenPurchaseOutcome> {
+) -> WalletResult<Written<ShieldedTokenPurchaseOutcome>> {
     wallet
         .shielded_token_purchase_from_pool(
             coordinator,
@@ -696,6 +696,7 @@ async fn send_key_exchange_as(
             UnreachableProver,
         )
         .await
+        .map(|sent| sent.value)
 }
 
 /// Write a key exchange from `wallet`'s `account`, from an identity the

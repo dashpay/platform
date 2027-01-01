@@ -11,6 +11,7 @@
 import {
   inputValue,
   open,
+  output,
   press,
   renderApp,
   shownTestIds,
@@ -169,6 +170,36 @@ describe('the address screens', () => {
     expect(shownTestIds().has('fundPlatformAddresses-spv')).toBe(true);
     await open('resumeFundPlatformAddresses');
     expect(shownTestIds().has('resumeFundPlatformAddresses-spv')).toBe(true);
+  });
+
+  test('should fund typed destinations with the evidence of the wait, from the same fields as the plain funding', async () => {
+    const written = RESULTS.fundPlatformAddressesFromAssetLockToDestinationsWithWaitResult;
+    nativeModule.fundPlatformAddressesFromAssetLockToDestinationsWithWaitResult.mockResolvedValue(written);
+    await open('fundPlatformAddresses');
+    await type('fundPlatformAddresses-amountDuffs-input', '100000');
+    await type('fundPlatformAddressesFromAssetLockToDestinations-destination-input', '02'.concat('dd'.repeat(32)));
+
+    await press('fundPlatformAddressesFromAssetLockToDestinationsWithWaitResult-button');
+
+    expect(nativeCalls()).toStrictEqual({
+      fundPlatformAddressesFromAssetLockToDestinationsWithWaitResult: [
+        [
+          'm',
+          'w',
+          {
+            amountDuffs: '100000',
+            fundingAccountIndex: 0,
+            platformAccountIndex: 0,
+            destinations: [{ destination: '02'.concat('dd'.repeat(32)), credits: 'remainder' }],
+          },
+        ],
+      ],
+    });
+    expect(output('fundPlatformAddressesFromAssetLockToDestinationsWithWaitResult')).toStrictEqual({
+      call: 1,
+      ok: true,
+      value: written,
+    });
   });
 
   test('should offer a built top-up lock for resume', async () => {

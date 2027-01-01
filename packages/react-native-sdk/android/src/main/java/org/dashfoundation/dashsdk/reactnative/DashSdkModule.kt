@@ -329,6 +329,20 @@ class DashSdkModule(reactContext: ReactApplicationContext) :
         map(Results.identityBalance(balance))
     }
 
+    /** `PlatformWalletManager.receivedShieldedPayments(walletId, identityId)`. */
+    override fun receivedShieldedPayments(
+        managerId: String?,
+        walletId: String?,
+        identityId: String?,
+        promise: Promise,
+    ) = call(promise) {
+        val received = manager(managerId).receivedShieldedPayments(
+            walletIdBytes(walletId),
+            identityIdBytes(identityId, "identityId"),
+        )
+        map(Results.receivedPayments(received))
+    }
+
     /** `PlatformWalletManager.parseShieldedTipAmount(text)`. */
     override fun parseShieldedTipAmount(managerId: String?, text: String?, promise: Promise) = call(promise) {
         Marshal.decimal(manager(managerId).parseShieldedTipAmount(Marshal.present(text, "text")))
@@ -353,23 +367,52 @@ class DashSdkModule(reactContext: ReactApplicationContext) :
     }
 
     /** `PlatformWalletManager.sendShieldedTip(walletId, source, username, expectedRecipient, amount, memo, contactIdentityId)`. */
-    override fun sendShieldedTip(managerId: String?, args: ReadableMap?, promise: Promise) = call(promise) {
+    override fun sendShieldedTip(managerId: String?, args: ReadableMap?, promise: Promise) =
+        call(promise) { sendShieldedTip(managerId, args, wantWaitResult = false) }
+
+    /**
+     * [sendShieldedTip] with `PlatformWalletManager.sendShieldedTipWithWaitResult`: the `WalletWriteEvidenceResult`
+     * alone, as the plain form returns nothing.
+     */
+    override fun sendShieldedTipWithWaitResult(managerId: String?, args: ReadableMap?, promise: Promise) =
+        call(promise) { sendShieldedTip(managerId, args, wantWaitResult = true) }
+
+    private suspend fun ModuleCalls.sendShieldedTip(managerId: String?, args: ReadableMap?, wantWaitResult: Boolean): Any? {
         val manager = manager(managerId)
         val tip = Args.of(args, "args")
         val expected = tip.obj("expectedRecipient")
-        manager.sendShieldedTip(
-            walletId = tip.hex("walletId", ByteLength.WALLET_ID),
-            source = tipSource(tip.obj("source"), "args.source"),
-            username = tip.string("username"),
-            expectedRecipient = ShieldedTipRecipient(
-                identityId = expected.hex("identityId", ByteLength.IDENTITY_ID),
-                address = expected.hex("address", ByteLength.SHIELDED_ADDRESS),
-            ),
-            amount = tip.decimal("amount"),
-            memo = tip.optString("memo"),
-            contactIdentityId = tip.optHex("contactIdentityId", ByteLength.IDENTITY_ID),
+        val walletId = tip.hex("walletId", ByteLength.WALLET_ID)
+        val source = tipSource(tip.obj("source"), "args.source")
+        val username = tip.string("username")
+        val recipient = ShieldedTipRecipient(
+            identityId = expected.hex("identityId", ByteLength.IDENTITY_ID),
+            address = expected.hex("address", ByteLength.SHIELDED_ADDRESS),
         )
-        null
+        val amount = tip.decimal("amount")
+        val memo = tip.optString("memo")
+        val contact = tip.optHex("contactIdentityId", ByteLength.IDENTITY_ID)
+        if (!wantWaitResult) {
+            manager.sendShieldedTip(
+                walletId = walletId,
+                source = source,
+                username = username,
+                expectedRecipient = recipient,
+                amount = amount,
+                memo = memo,
+                contactIdentityId = contact,
+            )
+            return null
+        }
+        val evidence = manager.sendShieldedTipWithWaitResult(
+            walletId = walletId,
+            source = source,
+            username = username,
+            expectedRecipient = recipient,
+            amount = amount,
+            memo = memo,
+            contactIdentityId = contact,
+        )
+        return map(BatchMarshal.walletWriteEvidence(evidence))
     }
 
     /** `ShieldedTipSource`, from its tag and the field that tag carries. */
@@ -380,17 +423,42 @@ class DashSdkModule(reactContext: ReactApplicationContext) :
     }
 
     /** `PlatformWalletManager.shieldedTransfer(walletId, recipientRaw43, amount, account, memo)`. */
-    override fun shieldedTransfer(managerId: String?, args: ReadableMap?, promise: Promise) = call(promise) {
+    override fun shieldedTransfer(managerId: String?, args: ReadableMap?, promise: Promise) =
+        call(promise) { shieldedTransfer(managerId, args, wantWaitResult = false) }
+
+    /**
+     * [shieldedTransfer] with `PlatformWalletManager.shieldedTransferWithWaitResult` (without a plan): the
+     * `WalletWriteEvidenceResult` alone, as the plain form returns nothing.
+     */
+    override fun shieldedTransferWithWaitResult(managerId: String?, args: ReadableMap?, promise: Promise) =
+        call(promise) { shieldedTransfer(managerId, args, wantWaitResult = true) }
+
+    private suspend fun ModuleCalls.shieldedTransfer(managerId: String?, args: ReadableMap?, wantWaitResult: Boolean): Any? {
         val manager = manager(managerId)
         val transfer = Args.of(args, "args")
-        manager.shieldedTransfer(
-            walletId = transfer.hex("walletId", ByteLength.WALLET_ID),
-            recipientRaw43 = transfer.hex("recipient", ByteLength.SHIELDED_ADDRESS),
-            amount = transfer.decimal("amount"),
-            account = transfer.count("account"),
-            memo = transfer.optString("memo"),
+        val walletId = transfer.hex("walletId", ByteLength.WALLET_ID)
+        val recipient = transfer.hex("recipient", ByteLength.SHIELDED_ADDRESS)
+        val amount = transfer.decimal("amount")
+        val account = transfer.count("account")
+        val memo = transfer.optString("memo")
+        if (!wantWaitResult) {
+            manager.shieldedTransfer(
+                walletId = walletId,
+                recipientRaw43 = recipient,
+                amount = amount,
+                account = account,
+                memo = memo,
+            )
+            return null
+        }
+        val evidence = manager.shieldedTransferWithWaitResult(
+            walletId = walletId,
+            recipientRaw43 = recipient,
+            amount = amount,
+            account = account,
+            memo = memo,
         )
-        null
+        return map(BatchMarshal.walletWriteEvidence(evidence))
     }
 
     /** `PlatformWalletManager.shieldedShieldWithP2pqkh(walletId, amount, shieldedAccount, paymentAccount)`, with no fee limit. */
@@ -407,16 +475,36 @@ class DashSdkModule(reactContext: ReactApplicationContext) :
     }
 
     /** `PlatformWalletManager.shieldedShieldFromIdentity(walletId, identityId, amount, shieldedAccount)`. */
-    override fun shieldFromIdentity(managerId: String?, args: ReadableMap?, promise: Promise) = call(promise) {
+    override fun shieldFromIdentity(managerId: String?, args: ReadableMap?, promise: Promise) =
+        call(promise) { shieldFromIdentity(managerId, args, wantWaitResult = false) }
+
+    /** [shieldFromIdentity] with `PlatformWalletManager.shieldedShieldFromIdentityWithWaitResult`: `WalletWriteResult`. */
+    override fun shieldFromIdentityWithWaitResult(managerId: String?, args: ReadableMap?, promise: Promise) =
+        call(promise) { shieldFromIdentity(managerId, args, wantWaitResult = true) }
+
+    private suspend fun ModuleCalls.shieldFromIdentity(managerId: String?, args: ReadableMap?, wantWaitResult: Boolean): Any? {
         val manager = manager(managerId)
         val shield = Args.of(args, "args")
-        val balance = manager.shieldedShieldFromIdentity(
-            walletId = shield.hex("walletId", ByteLength.WALLET_ID),
-            identityId = shield.hex("identityId", ByteLength.IDENTITY_ID),
-            amount = shield.decimal("amount"),
-            shieldedAccount = shield.count("shieldedAccount"),
+        val walletId = shield.hex("walletId", ByteLength.WALLET_ID)
+        val identityId = shield.hex("identityId", ByteLength.IDENTITY_ID)
+        val amount = shield.decimal("amount")
+        val shieldedAccount = shield.count("shieldedAccount")
+        if (!wantWaitResult) {
+            val balance = manager.shieldedShieldFromIdentity(
+                walletId = walletId,
+                identityId = identityId,
+                amount = amount,
+                shieldedAccount = shieldedAccount,
+            )
+            return Marshal.decimal(balance)
+        }
+        val written = manager.shieldedShieldFromIdentityWithWaitResult(
+            walletId = walletId,
+            identityId = identityId,
+            amount = amount,
+            shieldedAccount = shieldedAccount,
         )
-        Marshal.decimal(balance)
+        return map(BatchMarshal.walletWriteResult(Marshal.decimal(written.value), written.evidence))
     }
 
     // ── DashPay sync ───────────────────────────────────────────────────
@@ -446,41 +534,140 @@ class DashSdkModule(reactContext: ReactApplicationContext) :
 
     // ── Contacts ───────────────────────────────────────────────────────
 
-    /** `dashpay.sendContactRequest(sender, recipient, signerHandle, mnemonicResolverHandle, accountLabel, autoAcceptProof)`. */
+    /** `dashpay.sendContactRequest(sender, recipient, intent, signerHandle, mnemonicResolverHandle, accountLabel, autoAcceptProof, shieldedAddress)`. */
     override fun sendContactRequest(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
-        call(promise) {
-            val entry = entry(managerId)
-            val dashpay = entry.wallet(walletIdBytes(walletId)).dashpay
-            val request = Args.of(args, "args")
-            dashpay.sendContactRequest(
-                senderIdentityId = request.hex("senderId", ByteLength.IDENTITY_ID),
-                recipientIdentityId = request.hex("recipientId", ByteLength.IDENTITY_ID),
+        call(promise) { sendContactRequest(managerId, walletId, args, wantWaitResult = false) }
+
+    /** [sendContactRequest] with `dashpay.sendContactRequestWithWaitResult`: `WalletWriteResult`. */
+    override fun sendContactRequestWithWaitResult(
+        managerId: String?,
+        walletId: String?,
+        args: ReadableMap?,
+        promise: Promise,
+    ) = call(promise) { sendContactRequest(managerId, walletId, args, wantWaitResult = true) }
+
+    private suspend fun ModuleCalls.sendContactRequest(
+        managerId: String?,
+        walletId: String?,
+        args: ReadableMap?,
+        wantWaitResult: Boolean,
+    ): Any? {
+        val entry = entry(managerId)
+        val dashpay = entry.wallet(walletIdBytes(walletId)).dashpay
+        val request = Args.of(args, "args")
+        val sender = request.hex("senderId", ByteLength.IDENTITY_ID)
+        val recipient = request.hex("recipientId", ByteLength.IDENTITY_ID)
+        val intent = DashPayMarshal.contactRequestIntent(request.string("intent"), "args.intent")
+        val accountLabel = request.optString("accountLabel")
+        val autoAcceptProof = request.optBytes("autoAcceptProof")
+        val shieldedAddress = DashPayMarshal.shieldedAddressChoice(
+            request.optString("shieldedAddress"),
+            "args.shieldedAddress",
+        )
+        if (!wantWaitResult) {
+            val sent = dashpay.sendContactRequest(
+                senderIdentityId = sender,
+                recipientIdentityId = recipient,
+                intent = intent,
                 signerHandle = entry.manager.signerHandle,
                 coreSignerHandle = entry.manager.mnemonicResolverHandle,
-                accountLabel = request.optString("accountLabel"),
-                autoAcceptProof = request.optBytes("autoAcceptProof"),
-            ).close()
-            null
+                accountLabel = accountLabel,
+                autoAcceptProof = autoAcceptProof,
+                shieldedAddress = shieldedAddress,
+            )
+            return takingPaidResult(sent, ::logFailure) {
+                map(DashPayMarshal.contactRequestResult(it.outcome, it.missingShieldedAddress))
+            }
         }
+        val written = dashpay.sendContactRequestWithWaitResult(
+            senderIdentityId = sender,
+            recipientIdentityId = recipient,
+            intent = intent,
+            signerHandle = entry.manager.signerHandle,
+            coreSignerHandle = entry.manager.mnemonicResolverHandle,
+            accountLabel = accountLabel,
+            autoAcceptProof = autoAcceptProof,
+            shieldedAddress = shieldedAddress,
+        )
+        return takingPaidResult(written.value, ::logFailure) {
+            map(
+                BatchMarshal.walletWriteResult(
+                    DashPayMarshal.contactRequestResult(it.outcome, it.missingShieldedAddress),
+                    written.evidence,
+                ),
+            )
+        }
+    }
 
-    /** `PlatformWalletManager.sendPrivateContactRequest(walletId, sender, recipient, accountLabel, autoAcceptProof, account)`. */
+    /** `PlatformWalletManager.sendPrivateContactRequest(walletId, sender, recipient, intent, accountLabel, autoAcceptProof, account, shieldedAddress)`. */
     override fun sendPrivateContactRequest(
         managerId: String?,
         walletId: String?,
         args: ReadableMap?,
         promise: Promise,
-    ) = call(promise) {
+    ) = call(promise) { sendPrivateContactRequest(managerId, walletId, args, wantWaitResult = false) }
+
+    /** [sendPrivateContactRequest] with `PlatformWalletManager.sendPrivateContactRequestWithWaitResult`: `WalletWriteResult`. */
+    override fun sendPrivateContactRequestWithWaitResult(
+        managerId: String?,
+        walletId: String?,
+        args: ReadableMap?,
+        promise: Promise,
+    ) = call(promise) { sendPrivateContactRequest(managerId, walletId, args, wantWaitResult = true) }
+
+    /** `sendPrivateContactRequest`, or its `...WithWaitResult` form. */
+    private suspend fun ModuleCalls.sendPrivateContactRequest(
+        managerId: String?,
+        walletId: String?,
+        args: ReadableMap?,
+        wantWaitResult: Boolean,
+    ): Any? {
         val manager = manager(managerId)
         val request = Args.of(args, "args")
-        manager.sendPrivateContactRequest(
-            walletId = walletIdBytes(walletId),
-            senderIdentityId = request.hex("senderId", ByteLength.IDENTITY_ID),
-            recipientIdentityId = request.hex("recipientId", ByteLength.IDENTITY_ID),
-            accountLabel = request.optString("accountLabel"),
-            autoAcceptProof = request.optBytes("autoAcceptProof"),
-            account = request.count("account"),
-        ).close()
-        null
+        val wallet = walletIdBytes(walletId)
+        val sender = request.hex("senderId", ByteLength.IDENTITY_ID)
+        val recipient = request.hex("recipientId", ByteLength.IDENTITY_ID)
+        val intent = DashPayMarshal.contactRequestIntent(request.string("intent"), "args.intent")
+        val accountLabel = request.optString("accountLabel")
+        val autoAcceptProof = request.optBytes("autoAcceptProof")
+        val account = request.count("account")
+        val shieldedAddress = DashPayMarshal.shieldedAddressChoice(
+            request.optString("shieldedAddress"),
+            "args.shieldedAddress",
+        )
+        if (!wantWaitResult) {
+            val sent = manager.sendPrivateContactRequest(
+                walletId = wallet,
+                senderIdentityId = sender,
+                recipientIdentityId = recipient,
+                intent = intent,
+                accountLabel = accountLabel,
+                autoAcceptProof = autoAcceptProof,
+                account = account,
+                shieldedAddress = shieldedAddress,
+            )
+            return takingPaidResult(sent, ::logFailure) {
+                map(DashPayMarshal.contactRequestResult(it.outcome, it.missingShieldedAddress))
+            }
+        }
+        val written = manager.sendPrivateContactRequestWithWaitResult(
+            walletId = wallet,
+            senderIdentityId = sender,
+            recipientIdentityId = recipient,
+            intent = intent,
+            accountLabel = accountLabel,
+            autoAcceptProof = autoAcceptProof,
+            account = account,
+            shieldedAddress = shieldedAddress,
+        )
+        return takingPaidResult(written.value, ::logFailure) {
+            map(
+                BatchMarshal.walletWriteResult(
+                    DashPayMarshal.contactRequestResult(it.outcome, it.missingShieldedAddress),
+                    written.evidence,
+                ),
+            )
+        }
     }
 
     /** `dashpay.syncContactRequests()`. */
@@ -516,7 +703,7 @@ class DashSdkModule(reactContext: ReactApplicationContext) :
 
     /**
      * `dashpay.incomingContactRequest(ourIdentityId, senderId)`, then
-     * `PlatformWalletManager.acceptContactRequestReplyingInKind(walletId, request, account)`.
+     * `PlatformWalletManager.acceptContactRequestReplyingInKind(walletId, request, account, shieldedAddress)`.
      * When the wallet's local state holds no such request there is nothing
      * to accept: a `bridge` rejection, as KotlinExampleApp's accept returns
      * false for it.
@@ -527,11 +714,13 @@ class DashSdkModule(reactContext: ReactApplicationContext) :
         ourIdentityId: String?,
         senderIdentityId: String?,
         account: Double?,
+        shieldedAddress: String?,
         promise: Promise,
     ) = call(promise) {
         val entry = entry(managerId)
         val wallet = entry.wallet(walletIdBytes(walletId))
         val accountNumber = Marshal.count(account, "account")
+        val choice = DashPayMarshal.shieldedAddressChoice(shieldedAddress, "shieldedAddress")
         val request = wallet.dashpay.incomingContactRequest(
             identityIdBytes(ourIdentityId, "ourIdentityId"),
             identityIdBytes(senderIdentityId, "senderIdentityId"),
@@ -540,9 +729,11 @@ class DashSdkModule(reactContext: ReactApplicationContext) :
                 "sync contact requests first",
         )
         request.use {
-            entry.manager.acceptContactRequestReplyingInKind(wallet.walletId, it, accountNumber).close()
+            val accepted = entry.manager.acceptContactRequestReplyingInKind(wallet.walletId, it, accountNumber, choice)
+            takingPaidResult(accepted, ::logFailure) { result ->
+                map(DashPayMarshal.acceptedContactRequest(result.missingShieldedAddress))
+            }
         }
-        null
     }
 
     /** `dashpay.reservePaymentAddress(fromIdentityId, toContactIdentityId, mnemonicResolverHandle)`. */

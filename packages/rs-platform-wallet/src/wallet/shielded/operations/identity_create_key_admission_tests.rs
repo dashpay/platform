@@ -115,7 +115,7 @@ async fn create(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &Store,
     key: IdentityPublicKey,
-) -> WalletResult<(Identifier, Identity)> {
+) -> WalletResult<Written<(Identifier, Identity)>> {
     let in_creation = IdentityPublicKeyInCreation::from(&key);
     create_with_pairs(sdk, store, vec![(key, in_creation)]).await
 }
@@ -124,7 +124,7 @@ async fn create_with_pairs(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &Store,
     public_keys: Vec<(IdentityPublicKey, IdentityPublicKeyInCreation)>,
-) -> WalletResult<(Identifier, Identity)> {
+) -> WalletResult<Written<(Identifier, Identity)>> {
     create_with_fallback(sdk, store, public_keys, PlatformAddress::P2pqkh([0x11; 32])).await
 }
 
@@ -133,7 +133,7 @@ async fn create_with_fallback(
     store: &Store,
     public_keys: Vec<(IdentityPublicKey, IdentityPublicKeyInCreation)>,
     fallback: PlatformAddress,
-) -> WalletResult<(Identifier, Identity)> {
+) -> WalletResult<Written<(Identifier, Identity)>> {
     let keys = fixtures::orchard_keys(&[0x42; 32], 0);
     identity_create_from_shielded_pool(
         sdk,
@@ -174,7 +174,9 @@ async fn should_refuse_a_create_whose_keys_the_network_refuses_before_anything_i
     let refused = create(
         &sdk,
         &store,
-        master_key(KeyType::ECDSA_SECP256K1, vec![0x02; 33]),
+        // A classical master key the latest protocol version refuses. (It still takes an
+        // ECDSA_SECP256K1 one.)
+        master_key(KeyType::ECDSA_HASH160, vec![0x02; 20]),
     )
     .await
     .unwrap_err();

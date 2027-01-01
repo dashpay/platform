@@ -17,7 +17,9 @@ use key_wallet::{AddressInfo, Network, PlatformP2PKHAddress, Utxo, WalletCoreBal
 
 use crate::changeset::dashpay_backfill::DashPayBackfillRecord;
 use crate::changeset::identity_scan_state::IdentityScanStateEntry;
-use crate::changeset::wallet_accounting::{apply_wallet_accounting, has_missing_accounting_inputs};
+use crate::changeset::wallet_accounting::{
+    apply_wallet_accounting, has_missing_accounting_inputs, record_accounting, WalletAccounting,
+};
 use crate::wallet::platform_addresses::P2pqkhAddressEntry;
 use crate::wallet::platform_wallet::WalletId;
 
@@ -74,6 +76,12 @@ pub struct CoreChangeSet {
     /// (one record per matched account, contact-watch-only slices filtered out).
     #[cfg_attr(feature = "serde", serde(default))]
     pub account_records: Vec<TransactionRecord>,
+
+    /// The transactions of [`Self::records`] that spend a coin of the wallet their record does not
+    /// name. The amount of such a record is wrong, and [`Self::accounting`] leaves it out. On merge
+    /// the newest record of a transaction decides.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub records_lacking_inputs: BTreeSet<Txid>,
 
     /// UTXOs to remove — outpoints that records in this batch spent.
     pub spent_utxos: Vec<Utxo>,
@@ -450,6 +458,18 @@ fn context_rank(context: &key_wallet::transaction_checking::TransactionContext) 
     }
 }
 
+impl CoreChangeSet {
+    /// The wallet-level accounting of [`Self::records`], for a store that keeps it per wallet. A
+    /// record that cannot account for its transaction has no row, and the store keeps the one it
+    /// has.
+    pub fn accounting(&self) -> impl Iterator<Item = WalletAccounting> + '_ {
+        self.records
+            .iter()
+            .filter(|record| !self.records_lacking_inputs.contains(&record.txid))
+            .filter_map(record_accounting)
+    }
+}
+
 impl Merge for CoreChangeSet {
     fn merge(&mut self, other: Self) {
         // A later record reinstates a swept transaction. Remove its sweep because backends
@@ -493,6 +513,11 @@ impl Merge for CoreChangeSet {
             self.sweeps.retain(|batch| !batch.txids.is_empty());
         }
 
+        for record in &other.records {
+            self.records_lacking_inputs.remove(&record.txid);
+        }
+        self.records_lacking_inputs
+            .extend(other.records_lacking_inputs);
         coalesce_newest_wins(&mut self.records, other.records, |r| r.txid);
         coalesce_newest_wins(&mut self.account_records, other.account_records, |r| {
             (r.txid, r.account_type)
@@ -591,6 +616,7 @@ impl Merge for CoreChangeSet {
     fn is_empty(&self) -> bool {
         self.records.is_empty()
             && self.account_records.is_empty()
+            && self.records_lacking_inputs.is_empty()
             && self.sweeps.is_empty()
             && self.spent_utxos.is_empty()
             && self.new_utxos.is_empty()
@@ -1824,7 +1850,10 @@ pub struct PlatformWalletChangeSet {
     pub dpns_name_states: Option<DpnsNameStateChangeSet>,
     /// Platform token balance / watch changes.
     pub token_balances: Option<TokenBalanceChangeSet>,
-    /// DashPay profile overlays keyed by identity ID.
+    /// DashPay profile overlays keyed by identity ID: the profile the wallet keeps for the
+    /// identity now, `None` when it keeps none any more. Emitted with every change of the profile
+    /// (`ManagedIdentity::set_dashpay_profile`). It is what tells a removed profile from one that
+    /// was never read: [`IdentityEntry::dashpay_profile`] is `None` for both.
     pub dashpay_profiles: Option<BTreeMap<Identifier, Option<DashPayProfile>>>,
     /// DashPay payment history overlays keyed by identity ID.
     pub dashpay_payments_overlay: Option<BTreeMap<Identifier, BTreeMap<String, PaymentEntry>>>,

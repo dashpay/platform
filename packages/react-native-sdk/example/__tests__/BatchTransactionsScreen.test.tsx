@@ -30,7 +30,7 @@ import {
   resetNativeModule,
 } from '../jest/nativeDashSdkMock';
 import {
-  BATCH_RESULT,
+  BATCH_OUTCOME,
   PENDING_BATCH,
   SETTLED_BATCH,
 } from '../jest/results/tokens';
@@ -196,7 +196,7 @@ test('should make no second native call while the first press of executeBatch is
           reject = rejectWith;
         }),
     )
-    .mockResolvedValueOnce(BATCH_RESULT);
+    .mockResolvedValueOnce(BATCH_OUTCOME);
   await composeTwoTransfers();
 
   await press('executeBatch-button');
@@ -223,7 +223,7 @@ test('should make no second native call while the first press of executeBatch is
 });
 
 test('should send the composed items to executeBatch as one list, and never sign them again once executed', async () => {
-  nativeModule.executeBatch.mockResolvedValue(BATCH_RESULT);
+  nativeModule.executeBatch.mockResolvedValue(BATCH_OUTCOME);
   expect(text('batch-mayStillExecute-status')).toBe('no batch sent yet');
   await composeTwoTransfers();
   expect(text('batch-items-row-1-title')).toBe('#1 tokenTransfer');
@@ -275,6 +275,56 @@ test('should send the composed items to executeBatch as one list, and never sign
   await press('batch-newBatch-button');
   expect(shownTestIds().has('batch-composer-section')).toBe(true);
   expect(text('batch-mayStillExecute-status')).toBe('no batch sent yet');
+});
+
+test.each([
+  [
+    { kind: 'unreadable', reason: '$.result.items: missing' },
+    '$.result.items: missing',
+  ],
+  [{ kind: 'notWritten' }, 'the call returned none'],
+])('should show a batch that went through without a readable outcome as sent, not as failed: %j', async (given, why) => {
+  nativeModule.executeBatch.mockResolvedValue(given);
+  nativeModule.listPendingBatches.mockResolvedValue([]);
+  await composeTwoTransfers();
+
+  await press('executeBatch-button');
+
+  expect(text('executeBatch-status')).toBe('ok');
+  expect(text('batch-result-unreadable')).toContain(why);
+  expect(text('batch-result-unreadable')).toContain(
+    'Platform did not refuse it',
+  );
+  expect(shownTestIds().has('batch-receipt')).toBe(false);
+
+  // No record came with it: the items stay locked, and nothing new is
+  // offered until the pending list was read.
+  expect(text('batch-mayStillExecute-status')).toBe('YES');
+  await press('executeBatch-button');
+  expect(nativeCalls().executeBatch).toHaveLength(1);
+
+  await press('listPendingBatches-button');
+  expect(shownTestIds().has('batch-newBatch-button')).toBe(true);
+  await press('executeBatch-button');
+  expect(nativeCalls().executeBatch).toHaveLength(1);
+});
+
+test.each([
+  ['an empty list', IDENTITY, []],
+  ['an unresolved record', IDENTITY, [PENDING_BATCH]],
+  ["another signer's list", 'ab'.repeat(32), []],
+])('should not say that a batch no record names can no longer execute after reading %s', async (_, signer, records) => {
+  nativeModule.executeBatch.mockResolvedValue({ kind: 'notWritten' });
+  nativeModule.listPendingBatches.mockResolvedValue(records);
+  await composeTwoTransfers();
+  await press('executeBatch-button');
+  expect(text('batch-mayStillExecute-status')).toBe('YES');
+
+  await type('batch-identityId-input', signer);
+  await press('listPendingBatches-button');
+
+  expect(nativeCalls().listPendingBatches).toStrictEqual([['m', 'w', signer]]);
+  expect(text('batch-mayStillExecute-status')).toBe('unknown');
 });
 
 test('should hold everything while a batch may still execute, until a resolution proves it settled', async () => {
@@ -351,7 +401,7 @@ test('should hold after a failure that is not a batch error until the pending ba
 
   await press('listPendingBatches-button');
 
-  expect(text('batch-mayStillExecute-status')).toBe('no');
+  expect(text('batch-mayStillExecute-status')).toBe('unknown');
   expect(shownTestIds().has('batch-newBatch-button')).toBe(true);
   // The items themselves are still not offered again.
   await press('executeBatch-button');
@@ -361,7 +411,7 @@ test('should hold after a failure that is not a batch error until the pending ba
 test('should leave the items to send again after a failure that signed nothing', async () => {
   nativeModule.executeBatch
     .mockRejectedValueOnce(batchRejection({ batchMayStillExecute: false }))
-    .mockResolvedValueOnce(BATCH_RESULT);
+    .mockResolvedValueOnce(BATCH_OUTCOME);
   await composeTwoTransfers();
 
   await press('executeBatch-button');
@@ -374,7 +424,7 @@ test('should leave the items to send again after a failure that signed nothing',
 });
 
 test('should send a JSON item exactly as typed, and remove an item from its row before sending', async () => {
-  nativeModule.executeBatch.mockResolvedValue(BATCH_RESULT);
+  nativeModule.executeBatch.mockResolvedValue(BATCH_OUTCOME);
   const json = {
     kind: 'tokenBurn',
     contractId: CONTRACT,
@@ -440,6 +490,38 @@ test('should write each kind with the fields its SDK item takes', () => {
     amount: '10',
     totalAgreedPrice: '900',
   });
+});
+
+test('should let other items be signed at once after a proved refusal, whatever the delivery says', () => {
+  const refusalOf = (batchMayStillExecute: boolean, intent: BatchIntent) =>
+    failedAttempt(
+      new DashSdkError({
+        domain: 'wallet',
+        code: 6,
+        consensusCode: 40105,
+        consensusKind: 'state',
+        delivery: 'maybeSent',
+        retryable: false,
+        batchIntent: intent,
+        batchMayStillExecute,
+        message: 'batch refused',
+      }),
+      0,
+    );
+  const proved = refusalOf(false, {
+    ...SETTLED_BATCH,
+    state: {
+      ...SETTLED_BATCH.state,
+      receipt: { ...SETTLED_BATCH.state.receipt, code: 40105 },
+    },
+  } as BatchIntent);
+  expect(proved).toMatchObject({ mayStillExecute: false, itemsSent: true });
+  expect(holds(proved, [], 0)).toBe(false);
+  // The refused items themselves are not offered again: a new batch is.
+  expect(refusal(proved, [], 0)).toContain('Start a new batch');
+
+  const unproved = refusalOf(true, PENDING_BATCH as BatchIntent);
+  expect(holds(unproved, [], 0)).toBe(true);
 });
 
 test('should offer a signed batch that was never sent again only when the SDK says so', () => {

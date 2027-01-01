@@ -111,6 +111,7 @@ json-schema-compatibility-validator = { path = '../rs-json-schema-compatibility-
 once_cell = "1.19.0"
 tracing = { version = "0.1.41" }
 grovedb-commitment-tree = { workspace = true, optional = true }
+orchard-prover = { path = "../rs-orchard-prover", optional = true }
 
 [dev-dependencies]
 # The JSON Schema validator protocol versions 1 to 14 checked schemas and documents with. No
@@ -402,6 +403,7 @@ token-reward-explanations = ["dep:chrono-tz"]
 shielded-client = [
   "state-transition-signing",
   "dep:grovedb-commitment-tree",
+  "dep:orchard-prover",
 ]
 factories = []
 client = ["factories", "state-transitions"]

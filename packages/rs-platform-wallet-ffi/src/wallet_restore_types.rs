@@ -361,7 +361,23 @@ pub struct IdentityRestoreEntryFFI {
     /// identity has no cached contact profiles.
     pub contact_profiles: *const ContactProfileRestoreEntryFFI,
     pub contact_profiles_count: usize,
+    /// The DashPay profile this identity publishes itself, from the row the
+    /// host stored for `IdentityEntryFFI::dashpay_profile_*`: every stored
+    /// field, so that the wallet knows the identity's own name and payment
+    /// addresses before the first DashPay sync, and offline. The row is one of
+    /// [`Self::contact_profiles`] with the identity's own id as `contact_id`;
+    /// Rust reads neither that nor `checked_at_ms` here (hosts pass 0).
+    /// Swift-owned for the callback window, like the rows above.
+    ///
+    /// `null` when the host stored no profile. That does not say that none
+    /// exists: the profile may never have been read, and a host keeps no row
+    /// for one known to be absent. The wallet then holds no profile until a
+    /// sync reads it.
+    pub dashpay_profile: *const ContactProfileRestoreEntryFFI,
 }
+
+// Hosts allocate arrays of this struct, so its size is part of the contract.
+const _: [u8; 176] = [0u8; std::mem::size_of::<IdentityRestoreEntryFFI>()];
 
 /// One DashPay payment-history row to rehydrate into
 /// the managed identity's payments map (keyed by `txid`) at load.
@@ -614,8 +630,9 @@ pub struct ProviderSpecialTxRestoreEntryFFI {
     pub first_seen: u64,
 }
 
-/// One outgoing transaction the host still holds as unconfirmed,
-/// replayed at load so its spend effect survives a restart.
+/// One transaction the host still holds as unconfirmed. The load replays
+/// those of `unconfirmed_outgoing_tx_records`, so that their spend effect
+/// survives a restart.
 #[repr(C)]
 pub struct UnconfirmedOutgoingTxRecordFFI {
     /// Wire-order txid of the row this record came from.
@@ -633,8 +650,27 @@ pub struct UnconfirmedOutgoingTxRecordFFI {
     pub tx_bytes_len: usize,
     /// Host's `firstSeen` for the row, in seconds. The load path
     /// replays in ascending order so a parent send is applied before a
-    /// child that spends its change.
+    /// child that spends its change. With the rows of its coins
+    /// (`unconfirmed_input_coins`), it also gives up a send that is past
+    /// its age limit and never got an InstantSend lock.
     pub first_seen: u64,
+}
+
+/// The spender that the host's store links to one coin of the wallet, for a
+/// coin that an unconfirmed transaction spends. Hosts copy the rows as they
+/// are; the load decides what they mean for the transaction. A coin with no
+/// linked spender has no entry, whatever winner a sweep recorded for it.
+#[repr(C)]
+pub struct UnconfirmedInputCoinFFI {
+    /// Raw txid bytes followed by a little-endian vout.
+    pub outpoint: [u8; 36],
+    /// Wire-order txid of the transaction linked as the coin's spender.
+    pub spending_txid: [u8; 32],
+    /// The store's context for that spender, in the
+    /// `TransactionRecordFFI.context` encoding.
+    pub spender_context: u32,
+    /// The store's block height for that spender; `0` when it has none.
+    pub spender_block_height: u32,
 }
 
 /// Per-wallet entry returned by `on_load_wallet_list_fn`.
@@ -769,6 +805,20 @@ pub struct WalletRestoreEntryFFI {
     /// so no existing offset moves.
     pub dashpay_backfill_covered: *const crate::core_wallet_types::DashPayBackfillCoveredContactFFI,
     pub dashpay_backfill_covered_count: usize,
+    /// The wallet's other unconfirmed transactions whose bytes the host has,
+    /// in any order: received ones, sends no unspent coin names any more and
+    /// the funding transactions of asset locks. They are never replayed. The
+    /// load reads them to find those that can never confirm.
+    /// Same ownership as `unconfirmed_outgoing_tx_records`; `null` / `0` when
+    /// there are none.
+    pub unconfirmed_related_tx_records: *const UnconfirmedOutgoingTxRecordFFI,
+    pub unconfirmed_related_tx_records_count: usize,
+    /// The host's rows for the wallet's coins that the transactions of the two
+    /// arrays spend. A transaction whose coin a final transaction has is not
+    /// replayed, and the coins it created are not loaded. With `null` / `0`
+    /// every offered send is replayed and every coin loaded.
+    pub unconfirmed_input_coins: *const UnconfirmedInputCoinFFI,
+    pub unconfirmed_input_coins_count: usize,
 }
 
 /// Every field named explicitly so that adding a field to this ABI struct
@@ -814,6 +864,10 @@ impl Default for WalletRestoreEntryFFI {
             dashpay_backfill_rewound_from: 0,
             dashpay_backfill_covered: std::ptr::null(),
             dashpay_backfill_covered_count: 0,
+            unconfirmed_related_tx_records: std::ptr::null(),
+            unconfirmed_related_tx_records_count: 0,
+            unconfirmed_input_coins: std::ptr::null(),
+            unconfirmed_input_coins_count: 0,
         }
     }
 }

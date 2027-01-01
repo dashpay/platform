@@ -39,41 +39,41 @@ class ContractAndShieldedTokenIdentityFfiTest {
         NativeLoader.ensureLoaded()
         assertEquals(1, code { ContractModerationNative.feeClaimEligibility(1L, shortId) })
         assertEquals(1, code { ContractModerationNative.moderationOffer(1L, shortId) })
-        assertEquals(1, code { ContractModerationNative.feeClaim(1L, id, id, 256, 1L) })
-        assertEquals(1, code { ContractModerationNative.feeClaim(1L, id, id, 0, 0L) })
+        assertEquals(1, code { ContractModerationNative.feeClaim(1L, id, id, 256, 1L, null) })
+        assertEquals(1, code { ContractModerationNative.feeClaim(1L, id, id, 0, 0L, null) })
         assertEquals(
             1,
             code {
-                ContractModerationNative.userModerate(1L, id, id, id, -1, false, 0L, "", null, 1L)
+                ContractModerationNative.userModerate(1L, id, id, id, -1, false, 0L, "", null, 1L, null)
             },
         )
         assertEquals(
             1,
             code {
-                ContractModerationNative.userModerate(1L, id, id, id, 0, false, 0L, "", shortId, 1L)
+                ContractModerationNative.userModerate(1L, id, id, id, 0, false, 0L, "", shortId, 1L, null)
             },
         )
         assertEquals(
             1,
-            code { ContractModerationNative.documentDelete(1L, id, id, "post", shortId, "", null, 1L) },
+            code { ContractModerationNative.documentDelete(1L, id, id, "post", shortId, "", null, 1L, null) },
         )
         assertEquals(
             1,
-            code { ContractModerationNative.documentRestore(1L, id, shortId, "post", byteArrayOf(1), 1L) },
+            code { ContractModerationNative.documentRestore(1L, id, shortId, "post", byteArrayOf(1), 1L, null) },
         )
         assertEquals(
             1,
             code {
-                ContractModerationNative.documentChangeFields(1L, id, id, "post", id, "{\u0000}", "", null, 1L)
+                ContractModerationNative.documentChangeFields(1L, id, id, "post", id, "{\u0000}", "", null, 1L, null)
             },
         )
         assertEquals(
             1,
             code {
-                ContractModerationNative.documentProposeSettledDeletion(1L, id, id, "post", id, "", null, 0L)
+                ContractModerationNative.documentProposeSettledDeletion(1L, id, id, "post", id, "", null, 0L, null)
             },
         )
-        assertEquals(1, code { ContractModerationNative.teamActionApprove(1L, id, id, shortId, 1L) })
+        assertEquals(1, code { ContractModerationNative.teamActionApprove(1L, id, id, shortId, 1L, null) })
     }
 
     @Test
@@ -95,31 +95,36 @@ class ContractAndShieldedTokenIdentityFfiTest {
         assertEquals(
             1,
             code {
-                ShieldedTokenIdentityNative.transferFromIdentity(1L, id, 1L, -1, id, id, 0, recipient, 1L, 1L)
+                ShieldedTokenIdentityNative.transferFromIdentityV2(1L, id, 1L, -1, id, id, 0, recipient, 1L, 1L, false)
             },
         )
         assertEquals(
             1,
             code {
-                ShieldedTokenIdentityNative.unshieldFromIdentity(1L, id, 1L, 0, id, id, 65_536, id, 1L, 1L)
+                ShieldedTokenIdentityNative.unshieldFromIdentityV2(1L, id, 1L, 0, id, id, 65_536, id, 1L, 1L, false)
             },
         )
         assertEquals(
             1,
-            code { ShieldedTokenIdentityNative.burnFromPoolFromIdentity(1L, id, 1L, 0, shortId, id, 0, 1L, 1L) },
+            code { ShieldedTokenIdentityNative.burnFromPoolFromIdentityV2(1L, id, 1L, 0, shortId, id, 0, 1L, 1L, false) },
         )
         assertEquals(
             1,
-            code { ShieldedTokenIdentityNative.shieldFromIdentity(1L, id, 0, id, id, 0, 1L, 0L) },
+            code { ShieldedTokenIdentityNative.shieldFromIdentityV2(1L, id, 0, id, id, 0, 1L, 0L, null) },
+        )
+        // An evidence slot that is not one element is refused before anything is signed.
+        assertEquals(
+            1,
+            code { ShieldedTokenIdentityNative.shieldFromIdentityV2(1L, id, 0, id, id, 0, 1L, 1L, arrayOfNulls(2)) },
         )
         assertEquals(
             1,
-            code { ShieldedTokenIdentityNative.purchaseToPoolFromIdentity(1L, id, -1, id, id, 0, 1L, 1L, 1L) },
+            code { ShieldedTokenIdentityNative.purchaseToPoolFromIdentityV2(1L, id, -1, id, id, 0, 1L, 1L, 1L, false) },
         )
         assertEquals(
             1,
             code {
-                ShieldedTokenIdentityNative.mintToPoolFromIdentity(1L, id, 0, id, id, 0, 1L, "a\u0000b", 1L)
+                ShieldedTokenIdentityNative.mintToPoolFromIdentityV2(1L, id, 0, id, id, 0, 1L, "a\u0000b", 1L, false)
             },
         )
     }
@@ -131,11 +136,11 @@ class ContractAndShieldedTokenIdentityFfiTest {
         val bridge = AssetLockBuiltBridge { }
         assertEquals(
             1,
-            code { FundingNative.shieldedFundFromAssetLock(1L, id, 0, 0L, recipient, null, 1L, bridge) },
+            code { FundingNative.shieldedFundFromAssetLockV2(1L, id, 0, 0L, recipient, null, 1L, bridge, false) },
         )
         assertEquals(
             1,
-            code { FundingNative.shieldedFundFromAssetLock(1L, id, -1, 1L, recipient, null, 1L, null) },
+            code { FundingNative.shieldedFundFromAssetLockV2(1L, id, -1, 1L, recipient, null, 1L, null, false) },
         )
     }
 }

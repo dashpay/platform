@@ -40,8 +40,10 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// proved: a failed result wait, a node's refusal or a consensus verdict
     /// (a stale address nonce included). It may have executed. Spends keep
     /// their notes reserved and the saved transition for the wallet to
-    /// resolve; a shield's activity row stays pending until the scan sees its
-    /// note. Do NOT auto-retry: a retry signs a second transition.
+    /// resolve. A shield is a pending operation of the wallet, which settles
+    /// by itself. Do NOT auto-retry: a retried spend signs a second
+    /// transition over other notes, and a retried shield is refused
+    /// (`errorPendingOperationInProgress`) until the first one is resolved.
     case errorShieldedSpendUnconfirmed = 18
     /// A shielded spend could not be built against a Platform-recorded anchor:
     /// the wallet's commitment tree isn't synced to a checkpoint Platform has
@@ -644,8 +646,8 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// 76), and the wallet's read proved the public one on Platform. The
     /// wallet recorded it as sent, and signed and paid for nothing: the two
     /// identities are linked on chain already, which a private request cannot
-    /// undo. Not retryable as it is: the same call, made again, sends a
-    /// private request as well, which is the user's choice.
+    /// undo. Not retryable as it is: a call with `ContactRequestIntent.again`
+    /// sends a private request as well, which is the user's choice.
     case errorPublicContactRequestAlreadyDelivered = 131
     /// A new identity registration or top-up was refused because earlier
     /// asset locks of the wallet for the same purpose are unfinished. Refused
@@ -653,6 +655,16 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// of the locks, or acknowledge them all and call again. The message is
     /// JSON (`outPoints`); the typed case decodes it.
     case errorUnfinishedAssetLocks = 132
+    /// A shielded transfer, or a payment into the pool for the recipient of
+    /// one, was refused before anything was selected, built or sent: an
+    /// earlier shielded transfer from this wallet is not settled. It is being
+    /// sent, or it may have been sent and its outcome is not known, or a saved
+    /// shielded spend of the wallet does not read. This call sent nothing.
+    /// The hold is the wallet's: it ends when a shielded sync sees the earlier
+    /// transfer executed or proves that it can never execute. Not
+    /// `errorShieldedSpendUnconfirmed` (18), which the earlier transfer
+    /// returned.
+    case errorShieldedTransferUnresolved = 133
 
     init(ffi: PlatformWalletFFIResultCode) {
         switch ffi {
@@ -898,6 +910,8 @@ public enum PlatformWalletResultCode: Int32, Sendable {
             self = .errorPublicContactRequestAlreadyDelivered
         case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_UNFINISHED_ASSET_LOCKS:
             self = .errorUnfinishedAssetLocks
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_SHIELDED_TRANSFER_UNRESOLVED:
+            self = .errorShieldedTransferUnresolved
         default:
             self = .errorUnknown
         }
@@ -978,27 +992,42 @@ public struct PlatformConsensusError: Equatable, Sendable {
     /// result.
     public let receipt: VerifiedTransactionReceipt?
 
+    /// The verified state of the refused transition's keys around the block
+    /// that refused it, when the SDK verified one beside `receipt`: what
+    /// those keys held at the block before the receipt's block (`before`)
+    /// and at that block (`after`). Read as rs-sdk-ffi wrote it
+    /// (`DashSDKError.refusal_state_around_block`), never decided here. The
+    /// pair shows what the block changed in those keys, the other
+    /// transitions of that block included; the cost of the refusal alone is
+    /// `receipt.gasUsed`. `nil` when the node sent no pair, which is an
+    /// ordinary answer, and for every platform-wallet result.
+    public let stateAroundBlock: RefusalStateAroundBlock?
+
     public init(
         code: UInt32,
         kind: Kind,
         documentActionNotPermitted: DocumentActionNotPermitted? = nil,
-        receipt: VerifiedTransactionReceipt? = nil
+        receipt: VerifiedTransactionReceipt? = nil,
+        stateAroundBlock: RefusalStateAroundBlock? = nil
     ) {
         self.documentActionNotPermitted = code == DocumentActionNotPermitted.consensusCode
             ? documentActionNotPermitted : nil
         self.code = code
         self.kind = kind
         self.receipt = receipt
+        self.stateAroundBlock = stateAroundBlock
     }
 
     private init(
         code: UInt32,
         kind: Kind,
         detail: UnsafePointer<CChar>?,
-        receipt: VerifiedTransactionReceipt? = nil
+        receipt: VerifiedTransactionReceipt? = nil,
+        stateAroundBlock: RefusalStateAroundBlock? = nil
     ) {
         self.init(code: code, kind: kind, documentActionNotPermitted: code == DocumentActionNotPermitted.consensusCode
-            ? DocumentActionNotPermitted(detail: detail) : nil, receipt: receipt)
+            ? DocumentActionNotPermitted(detail: detail) : nil, receipt: receipt,
+            stateAroundBlock: stateAroundBlock)
     }
 
     /// The rejection an FFI result carries, or `nil` when it carries none.
@@ -1009,8 +1038,9 @@ public struct PlatformConsensusError: Equatable, Sendable {
         self.init(code: ffi.consensus_code, kind: kind, detail: ffi.consensus_detail)
     }
 
-    /// The rejection an rs-sdk-ffi error carries, with the receipt of it
-    /// when the error carries one, or `nil` when it carries none.
+    /// The rejection an rs-sdk-ffi error carries, with the receipt of it and
+    /// the state around the receipt's block when the error carries them, or
+    /// `nil` when it carries none.
     init?(ffi: DashSDKError) {
         guard ffi.consensus_code != 0, let kind = Kind(ffi: ffi.consensus_kind) else {
             return nil
@@ -1019,7 +1049,9 @@ public struct PlatformConsensusError: Equatable, Sendable {
             code: ffi.consensus_code,
             kind: kind,
             detail: ffi.consensus_detail,
-            receipt: VerifiedTransactionReceipt(refusalReceipt: ffi.refusal_receipt))
+            receipt: VerifiedTransactionReceipt(refusalReceipt: ffi.refusal_receipt),
+            stateAroundBlock: RefusalStateAroundBlock(
+                refusalStateAroundBlock: ffi.refusal_state_around_block))
     }
 }
 
@@ -1309,8 +1341,9 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// earlier operation executed.
     case pendingOperationStore(String, payment: PlatformPaymentClass? = nil)
     /// A pending operation was not given up on (code 104): the wallet holds
-    /// no such open operation, it is not one that can be given up on, or
-    /// the possible execution was not acknowledged. Nothing was changed.
+    /// no such open operation, it is not one that can be given up on, the
+    /// possible execution was not acknowledged, or the wallet could not
+    /// write what giving up leaves in its state. The operation is as it was.
     case pendingOperationNotAbandoned(String, payment: PlatformPaymentClass? = nil)
     /// A new identity's keys carry the classical DashPay pair (an ENCRYPTION
     /// or a DECRYPTION secp256k1 key bound to DashPay's `contactRequest`
@@ -1483,8 +1516,8 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// recorded it as sent, and signed and paid for nothing: the two
     /// identities are linked on chain already, which a private request cannot
     /// undo. Say that the public request was delivered and let the user
-    /// choose whether to send a private one too; the same call, made again,
-    /// sends it.
+    /// choose whether to send a private one too, with
+    /// `ContactRequestIntent.again`.
     case publicContactRequestAlreadyDelivered(String, payment: PlatformPaymentClass? = nil)
     /// A new identity registration or top-up was refused because the asset
     /// locks at `outPoints` (`"<txid>:<vout>"`, the txid in display order, as
@@ -1727,6 +1760,15 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// as unable to execute, so do not send again because the refusal
     /// ended, only once that payment is known to have failed.
     case shieldedTipPending(String, payment: PlatformPaymentClass? = nil)
+    /// A shielded transfer, or a payment into the pool for the recipient of
+    /// one, was refused with nothing sent (code 133): an earlier shielded
+    /// transfer from this wallet is not settled. It is being sent, or it may
+    /// have been sent and its outcome is not known. The wallet holds itself
+    /// from the records it saved before sending, so keep no record of your
+    /// own. The hold ends when a shielded sync sees the earlier transfer
+    /// executed or proves that it can never execute. Unlike
+    /// `shieldedSpendUnconfirmed`, this call sent nothing.
+    case shieldedTransferUnresolved(String, payment: PlatformPaymentClass? = nil)
     /// A shielded tip started from a saved contact was refused because the
     /// username now belongs to another identity than the contact's: the name
     /// moved since the contact was saved. Nothing was sent. The user picks
@@ -1794,8 +1836,8 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// A shielded operation (shield from Platform addresses, unshield /
     /// transfer / withdrawal) may have reached a node and its result is not
     /// proved (a node's refusal or consensus verdict included). It may have
-    /// executed; spends keep their notes reserved, a shield stays pending
-    /// until the scan sees its note. Do NOT auto-retry.
+    /// executed; spends keep their notes reserved, and a shield is a pending
+    /// operation of the wallet, which settles by itself. Do NOT auto-retry.
     ///
     /// `consensus` is set when the only node the transition was sent to
     /// refused it: the reason to show. It is that node's word and not a
@@ -1987,8 +2029,10 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// wallet failed. Carries no retry classification: it wraps a wallet
     /// error rather than a store error.
     case persisterRestore(String, payment: PlatformPaymentClass? = nil)
-    /// An earlier identity-funded shield is unresolved. This request was not
-    /// built or broadcast; wait for shielded sync before starting another.
+    /// An earlier identity-funded shield is unresolved: of credits, one an older
+    /// build of the app sent (one this build sent is `pendingOperationInProgress`).
+    /// This request was not built or broadcast; wait for shielded sync before
+    /// starting another.
     case shieldedIdentityDebitPending(String, payment: PlatformPaymentClass? = nil)
     /// A durable recovery record is malformed or invalid; retain it for diagnosis.
     case shieldedRecoveryCorrupted(String, payment: PlatformPaymentClass? = nil)
@@ -2132,6 +2176,7 @@ public enum PlatformWalletError: LocalizedError, Equatable {
              .identityLookupFailed(_, let payment),
              .balanceHistoryInconsistentHeights(_, let payment),
              .shieldedTipPending(_, let payment),
+             .shieldedTransferUnresolved(_, let payment),
              .shieldedTipRecipientMismatch(_, let payment),
              .shieldedTipNameNotFound(_, let payment),
              .shieldedTipNoShieldedAddress(_, let payment),
@@ -2298,6 +2343,7 @@ public enum PlatformWalletError: LocalizedError, Equatable {
         case .identityLookupFailed: return .errorIdentityLookupFailed
         case .balanceHistoryInconsistentHeights: return .errorBalanceHistoryInconsistentHeights
         case .shieldedTipPending: return .errorShieldedTipPending
+        case .shieldedTransferUnresolved: return .errorShieldedTransferUnresolved
         case .shieldedTipRecipientMismatch: return .errorShieldedTipRecipientMismatch
         case .shieldedTipNameNotFound: return .errorShieldedTipNameNotFound
         case .shieldedTipNoShieldedAddress: return .errorShieldedTipNoShieldedAddress
@@ -2392,6 +2438,7 @@ public enum PlatformWalletError: LocalizedError, Equatable {
              .identityLookupFailed(let m, _),
              .balanceHistoryInconsistentHeights(let m, _),
              .shieldedTipPending(let m, _), .shieldedTipRecipientMismatch(let m, _),
+             .shieldedTransferUnresolved(let m, _),
              .shieldedTipNameNotFound(let m, _), .shieldedTipNoShieldedAddress(let m, _),
              .shieldedTipRecipientChanged(let m, _),
              .shieldedBalanceBusy(let m, _),
@@ -2785,6 +2832,8 @@ public enum PlatformWalletError: LocalizedError, Equatable {
             self = .balanceHistoryInconsistentHeights(detail, payment: payment)
         case .errorShieldedTipPending:
             self = .shieldedTipPending(detail, payment: payment)
+        case .errorShieldedTransferUnresolved:
+            self = .shieldedTransferUnresolved(detail, payment: payment)
         case .errorShieldedTipRecipientMismatch:
             self = .shieldedTipRecipientMismatch(detail, payment: payment)
         case .errorShieldedTipNameNotFound:

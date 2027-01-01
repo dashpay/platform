@@ -16,6 +16,8 @@
  * SDKs do, and their errors reach JavaScript as {@link DashSdkErrorInfo}.
  */
 
+import type { BatchStateBeforeBlock } from './tokens';
+
 /**
  * The networks this version supports. Which devnet a manager opens is said by
  * {@link OpenManagerOptions.devnet}; the calls that take a network for an
@@ -346,6 +348,92 @@ export type ShieldedIdentityBalance =
   | { kind: 'available'; account: number; credits: Credits };
 
 /**
+ * Whom an identity gave the address a payment was paid to. It names who was
+ * given the address, not who paid: anyone who has learned an address can pay it.
+ *
+ * - `other`: no contact request carried it, as the address the identity's
+ *   profile publishes: a tip.
+ * - `contact`: the identity gave it this contact.
+ * - `unknownContact`: the identity gave it a contact, which the wallet cannot
+ *   name: the requests the identity sent were not all read since the app
+ *   started, or a newer request took the place of the one that carried it.
+ */
+export type PaidShieldedAddress =
+  | { kind: 'other' }
+  | { kind: 'contact'; contactId: IdentityId }
+  | { kind: 'unknownContact' };
+
+/** One payment an identity received in its own shielded account. */
+export interface ReceivedShieldedPayment {
+  /** 32 bytes: one of the `noteCommitments` of its {@link ShieldedActivityEntry}. */
+  noteCommitment: Hex;
+  /** Whom the address it was paid to was given to. */
+  paidTo: PaidShieldedAddress;
+  credits: Credits;
+  /**
+   * The height the scan had reached when it found the payment. The payment is in
+   * that block or an earlier one: not the height it was made at.
+   */
+  seenAtHeight: UInt64String;
+  /**
+   * When the wallet first saw it, in milliseconds since the Unix epoch, or
+   * `null` when it does not know, as for what a restored wallet's first scan
+   * finds.
+   */
+  firstSeenMs: UInt64String | null;
+  /** Whether the scan saw it spent. */
+  isSpent: boolean;
+  /**
+   * Whether it cannot be spent on its own: a shielded transfer of it alone would
+   * cost at least what it holds.
+   */
+  needsOthersToSpend: boolean;
+}
+
+/** The result of {@link receivedShieldedPayments}. */
+export interface ReceivedShieldedPayments {
+  /**
+   * Whether the account was scanned or restored. Until it was, an empty list does
+   * not mean that nothing was received.
+   */
+  isEstablished: boolean;
+  /**
+   * Whether the seed proved in this session that the account is the identity's
+   * ({@link prepareShieldedIdentityAddress}). Until it did, only the payments to a
+   * known contact's address are listed.
+   */
+  isAccountProved: boolean;
+  /**
+   * Whether the wallet can name the contact of every payment it found to an
+   * address given to one. While it cannot, a contact may have paid more than the
+   * payments listed as theirs: the others are listed as `unknownContact`, and
+   * left out while the account is not proved. So do not say then that a contact
+   * paid nothing. `syncKeyExchangeContactRequests` reads the requests that can
+   * tell.
+   */
+  isEveryContactKnown: boolean;
+  /**
+   * The fee of a shielded transfer that spends one payment: what
+   * `needsOthersToSpend` compares with.
+   */
+  loneTransferFee: Credits;
+  /**
+   * What a shielded transfer of all the account can send now would deliver, its
+   * fee taken: `"0"` when the fee takes all of it, when pending spends hold the
+   * notes, and while the account is not proved.
+   *
+   * Priced, as `loneTransferFee` is, at the protocol version the SDK builds at.
+   * While the network is verified to run another one (a pinned SDK, or a network
+   * newer than this SDK), a transfer of it is refused with nothing sent.
+   */
+  movableCredits: Credits;
+  /** The listed payments to an address given to a contact that are not spent. */
+  unspentFromContacts: Credits;
+  /** The one found last in the note tree first. */
+  payments: ReceivedShieldedPayment[];
+}
+
+/**
  * One entry of a wallet's shielded activity: the record both SDKs keep of a
  * shielded operation (a shield, a payment sent or received, a tip, a private
  * contact request). The numbers are the ones Rust writes; this package does
@@ -405,6 +493,11 @@ export interface ShieldedActivityEntry {
    * then holds its bytes.
    */
   memoText: string | null;
+  /**
+   * The commitments of the notes the entry made that the wallet can see. A
+   * received payment's says which entry a {@link ReceivedShieldedPayment} is.
+   */
+  noteCommitments: Hex[];
 }
 
 /**
@@ -467,14 +560,122 @@ export interface ShieldFromIdentityArgs {
   amount: Credits;
 }
 
+/**
+ * Which contact request of DashPay's older types is wanted: the user's to say.
+ *
+ * - `first`: the first one to the contact. One already sent, of any type and from any
+ *   device with this wallet's phrase, is the answer, and nothing is published or paid.
+ * - `again`: another one, the repair for a contact whose payments do not arrive. It is
+ *   published or paid again: send it only on the user's explicit wish, and never as a
+ *   retry. It carries the same Core key as the one before it; only the shielded address in
+ *   it is new. One sent meanwhile, by another device or by a call whose answer was lost, is
+ *   the answer, and nothing is published or paid.
+ *
+ * Swift and Kotlin `ContactRequestIntent`.
+ */
+export type ContactRequestIntent = 'first' | 'again';
+
+/**
+ * How a send of one of DashPay's older contact requests ended.
+ *
+ * - `sent`: this call sent the request.
+ * - `alreadySent`: a request was sent before, which can be of another type. Nothing was
+ *   published or paid.
+ *
+ * Swift and Kotlin `ContactRequestOutcome`.
+ */
+export type ContactRequestOutcome = 'sent' | 'alreadySent';
+
+/**
+ * Why a contact request of DashPay's older types went out without the sender's
+ * shielded address ({@link MissingShieldedAddress}).
+ *
+ * - `networkDoesNotCarryIt`: the network's contact requests do not carry one yet.
+ * - `builtWithoutShielded`: the native library was built without shielded support.
+ * - `shieldedNotSetUp`: the wallet's shielded side was not set up when the request was
+ *   sent (`bindShielded`). Another request sent once it is can carry the address.
+ * - `identityNotProved`: the wallet could not prove that the identity is its own. Finding
+ *   the identity again helps where the wallet holds it at a wrong index, and then another
+ *   request carries the address.
+ * - `identityChanged`: the identity moved to another index in the wallet while the address was derived.
+ *   Another request carries it.
+ * - `noShieldedAccount`: the identity's index is past the ones that have a shielded account.
+ * - `notWanted`: the user chose not to give one ({@link ShieldedAddressChoice}).
+ *
+ * Swift and Kotlin `MissingShieldedAddress.Reason`.
+ */
+export type MissingShieldedAddressReason =
+  | 'networkDoesNotCarryIt'
+  | 'builtWithoutShielded'
+  | 'shieldedNotSetUp'
+  | 'identityNotProved'
+  | 'identityChanged'
+  | 'noShieldedAccount'
+  | 'notWanted';
+
+/**
+ * Whether a contact request of DashPay's older types, a reply included, gives the contact a
+ * shielded address of the sender to pay them at privately. For that one request: a contact
+ * can still pay an address that an earlier request gave them, or one on the sender's
+ * profile. A request through a key exchange always gives one, so its calls take no choice.
+ *
+ * - `give`: the request carries one wherever the wallet can. The default.
+ * - `leaveOut`: it carries none, and says so with the reason `notWanted`.
+ *
+ * Swift and Kotlin `ShieldedAddressChoice`.
+ */
+export type ShieldedAddressChoice = 'give' | 'leaveOut';
+
+/**
+ * Why a contact request of DashPay's older types, a reply included, went out without the
+ * sender's shielded address, so that the contact has none of theirs to pay them at
+ * privately. The request was sent all the same. One through a key exchange is never sent
+ * without the address. Swift and Kotlin `MissingShieldedAddress`.
+ */
+export interface MissingShieldedAddress {
+  reason: MissingShieldedAddressReason;
+  /**
+   * Whether there is nothing to tell the user: that is so for every request this wallet
+   * sends, on this network and with this library, or the user asked for it. Rust decides:
+   * do not derive it from `reason`.
+   */
+  isExpected: boolean;
+}
+
+/** What a send of one of DashPay's older contact requests came to. Kotlin `ContactRequestResult`. */
+export interface ContactRequestResult {
+  outcome: ContactRequestOutcome;
+  /**
+   * Why the request this call sent carries no shielded address of the sender. `null` where
+   * it carries one, and with `alreadySent`.
+   */
+  missingShieldedAddress: MissingShieldedAddress | null;
+}
+
+/**
+ * What an accept with a reply of DashPay's older types came to. The contact is the pair of
+ * ids the caller passed. Swift and Kotlin `AcceptedContactRequest`.
+ */
+export interface AcceptedContactRequest {
+  /**
+   * Why the reply this call sent carries no shielded address of the accepting identity.
+   * `null` where it carries one, and where the call sent no reply but found the one sent
+   * before.
+   */
+  missingShieldedAddress: MissingShieldedAddress | null;
+}
+
 /** Arguments of {@link sendContactRequest}. */
 export interface SendContactRequestArgs {
   senderId: IdentityId;
   recipientId: IdentityId;
+  intent: ContactRequestIntent;
   /** Encrypted by the SDK. */
   accountLabel?: string;
   /** From the recipient's auto-accept QR code. */
   autoAcceptProof?: Hex;
+  /** Whether the request gives the recipient a shielded address. Omitted: `give`. */
+  shieldedAddress?: ShieldedAddressChoice;
 }
 
 /** Arguments of {@link sendPrivateContactRequest}. */
@@ -519,6 +720,112 @@ export interface PrivateContactSyncReport {
 }
 
 /**
+ * What a {@link PendingOperation} does. Branch on `kind`, with a default: a
+ * later version can name kinds that are `unknown` here.
+ *
+ * `unknown` is a kind the SDK has no case for, by the number `tag` the wallet
+ * keeps it under. On both platforms that is an identity registration paid by an
+ * asset lock (3), and a kind a newer version of the wallet recorded.
+ *
+ * With `tag` 0 and the status `unreadable`, the wallet cannot read the record at
+ * all, on both platforms: see {@link PendingOperationStatus}.
+ */
+export type PendingOperationKind =
+  /** A top-up of `identityId` from Platform addresses. */
+  | { kind: 'identityTopUpFromAddresses'; identityId: IdentityId }
+  /** A withdrawal of the credits of `identityId` to a Core address. */
+  | { kind: 'identityCreditWithdrawal'; identityId: IdentityId }
+  /** A transfer of the credits of `identityId` to the identity `recipientId`. */
+  | { kind: 'identityCreditTransfer'; identityId: IdentityId; recipientId: IdentityId }
+  /** A transfer of the credits of `identityId` to Platform addresses. */
+  | { kind: 'identityCreditTransferToAddresses'; identityId: IdentityId }
+  /** A transfer from Platform addresses of the wallet to other ones. */
+  | { kind: 'platformAddressTransfer' }
+  /** A withdrawal from Platform addresses of the wallet to Core. */
+  | { kind: 'platformAddressWithdrawal' }
+  /** A shield from Platform addresses of the wallet. */
+  | { kind: 'shieldFromAddresses' }
+  /** A shield of the credits of `identityId`. */
+  | { kind: 'shieldFromIdentity'; identityId: IdentityId }
+  | { kind: 'unknown'; tag: number };
+
+/**
+ * Where a {@link PendingOperation} stands. Branch on `kind`, with a default.
+ * `unknown` is a status the Kotlin SDK has no case for, by its number `raw`;
+ * iOS never sends it.
+ */
+export type PendingOperationStatus =
+  /** Recorded, and nothing was sent: it is being signed now. */
+  | { kind: 'recorded' }
+  /** Sent, or possibly sent, and its outcome is not known yet. */
+  | { kind: 'dispatched' }
+  /** It executed, by `height`. */
+  | { kind: 'landed'; height: UInt64String }
+  /**
+   * It failed in a block, by `height`, with the error `code`, and paid for it.
+   * With a `code` of 0 the error is not known, and `height` can be that of a
+   * later block.
+   */
+  | { kind: 'failedPaid'; height: UInt64String; code: number }
+  /** It did not execute and never will. */
+  | { kind: 'cannotLand' }
+  /**
+   * Its inputs were used up by `height`, and the wallet could not tell whether
+   * this operation was the one that used them.
+   */
+  | { kind: 'unattributed'; height: UInt64String }
+  /** The user gave up on it. It may have executed, or may still execute. */
+  | { kind: 'abandoned' }
+  /**
+   * This version of the wallet cannot read the record, or where it stands. It
+   * does not look for the outcome. When the record cannot be read at all, its
+   * `kind` is `unknown` with `tag` 0, `createdAtUnixSeconds` is `"0"`,
+   * `lastAttemptAtUnixSeconds` is `null` and `rebroadcasts` is 0: these say
+   * nothing about when or whether it was sent. Given up, such a record is
+   * removed from the list.
+   */
+  | { kind: 'unreadable' }
+  | { kind: 'unknown'; raw: number };
+
+/**
+ * One operation the wallet sent, or possibly sent, without seeing its outcome,
+ * or one it closed lately. Every field is the wallet's own. Swift and Kotlin
+ * `PendingOperation`.
+ */
+export interface PendingOperation {
+  /**
+   * The operation's id, 16 bytes. The message of wallet codes 101 and 102
+   * names it.
+   */
+  id: Hex;
+  walletId: WalletId;
+  kind: PendingOperationKind;
+  status: PendingOperationStatus;
+  /**
+   * Whether it still holds what it reserved: while it does, the same operation
+   * and any spend from its inputs are refused.
+   */
+  isOpen: boolean;
+  /** Whether its outcome is written to the wallet's state. */
+  outcomeApplied: boolean;
+  /**
+   * Whether the wallet stopped sending it again. The wallet still looks for its
+   * outcome, and the operation still holds what it reserved.
+   */
+  isStalled: boolean;
+  /** Whether {@link abandonPendingOperation} takes it. */
+  canAbandon: boolean;
+  /** When it was recorded. */
+  createdAtUnixSeconds: UInt64String;
+  /** When it was last handed to the network; `null` if it never was. */
+  lastAttemptAtUnixSeconds: UInt64String | null;
+  /** When it was closed; `null` while it is open. */
+  closedAtUnixSeconds: UInt64String | null;
+  /** How many times it was sent again after the first send. */
+  rebroadcasts: number;
+}
+
+/**
  * An event of the native module `DashSdk`, delivered to {@link addListener}.
  * Every event names the manager it came from.
  *
@@ -536,13 +843,21 @@ export interface PrivateContactSyncReport {
  *   read starts only with {@link startDashPaySync}, or with
  *   {@link loadWallets} when it restores at least one stored wallet: before
  *   either, a {@link dashPaySyncNow} pass sends no event.
+ * - `pendingOperationResolved`: the wallet closed a pending operation, in any
+ *   wallet of the manager. Read `operation.status` for what that means: after
+ *   `abandoned` and `unattributed` it is still not known whether the payment
+ *   executed. A signal to read {@link pendingOperations} again, not a history: an
+ *   operation closed while no manager was open sends none, one the user gave up
+ *   on may send none, and of two closed in quick succession Android can deliver
+ *   the later one only.
  */
 export type DashSdkCoreEvent =
   | ({ type: 'shieldedBalance'; managerId: ManagerId } & ShieldedBalanceUpdate)
   | { type: 'shieldedSyncProgress'; managerId: ManagerId; scanned: UInt64String; blockHeight: UInt64String }
   | { type: 'shieldedTreeProgress'; managerId: ManagerId; committed: UInt64String; total: UInt64String }
   | { type: 'shieldedSyncCompleted'; managerId: ManagerId; syncUnixSeconds: UInt64String; walletCount: number }
-  | { type: 'dashPaySyncing'; managerId: ManagerId; syncing: boolean };
+  | { type: 'dashPaySyncing'; managerId: ManagerId; syncing: boolean }
+  | { type: 'pendingOperationResolved'; managerId: ManagerId; operation: PendingOperation };
 
 /**
  * The events of the area modules, by area. Empty here: an area whose native
@@ -643,6 +958,22 @@ export interface RefusalReceipt {
   gasUsed: string;
 }
 
+/**
+ * The verified state of a refused transition's keys around the block that
+ * refused it, as the SDK error carries it beside its `RefusalReceipt`:
+ * `before` is what those keys held at the block before the receipt's block,
+ * `after` what they held at the receipt's block, each one of the verified
+ * shapes of `BatchStateBeforeBlock` with its own block's `metadata`. The pair
+ * shows what the block changed in those keys, the other transitions of that
+ * block included; the cost of the refusal alone is the receipt's `gasUsed`.
+ * iOS `SDKError.refusalStateAroundBlock` (or a batch error's), Android
+ * `DashSdkError.refusalStateAroundBlock` (or a batch error's).
+ */
+export interface RefusalStateAroundBlock {
+  before: BatchStateBeforeBlock;
+  after: BatchStateBeforeBlock;
+}
+
 export type DocumentActionRefusal = 'FieldsNotGranted' | 'NotPermitted';
 
 /** The document permission refusal behind consensus code 40156. Both ids are lowercase hex. */
@@ -732,6 +1063,18 @@ export interface DashSdkErrorInfo {
    * `DashSdkError.refusalReceipt` is never missing.
    */
   refusalReceipt?: RefusalReceipt | null;
+  /**
+   * The verified state around the refusal's block, forwarded unchanged from
+   * the SDK error, `null` when it carries none. It comes only with
+   * `refusalReceipt`, and settles nothing either: an unconfirmed outcome
+   * (`sdk` code 11) stays unconfirmed, pair or not. A refused batch (a
+   * `wallet` error with `batchIntent`) carries its own beside its receipt.
+   * `null` when the node sent no pair, which is an ordinary answer. Optional
+   * here only so that an error object built without it still type-checks:
+   * read a missing value as `null`. `DashSdkError.refusalStateAroundBlock` is
+   * never missing.
+   */
+  refusalStateAroundBlock?: RefusalStateAroundBlock | null;
   message: string;
   /**
    * The signed batch a failed batch call names (`executeBatch`,
@@ -750,10 +1093,19 @@ export interface DashSdkErrorInfo {
    * error says: iOS `BatchError.mayStillExecute`, Android
    * `BatchException.mayStillExecute`. While it is `true`, the batch must
    * never be signed again, its items neither together nor one by one, until
-   * `resolvePendingBatch` proves what became of it. `null` for an error that
-   * is not a batch error; after a batch call such an error does not show
-   * that nothing was sent either (see `executeBatch`). Optional in this
-   * type for the same reason as `batchIntent`; `DashSdkError` always has it.
+   * `resolvePendingBatch` proves what became of it.
+   *
+   * `false` means that no attempt can be included any more: a proof settled
+   * the batch (also a refusal in a block, which charged for it), or nothing
+   * was sent. Never read it from `delivery`, which stays `maybeSent` for a
+   * batch refused in a block. A failed resolution is `true` even when the
+   * record in `batchIntent` looks settled. Rust gives the answer, so both
+   * platforms say the same.
+   *
+   * `null` for an error that is not a batch error; after a batch call such an
+   * error does not show that nothing was sent either (see `executeBatch`).
+   * Optional in this type for the same reason as `batchIntent`;
+   * `DashSdkError` always has it.
    */
   batchMayStillExecute?: boolean | null;
 }
@@ -847,17 +1199,16 @@ export interface BatchIntent {
   attempts: BatchAttempt[];
   state: BatchIntentState;
   /**
-   * The SDK's `BatchIntent.mayStillExecute`: the state is `unresolved` or one
-   * this SDK version does not know (and, on iOS, the batch is not
-   * `neverSent`).
+   * The SDK's `BatchIntent.mayStillExecute`, which Rust decides: while it is
+   * `true`, never sign the items again. Beside a failure it is the answer on
+   * that failure, so it can be `true` over a state that looks settled.
    */
   mayStillExecute: boolean;
   /**
-   * iOS: `BatchIntent.neverSent`, whether Rust established that no attempt
-   * ever left the wallet, so that the batch cannot execute. Android: `null`,
-   * as the Kotlin SDK's record has no such field.
+   * The SDK's `BatchIntent.neverSent`: whether Rust established that no
+   * attempt ever left the wallet, so that the batch cannot execute.
    */
-  neverSent: boolean | null;
+  neverSent: boolean;
   /** The wallet's record; `null` when the SDK read none. */
   wallet: BatchWalletRecord | null;
 }

@@ -83,8 +83,9 @@ describe('EventsFacade', () => {
     { type: 'checkpoint', blockHeight: 2n ** 53n + 2n },
   ];
 
+  before(() => init());
+
   beforeEach(async () => {
-    await init();
     const builder = wasmSDKPackage.WasmSdkBuilder.testnet();
     wasmSdk = await builder.build();
     client = EvoSDK.fromWasm(wasmSdk);

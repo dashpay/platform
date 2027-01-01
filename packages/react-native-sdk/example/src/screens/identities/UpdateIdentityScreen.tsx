@@ -20,6 +20,7 @@ import {
   prepareClassicalDashPayKeys,
   prepareKeyExchangeKeys,
   updateIdentity,
+  updateIdentityWithWaitResult,
 } from '@dashevo/react-native-sdk';
 import type { IdentityKey } from '@dashevo/react-native-sdk';
 import { Action } from '../../components/Action';
@@ -170,6 +171,20 @@ export function UpdateIdentityScreen({ params }: ScreenProps) {
           onChangeText={setDisableIds}
         />
       </Action>
+
+      <Action
+        call="updateIdentityWithWaitResult"
+        note="The same update with the fields above, returning the evidence of its wait (one step, identity_update). It is an update of its own: press one of the two."
+        run={() =>
+          identitiesStore.runUpdate(identityId, () =>
+            updateIdentityWithWaitResult(managerId, walletId, identityId, {
+              addPublicKeys: jsonArg(addKeys) as IdentityKey[],
+              ...(externalIds === '' ? {} : { externalKeyIds: numberListArg(externalIds) }),
+              disablePublicKeyIds: disableIds === '' ? [] : numberListArg(disableIds),
+            }),
+          )
+        }
+      />
     </>
   );
 }

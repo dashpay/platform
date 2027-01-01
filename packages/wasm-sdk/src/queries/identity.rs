@@ -434,7 +434,7 @@ impl WasmSdk {
 
         let data: JsValue = match identity {
             Some(identity) => IdentityWasm::from(identity).into(),
-            None => JsValue::NULL,
+            None => JsValue::UNDEFINED,
         };
 
         Ok(ProofMetadataResponseWasm::from_sdk_parts(
@@ -544,7 +544,7 @@ impl WasmSdk {
 
         let data: JsValue = match nonce_result {
             Some(fetcher) => BigInt::from(fetcher.0).into(),
-            None => JsValue::NULL,
+            None => JsValue::UNDEFINED,
         };
 
         Ok(ProofMetadataResponseWasm::from_sdk_parts(
@@ -603,7 +603,7 @@ impl WasmSdk {
 
         let data: JsValue = match nonce_result {
             Some(fetcher) => BigInt::from(fetcher.0).into(),
-            None => JsValue::NULL,
+            None => JsValue::UNDEFINED,
         };
 
         Ok(ProofMetadataResponseWasm::from_sdk_parts(
@@ -652,7 +652,7 @@ impl WasmSdk {
             let key: JsValue = IdentifierWasm::from(identifier).to_base58().into();
             let value = match balances_result.get(&identifier) {
                 Some(Some(balance)) => BigInt::from(*balance).into(),
-                _ => JsValue::NULL,
+                _ => JsValue::UNDEFINED,
             };
             results_map.set(&key, &value);
         }
@@ -862,7 +862,7 @@ impl WasmSdk {
 
         let data: JsValue = match balance_result {
             Some(balance) => BigInt::from(balance).into(),
-            None => JsValue::NULL,
+            None => JsValue::UNDEFINED,
         };
 
         Ok(ProofMetadataResponseWasm::from_sdk_parts(
@@ -901,7 +901,7 @@ impl WasmSdk {
             let key: JsValue = IdentifierWasm::from(identifier).to_base58().into();
             let value = match balances_result.get(&identifier) {
                 Some(Some(balance)) => BigInt::from(*balance).into(),
-                _ => JsValue::NULL,
+                _ => JsValue::UNDEFINED,
             };
             balances_map.set(&key, &value);
         }
@@ -936,7 +936,7 @@ impl WasmSdk {
             Some((balance, revision)) => {
                 IdentityBalanceAndRevisionWasm::new(balance, revision).into()
             }
-            None => JsValue::NULL,
+            None => JsValue::UNDEFINED,
         };
 
         Ok(ProofMetadataResponseWasm::from_sdk_parts(
@@ -969,7 +969,7 @@ impl WasmSdk {
 
         let data: JsValue = match result {
             Some(identity) => IdentityWasm::from(identity).into(),
-            None => JsValue::NULL,
+            None => JsValue::UNDEFINED,
         };
 
         Ok(ProofMetadataResponseWasm::from_sdk_parts(
@@ -1118,11 +1118,11 @@ impl WasmSdk {
     /// What is left of the budgets of several keys of one identity (protocol version 14).
     ///
     /// Every requested key id is in the returned map: a `bigint` for a key with a budget (`0n`
-    /// means the key can no longer sign), `null` for a key without a budget or a key that does
-    /// not exist.
+    /// means the key can no longer sign), `undefined` for a key without a budget or a key that
+    /// does not exist.
     #[wasm_bindgen(
         js_name = "getIdentityKeysRemainingBudgets",
-        unchecked_return_type = "Map<number, bigint | null>"
+        unchecked_return_type = "Map<number, bigint | undefined>"
     )]
     pub async fn get_identity_keys_remaining_budgets(
         &self,
@@ -1142,7 +1142,7 @@ impl WasmSdk {
     /// [`Self::get_identity_keys_remaining_budgets`] with the proof and the response metadata.
     #[wasm_bindgen(
         js_name = "getIdentityKeysRemainingBudgetsWithProofInfo",
-        unchecked_return_type = "ProofMetadataResponseTyped<Map<number, bigint | null>>"
+        unchecked_return_type = "ProofMetadataResponseTyped<Map<number, bigint | undefined>>"
     )]
     pub async fn get_identity_keys_remaining_budgets_with_proof_info(
         &self,
@@ -1206,7 +1206,7 @@ fn identity_keys_remaining_budgets_to_map(
     for key_id in key_ids {
         let value = match budgets.get(key_id) {
             Some(Some(remaining)) => JsValue::from(BigInt::from(*remaining)),
-            _ => JsValue::NULL,
+            _ => JsValue::UNDEFINED,
         };
         map.set(&JsValue::from(*key_id), &value);
     }

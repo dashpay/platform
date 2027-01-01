@@ -14,11 +14,14 @@ import React, { useMemo, useState } from 'react';
 import {
   contactPaymentSpendableBalance,
   dashPayPayments,
+  receivedShieldedPayments,
   refreshDashPayPayments,
   sendDashPayPayment,
   setContactInfo,
+  setContactInfoWithWaitResult,
 } from '@dashevo/react-native-sdk';
 import type {
+  ReceivedShieldedPayments,
   SendDashPayPaymentArgs,
   SetContactInfoArgs,
   StoredDashPayPayment,
@@ -32,11 +35,21 @@ import {
 } from '../../components/fields';
 import { optionalText, withoutOmitted } from '../../inputs';
 import type { ScreenProps } from '../../navigation/types';
+import { useScopedRead } from '../../scoped';
 import { useSession } from '../../session';
+import {
+  creditsToDash,
+  NEEDS_OTHERS_NOTE,
+  NOT_KNOWN_YET_NOTE,
+  paymentsOfContact,
+  spentText,
+} from '../shielded/receivedPayments';
 import { StartSpv } from '../sync/StartSpv';
+import { Flow } from '../wallet/parts';
 import { RotationSection, useContactCheck } from './RotationSection';
-import { Buttons } from './ContactRequestParts';
+import { Buttons, Message } from './ContactRequestParts';
 import { Rows } from './Rows';
+import { UnnamedPayments } from './UnnamedPayments';
 
 const DIRECTIONS = ['sent', 'received'];
 const STATUSES = ['pending', 'confirmed', 'failed'];
@@ -51,13 +64,38 @@ export function ContactDetailScreen({ params }: ScreenProps) {
     params.hidden === 'true' ? 'true' : 'false',
   );
 
-  const [payments, setPayments] = useState<StoredDashPayPayment[]>([]);
+  /** The contact info save's arguments, from the fields below. */
+  const contactInfoArgs = () =>
+    withoutOmitted<SetContactInfoArgs>({
+      identityId,
+      contactId,
+      alias: optionalText(alias),
+      note: optionalText(note),
+      hidden: hidden === 'true',
+    });
+
+  // Null until they were read
+  const [payments, setPayments] = useState<StoredDashPayPayment[] | null>(null);
   const withContact = useMemo(
     () =>
-      payments.filter(
+      (payments ?? []).filter(
         payment => payment.counterpartyIdentityId === contactId.toLowerCase(),
       ),
     [payments, contactId],
+  );
+
+  const [received, startRead] = useScopedRead<ReceivedShieldedPayments>(
+    `${managerId}\n${walletId}\n${identityId}`,
+  );
+  const readReceived = async () => {
+    const setReceived = startRead();
+    setReceived(
+      await receivedShieldedPayments(managerId, walletId, identityId),
+    );
+  };
+  const receivedPrivately = useMemo(
+    () => paymentsOfContact(received, contactId),
+    [received, contactId],
   );
 
   const pair = { managerId, walletId, identityId, contactId: contactId.trim() };
@@ -70,7 +108,7 @@ export function ContactDetailScreen({ params }: ScreenProps) {
     <>
       <Section
         title="Contact"
-        note="The contact this screen is about. The session's identityId is ours. Check asks the wallet how your latest request to them went: where it went through a key exchange, Private address follows below."
+        note="The contact this screen is about. The session's identityId is ours. The page asks the wallet how your latest request to them went, as it opens and whenever a sync ended: where it went through a key exchange, Private address follows below. Check asks once more."
       >
         <TextField
           testID="contact-contactId-input"
@@ -88,25 +126,13 @@ export function ContactDetailScreen({ params }: ScreenProps) {
         </Buttons>
       </Section>
 
-      <RotationSection pair={pair} isChecking={isChecking} />
+      <RotationSection pair={pair} />
 
       <Action
         call="setContactInfo"
         pays
         note="Uses managerId, walletId and identityId. Stored at once; published encrypted once the identity has two established contacts (DIP-15). Unhide: hidden false."
-        run={() =>
-          setContactInfo(
-            managerId,
-            walletId,
-            withoutOmitted<SetContactInfoArgs>({
-              identityId,
-              contactId,
-              alias: optionalText(alias),
-              note: optionalText(note),
-              hidden: hidden === 'true',
-            }),
-          )
-        }
+        run={() => setContactInfo(managerId, walletId, contactInfoArgs())}
       >
         <TextField
           testID="setContactInfo-alias-input"
@@ -129,9 +155,16 @@ export function ContactDetailScreen({ params }: ScreenProps) {
         />
       </Action>
 
+      <Action
+        call="setContactInfoWithWaitResult"
+        pays
+        note="The same save with the fields above, returning the outcome as value beside the evidence of its wait: one step, dashpay_contact_info_create or dashpay_contact_info_replace, when it published; no steps when it published nothing (deferredUntilTwoContacts, skippedWatchOnly), and there nothing was sent. Press one of the two. A maybeSent rejection may have published it. The edit is stored locally either way, so matching details do not prove it was published: sync and read the contact before deciding to save again."
+        run={() => setContactInfoWithWaitResult(managerId, walletId, contactInfoArgs())}
+      />
+
       <Section
         title="Payments"
-        note="The DashPay sync does not store payments: refresh after a send and before reading the history."
+        note="The wallet stores a payment when it records or changes one. Refresh when rows may be missing, then read the stored rows."
       />
 
       <Action
@@ -148,7 +181,7 @@ export function ContactDetailScreen({ params }: ScreenProps) {
       >
         <Rows
           testID="payments"
-          title="Payments with this contact"
+          title="Core payments with this contact"
           rows={withContact.map(payment => ({
             key: payment.txid,
             title: `${DIRECTIONS[payment.direction] ?? payment.direction} ${
@@ -156,9 +189,58 @@ export function ContactDetailScreen({ params }: ScreenProps) {
             } duffs, ${STATUSES[payment.status] ?? payment.status}`,
             detail: [payment.txid, payment.memo].filter(Boolean).join('\n'),
           }))}
-          empty="No payments with this contact."
+          empty={
+            payments === null ? null : 'No Core payments with this contact.'
+          }
         />
       </Action>
+
+      <Section
+        title="Private payments"
+        note="To the address this contact was given (receivedShieldedPayments, with managerId, walletId and identityId). That does not prove who paid. Those you sent are in the shielded activity only (Wallets > Shielded)."
+      >
+        <Flow
+          name="dashpay.detail.privatePayments.read"
+          title="Read"
+          run={readReceived}
+        />
+        <Rows
+          testID="dashpay.detail.privatePayments"
+          title="Received privately"
+          rows={receivedPrivately.map(payment => ({
+            key: payment.noteCommitment,
+            title: `received ${creditsToDash(payment.credits)}${spentText(
+              payment,
+            )}`,
+            detail: [
+              payment.firstSeenMs === null
+                ? 'Date not known'
+                : `Seen ${new Date(Number(payment.firstSeenMs)).toISOString()}`,
+              payment.needsOthersToSpend && !payment.isSpent
+                ? NEEDS_OTHERS_NOTE
+                : null,
+            ]
+              .filter(Boolean)
+              .join('\n'),
+          }))}
+          empty={
+            received?.isEstablished && received.isEveryContactKnown
+              ? 'No private payments to the address of this contact, as far as the shielded sync has read.'
+              : null
+          }
+        />
+        {received?.isEstablished === false ? (
+          <Message testID="dashpay.detail.privatePayments.note" tone="waiting">
+            {NOT_KNOWN_YET_NOTE}
+          </Message>
+        ) : null}
+        {received?.isEstablished && !received.isEveryContactKnown ? (
+          <UnnamedPayments
+            name="dashpay.detail.privatePayments"
+            onRead={readReceived}
+          />
+        ) : null}
+      </Section>
 
       <Action
         call="contactPaymentSpendableBalance"

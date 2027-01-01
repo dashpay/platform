@@ -11,6 +11,7 @@
 import {
   inputValue,
   open,
+  output,
   press,
   renderApp,
   shownTestIds,
@@ -195,6 +196,46 @@ describe('contract screens', () => {
       'domain',
     );
     expect(shownTestIds().has('document-type-properties-row-1')).toBe(true);
+  });
+
+  test('should create a private entry with its evidence from the same fields', async () => {
+    const written = {
+      value: { commitment: 'ab'.repeat(32), senderKeyId: 2 },
+      evidence: { kind: 'notWritten' },
+    };
+    nativeModule.createPrivateDocumentEntryWithWaitResult.mockResolvedValueOnce(
+      written,
+    );
+    await open('contracts-private-create');
+    await type('contracts-private-create-contractId-input', 'cc'.repeat(32));
+    await type('contracts-private-create-documentType-input', 'note');
+    await type('privateDocumentRecipientKeys-recipient-input', 'dd'.repeat(32));
+    await type('createPrivateDocumentEntry-recipientKey-input', '4');
+    await press('createPrivateDocumentEntryWithWaitResult-button');
+
+    expect(nativeCalls()).toStrictEqual({
+      createPrivateDocumentEntryWithWaitResult: [
+        [
+          'm',
+          'w',
+          {
+            contractId: 'cc'.repeat(32),
+            documentTypeName: 'note',
+            senderIdentityId: 'i',
+            recipientIdentityId: 'dd'.repeat(32),
+            recipientKeyId: 4,
+            auth: 'anonymous',
+            propertiesJson: '{}',
+          },
+        ],
+      ],
+    });
+    // A write whose evidence is missing still succeeded: its value is shown as it came.
+    expect(output('createPrivateDocumentEntryWithWaitResult')).toStrictEqual({
+      call: 1,
+      ok: true,
+      value: written,
+    });
   });
 
   test('should fetch a contract id typed as hex by its base58 form', async () => {
@@ -387,5 +428,68 @@ describe('contract screens', () => {
       'ownerIdentityId',
       'tokenSchemasJson',
     ]);
+  });
+
+  test('should tell a price of 0 from no price, and pass 0 on to a purchase', async () => {
+    await open('contracts-document-actions');
+    await type('contracts-document-actions-contractId-input', DPNS);
+    await type('contracts-document-actions-documentType-input', 'note');
+    await type('contracts-document-actions-documentId-input', 'dd'.repeat(32));
+    await type('contracts-document-actions-owner-input', 'ab'.repeat(32));
+
+    const lookUp = async (document: Record<string, unknown>) => {
+      nativeModule.fetchDocument.mockResolvedValue(JSON.stringify(document));
+      await press('fetchDocument-button');
+      return {
+        price: inputValue('setDocumentPrice-price-input'),
+        note: (output('fetchDocument') as { note?: string }).note,
+      };
+    };
+
+    const free = await lookUp({ $id: 'doc1', $price: 0 });
+    expect(free.price).toBe('0');
+    expect(free.note).toContain('the document is free');
+
+    nativeModule.purchaseDocument.mockResolvedValue('{}');
+    await press('purchaseDocument-button');
+    expect(nativeCalls().purchaseDocument).toStrictEqual([
+      [
+        'm',
+        'w',
+        {
+          contractId: base58ToHex(DPNS),
+          documentType: 'note',
+          documentId: 'dd'.repeat(32),
+          purchaserId: 'ab'.repeat(32),
+          price: '0',
+        },
+      ],
+    ]);
+
+    // A price looked up before never stays for a document that has none
+    const unpriced = await lookUp({ $id: 'doc1' });
+    expect(unpriced.price).toBe('');
+    expect(unpriced.note).toContain('Not for sale');
+
+    expect(await lookUp({ $id: 'doc1', $price: '18446744073709551615' })).toStrictEqual({
+      price: '18446744073709551615',
+      note: undefined,
+    });
+  });
+
+  test('should show an erase that submitted nothing with its value and evidence with no steps', async () => {
+    const written = {
+      value: { kind: 'notSubmitted', reason: 'notNewestOwner', owner: DPNS, before: null },
+      evidence: { kind: 'available', steps: [] },
+    };
+    nativeModule.eraseDocumentWithWaitResult.mockResolvedValue(written);
+    await open('contracts-document-actions');
+    await type('contracts-document-actions-contractId-input', DPNS);
+    await type('contracts-document-actions-documentType-input', 'note');
+    await type('contracts-document-actions-documentId-input', 'dd'.repeat(32));
+    await press('eraseDocumentWithWaitResult-button');
+
+    expect(output('eraseDocumentWithWaitResult')).toStrictEqual({ call: 1, ok: true, value: written });
+    expect(Object.keys(nativeCalls())).toStrictEqual(['eraseDocumentWithWaitResult']);
   });
 });

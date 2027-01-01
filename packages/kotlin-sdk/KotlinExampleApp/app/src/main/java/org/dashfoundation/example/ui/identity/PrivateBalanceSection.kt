@@ -12,7 +12,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -20,47 +19,43 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
-import org.dashfoundation.dashsdk.errors.DashSdkError
+import org.dashfoundation.dashsdk.Network
 import org.dashfoundation.dashsdk.wallet.PlatformWalletManager
 import org.dashfoundation.dashsdk.wallet.ShieldedIdentityBalance
 import org.dashfoundation.dashsdk.wallet.ShieldedSpendAmount
 import org.dashfoundation.dashsdk.wallet.ShieldedSpendKind
 import org.dashfoundation.dashsdk.wallet.ShieldedSpendPlan
 import org.dashfoundation.example.di.LocalAppContainer
+import org.dashfoundation.example.services.shielded.LegacyShieldedTransferHolds
 import org.dashfoundation.example.services.shielded.ShieldedTransferCoordinator
 import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.components.LabeledContent
 import org.dashfoundation.example.ui.dashpay.ShieldedIdentityBalanceRead
-import org.dashfoundation.example.ui.shielded.BUSY_READ_RETRY_MS
 import org.dashfoundation.example.ui.shielded.ReceivedPaymentsRead
+import org.dashfoundation.example.ui.shielded.rememberIdentityBalance
 import org.dashfoundation.example.ui.shielded.rememberReceivedPayments
-import org.dashfoundation.example.ui.wallet.SHIELDED_TRANSFER_NOT_STARTED
-import org.dashfoundation.example.ui.wallet.ShieldedTransferHold
+import org.dashfoundation.example.ui.wallet.ShieldedTransferHoldModel
+import org.dashfoundation.example.ui.wallet.ShieldedTransferHoldSection
+import org.dashfoundation.example.ui.wallet.ShieldedTransferHoldText
 import org.dashfoundation.example.ui.wallet.ShieldedTransferOutcome
-import org.dashfoundation.example.ui.wallet.ShieldedTransfersNotRead
 import org.dashfoundation.example.ui.wallet.formatCreditsExact
-import org.dashfoundation.example.ui.wallet.shieldedTransferPermitted
-import org.dashfoundation.example.util.DashAddress
+import org.dashfoundation.example.ui.wallet.rememberEarlierVersionHold
+import org.dashfoundation.example.ui.wallet.rememberShieldedTransferHold
+import org.dashfoundation.example.ui.wallet.shieldedTransferOffered
 import org.dashfoundation.example.util.hexToBytes
 import org.dashfoundation.example.util.toHex
 
 /** The wallet's ordinary shielded account, which the Send form spends from. */
 private const val ORDINARY_SHIELDED_ACCOUNT = 0
 
-/** What moves the private balance is called where a shielded transfer names its recipient. */
-internal const val OWN_SHIELDED_BALANCE = "this wallet's own shielded balance"
-
 /** A shielded transfer of all an identity's [account] can send to [ownAddress], as the user confirms it. */
 internal class PrivateBalanceMove(
     val account: Int,
     val ownAddress: ByteArray,
-    /** [ownAddress] as text, which a hold of this transfer names. */
-    val ownAddressText: String,
     val plan: ShieldedSpendPlan,
     balance: Long,
 ) {
@@ -86,7 +81,10 @@ internal fun IdentityPrivateBalance(identityIdHex: String, walletId: ByteArray, 
     val coordinator = container.shieldedTransferCoordinator
     val transfers by coordinator.states.collectAsStateWithLifecycle()
     // What the account can send changes with it
-    val transfer = transfers?.get(walletKeyHex)
+    val transfer = transfers[walletKeyHex]
+    // What holds the wallet after a transfer that may have been sent is the wallet's answer
+    val transferHold = rememberShieldedTransferHold(manager, walletId, transfer)
+    val earlierVersionHold = rememberEarlierVersionHold(walletId)
     var reads by remember { mutableIntStateOf(0) }
     var isPreparing by remember { mutableStateOf(false) }
     var error by remember(identityIdHex) { mutableStateOf<String?>(null) }
@@ -94,22 +92,7 @@ internal fun IdentityPrivateBalance(identityIdHex: String, walletId: ByteArray, 
     var isPlanning by remember { mutableStateOf(false) }
 
     val received = rememberReceivedPayments(manager, walletId, identityIdHex, syncPasses, reads, transfer)
-    val balance by produceState(
-        ShieldedIdentityBalanceRead(), manager, walletKeyHex, identityIdHex, syncPasses, reads, transfer,
-    ) {
-        while (true) {
-            try {
-                value = value.applySuccess(manager.shieldedIdentityBalance(walletId, identityId))
-                break
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                value = value.applyFailure(e)
-                if (e !is DashSdkError.PlatformWallet.ShieldedBalanceBusy) break
-                delay(BUSY_READ_RETRY_MS)
-            }
-        }
-    }
+    val balance = rememberIdentityBalance(manager, walletId, identityIdHex, syncPasses, reads, transfer)
 
     // The balance leaves out what an unsettled payment holds, as a move that may have been sent does
     val account = when (val known = balance.balance) {
@@ -141,9 +124,12 @@ internal fun IdentityPrivateBalance(identityIdHex: String, walletId: ByteArray, 
     PrivateBalanceTransfer(
         coordinator = coordinator,
         walletIdHex = walletKeyHex,
+        hold = transferHold,
+        network = manager.network,
+        earlier = earlierVersionHold,
         move = move,
         onClose = { move = null },
-        onNotStarted = { error = SHIELDED_TRANSFER_NOT_STARTED },
+        onNotStarted = { error = ShieldedTransferHoldText.NOT_STARTED },
         pay = { confirmed ->
             manager.shieldedTransfer(
                 walletId = walletId,
@@ -153,13 +139,13 @@ internal fun IdentityPrivateBalance(identityIdHex: String, walletId: ByteArray, 
                 plan = confirmed.plan,
             )
         },
-    ) { isMoving, isPermitted ->
+    ) { isMoving, isOffered ->
         PrivateBalanceSection(
             balance = balance,
             held = held,
             received = received,
             isMoving = isMoving,
-            canMove = isPermitted && !isPlanning,
+            canMove = isOffered && !isPlanning,
             isPreparing = isPreparing,
             error = error,
             onPrepare = {
@@ -173,15 +159,20 @@ internal fun IdentityPrivateBalance(identityIdHex: String, walletId: ByteArray, 
                 if (available != null) {
                     attempt({ isPlanning = it }) {
                         val own = manager.shieldedDefaultAddress(walletId, ORDINARY_SHIELDED_ACCOUNT)
-                        val ownText = own?.let { DashAddress.encodeOrchard(it, manager.network) }
-                        if (own == null || ownText == null) {
+                        if (own == null) {
                             error = "The wallet's shielded balance is not set up yet."
                             return@attempt
                         }
                         val plan = manager.shieldedPlanSpend(
                             walletId, ShieldedSpendKind.Transfer, ShieldedSpendAmount.SweepAll, available.account,
                         )
-                        move = PrivateBalanceMove(available.account, own, ownText, plan, available.credits)
+                        // Only of one moment do the balance and the plan say what stays
+                        if (manager.shieldedIdentityBalance(walletId, identityId) != available) {
+                            reads++
+                            error = "The balance changed while the move was planned. Try again."
+                            return@attempt
+                        }
+                        move = PrivateBalanceMove(available.account, own, plan, available.credits)
                     }
                 }
             },
@@ -192,28 +183,33 @@ internal fun IdentityPrivateBalance(identityIdHex: String, walletId: ByteArray, 
 /**
  * The shielded transfer of the wallet [walletIdHex], whichever form started it,
  * around [section], which learns whether one runs and whether another is
- * permitted. A planned [move] is confirmed here and then sent with [pay]. The call
- * and its outcome belong to [coordinator], as those of the Send form do: one that
- * may have been sent holds the wallet until the user releases it.
+ * offered. A planned [move] is confirmed here and then sent with [pay]. The call
+ * and its outcome belong to [coordinator], as those of the Send form do. One
+ * that may have been sent holds the wallet, which is the wallet's own answer
+ * ([hold], with [earlier] for the record of an earlier version of the app):
+ * it is shown here with its confirmed release.
  */
 @Composable
 internal fun PrivateBalanceTransfer(
     coordinator: ShieldedTransferCoordinator,
     walletIdHex: String,
+    hold: ShieldedTransferHoldModel?,
+    network: Network,
+    earlier: LegacyShieldedTransferHolds.Hold,
     move: PrivateBalanceMove?,
     onClose: () -> Unit,
     onNotStarted: () -> Unit,
     pay: suspend (PrivateBalanceMove) -> Unit,
-    section: @Composable (isMoving: Boolean, isPermitted: Boolean) -> Unit,
+    section: @Composable (isMoving: Boolean, isOffered: Boolean) -> Unit,
 ) {
     val transfers by coordinator.states.collectAsStateWithLifecycle()
-    val readFailure by coordinator.readFailure.collectAsStateWithLifecycle()
-    val transfer = transfers?.get(walletIdHex)
-    ShieldedTransferHold(transfer, onRelease = { coordinator.release(walletIdHex) })
-    ShieldedTransfersNotRead(readFailure, onRead = { coordinator.read() })
+    val transfer = transfers[walletIdHex]
+    // That one runs is said by the section itself. Why the hold could not be read is not said on
+    // an identity's page, which mostly has nothing to move: the wallet refuses a held move.
+    ShieldedTransferHoldSection(hold, network, earlier = earlier, tellsReadFailure = false)
     section(
         transfer is ShieldedTransferCoordinator.State.InFlight,
-        shieldedTransferPermitted(transfers, walletIdHex),
+        shieldedTransferOffered(transfer, hold, earlier),
     )
     move?.let { confirmed ->
         MovePrivateBalanceDialog(
@@ -221,15 +217,7 @@ internal fun PrivateBalanceTransfer(
             onDismiss = onClose,
             onConfirm = {
                 onClose()
-                val started = coordinator.start(
-                    walletIdHex,
-                    ShieldedTransferCoordinator.Transfer(
-                        name = OWN_SHIELDED_BALANCE,
-                        address = confirmed.ownAddressText,
-                        amount = confirmed.plan.amount,
-                        startedAtMillis = System.currentTimeMillis(),
-                    ),
-                ) { pay(confirmed) }
+                val started = coordinator.start(walletIdHex) { pay(confirmed) }
                 if (!started) onNotStarted()
             },
         )
@@ -252,6 +240,7 @@ internal fun PrivateBalanceSection(
 ) {
     FormSection(title = "Private balance") {
         LabeledContent("Private balance", balance.text, modifier = Modifier.testTag("identity.privateBalance"))
+        balance.busyText?.let { Note(it, "identity.privateBalance.busy") }
         if (held > 0) {
             LabeledContent(
                 "Private, held by an unsettled payment",
@@ -290,15 +279,14 @@ internal fun PrivateBalanceSection(
             payments.movableCredits > 0 -> OutlinedButton(
                 onClick = onMove,
                 // What a busy wallet left standing can be spent by now
-                enabled = canMove && !received.isBusy,
+                enabled = canMove && !received.isBusy && !balance.isBusy,
                 modifier = Modifier.fillMaxWidth().testTag("identity.privateBalance.move"),
             ) { Text("Move to the wallet's shielded balance") }
             // Nor does an older answer that a busy wallet left standing speak for what arrived since
-            received.isBusy -> Unit
+            received.isBusy || balance.isBusy -> Unit
             else -> Note(
-                "This cannot be moved: a private payment costs at least " +
-                    "${formatCreditsExact(payments.loneTransferFee)}, which takes all of it. It can be moved once " +
-                    "more has arrived.",
+                "This cannot be moved now: the fee would take all of it. A private payment costs at least " +
+                    "${formatCreditsExact(payments.loneTransferFee)}, and more when it is made of many small ones.",
                 "identity.privateBalance.belowFee",
             )
         }

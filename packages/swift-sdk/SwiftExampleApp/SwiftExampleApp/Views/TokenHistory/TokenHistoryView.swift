@@ -288,6 +288,10 @@ struct TokenHistoryView: View {
             loader.fail("Not connected to a network.")
             return
         }
+        if let contract = token.dataContract, contract.network != sdk.network {
+            loader.fail("The network changed. This token is on \(contract.network.displayName).")
+            return
+        }
         // `PersistentToken.id` is a SwiftData key, not the token id; the SDK
         // computes the token id from the contract id and the position.
         let tokenId: Data

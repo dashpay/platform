@@ -11,6 +11,11 @@ use super::{
 ///
 /// - Identity credit withdrawal `transform_into_action` 2 charges for resolving the
 ///   destination, including on refusal. Only a valid withdrawal pays for signing.
+/// - Address credit withdrawal `transform_into_action`, 2 rather than 1: a withdrawal that goes
+///   on pays for the quorum's threshold signature on its asset unlock transaction
+///   (`fee_version.processing.perform_network_threshold_signing`), as an identity withdrawal
+///   does. A shielded withdrawal pays the same number inside its flat fee
+///   (`compute_shielded_withdrawal_fee` 1, `DPP_METHOD_VERSIONS_V5`).
 /// - The processor and CheckTx event builder separate authorization from execution.
 ///   The identity, asset lock, address, added key and shielded bundle checks therefore
 ///   consume authorization from the same source for legacy and split transactions.
@@ -88,7 +93,14 @@ use super::{
 /// - the batch `advanced_structure`, 3 rather than 2: a batch paying a document action's token
 ///   cost out of the signer's balance in another contract's token is refused, with a fee, unless
 ///   its signing key could transfer that token: the key is `CRITICAL`, and the token lies
-///   inside its contract bounds.
+///   inside its contract bounds. Before it checks any document, it charges the batch for
+///   matching the texts of its creates, replaces and indexOnly deletes against the patterns of
+///   their document types (`DataContract::document_pattern_match_fee`), and refuses, with a
+///   fee and before it is matched, a document that would take the batch past
+///   `max_state_transition_pattern_match_fee`.
+///   It then charges the batch for the list elements the `contains` conditions of the rules
+///   judging its document actions may look through
+///   (`DocumentTypeV0Methods::property_constraint_list_reads`), before any is judged.
 /// - the batch `contract_moderation_gate`, `Some(1)` rather than `Some(0)`: a barred signer's
 ///   deletion on a document type with permissions carries the bar on.
 /// - the batch create structure validation, 3 rather than 2: a create on a document type with
@@ -135,6 +147,51 @@ use super::{
 /// - the private document create from shielded pool `transform_into_action`, 1 rather than 0:
 ///   an append to a private type that declares `creationRestrictionMode` 2 (nobody creates,
 ///   which a private type may declare from this protocol version) is refused without a fee.
+/// - fee shares: the contract create `basic_structure`, 4 rather than 3, and the
+///   contract update `basic_structure` 3 hold a contract's fee shares declaration
+///   (`config.feeShares`) to its pure-data rules (`ContractFeeShares::validate`), without a
+///   fee. The contract create `state`, 3 rather than 2, and the contract update `state`, 2
+///   rather than 1, refuse with a fee a declaration naming an identity that does not exist
+///   (`ContractFeeShareIdentityNotFoundError`, 41125): the create for every allocation, the
+///   update only when it adds the declaration. For a contract declaring no fee shares each
+///   does what the generation before it does.
+/// * **The claim of a fee share holding**: the contract fee claim `state` and
+///   `transform_into_action`, 1 rather than 0, pay the signer of a claim of the owner pot of a
+///   contract that declares fee shares what its own holding is owed, and nobody else: a signer
+///   without a holding is refused as not allowed (41113) and one owed nothing as having
+///   nothing to claim (41112), each with a fee. No amount is refused for its size: what was
+///   paid out and the index count the pot's whole life in 128 bits, and a sum that does not
+///   fit is corrupted state, an internal error. The once-per-epoch rule does not apply and
+///   the pot's last claim is neither read nor written. The moderators pot,
+///   and the owner pot of a contract without fee shares, are claimed as in generation 0, with
+///   the same reads billed.
+/// * **The transfer of fee shares**: the batch
+///   `share_transfer_transition_structure_validation` and
+///   `share_transfer_transition_state_validation`, `Some(0)` rather than `None`, judge a
+///   `share` item of a batch: its pure-data rules without a fee, and with a fee, while its
+///   action is built, that the contract declares fee shares, that the signer holds the shares,
+///   that the contract's lock has passed, that the release rule of the signer's original
+///   allocation frees them and that the recipient is an identity. It also reads the signer's
+///   offer of shares for sale, which the transfer lowers to the shares it leaves the signer
+///   with. A batch carrying a `share` item is refused as not active when it is decoded on
+///   every protocol version up to 15, so only a network at 16 or later reaches either.
+/// * **The sale of fee shares**: the batch
+///   `share_set_price_transition_structure_validation`,
+///   `share_set_price_transition_state_validation`,
+///   `share_purchase_transition_structure_validation` and
+///   `share_purchase_transition_state_validation`, `Some(0)` rather than `None`, judge the two
+///   other `share` items of a batch. `setPrice` offers some of the signer's shares for sale at
+///   a price in credits a share, or withdraws its offer: without a fee, 1 to
+///   `max_contract_fee_shares` shares at 1 credit or more each, costing as a whole no more
+///   credits than there are; with a fee, that the contract declares fee shares, that its lock
+///   has passed and that the signer's free shares cover the offer, and for a withdrawal only
+///   that there is an offer. `purchase` buys from another identity's offer: without a fee, 1
+///   to `max_contract_fee_shares` shares, not from the signer, for an agreed total between 1
+///   credit a share and the most credits there are; with a fee, that the seller has an offer,
+///   that it covers the shares, that they cost no more at the seller's price than the buyer
+///   agreed to, that the contract's lock has passed and that the seller's free shares cover
+///   them. Refused as not active with every other `share` item on protocol versions up to
+///   15.
 pub const DRIVE_ABCI_VALIDATION_VERSIONS_V12: DriveAbciValidationVersions =
     DriveAbciValidationVersions {
         process_state_transition: 1,
@@ -149,6 +206,12 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V12: DriveAbciValidationVersions =
                         .state_transitions
                         .identity_credit_withdrawal_state_transition
                 },
+            address_credit_withdrawal: DriveAbciStateTransitionValidationVersion {
+                transform_into_action: 2, // changed: a valid withdrawal pays for the quorum's signature
+                ..DRIVE_ABCI_VALIDATION_VERSIONS_V11
+                    .state_transitions
+                    .address_credit_withdrawal
+            },
             identity_create_state_transition: DriveAbciStateTransitionValidationVersion {
                 advanced_structure: Some(3),
                 transform_into_action: 1,
@@ -248,8 +311,16 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V12: DriveAbciValidationVersions =
                     .state_transitions
                     .masternode_vote_state_transition
             },
+            contract_create_state_transition: DriveAbciStateTransitionValidationVersion {
+                basic_structure: Some(4), // holds a fee shares declaration to its pure-data rules
+                state: 3,                 // every identity a fee shares declaration names exists
+                ..DRIVE_ABCI_VALIDATION_VERSIONS_V11
+                    .state_transitions
+                    .contract_create_state_transition
+            },
             contract_update_state_transition: DriveAbciStateTransitionValidationVersion {
-                basic_structure: Some(3), // the state validation checks the tokens an update adds
+                basic_structure: Some(3), // the state validation checks the tokens an update adds; holds a fee shares declaration to its pure-data rules
+                state: 2, // every identity the fee shares declaration an update adds names exists
                 ..DRIVE_ABCI_VALIDATION_VERSIONS_V11
                     .state_transitions
                     .contract_update_state_transition
@@ -269,7 +340,7 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V12: DriveAbciValidationVersions =
                 token_claim_to_pool_transition_structure_validation: 1, // bounds the signed amount of a version 1 claim
                 token_config_update_transition_structure_validation: 1, // a change follows the rule of a new token it touches
                 document_reference_validation: 2, // a reference reading `$actorId` reads the signer
-                advanced_structure: 3, // a cost in another contract's token is signed for like a transfer of it
+                advanced_structure: 3, // a cost in another contract's token is signed for like a transfer of it; a batch pays for matching its documents' texts against patterns, up to a limit, and for the list elements the rules judging its documents look through
                 transform_into_action: 3, // the per-document generation 1 on types with permissions and indexOnly types
                 contract_moderation_gate: Some(1), // a barred deletion on a permission type carries the bar
                 document_create_transition_structure_validation: 3, // the read-free create refusal
@@ -282,11 +353,24 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V12: DriveAbciValidationVersions =
                 document_update_price_transition_state_validation: 1, // permissions decide a price update
                 document_purchase_transition_state_validation: 1, // permissions decide a purchase
                 permission_reservation: Some(0), // check tx reserves the permission reads
+                share_transfer_transition_structure_validation: Some(0), // the pure-data rules of a transfer of fee shares
+                share_transfer_transition_state_validation: Some(0), // its state rules and the reads they make, the sender's offer among them
+                share_set_price_transition_structure_validation: Some(0), // the pure-data rules of an offer of fee shares for sale
+                share_set_price_transition_state_validation: Some(0), // its state rules and the reads they make
+                share_purchase_transition_structure_validation: Some(0), // the pure-data rules of a purchase of fee shares
+                share_purchase_transition_state_validation: Some(0), // its state rules and the reads they make
                 ..DRIVE_ABCI_VALIDATION_VERSIONS_V11
                     .state_transitions
                     .batch_state_transition
             },
             data_contract_reference_validation: 1, // shared role leaves and findBy index coverage
+            contract_fee_claim_state_transition: DriveAbciStateTransitionValidationVersion {
+                state: 1, // changed: the owner pot of a contract that declares fee shares pays the signer what its holding is owed
+                transform_into_action: 1, // changed: the same, for check tx
+                ..DRIVE_ABCI_VALIDATION_VERSIONS_V11
+                    .state_transitions
+                    .contract_fee_claim_state_transition
+            },
             ..DRIVE_ABCI_VALIDATION_VERSIONS_V11.state_transitions
         },
         validate_emergency_switches: Some(0),

@@ -410,6 +410,10 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// One read of [`Self::sync_private_contact_requests_v2`], the second of its call where the `first`
     /// is given, holding the wallet's key exchange reads for its whole run, as the key exchange sync
     /// does. A failed or dropped read releases them.
+    ///
+    /// Its one caller is the accept of a request through a key exchange, which is built with the
+    /// `shielded` feature alone.
+    #[cfg(feature = "shielded")]
     pub(crate) async fn read_private_contact_requests_v2<C>(
         &self,
         source: &dyn PrivateContactRequestV2Source,
@@ -445,7 +449,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     {
         let _reads = self.core.generation().lock_key_exchange_reads().await;
         #[cfg(feature = "shielded")]
-        let unsaved = self.holds_without_a_saved_spend().await?;
+        let unsaved = self.holds_without_a_saved_spend(false).await?;
         let exchanges = self
             .sync_key_exchanges_unlocked(exchange_source, crypto, pages_in_flight)
             .await;
@@ -557,9 +561,13 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     }
 
     /// The holds of requests whose payment is over and has no saved spend any more: it executed, or it
-    /// never will. Asked before a read, so that the read shows which.
+    /// never will. Asked before a read, so that the read shows which. A scan may hold the shielded
+    /// store for long: none are given then, unless `waits`.
     #[cfg(feature = "shielded")]
-    async fn holds_without_a_saved_spend(&self) -> Result<Vec<UnsavedHold>, PlatformWalletError> {
+    async fn holds_without_a_saved_spend(
+        &self,
+        waits: bool,
+    ) -> Result<Vec<UnsavedHold>, PlatformWalletError> {
         let mut holds: Vec<UnsavedHold> = {
             let info = self.core.ledger().read().await?;
             info.identity_manager
@@ -572,7 +580,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                             recipient_id,
                             attempt: hold.attempt,
                             entry_hash: hold.entry_hash,
-                            settled_at: hold.payment.settled_at(),
+                            settled_at: 0,
                         },
                     )
                 })
@@ -585,14 +593,18 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         else {
             return Ok(Vec::new());
         };
-        // A scan may hold it for long: the next read asks again
-        let Ok(store) = store.try_read() else {
+        let store = if waits {
+            store.read().await
+        } else if let Ok(store) = store.try_read() {
+            store
+        } else {
             tracing::debug!("shielded store busy; the next read looks for holds without a payment");
             return Ok(Vec::new());
         };
-        // In this order: what is not saved has settled by the block the store has scanned
+        // What is not saved any more, and executed, settled by the block the store keeps
         let saved = saved_contact_requests_v2(&*store, self.core.wallet_id);
-        let (Ok(saved), Ok(scanned_to)) = (saved, store.spend_scan_height()) else {
+        let settled = store.key_exchange_settled_height(self.core.wallet_id);
+        let (Ok(saved), Ok(settled_at)) = (saved, settled) else {
             tracing::warn!(
                 "saved shielded payments not read; the next read looks for holds without a payment"
             );
@@ -604,9 +616,20 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             .collect();
         holds.retain(|hold| !saved.contains(&hold.entry_hash));
         for hold in &mut holds {
-            hold.settled_at = hold.settled_at.max(scanned_to);
+            hold.settled_at = settled_at;
         }
         Ok(holds)
+    }
+
+    /// Drops the holds of requests through key exchanges whose payment is over and that the wallet has
+    /// read past: what is held after this may still land, or is not read back. Asked before a send is
+    /// judged and before a host is answered, as a read may have found the shielded store busy.
+    #[cfg(feature = "shielded")]
+    pub(crate) async fn release_finished_key_exchange_requests(
+        &self,
+    ) -> Result<(), PlatformWalletError> {
+        let holds = self.holds_without_a_saved_spend(true).await?;
+        self.release_unexecuted_holds(holds).await
     }
 
     /// Drops each of `holds` whose request the wallet has read past, and not found: its payment never

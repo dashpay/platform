@@ -46,6 +46,20 @@ describe('Tenderdash config template', () => {
     expect(toml).not.to.include('[witness-trust-anchor]');
   });
 
+  for (const [name, config] of [
+    ['base', getBaseConfig()],
+    ['local', getLocalConfigFactory(getBaseConfig)()],
+    ['testnet', getTestnetConfigFactory(null, getBaseConfig)()],
+    ['mainnet', getMainnetConfigFactory(null, getBaseConfig)()],
+  ]) {
+    it(`should check a refused transaction again when it is resent to a ${name} node`, () => {
+      const mempool = render(config)[configPath].split('\n[mempool]')[1].split('\n[')[0];
+
+      // Some refusals end: a pause, a shielded pool below its minimum, a Core height not seen yet.
+      expect(mempool.split('\n')).to.include('keep-invalid-txs-in-cache = false');
+    });
+  }
+
   it('should accept saved configs without witness settings and render safe defaults', () => {
     const options = getBaseConfig().getStoredOptions();
     const { tenderdash } = options.platform.drive;

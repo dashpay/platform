@@ -7,7 +7,12 @@
  * Prover and fees screen.
  */
 import React, { useState } from 'react';
-import { shieldedUnshield, shieldedWithdraw } from '@dashevo/react-native-sdk';
+import {
+  shieldedUnshield,
+  shieldedUnshieldWithWaitResult,
+  shieldedWithdraw,
+  shieldedWithdrawWithWaitResult,
+} from '@dashevo/react-native-sdk';
 import type { ShieldedWithdrawArgs } from '@dashevo/react-native-sdk';
 import { Action } from '../../components/Action';
 import { Section, TextField } from '../../components/fields';
@@ -63,9 +68,22 @@ export function ShieldedSpendScreen() {
           onChangeText={setUnshieldAmount}
         />
       </Action>
+
+      <Action
+        call="shieldedUnshieldWithWaitResult"
+        note="The same unshield with the fields above, returning the evidence of its wait (one step, unshield). It spends notes again: press one of the two. A maybeSent rejection may still execute and keeps its notes reserved until a shielded sync settles them."
+        run={() =>
+          shieldedUnshieldWithWaitResult(managerId, {
+            walletId,
+            account: requiredNumberArg(unshieldAccount),
+            toPlatformAddress: unshieldAddress,
+            amount: unshieldAmount,
+          })
+        }
+      />
       <Action
         call="shieldedWithdraw"
-        note="Uses managerId and walletId. The Core fee is taken from the amount."
+        note="Uses managerId and walletId. The Core fee is taken from the amount (withdrawalPayout on Withdraw to Core says how much)."
         run={() =>
           shieldedWithdraw(
             managerId,
@@ -104,6 +122,23 @@ export function ShieldedSpendScreen() {
           onChangeText={setWithdrawFeeRate}
         />
       </Action>
+
+      <Action
+        call="shieldedWithdrawWithWaitResult"
+        note="The same withdrawal with the fields above, returning the evidence of its wait (one step, shielded_withdrawal). It spends notes again: press one of the two."
+        run={() =>
+          shieldedWithdrawWithWaitResult(
+            managerId,
+            withoutOmitted<ShieldedWithdrawArgs>({
+              walletId,
+              account: requiredNumberArg(withdrawAccount),
+              toCoreAddress: withdrawAddress,
+              amount: withdrawAmount,
+              coreFeePerByte: numberArg(withdrawFeeRate),
+            }),
+          )
+        }
+      />
     </>
   );
 }

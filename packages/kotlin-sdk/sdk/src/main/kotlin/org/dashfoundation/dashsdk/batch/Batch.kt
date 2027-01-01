@@ -22,8 +22,10 @@ import java.lang.ref.Reference
  * batch's block, and [BatchResult.stateBeforeBlock] is then
  * [StateBeforeBlockVerification.NotInResponse].
  *
- * @throws BatchException Do not re-sign if the intent is unresolved or
- *   `underlying.delivery == PaymentDelivery.MAYBE_SENT`. Any other exception
+ * @return the result, or why a batch that went through has none to read
+ *   ([BatchOutcome]). Never sign its items again, whichever it is. The SDK
+ *   keeps no record of the batch.
+ * @throws BatchException Do not re-sign while `mayStillExecute`. Any other exception
  *   during or after submission can also mean the batch was sent. Do not
  *   re-sign even if no intent was returned.
  */
@@ -34,7 +36,7 @@ internal suspend fun Sdk.executeBatch(
     signerHandle: Long,
     userFeeIncrease: UShort = 0u,
     proveStateBeforeBlock: Boolean = true,
-): BatchResult = queryGate.submitBatch(items) { json, error ->
+): BatchOutcome = queryGate.submitBatch(items) { json, error ->
     try {
         BatchNative.executeSdk(
             handle,
@@ -65,6 +67,10 @@ internal suspend fun Sdk.executeBatch(
  * (native code 110). The same holds for [listPendingBatches],
  * [resolvePendingBatch] and [retryPendingBatch].
  *
+ * @return the result, or why a batch that went through has none to read
+ *   ([BatchOutcome]). Never sign its items again, whichever it is. Without a
+ *   result the wallet's record is missing too: [listPendingBatches] shows
+ *   whether the wallet still holds the batch.
  * @throws BatchException Inspect `mayStillExecute` before signing its items again.
  *   This includes incomplete failure reports, even when the intent is missing.
  *   Any non-`BatchException` failure during or after submission can also mean
@@ -75,7 +81,7 @@ suspend fun PlatformWalletManager.executeBatch(
     identityId: ByteArray,
     items: List<BatchItem>,
     userFeeIncrease: UShort = 0u,
-): BatchResult = teardownGate.submitBatch(items) { json, error ->
+): BatchOutcome = teardownGate.submitBatch(items) { json, error ->
     withBatchWallet(walletId) { handle ->
         BatchNative.executeWallet(handle, identityId, json, userFeeIncrease.toInt(), signerHandle, error)
     }
@@ -129,14 +135,20 @@ private inline fun <T> PlatformWalletManager.withBatchWallet(walletId: ByteArray
 
 // Carry failures as completed results too. Cancellation on the way back from
 // a blocking call must not hide a signed intent from the caller.
+// A submission that succeeded is never a failure here: [batchOutcomeOf] gives
+// the reason for an outcome that is missing or does not read.
 internal suspend fun TeardownGate?.submitBatch(
     items: List<BatchItem>,
-    call: (String, Array<String?>) -> String,
-): BatchResult = batchCall(BatchJson::outcome) { error -> call(BatchJson.encode(items), error) }
+    call: (String, Array<String?>) -> String?,
+): BatchOutcome = batchCall(::batchOutcomeOf, isRecovery = false) { error -> call(BatchJson.encode(items), error) }
 
-internal suspend fun <T> TeardownGate?.batchCall(
-    decode: (String) -> T,
-    call: (Array<String?>) -> String,
+// [isRecovery]: the call settles or resends a stored batch, so its failure is
+// about a signed batch also when it brings none. [decode] throws only for a
+// recovery's record; either way a throw from it is a hand-back failure.
+internal suspend fun <O, T> TeardownGate?.batchCall(
+    decode: (O) -> T,
+    isRecovery: Boolean = true,
+    call: (Array<String?>) -> O,
 ): T = opReturningCompletedResult {
     val error = arrayOfNulls<String>(1)
     val outcome = try {
@@ -153,11 +165,7 @@ internal suspend fun <T> TeardownGate?.batchCall(
                 is DashSDKException -> DashSdkError.fromNative(e)
                 else -> DashSdkError.InternalError(e.message.orEmpty(), e)
             }
-            BatchException(
-                BatchJson.failure(envelope, e.message.orEmpty()),
-                underlying,
-                envelope,
-            )
+            BatchException(BatchJson.failure(envelope, e.message.orEmpty()), underlying, envelope, isRecovery)
         }
         return@opReturningCompletedResult Result.failure<T>(failure)
     }

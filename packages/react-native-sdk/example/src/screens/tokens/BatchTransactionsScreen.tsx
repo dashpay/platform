@@ -29,7 +29,7 @@ import {
 import type {
   BatchIntent,
   BatchItem,
-  BatchResult,
+  BatchOutcome,
   TokenDistributionType,
 } from '@dashevo/react-native-sdk';
 import { Action } from '../../components/Action';
@@ -56,6 +56,7 @@ import {
   SENDING_REFUSAL,
   shortId,
   stateText,
+  verdictText,
 } from './batchGuard';
 import type { BatchAttempt } from './batchGuard';
 import { Rows } from './shared';
@@ -247,8 +248,9 @@ function identityLabel(kind: ItemKind): string | undefined {
 function priceLabel(kind: ItemKind): string | undefined {
   switch (kind) {
     case 'documentUpdatePrice':
+      return 'price (credits; 0: free to anyone who may buy it, from protocol version 16)';
     case 'documentPurchase':
-      return 'price (credits)';
+      return 'price (credits; 0 for a document priced at 0)';
     case 'tokenSetPrice':
       return 'price per token (credits; empty: pricing null, stops direct purchases)';
     case 'tokenDirectPurchase':
@@ -296,7 +298,8 @@ export function BatchTransactionsScreen({ params }: ScreenProps) {
   const [items, setItems] = useState<BatchItem[]>([]);
   const [userFeeIncrease, setUserFeeIncrease] = useState('');
   const [attempt, setAttempt] = useState<BatchAttempt | null>(null);
-  const [result, setResult] = useState<BatchResult | null>(null);
+  const [outcome, setOutcome] = useState<BatchOutcome | null>(null);
+  const result = outcome?.kind === 'available' ? outcome.result : null;
   // Set synchronously before the native call and cleared when it settles:
   // `attempt` changes only then, so a second press before that would sign
   // the same items again.
@@ -304,14 +307,13 @@ export function BatchTransactionsScreen({ params }: ScreenProps) {
 
   const holding = holds(attempt, settled, pendingReadCount);
   const sent = attempt !== null && attempt.itemsSent;
-  const mayStillExecute =
-    attempt === null ? 'no batch sent yet' : holding ? 'YES' : 'no';
+  const mayStillExecute = verdictText(attempt, settled, pendingReadCount);
 
   const add = (item: BatchItem) => setItems(list => [...list, item]);
   const newBatch = () => {
     setItems([]);
     setAttempt(null);
-    setResult(null);
+    setOutcome(null);
   };
 
   return (
@@ -628,13 +630,13 @@ export function BatchTransactionsScreen({ params }: ScreenProps) {
             value => {
               sending.current = false;
               setAttempt(executedAttempt(value, pendingReads.current));
-              setResult(value);
+              setOutcome(value);
               return value;
             },
             (error: unknown) => {
               sending.current = false;
               setAttempt(failedAttempt(error, pendingReads.current));
-              setResult(null);
+              setOutcome(null);
               throw error;
             },
           );
@@ -647,6 +649,20 @@ export function BatchTransactionsScreen({ params }: ScreenProps) {
           onChangeText={setUserFeeIncrease}
         />
       </Action>
+      {outcome === null || outcome.kind === 'available' ? null : (
+        <Section
+          title="Sent, outcome not readable"
+          testID="batch-result-unreadable-section"
+        >
+          <IdText testID="batch-result-unreadable">
+            {`The batch was sent and Platform did not refuse it. Only its outcome could not be read: ${
+              outcome.kind === 'unreadable'
+                ? outcome.reason
+                : 'the call returned none.'
+            } Do not sign these items again. listPendingBatches shows whether the wallet still holds the batch.`}
+          </IdText>
+        </Section>
+      )}
       {result === null ? null : (
         <>
           <Section title="Execution" testID="batch-receipt-section">

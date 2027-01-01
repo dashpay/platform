@@ -735,6 +735,16 @@ struct DeleteDocumentView: View {
     @State private var confirmedId: String?
     @State private var persistWarning: String?
     @State private var actionError: DocumentActionErrorBox?
+    /// What the delete of an index-only document is sent with.
+    @State private var valuesText = ""
+    @ObservedObject private var holds = DocumentDeleteHolds.shared
+
+    /// Platform keeps no row for a document of such a type, so its delete
+    /// carries the document's values and not only its id.
+    private var deletesByValues: Bool { document.documentTypeRow?.indexOnly == true }
+
+    /// An earlier delete of this document that may have been sent.
+    private var held: PaymentFailure? { holds.failures[document.documentId] }
 
     var body: some View {
         NavigationStack {
@@ -746,6 +756,9 @@ struct DeleteDocumentView: View {
                         persistWarning: persistWarning,
                         onDone: { dismiss() }
                     )
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier(
+                        deletesByValues ? "documentDeleteByValues.result" : "documentDelete.result")
                 } else {
                     Section {
                         DetailRow(label: "Document ID", value: document.documentId)
@@ -753,7 +766,26 @@ struct DeleteDocumentView: View {
                     } footer: {
                         Text("This permanently deletes the document on Platform. This cannot be undone.")
                     }
+                    if deletesByValues {
+                        Section {
+                            PlainTextEditor(
+                                text: $valuesText, textStyle: .footnote,
+                                accessibilityIdentifier: "documentDeleteByValues.values")
+                                .frame(minHeight: 140)
+                        } header: {
+                            Text("Values")
+                        } footer: {
+                            Text("An index-only document is found by its values. These are the ones stored on this device. Platform finds nothing to delete when they differ from the ones it was created with.")
+                        }
+                    }
                     Section {
+                        if let held {
+                            Text(DocumentDeleteHolds.text(held))
+                                .font(.caption)
+                                .foregroundColor(.orange)
+                                .accessibilityIdentifier("documentDeleteByValues.result")
+                            ReleasePaymentHoldButton(failure: held) { holds.release(document.documentId) }
+                        }
                         Button(role: .destructive) {
                             submit()
                         } label: {
@@ -768,8 +800,11 @@ struct DeleteDocumentView: View {
                             .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.borderedProminent)
-                        .accessibilityIdentifier("documentDelete.submitButton")
-                        .disabled(isSubmitting)
+                        .accessibilityIdentifier(
+                            deletesByValues ? "documentDeleteByValues.submit" : "documentDelete.submitButton")
+                        .disabled(
+                            isSubmitting || held != nil
+                                || (deletesByValues && !DeleteDocumentByValues.isObject(valuesText)))
                     }
                 }
             }
@@ -781,6 +816,9 @@ struct DeleteDocumentView: View {
                 }
             }
             .interactiveDismissDisabled(isSubmitting)
+            .onAppear {
+                if valuesText.isEmpty { valuesText = DeleteDocumentByValues.seed(from: document.properties) }
+            }
             .alert(item: $actionError) { err in
                 Alert(title: Text("Delete failed"), message: Text(err.message), dismissButton: .default(Text("OK")))
             }
@@ -816,16 +854,30 @@ struct DeleteDocumentView: View {
         let contractId = document.contractIdData
         let typeName = document.documentType
         let docId = document.id
+        let values = deletesByValues ? valuesText : nil
+        let documentId = document.documentId
 
         Task {
             do {
-                let deletedId = try await wallet.deleteDocument(
-                    ownerIdentityId: ownerId,
-                    contractId: contractId,
-                    documentType: typeName,
-                    documentId: docId,
-                    signer: signer
-                )
+                let deletedId: Identifier
+                if let values {
+                    deletedId = try await wallet.deleteDocument(
+                        ownerIdentityId: ownerId,
+                        contractId: contractId,
+                        documentType: typeName,
+                        documentId: docId,
+                        propertiesJSON: values,
+                        signer: signer
+                    )
+                } else {
+                    deletedId = try await wallet.deleteDocument(
+                        ownerIdentityId: ownerId,
+                        contractId: contractId,
+                        documentType: typeName,
+                        documentId: docId,
+                        signer: signer
+                    )
+                }
                 _ = signer
                 await MainActor.run {
                     persistWarning = DocumentPersistence.applyDelete(
@@ -838,7 +890,9 @@ struct DeleteDocumentView: View {
                 }
             } catch {
                 await MainActor.run {
-                    actionError = .init(message: PlatformRefusalText.ownDescription(of: error))
+                    if values == nil || !holds.hold(documentId, after: error) {
+                        actionError = .init(message: PlatformRefusalText.ownDescription(of: error))
+                    }
                     isSubmitting = false
                 }
             }
@@ -1371,7 +1425,14 @@ struct SetDocumentPriceView: View {
                     } header: {
                         Text("Price in credits")
                     } footer: {
-                        Text("Listing price for the document. 1 DASH = 100,000,000,000 credits.")
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Listing price for the document. 1 DASH = 100,000,000,000 credits. 0 does not take the document off sale: transfer it to its current owner for that.")
+                            if DocumentPriceOffer.isZero(priceText) {
+                                Text(DocumentPriceOffer.zeroPriceWarning)
+                                    .foregroundColor(.red)
+                                    .accessibilityIdentifier("documentSetPrice.zeroPriceWarning")
+                            }
+                        }
                     }
                     submitSection
                 }
@@ -1580,9 +1641,9 @@ struct PurchaseDocumentView: View {
                 // `DocumentWithPriceView` above republishes *this*
                 // document's price. submit() also re-reads it, so a stale
                 // price could otherwise be broadcast.
-                transitionState.documentPrice = nil
+                transitionState.documentOffer = nil
             }
-            .onDisappear { transitionState.documentPrice = nil }
+            .onDisappear { transitionState.documentOffer = nil }
         }
     }
 
@@ -1596,18 +1657,19 @@ struct PurchaseDocumentView: View {
                         ProgressView().controlSize(.small)
                         Text("Broadcasting…")
                     } else {
-                        Text("Purchase / Broadcast")
+                        Text(transitionState.documentOffer?.purchaseTitle ?? "Purchase")
                     }
                 }
                 .frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
             .accessibilityIdentifier("documentPurchase.submitButton")
-            .disabled(isSubmitting || selectedPurchaserId.isEmpty || (transitionState.documentPrice ?? 0) == 0)
+            .disabled(isSubmitting || selectedPurchaserId.isEmpty || transitionState.documentOffer?.purchasePrice == nil)
         } footer: {
-            if (transitionState.documentPrice ?? 0) == 0 {
-                Text("This document is not currently for sale.")
+            if let refusal = transitionState.documentOffer?.refusal {
+                Text(refusal)
                     .foregroundColor(.secondary)
+                    .accessibilityIdentifier("documentPurchase.refusal")
             }
         }
     }
@@ -1617,8 +1679,8 @@ struct PurchaseDocumentView: View {
             actionError = .init(message: "Select a purchaser identity held by a loaded wallet.")
             return
         }
-        guard let price = transitionState.documentPrice, price > 0 else {
-            actionError = .init(message: "This document is not for sale (no price found).")
+        guard let price = transitionState.documentOffer?.purchasePrice else {
+            actionError = .init(message: transitionState.documentOffer?.refusal ?? "The document's price is not known yet.")
             return
         }
         let wallet: ManagedPlatformWallet
@@ -1681,6 +1743,59 @@ struct PurchaseDocumentView: View {
 /// regardless), or nil on success.
 @MainActor
 enum DocumentPersistence {
+    /// Create: insert the confirmed document so it shows up in the Documents
+    /// list (DOC-01).
+    ///
+    /// `canonicalJSON` is the confirmed document's query-side JSON (system
+    /// fields + DPP-normalized properties as returned by the Rust side), not
+    /// the user's raw form input, so the local cache matches what a DOC-01
+    /// query would return.
+    ///
+    /// The contract is looked up by id in `modelContext`: the form may hold
+    /// the row of a contract preview, which is in another store. A document
+    /// of a contract that is not saved has no link until the contract is
+    /// (`DataContractStore.save`).
+    static func insertCreated(
+        documentId: Identifier,
+        documentType: String,
+        contractId: Data,
+        ownerId: Identifier,
+        canonicalJSON: String,
+        network: Network,
+        modelContext: ModelContext
+    ) throws {
+        let networkRaw = network.rawValue
+        let contract = try modelContext.fetch(
+            FetchDescriptor<PersistentDataContract>(
+                predicate: #Predicate { $0.id == contractId && $0.networkRaw == networkRaw }
+            )
+        ).first
+        let document = PersistentDocument(
+            documentId: documentId.toBase58String(),
+            documentType: documentType,
+            revision: 1,
+            data: canonicalJSON.data(using: .utf8) ?? Data(),
+            contractId: contractId.toBase58String(),
+            ownerId: ownerId.toBase58String(),
+            network: network
+        )
+        // Link to the parent contract so cascading cleanup works and the
+        // contract-scoped document list picks it up, and to its type's row.
+        document.dataContract = contract
+        document.documentType_relation = document.documentTypeRow
+        modelContext.insert(document)
+        document.linkToLocalIdentityIfNeeded(in: modelContext)
+        do {
+            try modelContext.save()
+        } catch {
+            // Save failed — detach the row we just inserted so a later
+            // save from elsewhere can't silently flush it, which would
+            // contradict the "not saved locally" warning we surface.
+            modelContext.delete(document)
+            throw error
+        }
+    }
+
     /// Replace / set-price: refresh `data` from the confirmed canonical
     /// JSON and bump the revision.
     static func applyUpdate(
@@ -1808,7 +1923,9 @@ enum DocumentPersistence {
 ///     contract + document type first).
 struct CreateDocumentView: View {
     /// When set, the contract + document type are fixed to this row and
-    /// the pickers are hidden. When nil, the user selects them.
+    /// the pickers are hidden. When nil, the user selects them. It can be a
+    /// row of a contract preview (`ContractPreviewState`): read it, and never
+    /// link it to the document that is stored.
     let presetDocumentType: PersistentDocumentType?
 
     @EnvironmentObject var appState: AppState
@@ -1885,12 +2002,6 @@ struct CreateDocumentView: View {
                     message: Text(err.message),
                     dismissButton: .default(Text("OK"))
                 )
-            }
-            .onAppear {
-                if let preset = presetDocumentType {
-                    selectedContract = preset.dataContract
-                    selectedDocumentTypeName = preset.name
-                }
             }
         }
     }
@@ -2057,9 +2168,13 @@ struct CreateDocumentView: View {
     }
 
     /// Owner identities limited to the active network and to wallets the
-    /// app actually holds (so a `KeychainSigner` exists for signing).
+    /// app actually holds (so a `KeychainSigner` exists for signing). None
+    /// when the network changed under a preset type of another one.
     private var ownerIdentities: [PersistentIdentity] {
-        identities.filter { $0.network == appState.currentNetwork && $0.wallet != nil }
+        if let preset = presetDocumentType?.dataContract, preset.network != appState.currentNetwork {
+            return []
+        }
+        return identities.filter { $0.network == appState.currentNetwork && $0.wallet != nil }
     }
 
     /// Contracts limited to the active network — pairing a current-network
@@ -2140,7 +2255,6 @@ struct CreateDocumentView: View {
         let ownerId = ownerIdentity.identityId
         let contractId = docType.contractId
         let typeName = docType.name
-        let parentContract = docType.dataContract
 
         Task {
             do {
@@ -2159,14 +2273,14 @@ struct CreateDocumentView: View {
                     // is queryable) but flag the local-save failure rather
                     // than swallowing it.
                     do {
-                        try persistConfirmedDocument(
+                        try DocumentPersistence.insertCreated(
                             documentId: documentId,
                             documentType: typeName,
                             contractId: contractId,
                             ownerId: ownerId,
                             canonicalJSON: canonicalJSON,
                             network: network,
-                            parentContract: parentContract
+                            modelContext: modelContext
                         )
                     } catch {
                         self.persistWarning = "Broadcast confirmed, but saving the local copy failed: \(error.localizedDescription). The document is on-chain and queryable."
@@ -2206,49 +2320,6 @@ struct CreateDocumentView: View {
         } catch {
             print("⚠️ propertyConstraints pre-check could not run: \(error.localizedDescription)")
             return nil
-        }
-    }
-
-    /// Persist the confirmed document so it shows up in the Documents
-    /// list (DOC-01). Persistence stays in Swift per
-    /// `swift-sdk/CLAUDE.md`; the broadcast itself happened in Rust.
-    private func persistConfirmedDocument(
-        documentId: Identifier,
-        documentType: String,
-        contractId: Data,
-        ownerId: Identifier,
-        canonicalJSON: String,
-        network: Network,
-        parentContract: PersistentDataContract?
-    ) throws {
-        // Persist the confirmed document's canonical query-side JSON
-        // (system fields + DPP-normalized properties as returned by the
-        // Rust side), not the user's raw form input, so the local cache
-        // matches what a DOC-01 query would return.
-        let dataBlob = canonicalJSON.data(using: .utf8) ?? Data()
-        let document = PersistentDocument(
-            documentId: documentId.toBase58String(),
-            documentType: documentType,
-            revision: 1,
-            data: dataBlob,
-            contractId: contractId.toBase58String(),
-            ownerId: ownerId.toBase58String(),
-            network: network
-        )
-        // Link to the parent contract so cascading cleanup works and the
-        // contract-scoped document list picks it up, and to its type's row.
-        document.dataContract = parentContract
-        document.documentType_relation = document.documentTypeRow
-        modelContext.insert(document)
-        document.linkToLocalIdentityIfNeeded(in: modelContext)
-        do {
-            try modelContext.save()
-        } catch {
-            // Save failed — detach the row we just inserted so a later
-            // save from elsewhere can't silently flush it, which would
-            // contradict the "not saved locally" warning we surface.
-            modelContext.delete(document)
-            throw error
         }
     }
 

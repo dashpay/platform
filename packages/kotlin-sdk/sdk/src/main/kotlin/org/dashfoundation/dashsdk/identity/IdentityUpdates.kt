@@ -1,5 +1,7 @@
 package org.dashfoundation.dashsdk.identity
 
+import org.dashfoundation.dashsdk.batch.WalletWriteEvidenceResult
+import org.dashfoundation.dashsdk.batch.walletWriteEvidenceResult
 import org.dashfoundation.dashsdk.wallet.op
 import org.dashfoundation.dashsdk.wallet.opReturningCompletedResult
 
@@ -281,7 +283,10 @@ data class IdentityPubkey(
     }
 }
 
-/** Seam over [TransactionsNative.updateIdentity], so a test can capture the call. */
+/**
+ * Seam over [TransactionsNative.updateIdentity], so a test can capture the call. Returns the
+ * write's evidence text when [wantWaitResult] is set and the wallet wrote it, null otherwise.
+ */
 internal fun interface UpdateIdentityNativeCall {
     fun call(
         walletHandle: Long,
@@ -291,6 +296,36 @@ internal fun interface UpdateIdentityNativeCall {
         signerHandle: Long,
         externalKeyIds: IntArray,
         mnemonicResolverHandle: Long,
+        wantWaitResult: Boolean,
+    ): String?
+}
+
+/**
+ * Seam over [IdentityKeyLimitsNative.updateKeyLimitsAsReviewed], so a test can capture the call.
+ * Returns the evidence text as [UpdateIdentityNativeCall] does.
+ */
+internal fun interface UpdateKeyLimitsAsReviewedNativeCall {
+    fun call(
+        walletHandle: Long,
+        identityId: ByteArray,
+        keyId: Int,
+        reviewed: LongArray,
+        signerHandle: Long,
+        wantWaitResult: Boolean,
+    ): String?
+}
+
+/** Seam over [TransactionsNative.updateIdentityKeyLimits], so a test can capture the call. */
+internal fun interface UpdateKeyLimitsNativeCall {
+    fun call(
+        walletHandle: Long,
+        identityId: ByteArray,
+        keyId: Int,
+        hasAddBudget: Boolean,
+        addBudget: Long,
+        hasExpiresAt: Boolean,
+        expiresAt: Long,
+        signerHandle: Long,
     )
 }
 
@@ -306,6 +341,27 @@ internal fun interface RefreshIdentityNativeCall {
  * orchestration lives here (see `packages/kotlin-sdk/CLAUDE.md`). Handles are
  * supplied by the caller — `PlatformWalletManager` owns the [signerHandle],
  * `ManagedPlatformWallet` owns the wallet handle.
+ *
+ * [update] and [updateKeyLimitsAsReviewed] have a `...WithWaitResult` twin, as Swift's
+ * `ManagedPlatformWallet` has: the same call, refusing, failing and succeeding exactly as the
+ * plain form does, that also hands back the evidence of its wait, or why the call handed out
+ * none ([WalletWriteEvidenceResult]). The plain form asks for none and reads none. Each has one
+ * step ([WriteStep.IdentityUpdate][org.dashfoundation.dashsdk.batch.WriteStep.IdentityUpdate],
+ * [WriteStep.IdentityKeyLimitsUpdate][org.dashfoundation.dashsdk.batch.WriteStep.IdentityKeyLimitsUpdate]),
+ * which always holds what the wait established: these writes give no absent reason.
+ *
+ * - A returned result means the write succeeded. A thrown error is the plain form's, and does
+ *   not by itself mean that nothing was sent: read its payment class
+ *   ([DashSdkError.delivery][org.dashfoundation.dashsdk.errors.DashSdkError.delivery],
+ *   [isRetryable][org.dashfoundation.dashsdk.errors.DashSdkError.isRetryable]) and resolve the
+ *   wallet's pending operation
+ *   ([pendingOperations][org.dashfoundation.dashsdk.wallet.pendingOperations]) before running
+ *   the write again. A panic in the native call is such an error, classed as possibly sent.
+ * - An evidence with no steps means this call holds no result of a wait. It never means that
+ *   nothing was sent.
+ *
+ * [updateKeyLimits], the direct form, has no twin: its evidence form waits on the bridging rule
+ * (the reference app calls only the reviewed form).
  */
 class IdentityUpdates internal constructor(
     private val gate: org.dashfoundation.dashsdk.wallet.TeardownGate? = null,
@@ -324,6 +380,10 @@ class IdentityUpdates internal constructor(
     private val managerMnemonicResolverHandle: (() -> Long)? = null,
     private val refreshIdentityNative: RefreshIdentityNativeCall =
         RefreshIdentityNativeCall(IdentityKeyLimitsNative::refreshIdentity),
+    private val updateKeyLimitsAsReviewedNative: UpdateKeyLimitsAsReviewedNativeCall =
+        UpdateKeyLimitsAsReviewedNativeCall(IdentityKeyLimitsNative::updateKeyLimitsAsReviewed),
+    private val updateKeyLimitsNative: UpdateKeyLimitsNativeCall =
+        UpdateKeyLimitsNativeCall(TransactionsNative::updateIdentityKeyLimits),
 ) {
 
     /**
@@ -394,7 +454,41 @@ class IdentityUpdates internal constructor(
         disablePublicKeyIds: List<Int> = emptyList(),
         signerHandle: Long,
         externalKeyIds: List<Int> = emptyList(),
-    ) = gate.opReturningCompletedResult {
+    ): Unit = gate.opReturningCompletedResult {
+        sendUpdate(walletHandle, identityId, addPublicKeys, disablePublicKeyIds, signerHandle, externalKeyIds, false)
+    }
+
+    /**
+     * [update] with the evidence of its wait, or why the call handed out none. Its one step is
+     * [WriteStep.IdentityUpdate][org.dashfoundation.dashsdk.batch.WriteStep.IdentityUpdate].
+     * Port of Swift's `ManagedPlatformWallet.updateIdentityWithWaitResult`. See
+     * [IdentityUpdates] for what a returned result, a thrown error and an evidence with no
+     * steps mean.
+     */
+    suspend fun updateWithWaitResult(
+        walletHandle: Long,
+        identityId: ByteArray,
+        addPublicKeys: List<IdentityPubkey> = emptyList(),
+        disablePublicKeyIds: List<Int> = emptyList(),
+        signerHandle: Long,
+        externalKeyIds: List<Int> = emptyList(),
+    ): WalletWriteEvidenceResult = gate.opReturningCompletedResult {
+        walletWriteEvidenceResult(
+            sendUpdate(walletHandle, identityId, addPublicKeys, disablePublicKeyIds, signerHandle, externalKeyIds, true),
+        )
+    }
+
+    /** The body [update] and its twin share. */
+    @Suppress("LongParameterList")
+    private fun sendUpdate(
+        walletHandle: Long,
+        identityId: ByteArray,
+        addPublicKeys: List<IdentityPubkey>,
+        disablePublicKeyIds: List<Int>,
+        signerHandle: Long,
+        externalKeyIds: List<Int>,
+        wantWaitResult: Boolean,
+    ): String? {
         require(identityId.size == 32) {
             "identityId must be 32 bytes, got ${identityId.size}"
         }
@@ -404,7 +498,7 @@ class IdentityUpdates internal constructor(
         require(disablePublicKeyIds.all { it >= 0 }) {
             "every disabled key id must be non-negative, got $disablePublicKeyIds"
         }
-        mapNativeErrors {
+        return mapNativeErrors {
             updateIdentityNative.call(
                 walletHandle,
                 identityId,
@@ -413,6 +507,7 @@ class IdentityUpdates internal constructor(
                 signerHandle,
                 externalKeyIds.toIntArray(),
                 managerMnemonicResolverHandle?.invoke() ?: 0L,
+                wantWaitResult,
             )
         }
     }
@@ -428,6 +523,10 @@ class IdentityUpdates internal constructor(
      * limit the key does not have, a zero top-up and an expiry that is not
      * later are refused before anything is signed. Room learns of the raised
      * limits through the persistence changeset, as it does for an added key.
+     *
+     * Cancellation: an update that completed after its caller was cancelled still
+     * returns normally ([opReturningCompletedResult]): running it again would add
+     * [addBudget] a second time.
      */
     suspend fun updateKeyLimits(
         walletHandle: Long,
@@ -436,7 +535,7 @@ class IdentityUpdates internal constructor(
         addBudget: Long? = null,
         expiresAt: Long? = null,
         signerHandle: Long,
-    ) = gate.op {
+    ): Unit = gate.opReturningCompletedResult {
         require(identityId.size == 32) {
             "identityId must be 32 bytes, got ${identityId.size}"
         }
@@ -451,7 +550,7 @@ class IdentityUpdates internal constructor(
             "expiresAt must be non-negative, got $expiresAt"
         }
         mapNativeErrors {
-            TransactionsNative.updateIdentityKeyLimits(
+            updateKeyLimitsNative.call(
                 walletHandle,
                 identityId,
                 keyId,
@@ -533,17 +632,39 @@ class IdentityUpdates internal constructor(
     ) {
         val identityId = reviewed.identityId
         val slots = reviewed.toSlots()
-        gate.opReturningCompletedResult {
-            mapNativeErrors {
-                IdentityKeyLimitsNative.updateKeyLimitsAsReviewed(
-                    walletHandle,
-                    identityId,
-                    reviewed.keyId,
-                    slots,
-                    ownSignerHandle(),
-                )
-            }
+        return gate.opReturningCompletedResult {
+            sendKeyLimitsAsReviewed(walletHandle, identityId, reviewed.keyId, slots, wantWaitResult = false)
         }
+    }
+
+    /**
+     * [updateKeyLimitsAsReviewed] with the evidence of its wait, or why the call handed out
+     * none. Its one step is
+     * [WriteStep.IdentityKeyLimitsUpdate][org.dashfoundation.dashsdk.batch.WriteStep.IdentityKeyLimitsUpdate].
+     * Port of Swift's `ManagedPlatformWallet.updateIdentityKeyLimitsWithWaitResult(asReviewed:signer:)`.
+     */
+    suspend fun updateKeyLimitsAsReviewedWithWaitResult(
+        walletHandle: Long,
+        reviewed: IdentityKeyLimitsUpdatePreview,
+    ): WalletWriteEvidenceResult {
+        val identityId = reviewed.identityId
+        val slots = reviewed.toSlots()
+        return gate.opReturningCompletedResult {
+            walletWriteEvidenceResult(
+                sendKeyLimitsAsReviewed(walletHandle, identityId, reviewed.keyId, slots, wantWaitResult = true),
+            )
+        }
+    }
+
+    /** The body [updateKeyLimitsAsReviewed] and its twin share, run inside the gate. */
+    private fun sendKeyLimitsAsReviewed(
+        walletHandle: Long,
+        identityId: ByteArray,
+        keyId: Int,
+        slots: LongArray,
+        wantWaitResult: Boolean,
+    ): String? = mapNativeErrors {
+        updateKeyLimitsAsReviewedNative.call(walletHandle, identityId, keyId, slots, ownSignerHandle(), wantWaitResult)
     }
 
     /**

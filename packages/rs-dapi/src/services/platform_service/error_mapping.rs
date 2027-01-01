@@ -4,7 +4,12 @@ use dapi_grpc::platform::v0::{
     StateTransitionBroadcastError, WaitForStateTransitionResultResponse,
 };
 use dapi_grpc::platform::{COMMITTED_HEIGHT_HEADER, TenderdashErrorCode};
-use dpp::{consensus::ConsensusError, serialization::PlatformDeserializableUntrusted};
+use dpp::{
+    consensus::{ConsensusError, basic::BasicError},
+    serialization::{PlatformDeserializableUntrusted, PlatformSerializableWithPlatformVersion},
+    util::strings::shorten_middle,
+    version::PlatformVersion,
+};
 use std::{borrow::Cow, fmt::Debug, str::FromStr};
 use tonic::{Code, metadata::MetadataValue};
 
@@ -18,11 +23,31 @@ pub const ABCI_RESPONSE_INFO_ITEM_INDEX_KEY: &str = "itemIndex";
 /// a multi-item batch on immediate CheckTx refusals.
 pub const GRPC_METADATA_BATCH_ITEM_INDEX_KEY: &str = "dash-batch-item-index";
 
+/// The bytes of headers a client is sure to accept. One that gets more than it accepts drops the
+/// whole answer, the code with it: Node.js and the HTTP/2 client of the native SDKs stop at
+/// 16 KiB, and gRPC's C core may refuse from 8 KiB.
+const CLIENT_HEADERS_SIZE: usize = 8 * 1024;
+
+/// The room left for the headers that an answer gets after DAPI built it: hyper's `date`, and
+/// what the gateway adds (`server`, its timing, CORS and rate limit headers), some 700 bytes.
+const LATER_HEADERS_SIZE: usize = 1024;
+
+/// The most bytes the headers of an error may take, counted as HTTP/2 does: see [`headers_size`].
+pub(super) const MAX_ERROR_HEADERS_SIZE: usize = CLIENT_HEADERS_SIZE - LATER_HEADERS_SIZE;
+
+/// What is left of a message once the headers are over [`MAX_ERROR_HEADERS_SIZE`]. Escaped, each
+/// byte can take three.
+const SHORTENED_MESSAGE_SIZE: usize = 700;
+
 /// Decoded fields from a Tenderdash/Drive ABCI response `info` payload.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct AbciErrorInfo {
-    /// Raw serialized `ConsensusError` bytes from `data.serializedError`.
+    /// Serialized `ConsensusError` bytes from `data.serializedError`, in a form clients decode:
+    /// see [`decodable_consensus_error`].
     pub consensus_error: Option<Vec<u8>>,
+    /// The text of the error in `data.serializedError`, also when `consensus_error` is `None`
+    /// because no form of it is short enough to decode.
+    pub message: Option<String>,
     /// Zero-based refused item index from `data.itemIndex`, if present.
     pub item_index: Option<u32>,
 }
@@ -82,6 +107,27 @@ impl TenderdashStatus {
         }
     }
 
+    /// The refusal an ABCI result reports: `code`, and `data` or else the text of the consensus
+    /// error in `info` as its message.
+    pub(super) fn from_abci_result(code: u32, data: &str, info: &str) -> Self {
+        let error = if info.is_empty() {
+            AbciErrorInfo::default()
+        } else {
+            decode_abci_error_info(info)
+        };
+        let message = if data.is_empty() {
+            error.message
+        } else {
+            Some(data.to_owned())
+        };
+        Self::with_item_index(
+            i64::from(code),
+            message,
+            error.consensus_error,
+            error.item_index,
+        )
+    }
+
     /// Whether Tenderdash answered that this node does not hold the height it was asked for.
     pub fn is_missing_height(&self) -> bool {
         self.message
@@ -100,35 +146,79 @@ impl TenderdashStatus {
                 // code and treat an unknown application code as non-retriable.
                 return resource_exhausted_with_reset("mempool is full", 5).to_status();
             }
-            let mut status = tonic::Status::new(kind.grpc_code(), status_message);
-            self.write_grpc_metadata(status.metadata_mut());
-            return status;
+            return self.status_with_metadata(kind.grpc_code());
         }
         let status_code = self.grpc_code();
 
-        // check if we can map to a DapiError first
-        if let Some(dapi_error) = map_tenderdash_message(&status_message) {
+        // check if we can map to a DapiError first. The text of a consensus error can quote a
+        // user's value, so it is never read as one of Tenderdash's own messages.
+        if !is_consensus_code(self.code)
+            && let Some(dapi_error) = map_tenderdash_message(&status_message)
+        {
             // avoid infinite recursion
             if !matches!(dapi_error, DapiError::TenderdashClientError(_)) {
                 return dapi_error.to_status();
             }
         }
 
-        let mut status: tonic::Status = tonic::Status::new(status_code, status_message);
-
-        self.write_grpc_metadata(status.metadata_mut());
-
-        status
+        self.status_with_metadata(status_code)
     }
 
-    /// Populate metadata fields expected by clients consuming Drive/Tenderdash errors.
+    /// A status of `code` with this error's message and metadata, in headers a client accepts.
+    fn status_with_metadata(&self, code: Code) -> tonic::Status {
+        let build = |error: &Self| {
+            let mut status = tonic::Status::new(code, error.grpc_message());
+            error.write_full_grpc_metadata(status.metadata_mut());
+            status
+        };
+        let status = build(self);
+        if headers_size(status.clone()) <= MAX_ERROR_HEADERS_SIZE {
+            return status;
+        }
+        build(&self.shortened_for_headers())
+    }
+
+    /// Populate metadata fields expected by clients consuming Drive/Tenderdash errors, in headers
+    /// a client accepts.
     fn write_grpc_metadata(&self, metadata: &mut tonic::metadata::MetadataMap) {
+        let mut own = tonic::metadata::MetadataMap::new();
+        self.write_full_grpc_metadata(&mut own);
+        if headers_size(tonic::Status::with_metadata(Code::Ok, "", own)) <= MAX_ERROR_HEADERS_SIZE {
+            self.write_full_grpc_metadata(metadata);
+        } else {
+            self.shortened_for_headers()
+                .write_full_grpc_metadata(metadata);
+        }
+    }
+
+    /// This error without what makes its headers long. The code, the item index, the committed
+    /// height and a consensus error that clients can decode stay as they are.
+    fn shortened_for_headers(&self) -> Self {
+        Self {
+            code: self.code,
+            message: Some(shortened_message(&self.grpc_message())),
+            consensus_error: self
+                .consensus_error
+                .clone()
+                .filter(|bytes| clients_can_decode(bytes)),
+            item_index: self.item_index,
+            data: None,
+            committed_height: self.committed_height,
+        }
+    }
+
+    /// Write every field, whatever room the headers take.
+    fn write_full_grpc_metadata(&self, metadata: &mut tonic::metadata::MetadataMap) {
         // Keep the CBOR and header consistent even for manually built statuses.
         let mut status = Cow::Borrowed(self);
         if self.committed_height.is_some()
             && application_code(self.code) != Some(TenderdashErrorCode::TxAlreadyCommitted)
         {
             status.to_mut().committed_height = None;
+        }
+        // It has a header of its own, and here each of its bytes would take up to two
+        if self.consensus_error.is_some() {
+            status.to_mut().consensus_error = None;
         }
         let mut serialized_drive_error_data = Vec::new();
         ciborium::ser::into_writer(status.as_ref(), &mut serialized_drive_error_data)
@@ -208,6 +298,41 @@ impl TenderdashStatus {
     }
 }
 
+/// Whether `code` is one of a `ConsensusError`, see `packages/rs-dpp/src/errors/consensus/codes.rs`.
+fn is_consensus_code(code: i64) -> bool {
+    (10_000..50_000).contains(&code)
+}
+
+/// The bytes the headers of `status` take, with those tonic and HTTP/2 add. A header list is
+/// limited by its names and values and 32 bytes for each field (RFC 9113, section 6.5.2).
+pub(super) fn headers_size(status: tonic::Status) -> usize {
+    const FIELD_OVERHEAD: usize = 32;
+    let response_code = ":status".len() + "200".len() + FIELD_OVERHEAD;
+    status
+        .into_http::<()>()
+        .headers()
+        .iter()
+        .map(|(name, value)| name.as_str().len() + value.len() + FIELD_OVERHEAD)
+        .sum::<usize>()
+        + response_code
+}
+
+/// `message` in [`SHORTENED_MESSAGE_SIZE`]. Drive's own failures reach clients as encoded error
+/// info, which they tell them by, so such a text is shortened inside its encoding.
+fn shortened_message(message: &str) -> String {
+    let Some(text) = decode_data_message(message) else {
+        return shorten_middle(message, SHORTENED_MESSAGE_SIZE).into_owned();
+    };
+    // Base64 makes four bytes of three, and the map around the text takes a few
+    let text = shorten_middle(&text, SHORTENED_MESSAGE_SIZE / 4 * 3 - 16);
+    let info = ciborium::Value::Map(vec![("message".into(), text.as_ref().into())]);
+    let mut bytes = Vec::new();
+    match ciborium::into_writer(&info, &mut bytes) {
+        Ok(()) => engine::general_purpose::STANDARD.encode(bytes),
+        Err(_) => text.into_owned(),
+    }
+}
+
 impl TenderdashStatus {
     /// Wrap this error in a version 0 `WaitForStateTransitionResultResponse`.
     pub(super) fn into_wait_response_v0(
@@ -250,6 +375,7 @@ impl TenderdashStatus {
                     st_error,
                 )),
                 state_before_block: None,
+                state_after_block: None,
             })),
         };
 
@@ -311,10 +437,12 @@ impl Debug for TenderdashStatus {
 /// Hard cap on the length of attacker-influenceable CBOR payloads accepted
 /// before decoding Tenderdash error data.
 ///
-/// 64 KiB is comfortably above any legitimate payload. The cap bounds memory
+/// A refusal can quote a value as long as a state transition (up to 112,000 bytes). Escaping
+/// makes up to six bytes of one, and Drive writes the error as an array of numbers, up to two
+/// bytes each, so 1 MiB holds any that is not escaped nearly throughout. The cap bounds memory
 /// only — `ciborium`'s own recursion limit (256) bounds nesting depth and
 /// returns `RecursionLimitExceeded` rather than recursing into the stack.
-const MAX_CBOR_INPUT_SIZE: usize = 65_536;
+const MAX_CBOR_INPUT_SIZE: usize = 1_048_576;
 
 // `ciborium` caps recursion at depth 256 and returns
 // `Error::RecursionLimitExceeded` (a normal `Err`, not a panic) for deeper
@@ -373,7 +501,8 @@ fn walk_cbor_for_key<'a>(data: &'a ciborium::Value, keys: &[&str]) -> Option<&'a
 
 /// Decode Tenderdash/Drive ABCI error `info` metadata from base64 CBOR into
 /// raw `ConsensusError` bytes (`data.serializedError`) and an optional refused
-/// batch item index (`data.itemIndex`) without altering `serializedError`.
+/// batch item index (`data.itemIndex`). `serializedError` is altered only when clients could not
+/// decode it otherwise.
 pub(super) fn decode_abci_error_info(info_base64: &str) -> AbciErrorInfo {
     use ciborium::value::Value;
 
@@ -420,23 +549,25 @@ pub(super) fn decode_abci_error_info(info_base64: &str) -> AbciErrorInfo {
                     None
                 })
         })
-        .filter(|serialized_error| {
+        .and_then(|serialized_error| {
             // sanity check: serialized error must deserialize to ConsensusError
-            if ConsensusError::deserialize_from_bytes_untrusted(serialized_error).is_err() {
-                tracing::debug!(
-                    data = hex::encode(serialized_error),
-                    "Drive error info 'serializedError' failed to deserialize to ConsensusError"
-                );
-                false
-            } else {
-                tracing::trace!(
-                    serialized_error_hex = %hex::encode(serialized_error),
-                    len = serialized_error.len(),
-                    "decode_abci_error_info: extracted consensus error bytes",
-                );
-                true
-            }
+            ConsensusError::deserialize_from_bytes_untrusted_no_limit(&serialized_error)
+                .inspect_err(|_| {
+                    tracing::debug!(
+                        data = hex::encode(&serialized_error),
+                        "Drive error info 'serializedError' failed to deserialize to ConsensusError"
+                    );
+                })
+                .ok()
+                .map(|error| (serialized_error, error))
         });
+    let (consensus_error, message) = match consensus_error {
+        Some((bytes, error)) => {
+            let message = error.to_string();
+            (decodable_consensus_error(bytes, error), Some(message))
+        }
+        None => (None, None),
+    };
 
     let item_index = walk_cbor_for_key(&raw_value, &["data", ABCI_RESPONSE_INFO_ITEM_INDEX_KEY])
         .and_then(|v| v.as_integer())
@@ -454,13 +585,36 @@ pub(super) fn decode_abci_error_info(info_base64: &str) -> AbciErrorInfo {
 
     AbciErrorInfo {
         consensus_error,
+        message,
         item_index,
     }
 }
 
-/// Decode Tenderdash consensus error metadata from base64 CBOR into raw consensus bytes.
-pub(super) fn decode_consensus_error(info_base64: String) -> Option<Vec<u8>> {
-    decode_abci_error_info(&info_base64).consensus_error
+/// Whether clients can decode `bytes` as a `ConsensusError`. They decode within the byte budget
+/// of that type, which counts more than the length of the bytes.
+fn clients_can_decode(bytes: &[u8]) -> bool {
+    ConsensusError::deserialize_from_bytes_untrusted(bytes).is_ok()
+}
+
+/// `bytes`, the serialized `error`, when clients can decode them. Drive writes an error of any
+/// length, so a schema error, which quotes the value it refuses, is shortened when it is too long
+/// for them. `None` when it cannot be.
+fn decodable_consensus_error(bytes: Vec<u8>, error: ConsensusError) -> Option<Vec<u8>> {
+    if clients_can_decode(&bytes) {
+        return Some(bytes);
+    }
+    let ConsensusError::BasicError(BasicError::JsonSchemaError(error)) = error else {
+        tracing::debug!(
+            len = bytes.len(),
+            "Consensus error is too long for clients to decode; sending its code and text only"
+        );
+        return None;
+    };
+    ConsensusError::from(error.shortened())
+        .serialize_to_bytes_with_platform_version(PlatformVersion::latest())
+        .inspect_err(|e| tracing::debug!("Failed to serialize a shortened consensus error: {e}"))
+        .ok()
+        .filter(|bytes| clients_can_decode(bytes))
 }
 
 /// Best-effort decode of a Tenderdash `data` field: base64 → CBOR map →
@@ -540,7 +694,9 @@ impl From<serde_json::Value> for TenderdashStatus {
 
             Self {
                 code,
-                message,
+                message: message
+                    .filter(|message| !message.is_empty() || abci_info.message.is_none())
+                    .or(abci_info.message),
                 consensus_error: abci_info.consensus_error,
                 item_index: abci_info.item_index,
                 data,
@@ -677,7 +833,10 @@ fn is_missing_height_message(message: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dpp::{serialization::PlatformSerializableWithPlatformVersion, version::PlatformVersion};
+    use dapi_grpc::platform::v0::wait_for_state_transition_result_response;
+    use dpp::consensus::basic::json_schema_error::JsonSchemaError;
+    use dpp::consensus::codes::ErrorWithCode;
+    use dpp::platform_value::platform_value;
     use serde::Deserialize;
 
     fn setup_tracing() {
@@ -738,7 +897,8 @@ mod tests {
     )]
     fn test_info_fixture(info_base64: &str) {
         setup_tracing();
-        let decoded = decode_consensus_error(info_base64.to_string())
+        let decoded = decode_abci_error_info(info_base64)
+            .consensus_error
             .expect("decode consensus error from fixture");
         ConsensusError::deserialize_from_bytes_untrusted(&decoded).expect("should deserialize");
     }
@@ -1172,18 +1332,18 @@ mod tests {
         assert_eq!(decoded, Some(b"hello".to_vec()));
     }
 
-    // -- decode_consensus_error with invalid data --
+    // -- decode_abci_error_info with invalid data --
 
     #[test]
     fn decode_consensus_error_invalid_base64() {
-        assert!(decode_consensus_error("!!!".to_string()).is_none());
+        assert_eq!(decode_abci_error_info("!!!"), AbciErrorInfo::default());
     }
 
     #[test]
     fn decode_consensus_error_not_cbor() {
         // Valid base64 but not valid CBOR
         let b64 = base64::prelude::BASE64_STANDARD.encode(b"not cbor data");
-        assert!(decode_consensus_error(b64).is_none());
+        assert_eq!(decode_abci_error_info(&b64), AbciErrorInfo::default());
     }
 
     // -- From<TenderdashStatus> for StateTransitionBroadcastError --
@@ -1457,5 +1617,87 @@ mod tests {
                 .unwrap(),
             u64::MAX.to_string()
         );
+    }
+
+    // -- size of the headers --
+
+    #[test]
+    fn should_keep_the_headers_of_a_wait_small_and_its_body_whole() {
+        let text = "\u{1F980}".repeat(12_500);
+        let refusal = ConsensusError::from(JsonSchemaError::new(
+            format!(r#""{text}" does not match "^[a-z]*$""#),
+            "pattern".to_string(),
+            "/label".to_string(),
+            "/properties/label/pattern".to_string(),
+            platform_value!({ "pattern": "^[a-z]*$" }),
+            String::new(),
+        ));
+        let bytes = refusal
+            .serialize_to_bytes_with_platform_version(PlatformVersion::latest())
+            .expect("serialize");
+        let info = platform_value!({"data": {"serializedError": bytes, "itemIndex": 3u32}})
+            .to_cbor_buffer()
+            .expect("encode cbor");
+        let info = base64::prelude::BASE64_STANDARD.encode(info);
+
+        let response = TenderdashStatus::from_abci_result(10101, "", &info).into_wait_response_v1();
+
+        let headers = tonic::Status::with_metadata(Code::Ok, "", response.metadata().clone());
+        assert!(headers_size(headers) <= MAX_ERROR_HEADERS_SIZE);
+        assert_eq!(response.metadata().get("code").unwrap(), "10101");
+        let Some(wait_for_state_transition_result_response::Version::V1(answer)) =
+            response.into_inner().version
+        else {
+            panic!("a version 1 answer");
+        };
+        let Some(wait_for_state_transition_result_response_v1::Result::Error(error)) =
+            answer.result
+        else {
+            panic!("an error");
+        };
+        assert_eq!((error.code, error.item_index), (10101, Some(3)));
+        assert!(error.message.contains(&text));
+        let received =
+            ConsensusError::deserialize_from_bytes_untrusted(&error.data).expect("decodes");
+        assert_eq!(received.code(), 10101);
+    }
+
+    #[test]
+    fn should_count_the_headers_tonic_adds_toward_the_limit() {
+        let mut largest = 0;
+        for len in 2_000..3_600 {
+            // Mixed plain and escaped characters, as a quoted value has
+            let message = "aaaaaaa ".repeat(len / 8) + &"a".repeat(len % 8);
+            let status = TenderdashStatus::new(10103, Some(message), None).to_status();
+            let fields = status.clone().into_http::<()>().headers().len() + 1;
+            let size = headers_size(status.clone());
+            assert!(size <= MAX_ERROR_HEADERS_SIZE, "{len}: {size}");
+            let names_and_values: usize = status
+                .into_http::<()>()
+                .headers()
+                .iter()
+                .map(|(name, value)| name.as_str().len() + value.len())
+                .sum();
+            assert_eq!(size, names_and_values + ":status200".len() + 32 * fields);
+            largest = largest.max(size);
+        }
+        assert!(largest > MAX_ERROR_HEADERS_SIZE - 8, "{largest}");
+    }
+
+    #[test]
+    fn should_keep_the_headers_of_a_tenderdash_error_small() {
+        let long = "\u{1F980}".repeat(10_000);
+        for code in [-32007, -32603] {
+            let status = TenderdashStatus::from(serde_json::json!({
+                "code": code, "message": long, "data": long
+            }))
+            .to_status();
+
+            assert!(headers_size(status.clone()) <= MAX_ERROR_HEADERS_SIZE);
+            assert_eq!(
+                status.metadata().get("code").unwrap(),
+                code.to_string().as_str()
+            );
+        }
     }
 }

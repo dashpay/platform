@@ -91,6 +91,26 @@ The SDK's nonce management is sophisticated:
 - A filter mask (`IDENTITY_NONCE_VALUE_FILTER`) is applied to keep the nonce in
   the valid range.
 
+A remembered nonce goes stale when another client writes for the same identity on the
+same contract: that client uses the number this one would use next. Platform then
+refuses the write that carries it on arrival, with nothing applied or charged. A
+write on another contract counts separately and changes nothing here.
+
+Writes that build, sign and send in one call go through `Sdk::sign_and_send`,
+which signs such a write again with a new nonce and sends it once more. It does so
+only when all of this holds:
+
+- every node that was sent the transition refused it, for a nonce used already;
+- the nonce came from the cache and went to no other transition;
+- a proof shows the nonce used, and the node asked does not know the refused bytes;
+- the document it changes, if any, is still there and at the revision the write was
+  built on, as Platform charges for refusing the write otherwise. An erase, a delete
+  of an `indexOnly` entry, a moderation of a document and an approval of a team
+  action are never sent again.
+
+In every other case, and for a transition the caller signed, the refusal is
+returned as it is.
+
 ### Step 2: Build the Transition
 
 The SDK decides whether to create a new document or replace an existing one based
@@ -238,6 +258,27 @@ refusal the same way, through the same `settle_refusal`, so the two paths never
 classify one refusal differently. Its other failures are returned as the wait
 ended with them, as before.
 
+When the wait's answer carries the state of the refused transition's keys around
+its block, the SDK reads it beside the receipt and attaches it in the same
+place: `Error::refusal_state_around_block` returns `before`, the keys at the
+block before the receipt's block, and `after`, the same keys at the receipt's
+block, each verified against the quorum signature of its own block. The pair
+shows what the block changed in those keys, so the other transitions of that
+block are part of it; the cost of this one transition is the receipt's
+`gas_used`. A wait asks for the pair from protocol version 16 unless
+`PutSettings::prove_state_before_block` is `Some(false)`. A refusal without a
+pair (the request was off, the node did not prove it, the receipt came from a
+block read after the wait, or the kind has no reader) is an ordinary answer. A
+pair that does not verify fails the whole answer, as a state before the block
+that does not verify fails a success. Like the receipt, the pair does not change
+how the error is classified: inside `Error::StateTransitionResultUnconfirmed` it
+proves what those keys held around the block that refused these bytes, not
+that the kind's own flow has accounted for the refusal. A batch intent's
+refusal (`BatchError::Refused` with its `BatchRefusal`, and
+`BatchError::MissingDetail`) carries the pair beside its receipt as
+`state_around_block`, taken from the same join, so the receipt and the pair of
+a refused batch are attached by the same rule as any other refusal's.
+
 ### The Wait Mechanism
 
 Both wait policies use the `WaitForStateTransitionResult` gRPC endpoint with the
@@ -285,6 +326,21 @@ answer otherwise. For a split-form transition those bytes are not the legacy
 form the state proofs are read with, so the SDK then reads the state proofs with
 `verify_state_transition_result_around_verified_inclusion`, which takes the
 receipt it verified instead of verifying it again and keeps the other rules.
+
+A transition that a block refused after its signer paid is in that block as an
+executed one is, so a node proves its keys around the block too. A version 1
+answer carries that pair beside the error: `state_before_block`, and
+`state_after_block` for what a success carries as its own proof, which a
+refusal has no place for. A node sends both sides beside the receipt of that
+block, or neither. `verify_wait_inclusion` holds the pair to the receipt's
+block by the same two block id checks, and
+`drive_proof_verifier::verify_state_transition_refusal_around_verified_inclusion`
+reads it beside the verified receipt. Nothing of the transition executed, so
+both sides are read as the state before a block is, each key a value or absent,
+and the two differ by what the block changed: the fee the refusal cost, and
+whatever other transitions of the block did to the same keys. It refuses a pair
+without a receipt, a receipt of another block, a receipt with code 0, and one
+side without the other.
 
 The signature authenticates the state root, protocol version, height, time and
 core-chain-locked height through the state ID, and the vote's chain ID, height,
@@ -444,7 +500,9 @@ impl Waitable for Identity {
 Errors during put operations fall into several categories:
 
 - **Nonce errors**: The cached nonce was stale. The SDK refreshes nonces on broadcast
-  failure: `sdk.refresh_identity_nonce(&owner_id).await`
+  failure: `sdk.refresh_identity_nonce(&owner_id).await`. A write that signs and sends
+  in one call is then signed and sent once more when that is safe (see
+  [Step 1](#step-1-get-the-nonce)), so the error that remains is one to handle
 - **Broadcast errors**: The network rejected the transition. Returned as
   `StateTransitionBroadcastError`.
 - **Proof errors**: The proof verification failed. Returned as `DriveProofError` with

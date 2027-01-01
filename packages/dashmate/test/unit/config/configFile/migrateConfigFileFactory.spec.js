@@ -53,7 +53,7 @@ describe('migrateConfigFileFactory', () => {
         whitelist.splice(whitelist.indexOf(method), 1);
       };
 
-      if (semver.lt(release, '5.2.0-dev.11')) {
+      if (semver.lt(release, '5.2.0-dev.12')) {
         delete options.platform.drive.tenderdash.engine;
       }
       if (semver.lt(release, '5.2.0-dev.10')) delete options.core.local;
@@ -403,7 +403,7 @@ describe('migrateConfigFileFactory', () => {
     // so no later migration may move the value.
     const { version } = JSON.parse(fs.readFileSync(path.join(PACKAGE_ROOT_DIR, 'package.json'), 'utf8'));
 
-    for (const release of ['5.2.0-dev.4', '5.2.0-dev.8', '5.2.0-dev.10']) {
+    for (const release of ['5.2.0-dev.4', '5.2.0-dev.8', '5.2.0-dev.10', '5.2.0-dev.11']) {
       const configFileData = getLocalGroupDataWrittenBy(release);
       for (const name of ['local', 'local_1', 'local_seed']) {
         configFileData.configs[name].platform.drive.tenderdash.initialProtocolVersion = 16;
@@ -452,7 +452,7 @@ describe('migrateConfigFileFactory', () => {
     expect(migratedMainnet.p2p.witnessArchivePeers).to.deep.equal(peers);
   });
 
-  it('should default platform.drive.tenderdash.engine to tenderdash and preserve operator choice on 5.2.0-dev.11', () => {
+  it('should default platform.drive.tenderdash.engine to tenderdash and preserve operator choice on 5.2.0-dev.12', () => {
     const release = '5.2.0-dev.5';
     const configFileData = getConfigFileDataWrittenBy(release, null);
     expect(configFileData.configs.testnet.platform.drive.tenderdash)
@@ -460,9 +460,9 @@ describe('migrateConfigFileFactory', () => {
 
     configFileData.configs.local.platform.drive.tenderdash.engine = 'embedded';
 
-    const migrated = migrateConfigFile(configFileData, release, '5.2.0-dev.11');
+    const migrated = migrateConfigFile(configFileData, release, '5.2.0-dev.12');
 
-    expect(migrated.configFormatVersion).to.equal('5.2.0-dev.11');
+    expect(migrated.configFormatVersion).to.equal('5.2.0-dev.12');
     expect(migrated.configs.testnet.platform.drive.tenderdash.engine).to.equal('tenderdash');
     expect(migrated.configs.mainnet.platform.drive.tenderdash.engine).to.equal('tenderdash');
     expect(migrated.configs.local.platform.drive.tenderdash.engine).to.equal('embedded');

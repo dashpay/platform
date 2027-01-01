@@ -26,7 +26,7 @@ import {
   ViewStyle,
 } from 'react-native';
 
-const ShownContext = createContext(true);
+export const ShownContext = createContext(true);
 
 /**
  * Whether the screen this is called from is the one shown: the top of the

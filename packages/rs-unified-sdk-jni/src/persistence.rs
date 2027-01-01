@@ -47,6 +47,12 @@
 
 #![allow(clippy::missing_safety_doc)]
 
+use crate::chain_fork::{
+    tramp_persist_chain_truncation, tramp_persist_wallet_changeset_instant_locks,
+    FOLLOW_CHAIN_FORK_DESCRIPTOR, LOAD_CHAIN_FORK_ROWS_DESCRIPTOR,
+    WALLET_CHANGESET_INSTANT_LOCKS_DESCRIPTOR,
+};
+use crate::dashpay_payments::{tramp_persist_dashpay_payments, PERSIST_DASHPAY_PAYMENT_DESCRIPTOR};
 use crate::support::{guard, net_from_ord, read_jcstring, JVM};
 use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JObjectArray, JString, JValue};
 use jni::sys::jstring;
@@ -64,9 +70,9 @@ use platform_wallet_ffi::{
     PlatformAddressFFI, PrivateContactRequestsPositionFFI, PrivateShieldedAddressFFI,
     ProviderSpecialTxRestoreEntryFFI, SpentOutPointFFI, SweepBatchFFI, TokenBalanceRemovalFFI,
     TokenBalanceUpsertFFI, TrackedMasternodeFFI, TransactionAccountingFFI, TransactionRecordFFI,
-    UnresolvedAssetLockTxRecordFFI, UtxoCreditVerdictFFI, UtxoEntryFFI, UtxoRestoreEntryFFI,
-    WalletChangeSetFFI, WalletRestoreEntryFFI,
-    PLATFORM_WALLET_ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS_MAX_LEN,
+    UnconfirmedInputCoinFFI, UnconfirmedOutgoingTxRecordFFI, UnresolvedAssetLockTxRecordFFI,
+    UtxoCreditVerdictFFI, UtxoEntryFFI, UtxoRestoreEntryFFI, WalletChangeSetFFI,
+    WalletRestoreEntryFFI, PLATFORM_WALLET_ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS_MAX_LEN,
 };
 use std::ffi::{c_void, CStr, CString};
 use std::os::raw::c_char;
@@ -188,12 +194,9 @@ pub(crate) fn build_vtable(context: *mut c_void) -> PersistenceCallbacks {
         // pre-restore contact payments) rather than misreporting.
         on_list_wallet_core_txids_fn: None,
         on_list_wallet_core_txids_free_fn: None,
-        // Android derives contact attribution from transaction history on
-        // reads and doesn't consume `PaymentEntry` rows, so there is
-        // nothing to land these in. `None` keeps the Rust-side payment
-        // recording in-memory-only on Android — same behaviour as before
-        // the slot existed.
-        on_persist_dashpay_payments_fn: None,
+        // Taken out again for a bridge that inherits the no-op (see
+        // `restrict_payment_writer`).
+        on_persist_dashpay_payments_fn: Some(tramp_persist_dashpay_payments),
         release_fn: Some(release_persistence_ctx),
     }
 }
@@ -280,6 +283,12 @@ pub(crate) fn build_vtable(context: *mut c_void) -> PersistenceCallbacks {
 /// masternodes a person tracked would be gone after a restart while the
 /// host was told they are kept. Unwired, tracking stays session-scoped and
 /// the capability says so.
+///
+/// The chain-fork slot is wired only when the bridge OVERRIDES
+/// `onLoadChainForkRows` and `onFollowChainFork`: the slot alone tells Rust
+/// that the store follows forks, and an inherited no-op would leave the
+/// replaced blocks in it. The slot of the InstantSend locks needs its own
+/// override too, as an inherited no-op would acknowledge a lock it forgets.
 pub(crate) fn build_extension(env: &mut JNIEnv, bridge: &JObject) -> PersistenceCallbacksExtension {
     let loads_asset_lock_platform_address_recipients = bridge_overrides(
         env,
@@ -410,6 +419,23 @@ pub(crate) fn build_extension(env: &mut JNIEnv, bridge: &JObject) -> Persistence
             "onLoadTrackedMasternodes",
             LOAD_TRACKED_MASTERNODES_DESCRIPTOR,
         ),
+        chain_forks: bridge_overrides(
+            env,
+            bridge,
+            "onLoadChainForkRows",
+            LOAD_CHAIN_FORK_ROWS_DESCRIPTOR,
+        ) && bridge_overrides(
+            env,
+            bridge,
+            "onFollowChainFork",
+            FOLLOW_CHAIN_FORK_DESCRIPTOR,
+        ),
+        instant_locks: bridge_overrides(
+            env,
+            bridge,
+            "onWalletChangesetInstantLocks",
+            WALLET_CHANGESET_INSTANT_LOCKS_DESCRIPTOR,
+        ),
     })
 }
 
@@ -453,6 +479,25 @@ fn gate_account_writers(vtable: &mut PersistenceCallbacks, registrations: bool, 
     }
     if !pools {
         vtable.on_persist_account_address_pools_fn = None;
+    }
+}
+
+/// Leave the payments slot of `vtable` unwired when the concrete `bridge`
+/// inherits `NativePersistenceBridge`'s no-op for it. `FFIPersister` derives
+/// `DASHPAY_PAYMENTS` from the slot, and an inherited no-op would acknowledge
+/// a verdict on a sent payment it never stored.
+pub(crate) fn restrict_payment_writer(
+    env: &mut JNIEnv,
+    bridge: &JObject,
+    vtable: &mut PersistenceCallbacks,
+) {
+    if !bridge_overrides(
+        env,
+        bridge,
+        "onPersistDashpayPayment",
+        PERSIST_DASHPAY_PAYMENT_DESCRIPTOR,
+    ) {
+        vtable.on_persist_dashpay_payments_fn = None;
     }
 }
 
@@ -500,6 +545,10 @@ struct BridgeOverrides {
     /// `onPersistTrackedMasternodes` and `onLoadTrackedMasternodes`: an
     /// inherited no-op store would acknowledge a tracked set it never kept.
     tracked_masternodes: bool,
+    /// `onLoadChainForkRows` and `onFollowChainFork`.
+    chain_forks: bool,
+    /// `onWalletChangesetInstantLocks`.
+    instant_locks: bool,
 }
 
 /// The extension slots wired for a bridge with `overrides` (see
@@ -599,6 +648,12 @@ fn extension_for(overrides: BridgeOverrides) -> PersistenceCallbacksExtension {
             tramp_load_core_history_for_accounting_free,
         ),
         on_persist_core_history_accounted_fn: Some(tramp_persist_core_history_accounted),
+        on_persist_chain_truncation_fn: overrides
+            .chain_forks
+            .then_some(tramp_persist_chain_truncation),
+        on_persist_wallet_changeset_instant_locks_fn: overrides
+            .instant_locks
+            .then_some(tramp_persist_wallet_changeset_instant_locks),
         ..Default::default()
     }
 }
@@ -752,7 +807,7 @@ const ERR_JNI: i32 = 1;
 /// # Safety
 /// `context` must be a live `KotlinPersistenceCtx` pointer produced by
 /// [`KotlinPersistenceCtx::new`] and installed via [`build_vtable`].
-unsafe fn with_bridge<F>(context: *mut c_void, f: F) -> i32
+pub(crate) unsafe fn with_bridge<F>(context: *mut c_void, f: F) -> i32
 where
     F: FnOnce(&mut JNIEnv, &JObject) -> Result<i32, jni::errors::Error>,
 {
@@ -807,7 +862,10 @@ where
 }
 
 /// Copy a 32-byte id pointer into a JVM `byte[]`.
-fn id32<'l>(env: &JNIEnv<'l>, ptr: *const u8) -> Result<JByteArray<'l>, jni::errors::Error> {
+pub(crate) fn id32<'l>(
+    env: &JNIEnv<'l>,
+    ptr: *const u8,
+) -> Result<JByteArray<'l>, jni::errors::Error> {
     bytes(env, ptr, 32)
 }
 
@@ -827,7 +885,10 @@ fn bytes<'l>(
 }
 
 /// Copy a NUL-terminated C string into a JVM `String`; null → "".
-fn cstr<'l>(env: &JNIEnv<'l>, ptr: *const c_char) -> Result<JString<'l>, jni::errors::Error> {
+pub(crate) fn cstr<'l>(
+    env: &JNIEnv<'l>,
+    ptr: *const c_char,
+) -> Result<JString<'l>, jni::errors::Error> {
     if ptr.is_null() {
         return env.new_string("");
     }
@@ -837,7 +898,10 @@ fn cstr<'l>(env: &JNIEnv<'l>, ptr: *const c_char) -> Result<JString<'l>, jni::er
 }
 
 /// Copy a NUL-terminated C string into an optional JVM `String`; null → JVM null.
-fn cstr_opt<'l>(env: &JNIEnv<'l>, ptr: *const c_char) -> Result<JObject<'l>, jni::errors::Error> {
+pub(crate) fn cstr_opt<'l>(
+    env: &JNIEnv<'l>,
+    ptr: *const c_char,
+) -> Result<JObject<'l>, jni::errors::Error> {
     if ptr.is_null() {
         return Ok(JObject::null());
     }
@@ -2667,6 +2731,22 @@ unsafe fn persist_identity_upsert(
         return Ok(code);
     }
 
+    // The wallet keeps no own profile for the identity any more: its stored
+    // row must go too, or a later load hands the old profile back.
+    if e.dashpay_profile_removed {
+        let code = env
+            .call_method(
+                bridge,
+                "onPersistDashpayProfileRemoval",
+                "([B[B)I",
+                &[wid.into(), (&identity_id).into()],
+            )?
+            .i()?;
+        if code != 0 {
+            return Ok(code);
+        }
+    }
+
     // Cached contact profiles riding the identity entry
     // (`IdentityEntryFFI::contact_profiles`): one bridge call per row so
     // the flat args stay manageable, mirroring the per-delta contacts
@@ -3770,6 +3850,7 @@ unsafe extern "C" fn tramp_persist_shielded_viewing_keys(
 /// mid-load failure drops plain `Vec`s and never strands a raw buffer.
 /// [`seal_wallet_entries`] mints the raw pointers once the whole load
 /// succeeded.
+#[derive(Default)]
 struct WalletRestoreStaged {
     /// FFI row with `accounts` / `identities` / `platform_address_balances`
     /// / `utxos` still null / 0 until sealed.
@@ -3804,6 +3885,13 @@ struct WalletRestoreStaged {
     /// buffer (the FFI field is `*mut u8`); minted per row before the array
     /// and freed row-by-row before the array.
     unresolved_asset_lock_tx_records: Vec<UnresolvedTxRecordStaged>,
+    /// Sends no block holds yet, for the load to apply and broadcast again.
+    unconfirmed_outgoing_tx_records: Vec<UnconfirmedTxRecordStaged>,
+    /// The wallet's other unconfirmed transactions, which the load only reads.
+    unconfirmed_related_tx_records: Vec<UnconfirmedTxRecordStaged>,
+    /// The store's rows for the coins the transactions of both lists spend. No
+    /// nested pointers.
+    unconfirmed_input_coins: Vec<UnconfirmedInputCoinFFI>,
     /// Provider special transactions. Each row owns consensus transaction
     /// bytes; pointers are minted only after the complete wallet load stages.
     provider_special_txs: Vec<ProviderSpecialTxStaged>,
@@ -3884,6 +3972,12 @@ struct UnresolvedTxRecordStaged {
     tx: Vec<u8>,
 }
 
+/// Staged unconfirmed transaction: `tx_bytes` stays null / 0 until sealed.
+struct UnconfirmedTxRecordStaged {
+    entry: UnconfirmedOutgoingTxRecordFFI,
+    tx: Vec<u8>,
+}
+
 /// Staged provider-special transaction row with owned consensus bytes.
 struct ProviderSpecialTxStaged {
     entry: ProviderSpecialTxRestoreEntryFFI,
@@ -3922,9 +4016,10 @@ unsafe fn free_provider_special_txs(
 }
 
 /// Staged identity-restore row: FFI struct with `keys` / `contacts` /
-/// `ignored_senders` / `payments` / `contact_profiles` still null / 0
-/// until sealed, plus the owned per-row staging. `dpns_names` is sealed the
-/// same way; `contested_dpns_names` is left null / 0 (not yet ported).
+/// `ignored_senders` / `payments` / `contact_profiles` /
+/// `dashpay_profile` still null / 0 until sealed, plus the owned per-row
+/// staging. `dpns_names` is sealed the same way; `contested_dpns_names` is
+/// left null / 0 (not yet ported).
 struct IdentityRestoreStaged {
     /// FFI entry with the nested arrays still null / 0 until sealed.
     entry: IdentityRestoreEntryFFI,
@@ -3937,6 +4032,8 @@ struct IdentityRestoreStaged {
     ignored_senders: Vec<[u8; 32]>,
     payments: Vec<PaymentRestoreStaged>,
     contact_profiles: Vec<ContactProfileRestoreStaged>,
+    /// The profile the identity publishes itself, when one is stored.
+    dashpay_profile: Option<ContactProfileRestoreStaged>,
 }
 
 /// Staged DashPay payment-history row: FFI struct with `txid` / `memo`
@@ -3955,7 +4052,8 @@ struct PaymentRestoreStaged {
 /// Staged cached contact-profile row: FFI struct with the four optional
 /// c-strings still null until sealed, plus the owned strings. Only
 /// **present** profiles are persisted (tombstones delete the Room row),
-/// so every staged row rehydrates as a present cache entry.
+/// so every staged row rehydrates as a present cache entry. The identity's
+/// own stored profile is staged as one such row too.
 struct ContactProfileRestoreStaged {
     /// FFI row with the string fields still null until sealed.
     row: ContactProfileRestoreEntryFFI,
@@ -3963,6 +4061,26 @@ struct ContactProfileRestoreStaged {
     bio: Option<CString>,
     avatar_url: Option<CString>,
     public_message: Option<CString>,
+}
+
+impl ContactProfileRestoreStaged {
+    /// Mint the row's strings; [`free_profile_restore_strings`] reclaims them.
+    fn seal(self) -> ContactProfileRestoreEntryFFI {
+        let mut row = self.row;
+        row.display_name = opt_cstring_into_raw(self.display_name);
+        row.bio = opt_cstring_into_raw(self.bio);
+        row.avatar_url = opt_cstring_into_raw(self.avatar_url);
+        row.public_message = opt_cstring_into_raw(self.public_message);
+        row
+    }
+}
+
+/// Reclaim the strings [`ContactProfileRestoreStaged::seal`] minted.
+unsafe fn free_profile_restore_strings(row: &ContactProfileRestoreEntryFFI) {
+    free_raw_cstring(row.display_name);
+    free_raw_cstring(row.bio);
+    free_raw_cstring(row.avatar_url);
+    free_raw_cstring(row.public_message);
 }
 
 /// Staged DashPay contact-restore row: FFI struct with every pointer
@@ -4012,6 +4130,9 @@ fn seal_wallet_entries(staged: Vec<WalletRestoreStaged>) -> Vec<WalletRestoreEnt
                  core_address_pools,
                  tracked_asset_locks,
                  unresolved_asset_lock_tx_records,
+                 unconfirmed_outgoing_tx_records,
+                 unconfirmed_related_tx_records,
+                 unconfirmed_input_coins,
                  provider_special_txs,
                  last_applied_chain_lock,
                  dashpay_backfill_covered,
@@ -4124,6 +4245,19 @@ fn seal_wallet_entries(staged: Vec<WalletRestoreStaged>) -> Vec<WalletRestoreEnt
                     entry.unresolved_asset_lock_tx_records_count,
                 ) = vec_into_raw(unresolved_asset_lock_tx_records);
 
+                (
+                    entry.unconfirmed_outgoing_tx_records,
+                    entry.unconfirmed_outgoing_tx_records_count,
+                ) = seal_unconfirmed_tx_records(unconfirmed_outgoing_tx_records);
+                (
+                    entry.unconfirmed_related_tx_records,
+                    entry.unconfirmed_related_tx_records_count,
+                ) = seal_unconfirmed_tx_records(unconfirmed_related_tx_records);
+                (
+                    entry.unconfirmed_input_coins,
+                    entry.unconfirmed_input_coins_count,
+                ) = vec_into_raw(unconfirmed_input_coins);
+
                 // Provider special transactions — mint each consensus-byte
                 // buffer before the outer POD array. The matching free path
                 // reclaims row buffers first, then the array.
@@ -4159,6 +4293,7 @@ fn seal_wallet_entries(staged: Vec<WalletRestoreStaged>) -> Vec<WalletRestoreEnt
                              ignored_senders,
                              payments,
                              contact_profiles,
+                             dashpay_profile,
                          }| {
                             let dpns_names: Vec<*const c_char> = dpns_names
                                 .into_iter()
@@ -4240,25 +4375,14 @@ fn seal_wallet_entries(staged: Vec<WalletRestoreStaged>) -> Vec<WalletRestoreEnt
                             let contact_profiles: Vec<ContactProfileRestoreEntryFFI> =
                                 contact_profiles
                                     .into_iter()
-                                    .map(
-                                        |ContactProfileRestoreStaged {
-                                             mut row,
-                                             display_name,
-                                             bio,
-                                             avatar_url,
-                                             public_message,
-                                         }| {
-                                            row.display_name = opt_cstring_into_raw(display_name);
-                                            row.bio = opt_cstring_into_raw(bio);
-                                            row.avatar_url = opt_cstring_into_raw(avatar_url);
-                                            row.public_message =
-                                                opt_cstring_into_raw(public_message);
-                                            row
-                                        },
-                                    )
+                                    .map(ContactProfileRestoreStaged::seal)
                                     .collect();
                             (entry.contact_profiles, entry.contact_profiles_count) =
                                 vec_into_raw(contact_profiles);
+                            entry.dashpay_profile = dashpay_profile
+                                .map_or(ptr::null(), |profile| {
+                                    Box::into_raw(Box::new(profile.seal())).cast_const()
+                                });
                             entry
                         },
                     )
@@ -4334,7 +4458,11 @@ unsafe extern "C" fn tramp_load_wallet_list(
 /// from its persisted status; see [`build_tracked_asset_locks`]),
 /// `unresolved_asset_lock_tx_records` (re-seeds the in-memory transactions
 /// map so a still-`Broadcast` lock's chain-locked block can cascade-promote;
-/// see [`build_unresolved_asset_lock_tx_records`]), and
+/// see [`build_unresolved_asset_lock_tx_records`]),
+/// `unconfirmed_outgoing_tx_records` (the sends the load applies and
+/// broadcasts again), `unconfirmed_related_tx_records` and
+/// `unconfirmed_input_coins` (what the load reads to leave out a send that can
+/// never confirm; see [`build_unconfirmed_tx_records`]), and
 /// `last_applied_chain_lock_bytes` (stamps the persisted chainlock onto the
 /// restored metadata so the asset-lock-resume CL-from-metadata fallback can
 /// fire at launch) ARE ALL rehydrated.
@@ -4422,6 +4550,12 @@ fn build_wallet_restore_entry(
     // row's tx buffer stays owned until seal.
     let unresolved_asset_lock_tx_records = build_unresolved_asset_lock_tx_records(env, holder)?;
 
+    let unconfirmed_outgoing_tx_records =
+        build_unconfirmed_tx_records(env, holder, "unconfirmedOutgoingTxRecords")?;
+    let unconfirmed_related_tx_records =
+        build_unconfirmed_tx_records(env, holder, "unconfirmedRelatedTxRecords")?;
+    let unconfirmed_input_coins = build_unconfirmed_input_coins(env, holder)?;
+
     // Provider special transactions (ProRegTx / ProUpServTx / ProUpRegTx /
     // ProUpRevTx). Consensus decoding and malformed-row skipping remain in
     // platform-wallet; JNI only preserves the byte/context envelope.
@@ -4466,11 +4600,12 @@ fn build_wallet_restore_entry(
         tracked_asset_locks_count: 0,
         unresolved_asset_lock_tx_records: ptr::null(),
         unresolved_asset_lock_tx_records_count: 0,
-        // Android does not stage unconfirmed outgoing sends yet: the replay
-        // that consumes them is wired on the iOS path only. Null/0 leaves it
-        // inert here, exactly as it was before the field existed.
         unconfirmed_outgoing_tx_records: ptr::null(),
         unconfirmed_outgoing_tx_records_count: 0,
+        unconfirmed_related_tx_records: ptr::null(),
+        unconfirmed_related_tx_records_count: 0,
+        unconfirmed_input_coins: ptr::null(),
+        unconfirmed_input_coins_count: 0,
         core_address_pools: ptr::null(),
         core_address_pools_count: 0,
         last_applied_chain_lock_bytes: ptr::null(),
@@ -4492,6 +4627,9 @@ fn build_wallet_restore_entry(
         core_address_pools,
         tracked_asset_locks,
         unresolved_asset_lock_tx_records,
+        unconfirmed_outgoing_tx_records,
+        unconfirmed_related_tx_records,
+        unconfirmed_input_coins,
         provider_special_txs,
         last_applied_chain_lock,
         dashpay_backfill_covered,
@@ -4903,6 +5041,119 @@ fn build_unresolved_asset_lock_tx_records(
     Ok(out)
 }
 
+/// Read `field` of the Kotlin `WalletRestoreData`, one of its two arrays of
+/// unconfirmed transactions, into owned staging. The bytes are not decoded
+/// here: `platform-wallet-ffi` drops a record that does not hash to its txid,
+/// leaves out a send that can never confirm and puts a send before those that
+/// spend its change.
+fn build_unconfirmed_tx_records(
+    env: &mut JNIEnv,
+    holder: &JObject,
+    field: &str,
+) -> Result<Vec<UnconfirmedTxRecordStaged>, jni::errors::Error> {
+    build_rows(
+        env,
+        holder,
+        field,
+        "[Lorg/dashfoundation/dashsdk/ffi/UnconfirmedOutgoingTxRecordData;",
+        build_unconfirmed_outgoing_tx_record,
+    )
+}
+
+/// Read the Kotlin `WalletRestoreData.unconfirmedInputCoins` array.
+fn build_unconfirmed_input_coins(
+    env: &mut JNIEnv,
+    holder: &JObject,
+) -> Result<Vec<UnconfirmedInputCoinFFI>, jni::errors::Error> {
+    build_rows(
+        env,
+        holder,
+        "unconfirmedInputCoins",
+        "[Lorg/dashfoundation/dashsdk/ffi/UnconfirmedInputCoinData;",
+        build_unconfirmed_input_coin,
+    )
+}
+
+/// Read every object of `holder`'s array `field` with `read`, each in a local
+/// frame of its own.
+fn build_rows<T>(
+    env: &mut JNIEnv,
+    holder: &JObject,
+    field: &str,
+    descriptor: &str,
+    read: fn(&mut JNIEnv, &JObject) -> Result<T, jni::errors::Error>,
+) -> Result<Vec<T>, jni::errors::Error> {
+    let arr: JObjectArray = env.get_field(holder, field, descriptor)?.l()?.into();
+    let len = env.get_array_length(&arr)? as usize;
+    let mut out = Vec::with_capacity(len);
+    for i in 0..len {
+        out.push(env.with_local_frame(16, |env| {
+            let row = env.get_object_array_element(&arr, i as i32)?;
+            read(env, &row)
+        })?);
+    }
+    Ok(out)
+}
+
+fn build_unconfirmed_outgoing_tx_record(
+    env: &mut JNIEnv,
+    holder: &JObject,
+) -> Result<UnconfirmedTxRecordStaged, jni::errors::Error> {
+    let txid = read_id32_field(env, holder, "txid")?;
+    let tx = read_bytes_field_vec(env, holder, "txBytes")?;
+    let first_seen = env.get_field(holder, "firstSeen", "J")?.j()? as u64;
+    Ok(UnconfirmedTxRecordStaged {
+        entry: UnconfirmedOutgoingTxRecordFFI {
+            txid,
+            tx_bytes: ptr::null_mut(),
+            tx_bytes_len: 0,
+            first_seen,
+        },
+        tx,
+    })
+}
+
+fn build_unconfirmed_input_coin(
+    env: &mut JNIEnv,
+    holder: &JObject,
+) -> Result<UnconfirmedInputCoinFFI, jni::errors::Error> {
+    Ok(UnconfirmedInputCoinFFI {
+        outpoint: read_bytes_field_fixed::<36>(env, holder, "outpoint")?,
+        spending_txid: read_bytes_field_fixed::<32>(env, holder, "spendingTxid")?,
+        spender_context: env.get_field(holder, "spenderContext", "I")?.i()? as u32,
+        spender_block_height: env.get_field(holder, "spenderBlockHeight", "I")?.i()? as u32,
+    })
+}
+
+/// Mint the row buffers and the array of staged unconfirmed transactions.
+/// [`free_unconfirmed_tx_records`] takes them back.
+fn seal_unconfirmed_tx_records(
+    staged: Vec<UnconfirmedTxRecordStaged>,
+) -> (*const UnconfirmedOutgoingTxRecordFFI, usize) {
+    let records: Vec<UnconfirmedOutgoingTxRecordFFI> = staged
+        .into_iter()
+        .map(|UnconfirmedTxRecordStaged { mut entry, tx }| {
+            let (tx_ptr, tx_len) = vec_into_raw(tx);
+            entry.tx_bytes = tx_ptr as *mut u8;
+            entry.tx_bytes_len = tx_len;
+            entry
+        })
+        .collect();
+    vec_into_raw(records)
+}
+
+/// # Safety
+/// `records` and `count` must come from [`seal_unconfirmed_tx_records`] and be
+/// freed once.
+unsafe fn free_unconfirmed_tx_records(
+    records: *const UnconfirmedOutgoingTxRecordFFI,
+    count: usize,
+) {
+    free_boxed_slice(records, count, |record| {
+        free_raw_bytes(record.tx_bytes, record.tx_bytes_len)
+    });
+}
+
 /// Read Kotlin provider-special restore rows into owned staging. The
 /// transaction bytes are not decoded here: the shared restore path remains
 /// the consensus authority and deliberately diagnoses/skips malformed rows.
@@ -5121,6 +5372,21 @@ fn build_identity_restore(
         contact_profiles.push(cp);
     }
 
+    // The profile the identity publishes itself, so that the wallet knows it
+    // before the first DashPay sync. Null when Room holds none.
+    let own_profile = env
+        .get_field(
+            holder,
+            "dashpayProfile",
+            "Lorg/dashfoundation/dashsdk/ffi/ContactProfileRestoreData;",
+        )?
+        .l()?;
+    let dashpay_profile = if own_profile.is_null() {
+        None
+    } else {
+        Some(env.with_local_frame(16, |env| build_contact_profile_restore(env, &own_profile))?)
+    };
+
     let entry = IdentityRestoreEntryFFI {
         identity_id,
         balance,
@@ -5141,6 +5407,7 @@ fn build_identity_restore(
         ignored_senders_count: 0,
         contact_profiles: ptr::null(),
         contact_profiles_count: 0,
+        dashpay_profile: ptr::null(),
     };
     Ok(IdentityRestoreStaged {
         entry,
@@ -5150,6 +5417,7 @@ fn build_identity_restore(
         ignored_senders,
         payments,
         contact_profiles,
+        dashpay_profile,
     })
 }
 
@@ -5606,6 +5874,17 @@ unsafe extern "C" fn tramp_load_wallet_list_free(
                 drop(recs);
             }
 
+            // Unconfirmed transactions + nested tx buffers, and the coin rows.
+            free_unconfirmed_tx_records(
+                e.unconfirmed_outgoing_tx_records,
+                e.unconfirmed_outgoing_tx_records_count,
+            );
+            free_unconfirmed_tx_records(
+                e.unconfirmed_related_tx_records,
+                e.unconfirmed_related_tx_records_count,
+            );
+            free_raw_slice(e.unconfirmed_input_coins, e.unconfirmed_input_coins_count);
+
             // Provider special transactions + nested consensus-byte buffers.
             free_provider_special_txs(e.provider_special_txs, e.provider_special_txs_count);
 
@@ -5695,12 +5974,13 @@ unsafe extern "C" fn tramp_load_wallet_list_free(
                                 ident.contact_profiles_count,
                             ));
                         for cp in profiles.iter() {
-                            free_raw_cstring(cp.display_name);
-                            free_raw_cstring(cp.bio);
-                            free_raw_cstring(cp.avatar_url);
-                            free_raw_cstring(cp.public_message);
+                            free_profile_restore_strings(cp);
                         }
                         drop(profiles);
+                    }
+                    if !ident.dashpay_profile.is_null() {
+                        let profile = Box::from_raw(ident.dashpay_profile.cast_mut());
+                        free_profile_restore_strings(&profile);
                     }
                 }
                 drop(idents);
@@ -6207,7 +6487,10 @@ pub(crate) unsafe fn slice_or_empty<'a, T>(ptr: *const T, count: usize) -> &'a [
 /// # Safety
 /// A non-null `ptr` must be readable for `count` elements for the callback
 /// window.
-unsafe fn slice_or_fail<'a, T>(ptr: *const T, count: usize) -> Result<&'a [T], jni::errors::Error> {
+pub(crate) unsafe fn slice_or_fail<'a, T>(
+    ptr: *const T,
+    count: usize,
+) -> Result<&'a [T], jni::errors::Error> {
     if ptr.is_null() && count > 0 {
         return Err(jni::errors::Error::NullPtr("a non-empty callback slice"));
     }
@@ -6225,12 +6508,12 @@ unsafe fn slice_or_fail<'a, T>(ptr: *const T, count: usize) -> Result<&'a [T], j
 /// that has no way to tell. Unreachable for any real chain height, so it
 /// is refused rather than reinterpreted: the round fails closed
 /// (`with_bridge` maps the error to `ERR_JNI`).
-fn jint_height(height: u32) -> Result<i32, jni::errors::Error> {
+pub(crate) fn jint_height(height: u32) -> Result<i32, jni::errors::Error> {
     i32::try_from(height)
         .map_err(|_| jni::errors::Error::JniCall(jni::errors::JniError::InvalidArguments))
 }
 
-fn pack_outpoint_key(outpoint: &OutPointFFI) -> [u8; 36] {
+pub(crate) fn pack_outpoint_key(outpoint: &OutPointFFI) -> [u8; 36] {
     let mut key = [0u8; 36];
     key[..32].copy_from_slice(&outpoint.txid);
     key[32..].copy_from_slice(&outpoint.vout.to_le_bytes());
@@ -6434,7 +6717,7 @@ fn read_bytes_field_fixed_or_empty<const N: usize>(
 /// Read an `IntArray` field into an owned `Vec<u32>` (bit-pattern cast —
 /// inverse of the persist-side [`int_array`] projection); null / empty →
 /// empty vec.
-fn read_u32_array_field(
+pub(crate) fn read_u32_array_field(
     env: &mut JNIEnv,
     holder: &JObject,
     field: &str,
@@ -6525,7 +6808,7 @@ fn read_id32_array_field(
 /// vec. Load trampolines stage variable-length fields through this and
 /// mint the raw buffer via [`vec_into_raw`] (which maps empty back to
 /// `(null, 0)`) only after the whole load succeeded.
-fn read_bytes_field_vec(
+pub(crate) fn read_bytes_field_vec(
     env: &mut JNIEnv,
     holder: &JObject,
     field: &str,
@@ -6554,6 +6837,16 @@ fn read_bytes_field_vec(
 /// [`nativeVerifyPersistenceBridgeDescriptors`] resolves the whole table up
 /// front instead; keep this table in sync with the `call_method` sites.
 const BRIDGE_METHOD_TABLE: &[(&str, &str)] = &[
+    (
+        "onPersistDashpayPayment",
+        PERSIST_DASHPAY_PAYMENT_DESCRIPTOR,
+    ),
+    ("onLoadChainForkRows", LOAD_CHAIN_FORK_ROWS_DESCRIPTOR),
+    ("onFollowChainFork", FOLLOW_CHAIN_FORK_DESCRIPTOR),
+    (
+        "onWalletChangesetInstantLocks",
+        WALLET_CHANGESET_INSTANT_LOCKS_DESCRIPTOR,
+    ),
     ("persistenceCapabilitiesVersion", "()I"),
     ("persistenceCapabilitiesBits", "()J"),
     ("onChangesetBegin", "([B)I"),
@@ -6649,6 +6942,7 @@ const BRIDGE_METHOD_TABLE: &[(&str, &str)] = &[
     ),
     ("onPersistIdentityUpsert", IDENTITY_UPSERT_DESCRIPTOR),
     ("onPersistIdentityRemoval", "([B[B)I"),
+    ("onPersistDashpayProfileRemoval", "([B[B)I"),
     (
         "onPersistContactProfileDelta",
         CONTACT_PROFILE_DELTA_DESCRIPTOR,
@@ -6830,21 +7124,18 @@ mod tests {
         assert_eq!(fixed_bytes::<43>(&[0x33; 21]), ([0; 43], false));
     }
 
-    /// The key row is read field by field, by name: a field the Kotlin class has and
-    /// [`build_identity_key_restore`] does not read is dropped without an error (a disabled key
-    /// came back active that way), and one it reads under another name or type fails the whole
-    /// load, but only on a device.
-    #[test]
-    fn should_read_every_field_of_the_kotlin_key_restore_row() {
-        const BRIDGE_KT: &str = include_str!(
-            "../../kotlin-sdk/sdk/src/main/kotlin/org/dashfoundation/dashsdk/ffi/NativePersistenceBridge.kt"
-        );
-        let class = BRIDGE_KT
-            .split_once("class IdentityKeyRestoreData(")
-            .and_then(|(_, rest)| rest.split_once("\n}\n"))
+    const BRIDGE_KT: &str = include_str!(
+        "../../kotlin-sdk/sdk/src/main/kotlin/org/dashfoundation/dashsdk/ffi/NativePersistenceBridge.kt"
+    );
+
+    /// Name and type of every field the Kotlin class `class` declares; `end` is the line that
+    /// closes it.
+    fn declared_fields(class: &str, end: &str) -> BTreeMap<&'static str, &'static str> {
+        BRIDGE_KT
+            .split_once(&format!("class {class}("))
+            .and_then(|(_, rest)| rest.split_once(&format!("\n{end}\n")))
             .map(|(class, _)| class)
-            .expect("the class is declared");
-        let declared: BTreeMap<&str, &str> = class
+            .expect("the class is declared")
             .split("@JvmField ")
             .skip(1)
             .map(|field| {
@@ -6860,14 +7151,16 @@ mod tests {
                     .expect("a type");
                 (name, kind)
             })
-            .collect();
+            .collect()
+    }
 
-        let reader = include_str!("persistence.rs")
-            .split_once("fn build_identity_key_restore(")
+    /// Name and type of every field `reader`, a function of this file, reads from its `holder`.
+    fn read_fields(reader: &str) -> BTreeMap<&'static str, &'static str> {
+        include_str!("persistence.rs")
+            .split_once(&format!("fn {reader}("))
             .and_then(|(_, rest)| rest.split_once("\n}\n"))
             .map(|(body, _)| body)
-            .expect("the reader is in this file");
-        let read: BTreeMap<&str, &str> = reader
+            .expect("the reader is in this file")
             .split("holder, \"")
             .skip(1)
             .map(|call| {
@@ -6888,11 +7181,151 @@ mod tests {
                 };
                 (name, kind)
             })
-            .collect();
+            .collect()
+    }
 
-        assert_eq!(read, declared);
+    /// The key row is read field by field, by name: a field the Kotlin class has and
+    /// [`build_identity_key_restore`] does not read is dropped without an error (a disabled key
+    /// came back active that way), and one it reads under another name or type fails the whole
+    /// load, but only on a device.
+    #[test]
+    fn should_read_every_field_of_the_kotlin_key_restore_row() {
+        let declared = declared_fields("IdentityKeyRestoreData", "}");
+        assert_eq!(read_fields("build_identity_key_restore"), declared);
         assert_eq!(declared.get("disabledAtIsSome"), Some(&"Boolean"));
         assert_eq!(declared.get("disabledAt"), Some(&"Long"));
+    }
+
+    #[test]
+    fn should_read_every_field_of_the_kotlin_unconfirmed_transaction_rows() {
+        for (class, fields, reader) in [
+            (
+                "UnconfirmedOutgoingTxRecordData",
+                3,
+                "build_unconfirmed_outgoing_tx_record",
+            ),
+            (
+                "UnconfirmedInputCoinData",
+                4,
+                "build_unconfirmed_input_coin",
+            ),
+        ] {
+            let declared = declared_fields(class, ")");
+            assert_eq!(declared.len(), fields);
+            assert_eq!(read_fields(reader), declared);
+        }
+        for array in [
+            "unconfirmedOutgoingTxRecords: Array<UnconfirmedOutgoingTxRecordData>",
+            "unconfirmedRelatedTxRecords: Array<UnconfirmedOutgoingTxRecordData>",
+            "unconfirmedInputCoins: Array<UnconfirmedInputCoinData>",
+        ] {
+            assert!(BRIDGE_KT.contains(&format!("@JvmField var {array}")));
+        }
+    }
+
+    /// Staged sends reach the loader through the real seal and free functions: the change spend
+    /// after the send it depends on, whatever order the host gave them in, and without the two
+    /// that can never confirm.
+    #[test]
+    fn should_hand_staged_unconfirmed_sends_to_the_loader() {
+        use dashcore::{OutPoint, TxIn, TxOut};
+        use platform_wallet::changeset::PlatformWalletPersistence;
+        use platform_wallet_ffi::asset_lock_persistence::outpoint_to_bytes;
+        use platform_wallet_ffi::persistence::FFIPersister;
+
+        fn coin(byte: u8) -> OutPoint {
+            OutPoint::new(Txid::from_byte_array([byte; 32]), 0)
+        }
+        fn send(inputs: &[OutPoint], value: u64) -> Transaction {
+            Transaction {
+                version: 1,
+                lock_time: 0,
+                input: inputs
+                    .iter()
+                    .map(|previous_output| TxIn {
+                        previous_output: *previous_output,
+                        ..Default::default()
+                    })
+                    .collect(),
+                output: vec![TxOut {
+                    value,
+                    script_pubkey: ScriptBuf::new(),
+                }],
+                special_transaction_payload: None,
+            }
+        }
+        fn sends() -> [Transaction; 2] {
+            let parent = send(&[coin(1)], 50_000);
+            let child = send(&[OutPoint::new(parent.txid(), 0)], 40_000);
+            [parent, child]
+        }
+        unsafe extern "C" fn load(
+            _: *mut c_void,
+            out_entries: *mut *const WalletRestoreEntryFFI,
+            out_count: *mut usize,
+        ) -> i32 {
+            let [parent, child] = sends();
+            // One of the two coins of `lost`, and the coin of `dropped`, went to the winner.
+            let lost = send(&[coin(2), coin(3)], 30_000);
+            let dropped = send(&[coin(4)], 20_000);
+            let built_on_dropped = send(&[OutPoint::new(dropped.txid(), 0)], 10_000);
+            let taken = |coin: OutPoint| UnconfirmedInputCoinFFI {
+                outpoint: outpoint_to_bytes(&coin),
+                spending_txid: [9; 32],
+                spender_context: 2, // in a block
+                spender_block_height: 101,
+            };
+            let staged = |tx: &Transaction| UnconfirmedTxRecordStaged {
+                entry: UnconfirmedOutgoingTxRecordFFI {
+                    txid: *tx.txid().as_byte_array(),
+                    tx_bytes: ptr::null_mut(),
+                    tx_bytes_len: 0,
+                    first_seen: 1_700_000_000,
+                },
+                tx: serialize(tx),
+            };
+            let entries = seal_wallet_entries(vec![WalletRestoreStaged {
+                entry: WalletRestoreEntryFFI {
+                    wallet_id: [42; 32],
+                    ..Default::default()
+                },
+                specs: Vec::new(),
+                identities: Vec::new(),
+                platform_address_balances: Vec::new(),
+                utxos: Vec::new(),
+                core_address_pools: Vec::new(),
+                tracked_asset_locks: Vec::new(),
+                unresolved_asset_lock_tx_records: Vec::new(),
+                unconfirmed_outgoing_tx_records: [&child, &lost, &built_on_dropped, &parent]
+                    .map(staged)
+                    .into(),
+                unconfirmed_related_tx_records: vec![staged(&dropped)],
+                unconfirmed_input_coins: vec![
+                    UnconfirmedInputCoinFFI {
+                        outpoint: outpoint_to_bytes(&coin(2)),
+                        spending_txid: *lost.txid().as_byte_array(),
+                        spender_context: 0,
+                        spender_block_height: 0,
+                    },
+                    taken(coin(3)),
+                    taken(coin(4)),
+                ],
+                provider_special_txs: Vec::new(),
+                last_applied_chain_lock: Vec::new(),
+                dashpay_backfill_covered: Vec::new(),
+            }]);
+            (*out_entries, *out_count) = vec_into_raw(entries);
+            0
+        }
+
+        let loaded = FFIPersister::new(PersistenceCallbacks {
+            on_load_wallet_list_fn: Some(load),
+            on_load_wallet_list_free_fn: Some(tramp_load_wallet_list_free),
+            ..Default::default()
+        })
+        .load()
+        .expect("the wallet loads");
+        assert_eq!(loaded.wallets[&[42; 32]].unconfirmed_outgoing_txs, sends());
     }
 
     #[test]
@@ -7020,6 +7453,7 @@ mod tests {
                 loads_asset_lock_platform_address_recipients: false,
                 p2pqkh_addresses: false,
                 tracked_masternodes: false,
+                ..Default::default()
             });
             assert_eq!(
                 extension.on_persist_wallet_dashpay_backfill_fn.is_some(),
@@ -7039,9 +7473,31 @@ mod tests {
             loads_asset_lock_platform_address_recipients: false,
             p2pqkh_addresses: false,
             tracked_masternodes: false,
+            ..Default::default()
         });
         assert!(sweeps_only.on_persist_wallet_changeset_sweeps_fn.is_some());
         assert!(sweeps_only.on_persist_wallet_dashpay_backfill_fn.is_none());
+    }
+
+    #[test]
+    fn should_wire_the_fork_and_lock_slots_only_for_a_bridge_that_overrides_them() {
+        for (chain_forks, instant_locks) in [(false, false), (true, false), (false, true)] {
+            let extension = extension_for(BridgeOverrides {
+                chain_forks,
+                instant_locks,
+                ..Default::default()
+            });
+            assert_eq!(
+                extension.on_persist_chain_truncation_fn.is_some(),
+                chain_forks
+            );
+            assert_eq!(
+                extension
+                    .on_persist_wallet_changeset_instant_locks_fn
+                    .is_some(),
+                instant_locks
+            );
+        }
     }
 
     /// The scan-state trio is wired only for a bridge that implements both
@@ -7063,6 +7519,7 @@ mod tests {
                 loads_asset_lock_platform_address_recipients: false,
                 p2pqkh_addresses: false,
                 tracked_masternodes: false,
+                ..Default::default()
             });
             assert_eq!(
                 extension.on_persist_private_contact_scan_state_fn.is_some(),
@@ -7134,6 +7591,7 @@ mod tests {
                 loads_asset_lock_platform_address_recipients: false,
                 p2pqkh_addresses: false,
                 tracked_masternodes: false,
+                ..Default::default()
             });
             assert_eq!(
                 extension.on_persist_asset_lock_operation_id_fn.is_some(),
@@ -7187,6 +7645,7 @@ mod tests {
                 loads_asset_lock_platform_address_recipients: false,
                 p2pqkh_addresses: false,
                 tracked_masternodes: false,
+                ..Default::default()
             });
             assert_eq!(
                 extension
@@ -7249,6 +7708,7 @@ mod tests {
                 loads_asset_lock_platform_address_recipients: false,
                 p2pqkh_addresses: false,
                 tracked_masternodes: false,
+                ..Default::default()
             });
             assert_eq!(
                 extension
@@ -7442,6 +7902,7 @@ mod tests {
                 loads_asset_lock_platform_address_recipients: false,
                 p2pqkh_addresses: wired,
                 tracked_masternodes: false,
+                ..Default::default()
             });
             assert_eq!(extension.on_persist_p2pqkh_addresses_fn.is_some(), wired);
             assert_eq!(
@@ -7839,6 +8300,7 @@ mod tests {
             loads_asset_lock_platform_address_recipients: false,
             p2pqkh_addresses: false,
             tracked_masternodes: false,
+            ..Default::default()
         });
         assert!(extension.on_persist_transaction_accounting_fn.is_some());
         assert!(extension.on_load_core_history_for_accounting_fn.is_some());
@@ -7969,5 +8431,83 @@ mod tests {
         assert_eq!(bytes, malformed);
         assert!(deserialize::<Transaction>(bytes).is_err());
         unsafe { free_provider_special_txs(ptr, count) };
+    }
+
+    fn staged_profile(name: &str) -> ContactProfileRestoreStaged {
+        let text = |text: &str| Some(CString::new(text).unwrap());
+        // Integers, booleans and raw pointers only, so all-zero is a valid row.
+        let mut row: ContactProfileRestoreEntryFFI = unsafe { std::mem::zeroed() };
+        row.platform_payment_address = [0x5A; 33];
+        row.platform_payment_address_len = 33;
+        row.platform_payment_address_present = true;
+        ContactProfileRestoreStaged {
+            row,
+            display_name: text(name),
+            bio: None,
+            avatar_url: text("https://example.com/a.png"),
+            public_message: text("gm"),
+        }
+    }
+
+    fn staged_identity(own: Option<ContactProfileRestoreStaged>) -> IdentityRestoreStaged {
+        IdentityRestoreStaged {
+            // Integers and raw pointers only, as above.
+            entry: unsafe { std::mem::zeroed() },
+            dpns_names: Vec::new(),
+            keys: Vec::new(),
+            contacts: Vec::new(),
+            ignored_senders: Vec::new(),
+            payments: Vec::new(),
+            contact_profiles: vec![staged_profile("Bob")],
+            dashpay_profile: own,
+        }
+    }
+
+    /// The identity's own profile is handed over beside its contacts' profiles, as null when Room
+    /// holds none, and the free callback takes both back.
+    #[test]
+    fn should_hand_over_the_own_profile_and_take_it_back() {
+        let entries = seal_wallet_entries(vec![WalletRestoreStaged {
+            identities: vec![
+                staged_identity(Some(staged_profile("Alice"))),
+                staged_identity(None),
+            ],
+            ..Default::default()
+        }]);
+        let (entries, count) = vec_into_raw(entries);
+        unsafe {
+            let text = |text: *const c_char| std::ffi::CStr::from_ptr(text).to_str().unwrap();
+            let identities = slice_or_empty((*entries).identities, (*entries).identities_count);
+            let own = identities[0]
+                .dashpay_profile
+                .as_ref()
+                .expect("an own profile");
+            assert_eq!(text(own.display_name), "Alice");
+            assert!(own.bio.is_null());
+            assert_eq!(text(own.avatar_url), "https://example.com/a.png");
+            assert_eq!(text(own.public_message), "gm");
+            assert_eq!(own.platform_payment_address, [0x5A; 33]);
+            assert_eq!(own.platform_payment_address_len, 33);
+            assert_eq!(identities[0].contact_profiles_count, 1);
+            assert_eq!(text((*identities[0].contact_profiles).display_name), "Bob");
+            assert!(identities[1].dashpay_profile.is_null());
+
+            tramp_load_wallet_list_free(ptr::null_mut(), entries, count);
+        }
+    }
+
+    /// The field and the method are found by name and type, and only on a device: hold both to
+    /// the Kotlin declarations here.
+    #[test]
+    fn should_name_the_own_profile_as_the_kotlin_bridge_declares_it() {
+        const BRIDGE_KT: &str = include_str!(
+            "../../kotlin-sdk/sdk/src/main/kotlin/org/dashfoundation/dashsdk/ffi/NativePersistenceBridge.kt"
+        );
+        assert!(
+            BRIDGE_KT.contains("@JvmField var dashpayProfile: ContactProfileRestoreData? = null")
+        );
+        assert!(BRIDGE_KT.contains(
+            "open fun onPersistDashpayProfileRemoval(walletId: ByteArray, identityId: ByteArray): Int"
+        ));
     }
 }

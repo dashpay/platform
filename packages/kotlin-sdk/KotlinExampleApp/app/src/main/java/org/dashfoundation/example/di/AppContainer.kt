@@ -20,6 +20,7 @@ import kotlinx.coroutines.sync.withLock
 import org.dashfoundation.dashsdk.Sdk
 import org.dashfoundation.dashsdk.persistence.DashDatabase
 import org.dashfoundation.dashsdk.wallet.allIdentityTokenSyncRows
+import org.dashfoundation.dashsdk.wallet.discoverP2pqkhAddresses
 import org.dashfoundation.example.services.runWalletSyncOperationsBestEffort
 import org.dashfoundation.example.services.shielded.asWalletDrainWallet
 import org.dashfoundation.example.services.tokens.IdentityTokenSync
@@ -65,6 +66,13 @@ class AppContainer(private val context: Context) {
     val oncePerIdentityClaimStore =
         org.dashfoundation.example.services.tokens.OncePerIdentityClaimStore(dataStore)
 
+    /** The signed app transition of each network whose end is not known. */
+    val signedAppTransitionStore =
+        org.dashfoundation.example.services.transitions.SignedAppTransitionStore(dataStore)
+
+    /** The requests of [scope] whose outcome this device does not know. */
+    fun requestHolds(scope: String) = org.dashfoundation.example.services.holds.RequestHolds(dataStore, scope)
+
     val appUiState = AppUiState()
 
     /** Fast-cadence SPV progress feed for the global overlay (A-M4 wires the source). */
@@ -104,6 +112,22 @@ class AppContainer(private val context: Context) {
         biometricGate = biometricGate,
         storesP2pqkhAddresses = true,
     )
+
+    /**
+     * The search for each wallet's post-quantum Platform addresses and how
+     * the last one ended (ADDR-26). Rust derives what a wallet is missing
+     * and syncs until nothing is, in one call; the app asks once for each
+     * wallet a manager loads or creates ([rebindWalletScopedServices]) and
+     * when the user asks again ([findPostQuantumAddresses]). App-scoped, so
+     * a search outlives the screen that shows it.
+     */
+    val p2pqkhDiscoveryCoordinator =
+        org.dashfoundation.example.services.P2pqkhDiscoveryCoordinator(
+            applicationScope,
+        ) { manager: org.dashfoundation.dashsdk.wallet.PlatformWalletManager, walletId ->
+            // Cancelling this call stops the search in Rust.
+            manager.discoverP2pqkhAddresses(walletId)
+        }
 
     /**
      * In-flight identity registrations — port of the
@@ -151,15 +175,19 @@ class AppContainer(private val context: Context) {
         )
 
     /**
-     * The shielded transfers of the Send form, and each one that may have been
-     * sent until the user releases it, held past the form that started them and
-     * past the app's process.
+     * The shielded transfer a form started, held in memory past that form.
+     * What holds a wallet after one that may have been sent is the wallet's
+     * own (`PlatformWalletManager.shieldedTransferHold`), not kept here.
      */
     val shieldedTransferCoordinator =
-        org.dashfoundation.example.services.shielded.ShieldedTransferCoordinator(
-            applicationScope,
-            org.dashfoundation.example.services.shielded.ShieldedTransferStore(dataStore),
-        )
+        org.dashfoundation.example.services.shielded.ShieldedTransferCoordinator(applicationScope)
+
+    /**
+     * MIGRATION, to be removed one release later: the records by which
+     * earlier versions of the app held a wallet after a shielded transfer.
+     */
+    val legacyShieldedTransferHolds =
+        org.dashfoundation.example.services.shielded.LegacyShieldedTransferHolds(applicationScope, dataStore)
 
     /**
      * The contact requests being sent, replies and rotations included. Some are
@@ -239,8 +267,15 @@ class AppContainer(private val context: Context) {
                 // manager knows less of.
                 if (previousManager != null && previousManager !== activatedManager) {
                     contactRequestReads.forgetAll()
-                    contactRequestCoordinator.forgetRefusals()
+                    contactRequestCoordinator.walletReplaced()
+                    // Bound again once the new manager's wallets are loaded. If
+                    // that fails it must not go on showing the old wallet.
+                    shieldedService.unbind()
                 }
+                // Before the wallets load: the Sync tab's Platform balance is
+                // then the new network's during the load, and also when the
+                // load fails.
+                platformBalanceSyncService.configure(activatedManager)
                 // The manager now serves the SDK its SPV quorum keys.
                 appState.refreshQuorumSource()
                 // Rust starts every manager with streaming off: apply the
@@ -268,7 +303,6 @@ class AppContainer(private val context: Context) {
                     .first()
             },
         )
-        platformBalanceSyncService.configure(manager)
 
         // Ask Rust what became of every Max transfer stored before the last
         // process ended (← the launch reconcile in `SwiftExampleAppApp.swift`).
@@ -313,6 +347,17 @@ class AppContainer(private val context: Context) {
         val publisher = org.dashfoundation.dashsdk.services.SpvProgressPublisher(manager)
         spvOverlayJob?.cancel()
         spvOverlayJob = applicationScope.launch {
+            launch {
+                // Not the pass the flow holds already: it says nothing about a
+                // search that failed after it.
+                manager.lastPlatformAddressSyncEvent.drop(1).collect { pass ->
+                    val succeeded = pass?.walletResults.orEmpty().filter { it.success }
+                    p2pqkhDiscoveryCoordinator.balancePassSucceeded(
+                        manager,
+                        succeeded.mapTo(HashSet()) { it.walletId.toHex() },
+                    )
+                }
+            }
             publisher.progress.collect { p ->
                 // In Auto the SDK's quorum source follows SPV readiness
                 // (← QuorumSourceRefresh in SwiftExampleAppApp.swift). Its
@@ -514,6 +559,9 @@ class AppContainer(private val context: Context) {
     private suspend fun rebindWalletScopedServices(
         manager: org.dashfoundation.dashsdk.wallet.PlatformWalletManager,
     ) {
+        // A manager replaced by a network switch reports no wallets when it
+        // closes. The services already belong to the one that replaced it.
+        if (walletManagerStore.activeManager.value !== manager) return
         // Mirrors iOS `PlatformWalletManager.firstWallet` — the
         // lexicographically smallest wallet id; the map keys are fixed-width
         // lowercase hex, so string order equals byte order.
@@ -599,6 +647,26 @@ class AppContainer(private val context: Context) {
                 "token" to { if (!manager.isIdentitySyncRunning()) manager.startIdentitySync() },
             ) { name, e -> android.util.Log.e(TAG, "Failed to start the $name sync", e) }
         }
+        // Find every post-quantum address of each wallet not searched for
+        // yet: all of them when the app starts or the network changes, and a
+        // wallet created or restored since. Here because the wallets are
+        // loaded, their recovery phrases are in the store and the platform
+        // address sync was started just above. A balance sync alone cannot
+        // derive the addresses past a used group, so a restored wallet would
+        // show a part of its credits. The coordinator runs the searches in
+        // its own coroutines: nothing here waits on one, and one that fails
+        // is shown on the Post-Quantum Addresses screen.
+        p2pqkhDiscoveryCoordinator.searchLoadedWallets(manager, manager.wallets.value.keys)
+    }
+
+    /**
+     * Search the wallet's post-quantum addresses again, for the Post-Quantum
+     * Addresses screen's **Find All Addresses**. In the application scope:
+     * leaving the screen does not end the search.
+     */
+    fun findPostQuantumAddresses(walletIdHex: String) {
+        val manager = walletManagerStore.activeManager.value ?: return
+        p2pqkhDiscoveryCoordinator.searchAgain(manager, walletIdHex)
     }
 
     /** Bootstrap phase — drives the AppRoot gate (← ContentView isInitialized). */

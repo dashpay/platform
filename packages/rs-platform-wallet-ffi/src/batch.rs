@@ -19,7 +19,8 @@ use platform_wallet::wallet::identity::network::{
     MIN_BATCH_ITEMS,
 };
 use platform_wallet::{
-    pending_batch_recovery_failure_payment_class, PendingBatchRecoveryError, PlatformWalletError,
+    handback_failure_payment_class, pending_batch_recovery_failure_payment_class,
+    PendingBatchRecoveryError, PlatformWalletError,
 };
 use rs_sdk_ffi::{
     batch_failure_to_json, batch_items_from_json, batch_result_to_json, signed_batch_to_json,
@@ -55,10 +56,17 @@ fn nonces(batch: &PendingBatch, held: bool) -> Value {
 }
 
 /// The wallet's record of a batch: the signed batch every failure envelope carries
-/// (`intent_id`, `attempts`, `state`, as `dash_sdk_batch_execute` writes it), and the
-/// wallet's own fields beside it: the signer, the nonces it reserved, still holds and
-/// consumed, and the notes of its bundle proved spent elsewhere.
+/// (`intent_id`, `attempts`, `state`, `may_still_execute`, `never_sent`, as
+/// `dash_sdk_batch_execute` writes it), and the wallet's own fields beside it: the signer, the
+/// nonces it reserved, still holds and consumed, and the notes of its bundle proved spent
+/// elsewhere.
 pub fn pending_batch_to_json(batch: &PendingBatch) -> Value {
+    record_to_json(batch, batch.may_still_execute(), false)
+}
+
+/// The record of a batch with the wallet's answers on it: those of the record itself, or those
+/// of the failure it is returned with, which also knows which step failed.
+fn record_to_json(batch: &PendingBatch, may_still_execute: bool, never_sent: bool) -> Value {
     let state = match batch.state {
         PendingBatchState::Unresolved => BatchIntentState::Unresolved,
         PendingBatchState::Included {
@@ -78,6 +86,8 @@ pub fn pending_batch_to_json(batch: &PendingBatch) -> Value {
             .map(|attempt| BatchIntentAttempt { raw: attempt.raw() })
             .collect(),
         state,
+        may_still_execute,
+        never_sent,
     });
     if let Value::Object(fields) = &mut json {
         fields.insert(
@@ -151,11 +161,17 @@ unsafe fn write_json(out: *mut *mut c_char, json: &Value) -> Result<(), Platform
 /// `*out_error_json` is the envelope `dash_sdk_batch_execute` writes, `{"error": <typed
 /// refusal or null>, "intent": <record or null>}`, whenever there is a typed refusal or a
 /// signed batch, and null otherwise. The record has the signed batch's fields (`intent_id`,
-/// `attempts`, `state`) and the wallet's own beside them. A non-null `intent` whose state is
-/// `unresolved` means the batch was signed and may still execute: its nonces stay reserved
-/// and the wallet keeps both attempts, the exact bytes sent, until a proof resolves it; never
-/// sign its items again, together or one by one. Free both strings with
-/// `platform_wallet_string_free`.
+/// `attempts`, `state`, `may_still_execute`, `never_sent`) and the wallet's own beside them.
+/// While its `may_still_execute` is true the batch was signed and may still execute: its
+/// nonces stay reserved and the wallet keeps both attempts, the exact bytes sent, until a
+/// proof resolves it; never sign its items again, together or one by one. `never_sent` is true
+/// for a batch that was signed and never left the wallet: it cannot execute, although its
+/// state is `unresolved`. A missing record does not show that nothing was sent: read the
+/// result's payment class. `NotSent` signed nothing, and so did an argument this function
+/// refused, which has no class. `MaybeSent` is an outcome that could not be handed back: the
+/// batch may have executed, so do not sign its items again. That
+/// `platform_wallet_batch_list_pending` does not list it shows nothing either, since an
+/// executed batch leaves that list. Free both strings with `platform_wallet_string_free`.
 ///
 /// # Safety
 /// - `identity_id` must point to 32 readable bytes.
@@ -248,17 +264,23 @@ pub unsafe extern "C" fn platform_wallet_batch_execute(
     let outcome = unwrap_option_or_return!(option);
     match outcome.and_then(batch_outcome_to_json) {
         Ok(json) => {
-            unwrap_result_or_return!(write_json(out_result_json, &json));
+            unwrap_result_or_return!(write_json(out_result_json, &json).map_err(not_handed_back));
             PlatformWalletFFIResult::ok()
         }
         Err(error) => {
             let (json, result) = batch_failure(error);
             if let Some(json) = json {
-                unwrap_result_or_return!(write_json(out_error_json, &json));
+                unwrap_result_or_return!(write_json(out_error_json, &json).map_err(not_handed_back));
             }
             result
         }
     }
+}
+
+/// The failure of a batch whose outcome or record could not be written: it may have been sent,
+/// and the host has no record that says so, so the class does.
+fn not_handed_back(failure: PlatformWalletFFIResult) -> PlatformWalletFFIResult {
+    failure.with_payment_class(handback_failure_payment_class())
 }
 
 fn batch_outcome_to_json(outcome: WalletBatchOutcome) -> Result<Value, WalletBatchError> {
@@ -279,24 +301,26 @@ fn batch_outcome_to_json(outcome: WalletBatchOutcome) -> Result<Value, WalletBat
 }
 
 /// The failure envelope and the result of a batch that returned no outcome. The envelope's
-/// `intent` is present whenever the batch was signed, its record kept or not.
+/// `intent` is present whenever the batch was signed, its record kept or not, and carries the
+/// wallet's answers on this failure.
 pub(crate) fn batch_failure(error: WalletBatchError) -> (Option<Value>, PlatformWalletFFIResult) {
+    let class = error.payment_class();
+    let record = error
+        .signed_intent()
+        .map(|batch| record_to_json(batch, error.may_still_execute(), error.never_sent()));
     match error {
-        WalletBatchError::Wallet(e) => (None, e.into()),
-        WalletBatchError::NotStored { error, intent } => {
-            let json = json!({"error": null, "intent": pending_batch_to_json(&intent)});
-            let result = PlatformWalletFFIResult::from(error)
-                .with_payment_class(intent.store_failure_payment_class());
-            (Some(json), result)
-        }
-        WalletBatchError::Batch { error, intent } => {
-            let record = intent.as_deref().map(pending_batch_to_json);
-            let json = batch_failure_to_json(&error, record);
-            (
-                json,
-                PlatformWalletFFIResult::from_batch_error(error, intent.is_some()),
-            )
-        }
+        WalletBatchError::Wallet(e) => (
+            None,
+            PlatformWalletFFIResult::from(e).with_payment_class(class),
+        ),
+        WalletBatchError::NotStored { error, .. } => (
+            Some(json!({"error": null, "intent": record})),
+            PlatformWalletFFIResult::from(error).with_payment_class(class),
+        ),
+        WalletBatchError::Batch { error, .. } => (
+            batch_failure_to_json(&error, record),
+            PlatformWalletFFIResult::from_batch_error(error, class),
+        ),
     }
 }
 
@@ -396,7 +420,8 @@ pub unsafe extern "C" fn platform_wallet_batch_retry_pending(
 /// submission has returned. Pass the 32 bytes decoded from the record's hex `intent_id`.
 /// On success the result is the updated wallet intent record. An `unresolved` state still
 /// holds its nonces. On a reconciliation error the error output carries
-/// `{"error":null,"intent":<stored record>}`. Lookup failures have no record to return.
+/// `{"error":null,"intent":<stored record>}`, whose `may_still_execute` is the wallet's answer
+/// on the failed resolution. Lookup failures have no record to return.
 /// Every failure carries `MaybeSent` and is non-retryable, even without an envelope.
 /// Free each non-null string with `platform_wallet_string_free`.
 ///
@@ -452,8 +477,8 @@ pub unsafe extern "C" fn platform_wallet_batch_resolve_pending(
                             PlatformWalletFFIResultCode::ErrorPendingBatchNotFound
                         }
                         PendingBatchRecoveryError::Resolution { record, .. } => {
-                            let envelope =
-                                json!({"error": null, "intent": pending_batch_to_json(record)});
+                            let record = record_to_json(record, error.may_still_execute(), false);
+                            let envelope = json!({"error": null, "intent": record});
                             unwrap_result_or_return!(write_json(out_error_json, &envelope));
                             PlatformWalletFFIResultCode::ErrorPendingBatchResolution
                         }

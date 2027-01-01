@@ -14,13 +14,16 @@ use crate::error::PlatformWalletError;
 use crate::wallet::address_pool_restore::{
     credit_output_scripts, extend_funding_pools_past_paid, restore_address_rows, GapRows,
 };
+use crate::wallet::asset_lock::catch_up::interrupted_locks;
 use crate::wallet::asset_lock::funding_account::funding_family;
-use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
-use crate::wallet::core::WalletGeneration;
+use crate::wallet::asset_lock::tracked::TrackedAssetLock;
+use crate::wallet::asset_lock::unsettled_spends::replay_unsettled_lock_spends;
+use crate::wallet::core::{send, WalletGeneration, WatchedSend};
 use crate::wallet::identity::network::{
     drop_replaced_accounts_of_broken_channels, widen_receive_window, DashPayView,
 };
 use crate::wallet::identity::IdentityManager;
+use crate::wallet::ledger::WalletLedger;
 use crate::wallet::outpoint_locks::persist_outpoint_locks;
 use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
 use crate::wallet::PlatformWallet;
@@ -45,6 +48,13 @@ use super::{run_blocking_load, PlatformWalletManager};
 
 const RESEND_TRANSPORT_READY_WAIT: Duration = Duration::from_secs(90);
 
+/// The sends of one loaded wallet that go to the network again.
+struct PendingResends {
+    ledger: Arc<WalletLedger>,
+    broadcaster: Arc<SpvBroadcaster>,
+    sends: Vec<(dashcore::Transaction, WatchedSend)>,
+}
+
 impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// Load the full [`ClientStartState`] from the configured persister
     /// and rehydrate the manager's `wallet_manager` and `wallets` maps.
@@ -58,6 +68,12 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// [`PlatformAddressWallet::initialize_from_persisted`](crate::wallet::platform_addresses::PlatformAddressWallet::initialize_from_persisted);
     /// wallets missing from that slice get a fresh
     /// [`PlatformAddressWallet::initialize`](crate::wallet::platform_addresses::PlatformAddressWallet::initialize).
+    ///
+    /// A load that succeeds starts the manager's own work on what an earlier process left: it
+    /// looks for the outcome of pending operations, and finishes asset locks that have no proof.
+    /// That work needs a multi-thread Tokio runtime. On any other runtime the load succeeds and
+    /// none of it runs: such a lock then waits for
+    /// [`resume_asset_lock`](crate::wallet::asset_lock::manager::AssetLockManager::resume_asset_lock).
     ///
     /// # Errors
     ///
@@ -117,15 +133,10 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         // boundary with no Swift-side reset path, so transactional
         // semantics matter for this hydration API.
         let mut inserted_in_manager: Vec<WalletId> = Vec::new();
-        #[allow(clippy::type_complexity)]
-        let mut pending_resends: Vec<(
-            WalletId,
-            Arc<WalletGeneration>,
-            Arc<crate::broadcaster::SpvBroadcaster>,
-            Vec<dashcore::Transaction>,
-        )> = Vec::new();
+        let mut pending_resends: Vec<PendingResends> = Vec::new();
         let mut inserted_in_wallets: Vec<(WalletId, Arc<crate::wallet::core::WalletGeneration>)> =
             Vec::new();
+        let mut interrupted_by_wallet = Vec::new();
         let mut load_error: Option<PlatformWalletError> = None;
         let mut load_locks_by_wallet: BTreeMap<WalletId, Vec<OutPoint>> = BTreeMap::new();
         // Wallets this load found already registered and skipped. Their
@@ -184,7 +195,29 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                 tracked_asset_locks.extend(account_locks);
             }
 
+            // After the sends, so a payment that took a lock's input first keeps it. The locks are
+            // not added to `pending_resends`: the catch-up loop sends them.
+            let mut replayed_lock_spends = BTreeMap::new();
+            if !tracked_asset_locks.is_empty() {
+                let replay = replay_unsettled_lock_spends(
+                    &mut wallet,
+                    &mut wallet_info,
+                    &tracked_asset_locks,
+                )
+                .await;
+                tracing::info!(
+                    wallet_id = %hex::encode(expected_wallet_id),
+                    replayed = replay.replayed.len(),
+                    settled = replay.settled,
+                    inputs_gone = replay.inputs_gone,
+                    contested = replay.contested,
+                    "load: replayed unsettled asset lock spends"
+                );
+                replayed_lock_spends = replay.replayed;
+            }
+
             let wallet_id = wallet.compute_wallet_id();
+            let interrupted = interrupted_locks(&tracked_asset_locks);
 
             for pool in extend_funding_pools_past_paid(
                 &wallet,
@@ -203,6 +236,15 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             let generation = Arc::new(WalletGeneration::with_fences(
                 self.in_broadcast_fences_for(&wallet_id),
             ));
+            // The replay above recorded them, and SPV sweeps as soon as the wallet is in the
+            // manager, long before the resend.
+            let resends: Vec<_> = unconfirmed_outgoing_txs
+                .into_iter()
+                .map(|tx| {
+                    let watched = generation.sends_in_flight().watch(&tx);
+                    (tx, watched)
+                })
+                .collect();
             // Mirror the inner `ManagedWalletInfo.balance` (already
             // recomputed from the freshly-loaded UTXO set on the FFI
             // side via `update_balance`) into the lock-free `Arc` the
@@ -242,6 +284,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                 tracked_asset_locks,
                 dashpay_backfill,
                 funding_issuance_floors,
+                replayed_lock_spends,
                 ..PlatformWalletInfo::from_core(wallet_info, Arc::clone(&generation))
             };
             // A marker suppresses the startup rebuild. Discard it if any pooled address is not
@@ -414,13 +457,12 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             // Replay accounting before returning sends to SPV's rebroadcast timer, or another
             // transaction could spend the same inputs. Registration is idempotent per txid. Do
             // not block loading on network acceptance.
-            if !unconfirmed_outgoing_txs.is_empty() {
-                pending_resends.push((
-                    wallet_id,
-                    generation,
-                    Arc::clone(&platform_wallet.core().broadcaster),
-                    unconfirmed_outgoing_txs,
-                ));
+            if !resends.is_empty() {
+                pending_resends.push(PendingResends {
+                    ledger: Arc::clone(platform_wallet.core().ledger()),
+                    broadcaster: Arc::clone(&platform_wallet.core().broadcaster),
+                    sends: resends,
+                });
             }
 
             if let Some(persisted) = platform_addresses.remove(&wallet_id) {
@@ -455,6 +497,9 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                 wallets
             });
             inserted_in_wallets.push((wallet_id, Arc::clone(platform_wallet.generation())));
+            if !interrupted.is_empty() {
+                interrupted_by_wallet.push((Arc::clone(&platform_wallet), interrupted));
+            }
 
             // Seed the atomic balance again after publication. SPV can change the balance
             // between the inner insert and publication, while the event handler cannot yet find
@@ -537,6 +582,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         // The wallets are published: look for the outcome of the operations an earlier process
         // sent and did not see the result of.
         self.resume_pending_operations();
+        self.catch_up_asset_locks(interrupted_by_wallet);
 
         #[cfg(feature = "shielded")]
         if let Some(coordinator) = self.shielded_coordinator().await {
@@ -557,52 +603,42 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             self.backfill_history_accounting(wallet_id).await;
         }
 
-        for (wallet_id, generation, broadcaster, txs) in pending_resends {
-            let wallet_manager = Arc::clone(&self.wallet_manager);
+        for resends in pending_resends {
+            let PendingResends {
+                ledger,
+                broadcaster,
+                sends,
+            } = resends;
             tokio::spawn(async move {
                 if !broadcaster
                     .wait_until_ready(RESEND_TRANSPORT_READY_WAIT)
                     .await
                 {
                     tracing::warn!(
-                        pending = txs.len(),
+                        pending = sends.len(),
                         "load: broadcast transport not ready; leaving unconfirmed \
                          sends for the next launch"
                     );
                     return;
                 }
-                let total = txs.len();
-                for (position, tx) in txs.into_iter().enumerate() {
-                    let mut outcome = resend_one(
-                        &wallet_id,
-                        &generation,
-                        &wallet_manager,
-                        broadcaster.as_ref(),
-                        &tx,
-                    )
-                    .await;
+                let total = sends.len();
+                for (position, (tx, _watched)) in sends.into_iter().enumerate() {
+                    let mut outcome = resend_one(&ledger, broadcaster.as_ref(), &tx).await;
 
                     if outcome == ResendOutcome::NotSent
                         && broadcaster
                             .wait_until_ready(RESEND_TRANSPORT_READY_WAIT)
                             .await
                     {
-                        outcome = resend_one(
-                            &wallet_id,
-                            &generation,
-                            &wallet_manager,
-                            broadcaster.as_ref(),
-                            &tx,
-                        )
-                        .await;
+                        outcome = resend_one(&ledger, broadcaster.as_ref(), &tx).await;
                     }
 
                     match outcome {
-                        ResendOutcome::Dispatched => {}
+                        ResendOutcome::Dispatched | ResendOutcome::Superseded => {}
                         ResendOutcome::Abandoned => return,
                         ResendOutcome::NotSent => {
                             tracing::warn!(
-                                wallet_id = %hex::encode(wallet_id),
+                                wallet_id = %hex::encode(ledger.wallet_id()),
                                 deferred = total - position,
                                 "load: transport refused the send; leaving the rest of the \
                                  batch for the next launch"
@@ -735,33 +771,30 @@ pub(super) enum ResendOutcome {
     /// proceed: anything spending its change would be built on an output the network has never
     /// seen.
     NotSent,
+    /// Another transaction won an input of this one, which stays in the wallet until the sweep
+    /// removes it. The rest of the batch goes on.
+    Superseded,
 }
 
 pub(super) async fn resend_one(
-    wallet_id: &WalletId,
-    generation: &Arc<WalletGeneration>,
-    wallet_manager: &Arc<
-        tokio::sync::RwLock<key_wallet_manager::WalletManager<PlatformWalletInfo>>,
-    >,
+    ledger: &WalletLedger,
     broadcaster: &dyn TransactionBroadcaster,
     tx: &dashcore::Transaction,
 ) -> ResendOutcome {
-    let _payment = generation.payment_guard().await;
-    let still_live = {
-        let wm = wallet_manager.read().await;
-        wm.get_wallet_info(wallet_id)
-            .is_some_and(|info| Arc::ptr_eq(&info.generation, generation))
+    let _payment = match ledger.registration() {
+        Some(generation) => Some(generation.payment_guard().await),
+        None => None,
     };
-    if !still_live {
+    if !ledger.is_current().await {
         tracing::info!(
-            wallet_id = %hex::encode(wallet_id),
+            wallet_id = %hex::encode(ledger.wallet_id()),
             "load: wallet no longer registered; abandoning the re-dispatch"
         );
         return ResendOutcome::Abandoned;
     }
 
     let txid = tx.txid();
-    match broadcaster.broadcast(tx).await {
+    match send(ledger, broadcaster, tx).await {
         Ok(_) => tracing::info!(%txid, "load: re-dispatched unconfirmed send, accepted"),
         Err(BroadcastError::MaybeSent { reason }) => tracing::info!(
             %txid,
@@ -772,6 +805,10 @@ pub(super) async fn resend_one(
         Err(e @ BroadcastError::Rejected { .. }) => {
             tracing::warn!(%txid, error = ?e, "load: re-dispatch was not sent");
             return ResendOutcome::NotSent;
+        }
+        Err(BroadcastError::Superseded { by, .. }) => {
+            tracing::warn!(%txid, %by, "load: an unconfirmed send lost an input to another transaction");
+            return ResendOutcome::Superseded;
         }
     }
     ResendOutcome::Dispatched
@@ -899,21 +936,12 @@ fn clear_restored_outbound_markers(info: &mut PlatformWalletInfo) -> usize {
     cleared
 }
 
-/// The credit-output scripts of the `locks` whose status shows they reached the network. A
-/// `Built` or `Broadcast` lock may never have been accepted.
+/// The credit-output scripts of the `locks` whose status shows they reached the network.
 fn credit_scripts_on_chain<'a>(
     locks: impl Iterator<Item = &'a TrackedAssetLock>,
 ) -> HashSet<ScriptBuf> {
     locks
-        .filter(|lock| match lock.status {
-            AssetLockStatus::Built | AssetLockStatus::Broadcast => false,
-            AssetLockStatus::InstantSendLocked
-            | AssetLockStatus::ChainLocked
-            | AssetLockStatus::Consumed
-            | AssetLockStatus::RecoveredFromChain
-            | AssetLockStatus::DrainCompleted
-            | AssetLockStatus::Refunded => true,
-        })
+        .filter(|lock| lock.status.is_accepted_by_core())
         .flat_map(|lock| credit_output_scripts(&lock.transaction))
         .collect()
 }
@@ -1130,6 +1158,9 @@ mod contact_account_load_tests;
 
 #[cfg(test)]
 mod funding_pool_load_tests;
+
+#[cfg(test)]
+mod asset_lock_input_load_tests;
 
 #[cfg(test)]
 mod masternode_collateral_load_tests;

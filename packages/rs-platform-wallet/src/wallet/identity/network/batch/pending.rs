@@ -52,7 +52,7 @@ fn carries_pool_deposit(transition: &StateTransition) -> bool {
     };
     batch.transitions_iter().any(|item| match item {
         BatchedTransitionRef::Token(token) => is_pool_deposit(token),
-        BatchedTransitionRef::Document(_) => false,
+        BatchedTransitionRef::Document(_) | BatchedTransitionRef::Share(_) => false,
     })
 }
 
@@ -180,6 +180,12 @@ impl PendingBatchRecoveryError {
 
     pub fn is_retryable(&self) -> bool {
         self.payment_class().1
+    }
+
+    /// Whether the batch this recovery was for may still execute, so that its items must not
+    /// be signed again: a failed recovery establishes nothing, whatever record it returns.
+    pub fn may_still_execute(&self) -> bool {
+        self.payment_delivery() != PaymentDelivery::NotSent
     }
 }
 
@@ -310,6 +316,17 @@ impl PendingBatch {
     /// Whether proofs established what became of the batch.
     pub fn is_resolved(&self) -> bool {
         self.state != PendingBatchState::Unresolved
+    }
+
+    /// Whether an attempt of the batch may still be included, so that its items must not be
+    /// signed again, together or one by one. Only a proof ends it. `false` does not say that
+    /// nothing executed: read [`Self::state`]. A batch whose record could not be kept may
+    /// never have been sent, which [`WalletBatchError::may_still_execute`] knows and the
+    /// record does not.
+    ///
+    /// [`WalletBatchError::may_still_execute`]: super::WalletBatchError::may_still_execute
+    pub fn may_still_execute(&self) -> bool {
+        !self.is_resolved()
     }
 
     /// The nonces the batch still holds: all of them until it is resolved, none after.

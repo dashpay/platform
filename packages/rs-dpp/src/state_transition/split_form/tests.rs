@@ -1,6 +1,7 @@
 mod address_slots;
 mod asset_lock_usage_tag;
 mod batch_shielded;
+mod in_form;
 mod shield_kind15;
 mod shielded;
 #[cfg(feature = "state-transition-signing")]

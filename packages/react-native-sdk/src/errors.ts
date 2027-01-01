@@ -7,6 +7,7 @@ import type {
   HeldAssetLock,
   PaymentDelivery,
   RefusalReceipt,
+  RefusalStateAroundBlock,
 } from './types';
 
 /**
@@ -71,6 +72,15 @@ export const KEY_EXCHANGE_ERROR_CODES = {
  */
 export const SHIELDED_BALANCE_HELD_ERROR_CODE = 130;
 
+/**
+ * The wallet code of a shielded transfer, or a payment into the pool, refused because an earlier
+ * shielded transfer from the wallet is not settled: it is being sent, or it may have been sent.
+ * Nothing was sent by the refused call (`delivery` `notSent`), and the same call is refused again
+ * until the earlier transfer is settled or released. `shieldedTransferHold` lists what holds the
+ * wallet.
+ */
+export const SHIELDED_TRANSFER_UNRESOLVED_ERROR_CODE = 133;
+
 /** One of {@link KEY_EXCHANGE_ERROR_CODES}. */
 export type KeyExchangeErrorCode = (typeof KEY_EXCHANGE_ERROR_CODES)[keyof typeof KEY_EXCHANGE_ERROR_CODES];
 
@@ -108,6 +118,8 @@ export class DashSdkError extends Error implements DashSdkErrorInfo {
 
   readonly refusalReceipt: RefusalReceipt | null;
 
+  readonly refusalStateAroundBlock: RefusalStateAroundBlock | null;
+
   readonly batchIntent: BatchIntent | null;
 
   readonly batchMayStillExecute: boolean | null;
@@ -128,6 +140,7 @@ export class DashSdkError extends Error implements DashSdkErrorInfo {
     this.retryable = info.retryable;
     this.platformRefusal = info.platformRefusal ?? false;
     this.refusalReceipt = info.refusalReceipt ?? null;
+    this.refusalStateAroundBlock = info.refusalStateAroundBlock ?? null;
     this.batchIntent = info.batchIntent ?? null;
     this.batchMayStillExecute = info.batchMayStillExecute ?? null;
     this.cause = cause;
@@ -160,6 +173,7 @@ export class DashSdkError extends Error implements DashSdkErrorInfo {
         retryable: info.retryable,
         platformRefusal: info.platformRefusal,
         refusalReceipt: info.refusalReceipt,
+        refusalStateAroundBlock: info.refusalStateAroundBlock,
         batchIntent: info.batchIntent,
         batchMayStillExecute: info.batchMayStillExecute,
         message: info.message,

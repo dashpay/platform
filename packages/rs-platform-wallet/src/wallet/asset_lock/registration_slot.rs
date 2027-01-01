@@ -94,10 +94,10 @@ pub(crate) fn is_open_registration(lock: &TrackedAssetLock) -> bool {
     lock.funding_type == AssetLockFundingType::IdentityRegistration && !lock.status.is_consumed()
 }
 
-/// Refuse to resume `lock`, whose slot is not known, at `identity_index` when another identity or
-/// another open registration lock of the wallet has that slot. A lock whose identity the wallet
-/// holds passes: its resume returns that identity and registers nothing. Nothing was sent, as for a
-/// lock asked to register at a slot that is not its own.
+/// Refuse to register from `lock`, which has no slot of its own, at `identity_index` when another
+/// identity or another open registration lock of the wallet has that slot. A lock whose identity
+/// the wallet holds passes: its resume returns that identity and registers nothing. Nothing was
+/// sent, as for a lock asked to register at a slot that is not its own.
 pub(crate) fn refuse_a_used_slot(
     info: &PlatformWalletInfo,
     wallet_id: &WalletId,
@@ -114,4 +114,25 @@ pub(crate) fn refuse_a_used_slot(
          registration: resume asset lock {} at a free slot",
         lock.out_point
     )))
+}
+
+/// Refuse a new lock for a registration at `identity_index` when the wallet has an identity there.
+/// The new lock would register the same keys, so Platform would refuse the registration and charge
+/// the lock, which is for no other slot. Nothing is built yet.
+///
+/// An unfinished registration lock of the slot is no reason: the user agreed to pay beside it, and
+/// it may never pay itself. A host that registers at one slot only has no other way then.
+pub(crate) fn refuse_a_new_lock_at_the_slot_of_an_identity(
+    info: &PlatformWalletInfo,
+    wallet_id: &WalletId,
+    identity_index: u32,
+) -> WalletResult<()> {
+    let identities = &info.identity_manager;
+    match identities.identity_id_at_index(wallet_id, identity_index) {
+        None => Ok(()),
+        Some(identity_id) => Err(PlatformWalletError::InvalidParameter(format!(
+            "identity slot {identity_index} of this wallet already has identity {identity_id}: \
+             nothing was paid. Use that identity, or register at a free slot"
+        ))),
+    }
 }

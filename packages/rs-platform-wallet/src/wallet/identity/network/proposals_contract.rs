@@ -17,6 +17,7 @@ use dpp::platform_value::{Bytes32, Value};
 use dpp::version::PlatformVersion;
 
 use crate::error::PlatformWalletError;
+use crate::write_evidence::Written;
 use crate::WalletResult;
 
 use super::document::DocumentPut;
@@ -44,7 +45,7 @@ impl IdentityWallet {
         document: &Document,
         put: ProposalsPut,
         attempts: &SigningAttempts<'_, S>,
-    ) -> WalletResult<Document>
+    ) -> WalletResult<Written<Document>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {

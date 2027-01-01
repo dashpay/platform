@@ -11,7 +11,7 @@ use std::ffi::CStr;
 use std::ptr;
 
 use jni::objects::{JClass, JString};
-use jni::sys::{jlong, jobjectArray, jsize};
+use jni::sys::{jboolean, jlong, jobjectArray, jsize, JNI_TRUE};
 use jni::JNIEnv;
 use zeroize::Zeroizing;
 
@@ -171,6 +171,34 @@ library! {
             secret(env, &mnemonic_seed)?,
         )));
         answer(env, api::create_transfer(host as u64, arguments))
+    }
+
+    fn Java_org_dashfoundation_shielded_reactnative_DashShieldedLibrary_transferHold(env, host: jlong, alias: JString<'local>) -> jobjectArray {
+        let alias = text(env, &alias);
+        answer(env, api::transfer_hold(host as u64, alias))
+    }
+
+    fn Java_org_dashfoundation_shielded_reactnative_DashShieldedLibrary_releaseTransferHold(
+        env, host: jlong, alias: JString<'local>, account: jlong, txid: JString<'local>,
+        acknowledge_possible_execution: jboolean
+    ) -> jobjectArray {
+        let arguments = read(env, |env| Ok((
+            text(env, &alias)?,
+            number(account)?,
+            text(env, &txid)?,
+            acknowledge_possible_execution == JNI_TRUE,
+        )));
+        answer(env, api::release_transfer_hold(host as u64, arguments))
+    }
+
+    fn Java_org_dashfoundation_shielded_reactnative_DashShieldedLibrary_releaseUnreadableTransferHold(
+        env, host: jlong, alias: JString<'local>, acknowledge_possible_execution: jboolean
+    ) -> jobjectArray {
+        let arguments = read(env, |env| Ok((
+            text(env, &alias)?,
+            acknowledge_possible_execution == JNI_TRUE,
+        )));
+        answer(env, api::release_unreadable_transfer_hold(host as u64, arguments))
     }
 
     fn Java_org_dashfoundation_shielded_reactnative_DashShieldedLibrary_unshield(

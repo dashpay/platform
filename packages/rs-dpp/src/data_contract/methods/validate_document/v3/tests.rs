@@ -10,7 +10,9 @@ use crate::data_contract::config::moderation::{
     ContractModerationConfig, ContractModerators, ElectedModerators, InterimModerators,
     ModerationAbility, DEFAULT_ELECTION_WINDOW_SECONDS,
 };
-use crate::data_contract::document_type::property_constraints::DocumentSystemValues;
+use crate::data_contract::document_type::property_constraints::{
+    DocumentSystemValues, StoredVersion,
+};
 use crate::data_contract::methods::validate_document::DataContractDocumentValidationMethodsV0;
 use crate::data_contract::schema::DataContractSchemaMethodsV0;
 use crate::data_contract::DataContract;
@@ -869,6 +871,147 @@ fn should_keep_measuring_a_list_of_bytes_element_by_element_before_protocol_vers
             )),
             None,
             "protocol version {protocol_version}"
+        );
+    }
+}
+
+/// A contract whose `ruled` type holds a list of at most four labels, and a rule that
+/// looks among the labels of the version a write replaces.
+fn ruled_contract() -> DataContract {
+    let platform_version = PlatformVersion::latest();
+    let mut contract =
+        get_data_contract_fixture(None, 0, platform_version.protocol_version).data_contract_owned();
+    contract
+        .set_document_schema(
+            "ruled",
+            platform_value!({
+                "type": "object",
+                "documentsMutable": true,
+                "properties": {
+                    "labels": {
+                        "type": "array",
+                        "maxItems": 4,
+                        "items": { "type": "string", "maxLength": 10 },
+                        "position": 0
+                    }
+                },
+                "propertyConstraints": {
+                    "wasNotClosed": { "not": { "contains": ["$old.labels", { "const": "closed" }] } }
+                },
+                "additionalProperties": false
+            }),
+            true,
+            &mut Vec::new(),
+            platform_version,
+        )
+        .expect("expected the document type to register");
+    contract
+}
+
+/// The rules of a document type are judged only once the schema check has passed: a
+/// document the schema refuses is refused by it, its rules not judged. Shown with a rule
+/// that has no verdict, reading a stored version consensus was not given: a document the
+/// schema accepts meets the fault, one it refuses is refused, where the sequence through
+/// JSON, which judges the rules first, meets the fault on both.
+#[test]
+fn should_judge_no_rule_of_a_document_the_schema_refuses() {
+    let platform_version = PlatformVersion::latest();
+    let contract = ruled_contract();
+    let labels = |count: usize| {
+        Value::Map(vec![(
+            Value::Text("labels".to_string()),
+            Value::Array(
+                (0..count)
+                    .map(|label| Value::Text(format!("label{label}")))
+                    .collect(),
+            ),
+        )])
+    };
+    // Consensus judging a write without the stored version its rule reads
+    let system = DocumentSystemValues {
+        consensus: true,
+        stored: None,
+        ..DocumentSystemValues::owned_by(Identifier::new([1; 32]))
+    };
+
+    let accepted_by_the_schema = labels(4);
+    assert!(contract
+        .validate_document_properties(
+            "ruled",
+            accepted_by_the_schema.clone(),
+            &system,
+            platform_version
+        )
+        .is_err());
+    assert!(contract
+        .validate_document_properties_v3_through_json(
+            "ruled",
+            accepted_by_the_schema,
+            &system,
+            platform_version
+        )
+        .is_err());
+
+    for refused_by_the_schema in [
+        // More labels than `maxItems`
+        labels(5),
+        // A label that is no string
+        Value::Map(vec![(
+            Value::Text("labels".to_string()),
+            Value::Array(vec![Value::Identifier([7; 32])]),
+        )]),
+    ] {
+        let result = contract
+            .validate_document_properties(
+                "ruled",
+                refused_by_the_schema.clone(),
+                &system,
+                platform_version,
+            )
+            .expect("the schema refuses the document before any rule is judged");
+        assert!(
+            matches!(
+                result.errors.as_slice(),
+                [ConsensusError::BasicError(BasicError::JsonSchemaError(_))]
+            ),
+            "{:?}",
+            result.errors
+        );
+        assert!(contract
+            .validate_document_properties_v3_through_json(
+                "ruled",
+                refused_by_the_schema,
+                &system,
+                platform_version
+            )
+            .is_err());
+    }
+
+    // With the stored version given, both give every document the same result
+    let system = DocumentSystemValues {
+        stored: Some(StoredVersion::Absent),
+        ..system
+    };
+    for properties in [labels(4), labels(5)] {
+        assert_eq!(
+            format!(
+                "{:?}",
+                contract.validate_document_properties(
+                    "ruled",
+                    properties.clone(),
+                    &system,
+                    platform_version
+                )
+            ),
+            format!(
+                "{:?}",
+                contract.validate_document_properties_v3_through_json(
+                    "ruled",
+                    properties,
+                    &system,
+                    platform_version
+                )
+            )
         );
     }
 }

@@ -15,6 +15,7 @@ use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
 use dash_sdk::dpp::consensus::basic::document::BatchDocumentEraseError;
 use dash_sdk::dpp::consensus::codes::ErrorWithCode;
 use dash_sdk::dpp::consensus::state::document::document_action_not_permitted_error::DocumentActionRefusal;
+use dash_sdk::dpp::consensus::state::identity::IdentityInsufficientBalanceError;
 use dash_sdk::dpp::consensus::ConsensusError;
 use dash_sdk::dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dash_sdk::dpp::document::{Document, DocumentV0};
@@ -37,7 +38,8 @@ use dash_sdk::platform::transition::batch::{
 };
 use dash_sdk::platform::transition::batch::{BatchItemRequest, TokenGroupRequest};
 use dash_sdk::platform::transition::broadcast::{
-    StateBeforeBlock, StateBeforeBlockVerification, StateTransitionWaitResult,
+    RefusalStateAroundBlock, StateBeforeBlock, StateBeforeBlockVerification,
+    StateTransitionWaitResult,
 };
 use dash_sdk::query_types::IdentityBalance;
 use dash_sdk::Error;
@@ -753,7 +755,86 @@ fn refusal(receipt: Option<VerifiedTransactionReceipt>, item_index: Option<u32>)
         error: BatchDocumentEraseError::new(1).into(),
         item_index,
         receipt,
+        state_around_block: None,
     }))
+}
+
+/// The batch's keys at block `height`, as one side of a refused batch's pair is read: a batch
+/// with no items, and the owner's balance.
+fn batch_side_at(height: u64, owner_balance: u64) -> StateBeforeBlock {
+    StateBeforeBlock {
+        state: StateTransitionProofResult::VerifiedBatchFinalState(VerifiedBatchFinalState {
+            items: vec![],
+            batch_entries: vec![],
+        }),
+        owner_balance: Some(owner_balance),
+        metadata: ResponseMetadata {
+            height,
+            protocol_version: 16,
+            chain_id: "c".into(),
+            ..Default::default()
+        },
+        proof: Proof::default(),
+    }
+}
+
+/// The state around block 42 of a refused batch.
+fn batch_pair() -> Option<Box<RefusalStateAroundBlock>> {
+    Some(Box::new(RefusalStateAroundBlock {
+        before: batch_side_at(41, 10_000),
+        after: batch_side_at(42, 9_991),
+    }))
+}
+
+/// A refused batch's typed JSON carries the state around its receipt's block beside the
+/// receipt, in both refusal forms, as the object every other refusal's error carries; null
+/// when the refusal has none.
+#[test]
+fn should_write_the_state_around_a_refused_batchs_block_beside_its_receipt() {
+    let paid = VerifiedTransactionReceipt {
+        block_height: 42,
+        code: 10431,
+        gas_used: 9,
+    };
+    let refused = BatchError::Refused(Box::new(BatchRefusal {
+        error: BatchDocumentEraseError::new(1).into(),
+        item_index: None,
+        receipt: Some(paid),
+        state_around_block: batch_pair(),
+    }));
+    let missing_detail = BatchError::MissingDetail {
+        code: 10431,
+        message: "node hint".into(),
+        item_index: None,
+        receipt: Some(paid),
+        state_around_block: batch_pair(),
+    };
+    let expected = refusal_state_around_block_to_json(&batch_pair().unwrap());
+    for batch in [refused, missing_detail] {
+        let json = batch_error_to_json(&batch).unwrap();
+        let state = &json["state_around_block"];
+        assert_eq!(state, &expected, "{json}");
+        for (side, height, balance) in [("before", 41, 10_000), ("after", 42, 9_991)] {
+            assert_eq!(state[side]["type"], "verified");
+            assert_eq!(state[side]["tag"], 2);
+            assert_eq!(state[side]["owner_balance"], balance);
+            assert_eq!(state[side]["metadata"]["height"], height);
+        }
+        assert_eq!(json["receipt"]["block_height"], 42);
+    }
+    for batch in [
+        refusal(Some(paid), None),
+        BatchError::MissingDetail {
+            code: 10431,
+            message: String::new(),
+            item_index: None,
+            receipt: None,
+            state_around_block: None,
+        },
+    ] {
+        let json = batch_error_to_json(&batch).unwrap();
+        assert_eq!(json.get("state_around_block"), Some(&Value::Null), "{json}");
+    }
 }
 
 #[test]
@@ -762,12 +843,14 @@ fn should_forward_consensus_detail_in_both_batch_error_forms() {
         error: document_refusal(0, "page", DocumentActionRefusal::NotPermitted),
         item_index: Some(0),
         receipt: None,
+        state_around_block: None,
     }));
     let bare = BatchError::MissingDetail {
         code: 40156,
         message: "refused".into(),
         item_index: None,
         receipt: None,
+        state_around_block: None,
     };
     let erase: ConsensusError = BatchDocumentEraseError::new(1).into();
     for (batch, typed, expected_code) in [
@@ -788,6 +871,21 @@ fn should_forward_consensus_detail_in_both_batch_error_forms() {
         }
         assert_eq!(code, expected_code);
     }
+}
+
+#[test]
+fn should_write_indexed_shortfall_amounts_beside_the_refusal() {
+    let error = BatchError::Refused(Box::new(BatchRefusal {
+        error: IdentityInsufficientBalanceError::new(OWNER.into(), 60, 100).into(),
+        item_index: Some(1),
+        receipt: None,
+        state_around_block: None,
+    }));
+    let json = batch_error_to_json(&error).unwrap();
+    assert_eq!(json["type"], "refused");
+    assert_eq!(json["item_index"], 1);
+    assert_eq!(json["required"], 100);
+    assert_eq!(json["found"], 60);
 }
 
 #[test]
@@ -829,11 +927,13 @@ fn should_write_each_typed_batch_error() {
             message: "node hint".into(),
             item_index: Some(0),
             receipt: Some(paid),
+            state_around_block: None,
         }),
         Some(
             json!({"type": "missing_detail", "tag": 2, "code": 10431, "message": "node hint",
                     "item_index": 0,
                     "receipt": {"block_height": 42, "code": 10431, "gas_used": 9},
+                    "state_around_block": null,
                     "proved_included_paid": true})
         )
     );
@@ -880,6 +980,7 @@ fn should_classify_each_typed_batch_error_for_the_host() {
                 message: String::new(),
                 item_index: None,
                 receipt: None,
+                state_around_block: None,
             },
             DashSDKErrorCode::ProtocolError,
             DashSDKConsensusErrorKind::ConsensusErrorKindBasic,
@@ -1060,6 +1161,8 @@ fn should_write_one_envelope_for_every_failure_after_signing() {
             BatchIntentAttempt { raw: legacy },
         ],
         state: BatchIntentState::Unresolved,
+        may_still_execute: true,
+        never_sent: false,
     };
     let intent = signed_batch_to_json(&signed);
     assert_eq!(
@@ -1071,6 +1174,8 @@ fn should_write_one_envelope_for_every_failure_after_signing() {
                 {"id": hex::encode(legacy_id), "form": "legacy", "transaction": "0001", "witness": null},
             ],
             "state": {"type": "unresolved", "tag": 0},
+            "may_still_execute": true,
+            "never_sent": false,
         })
     );
     let outcome = result_json::signed_batch_result_to_json(&result(None), &signed).unwrap();
@@ -1094,8 +1199,10 @@ fn should_write_one_envelope_for_every_failure_after_signing() {
                 gas_used: 9,
             },
         },
+        may_still_execute: false,
         ..signed.clone()
     };
+    assert_eq!(signed_batch_to_json(&paid)["may_still_execute"], false);
     assert_eq!(
         signed_batch_to_json(&paid)["state"],
         json!({"type": "included", "tag": 1, "attempt_id": hex::encode(legacy_id),

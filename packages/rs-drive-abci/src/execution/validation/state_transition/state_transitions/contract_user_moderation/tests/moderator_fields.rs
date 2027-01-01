@@ -12,6 +12,7 @@ use crate::execution::validation::state_transition::batch::{
 };
 use dpp::data_contract::config::v0::{DataContractConfigGettersV0, DataContractConfigSettersV0};
 use dpp::data_contract::config::DataContractConfig;
+use dpp::fee::fee_result::FeeResult;
 use dpp::state_transition::batch_transition::methods::StateTransitionCreationOptions;
 use dpp::version::DefaultForPlatformVersion;
 use drive::config::DriveConfig;
@@ -1862,5 +1863,239 @@ async fn should_keep_handling_a_moderator_change_writing_such_a_byte_array_as_be
         matches!(execution, StateTransitionExecutionResult::InternalError(..)),
         "expected the change to end as an internal error at protocol version 14, got \
          {execution:?}"
+    );
+}
+
+const VERDICT: &str = "verdict";
+const DOCUMENT_PATTERN_MATCH_FEE_LIMIT_EXCEEDED: u32 = 10436;
+/// 3 steps and a class: 100 + 3 * 8 + 8 credits for a byte of text.
+const LOWERCASE_BYTE: u64 = 132;
+
+/// A verdict whose three texts only moderators write: `checked` against a small pattern,
+/// `free` against none, and `ruling` against a pattern of 800 copies of an optional class,
+/// 25,732 credits for a byte of text.
+fn verdict_schema() -> Value {
+    platform_value!({
+        "type": "object",
+        "moderatorAbilities": { "changeFields": ["checked", "free", "ruling"] },
+        "properties": {
+            "title": { "type": "string", "minLength": 1, "maxLength": 50, "position": 0 },
+            "checked": {
+                "type": "string", "pattern": "^[a-z]*$", "maxLength": 2000, "position": 1,
+            },
+            "free": { "type": "string", "maxLength": 2000, "position": 2 },
+            "ruling": {
+                "type": "string",
+                "pattern": "^[a-z]*(?:[a-z]?){800}$",
+                "maxLength": 5120,
+                "position": 3,
+            },
+        },
+        "required": ["title"],
+        "additionalProperties": false,
+    })
+}
+
+/// A contract with verdicts at `platform_version`, a verdict by its user, and the
+/// transaction it was created in.
+async fn setup_with_a_verdict(platform_version: &PlatformVersion) -> (Setup, Document) {
+    let setup = Setup::new_at_with(
+        Some(moderators_without_lists()),
+        platform_version,
+        |contract| add_document_type(contract, VERDICT, verdict_schema()),
+    )
+    .await;
+    let transaction = setup.platform.drive.grove.start_transaction();
+    let (verdict, create) = setup
+        .create_document_of_type_with(&setup.user, VERDICT, |document| {
+            let properties = document.properties_mut();
+            properties.clear();
+            properties.insert("title".to_string(), Value::Text("first".to_string()));
+        })
+        .await;
+    assert_success(&setup.process(&create, &transaction));
+    setup
+        .platform
+        .drive
+        .grove
+        .commit_transaction(transaction)
+        .unwrap()
+        .expect("expected to commit the verdict");
+    (setup, verdict)
+}
+
+/// What a moderator's change of a new verdict to these two texts is charged, on a platform
+/// of its own: the same state every time.
+async fn verdict_change_fees(checked: &str, free: &str) -> FeeResult {
+    let (setup, verdict) = setup_with_a_verdict(PlatformVersion::latest()).await;
+    let transaction = setup.platform.drive.grove.start_transaction();
+    let change = setup
+        .moderate(
+            &setup.moderator,
+            change_action(
+                VERDICT,
+                verdict.id(),
+                platform_value!({ "checked": checked, "free": free }),
+            ),
+        )
+        .await;
+    match setup.process(&change, &transaction) {
+        StateTransitionExecutionResult::SuccessfulExecution { fee_result, .. } => fee_result,
+        other => panic!("expected a successful execution, got {other:?}"),
+    }
+}
+
+/// A moderator's change has the changed document checked against its type, so it pays for
+/// the texts that are matched against a pattern: two changes writing the same two texts the
+/// other way round store the same bytes, and differ by the bytes matched.
+#[tokio::test]
+async fn should_charge_a_moderators_change_for_the_bytes_it_has_matched_against_a_pattern() {
+    let long = "a".repeat(1500);
+    let long_checked = verdict_change_fees(&long, "b").await;
+    let short_checked = verdict_change_fees("b", &long).await;
+    assert_eq!(long_checked.storage_fee, short_checked.storage_fee);
+    assert_eq!(
+        long_checked.processing_fee - short_checked.processing_fee,
+        1499 * LOWERCASE_BYTE
+    );
+}
+
+/// A change whose text would be charged more than one transition may be is refused, in
+/// check tx and in a block, where the moderator pays for the refusal: nothing is matched.
+#[tokio::test]
+async fn should_refuse_a_moderators_change_charged_more_than_the_pattern_match_limit() {
+    let (setup, verdict) = setup_with_a_verdict(PlatformVersion::latest()).await;
+    let transaction = setup.platform.drive.grove.start_transaction();
+    let ruling = "a".repeat(5120);
+    let change = setup
+        .moderate(
+            &setup.moderator,
+            change_action(VERDICT, verdict.id(), platform_value!({ "ruling": ruling })),
+        )
+        .await;
+    assert!(setup
+        .check_tx(&change)
+        .iter()
+        .any(|error| error.code() == DOCUMENT_PATTERN_MATCH_FEE_LIMIT_EXCEEDED));
+    assert_paid_with_code(
+        &setup.process(&change, &transaction),
+        DOCUMENT_PATTERN_MATCH_FEE_LIMIT_EXCEEDED,
+    );
+}
+
+/// The generation is edited in place, and protocol version 15 runs it too: there the dpp
+/// method counts nothing, so the same change is neither charged for its matching nor
+/// refused for it, and goes through as before.
+#[tokio::test]
+async fn should_not_hold_a_moderators_change_to_the_pattern_match_limit_at_protocol_version_15() {
+    let platform_version = PlatformVersion::get(15).expect("expected protocol version 15");
+    let (setup, verdict) = setup_with_a_verdict(platform_version).await;
+    let transaction = setup.platform.drive.grove.start_transaction();
+    let ruling = "a".repeat(5120);
+    let change = setup
+        .moderate(
+            &setup.moderator,
+            change_action(VERDICT, verdict.id(), platform_value!({ "ruling": ruling })),
+        )
+        .await;
+    let StateTransitionExecutionResult::SuccessfulExecution { fee_result, .. } =
+        setup.process(&change, &transaction)
+    else {
+        panic!("expected the change to go through at protocol version 15");
+    };
+    // The text alone would be charged 132,000,000 credits
+    assert!(fee_result.processing_fee < 50_000_000);
+}
+
+/// A docket whose two lists of labels only moderators write, and whose rule looks through
+/// `ruled` once, and never through `free`.
+fn docket_schema() -> Value {
+    let labels = |position: u32| {
+        platform_value!({
+            "type": "array",
+            "maxItems": 64,
+            "items": { "type": "string", "maxLength": 4 },
+            "position": position,
+        })
+    };
+    platform_value!({
+        "type": "object",
+        "moderatorAbilities": { "changeFields": ["ruled", "free"] },
+        "properties": {
+            "title": { "type": "string", "minLength": 1, "maxLength": 50, "position": 0 },
+            "ruled": labels(1),
+            "free": labels(2),
+        },
+        "required": ["title"],
+        "propertyConstraints": {
+            "plain": { "not": { "contains": ["ruled", { "const": "used" }] } }
+        },
+        "additionalProperties": false,
+    })
+}
+
+/// What a moderator's change of a new docket to lists of these many labels is charged.
+async fn docket_change_fees(
+    platform_version: &PlatformVersion,
+    ruled: usize,
+    free: usize,
+) -> FeeResult {
+    const DOCKET: &str = "docket";
+    let setup = Setup::new_at_with(
+        Some(moderators_without_lists()),
+        platform_version,
+        |contract| add_document_type(contract, DOCKET, docket_schema()),
+    )
+    .await;
+    let transaction = setup.platform.drive.grove.start_transaction();
+    let (docket, create) = setup
+        .create_document_of_type_with(&setup.user, DOCKET, |document| {
+            document.properties_mut().clear();
+            document.set("title", Value::Text("first".to_string()));
+        })
+        .await;
+    assert_success(&setup.process(&create, &transaction));
+    let labels = |count: usize| {
+        Value::Array(
+            (0..count)
+                .map(|label| Value::Text(format!("{label:04}")))
+                .collect(),
+        )
+    };
+    let change = setup
+        .moderate(
+            &setup.moderator,
+            change_action(
+                DOCKET,
+                docket.id(),
+                platform_value!({ "ruled": labels(ruled), "free": labels(free) }),
+            ),
+        )
+        .await;
+    match setup.process(&change, &transaction) {
+        StateTransitionExecutionResult::SuccessfulExecution { fee_result, .. } => fee_result,
+        other => panic!("expected a successful execution, got {other:?}"),
+    }
+}
+
+/// A moderator's change is charged for the list elements the rules reading what it changes look
+/// through: two changes writing the same two lists the other way round differ by the elements
+/// of the list the rule looks in, once. Nothing is charged at protocol version 15.
+#[tokio::test]
+async fn should_charge_a_moderators_change_for_the_list_elements_its_rules_look_through() {
+    let latest = PlatformVersion::latest();
+    let element = latest
+        .fee_version
+        .document_validation
+        .rule_list_credits_per_element;
+    let ruled = docket_change_fees(latest, 60, 3).await;
+    let free = docket_change_fees(latest, 3, 60).await;
+    assert_eq!(ruled.storage_fee, free.storage_fee);
+    assert_eq!(ruled.processing_fee - free.processing_fee, 57 * element);
+
+    let version_15 = PlatformVersion::get(15).expect("expected protocol version 15");
+    assert_eq!(
+        docket_change_fees(version_15, 60, 3).await,
+        docket_change_fees(version_15, 3, 60).await
     );
 }

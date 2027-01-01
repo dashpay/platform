@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use dpp::serialization::PlatformSerializable;
+use futures::FutureExt;
 
 use super::{
     asset_lock_attempt, asset_lock_transition, attempt, dispatched_on_asset_lock, further_probe,
@@ -14,14 +15,17 @@ use super::{
 use crate::broadcast_outcome::test_sdks::{sdk_refusing_connections, sdk_without_addresses};
 use crate::outbox::crash_point::Stage;
 use crate::outbox::kind::Attribution;
+use crate::outbox::policy::ResumePolicy;
 use crate::outbox::record::{
     Attempt, DispatchState, IntentKey, LandedBy, NewOperation, OperationId, OperationState,
 };
+use crate::outbox::resolve::Resolution;
 use crate::outbox::store::{InMemoryOutboxStore, OutboxStore, OutboxStoreError};
 use crate::outbox::{
     decodes_back, FurtherAttemptError, Outbox, Reservation, ReserveError, SendError, Sent,
     SentDelivery,
 };
+use crate::test_support::outbox::ScriptedReads;
 use crate::test_support::persisters::RecordingPersister;
 use crate::test_support::test_platform_wallet_manager_with;
 use crate::wallet::platform_wallet::WalletId;
@@ -600,6 +604,7 @@ async fn should_keep_the_record_dispatched_when_a_further_attempt_was_never_deli
     assert_eq!(record.state, OperationState::Dispatched);
     assert_eq!(record.attempts.len(), 2);
     assert_eq!(record.attempts[1].hash, asset_lock_attempt(1, 1).hash);
+    assert_eq!(record.attempts[1].dispatch, DispatchState::NotYet);
     assert!(matches!(
         outbox.ensure_gates_free(wallet_id, &[out_point_gate(1)]),
         Err(ReserveError::GateHeld { by, .. }) if by == id
@@ -760,10 +765,9 @@ async fn should_send_no_further_attempt_for_another_wallet_or_a_removed_one() {
 }
 
 /// The first send may still be waiting for its node when the operation is
-/// signed again. Its admission is then noted on the latest attempt, which
-/// is the further one, and the further attempt is sent all the same.
+/// signed again. What that node answers says nothing of the further attempt.
 #[tokio::test]
-async fn should_send_a_further_attempt_an_earlier_sends_admission_was_noted_on() {
+async fn should_drop_what_the_send_of_an_earlier_attempt_proves_once_a_further_one_is_recorded() {
     let (outbox, store) = engine();
     let Registered {
         manager: _manager,
@@ -771,20 +775,74 @@ async fn should_send_a_further_attempt_an_earlier_sends_admission_was_noted_on()
     } = registered().await;
     let (sdk, _port) = sdk_refusing_connections();
     let id = dispatched_asset_lock_operation(&store, wallet.wallet_id());
-    store.after("record_attempt", move |store| {
-        store
-            .note_delivery(id, DispatchState::Admitted)
-            .expect("the first send's admission");
+    let further = send_further(&outbox, &sdk, &wallet, id, 1)
+        .await
+        .expect("sent");
+    let deliveries = || {
+        stored(&*store, id)
+            .attempts
+            .iter()
+            .map(|attempt| attempt.dispatch)
+            .collect::<Vec<_>>()
+    };
+
+    for late in [DispatchState::Admitted, DispatchState::Refused] {
+        outbox.note_delivery(id, &asset_lock_attempt(1, 0).hash, late);
+        assert_eq!(
+            deliveries(),
+            [DispatchState::MaybeSent, DispatchState::MaybeSent]
+        );
+    }
+
+    outbox.note_delivery(id, &further.hash, DispatchState::Refused);
+    assert_eq!(
+        deliveries(),
+        [DispatchState::MaybeSent, DispatchState::Refused]
+    );
+}
+
+/// A look of the resume loop finds a further attempt on its way. It sends
+/// nothing beside it and counts nothing, so the next look sends the bytes.
+#[tokio::test]
+async fn should_not_send_a_further_attempt_again_while_it_is_being_sent() {
+    let (outbox, store) = engine();
+    let outbox = Arc::new(outbox);
+    let Registered {
+        manager: _manager,
+        wallet,
+    } = registered().await;
+    let (sdk, _port) = sdk_refusing_connections();
+    let id = dispatched_asset_lock_operation(&store, wallet.wallet_id());
+    let skipped = Arc::new(AtomicUsize::new(0));
+    outbox.on_stage({
+        let (engine, skipped) = (Arc::downgrade(&outbox), Arc::clone(&skipped));
+        let (sdk, wallet) = (sdk.clone(), Arc::clone(&wallet));
+        move |stage| {
+            if stage != Stage::DispatchClaimed {
+                return;
+            }
+            let engine = engine.upgrade().expect("the engine");
+            let look = engine
+                .rebroadcast_if_due(&sdk, &wallet, id, &ResumePolicy::DEFAULT, u64::MAX)
+                .now_or_never();
+            if matches!(look, Some(Ok(None))) {
+                skipped.fetch_add(1, Ordering::SeqCst);
+            }
+        }
     });
 
-    let sent = send_further(&outbox, &sdk, &wallet, id, 1)
+    send_further(&outbox, &sdk, &wallet, id, 1)
         .await
         .expect("sent");
 
-    assert!(matches!(sent.delivery, SentDelivery::MaybeDelivered(_)));
-    let record = stored(&*store, id);
-    assert_eq!(record.attempts.len(), 2);
-    assert_eq!(record.attempts[1].dispatch, DispatchState::Admitted);
+    assert_eq!(skipped.load(Ordering::SeqCst), 1);
+    assert_eq!(stored(&*store, id).rebroadcasts, 0);
+    let next_look = outbox
+        .rebroadcast_if_due(&sdk, &wallet, id, &ResumePolicy::DEFAULT, u64::MAX)
+        .await
+        .expect("looked");
+    assert!(next_look.is_some());
+    assert_eq!(stored(&*store, id).rebroadcasts, 1);
 }
 
 /// What a resolver stores when it finds that the earlier attempt failed and
@@ -795,7 +853,8 @@ const ATTEMPT_FAILED_PAID: OperationState = OperationState::AttemptFailedPaid {
 };
 
 /// The earlier attempt can be found to have failed while the further one is
-/// being sent. The further one could pay again, so no dispatch of it follows.
+/// being sent. The further one could pay again, so no dispatch of it follows,
+/// and nothing is left to wait for.
 #[tokio::test]
 async fn should_send_nothing_of_a_further_attempt_once_the_earlier_one_failed_paid() {
     let (outbox, store) = engine();
@@ -823,6 +882,26 @@ async fn should_send_nothing_of_a_further_attempt_once_the_earlier_one_failed_pa
             }))
         ),
         "{sent:?}"
+    );
+    assert_eq!(
+        stored(&*store, id).attempts[1].dispatch,
+        DispatchState::NotYet
+    );
+    let resolution = outbox
+        .resolve(
+            &ScriptedReads::in_block(1_005, 30).of_only(asset_lock_attempt(1, 0).hash),
+            &wallet,
+            id,
+            None,
+        )
+        .await
+        .expect("resolved");
+    assert!(
+        matches!(
+            resolution,
+            Resolution::Closed(OperationState::FailedPaid { .. })
+        ),
+        "{resolution:?}"
     );
 }
 
@@ -858,4 +937,27 @@ async fn should_dispatch_a_further_attempt_no_more_once_the_earlier_one_failed_p
         ),
         "{sent:?}"
     );
+}
+
+/// Another request of the wallet, and the same request of another wallet, have turns of their own.
+#[test]
+fn should_admit_a_call_that_does_not_wait_only_while_no_other_holds_the_turn() {
+    let (outbox, _) = engine();
+    let intent = || IntentKey::new("intent");
+    let admit = |wallet_id, intent_key| outbox.try_admit(wallet_id, intent_key).unwrap();
+
+    let first = admit(WALLET, intent()).expect("free");
+    assert!(first.earlier().is_empty());
+    assert!(admit(WALLET, intent()).is_none());
+    assert!(admit(WALLET, IntentKey::new("another")).is_some());
+    assert!(admit(OTHER_WALLET, intent()).is_some());
+
+    let operation = outbox
+        .reserve_admitted(first, probe(Attribution::Unknown), vec![gate(1)])
+        .unwrap();
+    let second = admit(WALLET, intent()).expect("the first is recorded");
+    assert_eq!(second.earlier(), [operation.id()]);
+
+    drop(second);
+    assert!(admit(WALLET, intent()).is_some());
 }

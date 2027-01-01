@@ -24,6 +24,7 @@ use crate::group::GroupStateTransitionInfoStatus;
 use crate::identity::signer::Signer;
 #[cfg(feature = "state-transition-signing")]
 use crate::identity::IdentityPublicKey;
+#[cfg(feature = "state-transition-signing")]
 use crate::prelude::IdentityNonce;
 #[cfg(feature = "state-transition-signing")]
 use crate::prelude::UserFeeIncrease;
@@ -33,6 +34,8 @@ use crate::state_transition::batch_transition::batched_transition::document_tran
     DocumentTransition, DocumentTransitionV0Methods,
 };
 use crate::state_transition::batch_transition::batched_transition::BatchedTransition;
+#[cfg(feature = "state-transition-signing")]
+use crate::state_transition::batch_transition::batched_transition::ShareTransition;
 use crate::state_transition::batch_transition::document_create_transition::v0::v0_methods::DocumentCreateTransitionV0Methods;
 use crate::state_transition::batch_transition::methods::v0::DocumentsBatchTransitionMethodsV0;
 use crate::state_transition::batch_transition::methods::v1::DocumentsBatchTransitionMethodsV1;
@@ -315,17 +318,13 @@ impl DocumentsBatchTransitionMethodsV0 for BatchTransition {
         }
     }
 
-    fn set_transitions(&mut self, transitions: Vec<BatchedTransition>) {
+    fn set_transitions(
+        &mut self,
+        transitions: Vec<BatchedTransition>,
+    ) -> Result<(), ProtocolError> {
         match self {
             BatchTransition::V0(v0) => v0.set_transitions(transitions),
             BatchTransition::V1(v1) => v1.set_transitions(transitions),
-        }
-    }
-
-    fn set_identity_contract_nonce(&mut self, identity_contract_nonce: IdentityNonce) {
-        match self {
-            BatchTransition::V0(v0) => v0.set_identity_contract_nonce(identity_contract_nonce),
-            BatchTransition::V1(v1) => v1.set_identity_contract_nonce(identity_contract_nonce),
         }
     }
 
@@ -1857,6 +1856,52 @@ impl DocumentsBatchTransitionMethodsV1 for BatchTransition {
             version => Err(ProtocolError::UnknownVersionMismatch {
                 method: "DocumentsBatchTransition::new_token_direct_purchase_transition"
                     .to_string(),
+                known_versions: vec![1],
+                received: version,
+            }),
+        }
+    }
+
+    #[cfg(feature = "state-transition-signing")]
+    async fn new_share_transition<S: Signer<IdentityPublicKey>>(
+        share: ShareTransition,
+        owner_id: Identifier,
+        identity_public_key: &IdentityPublicKey,
+        user_fee_increase: UserFeeIncrease,
+        signer: &S,
+        platform_version: &PlatformVersion,
+        options: Option<StateTransitionCreationOptions>,
+    ) -> Result<StateTransition, ProtocolError> {
+        let resolved_options = options.unwrap_or_default();
+        match resolved_options.batch_feature_version.unwrap_or(
+            platform_version
+                .dpp
+                .state_transition_serialization_versions
+                .batch_state_transition
+                .default_current_version,
+        ) {
+            // Only a version 1 batch holds a fee share item
+            1 | 0
+                if platform_version
+                    .dpp
+                    .state_transition_serialization_versions
+                    .batch_state_transition
+                    .max_version
+                    >= 1 =>
+            {
+                BatchTransitionV1::new_share_transition(
+                    share,
+                    owner_id,
+                    identity_public_key,
+                    user_fee_increase,
+                    signer,
+                    platform_version,
+                    options,
+                )
+                .await
+            }
+            version => Err(ProtocolError::UnknownVersionMismatch {
+                method: "DocumentsBatchTransition::new_share_transition".to_string(),
                 known_versions: vec![1],
                 received: version,
             }),

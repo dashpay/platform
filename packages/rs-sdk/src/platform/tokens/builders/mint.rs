@@ -18,6 +18,7 @@ use dpp::version::PlatformVersion;
 use std::sync::Arc;
 
 /// A builder to configure and broadcast token mint transitions
+#[derive(Clone)]
 pub struct TokenMintTransitionBuilder {
     pub data_contract: Arc<DataContract>,
     pub token_position: TokenContractPosition,

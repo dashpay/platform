@@ -683,6 +683,39 @@ impl_transport_request_grpc!(
     get_contract_fee_pots
 );
 
+// rpc getContractFeeShareHolding(GetContractFeeShareHoldingRequest) returns (GetContractFeeShareHoldingResponse);
+impl_transport_request_grpc!(
+    // A 5.1 node does not know the method.
+    needs_protocol_version: |_| Some(PROTOCOL_VERSION_OF_5_2);
+    platform_proto::GetContractFeeShareHoldingRequest,
+    platform_proto::GetContractFeeShareHoldingResponse,
+    PlatformGrpcClient,
+    RequestSettings::default(),
+    get_contract_fee_share_holding
+);
+
+// rpc getContractFeeShareHolders(GetContractFeeShareHoldersRequest) returns (GetContractFeeShareHoldersResponse);
+impl_transport_request_grpc!(
+    // A 5.1 node does not know the method.
+    needs_protocol_version: |_| Some(PROTOCOL_VERSION_OF_5_2);
+    platform_proto::GetContractFeeShareHoldersRequest,
+    platform_proto::GetContractFeeShareHoldersResponse,
+    PlatformGrpcClient,
+    RequestSettings::default(),
+    get_contract_fee_share_holders
+);
+
+// rpc getContractFeeShareOffers(GetContractFeeShareOffersRequest) returns (GetContractFeeShareOffersResponse);
+impl_transport_request_grpc!(
+    // A 5.1 node does not know the method.
+    needs_protocol_version: |_| Some(PROTOCOL_VERSION_OF_5_2);
+    platform_proto::GetContractFeeShareOffersRequest,
+    platform_proto::GetContractFeeShareOffersResponse,
+    PlatformGrpcClient,
+    RequestSettings::default(),
+    get_contract_fee_share_offers
+);
+
 // rpc getContractGroupMembers(GetContractGroupMembersRequest) returns (GetContractGroupMembersResponse);
 impl_transport_request_grpc!(
     // A 4.x node does not know the method.

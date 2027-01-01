@@ -14,6 +14,7 @@ import React, { useState } from 'react';
 import {
   shieldedAssetLocks,
   shieldedResumeFundFromAssetLock,
+  shieldedResumeFundFromAssetLockWithWaitResult,
   shieldedWalletDrainStatus,
   walletDrainAttemptFinished,
   walletDrainKeepsStoredId,
@@ -118,6 +119,16 @@ export function ShieldedPendingScreen() {
     '{"read":{"kind":"reported","state":"completed"},"attemptOverlappedRead":false}',
   );
 
+  /** The resume's arguments, from the fields below. */
+  const resumeArgs = () =>
+    withoutOmitted<ShieldedResumeFundFromAssetLockArgs>({
+      walletId,
+      txid: resumeTxid,
+      vout: requiredNumberArg(resumeVout),
+      recipient: resumeRecipient,
+      surplusOutput: optionalText(resumeSurplus),
+    });
+
   const useLock = (lock: ShieldedAssetLock) => {
     const parsed = parseOutPoint(lock.outPoint);
     setResumeTxid(parsed?.txid ?? '');
@@ -160,18 +171,7 @@ export function ShieldedPendingScreen() {
       <Action
         call="shieldedResumeFundFromAssetLock"
         note="Uses managerId and walletId. A lock that recorded its recipient pays only that one. Reads the stored mnemonic."
-        run={() =>
-          shieldedResumeFundFromAssetLock(
-            managerId,
-            withoutOmitted<ShieldedResumeFundFromAssetLockArgs>({
-              walletId,
-              txid: resumeTxid,
-              vout: requiredNumberArg(resumeVout),
-              recipient: resumeRecipient,
-              surplusOutput: optionalText(resumeSurplus),
-            }),
-          )
-        }
+        run={() => shieldedResumeFundFromAssetLock(managerId, resumeArgs())}
       >
         <TextField
           testID="shieldedResumeFundFromAssetLock-txid-input"
@@ -198,6 +198,11 @@ export function ShieldedPendingScreen() {
           onChangeText={setResumeSurplus}
         />
       </Action>
+      <Action
+        call="shieldedResumeFundFromAssetLockWithWaitResult"
+        note="The same resume with the fields above, returning the evidence of its wait (one step, shield_from_asset_lock). For a drain's lock the step can be absent: earlierResultAdopted (an earlier attempt consumed the lock; nothing sent) or effectProvedByLaterRead (refused as spending a consumed lock, which a read then proved; which submission consumed it is not shown). Press one of the two."
+        run={() => shieldedResumeFundFromAssetLockWithWaitResult(managerId, resumeArgs())}
+      />
       <Action
         call="walletDrainLockListing"
         note="Rust's rule: where a stored lock is listed as far as drains go. null for a type or status Rust does not know."

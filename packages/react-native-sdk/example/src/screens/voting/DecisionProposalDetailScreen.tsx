@@ -12,6 +12,7 @@ import {
   decisionProposalVotePollId,
   decisionProposalVotePollState,
   editDecisionProposal,
+  editDecisionProposalWithWaitResult,
   fetchDecisionProposal,
 } from '@dashevo/react-native-sdk';
 import type {
@@ -176,7 +177,7 @@ export function DecisionProposalDetailScreen({ params }: ScreenProps) {
 
       <Action
         call="castDecisionProposalVoteWithWaitResult"
-        note="The same vote with the choice and the voter above, returning what the SDK verified of its wait: the receipt, the proof's guarantee and the state before the block. It is a vote of its own: press one of the two."
+        note="The same vote with the choice and the voter above, returning the evidence of its wait: kind available with what the SDK verified (the receipt, the proof's guarantee and the state before the block), or the reason there is none, notWritten or unreadable. Either way the vote went through: do not vote again for it. It is a vote of its own: press one of the two."
         run={() =>
           castDecisionProposalVoteWithWaitResult(
             managerId,
@@ -226,6 +227,12 @@ export function DecisionProposalDetailScreen({ params }: ScreenProps) {
           onChangeText={setUrl}
         />
       </Action>
+
+      <Action
+        call="editDecisionProposalWithWaitResult"
+        note="The same edit with the fields above, returning the document's JSON with the evidence of its wait (one step, document_replace). Press one of the two."
+        run={() => editDecisionProposalWithWaitResult(managerId, walletId, identityId, proposalId, edit())}
+      />
     </>
   );
 }

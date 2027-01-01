@@ -2,7 +2,7 @@ use dapi_grpc::platform::v0::ResponseMetadata;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::address_inputs::collect_address_infos_from_proof;
-use super::broadcast::{BroadcastStateTransition, TypedWaitResult};
+use super::broadcast::TypedWaitResult;
 use super::put_settings::PutSettings;
 use super::validation::ensure_valid_state_transition_structure;
 use crate::platform::transition::waitable::Waitable;
@@ -14,7 +14,9 @@ use dpp::identity::signer::Signer;
 use dpp::identity::{Identity, IdentityPublicKey};
 use dpp::state_transition::identity_credit_transfer_to_addresses_transition::methods::IdentityCreditTransferToAddressesTransitionMethodsV0;
 use dpp::state_transition::identity_credit_transfer_to_addresses_transition::IdentityCreditTransferToAddressesTransition;
-use dpp::state_transition::proof_result::StateTransitionProofResult;
+use dpp::state_transition::proof_result::{
+    StateTransitionProofGuarantee, StateTransitionProofResult,
+};
 use drive_proof_verifier::types::AddressInfos;
 
 #[async_trait::async_trait]
@@ -141,8 +143,8 @@ impl TransferToAddressesWithWaitResult for Identity {
             .unwrap_or_default();
 
         let recipients = &recipient_addresses;
-        let state_transition = sdk
-            .sign_with_identity_nonce(self.id(), settings, |new_identity_nonce| async move {
+        let sign = || {
+            sdk.sign_with_identity_nonce(self.id(), settings, |new_identity_nonce| async move {
                 let state_transition =
                     IdentityCreditTransferToAddressesTransition::try_from_identity(
                         self,
@@ -158,16 +160,18 @@ impl TransferToAddressesWithWaitResult for Identity {
                 ensure_valid_state_transition_structure(&state_transition, sdk.version())?;
                 Ok(state_transition)
             })
-            .await?;
+        };
 
         let expected_addresses: BTreeSet<PlatformAddress> =
             recipient_addresses.keys().copied().collect();
 
         // `metadata.height` is the proof's committed block — the height
         // pin for these absolutes (`AddressFunds::as_of_height`).
-        let waited = state_transition
-            .broadcast_and_wait_for_affected_state_with_wait_result::<StateTransitionProofResult>(
-                sdk, settings,
+        let waited = sdk
+            .sign_and_wait::<StateTransitionProofResult, _, _>(
+                StateTransitionProofGuarantee::AffectedState,
+                settings,
+                sign,
             )
             .await?;
         waited.try_map(|st_result| match st_result {
@@ -195,8 +199,10 @@ impl TransferToAddressesWithWaitResult for Identity {
                 Ok((address_infos, balance))
             }
             other => Err(Error::InvalidProvedResponse(format!(
-                "identity proof was expected for {:?}, but received {:?}",
-                state_transition, other
+                "identity proof was expected for the transfer of identity {} to addresses, but \
+                 received {:?}",
+                self.id(),
+                other
             ))),
         })
     }

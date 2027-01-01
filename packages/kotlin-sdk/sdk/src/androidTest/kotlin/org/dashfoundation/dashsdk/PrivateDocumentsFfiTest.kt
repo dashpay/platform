@@ -74,9 +74,10 @@ class PrivateDocumentsFfiTest {
         recipientKeyId: Long = 1L,
         authMode: Int = 0,
         properties: String = "{}",
-    ) = PrivateDocumentCreateNative.createEntry(
+        waitResultOut: Array<String?>? = null,
+    ) = PrivateDocumentCreateNative.createEntryV2(
         1L, walletId, resolverHandle, account, contractId, typeName,
-        ByteArray(32), ByteArray(32), recipientKeyId, authMode, properties,
+        ByteArray(32), ByteArray(32), recipientKeyId, authMode, properties, waitResultOut,
     )
 
     /**
@@ -122,6 +123,8 @@ class PrivateDocumentsFfiTest {
     fun shouldRefuseWhatTheCreateJniLayerCannotMarshal() {
         assumeTrue("the native library has no shielded support", Sdk.hasShielded())
         assertCode(1) { create(account = -1) }
+        // An evidence slot that is not one element, before anything else is read.
+        assertCode(1) { create(waitResultOut = arrayOfNulls(2)) }
         assertCode(1) { create(recipientKeyId = -1L) }
         assertCode(1) { create(recipientKeyId = 1L shl 32) }
         assertCode(1) { create(authMode = 256) }

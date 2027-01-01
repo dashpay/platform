@@ -1,106 +1,106 @@
 {
   "mainnet": {
     "source": "https://quorums.mainnet.networks.dash.org/masternodes",
-    "lastUpdated": 1798545799,
+    "lastUpdated": 1798761378,
     "seeds": [
       {
-        "id": "0196415addfd9b4f4359ad1e32743e53ac173bbc",
-        "host": "84.247.180.198",
+        "id": "1c9243aeb401f5b9a57c07d51f4bd43ee0c5eacc",
+        "host": "185.198.234.12",
         "port": 26656
       },
       {
-        "id": "28ae1aed5bf1614d9039443eefc5c26a8ac7f557",
-        "host": "135.181.110.216",
+        "id": "22808539fbd39cdba9cf5620f44bd115b65edca1",
+        "host": "192.175.127.198",
         "port": 26656
       },
       {
-        "id": "3b6f7a39a99f27ca34188e31e26e2c7c1b2686b4",
-        "host": "172.238.7.25",
+        "id": "22e2e0a954d8a4247350dea3b325ed0ed4c899cd",
+        "host": "151.244.85.153",
         "port": 26656
       },
       {
-        "id": "4b4a2e4cca5262f114f825dc16f08ac1b1fb00c8",
-        "host": "89.125.209.234",
+        "id": "23671db9869b61c5f29b8aa4db9ae796c0648b9a",
+        "host": "65.109.108.141",
         "port": 26656
       },
       {
-        "id": "512bcb5b6e944dbfb51ebbf10610b08f1e4c4e79",
-        "host": "89.125.209.69",
+        "id": "40016bae1d71ae5907cca5ae2b41fa99ced9db9f",
+        "host": "132.243.197.16",
         "port": 26656
       },
       {
-        "id": "682f0677aa5067673cc99b2c16d0f717bd639ef4",
-        "host": "70.34.206.123",
+        "id": "441a3d73e2f25b0cf4e60aa0a4d4f4ff79a49e5b",
+        "host": "62.171.145.234",
         "port": 26656
       },
       {
-        "id": "862fb1f4ab642e70c282eb1369e59c8317f63a80",
-        "host": "161.97.175.233",
+        "id": "4d40083c974ecf1599a415d60933e85d74e468d5",
+        "host": "161.97.91.217",
         "port": 26656
       },
       {
-        "id": "97e3174c2804789f4f6a12150301157badf08f50",
-        "host": "77.105.61.222",
+        "id": "4f21fa4d6051261560888daae5efe36199062adf",
+        "host": "158.220.101.10",
         "port": 26656
       },
       {
-        "id": "9a97ce330a36f7b4d4a6b2306120e958e94457ac",
-        "host": "45.135.180.70",
+        "id": "570d765b5e1197e04db99941a5e50b63b909e3fd",
+        "host": "75.119.128.71",
         "port": 26656
       },
       {
-        "id": "9f843a9513ce94d3dd56868bced80176848bee31",
-        "host": "173.249.21.12",
+        "id": "6b4f8b31e052f239dbf53586959c7d49683b2152",
+        "host": "139.84.232.129",
         "port": 26656
       },
       {
-        "id": "a6eda1d8d7cd815c9474fdf11b04384473f22798",
-        "host": "155.138.159.73",
+        "id": "7c814f1fa29ae51672f2f319433b835cfb93cdd4",
+        "host": "130.162.233.186",
         "port": 26656
       },
       {
-        "id": "a9bea02751ab3157937d44f6d79220a3817498b5",
-        "host": "162.212.35.100",
+        "id": "852c55ab9601cea4313429f10023f1ce00d63b5a",
+        "host": "213.199.53.161",
         "port": 26656
       },
       {
-        "id": "b33c8ca158b2f145e94f0646ebc3a22a335f3f77",
-        "host": "157.173.122.21",
+        "id": "8922664206817dd1c46572c03595d2db0fe52d75",
+        "host": "207.244.247.40",
         "port": 26656
       },
       {
-        "id": "b3a15ce0aef4df2336c0765b98f9c28a636128e6",
-        "host": "109.173.198.67",
+        "id": "a0637387fcc050586de0a60e622706fa77cbc2df",
+        "host": "89.125.209.156",
         "port": 26656
       },
       {
-        "id": "c3a59de424b8205f485871f676b8b4c93b01053a",
-        "host": "49.13.154.121",
+        "id": "a8d53bdbc5203196d8589eb784760c1952fe24d3",
+        "host": "132.243.197.251",
         "port": 26656
       },
       {
-        "id": "ce03948dd38c60d45da9fac1d24de40173342202",
-        "host": "49.13.28.255",
+        "id": "b37eb49173598a331c363d4a6c4034f9bdc0f9f4",
+        "host": "109.123.244.131",
         "port": 26656
       },
       {
-        "id": "d7cfb172ed7311482efbe339375da3964c9ce848",
-        "host": "37.60.235.89",
+        "id": "c568c76c5aeb415d0c253705bf4bc2b6a562b74f",
+        "host": "89.125.50.206",
         "port": 26656
       },
       {
-        "id": "de894155f76e3b3b5dd7ee04416ca811a439b3e2",
-        "host": "38.242.218.26",
+        "id": "d8450a8696dedc04a55396059d394fd588fd4926",
+        "host": "161.97.102.156",
         "port": 26656
       },
       {
-        "id": "e9b9d6ac2a0e664c265c02579ffe4e95a70810fa",
-        "host": "158.247.247.241",
+        "id": "f37c513238a1dbb945865af67bf7f58233c003e7",
+        "host": "87.229.22.51",
         "port": 26656
       },
       {
-        "id": "f40df8fa5c8d0cbf95a8dea76814eb6e45e4322d",
-        "host": "52.10.213.198",
+        "id": "fdb8921110a6c67cd48c5d5a91b2b93376ea14c9",
+        "host": "93.115.172.38",
         "port": 26656
       }
     ],
@@ -120,11 +120,13 @@
       "4043e45eb5d7265f5c771f399ef7c4c2a934f4b725546079e1ea647f33c514a6",
       "40a9c194dcb605d8b22a2b330e400ae897699c996fcc1751700ea4e2a9565e07",
       "52e830a07b2bffe900fddb1296128a4372fe941328c1b5d3203415b935522220",
+      "569bdf291ad6e5a6098623d57f2bf865136b554c547a5b43f13872ce63b607c2",
       "67bbbf4b10a9a6c2856aa0dfb588f3776bc4a64b8c1d42d4a51c292b6af44586",
       "6c43fd1839276a5da69ecbd3fba4761f5f55c27d0a08b2d0e23e21cd3439fba2",
       "6e5f738d2c4d0afea50a533bd624c7283338d3ac2bb36e616b6ace615aa941f0",
       "73913a2860a02c53c3d205a72a803e97c4917fdfe9fd9b0091d42763434fbeab",
       "7ceec66fbcf7b007016889f566b46203bdd93be7a5f7fd95f707ae5e15f50b75",
+      "82234a80689507b4022c68db5e979e8e5bdb86814d51bf062fcd8d7686ab002c",
       "8227b8b3dea159f1cec4800b7aa8ee53ef18d732def1792ce3ac29e2b9031e5a",
       "82626178ee0670c59c39cdfbaa7078a1f85c7e081b0aa30767ea89328a190fe0",
       "82aae08cfb877d4de879b74c47b97b07e3984447b358b69f52c2ee3184700ea9",
@@ -146,7 +148,7 @@
   },
   "testnet": {
     "source": "https://quorums.testnet.networks.dash.org/masternodes",
-    "lastUpdated": 1798546020,
+    "lastUpdated": 1798761188,
     "seeds": [
       {
         "id": "0498ade3c80045c2a7520e921180ae1c39da5c57",
@@ -154,13 +156,8 @@
         "port": 36656
       },
       {
-        "id": "0785881ea118c05df7bb9dd2195a78f10cdde0bb",
-        "host": "68.67.122.4",
-        "port": 36656
-      },
-      {
-        "id": "08108b42f0d31179af9ae2a4b605614fbcbfd5c1",
-        "host": "85.209.243.2",
+        "id": "068f00a6ab7afef0f675dc9bad01e766859fab3f",
+        "host": "85.209.243.6",
         "port": 36656
       },
       {
@@ -169,13 +166,13 @@
         "port": 36656
       },
       {
-        "id": "35d9eb76397d05b43b5cd8da7ccfa8408bc89ab3",
-        "host": "68.67.122.26",
+        "id": "18ff022969cd66581d9bfab0547507f1fb08677e",
+        "host": "82.47.158.237",
         "port": 36656
       },
       {
-        "id": "3e8b10646ee9d6c28d75c280b357dd3a9ae9f962",
-        "host": "68.67.122.11",
+        "id": "337b7fb5d2c531825c3e0123ac3354018085b302",
+        "host": "68.67.122.20",
         "port": 36656
       },
       {
@@ -189,18 +186,18 @@
         "port": 36656
       },
       {
-        "id": "67e05b1b52c7c896adf20035036fe1d30dcefc9c",
-        "host": "68.67.122.27",
+        "id": "68c506d43816d1a8389c860c1d162be44d1e777c",
+        "host": "68.67.122.10",
         "port": 36656
       },
       {
-        "id": "6d57707c196e06487d326094c964f258f5b77c35",
-        "host": "68.67.122.23",
+        "id": "7034f0d3853c5351fb8e0ffd3c1daf12c51c2d89",
+        "host": "68.67.122.9",
         "port": 36656
       },
       {
-        "id": "711fd9548ae19b2e91c7a9b4067000467ccdd2b5",
-        "host": "68.67.122.19",
+        "id": "708a8c0939d29bf99998af037fbd4dda9c419468",
+        "host": "85.209.243.8",
         "port": 36656
       },
       {
@@ -209,13 +206,23 @@
         "port": 36656
       },
       {
-        "id": "972a33056d57359de8acfa4fb8b29dc1c14f76b8",
-        "host": "68.67.122.16",
+        "id": "8feb00404d6f765856c95e587b2523a365bc7258",
+        "host": "68.67.122.24",
         "port": 36656
       },
       {
-        "id": "b5f25f8f70cf8d05c2d2970bdf186c994431d84e",
-        "host": "68.67.122.18",
+        "id": "9ef65e627b3f7186fcae8d8e1b2131aad09fd802",
+        "host": "206.245.167.63",
+        "port": 36656
+      },
+      {
+        "id": "a0a0e17bfe82a484fefe348b7569a6d77d29d2c2",
+        "host": "68.67.122.8",
+        "port": 36656
+      },
+      {
+        "id": "a1f9db49e0e93dd506c0d8485ed93ecfa537b559",
+        "host": "68.67.122.6",
         "port": 36656
       },
       {
@@ -224,23 +231,18 @@
         "port": 36656
       },
       {
-        "id": "c9726746374cc2f90c1fa5af2f845b1bffc0712d",
-        "host": "85.209.243.5",
-        "port": 36656
-      },
-      {
-        "id": "e2e1a84c188f1fd4ce13c64f9d73ae1ccd062e4c",
-        "host": "85.209.243.3",
-        "port": 36656
-      },
-      {
-        "id": "e3c638c489d26fbfc76eabe40448551c47474f0f",
-        "host": "85.209.243.10",
+        "id": "c374f016ea61e76aab79b8bb95a1ba0e6e3eee6f",
+        "host": "68.67.122.13",
         "port": 36656
       },
       {
         "id": "ec7bf3b9bc72eda38c80bb7cf16e294e763e56b4",
         "host": "68.67.122.22",
+        "port": 36656
+      },
+      {
+        "id": "f6561d0463ad58686f03ed72aef6aea0685cbf4b",
+        "host": "85.209.243.9",
         "port": 36656
       },
       {
@@ -270,6 +272,7 @@
       "84ae4586d4ffc154971cb1648b4f2d9c4f378b6dfe75249a33b04bae7ea5a3b0",
       "8a32b8779d5eae671428ec2cbf413c5ebb1a7cd9103007c03b4c0299bec5a274",
       "8e9b150430d34ac412d10330deab8fe1c812f5f1132cf882edbe334e9e721ead",
+      "93175d9aaaead045f0882860a5c7727f05d0e483e9e63844737908a300c684fc",
       "95d3e4c6b17cb2f6da3b0abaf4150d31e11a7157b813470c01bc0e58cbeba914",
       "990e93f1fd0831cf839c18c0672e460eb72515efbd78cdfcb5b4a343f8d577aa",
       "a6a62030df94f33ca28da465284462ecc73d84b0c19a997376a059197a0eb681",
@@ -285,8 +288,9 @@
       "e39212b92eaf9237d690ac277db23e805387c84e81742197662f0d6e61b1f7b0",
       "e3c60fa2fc1bad5f1a46af00e813f0129355c1c655b17dbe5e73772a17e817cd",
       "e3d8b64b792bf991730fac5f69354afcb299958c757f38752cd57b6450b34c5a",
+      "eaf64943b02436ed3ee80fc9555c5644c4baf4ace590df21097786bbf7f030be",
       "f78c7b10383574249986753783de06ad10d388ef32c7d46f2d4aa5bdec82eb31"
     ]
   },
-  "version": "5.2.0-dev.3"
+  "version": "5.2.0-dev.5"
 }

@@ -33,14 +33,14 @@ use super::signing_key::{first_available, require_available};
 use std::cmp::Reverse;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// The key types Platform verifies an identity signature by (Drive's
-/// `validate_state_transition_identity_signed`). Pass these as `key_types` to
-/// [`check_signing_key`] for a key the caller chose, so the key's type is not refused locally
-/// where Platform accepts it; that helper documents which checks it runs and which (group
-/// membership, remaining budget) it leaves to Platform. The wallet's own choice of a credit
-/// transfer or withdrawal key uses this list too. Other automatic selection uses the narrower
-/// [`WALLET_SIGNING_KEY_TYPES`]. Every type from `ML_DSA_44` on except `BLS12_381` signs from
-/// protocol version 16; no identity holds a key of one before it.
+/// The key types Platform verifies an identity signature by, in the wallet's order
+/// ([`KeyType::signs_state_transitions`]; a test pins this list to it). Pass these as
+/// `key_types` to [`check_signing_key`] for a key the caller chose, so the key's type is not
+/// refused locally where Platform accepts it; that helper documents which checks it runs and
+/// which (group membership, remaining budget) it leaves to Platform. The wallet's own choice of
+/// a credit transfer or withdrawal key uses this list too. Other automatic selection uses the
+/// narrower [`WALLET_SIGNING_KEY_TYPES`]. Every type from `ML_DSA_44` on except `BLS12_381`
+/// signs from protocol version 16; no identity holds a key of one before it.
 pub const PLATFORM_SIGNING_KEY_TYPES: [KeyType; 10] = [
     KeyType::ECDSA_SECP256K1,
     KeyType::ECDSA_HASH160,
@@ -88,6 +88,9 @@ pub enum SigningScope<'a> {
         contract_id: Identifier,
         position: TokenContractPosition,
     },
+    /// A batch acting on the fee shares of `contract_id`: a transfer, the setting of a price
+    /// or a purchase.
+    FeeShares { contract_id: Identifier },
 }
 
 /// What a key's contract bounds say about signing in a [`SigningScope`].
@@ -173,6 +176,22 @@ impl SigningScope<'_> {
                     members: vec![member],
                 },
             },
+            // dpp's rule for a fee share item, which no contract group covers.
+            (SigningScope::FeeShares { contract_id }, Some(bounds)) => {
+                match bounds.check_fee_share_operation(contract_id) {
+                    BatchedTransitionBoundsCheck::Allowed => SigningBoundsCheck::Allowed,
+                    BatchedTransitionBoundsCheck::Denied => SigningBoundsCheck::Denied,
+                    BatchedTransitionBoundsCheck::RequiresContractGroupMembership {
+                        contract_group_id,
+                        contract_id,
+                        member,
+                    } => SigningBoundsCheck::RequiresContractGroupMemberships {
+                        contract_group_id,
+                        contract_id,
+                        members: vec![member],
+                    },
+                }
+            }
         }
     }
 }
@@ -534,8 +553,7 @@ pub(super) fn check_signing_key_eligibility(
     key_types: &[KeyType],
     scope: SigningScope<'_>,
 ) -> Result<(), dash_sdk::Error> {
-    if !key_types.contains(&key.key_type()) || !PLATFORM_SIGNING_KEY_TYPES.contains(&key.key_type())
-    {
+    if !key_types.contains(&key.key_type()) || !key.key_type().signs_state_transitions() {
         return Err(signature_refusal(
             SignatureError::InvalidIdentityPublicKeyTypeError(
                 InvalidIdentityPublicKeyTypeError::new(key.key_type()),

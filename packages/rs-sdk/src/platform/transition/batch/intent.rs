@@ -4,7 +4,7 @@ use super::{BatchBundleSigner, BatchError, VerifiedTransactionReceipt};
 use crate::internal_cache::NonceRange;
 use crate::platform::transition::broadcast::{
     batch_broadcast_error, finish_broadcast, handle_broadcast_error, track_admission,
-    StateTransitionWaitResult, WaitPolicy,
+    transition_protocol_requirement, StateTransitionWaitResult, WaitPolicy,
 };
 use crate::platform::transition::broadcast_request::{
     checked_raw_broadcast_request, BroadcastRequestForStateTransition, TransitionSubmission,
@@ -123,12 +123,16 @@ pub struct BatchAttempt {
 }
 
 impl BatchAttempt {
+    /// The signed batch, joined with its signature in either form. Its own
+    /// [`transaction_id`](StateTransition::transaction_id) is the id only in the legacy form:
+    /// use [`Self::id`].
     pub fn transition(&self) -> &StateTransition {
         &self.transition
     }
     pub fn raw(&self) -> &RawStateTransition {
         &self.raw
     }
+    /// The id the network knows the batch by when this attempt is sent.
     pub fn id(&self) -> [u8; 32] {
         self.raw.id()
     }
@@ -213,6 +217,13 @@ impl<'a> BatchIntent<'a> {
         self.resolution.is_some()
     }
 
+    /// Whether an attempt may still be included, so that the items must not be signed again,
+    /// together or one by one. Only a proof ends it. `false` does not say that nothing
+    /// executed: read [`Self::resolution`].
+    pub fn may_still_execute(&self) -> bool {
+        !self.is_resolved()
+    }
+
     fn fallback_needs_persistence(&self) -> bool {
         self.fallback_signed && !self.fallback_persisted
     }
@@ -258,6 +269,16 @@ impl<'a> BatchIntent<'a> {
             return Err(Error::InvalidRequest("batch already resolved".into()).into());
         }
         let attempt = Self::current_attempt(&self.attempts)?;
+        // The network has to serve what the batch carries before any form of it is sent, to
+        // this SDK's nodes or to a relay: the legacy send below checks again
+        // ([`TransitionSubmission::submit_request`]), and the split form has no other check.
+        // A refusal here sent nothing, so it is not an admission.
+        self.sdk
+            .ensure_network_serves(
+                transition_protocol_requirement(&attempt.transition),
+                Some(self.settings.request_settings),
+            )
+            .await?;
         if attempt.raw.form() == StateTransitionForm::Split {
             let mut settings = self.settings;
             // A custom relay owns one dispatch. The SDK's DAPI client handles
@@ -265,13 +286,25 @@ impl<'a> BatchIntent<'a> {
             if relay.is_some() {
                 settings.request_settings.retries = Some(0);
             }
-            let relay = relay.unwrap_or(self.sdk);
-            match track_admission(
-                &mut self.possibly_admitted,
-                relay.broadcast_pair_in_version(&attempt.raw, settings, self.plan.platform_version),
-            )
-            .await
-            {
+            let sdk = self.sdk;
+            let platform_version = self.plan.platform_version;
+            let dispatch = async {
+                let Some(relay) = relay else {
+                    return sdk
+                        .broadcast_pair_in_version(&attempt.raw, settings, platform_version)
+                        .await;
+                };
+                let result = relay
+                    .broadcast_pair_in_version(&attempt.raw, settings, platform_version)
+                    .await;
+                // The SDK's own relay does this itself. A custom one cannot, and without it
+                // the SDK would never learn of a key type an emergency switch stops.
+                if let Err(error) = &result {
+                    handle_broadcast_error(None, sdk, error).await;
+                }
+                result
+            };
+            match track_admission(&mut self.possibly_admitted, dispatch).await {
                 Ok(()) => return Ok(()),
                 Err(error)
                     if !self.fallback_signed
@@ -433,7 +466,7 @@ fn broadcast_error(error: Error) -> BatchError {
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.parse::<u32>().ok());
     if let Some(cause) = error.consensus_error() {
-        return BatchError::refusal(cause.clone(), item_index, None);
+        return BatchError::refusal(cause.clone(), item_index, None, None);
     }
     if let Some(status) = status {
         // The ordinary DAPI conversion decodes the consensus cause and drops
@@ -442,7 +475,7 @@ fn broadcast_error(error: Error) -> BatchError {
             status.clone(),
         )));
         if let Some(cause) = decoded.consensus_error() {
-            return BatchError::refusal(cause.clone(), item_index, None);
+            return BatchError::refusal(cause.clone(), item_index, None, None);
         }
     }
     error.into()

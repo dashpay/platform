@@ -38,11 +38,22 @@ internal object PendingOperationText {
 
     fun kindLabel(kind: PendingOperationKind): String = when (kind) {
         is PendingOperationKind.IdentityTopUpFromAddresses ->
-            "Identity top-up from addresses → ${Base58.encode(kind.identityId).take(8)}…"
+            "Identity top-up from addresses → ${shortId(kind.identityId)}"
         is PendingOperationKind.IdentityCreditWithdrawal ->
-            "Identity credit withdrawal ← ${Base58.encode(kind.identityId).take(8)}…"
+            "Identity credit withdrawal ← ${shortId(kind.identityId)}"
+        is PendingOperationKind.IdentityCreditTransfer ->
+            "Identity credit transfer → ${shortId(kind.recipientId)} (from ${shortId(kind.identityId)})"
+        is PendingOperationKind.IdentityCreditTransferToAddresses ->
+            "Identity credit transfer to Platform address ← ${shortId(kind.identityId)}"
+        PendingOperationKind.PlatformAddressTransfer -> "Platform address transfer"
+        PendingOperationKind.PlatformAddressWithdrawal -> "Platform address withdrawal to Core"
+        PendingOperationKind.ShieldFromAddresses -> "Shield from Platform addresses"
+        is PendingOperationKind.ShieldFromIdentity ->
+            "Shield from identity ← ${shortId(kind.identityId)}"
         is PendingOperationKind.Unknown -> "Unknown operation (kind ${kind.tag})"
     }
+
+    private fun shortId(identityId: ByteArray): String = Base58.encode(identityId).take(8) + "…"
 
     fun statusLabel(operation: PendingOperation): String = when (val status = operation.status) {
         PendingOperationStatus.Recorded -> "Signing"
@@ -79,12 +90,16 @@ internal object PendingOperationText {
      * The Delete Wallet confirmation. With open pending operations it also says that deleting
      * only removes their records. [openPendingOperations] is how many Rust lists as open, null
      * when they could not be listed: not listed is not none, so the warning stays.
+     * [shieldedTransferParagraph] is what the wallet's hold after a shielded transfer adds
+     * ([ShieldedTransferHoldText.deleteWalletParagraph]): Rust lists no shielded transfer among
+     * the pending operations, and keeps its record through the deletion.
      */
-    fun deleteWalletMessage(openPendingOperations: Int?): String {
+    fun deleteWalletMessage(openPendingOperations: Int?, shieldedTransferParagraph: String? = null): String {
         val base = "This permanently removes the wallet, its mnemonic, and all " +
             "its identities/addresses from this device. This cannot be " +
             "undone unless you have backed up your recovery phrase."
-        if (openPendingOperations == 0) return base
+        val shieldedTransfer = shieldedTransferParagraph?.let { "\n\n" + it }.orEmpty()
+        if (openPendingOperations == 0) return base + shieldedTransfer
         val subject = when (openPendingOperations) {
             null -> "This wallet's pending operations could not be read. Any whose outcome is not known"
             1 -> "This wallet has 1 pending operation whose outcome is not known. It"
@@ -92,6 +107,6 @@ internal object PendingOperationText {
         }
         return base + "\n\n" + subject + " may already have executed or may still execute. " +
             "Deleting the wallet does not cancel anything: it only removes the records, and the " +
-            "wallet stops looking for the outcome."
+            "wallet stops looking for the outcome." + shieldedTransfer
     }
 }

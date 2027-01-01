@@ -28,12 +28,12 @@ use crate::outbox::record::{
     PAID_FAILURE_CODE_NOT_KNOWN,
 };
 use crate::outbox::resolve::{
-    OutcomeSource, Resolution, ResolveError, WaitProof, ATTRIBUTION_WINDOW,
+    OutcomeSource, Resolution, ResolveError, WaitProof, ATTRIBUTION_RECHECK_GAP, ATTRIBUTION_WINDOW,
 };
 use crate::outbox::row::{HostOutboxStore, MemoryRows, OperationRowStore};
 use crate::outbox::store::{InMemoryOutboxStore, InsertOutcome, OutboxStore, OutboxStoreError};
 use crate::outbox::{now, Outbox, ReserveError};
-use crate::test_support::outbox::admit_broadcasts_of;
+use crate::test_support::outbox::{admit_broadcasts_of, lookup_refused};
 use crate::test_support::persisters::RecordingPersister;
 use crate::test_support::test_platform_wallet_manager_with;
 use crate::wallet::platform_wallet::WalletId;
@@ -182,6 +182,13 @@ impl Fixture {
             .expect("record attempt");
         self.store.claim_dispatch(id, now()).expect("claim");
         id
+    }
+
+    /// Leave the operation as if [`ATTRIBUTION_RECHECK_GAP`] had passed since
+    /// a look first found its inputs consumed with nothing to show by what.
+    fn pass_the_recheck_gap(&self, id: OperationId) {
+        self.outbox
+            .found_consumed_ago(id, ATTRIBUTION_RECHECK_GAP.as_secs());
     }
 
     async fn resolve(
@@ -353,6 +360,7 @@ async fn should_ask_the_handler_when_the_gates_are_consumed_for_each_of_its_thre
     for (attribution, expected) in answers {
         let fixture = Fixture::new().await;
         let id = fixture.dispatched_ago(probe(attribution), ATTRIBUTION_WINDOW.as_secs());
+        fixture.pass_the_recheck_gap(id);
         let source = ScriptedSource::inputs(consumed);
 
         let resolution = fixture.resolve(&source, id).await.expect("resolved");
@@ -415,6 +423,136 @@ async fn should_keep_an_unattributed_operation_open_until_a_later_read_proves_it
     assert!(fixture.is_closed_as(id, landed));
 }
 
+/// The bytes of a record older than the window execute only now, and the node
+/// asked for their hash does not have the block yet: its answer looks like
+/// that of a node that knows the whole chain. The look that first finds the
+/// inputs consumed does not close the record, nor does one right after it, as
+/// a request for the same operation makes. Once the gap has passed, a look
+/// that finds the receipt closes it as executed, and one that still finds none
+/// as unattributed.
+#[tokio::test]
+async fn should_look_again_after_the_gap_before_closing_an_old_record_as_unattributed() {
+    let nothing: fn() -> Option<VerifiedTransactionReceipt> = || None;
+    let executed: fn() -> Option<VerifiedTransactionReceipt> = || in_block(59, 0);
+    let outcomes = [
+        (
+            executed,
+            OperationState::Landed {
+                height: 59,
+                by: LandedBy::Hash,
+            },
+        ),
+        (
+            nothing,
+            OperationState::Unattributed {
+                consumed_by_height: 60,
+            },
+        ),
+    ];
+    for (receipt, outcome) in outcomes {
+        let fixture = Fixture::new().await;
+        let id = fixture.dispatched_ago(
+            probe(Attribution::Unknown),
+            ATTRIBUTION_WINDOW.as_secs() + 1,
+        );
+        let stays_open = async || {
+            let resolution = fixture
+                .resolve(&ScriptedSource::inputs(consumed), id)
+                .await
+                .expect("resolved");
+            assert!(
+                matches!(
+                    resolution,
+                    Resolution::NotYetAttributed {
+                        consumed_by_height: 60
+                    }
+                ),
+                "{resolution:?}"
+            );
+            assert!(fixture.is_open_as(id, OperationState::Dispatched));
+        };
+
+        stays_open().await;
+        stays_open().await;
+        // With time to spare, so the test does not depend on how long it takes.
+        fixture
+            .outbox
+            .found_consumed_ago(id, ATTRIBUTION_RECHECK_GAP.as_secs() / 2);
+        stays_open().await;
+
+        fixture.pass_the_recheck_gap(id);
+        let resolution = fixture
+            .resolve(
+                &ScriptedSource::answering(move || Ok(receipt()), consumed),
+                id,
+            )
+            .await
+            .expect("resolved");
+
+        assert!(
+            matches!(resolution, Resolution::Closed(closed) if closed == outcome),
+            "{resolution:?}"
+        );
+        assert!(fixture.is_closed_as(id, outcome));
+    }
+}
+
+/// When the inputs were first found consumed is kept in memory: a process that
+/// starts again takes its own first look for the first, and keeps the record
+/// open.
+#[tokio::test]
+async fn should_start_the_recheck_gap_again_after_a_restart() {
+    let fixture = Fixture::new().await;
+    let id = fixture.dispatched_ago(
+        probe(Attribution::Unknown),
+        ATTRIBUTION_WINDOW.as_secs() + 1,
+    );
+    fixture.pass_the_recheck_gap(id);
+
+    let restarted = Outbox::new(fixture.store.clone());
+    let resolution = restarted
+        .resolve(&ScriptedSource::inputs(consumed), &fixture.wallet, id, None)
+        .await
+        .expect("resolved");
+
+    assert!(
+        matches!(resolution, Resolution::NotYetAttributed { .. }),
+        "{resolution:?}"
+    );
+    assert!(fixture.is_open_as(id, OperationState::Dispatched));
+}
+
+/// A removed wallet's operations leave nothing in memory. What was noted of
+/// another wallet's stays.
+#[tokio::test]
+async fn should_forget_what_was_noted_of_a_removed_wallets_operations() {
+    let fixture = Fixture::new().await;
+    let removed = fixture.dispatched(probe(Attribution::Unknown));
+    let kept = dispatched(&*fixture.store, OTHER_WALLET, probe(Attribution::Unknown));
+    for id in [removed, kept] {
+        fixture.outbox.note_nonce_offered(id);
+        fixture.pass_the_recheck_gap(id);
+    }
+
+    assert_eq!(
+        fixture
+            .outbox
+            .purge_wallet(fixture.wallet_id)
+            .expect("purged"),
+        1
+    );
+
+    assert!(!fixture.outbox.is_nonce_offered(removed));
+    assert!(fixture.outbox.is_nonce_offered(kept));
+    let noted: Vec<_> = fixture
+        .outbox
+        .first_found_consumed()
+        .keys()
+        .copied()
+        .collect();
+    assert_eq!(noted, [kept]);
+}
+
 /// The lookup by hash is refused because the network's protocol version could
 /// not be learned, which may pass.
 fn lookup_version_unconfirmed() -> Result<Option<VerifiedTransactionReceipt>, dash_sdk::Error> {
@@ -427,17 +565,6 @@ fn lookup_version_unconfirmed() -> Result<Option<VerifiedTransactionReceipt>, da
 /// version before the one that serves it, does not serve it.
 fn lookup_not_served() -> Result<Option<VerifiedTransactionReceipt>, dash_sdk::Error> {
     Err(lookup_refused(None))
-}
-
-fn lookup_refused(cause: Option<dash_sdk::Error>) -> dash_sdk::Error {
-    dash_sdk::Error::ProtocolVersionNotActive {
-        method: "get_recent_state_transition_status",
-        required: 15,
-        feature: None,
-        network: if cause.is_some() { 0 } else { 14 },
-        pinned: false,
-        cause: cause.map(Box::new),
-    }
 }
 
 /// An SDK that does not verify proofs is refused the lookup, whenever it asks.
@@ -495,6 +622,7 @@ async fn should_keep_a_record_open_when_the_receipt_lookup_failed_after_the_wait
             );
 
             // The lookup answers, and no node holds a receipt: the wait is over.
+            fixture.pass_the_recheck_gap(id);
             let unattributed = OperationState::Unattributed {
                 consumed_by_height: height,
             };
@@ -541,6 +669,7 @@ async fn should_close_as_unattributed_when_the_network_does_not_serve_the_receip
             probe(Attribution::Unknown),
             ATTRIBUTION_WINDOW.as_secs() + 1,
         );
+        fixture.pass_the_recheck_gap(id);
         let resolution = fixture
             .resolve(&ScriptedSource::answering(refusal, consumed), id)
             .await
@@ -662,6 +791,7 @@ async fn should_close_from_the_wait_proof_the_handler_recognises_without_another
             Some(WaitProof {
                 result: &result,
                 metadata: &metadata,
+                receipt: None,
             }),
         )
         .await
@@ -683,11 +813,53 @@ async fn should_close_from_the_wait_proof_the_handler_recognises_without_another
             Some(WaitProof {
                 result: &result,
                 metadata: &metadata,
+                receipt: None,
             }),
         )
         .await
         .expect("resolved");
     assert!(matches!(resolution, Resolution::StillPossible));
+}
+
+/// The wait's own receipt is the proof the lookup by hash would give, so an operation it shows
+/// in a block is closed though no node answers a read. One with an error decides nothing here:
+/// the wait reports such a refusal as its error, and the reads say what became of it.
+#[tokio::test]
+async fn should_close_from_the_receipt_of_the_wait_without_another_read() {
+    let result = StateTransitionProofResult::VerifiedTokenBalanceAbsence(Identifier::default());
+    let metadata = ResponseMetadata::default();
+    let wait = |code| WaitProof {
+        result: &result,
+        metadata: &metadata,
+        receipt: in_block(33, code),
+    };
+
+    let fixture = Fixture::new().await;
+    let id = fixture.dispatched(probe(Attribution::Unknown));
+    let source = ScriptedSource::answering(unreachable_read, unreachable_read);
+    let landed = OperationState::Landed {
+        height: 33,
+        by: LandedBy::Hash,
+    };
+    let resolution = fixture
+        .outbox
+        .resolve(&source, &fixture.wallet, id, Some(wait(0)))
+        .await
+        .expect("resolved");
+    assert!(matches!(resolution, Resolution::Closed(outcome) if outcome == landed));
+    assert!(fixture.is_closed_as(id, landed));
+    assert_eq!((source.status_reads(), source.outcome_reads()), (0, 0));
+
+    let fixture = Fixture::new().await;
+    let id = fixture.dispatched(probe(Attribution::Unknown));
+    let source = ScriptedSource::inputs(still_possible);
+    let resolution = fixture
+        .outbox
+        .resolve(&source, &fixture.wallet, id, Some(wait(40_000)))
+        .await
+        .expect("resolved");
+    assert!(matches!(resolution, Resolution::StillPossible));
+    assert_eq!(source.status_reads(), 1);
 }
 
 #[tokio::test]
@@ -831,6 +1003,40 @@ async fn should_note_an_admission_a_rebroadcast_proved() {
         stored(&*fixture.store, id).attempts,
         vec![attempt_admitted()]
     );
+}
+
+/// The operation is signed again while its earlier bytes are on their way
+/// once more. The node that admits those says nothing of the new attempt.
+#[tokio::test]
+async fn should_not_note_an_admission_on_an_attempt_recorded_while_the_earlier_one_was_sent() {
+    let fixture = Fixture::new().await;
+    let id = dispatched_on_asset_lock(
+        &*fixture.store,
+        fixture.wallet_id,
+        further_probe(Attribution::Unknown),
+        1,
+    );
+    let mut admitting = dash_sdk::Sdk::new_mock();
+    admit_broadcasts_of(&mut admitting, &stored(&*fixture.store, id));
+    fixture.store.after("note_rebroadcast", move |store| {
+        store
+            .record_attempt(id, asset_lock_attempt(1, 1))
+            .expect("signed again");
+    });
+
+    let delivery = fixture
+        .outbox
+        .rebroadcast_once(&admitting, &fixture.wallet, id)
+        .await
+        .expect("rebroadcast");
+
+    assert!(
+        matches!(delivery, BroadcastDelivery::Admitted),
+        "{delivery:?}"
+    );
+    let record = stored(&*fixture.store, id);
+    assert_eq!(record.attempts[0].dispatch, DispatchState::MaybeSent);
+    assert_eq!(record.attempts[1], asset_lock_attempt(1, 1));
 }
 
 /// A resolution that closes the operation while its bytes are on their way
@@ -1254,6 +1460,13 @@ const FAILED_PAID: OperationState = OperationState::FailedPaid {
     code: FAILED.1,
 };
 
+/// What a handler that answers [`Attribution::AttemptFailedPaid`] by height 50
+/// leaves.
+const ATTEMPT_FAILED_WITHOUT_A_CODE: OperationState = OperationState::AttemptFailedPaid {
+    height: 50,
+    code: PAID_FAILURE_CODE_NOT_KNOWN,
+};
+
 /// Whichever attempt failed, and whether the lookup of the other one found
 /// nothing or gave no answer: the other may still execute, so the operation
 /// is not closed, and nothing of it is sent again.
@@ -1489,6 +1702,207 @@ async fn should_ask_the_handler_when_an_attempt_failed_paid_and_another_has_no_r
     }
 }
 
+/// What the handler reads from state stops the sends as a block result does:
+/// another send could pay again.
+#[tokio::test]
+async fn should_send_nothing_more_once_state_shows_that_an_attempt_failed_paid() {
+    let fixture = Fixture::new().await;
+    let (id, _) =
+        fixture.dispatched_with_two_attempts(Attribution::AttemptFailedPaid { by_height: 50 });
+
+    for _ in 0..2 {
+        let resolution = fixture
+            .resolve_from(&AttemptReads::default(), id)
+            .await
+            .expect("resolved");
+        assert!(
+            matches!(
+                resolution,
+                Resolution::AttemptFailedPaid {
+                    height: 50,
+                    code: PAID_FAILURE_CODE_NOT_KNOWN
+                }
+            ),
+            "{resolution:?}"
+        );
+    }
+
+    let record = stored(&*fixture.store, id);
+    assert_eq!(record.state, ATTEMPT_FAILED_WITHOUT_A_CODE);
+    assert!(record.is_open() && !fixture.out_point_is_free());
+    assert_eq!(fixture.store.count("set_outcome"), 1);
+    let (sdk, _port) = sdk_refusing_connections();
+    assert!(matches!(
+        fixture
+            .outbox
+            .rebroadcast_once(&sdk, &fixture.wallet, id)
+            .await,
+        Err(ResolveError::NotDispatched(refused)) if refused == id
+    ));
+    let further = fixture
+        .outbox
+        .send_further_attempt(
+            &sdk,
+            &fixture.wallet,
+            id,
+            &asset_lock_transition(1, 2),
+            None,
+            sdk.version(),
+        )
+        .await;
+    assert!(further.is_err(), "{further:?}");
+    assert_eq!(stored(&*fixture.store, id), record);
+}
+
+/// State does not show the code of the error. The block of the attempt gives
+/// it whenever it is found, and what state shows later does not take it away.
+#[tokio::test]
+async fn should_keep_the_code_a_block_gives_whether_state_showed_the_failure_before_or_after() {
+    for failed_first in [true, false] {
+        let fixture = Fixture::new().await;
+        let (id, [earlier, later]) =
+            fixture.dispatched_with_two_attempts(Attribution::AttemptFailedPaid { by_height: 50 });
+        let failed = if failed_first { &earlier } else { &later };
+        for (reads, state) in [
+            (AttemptReads::default(), ATTEMPT_FAILED_WITHOUT_A_CODE),
+            (
+                AttemptReads::default().holding(failed, FAILED.0, FAILED.1),
+                ATTEMPT_FAILED_PAID,
+            ),
+            (AttemptReads::default(), ATTEMPT_FAILED_PAID),
+        ] {
+            fixture.resolve_from(&reads, id).await.expect("resolved");
+            assert_eq!(stored(&*fixture.store, id).state, state);
+        }
+        assert_eq!(fixture.store.count("set_outcome"), 2);
+    }
+}
+
+#[tokio::test]
+async fn should_close_by_the_block_results_after_state_showed_that_an_attempt_failed_paid() {
+    let landed = OperationState::Landed {
+        height: 40,
+        by: LandedBy::Hash,
+    };
+    for (code, outcome) in [(0, landed), (2_000, FAILED_PAID)] {
+        let fixture = Fixture::new().await;
+        let (id, [earlier, later]) =
+            fixture.dispatched_with_two_attempts(Attribution::AttemptFailedPaid { by_height: 50 });
+        fixture
+            .resolve_from(&AttemptReads::default(), id)
+            .await
+            .expect("resolved");
+        let both = AttemptReads::default()
+            .holding(&earlier, FAILED.0, FAILED.1)
+            .holding(&later, 40, code);
+
+        let resolution = fixture.resolve_from(&both, id).await.expect("resolved");
+
+        assert!(
+            matches!(resolution, Resolution::Closed(closed) if closed == outcome),
+            "{resolution:?}"
+        );
+        assert!(fixture.out_point_is_free());
+    }
+}
+
+/// A process stopped before it sent the second attempt, and a rebroadcast can
+/// send it while state is read: it may execute then, though every attempt sent
+/// before failed.
+#[tokio::test]
+async fn should_close_on_a_failure_of_every_sent_attempt_only_while_no_other_is_sent() {
+    for sent_during_the_look in [false, true] {
+        let fixture = Fixture::new().await;
+        let (id, _) =
+            fixture.dispatched_with_an_unsent_attempt(Attribution::FailedPaid { by_height: 50 });
+        if sent_during_the_look {
+            fixture.store.after("get", move |store| {
+                // Refused once the failure is stored.
+                let _ = store.note_rebroadcast(id, now());
+            });
+        }
+
+        let resolution = fixture
+            .resolve_from(&AttemptReads::default(), id)
+            .await
+            .expect("resolved");
+
+        let record = stored(&*fixture.store, id);
+        if sent_during_the_look {
+            assert!(
+                matches!(resolution, Resolution::AttemptFailedPaid { height: 50, .. }),
+                "{resolution:?}"
+            );
+            assert_eq!(record.state, ATTEMPT_FAILED_WITHOUT_A_CODE);
+            assert_eq!(record.attempts[1].dispatch, DispatchState::MaybeSent);
+            assert!(record.is_open());
+        } else {
+            let failed = OperationState::FailedPaid {
+                height: 50,
+                code: PAID_FAILURE_CODE_NOT_KNOWN,
+            };
+            assert!(
+                matches!(resolution, Resolution::Closed(outcome) if outcome == failed),
+                "{resolution:?}"
+            );
+            assert!(fixture.out_point_is_free());
+        }
+    }
+}
+
+/// What every kind that signs once relies on: a paid failure of its one
+/// attempt is its outcome, written once, and never leaves it open.
+#[tokio::test]
+async fn should_close_an_operation_signed_once_on_a_failure_that_state_shows() {
+    let refused = || Err(dash_sdk::Error::InvalidRequest("an asset lock".to_string()));
+    for attribution in [
+        Attribution::FailedPaid { by_height: 50 },
+        Attribution::AttemptFailedPaid { by_height: 50 },
+    ] {
+        let fixture = Fixture::new().await;
+        let id = fixture.dispatched(probe(attribution));
+
+        let resolution = fixture
+            .resolve(&ScriptedSource::inputs(refused), id)
+            .await
+            .expect("resolved");
+
+        let failed = OperationState::FailedPaid {
+            height: 50,
+            code: PAID_FAILURE_CODE_NOT_KNOWN,
+        };
+        assert!(
+            matches!(resolution, Resolution::Closed(outcome) if outcome == failed),
+            "{attribution:?}: {resolution:?}"
+        );
+        assert_eq!(fixture.store.count("set_outcome"), 1);
+    }
+}
+
+/// With the inputs proved consumed no attempt is left to be sent, and the
+/// failure of one does not show what consumed them.
+#[tokio::test]
+async fn should_not_take_a_failed_attempt_for_what_consumed_the_inputs() {
+    let fixture = Fixture::new().await;
+    let id = fixture.dispatched(probe(Attribution::AttemptFailedPaid { by_height: 50 }));
+
+    let resolution = fixture
+        .resolve(&ScriptedSource::inputs(consumed), id)
+        .await
+        .expect("resolved");
+
+    assert!(
+        matches!(
+            resolution,
+            Resolution::NotYetAttributed {
+                consumed_by_height: 60
+            }
+        ),
+        "{resolution:?}"
+    );
+    assert!(fixture.is_open_as(id, OperationState::Dispatched));
+}
+
 /// An input consumed with nothing to show by what may have been consumed by
 /// the attempt that did not fail: it is asked about while the window lasts,
 /// and the operation is not reported as failed after it.
@@ -1524,6 +1938,7 @@ async fn should_not_report_a_failure_when_the_other_attempt_may_have_consumed_th
             .store
             .note_delivery(id, DispatchState::MaybeSent)
             .expect("the further attempt is sent");
+        fixture.pass_the_recheck_gap(id);
         let reads = AttemptReads::default().holding(&attempts[0], FAILED.0, FAILED.1);
 
         let resolution = fixture.resolve_from(&reads, id).await.expect("resolved");
@@ -1602,6 +2017,7 @@ async fn should_close_as_unattributed_after_the_window_when_the_handler_reports_
     // Past it the operation is closed, and gives back what it holds.
     let fixture = Fixture::new().await;
     let id = fixture.dispatched_ago(probe(consumed_input), ATTRIBUTION_WINDOW.as_secs() + 1);
+    fixture.pass_the_recheck_gap(id);
     let unattributed = OperationState::Unattributed {
         consumed_by_height: 70,
     };
@@ -1619,6 +2035,7 @@ async fn should_close_as_unattributed_after_the_window_when_the_handler_reports_
     // the one kept.
     let fixture = Fixture::new().await;
     let id = fixture.dispatched_ago(probe(consumed_input), ATTRIBUTION_WINDOW.as_secs() + 1);
+    fixture.pass_the_recheck_gap(id);
     let unattributed = OperationState::Unattributed {
         consumed_by_height: 60,
     };
@@ -1694,6 +2111,7 @@ async fn should_resume_an_operation_with_two_attempts_after_a_restart_and_close_
     assert_eq!(record.rebroadcasts, 1);
     assert_eq!(record.attempts[1].dispatch, DispatchState::MaybeSent);
 
+    restarted.found_consumed_ago(id, ATTRIBUTION_RECHECK_GAP.as_secs());
     let reads = AttemptReads::default();
     let resolution = restarted
         .resolve(&reads, &fixture.wallet, id, None)

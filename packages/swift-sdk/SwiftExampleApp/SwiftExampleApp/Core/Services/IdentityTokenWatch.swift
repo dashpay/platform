@@ -117,6 +117,30 @@ extension IdentityTokenWatch {
             walletManager, sdk: sdk, in: modelContext, network: network, including: identityId)
         try await walletManager.syncIdentityTokensNow()
     }
+
+    /// Read `identityId`'s balance of a previewed token once, into the store
+    /// the token is in. The sync follows saved tokens only, and a balance it
+    /// stored for an unsaved contract would never be read again.
+    static func readBalance(of token: PersistentToken, identityId: Data, sdk: SDK) async throws {
+        guard let context = token.modelContext,
+              token.dataContract?.networkRaw == sdk.network.rawValue,
+              let position = UInt16(exactly: token.position),
+              let tokenId = canonicalTokenId(
+                of: token, calculateTokenId: sdk.calculateTokenId(contractId:position:))
+        else { return }
+        let contractId = token.contractId
+        let relationshipKey = token.id
+        // A token the identity holds none of has no entry in the proved answer.
+        let balance = try await sdk.getIdentityTokenBalances(
+            identityId: identityId.toBase58String(), tokenIds: [tokenId])[tokenId] ?? 0
+        try sdk.persistProvenTokenBalances(
+            contractId: contractId,
+            tokenPosition: position,
+            tokenRelationshipKey: relationshipKey,
+            balances: [identityId: balance],
+            in: context
+        )
+    }
 }
 
 /// Leaf that refreshes the token watch when an identity or a saved token

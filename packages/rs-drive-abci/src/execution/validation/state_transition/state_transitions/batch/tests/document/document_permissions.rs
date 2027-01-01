@@ -2204,7 +2204,9 @@ mod document_permissions_tests {
     /// A replace whose rule reads a total is reserved one read of it for each pass of the
     /// decision whose rules read it: the rules granting the replace read their totals after it
     /// and those granting a price update before it. A memo's total is read by the replace's
-    /// pass alone, a ticket's by both.
+    /// pass alone, a listed ticket's by both when its owner replaces it. The listing's pass is
+    /// reserved only where it may read the total: not for a stranger, whom its one rule does
+    /// not name, nor for a ticket that is not listed.
     #[tokio::test]
     async fn should_reserve_a_total_once_for_each_pass_of_the_decision_that_reads_it() {
         let mut setup = Setup::new().await;
@@ -2234,15 +2236,44 @@ mod document_permissions_tests {
             .create(Who::Author, "ticket", &[("seat", "A1".into())])
             .await;
         assert_successful(&result, "anyoneIssues");
+        let result = setup
+            .update_price_of(Who::Author, "ticket", &ticket, 500)
+            .await;
+        assert_successful(&result, "ownerPricesWhileFew");
+        let listed = setup.stored("ticket", ticket.id()).expect("the ticket");
+        for (who, reads, why) in [
+            (
+                Who::Author,
+                2,
+                "the same total, read by the replace's pass and by the listing's",
+            ),
+            (Who::Stranger, 1, "no rule lets a stranger reprice"),
+        ] {
+            let reseating = setup
+                .replace_transition(who, "ticket", &listed, &[("seat", "B2".into())])
+                .await;
+            let (errors, fees) = setup.check_tx(&reseating);
+            assert_eq!(errors, Vec::<u32>::new(), "only the totals decide it");
+            assert_eq!(
+                fees.expect("expected an estimated fee").1,
+                reads * allowance,
+                "{why}"
+            );
+        }
+
+        let (unlisted, result) = setup
+            .create(Who::Author, "ticket", &[("seat", "C3".into())])
+            .await;
+        assert_successful(&result, "anyoneIssues");
         let reseating = setup
-            .replace_transition(Who::Stranger, "ticket", &ticket, &[("seat", "B2".into())])
+            .replace_transition(Who::Author, "ticket", &unlisted, &[("seat", "D4".into())])
             .await;
         let (errors, fees) = setup.check_tx(&reseating);
-        assert_eq!(errors, Vec::<u32>::new(), "only the totals decide it");
+        assert_eq!(errors, Vec::<u32>::new(), "only the total decides it");
         assert_eq!(
             fees.expect("expected an estimated fee").1,
-            2 * allowance,
-            "the same total, read by the replace's pass and by the listing's"
+            allowance,
+            "a ticket that is not listed has no listing to decide on"
         );
     }
 

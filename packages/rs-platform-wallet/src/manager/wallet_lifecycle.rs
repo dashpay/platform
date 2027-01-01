@@ -42,8 +42,11 @@ pub(crate) type RemoveWalletMidpointHook = Box<
 >;
 
 #[cfg(test)]
-pub(crate) static REMOVE_WALLET_MIDPOINT_HOOK: std::sync::Mutex<Option<RemoveWalletMidpointHook>> =
-    std::sync::Mutex::new(None);
+tokio::task_local! {
+    /// Runs in the middle of a removal awaited in its scope. No other removal in the process
+    /// sees it, so tests that run at the same time cannot use it up.
+    pub(crate) static REMOVE_WALLET_MIDPOINT_HOOK: RemoveWalletMidpointHook;
+}
 
 impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// Create a PlatformWallet from a BIP39 mnemonic phrase and the wallet's
@@ -701,12 +704,8 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
 
         #[cfg(test)]
         {
-            let pending = REMOVE_WALLET_MIDPOINT_HOOK
-                .lock()
-                .expect("remove-wallet midpoint hook mutex")
-                .as_ref()
-                .map(|hook| hook(wallet_id));
-            if let Some(rendezvous) = pending {
+            let pending = REMOVE_WALLET_MIDPOINT_HOOK.try_with(|hook| hook(wallet_id));
+            if let Ok(rendezvous) = pending {
                 rendezvous.await;
             }
         }

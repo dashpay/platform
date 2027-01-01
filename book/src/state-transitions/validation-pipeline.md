@@ -17,10 +17,20 @@ signature verification (on the first check, also the proofs of possession of the
 identity update adds), basic structure, and balance checks. The goal is to filter out
 obvious garbage cheaply, without doing expensive state lookups.
 
-A `MasternodeVote` is the exception. A block refuses a failed vote without charging anyone,
-and the proposer drops it from the block without a trace, so check_tx runs the vote's advanced
-structure and state validation as well. A vote that a block would refuse, such as a Lock vote
-on a contest without locking, is refused when it is broadcast, with its error.
+A `MasternodeVote` and an `IdentityCreditTransfer` are the exceptions. A block refuses either
+without charging anyone when its state validation fails, and the proposer drops it from the block
+without a trace, so check_tx runs that state validation as well (`validates_full_state_on_check_tx`),
+on the first check and on every recheck. For a vote the first check also runs the advanced
+structure validation that reads state. A vote that a block would refuse, such as a Lock vote on a
+contest without locking, is refused when it is broadcast, with its error. So is a transfer to an
+identity that does not exist, with `IdentityNotFoundError`, and the sender's nonce stays free. As
+check_tx reads committed state only, a transfer to an identity whose creation still waits in the
+mempool is refused too. Once a block holds that identity, check_tx admits the same bytes when
+they are sent again: dashmate configures Tenderdash not to remember refused transactions
+(`keep-invalid-txs-in-cache = false`). A node still on a dashmate before 5.2 has that setting on.
+It answers bytes it has refused from its own cache without asking check_tx again, until they have
+left that cache. There, only a transfer that differs in some field, such as its nonce, is checked
+afresh.
 
 A transition that adds keys to an identity (an identity update, and an identity create in each
 of its forms) has the contract bounds of those keys judged in check_tx too, with the validation
@@ -375,6 +385,20 @@ Not all transitions need state validation. `IdentityTopUp`, `IdentityCreditWithd
 `AddressFundsTransfer`, and several others skip it -- their validation is fully covered
 by the earlier stages.
 
+Such a transition is transformed here, and the transform can still refuse it. For an
+`IdentityCreditWithdrawal` that leaves the output script out, the transform reads the
+identity's TRANSFER keys to find where to pay. Through protocol version 15 a withdrawal those
+keys refuse (none, none enabled, or one that names no address) is refused without a fee. From
+protocol version 16 it is refused with a fee and uses its nonce, as is one whose identity
+holds more than 256 TRANSFER keys (`max_transfer_keys_read_for_withdrawal`); `check_tx` and a
+recheck give the same refusal without charging. See
+[Masternode Identities](../architecture/masternode-identities.md). From protocol version 16
+an `IdentityCreditWithdrawal` above the floor of the Core-anchored limit while Platform holds
+too few credits is refused without a fee.
+
+`IdentityCreditTransfer` does have state validation, and that validation refuses without a
+fee: a transfer to a recipient that does not exist is unpaid.
+
 ## ConsensusValidationResult: How Errors Accumulate
 
 Throughout the pipeline, errors are communicated through `ConsensusValidationResult`,
@@ -437,6 +461,14 @@ resources for free. From protocol version 15 an `IdentityUpdate` whose added key
 possession fails is the exception: the identity did not sign that proof, so the update is
 refused unpaid, like a failed signature (see Stage 8).
 
+That is the usual outcome, not the whole rule. Where the line between a paid and an unpaid
+refusal runs for a new check, and which existing refusals sit on the other side of it, is in
+[Paid and unpaid refusals](../contributing/coding-conventions.md#paid-and-unpaid-refusals).
+In short: a refusal decided by the transition and its contract alone, whatever update the
+contract gets, is unpaid, because `check_tx` gives it and no honest proposer holds such a
+transition; a refusal that depends on stored data that can change before the block, the
+contract included, is paid, because an honest proposer can hold it.
+
 ## Rules and Guidelines
 
 **Do:**
@@ -448,6 +480,9 @@ refused unpaid, like a failed signature (see Stage 8).
   such as an added key's on an `IdentityUpdate` from protocol version 15, where key data that
   does not decode fails the proof too although the signer signed it: it is refused unpaid,
   like a failed signature.
+- Decide whether a new refusal is paid from
+  [Paid and unpaid refusals](../contributing/coding-conventions.md#paid-and-unpaid-refusals),
+  not from the nearest example: several existing refusals do not follow the line.
 - Use `ConsensusValidationResult` everywhere -- do not use `Result<(), Error>` for
   validation outcomes, because a validation failure is not a system error.
 

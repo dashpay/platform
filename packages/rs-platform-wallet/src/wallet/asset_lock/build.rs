@@ -1,6 +1,6 @@
 //! Asset lock transaction building.
 
-use crate::broadcaster::TransactionBroadcaster;
+use crate::broadcaster::{BroadcastError, TransactionBroadcaster};
 use crate::WalletResult;
 use dash_sdk::Sdk;
 use std::collections::BTreeMap;
@@ -45,6 +45,7 @@ use crate::ASSET_LOCK_FUNDING_SOURCES;
 use super::funding_account::funding_account_type;
 use super::manager::AssetLockManager;
 use super::orchestration::verified_network_version;
+use super::registration_slot::refuse_a_new_lock_at_the_slot_of_an_identity;
 use super::shielded_fee::{drain_lock_floor, shield_from_asset_lock_num_actions};
 use super::top_up_floor::min_top_up_duffs;
 use super::tracked::{AssetLockStatus, TrackedAssetLock};
@@ -1714,6 +1715,16 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             admission
                 .refuse_beside_a_lock_built_since(&info)
                 .map_err(PlatformWalletError::before_dispatch)?;
+            // Only here does the slot stay as it is until the lock is tracked: the first look of
+            // the rule may have taken in the identity an earlier lock registered at it.
+            if funding_type == AssetLockFundingType::IdentityRegistration {
+                refuse_a_new_lock_at_the_slot_of_an_identity(
+                    &info,
+                    &self.core.wallet_id,
+                    identity_index.get(),
+                )
+                .map_err(PlatformWalletError::before_dispatch)?;
+            }
         }
 
         let (tx, path, reservation_token, funding_accounts, in_broadcast_pin, funding_pools, fee) =
@@ -2110,14 +2121,20 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             ));
         }
         on_dispatch(out_point);
-        let broadcast_outcome = self.core.broadcaster.broadcast(&tx).await;
+        let broadcast_outcome = self.core.send(&tx).await;
         // On an error the gate stays held through the cleanup below (every
         // arm returns): a teardown that completed in between could otherwise
         // hand the outpoint to a wallet re-created under this id, whose
         // resume the cleanup's claim check would not see.
         if let Err(e) = broadcast_outcome {
-            if matches!(e, crate::broadcaster::BroadcastError::Rejected { .. }) {
-                let cs_untrack = self.untrack_asset_lock(&out_point).await;
+            if e.frees_inputs() {
+                let superseded = matches!(e, BroadcastError::Superseded { .. });
+                let mut cs_untrack = self.untrack_asset_lock(&out_point).await;
+                // The sweep that tells the send it lost also drops the row, from another task: a
+                // row already gone is as good as removed here, and still has the cleanup to come.
+                if superseded && self.tracked_resume_metadata(&out_point).await.is_none() {
+                    cs_untrack.removed.insert(out_point);
+                }
                 let removed_built_row = cs_untrack.removed.contains(&out_point);
                 // The row of a drain, of a lock funding an identity and of an
                 // external Platform-address funding is removed durably (see
@@ -2157,7 +2174,10 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                         // If the store fails too, or the wallet was replaced
                         // meanwhile (the generation check in
                         // `track_asset_lock`), it stays out.
-                        let kept = match kept_on_uncertain_removal {
+                        //
+                        // A lock that lost its input stays out as well: no
+                        // resume can send it.
+                        let kept = match kept_on_uncertain_removal.filter(|_| !superseded) {
                             Some(row) => {
                                 let mut again = AssetLockChangeSet::default();
                                 again.asset_locks.insert(out_point, (&row).into());
@@ -2296,8 +2316,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 }
             })
             .await?;
-        if let Some(cs_broadcast) = advanced {
-            self.queue_asset_lock_changeset(cs_broadcast);
+        if let Some(broadcast) = advanced {
+            self.queue_changeset(broadcast);
         }
 
         Ok((path, out_point))

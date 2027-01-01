@@ -363,6 +363,43 @@ fn key_3() -> IdentityPublicKey {
     .into()
 }
 
+/// What the update's wait established reaches the caller whole, and the keys the update
+/// added are taken into the wallet's copy of the identity as before.
+#[tokio::test]
+async fn should_return_the_evidence_of_an_identity_updates_wait_and_take_its_keys() {
+    use crate::write_evidence::test_waits::{full_wait, identity_with_balance};
+
+    let identity_id = Identifier::default();
+    let added = key_3();
+    let wallet = wallet_at_revision(4).await;
+    let wallet = wallet.identity();
+
+    let written = wallet
+        .settle_landed_update(
+            full_wait(identity_with_balance(5)),
+            &identity_id,
+            Some(0),
+            5,
+            vec![added.clone()],
+            &[],
+            vec![],
+            None,
+        )
+        .await
+        .expect("the update is taken");
+
+    assert_eq!(
+        written,
+        Written {
+            value: (),
+            evidence: WriteEvidence::waited(WriteStep::IdentityUpdate, full_wait(())),
+        }
+    );
+    let identity = cached_identity(wallet, &identity_id).await;
+    assert_eq!(identity.revision(), 5);
+    assert_eq!(identity.public_keys().get(&3), Some(&added));
+}
+
 #[tokio::test]
 async fn should_take_a_landed_update_only_into_a_cache_behind_it() {
     let identity_id = Identifier::default();
@@ -1085,6 +1122,7 @@ fn revision_refusal(identity_id: Identifier, current: u64, shape: usize) -> dash
                 message: cause.to_string(),
                 cause: Some(cause),
                 receipt: None,
+                state_around_block: None,
             },
         ),
         _ => dash_sdk::Error::Protocol(ProtocolError::ConsensusError(Box::new(cause))),
@@ -1271,7 +1309,7 @@ fn refused_added(
     refuse_added_keys_the_network_refuses(&[key], proved_time, platform_version)
 }
 
-fn assert_keys_update_refused(result: &WalletResult<()>, reason: &str) {
+fn assert_keys_update_refused<T: std::fmt::Debug>(result: &WalletResult<T>, reason: &str) {
     let error = result.as_ref().expect_err("the added key is refused");
     assert_matches!(
         error,
@@ -1323,7 +1361,7 @@ fn should_refuse_to_add_a_key_type_the_network_no_longer_takes() {
     assert_keys_update_refused(&result, "which may not be added");
 }
 
-/// The network still takes a secp256k1 key below MASTER while identities move to post-quantum
+/// The network still takes a secp256k1 key while identities move to post-quantum
 /// keys: without limits, and with limits beyond the bounds of a temporary key, which it is not.
 #[test]
 fn should_add_a_secp256k1_key_with_or_without_limits() {

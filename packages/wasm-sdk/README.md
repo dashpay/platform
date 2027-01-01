@@ -214,7 +214,7 @@ const contractGroupId = '8Y4NJ3bDgNvWm6tMMXAdEWQEvkqbCiCSwK9KpQTPMFZ2'; // a con
 const groupInfo = await client.getContractGroupInfo(contractGroupId);
 const members = await client.getContractGroupMembers({ contractGroupId, kind: 'contracts', limit: 50 });
 const memberships = await client.getContractGroupsForContract('GWRSAVFMjXx8HpQFaNJMqBV7MBgMK4br5UESsB4S31Ec');
-// What is left of the budgets of an identity's keys: a bigint per budgeted key (0n = spent), null for a key without a budget
+// What is left of the budgets of an identity's keys: a bigint per budgeted key (0n = spent), undefined for a key without a budget
 const budgets = await client.getIdentityKeysRemainingBudgets('5mjGWa9mruHnLBht3ntBi8CZ6sNk3hZZsQMgTvgQobjS', [3, 4]);
 // Raise the limits of a key: add credits to its budget, or move its expiry later (signed by a MASTER key or an unlimited CRITICAL key)
 const key = await client.identityUpdateKeyLimits({ identity, keyId: 5, addBudget: 100000000n, signer });
@@ -320,7 +320,9 @@ console.log(wait.metadata.height, wait.guarantee, wait.ownerBalance, wait.execut
 console.log(wait.receipt?.blockHeight, wait.receipt?.code, wait.receipt?.gasUsed);
 ```
 
-Use `0n` for an automatically assigned token nonce. This binding supplies an
+Use `0n` for an automatically assigned token nonce. A fee share action is an
+item too, `{ type: 'share', transition }` with a `ShareTransition`, numbered
+the same way (see [Fee shares](#fee-shares)). This binding supplies an
 identity signer and has no Orchard bundle signer or separate witness relay.
 The Rust SDK owns form selection, signing, nonce reservations and verification.
 Keep the intent for repeated waits, `submit()` retries with the same bytes,
@@ -370,7 +372,31 @@ one. A batch intent's refusal keeps its receipt in `batchError.refusal`.
 `waitForResponse`, `waitForAffectedState` and `waitForRawStateTransition` after
 a separate broadcast settle a refusal exactly as `broadcastAndWait` does: any
 kind but those listed above reports it unconfirmed (`isResultUnconfirmed`
-`true`).
+`true`). They give the same error too: the refusal's own `kind` and `code`,
+`isResultUnconfirmed`, `refusalReceipt`, `refusalStateAroundBlock` and
+`isRetriable` (`false`) are those `broadcastAndWait` gives for the same answer.
+Only `message` differs: it names no broadcast, as the wait did not send.
+One case differs in `isResultUnconfirmed`. From protocol version 16 a strict
+wait (`waitForResponse`, or `waitForRawStateTransition` asking for proved
+execution) whose refusal no receipt proves ends with kind `ExecutionNotProved`
+and code -1 either way, and that error has `isResultUnconfirmed` `true` from
+`broadcastAndWait` but `false` from the wait after a separate broadcast. Treat
+`ExecutionNotProved` as an unknown outcome in both: reconcile the transition
+before sending another.
+
+When the SDK also verified the state of the refused transition's keys around
+the block that refused it, the error carries it as `refusalStateAroundBlock`
+beside `refusalReceipt`: `before` is what those keys held at the block before
+`refusalReceipt.blockHeight` and `after` what they held at that block, each in
+the shape of a wait's `stateBeforeBlock.verified` with its own block's
+`metadata`. The pair shows what the block changed in those keys, the other
+transitions of that block included; the cost of the refusal alone is
+`gasUsed`. It is `undefined` when the node sent no pair (the wait asked for no
+state before the block, the network runs a protocol version before 16, or the
+node did not prove it), which is an ordinary answer; a pair that does not
+verify fails the whole answer instead. Like the receipt, it settles nothing:
+read `isResultUnconfirmed` first. A batch intent's refusal carries its pair in
+`batchError.refusal.stateAroundBlock`, beside `batchError.refusal.receipt`.
 
 Both the local floor and a higher node reserve can produce a `BatchError`
 with kind `InsufficientBalance` and `required` and `found` credits. An app can
@@ -416,13 +442,81 @@ the block itself does. Pass `{ proveStateBeforeBlock: false }` in the put
 settings to not ask for it. The typed methods (`documentCreate`, `tokenMint`,
 `identityTopUp` and the like) return their usual values and do not expose it.
 To read it, submit through `buildBatch`, `signIdentityTransition`, a raw
-transition or one of the full-transition waits above.
+transition or one of the full-transition waits above. The writes of
+[fee shares](#fee-shares) are the exception: they resolve to the wait's result.
+
+### Fee shares
+
+From protocol version 16 a contract may divide its owner fee pot into fee
+shares held by identities (`config.feeShares`). A holder claims what its shares
+earned, hands shares on, and sells them through an offer at a fixed price for
+each.
+
+```js
+const contract = await client.getDataContract(contractId);
+if (!contract) throw new Error('no such contract');
+const offer = await client.getContractFeeShareOffer({ contractId, sellerId });
+if (!offer) throw new Error('the seller has no offer');
+
+// The total is the buyer's own limit: the SDK reads no offer to fill it in.
+const bought = await client.contractPurchaseFeeShares({
+  contractId, buyerId, sellerId, shares: 50_000,
+  totalAgreedPrice: 50_000n * offer.pricePerShare,
+  identityKey, signer,
+});
+console.log(bought.result.buyerHolding, bought.executionProved, bought.receipt?.code);
+
+// Later, once the contract's actions paid fees. A holding that was just bought is owed
+// nothing yet, and a claim of nothing is refused, with a fee.
+const state = await client.getContractFeeShareHolding({ contractId, identityId: buyerId });
+const owed = state.owed(contract); // what a claim would pay, as a bigint
+if (owed > 0n) {
+  const claim = await client.contractClaimFees({ identity, contractId, pot: 'owner', signer });
+  if (claim.sharedOwnerPot) console.log(claim.sharedOwnerPot.payout, claim.sharedOwnerPot.holding);
+}
+
+await client.contractTransferFeeShares({
+  contractId, senderId: buyerId, recipientId, shares: 10_000, identityKey, signer,
+});
+await client.contractOfferFeeShares({
+  contractId, sellerId: buyerId, shares: 20_000, pricePerShare: 1_200n, identityKey, signer,
+});
+await client.contractWithdrawFeeShareOffer({ contractId, sellerId: buyerId, identityKey, signer });
+```
+
+- `contractTransferFeeShares`, `contractOfferFeeShares`,
+  `contractWithdrawFeeShareOffer` and `contractPurchaseFeeShares` resolve to a
+  `StateTransitionWaitResult` whose `result` is a
+  `VerifiedContractFeeShareTransfer`, `VerifiedContractFeeShareOffer` or
+  `VerifiedContractFeeSharePurchase`: the state the proof shows at
+  `metadata.height`. It is the affected state, not evidence that the write
+  executed. `executionProved` says whether it did, from the `receipt`.
+- No result names an amount: no proof gives what a claim paid or what a
+  purchase charged. A purchase charges the seller's price, which may be less
+  than `totalAgreedPrice`.
+- `contractClaimFees` resolves to one of two results, told apart by
+  `sharedOwnerPot`: a pot paid out whole, or the state of an owner pot the
+  contract shares, with `sharedOwnerPot.payout` (`'holding'`,
+  `'wholePotOrHolding'` or `'notEstablished'`) saying what the wait
+  established about the payout.
+- The Rust SDK asks the network for protocol version 16 and holds the item to
+  the protocol's rules before it takes a nonce, so a write that is refused
+  there was not sent (`ProtocolVersionNotActive`, or the consensus error with
+  its `code`). An error with `isResultUnconfirmed` set was sent, and nothing
+  proved what became of it: read the holding or the offer before sending
+  another.
 
 ### Transaction and witness bytes
 
 `RawStateTransition` holds a `transaction` and an optional `witness` as
 `Uint8Array` values. Its `id()` returns the Rust-computed SHA-256 of the
-transaction bytes.
+transaction bytes, the id the network knows the transition by;
+`waitForStateTransitionResult` takes it as hex. `StateTransition.hash(false)` is
+that id only for a transition that carries its signature inside, and throws on
+one the SDK hands out whose signature travels beside it
+(`BatchIntent.transition`, an event's `stateTransition`). A copy made with
+`fromBytes` or through a typed class (`fromStateTransition`, `toStateTransition`)
+no longer knows that, and its hash is not an id.
 
 `broadcastRawStateTransition(raw, settings?)` sends the stored bytes.
 `waitForRawStateTransition(raw, guarantee?, settings?)` and

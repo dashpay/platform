@@ -190,7 +190,7 @@ fun DashPayTabScreen(navController: NavHostController) {
         val activeManager = manager ?: return
         scope.launch {
             isRefreshing = true
-            runCatching { activeManager.dashPaySyncNow() }
+            runDashPaySync(activeManager)
             isRefreshing = false
         }
     }
@@ -320,7 +320,15 @@ fun DashPayTabScreen(navController: NavHostController) {
                             }
                         }
 
-                        // The screen a send or an accept is left for.
+                        // The screen a send or an accept is left for. The wallet is asked about
+                        // those that may be on their way, so that the line ends as they settle.
+                        rememberContactRequestAnswers(
+                            privateRequests.unsettledKeys(eligible.mapTo(mutableSetOf()) { it.identityId.toHex() }),
+                            manager,
+                        ) { key ->
+                            eligible.firstOrNull { it.identityId.toHex() == key.identityIdHex }?.walletId
+                                ?.let { manager?.wallet(forWalletId = it) }
+                        }
                         ContactRequestNotices(
                             notices = privateRequests.notices(eligible.mapTo(mutableSetOf()) { it.identityId.toHex() }),
                             onDismiss = { container.contactRequestCoordinator.told(it) },
@@ -584,13 +592,21 @@ private fun BalanceRow(
         // Credits in the identity's own shielded account, never coins: they
         // stand on their own and are not added to the line above.
         val payments = received.received
-        if (payments != null) {
+        if (payments != null || received.isBusy) {
             LabeledContent(
                 label = "Received privately from contacts",
-                value = fromContactsText(payments),
+                value = payments?.let(::fromContactsText) ?: "Not known yet",
                 modifier = Modifier.testTag("dashpay.receivedPrivately"),
             )
-            if (payments.leavesPaymentsOut) {
+            received.busyText?.let {
+                Text(
+                    it,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("dashpay.receivedPrivately.busy"),
+                )
+            }
+            if (payments?.leavesPaymentsOut == true) {
                 Text(
                     UNKNOWN_CONTACT_NOTE,
                     style = MaterialTheme.typography.bodySmall,

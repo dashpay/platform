@@ -19,14 +19,15 @@ use crate::persistence::{
     LoadPrivateContactScanStateWalletsFn, LoadTrackedMasternodesFn, LoadWalletLockedOutpointsFn,
     LoadWalletP2pqkhAddressesFn, PersistAssetLockIdentityRecipientFn,
     PersistAssetLockOperationIdFn, PersistAssetLockPlatformAddressRecipientsFn,
-    PersistAssetLockShieldedRecipientFn, PersistCoreHistoryAccountedFn, PersistDpnsNameStatesFn,
-    PersistIdentityBalanceBlockTimeFn, PersistP2pqkhAddressesFn, PersistPrivateContactScanStateFn,
-    PersistTrackedMasternodesFn, PersistTransactionAccountingFn,
+    PersistAssetLockShieldedRecipientFn, PersistChainTruncationFn, PersistCoreHistoryAccountedFn,
+    PersistDpnsNameStatesFn, PersistIdentityBalanceBlockTimeFn, PersistP2pqkhAddressesFn,
+    PersistPrivateContactScanStateFn, PersistTrackedMasternodesFn, PersistTransactionAccountingFn,
     PersistWalletChangesetAccountBalancesFn, PersistWalletChangesetChainLockHeightFn,
-    PersistWalletChangesetOutpointLocksFn, PersistWalletChangesetSweepsFn,
-    PersistWalletChangesetUtxoVerdictsFn, PersistWalletDashPayBackfillFn, PersistenceCallbacks,
-    PersistenceCallbacksExtension, PersistenceCapabilitiesFFI, PersistenceExtensionCallbacks,
-    ResetAccountAddressPoolsFn, PLATFORM_WALLET_PERSISTENCE_CALLBACKS_EXTENSION_VERSION,
+    PersistWalletChangesetInstantLocksFn, PersistWalletChangesetOutpointLocksFn,
+    PersistWalletChangesetSweepsFn, PersistWalletChangesetUtxoVerdictsFn,
+    PersistWalletDashPayBackfillFn, PersistenceCallbacks, PersistenceCallbacksExtension,
+    PersistenceCapabilitiesFFI, PersistenceExtensionCallbacks, ResetAccountAddressPoolsFn,
+    PLATFORM_WALLET_PERSISTENCE_CALLBACKS_EXTENSION_VERSION,
 };
 use crate::runtime::{big_stack_spawn_failed, run_on_big_stack_thread, runtime};
 use crate::types::{FFINetwork, Network};
@@ -413,12 +414,23 @@ pub unsafe fn effective_persistence_capabilities(
     declared: &PersistenceCapabilitiesFFI,
     extension: *const PersistenceCallbacksExtension,
 ) -> PersistenceCapabilities {
+    host_persister(persistence, declared, extension).persistence_capabilities()
+}
+
+/// The persister a manager created from these callbacks would write through.
+///
+/// # Safety
+/// As for [`effective_persistence_capabilities`].
+pub(crate) unsafe fn host_persister(
+    persistence: PersistenceCallbacks,
+    declared: &PersistenceCapabilitiesFFI,
+    extension: *const PersistenceCallbacksExtension,
+) -> FFIPersister {
     FFIPersister::new_with_persistence_capabilities_and_extensions(
         persistence,
         persistence_capabilities_declaration(declared),
         persistence_extension_callbacks(extension),
     )
-    .persistence_capabilities()
 }
 
 /// Read one negotiated slot out of a size/version-tagged extension struct
@@ -625,6 +637,11 @@ unsafe fn persistence_extension_callbacks(
             on_load_asset_lock_platform_address_recipients_fn,
             LoadAssetLockPlatformAddressRecipientsFn
         ),
+        persist_chain_truncation: slot!(on_persist_chain_truncation_fn, PersistChainTruncationFn),
+        wallet_changeset_instant_locks: slot!(
+            on_persist_wallet_changeset_instant_locks_fn,
+            PersistWalletChangesetInstantLocksFn
+        ),
     }
 }
 
@@ -803,6 +820,41 @@ pub unsafe extern "C" fn platform_wallet_manager_sync_fault_detected(
     let option =
         PLATFORM_WALLET_MANAGER_STORAGE.with_item(handle, |manager| manager.sync_fault_detected());
     *out_detected = unwrap_option_or_return!(option);
+    PlatformWalletFFIResult::ok()
+}
+
+/// End the asset-lock waits of this manager's wallets that have no deadline, now and from here
+/// on: see `PlatformWalletManager::end_asset_lock_waits_without_deadline`.
+///
+/// For a host that is closing the manager. [`platform_wallet_manager_destroy`] does the same, but
+/// a host waits for its running calls before it destroys, and a funding call parked on a ChainLock
+/// that never comes would keep it waiting for good. Call this after the host stopped admitting
+/// calls and before it waits for the running ones. It cannot be undone for this manager.
+///
+/// Ending a wait writes nothing and releases nothing: the lock stays tracked, and the next
+/// manager finishes it. How the call that was waiting fails is that call's own, so read its
+/// `payment_delivery`, not its code:
+///
+/// - `LockHeld` with the lock in `held_asset_lock`: resume that lock with the next manager.
+/// - `MaybeSent` with no lock named, when the call had already submitted to Platform with an
+///   InstantSend proof before it waited: find the lock in the tracked list before resuming.
+/// - The code is the one the same export gives for a finality timeout: `ErrorWalletOperation`
+///   from the funding exports that fold their errors, and `ErrorUnknown` from those that pass
+///   the wallet error's own code (the wallet drain and the CoinJoin drain).
+///
+/// Waits that have a deadline run to it.
+///
+/// Takes the registry shared, as a read does, so it runs beside the manager's running calls. It
+/// can still wait behind a registry writer that is queued, such as a manager being created or
+/// destroyed.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_manager_end_asset_lock_waits_without_deadline(
+    handle: Handle,
+) -> PlatformWalletFFIResult {
+    let option = PLATFORM_WALLET_MANAGER_STORAGE.with_item(handle, |manager| {
+        manager.end_asset_lock_waits_without_deadline()
+    });
+    unwrap_option_or_return!(option);
     PlatformWalletFFIResult::ok()
 }
 
@@ -1350,11 +1402,13 @@ pub unsafe extern "C" fn platform_wallet_manager_remove_wallet(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::chain_fork::{ChainForkPlannerFFI, ChainTruncationFFI};
     use crate::contact_persistence::{
         ContactRequestRemovalFFI, PrivateContactRequestsPositionFFI, PrivateShieldedAddressFFI,
     };
     use crate::pending_operation_store::test_host::TestHost;
     use crate::pending_operations::{
+        platform_wallet_manager_abandon_pending_operation,
         platform_wallet_manager_pending_operation_store_status,
         platform_wallet_manager_pending_operations, platform_wallet_pending_operations_free,
         PendingOperationStoreStatusFFI,
@@ -1864,6 +1918,45 @@ mod tests {
         unsafe { rs_sdk_ffi::dash_sdk_destroy(sdk) };
     }
 
+    #[test]
+    fn should_end_asset_lock_waits_without_deadline_through_a_live_handle_only() {
+        let sdk = dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk");
+        let callbacks = persistence_callbacks();
+        let event_callbacks = event_callbacks();
+        let mut handle = 0;
+        let result = unsafe {
+            platform_wallet_manager_create(
+                &sdk as *const Sdk as *const c_void,
+                &callbacks,
+                &event_callbacks,
+                &mut handle,
+            )
+        };
+        assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
+        let ended = || {
+            PLATFORM_WALLET_MANAGER_STORAGE
+                .with_item(handle, |manager| {
+                    manager.asset_lock_waits_without_deadline_ended()
+                })
+                .expect("the handle is live")
+        };
+        assert!(!ended());
+
+        // Twice: a host may call it again on the way to destroy.
+        for _ in 0..2 {
+            let result =
+                unsafe { platform_wallet_manager_end_asset_lock_waits_without_deadline(handle) };
+            assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
+            assert!(ended());
+        }
+
+        let result = unsafe { platform_wallet_manager_destroy(handle) };
+        assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
+        let result =
+            unsafe { platform_wallet_manager_end_asset_lock_waits_without_deadline(handle) };
+        assert_eq!(result.code, PlatformWalletFFIResultCode::NotFound);
+    }
+
     fn query(handle: Handle) -> PersistenceCapabilitiesFFI {
         let mut out = PersistenceCapabilitiesFFI {
             version: 0,
@@ -2060,6 +2153,53 @@ mod tests {
         };
         let read = unsafe { persistence_extension_callbacks(&with) };
         assert!(read.wallet_dashpay_backfill.is_some());
+    }
+
+    /// A host built before the fork slot existed keeps every slot before it.
+    /// The slot is never read there, even with something in its place.
+    #[test]
+    fn should_not_read_the_fork_slot_of_a_host_whose_extension_stops_before_it() {
+        unsafe extern "C" fn follow(
+            _: *mut c_void,
+            _: *const u8,
+            _: *const ChainTruncationFFI,
+            _: *mut ChainForkPlannerFFI,
+        ) -> i32 {
+            0
+        }
+        unsafe extern "C" fn locks(
+            _: *mut c_void,
+            _: *const u8,
+            _: *const [u8; 32],
+            _: usize,
+        ) -> i32 {
+            0
+        }
+        let mut extension = PersistenceCallbacksExtension {
+            on_persist_wallet_changeset_sweeps_fn: Some(persist_wallet_changeset_sweeps),
+            on_persist_chain_truncation_fn: Some(follow),
+            on_persist_wallet_changeset_instant_locks_fn: Some(locks),
+            ..Default::default()
+        };
+        let read = unsafe { persistence_extension_callbacks(&extension) };
+        assert!(read.persist_chain_truncation.is_some());
+        assert!(read.wallet_changeset_instant_locks.is_some());
+
+        extension.struct_size = std::mem::offset_of!(
+            PersistenceCallbacksExtension,
+            on_persist_wallet_changeset_instant_locks_fn
+        );
+        let read = unsafe { persistence_extension_callbacks(&extension) };
+        assert!(read.persist_chain_truncation.is_some());
+        assert!(read.wallet_changeset_instant_locks.is_none());
+
+        extension.struct_size = std::mem::offset_of!(
+            PersistenceCallbacksExtension,
+            on_persist_chain_truncation_fn
+        );
+        let read = unsafe { persistence_extension_callbacks(&extension) };
+        assert!(read.persist_chain_truncation.is_none());
+        assert!(read.wallet_changeset_sweeps.is_some());
     }
 
     #[test]
@@ -2829,6 +2969,39 @@ mod tests {
         assert_eq!(list_code(on_host), PlatformWalletFFIResultCode::Success);
 
         let result = unsafe { platform_wallet_manager_destroy(on_host) };
+        assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
+        unsafe { rs_sdk_ffi::dash_sdk_destroy(sdk) };
+    }
+
+    /// Giving up on an operation waits for the wallet, and a callback of the
+    /// wallet runs inside a runtime, where blocking on one panics. A host may
+    /// call it there: the wait is on a thread of its own.
+    #[test]
+    fn should_answer_a_give_up_called_inside_a_runtime() {
+        let sdk = regtest_sdk_handle(rs_sdk_ffi::dash_sdk_create_trusted);
+        let mut manager = 0;
+        assert_eq!(
+            create_with_options(sdk, None, &mut manager),
+            PlatformWalletFFIResultCode::Success
+        );
+
+        let mut result = runtime().block_on(async {
+            unsafe {
+                platform_wallet_manager_abandon_pending_operation(
+                    manager,
+                    [1u8; 32].as_ptr(),
+                    [2u8; 16].as_ptr(),
+                    true,
+                )
+            }
+        });
+
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorPendingOperationNotAbandoned
+        );
+        unsafe { platform_wallet_ffi_result_free(&mut result) };
+        let result = unsafe { platform_wallet_manager_destroy(manager) };
         assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
         unsafe { rs_sdk_ffi::dash_sdk_destroy(sdk) };
     }

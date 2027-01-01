@@ -154,6 +154,8 @@ impl<C: CoreRPCLike> Platform<C> {
         let epoch = platform.state.last_committed_block_epoch_ref();
         let mut bounds = vec![];
         let mut first_shortfall = None;
+        // As in a block, the items share the limit on pattern matching
+        let mut pattern_match_fee = 0;
         for view in views {
             let index = view.member_index;
             result.item_index = Some(
@@ -166,6 +168,7 @@ impl<C: CoreRPCLike> Platform<C> {
             }
             let mut context =
                 StateTransitionExecutionContext::default_for_platform_version(platform_version)?;
+            context.set_pattern_match_fee(pattern_match_fee);
             let prepared = view.prepare(
                 platform,
                 &identity,
@@ -179,6 +182,7 @@ impl<C: CoreRPCLike> Platform<C> {
             if !prepared.is_valid() {
                 return Ok(prepared.errors);
             }
+            pattern_match_fee = context.pattern_match_fee();
             // Admission skips the action's state validation. Meter its pool reads on
             // the same item so its payer, the bid and the refusal reserve include them.
             let mut reads = vec![];

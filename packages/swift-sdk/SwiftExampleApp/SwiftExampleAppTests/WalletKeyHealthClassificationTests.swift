@@ -75,6 +75,44 @@ final class WalletKeyHealthClassificationTests: XCTestCase {
         }
     }
 
+    // MARK: - A key the wallet derives, with no copy at its own account
+
+    private func derivedStatus(
+        _ storedCopy: KeychainSigner.StoredPrivateKeyMatch,
+        claimed: Bool
+    ) -> WalletKeyHealth.Status {
+        WalletKeyHealthChecker.statusForDerivedKeyWithoutOwnCopy(
+            storedCopy: storedCopy, walletClaimedSlot: claimed)
+    }
+
+    /// An identity restored from the recovery phrase has no stored copies and
+    /// needs none. The signer derives with the row's breadcrumb, so without
+    /// it a copy is still needed.
+    func testAKeyWithNoStoredCopyIsUsableInAClaimedSlotOnly() {
+        XCTAssertEqual(derivedStatus(.absent, claimed: true), .derived)
+        guard case .needsRederive = derivedStatus(.absent, claimed: false) else {
+            return XCTFail("expected needsRederive, got \(derivedStatus(.absent, claimed: false))")
+        }
+    }
+
+    /// A copy stored anywhere but at the wallet's own account, such as an
+    /// old-format entry, is still reported for migration.
+    func testACopyStoredElsewhereStillNeedsARederive() {
+        for storedCopy in [
+            KeychainSigner.StoredPrivateKeyMatch.matches, .doesNotMatch, .cannotCheck, .ownerUnconfirmed,
+        ] {
+            guard case .needsRederive = derivedStatus(storedCopy, claimed: true) else {
+                return XCTFail("\(storedCopy): got \(derivedStatus(storedCopy, claimed: true))")
+            }
+        }
+    }
+
+    func testAnUnreadableKeychainNeverMakesADerivedKeyUsableOrBroken() {
+        guard case .unverified = derivedStatus(.unreadable, claimed: true) else {
+            return XCTFail("expected unverified, got \(derivedStatus(.unreadable, claimed: true))")
+        }
+    }
+
     /// The wallet claimed a slot only when the row carries this wallet's id
     /// and a derivation path.
     func testWalletClaimedSlotNeedsThisWalletsIdAndAPath() throws {
@@ -155,6 +193,7 @@ final class WalletKeyHealthClassificationTests: XCTestCase {
             .external(reason: "imported"),
             .unverified(reason: "no recovery phrase"),
             .notSupported(reason: "BLS"),
+            .derived,
         ]
         XCTAssertEqual(report(perKey).severity, .healthy)
         XCTAssertEqual(report(perKey + [.needsRederive(reason: "missing")]).severity, .needsRederive)
@@ -164,6 +203,8 @@ final class WalletKeyHealthClassificationTests: XCTestCase {
         XCTAssertEqual(keys.filter(\.isExternal).count, 1)
         XCTAssertEqual(keys.filter(\.isUnverified).count, 1)
         XCTAssertEqual(keys.filter(\.offersStoredCopyDeletion).map(\.keyId), [2])
+        XCTAssertEqual(keys.filter(\.isDerived).map(\.keyId), [7])
+        XCTAssertTrue(keys.filter(\.needsRederive).isEmpty)
     }
 
     // MARK: - The whole check, with Rust's match check
@@ -252,6 +293,7 @@ final class WalletKeyHealthClassificationTests: XCTestCase {
                     identityId: key.identityId, keyId: key.keyId, publicKey: key.publicKeyData,
                     keyType: keyType.rawValue, walletId: thisWallet)
             },
+            storedPrivateKeyMatchInAnyWallet: { _, _ in .absent },
             keychainBytes: { _ in .success(nil) }
         )
         let snapshots = WalletKeyHealthChecker.snapshots(of: [identity], walletId: walletId)
@@ -324,8 +366,9 @@ final class WalletKeyHealthClassificationTests: XCTestCase {
     /// P-384, ML-DSA-65 ECDSA P-384, ML-DSA-44 and ML-KEM-768 ECDH P-384,
     /// whose private keys are 64, 64, 48, 80, 32 and 112 bytes) are diagnosed
     /// like an ECDSA key: healthy when the Keychain holds the derived private
-    /// key, to re-derive when it holds none, and another slot's key of the
-    /// type is not this slot's.
+    /// key, usable from the recovery phrase when no copy is stored, to
+    /// re-derive when the copy is wrong or stored elsewhere, and another
+    /// slot's key of the type is not this slot's.
     func testTheCheckDiagnosesEveryKeyTypeTheWalletDerivesByItsType() throws {
         let phrase =
             "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
@@ -359,13 +402,14 @@ final class WalletKeyHealthClassificationTests: XCTestCase {
             snapshot(UInt32(index), key.keyType, key.publicKeyData)
         } + [snapshot(6, .mlKem768, derived[0].publicKeyData)]
 
-        // The Keychain holds the derived private key of keys 0, 2 and 4 at
-        // their accounts, and nothing for keys 1, 3 and 5.
+        // The Keychain holds the derived private key of keys 0 and 2 at their
+        // accounts, another key's at key 4's, a copy of key 1 elsewhere, and
+        // nothing for keys 3 and 5.
         let walletIdHex = walletId.toHexString()
         var keychainBytes: [String: Data] = [:]
         for index in [0, 2, 4] {
             keychainBytes["identity_privkey.\(walletIdHex).\(derived[index].derivationPath)"] =
-                derived[index].privateKeyData
+                derived[index == 4 ? 0 : index].privateKeyData
         }
         let stored = keychainBytes
         let probes = WalletKeyHealthChecker.Probes(
@@ -376,6 +420,7 @@ final class WalletKeyHealthClassificationTests: XCTestCase {
                     storage: FixedMnemonicStorage(mnemonic: phrase))
             },
             storedPrivateKeyMatch: { _, _ in .absent },
+            storedPrivateKeyMatchInAnyWallet: { key, _ in key.keyId == 1 ? .matches : .absent },
             keychainBytes: { account in .success(stored[account]) }
         )
         let outcomes = WalletKeyHealthChecker.classify(
@@ -384,7 +429,7 @@ final class WalletKeyHealthClassificationTests: XCTestCase {
             probes: probes
         )
         let byKeyId = Dictionary(uniqueKeysWithValues: outcomes.map { ($0.key.keyId, $0) })
-        for keyId: UInt32 in [0, 2, 4] {
+        for keyId: UInt32 in [0, 2] {
             let outcome = try XCTUnwrap(byKeyId[keyId])
             guard case .healthy = outcome.status else {
                 XCTFail("\(keyTypes[Int(keyId)].name): expected healthy, got \(outcome.status)")
@@ -392,7 +437,10 @@ final class WalletKeyHealthClassificationTests: XCTestCase {
             }
             XCTAssertEqual(outcome.derivedPublicKeyHex, derived[Int(keyId)].publicKeyHex)
         }
-        for keyId: UInt32 in [1, 3, 5] {
+        for keyId: UInt32 in [3, 5] {
+            XCTAssertEqual(byKeyId[keyId]?.status, .derived, keyTypes[Int(keyId)].name)
+        }
+        for keyId: UInt32 in [1, 4] {
             let outcome = try XCTUnwrap(byKeyId[keyId])
             guard case .needsRederive = outcome.status else {
                 XCTFail("\(keyTypes[Int(keyId)].name): expected needsRederive, got \(outcome.status)")
@@ -403,6 +451,88 @@ final class WalletKeyHealthClassificationTests: XCTestCase {
         guard case .slotMismatch = otherSlot.status else {
             return XCTFail("another slot's ML-KEM-768 key: expected slotMismatch, got \(otherSlot.status)")
         }
+    }
+
+    /// The Keychain lookups the sheet uses: key 0 has only an old-format item
+    /// (`identity_privkey.<path>`), key 1 only an item filed under another
+    /// wallet id, key 2 none. The first two still need a re-derive; the last
+    /// is usable from the recovery phrase.
+    func testOnlyAKeyWithNoStoredItemAtAllReadsAsAvailableFromTheRecoveryPhrase() throws {
+        let phrase =
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+        let wallet = ManagedPlatformWallet(handle: NULL_HANDLE, walletId: walletId)
+        let container = try DashModelContainer.createInMemory()
+        let context = ModelContext(container)
+        let service = "org.dash.key-health-tests.\(UUID().uuidString)"
+        let keychain = KeychainManager(serviceName: service)
+        let identity = PersistentIdentity(identityId: Data(repeating: 0x7B, count: 32), network: .testnet)
+        context.insert(identity)
+
+        var accounts: [String] = []
+        defer { accounts.forEach { keychain.deleteKeyData(identifier: $0) } }
+        for keyId: UInt32 in 0...2 {
+            let key = try wallet.deriveIdentityAuthKeyAtSlot(
+                identityIndex: 0, keyId: keyId, keyType: .ecdsaSecp256k1, network: .testnet,
+                storage: FixedMnemonicStorage(mnemonic: phrase))
+            let metadata = KeychainManager.IdentityPrivateKeyMetadata(
+                identityId: identity.identityIdBase58, keyId: keyId,
+                walletId: (keyId == 1 ? otherWalletId : walletId).toHexString(), identityIndex: 0,
+                keyIndex: keyId, derivationPath: key.derivationPath,
+                publicKey: key.publicKeyData.toHexString(), publicKeyHash: "",
+                keyType: KeyType.ecdsaSecp256k1.rawValue, purpose: 0, securityLevel: 2)
+            if keyId == 0 {
+                let account = "identity_privkey.\(key.derivationPath)"
+                let item: [String: Any] = [
+                    kSecClass as String: kSecClassGenericPassword,
+                    kSecAttrService as String: service,
+                    kSecAttrAccount as String: account,
+                    kSecValueData as String: key.privateKeyData,
+                    kSecAttrGeneric as String: try JSONEncoder().encode(metadata),
+                ]
+                XCTAssertEqual(SecItemAdd(item as CFDictionary, nil), errSecSuccess)
+                accounts.append(account)
+            } else if keyId == 1 {
+                accounts.append(try XCTUnwrap(keychain.storeIdentityPrivateKey(
+                    key.privateKeyData, derivationPath: key.derivationPath, metadata: metadata)))
+            }
+            let row = PersistentPublicKey(
+                keyId: Int32(keyId), purpose: .authentication, securityLevel: .high,
+                keyType: .ecdsaSecp256k1, publicKeyData: key.publicKeyData,
+                identityId: identity.identityIdBase58)
+            row.walletId = walletId
+            row.identityDerivationPath = key.derivationPath
+            row.identity = identity
+            context.insert(row)
+        }
+        try context.save()
+
+        let production = WalletKeyHealthChecker.Probes.production(
+            wallet: wallet, walletId: walletId, network: .testnet,
+            signer: KeychainSigner(modelContainer: container, network: .testnet, keychain: keychain),
+            keychain: keychain)
+        let probes = WalletKeyHealthChecker.Probes(
+            deriveAtSlot: { identityIndex, keyId, keyType, expected in
+                try wallet.deriveIdentityAuthKeyAtSlot(
+                    identityIndex: identityIndex, keyId: keyId, keyType: keyType,
+                    expectedPublicKeyData: expected, network: .testnet,
+                    storage: FixedMnemonicStorage(mnemonic: phrase))
+            },
+            storedPrivateKeyMatch: production.storedPrivateKeyMatch,
+            storedPrivateKeyMatchInAnyWallet: production.storedPrivateKeyMatchInAnyWallet,
+            keychainBytes: production.keychainBytes
+        )
+        let statuses = WalletKeyHealthChecker.classify(
+            WalletKeyHealthChecker.snapshots(of: [identity], walletId: walletId),
+            walletIdHex: walletId.toHexString(), probes: probes
+        ).map(\.status)
+        XCTAssertEqual(statuses.count, 3)
+        for (keyId, status) in statuses.prefix(2).enumerated() {
+            guard case .needsRederive = status else {
+                XCTFail("key \(keyId): expected needsRederive, got \(status)")
+                continue
+            }
+        }
+        XCTAssertEqual(statuses.last, .derived)
     }
 
     // MARK: - Joining outcomes back to the rows

@@ -2,7 +2,7 @@
 //! bridges `platform_wallet_manager_private_document_recipient_keys` (released with
 //! `platform_wallet_private_document_recipient_keys_free` before returning),
 //! `platform_wallet_manager_private_document_create_fee` and
-//! `platform_wallet_manager_create_private_document_entry`.
+//! `platform_wallet_manager_create_private_document_entry_with_wait_result`.
 //!
 //! Which recipient keys qualify, which of the sender's keys seals, the schema check, the fee
 //! and the outcome are `rs-platform-wallet`'s. These exports convert the Java arguments to the
@@ -31,8 +31,13 @@ use std::ffi::CString;
 use std::ptr;
 
 #[cfg(feature = "shielded")]
+use crate::wait_result::{wanted_into, WaitResultOut};
+#[cfg(feature = "shielded")]
+use jni::objects::JObjectArray;
+#[cfg(feature = "shielded")]
 use platform_wallet_ffi::private_document_create::{
-    platform_wallet_manager_create_private_document_entry, PrivateDocumentEntryCreatedFFI,
+    platform_wallet_manager_create_private_document_entry_with_wait_result,
+    PrivateDocumentEntryCreatedFFI,
 };
 #[cfg(feature = "shielded")]
 use rs_sdk_ffi::MnemonicResolverHandle;
@@ -181,7 +186,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_PrivateDocumentCreate
 /// Create one entry of the private type `documentTypeName` of `contractId` from the wallet's
 /// identity `senderIdentityId` to the key `recipientKeyId` of `recipientIdentityId`, paying
 /// from `account`'s shielded notes of the wallet `walletId` (bridges
-/// `platform_wallet_manager_create_private_document_entry`, type 29). Ids are 32 bytes.
+/// `platform_wallet_manager_create_private_document_entry_with_wait_result`, type 29). Ids are
+/// 32 bytes.
 ///
 /// `authMode` is the FFI's byte (0 anonymous, 1 deniable MAC); the FFI refuses any other.
 /// `propertiesJson` is a JSON object of the entry's properties, which Rust checks against the
@@ -191,10 +197,15 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_PrivateDocumentCreate
 /// Returns the 36 bytes of `created_bytes`, or null after throwing. Errors are thrown as the
 /// other note spends throw them: the spend-unconfirmed code means the entry may already be in
 /// the store and must not be created again. Blocking (Halo 2 proof, network).
+///
+/// Calls `platform_wallet_manager_create_private_document_entry_with_wait_result`: `waitResultOut` is null, or a
+/// `String?[1]` that receives the write's evidence JSON on success (`wait_result.rs`). Renamed
+/// from `createEntry` when the evidence slot was added, so a stale native library fails with
+/// `UnsatisfiedLinkError` instead of receiving mismatched arguments.
 #[cfg(feature = "shielded")]
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
-pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_PrivateDocumentCreateNative_createEntry(
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_PrivateDocumentCreateNative_createEntryV2(
     mut env: JNIEnv,
     _class: JClass,
     manager_handle: jlong,
@@ -208,8 +219,12 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_PrivateDocumentCreate
     recipient_key_id: jlong,
     auth_mode: jint,
     properties_json: JString,
+    wait_result_out: JObjectArray,
 ) -> jbyteArray {
     guard(&mut env, ptr::null_mut(), |env| {
+        let Some(wanted) = wanted_into(env, &wait_result_out) else {
+            return ptr::null_mut();
+        };
         let Ok(account) = u32::try_from(account) else {
             throw_sdk_exception(env, 1, "account must not be negative");
             return ptr::null_mut();
@@ -255,8 +270,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_PrivateDocumentCreate
             return ptr::null_mut();
         };
         let mut created = PrivateDocumentEntryCreatedFFI::default();
+        let mut evidence = WaitResultOut::wallet();
         let result = unsafe {
-            platform_wallet_manager_create_private_document_entry(
+            platform_wallet_manager_create_private_document_entry_with_wait_result(
                 manager_handle as Handle,
                 wallet_id.as_ptr(),
                 resolver_handle as *mut MnemonicResolverHandle,
@@ -269,6 +285,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_PrivateDocumentCreate
                 auth_mode,
                 properties.as_ptr(),
                 &mut created,
+                evidence.slot(wanted),
             )
         };
         if take_pwffi_error(env, result) {
@@ -284,6 +301,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_PrivateDocumentCreate
             );
             return ptr::null_mut();
         }
+        evidence.deliver(env, &wait_result_out);
         out.into_raw()
     })
 }
@@ -291,6 +309,61 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_PrivateDocumentCreate
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::decision_proposals::tests::kotlin_signature_in;
+
+    /// The create, renamed when it took the evidence slot: Rust by the type of its function, which
+    /// the declaration below restates as Kotlin writes it.
+    #[test]
+    fn should_declare_the_entry_create_in_kotlin_as_it_is_taken() {
+        #[cfg(feature = "shielded")]
+        {
+            #[allow(clippy::type_complexity)]
+            let _: extern "system" fn(
+                JNIEnv,
+                JClass,
+                jlong,
+                JByteArray,
+                jlong,
+                jint,
+                JByteArray,
+                JString,
+                JByteArray,
+                JByteArray,
+                jlong,
+                jint,
+                JString,
+                JObjectArray,
+            ) -> jbyteArray =
+                Java_org_dashfoundation_dashsdk_ffi_PrivateDocumentCreateNative_createEntryV2;
+        }
+        assert_eq!(
+            kotlin_signature_in(
+                include_str!(
+                    "../../kotlin-sdk/sdk/src/main/kotlin/org/dashfoundation/dashsdk/ffi/PrivateDocumentCreateNative.kt"
+                ),
+                "createEntryV2"
+            ),
+            (
+                [
+                    "Long",            // manager_handle
+                    "ByteArray",       // wallet_id
+                    "Long",            // resolver_handle
+                    "Int",             // account
+                    "ByteArray",       // contract_id
+                    "String",          // document_type_name
+                    "ByteArray",       // sender_identity_id
+                    "ByteArray",       // recipient_identity_id
+                    "Long",            // recipient_key_id
+                    "Int",             // auth_mode
+                    "String",          // properties_json
+                    "Array<String?>?", // wait_result_out
+                ]
+                .map(String::from)
+                .to_vec(),
+                "ByteArray?".to_string()
+            )
+        );
+    }
 
     #[test]
     fn should_flatten_the_recipient_keys_into_id_and_purpose_pairs() {

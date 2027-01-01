@@ -18,7 +18,9 @@ use crate::identity_persistence::{fixed_address, platform_address_buffer};
 use crate::private_document_create::{manager_sdk, READ_PANIC_GUIDANCE};
 use crate::runtime::block_on_worker;
 use crate::types::*;
+use crate::wait_result::{guarded_write, keep, WritePanic};
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
+use rs_sdk_ffi::wait_result::WaitEvidence;
 
 /// Payment address update: action 0 keeps, 1 sets, and 2 removes the property.
 /// For action 1, `bytes` must point to `len` readable bytes for the call duration.
@@ -294,7 +296,10 @@ pub unsafe extern "C" fn managed_identity_get_dashpay_sync_state(
     PlatformWalletFFIResult::ok()
 }
 
-/// Read the cached DashPay profile for a specific identity owned by a wallet.
+/// Read the cached DashPay profile for a specific identity owned by a wallet:
+/// the one the load restored or a sync or a write recorded since.
+/// `out_has_profile` is false when none is known, which until a sync has read
+/// the profile does not say that the identity has none.
 #[no_mangle]
 pub unsafe extern "C" fn platform_wallet_get_dashpay_profile(
     wallet_handle: Handle,
@@ -506,6 +511,25 @@ pub unsafe extern "C" fn platform_wallet_sync_dashpay_profiles(
     PlatformWalletFFIResult::ok()
 }
 
+/// What a panic in a profile write, in any of its forms, is reported under ([`guarded_write`]):
+/// the name it had before the forms shared one guard.
+pub(crate) const PROFILE_WRITE_OPERATION: &str = "profile write";
+
+/// What a host is told after a profile write panicked.
+pub(crate) const PROFILE_WRITE_PANIC_GUIDANCE: &str =
+    "The profile may or may not have been written; sync profiles before retrying.";
+
+/// How a panic in a profile write is reported, as it was before the forms shared one guard:
+/// `ErrorWalletOperation`, with the class of a write that may have been broadcast before the
+/// panic (maybe sent, never retried).
+pub(crate) fn profile_write_panic() -> WritePanic {
+    WritePanic {
+        code: PlatformWalletFFIResultCode::ErrorWalletOperation,
+        payment: panicked_payment_class(),
+        guidance: PROFILE_WRITE_PANIC_GUIDANCE,
+    }
+}
+
 /// Create or update a DashPay profile using an externally-supplied signer.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
@@ -521,20 +545,80 @@ pub unsafe extern "C" fn platform_wallet_create_or_update_dashpay_profile_with_s
     signer_handle: *mut SignerHandle,
     out_profile: *mut DashPayProfileFFI,
 ) -> PlatformWalletFFIResult {
-    platform_wallet_create_or_update_dashpay_profile_with_addresses_with_signer(
-        wallet_handle,
-        identity_id,
-        display_name,
-        public_message,
-        avatar_url,
-        avatar_bytes,
-        avatar_bytes_len,
-        ptr::null(),
-        ptr::null(),
-        ptr::null(),
-        do_create,
-        signer_handle,
-        out_profile,
+    guarded_write(
+        PROFILE_WRITE_OPERATION,
+        profile_write_panic(),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            write_profile(
+                wallet_handle,
+                identity_id,
+                display_name,
+                public_message,
+                avatar_url,
+                avatar_bytes,
+                avatar_bytes_len,
+                ptr::null(),
+                ptr::null(),
+                ptr::null(),
+                do_create,
+                signer_handle,
+                out_profile,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_wallet_create_or_update_dashpay_profile_with_signer`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// The evidence is as for
+/// [`platform_wallet_create_or_update_dashpay_profile_with_addresses_with_signer_with_wait_result`].
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_create_or_update_dashpay_profile_with_signer_with_wait_result(
+    wallet_handle: Handle,
+    identity_id: *const u8,
+    display_name: *const c_char,
+    public_message: *const c_char,
+    avatar_url: *const c_char,
+    avatar_bytes: *const u8,
+    avatar_bytes_len: usize,
+    do_create: bool,
+    signer_handle: *mut SignerHandle,
+    out_profile: *mut DashPayProfileFFI,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        PROFILE_WRITE_OPERATION,
+        profile_write_panic(),
+        wait_result_json_out,
+        |evidence| unsafe {
+            write_profile(
+                wallet_handle,
+                identity_id,
+                display_name,
+                public_message,
+                avatar_url,
+                avatar_bytes,
+                avatar_bytes_len,
+                ptr::null(),
+                ptr::null(),
+                ptr::null(),
+                do_create,
+                signer_handle,
+                out_profile,
+                evidence,
+            )
+        },
     )
 }
 
@@ -560,76 +644,166 @@ pub unsafe extern "C" fn platform_wallet_create_or_update_dashpay_profile_with_a
     signer_handle: *mut SignerHandle,
     out_profile: *mut DashPayProfileFFI,
 ) -> PlatformWalletFFIResult {
-    // The write broadcasts, so a panic past that point leaves its outcome
-    // unknown; it must not unwind through this `extern "C"` frame.
-    catch_panic_to_code(
-        "profile write",
-        PlatformWalletFFIResultCode::ErrorWalletOperation,
-        // The write may be broadcast before the panic: maybe sent, never retried.
-        Some(panicked_payment_class()),
-        "The profile may or may not have been written; sync profiles before retrying.",
-        || {
-            check_ptr!(out_profile);
-            // `DashPayProfileFFI` owns heap C-string pointer fields freed by
-            // `dashpay_profile_ffi_free`; publish the empty sentinel before any
-            // fallible work so an error path never leaves uninitialized stack bytes
-            // in those pointer fields. Matches the read-side helpers in this file.
-            *out_profile = DashPayProfileFFI::empty();
-            check_ptr!(signer_handle);
-
-            let id = unwrap_result_or_return!(read_identifier(identity_id));
-
-            let display_name = unwrap_result_or_return!(decode_opt_c_str(display_name));
-            let public_message = unwrap_result_or_return!(decode_opt_c_str(public_message));
-            let avatar_url = unwrap_result_or_return!(decode_opt_c_str(avatar_url));
-
-            let avatar_bytes_vec: Option<Vec<u8>> =
-                if avatar_bytes.is_null() || avatar_bytes_len == 0 {
-                    None
-                } else {
-                    Some(std::slice::from_raw_parts(avatar_bytes, avatar_bytes_len).to_vec())
-                };
-
-            let core_payment_address =
-                unwrap_result_or_return!(decode_address_update(core_payment_address));
-            let platform_payment_address =
-                unwrap_result_or_return!(decode_address_update(platform_payment_address));
-            let shielded_address =
-                unwrap_result_or_return!(decode_address_update(shielded_address));
-
-            let signer_addr = signer_handle as usize;
-
-            let option = PLATFORM_WALLET_STORAGE.with_item(wallet_handle, move |wallet| {
-                let wallet = wallet.clone();
-                let input = ProfileUpdate {
-                    display_name,
-                    public_message,
-                    avatar_url,
-                    avatar_bytes: avatar_bytes_vec,
-                    core_payment_address,
-                    platform_payment_address,
-                    shielded_address,
-                };
-
-                block_on_worker(async move {
-                    let signer: &VTableSigner = &*(signer_addr as *const VTableSigner);
-                    wallet
-                        .write_dashpay_profile(&id, input, signer, do_create)
-                        .await
-                })
-            });
-            let result = unwrap_option_or_return!(option);
-            let profile = unwrap_result_or_return!(result);
-            // The write went through: a profile that cannot be handed back is
-            // the wallet's handback failure, never a partial profile.
-            *out_profile = unwrap_result_or_return!(paid_output(
-                DashPayProfileFFI::from_profile(&profile),
-                PlatformWalletFFIResultCode::ErrorUtf8Conversion,
-                "the profile was written, but cannot be handed back",
-            ));
-            PlatformWalletFFIResult::ok()
+    guarded_write(
+        PROFILE_WRITE_OPERATION,
+        profile_write_panic(),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            write_profile(
+                wallet_handle,
+                identity_id,
+                display_name,
+                public_message,
+                avatar_url,
+                avatar_bytes,
+                avatar_bytes_len,
+                core_payment_address,
+                platform_payment_address,
+                shielded_address,
+                do_create,
+                signer_handle,
+                out_profile,
+                evidence,
+            )
         },
     )
+}
+
+/// [`platform_wallet_create_or_update_dashpay_profile_with_addresses_with_signer`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// A profile write is one state transition, and the evidence is what the wait for it
+/// established: under `dashpay_profile_create` for a create, `dashpay_profile_replace` for an
+/// update. A profile write that succeeds always sent and waited, so its steps are never empty.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_create_or_update_dashpay_profile_with_addresses_with_signer_with_wait_result(
+    wallet_handle: Handle,
+    identity_id: *const u8,
+    display_name: *const c_char,
+    public_message: *const c_char,
+    avatar_url: *const c_char,
+    avatar_bytes: *const u8,
+    avatar_bytes_len: usize,
+    core_payment_address: *const PaymentAddressUpdateFFI,
+    platform_payment_address: *const PaymentAddressUpdateFFI,
+    shielded_address: *const PaymentAddressUpdateFFI,
+    do_create: bool,
+    signer_handle: *mut SignerHandle,
+    out_profile: *mut DashPayProfileFFI,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        PROFILE_WRITE_OPERATION,
+        profile_write_panic(),
+        wait_result_json_out,
+        |evidence| unsafe {
+            write_profile(
+                wallet_handle,
+                identity_id,
+                display_name,
+                public_message,
+                avatar_url,
+                avatar_bytes,
+                avatar_bytes_len,
+                core_payment_address,
+                platform_payment_address,
+                shielded_address,
+                do_create,
+                signer_handle,
+                out_profile,
+                evidence,
+            )
+        },
+    )
+}
+
+/// What every form of the profile write does: the write, with the evidence of its wait kept in
+/// `evidence`.
+///
+/// # Safety
+/// As for [`platform_wallet_create_or_update_dashpay_profile_with_addresses_with_signer`].
+#[allow(clippy::too_many_arguments)]
+unsafe fn write_profile(
+    wallet_handle: Handle,
+    identity_id: *const u8,
+    display_name: *const c_char,
+    public_message: *const c_char,
+    avatar_url: *const c_char,
+    avatar_bytes: *const u8,
+    avatar_bytes_len: usize,
+    core_payment_address: *const PaymentAddressUpdateFFI,
+    platform_payment_address: *const PaymentAddressUpdateFFI,
+    shielded_address: *const PaymentAddressUpdateFFI,
+    do_create: bool,
+    signer_handle: *mut SignerHandle,
+    out_profile: *mut DashPayProfileFFI,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
+    check_ptr!(out_profile);
+    // `DashPayProfileFFI` owns heap C-string pointer fields freed by
+    // `dashpay_profile_ffi_free`; publish the empty sentinel before any
+    // fallible work so an error path never leaves uninitialized stack bytes
+    // in those pointer fields. Matches the read-side helpers in this file.
+    *out_profile = DashPayProfileFFI::empty();
+    check_ptr!(signer_handle);
+
+    let id = unwrap_result_or_return!(read_identifier(identity_id));
+
+    let display_name = unwrap_result_or_return!(decode_opt_c_str(display_name));
+    let public_message = unwrap_result_or_return!(decode_opt_c_str(public_message));
+    let avatar_url = unwrap_result_or_return!(decode_opt_c_str(avatar_url));
+
+    let avatar_bytes_vec: Option<Vec<u8>> = if avatar_bytes.is_null() || avatar_bytes_len == 0 {
+        None
+    } else {
+        Some(std::slice::from_raw_parts(avatar_bytes, avatar_bytes_len).to_vec())
+    };
+
+    let core_payment_address =
+        unwrap_result_or_return!(decode_address_update(core_payment_address));
+    let platform_payment_address =
+        unwrap_result_or_return!(decode_address_update(platform_payment_address));
+    let shielded_address = unwrap_result_or_return!(decode_address_update(shielded_address));
+
+    let signer_addr = signer_handle as usize;
+
+    let option = PLATFORM_WALLET_STORAGE.with_item(wallet_handle, move |wallet| {
+        let wallet = wallet.clone();
+        let input = ProfileUpdate {
+            display_name,
+            public_message,
+            avatar_url,
+            avatar_bytes: avatar_bytes_vec,
+            core_payment_address,
+            platform_payment_address,
+            shielded_address,
+        };
+
+        block_on_worker(async move {
+            let signer: &VTableSigner = &*(signer_addr as *const VTableSigner);
+            wallet
+                .write_dashpay_profile(&id, input, signer, do_create)
+                .await
+        })
+    });
+    let result = unwrap_option_or_return!(option);
+    let profile = keep(evidence, unwrap_result_or_return!(result));
+    // The write went through: a profile that cannot be handed back is
+    // the wallet's handback failure, never a partial profile.
+    *out_profile = unwrap_result_or_return!(paid_output(
+        DashPayProfileFFI::from_profile(&profile),
+        PlatformWalletFFIResultCode::ErrorUtf8Conversion,
+        "the profile was written, but cannot be handed back",
+    ));
+    PlatformWalletFFIResult::ok()
 }
 
 #[cfg(test)]

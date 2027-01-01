@@ -1,7 +1,6 @@
 use crate::{Error, Sdk};
 
-use super::broadcast::{BroadcastStateTransition, TypedWaitResult};
-use super::broadcast_request::TransitionSubmission;
+use super::broadcast::TypedWaitResult;
 use super::validation::ensure_valid_state_transition_structure;
 use super::waitable::Waitable;
 use crate::platform::transition::put_settings::PutSettings;
@@ -13,7 +12,6 @@ use dpp::identity::signer::Signer;
 use dpp::identity::IdentityPublicKey;
 use dpp::state_transition::batch_transition::methods::v0::DocumentsBatchTransitionMethodsV0;
 use dpp::state_transition::batch_transition::BatchTransition;
-use dpp::state_transition::proof_result::StateTransitionProofGuarantee;
 use dpp::state_transition::StateTransition;
 use dpp::tokens::token_payment_info::TokenPaymentInfo;
 
@@ -66,20 +64,20 @@ impl<S: Signer<IdentityPublicKey>> UpdatePriceOfDocument<S> for Document {
         signer: &S,
         settings: Option<PutSettings>,
     ) -> Result<StateTransition, Error> {
-        let transition = prepare_price_update_state_transition(
-            self,
-            price,
-            sdk,
-            document_type,
-            identity_public_key,
-            token_payment_info,
-            signer,
-            settings,
-        )
-        .await?;
         // response is empty for a broadcast, result comes from the stream wait for state transition result
-        transition.broadcast(sdk, settings).await?;
-        Ok(transition)
+        sdk.sign_and_broadcast(settings, || {
+            prepare_price_update_state_transition(
+                self,
+                price,
+                sdk,
+                &document_type,
+                identity_public_key.clone(),
+                token_payment_info.clone(),
+                signer,
+                settings,
+            )
+        })
+        .await
     }
 
     async fn update_price_of_document_and_wait_for_response(
@@ -140,32 +138,19 @@ impl<S: Signer<IdentityPublicKey>> UpdatePriceOfDocumentWithWaitResult<S> for Do
         signer: &S,
         settings: Option<PutSettings>,
     ) -> Result<TypedWaitResult<Document>, Error> {
-        let state_transition = prepare_price_update_state_transition(
-            self,
-            price,
-            sdk,
-            document_type,
-            identity_public_key,
-            token_payment_info,
-            signer,
-            settings,
-        )
-        .await?;
-
-        let (submission, broadcast) =
-            TransitionSubmission::submit(&state_transition, sdk, settings).await?;
-        submission
-            .wait_after_broadcast(
+        sdk.sign_and_wait_for_document(settings, || {
+            prepare_price_update_state_transition(
+                self,
+                price,
                 sdk,
+                &document_type,
+                identity_public_key.clone(),
+                token_payment_info.clone(),
+                signer,
                 settings,
-                broadcast,
-                submission.wait_for_document_with_wait_result(
-                    sdk,
-                    settings,
-                    StateTransitionProofGuarantee::AffectedState,
-                ),
             )
-            .await
+        })
+        .await
     }
 }
 
@@ -175,7 +160,7 @@ pub(crate) async fn prepare_price_update_state_transition<S: Signer<IdentityPubl
     document: &Document,
     price: Credits,
     sdk: &Sdk,
-    document_type: DocumentType,
+    document_type: &DocumentType,
     identity_public_key: IdentityPublicKey,
     token_payment_info: Option<TokenPaymentInfo>,
     signer: &S,
@@ -195,7 +180,7 @@ pub(crate) async fn prepare_price_update_state_transition<S: Signer<IdentityPubl
         .unwrap_or_default()
         .batch_owner_id(document_type.as_ref(), document.owner_id(), sdk.version())?;
     let contract_id = document_type.data_contract_id();
-    let (document_type, identity_public_key) = (&document_type, &identity_public_key);
+    let identity_public_key = &identity_public_key;
     sdk.sign_with_identity_contract_nonce(
         signer_id,
         contract_id,
@@ -357,7 +342,7 @@ mod submission_tests {
                 &fixture.document,
                 10,
                 &fixture.sdk,
-                fixture.document_type.clone(),
+                &fixture.document_type,
                 fixture.key.clone(),
                 None,
                 &fixture.signer,
@@ -392,7 +377,7 @@ mod submission_tests {
             &fixture.document,
             10,
             &fixture.sdk,
-            fixture.document_type.clone(),
+            &fixture.document_type,
             fixture.key.clone(),
             None,
             &fixture.signer,

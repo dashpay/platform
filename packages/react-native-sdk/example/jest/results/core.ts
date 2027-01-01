@@ -4,6 +4,8 @@
  * list, a review). Every call not listed in any `results/*.ts` resolves
  * `null`.
  */
+import { written } from './evidence';
+
 export const RESULTS: Readonly<Record<string, unknown>> = {
   openManager: 'manager-1',
   loadWallets: [],
@@ -15,5 +17,17 @@ export const RESULTS: Readonly<Record<string, unknown>> = {
     recipient: { identityId: 'cd'.repeat(32), address: 'ef'.repeat(43) },
     change: { kind: 'new' },
     unresolved: false,
+  },
+  // The shielded writes' twins: the evidence alone, or the balance beside it.
+  sendShieldedTipWithWaitResult: written('shielded_transfer'),
+  shieldedTransferWithWaitResult: written('shielded_transfer'),
+  shieldFromIdentityWithWaitResult: { value: '99000', evidence: written('shield_from_identity') },
+  sendContactRequestWithWaitResult: {
+    value: { outcome: 'sent', missingShieldedAddress: null },
+    evidence: written('dashpay_contact_request'),
+  },
+  sendPrivateContactRequestWithWaitResult: {
+    value: { outcome: 'sent', missingShieldedAddress: null },
+    evidence: written('dashpay_private_contact_request'),
   },
 };

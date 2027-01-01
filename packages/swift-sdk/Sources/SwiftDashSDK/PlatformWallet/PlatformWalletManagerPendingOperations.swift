@@ -68,6 +68,23 @@ public enum PendingOperationKind: Sendable, Equatable {
     case identityTopUpFromAddresses(identityId: Data)
     /// A withdrawal of an identity's credits to a Core address.
     case identityCreditWithdrawal(identityId: Data)
+    /// A transfer of the credits of the identity `identityId` to the
+    /// identity `recipientId`.
+    case identityCreditTransfer(identityId: Data, recipientId: Data)
+    /// A transfer of the credits of the identity `identityId` to Platform
+    /// addresses.
+    case identityCreditTransferToAddresses(identityId: Data)
+    /// A transfer from Platform addresses of the wallet to other Platform
+    /// addresses.
+    case platformAddressTransfer
+    /// A withdrawal from Platform addresses of the wallet to Core.
+    case platformAddressWithdrawal
+    /// A shield from Platform addresses of the wallet into the shielded pool,
+    /// for this wallet or for someone else.
+    case shieldFromAddresses
+    /// A shield of the credits of the identity `identityId` into the shielded
+    /// pool, for this wallet or for someone else.
+    case shieldFromIdentity(identityId: Data)
     /// A kind this build does not know, stored under `tag`.
     case unknown(tag: UInt16)
 }
@@ -119,6 +136,22 @@ extension PendingOperation {
                 identityId: withUnsafeBytes(of: ffi.identity_id) { Data($0) })
         case PENDING_OPERATION_KIND_FFI_IDENTITY_CREDIT_WITHDRAWAL:
             kind = .identityCreditWithdrawal(
+                identityId: withUnsafeBytes(of: ffi.identity_id) { Data($0) })
+        case PENDING_OPERATION_KIND_FFI_IDENTITY_CREDIT_TRANSFER:
+            kind = .identityCreditTransfer(
+                identityId: withUnsafeBytes(of: ffi.identity_id) { Data($0) },
+                recipientId: withUnsafeBytes(of: ffi.counterparty_id) { Data($0) })
+        case PENDING_OPERATION_KIND_FFI_IDENTITY_CREDIT_TRANSFER_TO_ADDRESSES:
+            kind = .identityCreditTransferToAddresses(
+                identityId: withUnsafeBytes(of: ffi.identity_id) { Data($0) })
+        case PENDING_OPERATION_KIND_FFI_ADDRESS_FUNDS_TRANSFER:
+            kind = .platformAddressTransfer
+        case PENDING_OPERATION_KIND_FFI_ADDRESS_CREDIT_WITHDRAWAL:
+            kind = .platformAddressWithdrawal
+        case PENDING_OPERATION_KIND_FFI_SHIELD_FROM_ADDRESSES:
+            kind = .shieldFromAddresses
+        case PENDING_OPERATION_KIND_FFI_SHIELD_FROM_IDENTITY:
+            kind = .shieldFromIdentity(
                 identityId: withUnsafeBytes(of: ffi.identity_id) { Data($0) })
         case PENDING_OPERATION_KIND_FFI_UNKNOWN:
             kind = .unknown(tag: ffi.kind_tag)
@@ -259,6 +292,11 @@ extension PlatformWalletManager {
     /// `acknowledgingPossibleExecution: true` only once they accepted it;
     /// Rust refuses the call without it, and refuses an operation whose
     /// `canAbandon` is not set (`PlatformWalletError.pendingOperationNotAbandoned`).
+    ///
+    /// The activity row of a shield reads as unknown once this returns. If the
+    /// wallet cannot write that now (it stays busy for a second, or its
+    /// shielded keys are not bound), the call is refused with the same error
+    /// and the operation stays open, to be given up on again.
     public func abandonPendingOperation(
         walletId: Data,
         operationId: Data,

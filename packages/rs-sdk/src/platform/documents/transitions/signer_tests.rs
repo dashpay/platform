@@ -185,7 +185,7 @@ async fn should_reserve_the_signers_nonce_for_each_action_on_anothers_document()
             prepare_document_state_transition(
                 &document,
                 &sdk,
-                document_type.clone(),
+                &document_type,
                 None,
                 key.clone(),
                 None,
@@ -200,7 +200,7 @@ async fn should_reserve_the_signers_nonce_for_each_action_on_anothers_document()
                 &document,
                 RECIPIENT,
                 &sdk,
-                document_type.clone(),
+                &document_type,
                 key.clone(),
                 None,
                 &signer,
@@ -214,7 +214,7 @@ async fn should_reserve_the_signers_nonce_for_each_action_on_anothers_document()
                 &document,
                 100,
                 &sdk,
-                document_type.clone(),
+                &document_type,
                 key.clone(),
                 None,
                 &signer,
@@ -277,7 +277,7 @@ async fn should_refuse_a_create_naming_another_signer_before_reserving_a_nonce()
             prepare_document_state_transition(
                 &document,
                 &sdk,
-                document_type.clone(),
+                &document_type,
                 Some(entropy),
                 key.clone(),
                 None,
@@ -519,7 +519,7 @@ async fn should_keep_the_settings_signer_when_a_fee_agreement_is_added() {
         assert_eq!(batch.owner_id(), EDITOR, "{built}");
         let carried = batch.first_transition().and_then(|first| match first {
             BatchedTransitionRef::Document(document) => document.base().action_fee_agreement(),
-            BatchedTransitionRef::Token(_) => None,
+            BatchedTransitionRef::Token(_) | BatchedTransitionRef::Share(_) => None,
         });
         assert_eq!(carried, Some(agreement), "{built} carries the agreement");
     }
@@ -601,7 +601,7 @@ async fn should_refuse_another_signer_on_an_owner_only_type_before_reserving_a_n
             prepare_document_state_transition(
                 &document,
                 &sdk,
-                document_type.clone(),
+                &document_type,
                 None,
                 key.clone(),
                 None,
@@ -616,7 +616,7 @@ async fn should_refuse_another_signer_on_an_owner_only_type_before_reserving_a_n
                 &document,
                 RECIPIENT,
                 &sdk,
-                document_type.clone(),
+                &document_type,
                 key.clone(),
                 None,
                 &signer,
@@ -630,7 +630,7 @@ async fn should_refuse_another_signer_on_an_owner_only_type_before_reserving_a_n
                 &document,
                 100,
                 &sdk,
-                document_type.clone(),
+                &document_type,
                 key.clone(),
                 None,
                 &signer,

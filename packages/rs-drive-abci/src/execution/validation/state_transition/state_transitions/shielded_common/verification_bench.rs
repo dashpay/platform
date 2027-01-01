@@ -127,8 +127,7 @@ fn prove_transfer(n: usize, seed: u64) -> Transfer {
     let builder = spending_bundle(&fvk, n, seed, fee);
     let (unsigned, _) = builder.build::<i64>(&mut rng).unwrap().unwrap();
     let sighash = compute_platform_sighash(&unsigned.commitment().into(), &[]);
-    let signed: Signed = unsigned
-        .create_proof(get_proving_key(), &mut rng)
+    let signed: Signed = orchard_prover::create_proof(unsigned, get_proving_key(), &mut rng)
         .unwrap()
         .apply_signatures(rng, sighash, &[ask])
         .unwrap();

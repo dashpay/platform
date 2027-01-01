@@ -10,7 +10,9 @@ use crate::{sdk::WasmSdk, WasmSdkError};
 use dash_sdk::dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dash_sdk::dpp::identity::IdentityPublicKey;
 use dash_sdk::dpp::prelude::{DataContract, Identifier};
-use dash_sdk::dpp::state_transition::batch_transition::batched_transition::TokenTransition;
+use dash_sdk::dpp::state_transition::batch_transition::batched_transition::{
+    ShareTransition, TokenTransition,
+};
 use dash_sdk::dpp::state_transition::batch_transition::methods::StateTransitionCreationOptions;
 use dash_sdk::dpp::tokens::token_payment_info::TokenPaymentInfo;
 use dash_sdk::platform::transition::batch::{
@@ -25,6 +27,7 @@ use std::collections::{btree_map::Entry, BTreeMap};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::spawn_local;
 use wasm_dpp2::state_transitions::batch::action_fee_agreement::DocumentActionFeeAgreementWasm;
+use wasm_dpp2::state_transitions::batch::share_transition::ShareTransitionWasm;
 use wasm_dpp2::state_transitions::batch::token_payment_info::TokenPaymentInfoWasm;
 use wasm_dpp2::state_transitions::batch::token_transition::TokenTransitionWasm;
 use wasm_dpp2::utils::{
@@ -45,9 +48,15 @@ export interface BatchDocumentOptions {
     signerIdentityId?: IdentifierLike;
 }
 
-/** A token transition with nonce 0 requests automatic nonce assignment. */
+/**
+ * A token transition and a fee share transition with nonce 0 request automatic nonce
+ * assignment. A batch carrying a fee share transition (protocol version 16) takes a CRITICAL
+ * key, and its result is the final state of the keys every item names, not evidence that an
+ * item executed.
+ */
 export type BatchItem =
     | { type: 'token'; transition: TokenTransition }
+    | { type: 'share'; transition: ShareTransition }
     | (BatchDocumentOptions & (
         | { type: 'documentCreate'; contestFund?: bigint }
         | { type: 'documentReplace' | 'documentDelete' | 'documentErase' }
@@ -81,6 +90,7 @@ struct DocumentInput {
 enum ItemInput {
     Document(Box<DocumentInput>),
     Token(Box<TokenTransition>),
+    Share(Box<ShareTransition>),
 }
 
 impl ItemInput {
@@ -89,6 +99,11 @@ impl ItemInput {
         if kind == "token" {
             return Ok(Self::Token(Box::new(
                 try_from_options::<TokenTransitionWasm>(item, "transition")?.into(),
+            )));
+        }
+        if kind == "share" {
+            return Ok(Self::Share(Box::new(
+                try_from_options::<ShareTransitionWasm>(item, "transition")?.into(),
             )));
         }
         let document = DocumentWasm::try_from_options(item, "document")?;
@@ -150,6 +165,7 @@ impl ItemInput {
     ) -> Result<BatchItem<'_>, BatchErrorWasm> {
         match self {
             Self::Token(token) => Ok(BatchItem::Token(*token)),
+            Self::Share(share) => Ok(BatchItem::Share(*share)),
             Self::Document(doc) => {
                 let id: Identifier = doc.document.data_contract_id().into();
                 let contract = contracts.get(&id).ok_or_else(|| {
@@ -259,7 +275,9 @@ impl BatchIntentWasm {
 
 #[wasm_bindgen(js_class = BatchIntent)]
 impl BatchIntentWasm {
-    /// A copy for inspection. Changes to it cannot alter the retained submission.
+    /// A copy for inspection. Changes to it cannot alter the retained submission. From protocol
+    /// version 16 its signature travels beside it, and it does not give the id the network knows
+    /// the batch by: `id()` of the last of `attempts()` does.
     #[wasm_bindgen(getter)]
     pub fn transition(&self) -> StateTransitionWasm {
         self.transition.clone()
@@ -285,7 +303,8 @@ impl BatchIntentWasm {
         rx.await.map_err(|_| closed())?
     }
 
-    /// Copies of the signed pairs retained by Rust, in signing order.
+    /// Copies of the signed pairs retained by Rust, in signing order. The last one is the one
+    /// `submit` sends, and its `id()` is the id the network knows the batch by.
     pub async fn attempts(&self) -> Result<Vec<RawStateTransitionWasm>, BatchErrorWasm> {
         self.request(Command::Attempts).await
     }
@@ -346,7 +365,10 @@ impl WasmSdk {
                 return;
             };
             if ready
-                .send(Ok(StateTransitionWasm::from(attempt.transition().clone())))
+                .send(Ok(StateTransitionWasm::in_form(
+                    attempt.transition().clone(),
+                    attempt.raw().form(),
+                )))
                 .is_err()
             {
                 return;

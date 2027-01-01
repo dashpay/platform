@@ -78,6 +78,8 @@ pub fn visible_output_cmxs(
 pub(super) struct VisibleOutput {
     pub(super) cmx: [u8; 32],
     pub(super) sent_to: Option<PaymentAddress>,
+    /// The credits the output carries.
+    pub(super) value: u64,
 }
 
 pub(super) fn visible_outputs(
@@ -96,6 +98,7 @@ pub(super) fn visible_outputs(
             outputs.push(VisibleOutput {
                 cmx: ExtractedNoteCommitment::from(note.commitment()).to_bytes(),
                 sent_to: None,
+                value: note.value().inner(),
             });
             continue;
         }
@@ -105,6 +108,7 @@ pub(super) fn visible_outputs(
             outputs.push(VisibleOutput {
                 cmx: ExtractedNoteCommitment::from(note.commitment()).to_bytes(),
                 sent_to: Some(recipient),
+                value: note.value().inner(),
             });
         }
     }
@@ -130,7 +134,7 @@ pub(super) struct PaidShieldRecord<'a> {
 /// records a [`ShieldedActivityKind::Sent`] going out to that address. Its pool balance never
 /// holds the note, so recording it as coming in would show money the account does not have. The
 /// same rule records a shield from Platform addresses or from an identity to another party
-/// ([`super::operations::shield_to`]), and a restore's scan derives the same row from the
+/// ([`super::operations::ShieldOutput`]), and a restore's scan derives the same row from the
 /// recovered output. `None` when no account sees any output.
 pub(super) fn classify_paid_shield<'a>(
     accounts: &'a BTreeMap<u32, AccountViewingKeys>,

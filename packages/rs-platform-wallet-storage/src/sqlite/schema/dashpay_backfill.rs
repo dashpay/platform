@@ -63,7 +63,16 @@ pub fn apply(
             i64::from(entry.covered_from),
         ])?;
     }
-    let extent = (marked > 0).then(|| (i64::from(record.floor), i64::from(record.rewound_from)));
+    if marked == 0 {
+        // Only clears: a wallet removed and added again has no rows yet.
+        tx.prepare_cached(
+            "UPDATE core_sync_state \
+             SET dashpay_backfill_floor = NULL, dashpay_backfill_rewound_from = NULL \
+             WHERE wallet_id = ?1",
+        )?
+        .execute(params![wallet_id.as_slice()])?;
+        return Ok(());
+    }
     tx.prepare_cached(
         "INSERT INTO core_sync_state \
             (wallet_id, dashpay_backfill_floor, dashpay_backfill_rewound_from) \
@@ -74,8 +83,8 @@ pub fn apply(
     )?
     .execute(params![
         wallet_id.as_slice(),
-        extent.map(|(floor, _)| floor),
-        extent.map(|(_, rewound_from)| rewound_from),
+        i64::from(record.floor),
+        i64::from(record.rewound_from),
     ])?;
     Ok(())
 }

@@ -1,6 +1,7 @@
 use crate::drive::votes::storage_form::contested_document_resource_storage_form::ContestedDocumentResourceVoteStorageForm;
 use crate::drive::votes::tree_path_storage_form::TreePathStorageForm;
 use crate::error::drive::DriveError;
+use crate::error::proof::ProofError;
 use crate::error::Error;
 use crate::query::contested_resource_votes_given_by_identity_query::ContestedResourceVotesGivenByIdentityQuery;
 use crate::query::ContractLookupFn;
@@ -10,6 +11,7 @@ use dpp::identifier::Identifier;
 use dpp::voting::votes::resource_vote::ResourceVote;
 use grovedb::GroveDb;
 use platform_version::version::PlatformVersion;
+use std::collections::{BTreeMap, BTreeSet};
 
 impl ContestedResourceVotesGivenByIdentityQuery {
     #[inline(always)]
@@ -26,7 +28,7 @@ impl ContestedResourceVotesGivenByIdentityQuery {
         let (root_hash, proved_key_values) =
             GroveDb::verify_query(proof, &path_query, &platform_version.drive.grove_version)?;
 
-        let voters = proved_key_values
+        let votes = proved_key_values
             .into_iter()
             .filter_map(|(path, key, element)| element.map(|element| (path, key, element)))
             .map(|(path, key, element)| {
@@ -38,20 +40,55 @@ impl ContestedResourceVotesGivenByIdentityQuery {
                 let vote_id = Identifier::from_vec(key)?;
                 let vote_storage_form =
                     ContestedDocumentResourceVoteStorageForm::try_from_tree_path(absolute_path)?;
-                let data_contract = contract_lookup_fn(&vote_storage_form.contract_id)?.ok_or(
-                    Error::Drive(DriveError::DataContractNotFound(format!(
-                        "data contract with id {} not found when verifying vote {}",
-                        vote_storage_form.contract_id, vote_id
-                    ))),
-                )?;
-                let resource_vote =
-                    vote_storage_form.resolve_with_contract(&data_contract, platform_version)?;
-                // The count is read from the vote reference the proof already carries, and
-                // only clients verify proofs: no protocol version's consensus sees this value.
                 Ok((
                     vote_id,
-                    (resource_vote, reference_storage_form.identity_vote_times),
+                    vote_storage_form,
+                    reference_storage_form.identity_vote_times,
                 ))
+            })
+            .collect::<Result<Vec<_>, Error>>()?;
+
+        // Only clients verify proofs, so no protocol version's consensus sees how contracts the
+        // lookup does not hold are reported: all of them at once, with the root. The proof
+        // names them here, not the request, so the caller authenticates the root before it
+        // takes them for a gap of its own.
+        let mut contracts = BTreeMap::new();
+        let mut not_held = BTreeSet::new();
+        for (_, vote_storage_form, _) in &votes {
+            let contract_id = vote_storage_form.contract_id;
+            if contracts.contains_key(&contract_id) || not_held.contains(&contract_id) {
+                continue;
+            }
+            match contract_lookup_fn(&contract_id)? {
+                Some(contract) => {
+                    contracts.insert(contract_id, contract);
+                }
+                None => {
+                    not_held.insert(contract_id);
+                }
+            }
+        }
+        if !not_held.is_empty() {
+            return Err(Error::Proof(ProofError::DataContractsNotHeld {
+                root_hash,
+                contract_ids: not_held.into_iter().collect(),
+            }));
+        }
+
+        let voters = votes
+            .into_iter()
+            .map(|(vote_id, vote_storage_form, vote_count)| {
+                let contract =
+                    contracts
+                        .get(&vote_storage_form.contract_id)
+                        .ok_or(Error::Drive(DriveError::CorruptedCodeExecution(
+                            "the contract of every vote was looked up above",
+                        )))?;
+                let resource_vote =
+                    vote_storage_form.resolve_with_contract(contract, platform_version)?;
+                // The count is read from the vote reference the proof already carries, and
+                // only clients verify proofs: no protocol version's consensus sees this value.
+                Ok((vote_id, (resource_vote, vote_count)))
             })
             .collect::<Result<I, Error>>()?;
 
@@ -69,6 +106,7 @@ mod tests {
     use crate::util::test_helpers::setup::setup_drive_with_initial_state_structure;
     use crate::util::test_helpers::{add_dpns_name_contenders, dpns_name_contender_id};
     use dpp::block::block_info::BlockInfo;
+    use dpp::data_contract::accessors::v0::DataContractV0Getters;
     use dpp::prelude::DataContract;
     use dpp::tests::fixtures::get_dpns_data_contract_fixture;
     use dpp::version::PlatformVersion;
@@ -237,6 +275,48 @@ mod tests {
             .expect("expected proof verification to succeed");
 
         assert!(votes.is_empty());
+    }
+
+    /// Votes whose contract the lookup does not hold are reported with that contract, once, and
+    /// the root the proof reconstructs, which a caller checks against the block's signature.
+    #[test]
+    fn should_report_the_contracts_of_votes_the_lookup_does_not_hold() {
+        let platform_version = PlatformVersion::latest();
+        let (drive, dpns_contract, vote_poll) =
+            setup_drive_with_dpns_name_contest(platform_version);
+        let other_poll = add_dpns_name_contenders(
+            &drive,
+            &dpns_contract,
+            "cooldog",
+            2..4,
+            |_| 1,
+            &BlockInfo::default(),
+            platform_version,
+        );
+        for poll in [&vote_poll, &other_poll] {
+            vote(&drive, poll, ResourceVoteChoice::Abstain, platform_version);
+        }
+        let (proof, _) = query()
+            .execute_with_proof(&drive, None, None, platform_version)
+            .expect("expected to execute query with proof");
+        let expected_root = drive
+            .grove
+            .root_hash(None, &platform_version.drive.grove_version)
+            .unwrap()
+            .expect("expected the root hash");
+
+        let error = query()
+            .verify_identity_votes_given_proof::<Vec<_>>(&proof, &|_| Ok(None), platform_version)
+            .expect_err("the votes cannot be read without their contract");
+
+        assert!(
+            matches!(
+                &error,
+                Error::Proof(ProofError::DataContractsNotHeld { root_hash, contract_ids })
+                    if *root_hash == expected_root && *contract_ids == [dpns_contract.id()]
+            ),
+            "{error:?}"
+        );
     }
 
     /// A poll the identity has not voted on has no entry; a first vote is counted as 1 and

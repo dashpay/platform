@@ -1,4 +1,5 @@
 mod v0;
+mod v1;
 
 use crate::fee::Credits;
 use crate::shielded::{
@@ -14,6 +15,7 @@ use v0::compute_shielded_identity_top_up_fee_v0;
 use v0::compute_shielded_unshield_fee_v0;
 use v0::compute_shielded_verification_fee_v0;
 use v0::compute_shielded_withdrawal_fee_v0;
+use v1::compute_shielded_withdrawal_fee_v1;
 
 /// Computes the minimum **flat** fee (in credits) for a pool-paid / asset-lock shielded
 /// transition.
@@ -26,7 +28,8 @@ use v0::compute_shielded_withdrawal_fee_v0;
 /// exactly this base (ShieldFromAssetLock adds the asset-lock base cost on the asset-lock side); the
 /// other two pool-paid transitions add one flat per-transition storage component on top of this
 /// base — Unshield via [`compute_shielded_unshield_fee`] (the `AddBalanceToAddress` output write)
-/// and ShieldedWithdrawal via [`compute_shielded_withdrawal_fee`] (the Core withdrawal document).
+/// and ShieldedWithdrawal via [`compute_shielded_withdrawal_fee`] (the Core withdrawal document),
+/// which from protocol version 16 also adds the charge for the quorum's threshold signature.
 /// For each transition, its SDK builder, its transformer (for the fee actually carved from the
 /// pool), and the consensus gate `validate_minimum_shielded_fee` all call the SAME one of these
 /// functions, so the carved fee and the validation threshold can never drift.
@@ -54,7 +57,11 @@ pub fn compute_minimum_shielded_fee(
 }
 
 /// Computes the **ShieldedWithdrawal** fee (in credits): [`compute_minimum_shielded_fee`] PLUS the
-/// flat storage cost of the Core withdrawal document a `ShieldedWithdrawal` inserts.
+/// flat storage cost of the Core withdrawal document a `ShieldedWithdrawal` inserts and, from
+/// protocol version 16, PLUS the charge for the threshold signature the validator quorum makes
+/// on the withdrawal's asset unlock transaction
+/// (`fee_version.processing.perform_network_threshold_signing`, the number an identity
+/// withdrawal and an address withdrawal pay for the same signature).
 ///
 /// A `ShieldedWithdrawal` additionally writes a Core withdrawal document into the withdrawals
 /// contract (the document plus its index entries — `AddWithdrawalDocument`), a real,
@@ -69,8 +76,15 @@ pub fn compute_minimum_shielded_fee(
 /// using [`compute_minimum_shielded_fee`], Unshield uses [`compute_shielded_unshield_fee`], and the
 /// entry transitions use [`compute_minimum_shielded_fee`] / [`compute_shielded_verification_fee`].
 ///
-/// Dispatches on the SAME version key (`dpp.methods.compute_minimum_shielded_fee`) as
-/// [`compute_minimum_shielded_fee`] so the two formulas evolve together across protocol versions.
+/// Dispatches on its own version key, `dpp.methods.compute_shielded_withdrawal_fee`: the
+/// withdrawal is the one shielded transition that queues an asset unlock transaction for the
+/// quorum to sign, so its formula gained a term the others did not. Each generation builds on
+/// the base formula of [`compute_minimum_shielded_fee`], so a change of the base still needs a
+/// generation here that follows it.
+///
+/// The key was `dpp.methods.compute_minimum_shielded_fee` before. Reading the new one is inert
+/// for protocol versions 1 to 15: both keys are 0 in every table those versions select, so
+/// they run version 0 as before.
 ///
 /// # Parameters
 /// - `num_actions` — number of Orchard actions in the bundle
@@ -79,11 +93,12 @@ pub fn compute_shielded_withdrawal_fee(
     num_actions: usize,
     platform_version: &PlatformVersion,
 ) -> Result<Credits, ProtocolError> {
-    match platform_version.dpp.methods.compute_minimum_shielded_fee {
+    match platform_version.dpp.methods.compute_shielded_withdrawal_fee {
         0 => compute_shielded_withdrawal_fee_v0(num_actions, platform_version),
+        1 => compute_shielded_withdrawal_fee_v1(num_actions, platform_version),
         version => Err(ProtocolError::UnknownVersionMismatch {
             method: "compute_shielded_withdrawal_fee".to_string(),
-            known_versions: vec![0],
+            known_versions: vec![0, 1],
             received: version,
         }),
     }
@@ -378,6 +393,33 @@ pub fn compute_private_document_create_targets_fee(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A shielded withdrawal pays for the quorum's threshold signature from protocol version
+    /// 16, the number an identity withdrawal pays. Protocol version 15 keeps its fee.
+    #[test]
+    fn should_add_the_threshold_signing_charge_to_a_shielded_withdrawal_from_protocol_version_16() {
+        let before = PlatformVersion::get(15).expect("protocol version 15");
+        let latest = PlatformVersion::latest();
+        let signing = latest
+            .fee_version
+            .processing
+            .perform_network_threshold_signing;
+        assert_eq!(signing, 100_000_000);
+
+        assert_eq!(
+            compute_shielded_withdrawal_fee(2, before).expect("fee at 15"),
+            226_480_000
+        );
+        assert_eq!(
+            compute_shielded_withdrawal_fee(2, latest).expect("fee at latest"),
+            226_480_000 + signing
+        );
+        // No other formula of the family moved.
+        assert_eq!(
+            compute_minimum_shielded_fee(2, latest).expect("base fee at latest"),
+            compute_minimum_shielded_fee(2, before).expect("base fee at 15")
+        );
+    }
 
     /// One bundle pays its base fee once, and each target's entries pay what they pay alone:
     /// one target costs what version 0 costs, and two targets cost two transitions less one

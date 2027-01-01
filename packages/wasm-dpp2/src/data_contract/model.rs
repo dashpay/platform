@@ -273,8 +273,8 @@ export interface DataContractConfig {
     roles?: Record<string, ContractRole>;
     /**
      * The contract's fee shares (config version 3): who the owner's part of its action fees
-     * belongs to. Absent when the contract declares none. No protocol version takes a
-     * contract declaring them yet: a create or update carrying them is refused as not active.
+     * belongs to. Absent when the contract declares none. From protocol version 16: before
+     * it a create or update carrying them is refused as not active.
      */
     feeShares?: ContractFeeShares;
 }
@@ -349,7 +349,8 @@ export type FeeShareReleaseRule = {
 
 /**
  * A block time in milliseconds: a `bigint` in `DataContract.config`, and in JSON a number, or
- * a decimal string past `Number.MAX_SAFE_INTEGER`.
+ * a decimal string past `Number.MAX_SAFE_INTEGER`. The network refuses one before 9 September
+ * 2001 or after 20 November 2286, which a time in seconds or microseconds would be.
  */
 export type FeeShareTime = number | bigint | string;
 

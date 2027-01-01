@@ -154,6 +154,21 @@ class PlatformStub(object):
                 request_serializer=platform__pb2.GetContractFeePotsRequest.SerializeToString,
                 response_deserializer=platform__pb2.GetContractFeePotsResponse.FromString,
                 )
+        self.getContractFeeShareHolding = channel.unary_unary(
+                '/org.dash.platform.dapi.v0.Platform/getContractFeeShareHolding',
+                request_serializer=platform__pb2.GetContractFeeShareHoldingRequest.SerializeToString,
+                response_deserializer=platform__pb2.GetContractFeeShareHoldingResponse.FromString,
+                )
+        self.getContractFeeShareHolders = channel.unary_unary(
+                '/org.dash.platform.dapi.v0.Platform/getContractFeeShareHolders',
+                request_serializer=platform__pb2.GetContractFeeShareHoldersRequest.SerializeToString,
+                response_deserializer=platform__pb2.GetContractFeeShareHoldersResponse.FromString,
+                )
+        self.getContractFeeShareOffers = channel.unary_unary(
+                '/org.dash.platform.dapi.v0.Platform/getContractFeeShareOffers',
+                request_serializer=platform__pb2.GetContractFeeShareOffersRequest.SerializeToString,
+                response_deserializer=platform__pb2.GetContractFeeShareOffersResponse.FromString,
+                )
         self.getDocumentHistory = channel.unary_unary(
                 '/org.dash.platform.dapi.v0.Platform/getDocumentHistory',
                 request_serializer=platform__pb2.GetDocumentHistoryRequest.SerializeToString,
@@ -604,6 +619,31 @@ class PlatformServicer(object):
 
     def getContractFeePots(self, request, context):
         """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def getContractFeeShareHolding(self, request, context):
+        """What one identity holds of a contract's fee shares, with the owner fee pot
+        and what was paid out of it, which say what the holding is owed (protocol
+        version 16 and later)
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def getContractFeeShareHolders(self, request, context):
+        """One page of the identities that hold a contract's fee shares (protocol
+        version 16 and later)
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def getContractFeeShareOffers(self, request, context):
+        """One page of the open offers of a contract's fee shares for sale, in seller
+        id order (protocol version 16 and later)
+        """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
@@ -1115,6 +1155,21 @@ def add_PlatformServicer_to_server(servicer, server):
                     servicer.getContractFeePots,
                     request_deserializer=platform__pb2.GetContractFeePotsRequest.FromString,
                     response_serializer=platform__pb2.GetContractFeePotsResponse.SerializeToString,
+            ),
+            'getContractFeeShareHolding': grpc.unary_unary_rpc_method_handler(
+                    servicer.getContractFeeShareHolding,
+                    request_deserializer=platform__pb2.GetContractFeeShareHoldingRequest.FromString,
+                    response_serializer=platform__pb2.GetContractFeeShareHoldingResponse.SerializeToString,
+            ),
+            'getContractFeeShareHolders': grpc.unary_unary_rpc_method_handler(
+                    servicer.getContractFeeShareHolders,
+                    request_deserializer=platform__pb2.GetContractFeeShareHoldersRequest.FromString,
+                    response_serializer=platform__pb2.GetContractFeeShareHoldersResponse.SerializeToString,
+            ),
+            'getContractFeeShareOffers': grpc.unary_unary_rpc_method_handler(
+                    servicer.getContractFeeShareOffers,
+                    request_deserializer=platform__pb2.GetContractFeeShareOffersRequest.FromString,
+                    response_serializer=platform__pb2.GetContractFeeShareOffersResponse.SerializeToString,
             ),
             'getDocumentHistory': grpc.unary_unary_rpc_method_handler(
                     servicer.getDocumentHistory,
@@ -1879,6 +1934,57 @@ class Platform(object):
         return grpc.experimental.unary_unary(request, target, '/org.dash.platform.dapi.v0.Platform/getContractFeePots',
             platform__pb2.GetContractFeePotsRequest.SerializeToString,
             platform__pb2.GetContractFeePotsResponse.FromString,
+            options, channel_credentials,
+            insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
+
+    @staticmethod
+    def getContractFeeShareHolding(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(request, target, '/org.dash.platform.dapi.v0.Platform/getContractFeeShareHolding',
+            platform__pb2.GetContractFeeShareHoldingRequest.SerializeToString,
+            platform__pb2.GetContractFeeShareHoldingResponse.FromString,
+            options, channel_credentials,
+            insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
+
+    @staticmethod
+    def getContractFeeShareHolders(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(request, target, '/org.dash.platform.dapi.v0.Platform/getContractFeeShareHolders',
+            platform__pb2.GetContractFeeShareHoldersRequest.SerializeToString,
+            platform__pb2.GetContractFeeShareHoldersResponse.FromString,
+            options, channel_credentials,
+            insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
+
+    @staticmethod
+    def getContractFeeShareOffers(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(request, target, '/org.dash.platform.dapi.v0.Platform/getContractFeeShareOffers',
+            platform__pb2.GetContractFeeShareOffersRequest.SerializeToString,
+            platform__pb2.GetContractFeeShareOffersResponse.FromString,
             options, channel_credentials,
             insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
 

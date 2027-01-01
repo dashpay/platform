@@ -126,8 +126,7 @@ impl BatchTransitionWasm {
     ) -> WasmDppResult<()> {
         let transitions = convert_array_to_vec_batched(batched_transitions)?;
 
-        self.0.set_transitions(transitions);
-        Ok(())
+        self.0.set_transitions(transitions).map_err(Into::into)
     }
 
     #[wasm_bindgen(getter = "signature")]
@@ -184,7 +183,7 @@ impl BatchTransitionWasm {
     #[wasm_bindgen(js_name = "setIdentityContractNonce")]
     pub fn set_identity_contract_nonce(&mut self, nonce: &js_sys::BigInt) -> WasmDppResult<()> {
         self.0
-            .set_identity_contract_nonce(try_to_u64(nonce, "identityContractNonce")?);
+            .try_set_identity_contract_nonce(try_to_u64(nonce, "identityContractNonce")?)?;
         Ok(())
     }
 

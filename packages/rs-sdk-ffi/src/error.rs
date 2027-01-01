@@ -1,6 +1,6 @@
 //! Error handling for FFI layer
 
-use crate::{consensus_error_detail_c_string, receipt_to_json};
+use crate::{consensus_error_detail_c_string, receipt_to_json, refusal_state_around_block_to_json};
 use dash_sdk::dapi_client::transport::TransportError;
 use dash_sdk::dapi_client::DapiClientError;
 use dash_sdk::dapi_grpc::tonic::Code;
@@ -134,6 +134,22 @@ pub struct DashSDKError {
     /// Owned by this error and freed by dash_sdk_error_free or dash_sdk_result_free.
     /// Never free it separately. Copies borrow it until the original is freed.
     refusal_receipt: *mut c_char,
+    /// The verified state of the refused transition's keys around the block that refused it,
+    /// as the JSON object `{"before": {...}, "after": {...}}`, or null. `before` is what those
+    /// keys held at the block before `refusal_receipt`'s block and `after` what they held at
+    /// that block, each in a verified shape of the batch result's `state_before_block` (tag 2
+    /// to 5, or `other`) with its own block's `owner_balance` and `metadata`. The SDK verified
+    /// it beside the receipt (`dash_sdk::Error::refusal_state_around_block`); this layer only
+    /// writes it out. It is never set without `refusal_receipt`.
+    ///
+    /// The pair shows what the block changed in those keys, the other transitions of that
+    /// block included; the cost of the refusal alone is the receipt's `gas_used`. Null when
+    /// the node sent no pair, which is an ordinary answer. Like the receipt, it settles
+    /// nothing: with `code` `StateTransitionResultUnconfirmed` the submission is still
+    /// unconfirmed. Owned by this error and freed by dash_sdk_error_free or
+    /// dash_sdk_result_free. Never free it separately. Copies borrow it until the original is
+    /// freed.
+    refusal_state_around_block: *mut c_char,
 }
 
 /// Internal error type for FFI operations
@@ -197,6 +213,7 @@ impl DashSDKError {
             consensus_kind: DashSDKConsensusErrorKind::ConsensusErrorKindNone,
             consensus_detail: std::ptr::null_mut(),
             refusal_receipt: std::ptr::null_mut(),
+            refusal_state_around_block: std::ptr::null_mut(),
         }
     }
 
@@ -209,6 +226,7 @@ impl DashSDKError {
             consensus_kind: DashSDKConsensusErrorKind::ConsensusErrorKindNone,
             consensus_detail: std::ptr::null_mut(),
             refusal_receipt: std::ptr::null_mut(),
+            refusal_state_around_block: std::ptr::null_mut(),
         }
     }
 
@@ -249,6 +267,36 @@ impl DashSDKError {
             // JSON text of numbers holds no NUL byte.
             if let Ok(json) = CString::new(receipt_to_json(&Some(*receipt)).to_string()) {
                 self.refusal_receipt = json.into_raw();
+            }
+        }
+        self
+    }
+
+    /// The JSON of the state around the refusal's block, borrowed until the error is freed or
+    /// stamped again.
+    pub fn refusal_state_around_block(&self) -> Option<&CStr> {
+        // SAFETY: only this owner sets the pointer, from CString::into_raw.
+        (!self.refusal_state_around_block.is_null())
+            .then(|| unsafe { CStr::from_ptr(self.refusal_state_around_block) })
+    }
+
+    fn clear_refusal_state_around_block(&mut self) {
+        if !self.refusal_state_around_block.is_null() {
+            // SAFETY: the error owns this allocation exclusively.
+            unsafe { drop(CString::from_raw(self.refusal_state_around_block)) };
+            self.refusal_state_around_block = std::ptr::null_mut();
+        }
+    }
+
+    /// Write out the state around the block of the refusal `error` reports, when the SDK
+    /// verified one beside its receipt (`dash_sdk::Error::refusal_state_around_block`),
+    /// replacing any earlier one. Marshalling only, as [`Self::with_refusal_receipt_of`] is.
+    pub(crate) fn with_refusal_state_around_block_of(mut self, error: &dash_sdk::Error) -> Self {
+        self.clear_refusal_state_around_block();
+        if let Some(state) = error.refusal_state_around_block() {
+            // serde_json escapes any NUL byte a string value holds, so the text holds none.
+            if let Ok(json) = CString::new(refusal_state_around_block_to_json(state).to_string()) {
+                self.refusal_state_around_block = json.into_raw();
             }
         }
         self
@@ -302,13 +350,17 @@ fn consensus_code_of(error: &dash_sdk::Error) -> Option<u32> {
     }
 }
 
-/// Whether the SDK has no context provider, or one set up so that it cannot serve: the host
-/// has to configure the SDK differently, and no node or retry changes that, whatever words
-/// the message holds.
+/// Whether the SDK has no context provider, or one set up so that it cannot serve, or one that
+/// does not hold a data contract an answer is verified with, which the SDK reports once giving
+/// it the contract did not help: the host has to configure the SDK differently, and no node or
+/// retry changes that, whatever words the message holds.
 fn is_context_provider_misconfigured(error: &dash_sdk::Error) -> bool {
     matches!(
         error,
-        dash_sdk::Error::ContextProviderError(dash_sdk::error::ContextProviderError::Config(_))
+        dash_sdk::Error::ContextProviderError(
+            dash_sdk::error::ContextProviderError::Config(_)
+                | dash_sdk::error::ContextProviderError::DataContractsNotHeld { .. }
+        )
     )
 }
 
@@ -365,7 +417,8 @@ impl From<FFIError> for DashSDKError {
         match &err {
             FFIError::SDKError(source) | FFIError::SDKCallFailed { source, .. } => error
                 .with_consensus_error_of(source)
-                .with_refusal_receipt_of(source),
+                .with_refusal_receipt_of(source)
+                .with_refusal_state_around_block_of(source),
             _ => error,
         }
     }
@@ -447,6 +500,13 @@ fn sdk_error_code_and_message(sdk_err: &dash_sdk::Error) -> (DashSDKErrorCode, S
         (DashSDKErrorCode::NetworkError, error_str)
     } else if is_context_provider_misconfigured(sdk_err) {
         (DashSDKErrorCode::InvalidState, error_str)
+    } else if matches!(
+        sdk_err,
+        dash_sdk::Error::Proof(dash_sdk::ProofVerifierError::QuorumKeyUnavailable { .. })
+    ) {
+        // The answer could not be verified for want of a quorum's key. Its message may say
+        // that the quorum was not found, which is no proved absence of what was asked for.
+        (DashSDKErrorCode::InternalError, error_str)
     } else if matches!(sdk_err, dash_sdk::Error::TimeoutReached(_, _))
         || error_str.contains("timeout")
         || error_str.contains("Timeout")
@@ -534,6 +594,7 @@ pub unsafe extern "C" fn dash_sdk_error_free(error: *mut DashSDKError) {
     let mut error = Box::from_raw(error);
     error.clear_consensus_detail();
     error.clear_refusal_receipt();
+    error.clear_refusal_state_around_block();
     if !error.message.is_null() {
         let _ = CString::from_raw(error.message);
     }
@@ -1042,6 +1103,39 @@ mod tests {
         assert_eq!(error.code, DashSDKErrorCode::InvalidState);
     }
 
+    /// A contract the SDK could not give its context provider is for the host to set right,
+    /// not a failure of the network, although the message may hold any word inside an id.
+    #[test]
+    fn should_map_a_contract_the_context_provider_does_not_hold_to_invalid_state() {
+        let not_held = || {
+            dash_sdk::Error::ContextProviderError(
+                dash_sdk::error::ContextProviderError::DataContractsNotHeld {
+                    contract_ids: vec![dash_sdk::platform::Identifier::new([5; 32])],
+                },
+            )
+        };
+        assert_eq!(classify(not_held()), DashSDKErrorCode::InvalidState);
+        let error = DashSDKError::from(FFIError::sdk_call_failed("Failed to fetch", not_held()));
+        let code = error.code;
+        unsafe { dash_sdk_error_free(Box::into_raw(Box::new(error))) };
+        assert_eq!(code, DashSDKErrorCode::InvalidState);
+    }
+
+    /// An answer signed by a quorum the SDK has no key for was not verified, so it says nothing
+    /// of whether what was asked for exists, although the message says "not found".
+    #[test]
+    fn should_not_report_a_missing_quorum_key_as_not_found() {
+        let missing_key = dash_sdk::Error::Proof(ProofVerifierError::QuorumKeyUnavailable {
+            quorum_type: 106,
+            quorum_hash: [2; 32],
+            core_chain_locked_height: 1,
+            error: ContextProviderError::InvalidQuorum(
+                "Quorum not found in cache for hash: 0202".to_string(),
+            ),
+        });
+        assert_eq!(classify(missing_key), DashSDKErrorCode::InternalError);
+    }
+
     /// A node behind the network answered a request with stale metadata: another node
     /// may serve it, so it is a network error, not the protocol error a host reads as
     /// "the network cannot serve this yet", although the message names a protocol version.
@@ -1349,6 +1443,7 @@ mod tests {
         use super::*;
         use dash_sdk::dapi_client::transport::TransportError;
         use dash_sdk::dapi_client::DapiClientError;
+        use dash_sdk::dapi_grpc::platform::v0::{Proof, ResponseMetadata};
         use dash_sdk::dapi_grpc::tonic::metadata::{MetadataMap, MetadataValue};
         use dash_sdk::dapi_grpc::tonic::{Code, Status};
         use dash_sdk::dpp::consensus::basic::document::{
@@ -1356,11 +1451,16 @@ mod tests {
         };
         use dash_sdk::dpp::consensus::state::contract_moderation::ContractUserBannedError;
         use dash_sdk::dpp::consensus::ConsensusError;
+        use dash_sdk::dpp::identity::PartialIdentity;
         use dash_sdk::dpp::platform_value::Identifier;
         use dash_sdk::dpp::serialization::PlatformSerializableWithPlatformVersion;
+        use dash_sdk::dpp::state_transition::proof_result::StateTransitionProofResult;
         use dash_sdk::dpp::version::PlatformVersion;
         use dash_sdk::error::StateTransitionBroadcastError;
         use dash_sdk::platform::transition::batch::VerifiedTransactionReceipt;
+        use dash_sdk::platform::transition::broadcast::{
+            RefusalStateAroundBlock, StateBeforeBlock,
+        };
 
         use crate::consensus_detail::tests::refusal;
         use crate::{consensus_error_detail, dash_sdk_result_free, DashSDKResult};
@@ -1375,6 +1475,7 @@ mod tests {
             consensus_kind: DashSDKConsensusErrorKind,
             detail: Option<Value>,
             receipt: Option<Value>,
+            state_around_block: Option<Value>,
         }
 
         fn convert(err: FFIError) -> Converted {
@@ -1389,6 +1490,9 @@ mod tests {
                 detail: detail(&error),
                 receipt: error
                     .refusal_receipt()
+                    .map(|s| serde_json::from_slice(s.to_bytes()).unwrap()),
+                state_around_block: error
+                    .refusal_state_around_block()
                     .map(|s| serde_json::from_slice(s.to_bytes()).unwrap()),
             };
             unsafe { dash_sdk_error_free(Box::into_raw(Box::new(error))) };
@@ -1547,6 +1651,7 @@ mod tests {
                 message: "refused".to_string(),
                 cause,
                 receipt: None,
+                state_around_block: None,
             })
         }
 
@@ -1712,6 +1817,7 @@ mod tests {
                     code: 41107,
                     gas_used: 4_321,
                 }),
+                state_around_block: None,
             }
         }
 
@@ -1790,6 +1896,129 @@ mod tests {
             ] {
                 let error = convert(no_receipt);
                 assert_eq!(error.receipt, None, "{}", error.message);
+            }
+        }
+
+        /// The banned user's balance at block `height`, as one side of the pair is read.
+        fn side_at(height: u64, balance: u64) -> StateBeforeBlock {
+            StateBeforeBlock {
+                state: StateTransitionProofResult::VerifiedPartialIdentity(PartialIdentity {
+                    id: Identifier::from([3; 32]),
+                    loaded_public_keys: Default::default(),
+                    balance: Some(balance),
+                    revision: Some(2),
+                    not_found_public_keys: Default::default(),
+                }),
+                owner_balance: None,
+                metadata: ResponseMetadata {
+                    height,
+                    protocol_version: 16,
+                    chain_id: "c".to_string(),
+                    ..Default::default()
+                },
+                proof: Proof::default(),
+            }
+        }
+
+        /// [`proved_refusal`] with the state around its block 42.
+        fn proved_refusal_with_pair() -> StateTransitionBroadcastError {
+            StateTransitionBroadcastError {
+                state_around_block: Some(Box::new(RefusalStateAroundBlock {
+                    before: side_at(41, 10_000),
+                    after: side_at(42, 5_679),
+                })),
+                ..proved_refusal()
+            }
+        }
+
+        /// Each side as the state before a block is written: its verified shape, here an
+        /// identity, with its own block's metadata.
+        fn assert_pair_json(pair: &Value) {
+            for (side, height, balance) in [("before", 41, 10_000), ("after", 42, 5_679)] {
+                let side = &pair[side];
+                assert_eq!(side["type"], "verified_identity", "{pair}");
+                assert_eq!(side["tag"], 4);
+                assert_eq!(side["identity"]["balance"], balance);
+                assert_eq!(side["identity"]["revision"], 2);
+                assert_eq!(
+                    side["identity"]["identity_id"],
+                    Identifier::from([3; 32]).to_string(
+                        dash_sdk::dpp::platform_value::string_encoding::Encoding::Base58
+                    )
+                );
+                assert_eq!(side["owner_balance"], Value::Null);
+                assert_eq!(side["metadata"]["height"], height);
+                assert_eq!(side["metadata"]["protocol_version"], 16);
+            }
+            assert_eq!(pair.as_object().map(|pair| pair.len()), Some(2), "{pair}");
+        }
+
+        /// The state around a refusal's block is written beside its receipt, on a settled
+        /// refusal and on an unconfirmed one alike, whichever wrapper the call used, and is
+        /// freed with the error.
+        #[test]
+        fn should_write_out_the_state_around_the_block_beside_the_receipt_of_a_refusal() {
+            for contextual in [false, true] {
+                let source =
+                    dash_sdk::Error::StateTransitionBroadcastError(proved_refusal_with_pair());
+                let error = convert(if contextual {
+                    FFIError::sdk_call_failed("Failed to update identity and wait", source)
+                } else {
+                    FFIError::SDKError(source)
+                });
+
+                assert_eq!(error.consensus_code, 41107);
+                assert_eq!(error.receipt, Some(receipt_json()));
+                assert_pair_json(error.state_around_block.as_ref().expect("the pair"));
+            }
+
+            for retry_envelope in [false, true] {
+                let mut source = dash_sdk::Error::StateTransitionResultUnconfirmed(Box::new(
+                    dash_sdk::Error::StateTransitionBroadcastError(proved_refusal_with_pair()),
+                ));
+                if retry_envelope {
+                    source = dash_sdk::Error::NoAvailableAddressesToRetry(Box::new(source));
+                }
+                let error = convert(FFIError::SDKError(source));
+
+                assert_eq!(
+                    error.code,
+                    DashSDKErrorCode::StateTransitionResultUnconfirmed
+                );
+                assert_eq!(error.consensus_code, 0);
+                assert_eq!(error.receipt, Some(receipt_json()));
+                assert_pair_json(error.state_around_block.as_ref().expect("the pair"));
+            }
+
+            let mut result = DashSDKResult::error(
+                FFIError::sdk_call_failed(
+                    "Failed to transfer credits and wait",
+                    dash_sdk::Error::StateTransitionBroadcastError(proved_refusal_with_pair()),
+                )
+                .into(),
+            );
+            assert!(unsafe { &*result.error }
+                .refusal_state_around_block()
+                .is_some());
+            unsafe {
+                dash_sdk_result_free(&mut result);
+                assert!(result.error.is_null());
+            }
+        }
+
+        /// No pair is written for a refusal whose answer carried none, nor for any other error.
+        #[test]
+        fn should_write_out_no_state_around_the_block_for_an_error_without_one() {
+            for no_pair in [
+                FFIError::SDKError(dash_sdk::Error::StateTransitionBroadcastError(
+                    proved_refusal(),
+                )),
+                FFIError::SDKError(failed_in_block(41107, Some(contract_user_banned()))),
+                FFIError::SDKError(dash_sdk::Error::Generic("boom".to_string())),
+                FFIError::InternalError("boom".to_string()),
+            ] {
+                let error = convert(no_pair);
+                assert_eq!(error.state_around_block, None, "{}", error.message);
             }
         }
     }

@@ -4,6 +4,8 @@
  * (a list, an object). Every call not listed in any `results/*.ts` resolves
  * `null`.
  */
+import { written } from './evidence';
+
 const contractId = 'cc'.repeat(32);
 const identityId = 'bb'.repeat(32);
 const actionId = 'ab'.repeat(32);
@@ -58,7 +60,7 @@ export const PENDING_BATCH = {
   attempts: [{ id: actionId, form: 'split' }],
   state: { type: 'unresolved' },
   mayStillExecute: true,
-  neverSent: null,
+  neverSent: false,
   wallet: {
     identityId,
     firstContract: contractId,
@@ -78,7 +80,6 @@ export const SETTLED_BATCH = {
     receipt: { blockHeight: '42', code: 0, gasUsed: '1200' },
   },
   mayStillExecute: false,
-  neverSent: false,
 };
 
 export const BATCH_RESULT = {
@@ -109,6 +110,9 @@ export const BATCH_RESULT = {
   intent: SETTLED_BATCH,
 };
 
+/** What `executeBatch` resolves with for it. */
+export const BATCH_OUTCOME = { kind: 'available', result: BATCH_RESULT };
+
 export const RESULTS: Readonly<Record<string, unknown>> = {
   storedTokens: [STORED_TOKEN],
   storedTokenBalances: [
@@ -128,8 +132,20 @@ export const RESULTS: Readonly<Record<string, unknown>> = {
   storedTokenHistoryEvents: [],
   calculateTokenId: 'ee'.repeat(32),
   tokenTransfer: { [identityId]: '995' },
+  tokenTransferWithWaitResult: { value: { [identityId]: '995' }, evidence: written('token_transfer') },
+  tokenMintWithWaitResult: { value: { [identityId]: '1000' }, evidence: written('token_mint') },
+  tokenBurnWithWaitResult: { value: { [identityId]: '995' }, evidence: written('token_burn') },
+  tokenFreezeWithWaitResult: written('token_freeze'),
+  tokenUnfreezeWithWaitResult: written('token_unfreeze'),
+  tokenDestroyFrozenFundsWithWaitResult: written('token_destroy_frozen_funds'),
+  tokenPauseWithWaitResult: written('token_pause'),
+  tokenResumeWithWaitResult: written('token_resume'),
+  tokenClaimWithWaitResult: written('token_claim'),
+  tokenSetPriceWithWaitResult: written('token_set_price'),
+  tokenSetPriceTiersWithWaitResult: written('token_set_price'),
+  tokenPurchaseWithWaitResult: written('token_direct_purchase'),
   tokenPendingGroupActions: [GROUP_ACTION],
-  executeBatch: BATCH_RESULT,
+  executeBatch: BATCH_OUTCOME,
   listPendingBatches: [PENDING_BATCH],
   resolvePendingBatch: SETTLED_BATCH,
   tokenGroupActionSigners: [{ identityId, power: 1 }],

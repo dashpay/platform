@@ -5,7 +5,7 @@
  * KotlinExampleApp's max supply form. Every kind changes on both platforms.
  */
 import React, { useState } from 'react';
-import { tokenUpdateConfig } from '@dashevo/react-native-sdk';
+import { tokenUpdateConfig, tokenUpdateConfigWithWaitResult } from '@dashevo/react-native-sdk';
 import type {
   TokenActionTakers,
   TokenConfigChange,
@@ -127,111 +127,127 @@ export function TokenConfigScreen({ params }: ScreenProps) {
     kind === 'minimumPoolNotesForOutgoing';
 
   return (
-    <Action
-      call="tokenUpdateConfig"
-      note="Uses managerId and walletId."
-      run={() =>
-        tokenUpdateConfig(managerId, walletId, {
-          ...targetOf(target),
-          change: change(),
-          publicNote: optionalText(publicNote),
-          groupAction: groupActionOf(group),
-          signingKeyId: requiredNumberArg(signingKeyId),
-        })
-      }
-    >
-      <TargetFields prefix="tokenUpdateConfig" state={target} onChange={setTarget} />
-      <ChoiceField
-        testID="tokenUpdateConfig-kind"
-        label="change"
-        options={KINDS}
-        value={kind}
-        onChange={setKind}
-      />
-      {usesValue ? (
-        <TextField
-          testID="tokenUpdateConfig-value-input"
-          label={
-            kind === 'minimumPoolNotesForOutgoing'
-              ? 'minimum pool notes'
-              : `${kind} (empty: null, removes it)`
-          }
-          value={value}
-          onChangeText={setValue}
-        />
-      ) : null}
-      {kind === 'marketplaceTradeMode' ? (
+    <>
+      <Action
+        call="tokenUpdateConfig"
+        note="Uses managerId and walletId."
+        run={() =>
+          tokenUpdateConfig(managerId, walletId, {
+            ...targetOf(target),
+            change: change(),
+            publicNote: optionalText(publicNote),
+            groupAction: groupActionOf(group),
+            signingKeyId: requiredNumberArg(signingKeyId),
+          })
+        }
+      >
+        <TargetFields prefix="tokenUpdateConfig" state={target} onChange={setTarget} />
         <ChoiceField
-          testID="tokenUpdateConfig-tradeMode"
-          label="tradeMode"
-          options={['Tradeable', 'NotTradeable'] as const}
-          value={tradeable}
-          onChange={setTradeable}
+          testID="tokenUpdateConfig-kind"
+          label="change"
+          options={KINDS}
+          value={kind}
+          onChange={setKind}
         />
-      ) : null}
-      {kind === 'mintingAllowChoosingDestination' ? (
-        <ChoiceField
-          testID="tokenUpdateConfig-allow"
-          label="allow"
-          options={['true', 'false'] as const}
-          value={allow}
-          onChange={setAllow}
-        />
-      ) : null}
-      {kind === 'conventions' ? (
-        <>
+        {usesValue ? (
           <TextField
-            testID="tokenUpdateConfig-decimals-input"
-            label="decimals"
-            value={decimals}
-            onChangeText={setDecimals}
+            testID="tokenUpdateConfig-value-input"
+            label={
+              kind === 'minimumPoolNotesForOutgoing'
+                ? 'minimum pool notes'
+                : `${kind} (empty: null, removes it)`
+            }
+            value={value}
+            onChangeText={setValue}
           />
-          <TextField
-            testID="tokenUpdateConfig-localizations-input"
-            label="localizations (JSON, every language kept)"
-            value={localizations}
-            onChangeText={setLocalizations}
-          />
-        </>
-      ) : null}
-      {kind === 'actionTakers' ? (
-        <>
-          <TextField
-            testID="tokenUpdateConfig-item-input"
-            label="item (manualMinting, freezeAdminGroup, ...)"
-            value={item}
-            onChangeText={setItem}
-          />
+        ) : null}
+        {kind === 'marketplaceTradeMode' ? (
           <ChoiceField
-            testID="tokenUpdateConfig-takers"
-            label="takers"
-            options={TAKERS}
-            value={takers}
-            onChange={setTakers}
+            testID="tokenUpdateConfig-tradeMode"
+            label="tradeMode"
+            options={['Tradeable', 'NotTradeable'] as const}
+            value={tradeable}
+            onChange={setTradeable}
           />
-          {takers === 'identity' || takers === 'group' ? (
+        ) : null}
+        {kind === 'mintingAllowChoosingDestination' ? (
+          <ChoiceField
+            testID="tokenUpdateConfig-allow"
+            label="allow"
+            options={['true', 'false'] as const}
+            value={allow}
+            onChange={setAllow}
+          />
+        ) : null}
+        {kind === 'conventions' ? (
+          <>
             <TextField
-              testID="tokenUpdateConfig-takerValue-input"
-              label={takers === 'identity' ? 'identityId (hex)' : 'group position'}
-              value={takerValue}
-              onChangeText={setTakerValue}
+              testID="tokenUpdateConfig-decimals-input"
+              label="decimals"
+              value={decimals}
+              onChangeText={setDecimals}
             />
-          ) : null}
-        </>
-      ) : null}
-      <TextField
-        testID="tokenUpdateConfig-publicNote-input"
-        label="publicNote (empty: left out)"
-        value={publicNote}
-        onChangeText={setPublicNote}
+            <TextField
+              testID="tokenUpdateConfig-localizations-input"
+              label="localizations (JSON, every language kept)"
+              value={localizations}
+              onChangeText={setLocalizations}
+            />
+          </>
+        ) : null}
+        {kind === 'actionTakers' ? (
+          <>
+            <TextField
+              testID="tokenUpdateConfig-item-input"
+              label="item (manualMinting, freezeAdminGroup, ...)"
+              value={item}
+              onChangeText={setItem}
+            />
+            <ChoiceField
+              testID="tokenUpdateConfig-takers"
+              label="takers"
+              options={TAKERS}
+              value={takers}
+              onChange={setTakers}
+            />
+            {takers === 'identity' || takers === 'group' ? (
+              <TextField
+                testID="tokenUpdateConfig-takerValue-input"
+                label={takers === 'identity' ? 'identityId (hex)' : 'group position'}
+                value={takerValue}
+                onChangeText={setTakerValue}
+              />
+            ) : null}
+          </>
+        ) : null}
+        <TextField
+          testID="tokenUpdateConfig-publicNote-input"
+          label="publicNote (empty: left out)"
+          value={publicNote}
+          onChangeText={setPublicNote}
+        />
+        <TextField
+          testID="tokenUpdateConfig-signingKeyId-input"
+          label="signingKeyId (Android passes it on; iOS does not use it)"
+          value={signingKeyId}
+          onChangeText={setSigningKeyId}
+        />
+        <GroupFields prefix="tokenUpdateConfig" state={group} onChange={setGroup} />
+      </Action>
+
+      <Action
+        call="tokenUpdateConfigWithWaitResult"
+        note="The same configuration update with the fields above, returning what the update did with the evidence of its wait (value and evidence). It is a configuration update of its own: press one of the two."
+        run={() =>
+          tokenUpdateConfigWithWaitResult(managerId, walletId, {
+            ...targetOf(target),
+            change: change(),
+            publicNote: optionalText(publicNote),
+            groupAction: groupActionOf(group),
+            signingKeyId: requiredNumberArg(signingKeyId),
+          })
+        }
       />
-      <TextField
-        testID="tokenUpdateConfig-signingKeyId-input"
-        label="signingKeyId (Android passes it on; iOS does not use it)"
-        value={signingKeyId}
-        onChangeText={setSigningKeyId}
-      />
-      <GroupFields prefix="tokenUpdateConfig" state={group} onChange={setGroup} />
-    </Action>
+    </>
   );
 }

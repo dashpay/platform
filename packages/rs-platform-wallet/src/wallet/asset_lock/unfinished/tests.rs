@@ -13,6 +13,7 @@ use crate::wallet::identity::network::classical_new_identity_keys;
 use crate::wallet::identity::network::master_key_lookup_test_support::expect_index_lookups;
 use crate::wallet::identity::IdentityManager;
 use crate::wallet::persister::WalletPersister;
+use crate::write_evidence::{AbsentWait, WriteEvidence, WriteStep};
 use crate::PaymentDelivery;
 use crate::CLASSICAL_NEW_IDENTITY_KEY_COUNT;
 use dash_sdk::dapi_grpc::tonic::{
@@ -39,6 +40,8 @@ use AssetLockStatus::{
     Broadcast, Built, ChainLocked, Consumed, InstantSendLocked, RecoveredFromChain,
 };
 
+#[cfg(feature = "shielded")]
+mod drain;
 mod list;
 mod rule;
 
@@ -164,7 +167,16 @@ impl Tracking {
         funding_type: AssetLockFundingType,
         status: AssetLockStatus,
     ) -> Self {
-        let persister = Arc::new(RecordingPersister::new());
+        Self::lock_in(sdk, RecordingPersister::new(), funding_type, status).await
+    }
+
+    async fn lock_in(
+        sdk: dash_sdk::Sdk,
+        persister: RecordingPersister,
+        funding_type: AssetLockFundingType,
+        status: AssetLockStatus,
+    ) -> Self {
+        let persister = Arc::new(persister);
         let (manager, wallet_id) =
             test_platform_wallet_manager_on(sdk, Arc::clone(&persister)).await;
         let wallet = manager.registered_wallet(&wallet_id).await;
@@ -942,7 +954,7 @@ async fn should_return_the_adopted_identity_from_a_resumed_registration_and_send
     )
     .await;
 
-    let identity = tracking
+    let registered = tracking
         .wallet
         .register_identity_with_funding(
             resume(),
@@ -956,7 +968,12 @@ async fn should_return_the_adopted_identity_from_a_resumed_registration_and_send
         .await
         .unwrap();
 
-    assert_eq!(identity, registered_identity());
+    assert_eq!(registered.value, registered_identity());
+    // Nothing was sent, so there is no wait to show: the evidence says whose result this is.
+    assert_eq!(
+        registered.evidence,
+        WriteEvidence::absent(WriteStep::IdentityCreate, AbsentWait::EarlierResultAdopted)
+    );
     assert!(signer.asked().is_empty());
     assert_eq!(tracking.row().await.status, Consumed);
 }

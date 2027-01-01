@@ -10,6 +10,7 @@ pub(super) use ingest::*;
 #[cfg(test)]
 mod seed_provider;
 use crate::WalletResult;
+use dash_sdk::platform::types::identity_with_keys::fetch_large_identity;
 use dpp::dashcore::crypto::ecdsa::EcdsaSecretKey;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
@@ -30,7 +31,11 @@ use dpp::util::hash::ripemd160_sha256;
 #[cfg(test)]
 pub(crate) use seed_provider::SeedCryptoProvider;
 
-use super::contact_request_route::refuse_older_request_behind_key_exchange;
+use super::contact_request_intent::OlderRequestAskedFor;
+use super::contact_request_route::{
+    may_share_a_key_exchange, refuse_older_request_behind_key_exchange,
+};
+use super::contact_request_standing::{refuse_unsettled_private_request, refuse_unsettled_request};
 use super::contacts::{has_receiving_account, ExternalAccountRegistration, RegisterExternalError};
 use super::sdk_writer::SendContactRequestParams;
 use super::*;
@@ -49,6 +54,7 @@ use crate::wallet::identity::types::dashpay::profile::validated_shielded_address
 use crate::wallet::identity::ManagedIdentity;
 use crate::wallet::persister::WalletPersister;
 use crate::wallet::platform_wallet::PlatformWalletInfo;
+use crate::write_evidence::{AbsentWait, WriteEvidence, WriteStep, Written};
 
 use super::contact_claim::ContactClaim;
 use super::private_contact_requests::with_journaled_marker;
@@ -65,8 +71,9 @@ use dash_sdk::platform::private_document_scan::PrivateDocumentScan;
 #[cfg(test)]
 use dash_sdk::platform::private_document_seal::seal_private_document;
 use dash_sdk::platform::private_document_seal::PrivateDocumentEntryRequest;
+use dash_sdk::platform::transition::broadcast::TypedWaitResult;
 use dash_sdk::platform::transition::outcome::{OutcomeEvidence, TransitionOutcome};
-use dash_sdk::platform::transition::waitable::Waitable;
+use dash_sdk::platform::transition::waitable::WaitableWithWaitResult;
 use dash_sdk::platform::{DataContract, DocumentQuery, Fetch, FetchMany};
 use dash_sdk::RequestSettings;
 use dpp::document::Document;
@@ -413,11 +420,58 @@ pub enum AutoAcceptProofSource {
 /// What sending a reply to a contact request came to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ReplyOutcome {
-    /// The reply was sent.
-    Sent,
+    /// The reply was sent. The reason is that of [`ContactRequestOutcome::Sent`]; a reply through a
+    /// key exchange has none.
+    Sent(Option<MissingShieldedAddress>),
     /// A reply to the request's sender was already tracked by the time the
     /// pair was claimed or reserved: nothing was sent, and it is adopted.
     AlreadyReplied,
+}
+
+impl From<ContactRequestOutcome> for ReplyOutcome {
+    fn from(outcome: ContactRequestOutcome) -> Self {
+        match outcome {
+            ContactRequestOutcome::Sent {
+                missing_shielded_address,
+                ..
+            } => Self::Sent(missing_shielded_address),
+            ContactRequestOutcome::AlreadySent(_) => Self::AlreadyReplied,
+        }
+    }
+}
+
+/// A public send that came to `request`, which this call found on Platform with a proved read and
+/// took over: an earlier send published it, and this call sent nothing and waited for nothing
+/// ([`AbsentWait::EarlierResultAdopted`]).
+///
+/// The read shows the effect and no more: at its height a `contactRequest` document of the
+/// sender, to the recipient, with the account reference this send computes, is on Platform. It
+/// does not show which state transition created the document, on which device, or in which
+/// block.
+pub(super) fn adopted_from_platform(request: ContactRequest) -> Written<ContactRequestOutcome> {
+    Written {
+        value: ContactRequestOutcome::AlreadySent(request),
+        evidence: adopted_public_request_evidence(),
+    }
+}
+
+/// The evidence of a public request that a proved read of this call returned from Platform and
+/// the call took over: its step, with the reason it holds no wait.
+pub(crate) fn adopted_public_request_evidence() -> WriteEvidence {
+    WriteEvidence::absent(
+        WriteStep::DashPayContactRequest,
+        AbsentWait::EarlierResultAdopted,
+    )
+}
+
+/// A public send that came to `request`, which the wallet tracked as sent already and no read of
+/// this call returned. The evidence has no step: this call sent nothing and holds no result of a
+/// wait. It does not say that nothing was sent, nor that any call waited for the request.
+pub(super) fn tracked_as_sent(request: ContactRequest) -> Written<ContactRequestOutcome> {
+    Written {
+        value: ContactRequestOutcome::AlreadySent(request),
+        evidence: WriteEvidence::none(),
+    }
 }
 
 /// The DashPay document type a public contact request is created as.
@@ -491,20 +545,14 @@ fn track_sent_contact_request(
         ))
 }
 
+/// Refuses a public request to `recipient` while a private one may still land
+/// ([`refuse_unsettled_private_request`]), and once their requests came or went privately.
 fn private_pair_refusal(
     managed: &ManagedIdentity,
     persister: &WalletPersister,
-    sender: &Identifier,
     recipient: &Identifier,
 ) -> WalletResult<()> {
-    if managed.dashpay().private_reply_pending(recipient)
-        || managed.dashpay().key_exchange_request_pending(recipient)
-        || persister.private_pair_journaled(sender, recipient)
-    {
-        return Err(PlatformWalletError::PrivateContactRequestPending(
-            *recipient,
-        ));
-    }
+    refuse_unsettled_private_request(managed, persister, recipient)?;
     if managed.dashpay().private_contact(recipient).is_some() {
         return Err(PlatformWalletError::PrivateContactRequestNeedsPrivateReply(
             *recipient,
@@ -523,6 +571,51 @@ pub(super) struct SettledPublicRequest {
     /// The request found, where it is the one the wallet tracks as sent. `None` beside
     /// `delivered` where the wallet tracks a newer one, which is kept.
     pub(super) recorded: Option<ContactRequest>,
+}
+
+/// The requests a read of an identity's own public requests found, proved, on Platform
+/// (`DashPayView::read_sent_public_requests`): those of every document the read returned,
+/// whether or not the wallet tracked them before.
+#[derive(Debug, Default)]
+pub(crate) struct SentRequestsRead(Vec<ContactRequest>);
+
+impl SentRequestsRead {
+    /// Whether the read found `request` on Platform: one of the requests it returned is this
+    /// request ([`is_the_request_read`]).
+    pub(crate) fn found(&self, request: &ContactRequest) -> bool {
+        self.0.iter().any(|read| is_the_request_read(read, request))
+    }
+
+    /// The same read with `request`, which another proved read of this call returned.
+    pub(super) fn and(mut self, request: Option<ContactRequest>) -> Self {
+        self.0.extend(request);
+        self
+    }
+
+    /// Adds what `other`, a later proved read of this call, returned.
+    pub(super) fn extend(&mut self, other: Self) {
+        self.0.extend(other.0);
+    }
+}
+
+/// Whether `returned`, the request a send answers with, is `read`, a request a proved read of the
+/// same call returned: the same sender, recipient and account reference, and the same kind, public
+/// or private. A public and a private request to one contact can share all but the kind, and a
+/// read of the public documents does not vouch for the private one. Only such a request is
+/// reported as adopted from Platform ([`AbsentWait::EarlierResultAdopted`]).
+pub(super) fn is_the_request_read(read: &ContactRequest, returned: &ContactRequest) -> bool {
+    read.sender_id == returned.sender_id
+        && read.recipient_id == returned.recipient_id
+        && read.account_reference == returned.account_reference
+        && read.came_privately() == returned.came_privately()
+}
+
+/// What a public send that was about to claim its pair comes to
+/// (`DashPayView::claim_public_pair`).
+pub(super) enum PublicPairClaim {
+    /// The request asked for was sent before: nothing is published.
+    AlreadySent(ContactRequest),
+    Claimed(ContactClaim),
 }
 
 /// What a contact request to send is built from, whether it is published as a `contactRequest`
@@ -586,6 +679,18 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// the sender's index and encryption key and the recipient's decryption key (falling back to
     /// encryption) for account zero.
     ///
+    /// `intent` says which request is wanted. The wallet reads, proved, what the sender sent before
+    /// it decides, so a first request to a contact who has one is found, whichever device sent it, and
+    /// answered with [`ContactRequestOutcome::AlreadySent`]. Where that cannot be read the call is
+    /// refused as not sent.
+    ///
+    /// `shielded_address_choice` says whether the request gives the contact a shielded address.
+    ///
+    /// A public request without a shielded address that would replace one with is refused, unless that
+    /// is the user's choice, with
+    /// [`PlatformWalletError::ShieldedNotBound`], as not sent: the contact would lose the address they
+    /// have. So it is while the wallet's shielded side is not bound, and in a build without one.
+    ///
     /// Only one public request may be in flight per pair. Ambiguous delivery reports
     /// `StateTransitionResultUnconfirmed` and retains the signed transition. Cancellation during
     /// broadcast keeps the same hold. Further sends return
@@ -597,35 +702,55 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// or unresolved private payment blocks public submission. Binding to the shielded coordinator
     /// restores outstanding payment holds after restart. A pending payment remains held until
     /// definitive failure or read-back.
-    #[allow(clippy::type_complexity)]
+    ///
+    /// # The evidence
+    ///
+    /// The request is one state transition, [`WriteStep::DashPayContactRequest`]:
+    /// - [`ContactRequestOutcome::Sent`] comes with what the wait for it established;
+    /// - [`ContactRequestOutcome::AlreadySent`] for a request this call found on Platform with a
+    ///   proved read, and took over, names the step with [`AbsentWait::EarlierResultAdopted`]:
+    ///   an earlier send, of this device or another, published it, and this call sent nothing
+    ///   and waited for nothing. The read is the one of the sender's requests the call starts
+    ///   with, the settle of a request held as unconfirmed, or the look for this request before
+    ///   it is signed. It shows the effect and no more: a `contactRequest` document of the
+    ///   sender, to the recipient, with the request's account reference, is on Platform at the
+    ///   read's height. It does not show which state transition created it;
+    /// - [`ContactRequestOutcome::AlreadySent`] for a request the wallet tracked as sent
+    ///   already, which none of this call's reads returned, has no step
+    ///   ([`WriteEvidence::none`]). That says that this call holds no result of a wait, and no
+    ///   more: not that nothing was ever sent, and not that any call waited for the request. A
+    ///   request can come to be tracked from a proved read alone, as one another device sent
+    ///   does.
+    #[allow(clippy::too_many_arguments)]
     pub async fn send_contact_request_with_external_signer<S, C>(
         &self,
         sender_identity_id: &Identifier,
         recipient_identity_id: &Identifier,
+        intent: ContactRequestIntent,
+        shielded_address_choice: ShieldedAddressChoice,
         account_label: Option<String>,
         auto_accept_proof: AutoAcceptProofSource,
         signer: &S,
         crypto: &C,
-    ) -> WalletResult<ContactRequest>
+    ) -> WalletResult<Written<ContactRequestOutcome>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
         C: ContactCryptoProvider + Sync,
     {
+        let asked_for = self
+            .older_request_asked_for(sender_identity_id, recipient_identity_id, intent)
+            .await?;
         self.send_public_contact_request(
             sender_identity_id,
             recipient_identity_id,
+            asked_for,
+            shielded_address_choice,
             account_label,
             auto_accept_proof,
             signer,
             crypto,
-            false,
         )
-        .await?
-        .ok_or_else(|| {
-            PlatformWalletError::InvalidParameter(
-                "no contact request was sent: only a reply adopts one already sent".to_string(),
-            )
-        })
+        .await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -633,12 +758,13 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         &self,
         sender_identity_id: &Identifier,
         recipient_identity_id: &Identifier,
+        asked_for: OlderRequestAskedFor,
+        shielded_address_choice: ShieldedAddressChoice,
         account_label: Option<String>,
         auto_accept_proof: AutoAcceptProofSource,
         signer: &S,
         crypto: &C,
-        adopt_reply: bool,
-    ) -> WalletResult<Option<ContactRequest>>
+    ) -> WalletResult<Written<ContactRequestOutcome>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
         C: ContactCryptoProvider + Sync,
@@ -651,9 +777,27 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             read.is_ok(),
         ))
         .await;
-        if let Some(request) = settled.recorded {
-            return Ok((!adopt_reply).then_some(request));
+        if let Some(request) = settled
+            .recorded
+            .filter(|request| asked_for.is_answered_by(request))
+        {
+            // The held request of an earlier send, found on Platform by the settle's proved read.
+            return Ok(adopted_from_platform(request));
         }
+        // What this call's own read of the sender's requests finds on Platform: a request it
+        // answers with is then adopted from there, not only known from the wallet's record.
+        let mut swept = SentRequestsRead::default();
+        let read = match read {
+            Ok(store_read) if asked_for.reads_sent_public_requests() => {
+                Box::pin(self.read_sent_public_requests(sender_identity_id))
+                    .await
+                    .map(|found| {
+                        swept = found;
+                        store_read
+                    })
+            }
+            read => read,
+        };
         let mut claim = {
             let _lifecycle = self.core.generation_payment_guard().await;
             if !self.core.is_current_generation().await {
@@ -678,18 +822,25 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 .claim_public_pair(
                     sender_identity_id,
                     recipient_identity_id,
-                    adopt_reply,
+                    &asked_for,
                     store_read,
                 )
                 .await?
             {
-                Some(claim) => claim,
-                None => return Ok(None),
+                PublicPairClaim::Claimed(claim) => claim,
+                PublicPairClaim::AlreadySent(sent) => {
+                    return Ok(match swept.found(&sent) {
+                        true => adopted_from_platform(sent),
+                        false => tracked_as_sent(sent),
+                    })
+                }
             }
         };
         let sent = Box::pin(self.send_claimed_contact_request(
             &mut claim,
             (sender_identity_id, recipient_identity_id),
+            &asked_for,
+            shielded_address_choice,
             account_label,
             auto_accept_proof,
             signer,
@@ -697,10 +848,13 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         ))
         .await;
         claim.release().await;
-        sent.map(Some)
+        sent
     }
 
-    /// Claim the pair `sender`, `recipient` for a public request: refused, in the same lock, while
+    /// Claim the pair `sender`, `recipient` for a public request, unless the wallet tracks the one
+    /// asked for as sent by now ([`OlderRequestAskedFor::is_answered_by`]). That is judged in the lock
+    /// that takes the claim, and a send records its request before it gives its claim up, so of two
+    /// that overlap one at most is paid. Refused, in the same lock, while
     /// a private request to the recipient is reserved, or a private payment the shielded store's
     /// journal keeps unresolved holds the pair, whether or not the sender identity was removed and
     /// added again since (`WalletPersister::private_pair_journaled`), or once their requests came
@@ -717,9 +871,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         &self,
         sender: &Identifier,
         recipient: &Identifier,
-        adopt_reply: bool,
+        asked_for: &OlderRequestAskedFor,
         store_read: bool,
-    ) -> WalletResult<Option<ContactClaim>> {
+    ) -> WalletResult<PublicPairClaim> {
         let mut state = self.core.ledger().write().await.map_err(|_| {
             PlatformWalletError::WalletRemovedBeforeSend(hex::encode(self.core.wallet_id))
         })?;
@@ -727,8 +881,16 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .identity_manager
             .managed_identity_mut(sender)
             .ok_or(PlatformWalletError::IdentityNotFound(*sender))?;
-        if adopt_reply && managed.dashpay().outgoing_request(recipient).is_some() {
-            return Ok(None);
+        if !matches!(asked_for, OlderRequestAskedFor::Reply) {
+            // "Already sent" with an older one would say nothing of the one under way
+            refuse_unsettled_request(managed, &self.persister, recipient, false)?;
+        }
+        if let Some(sent) = managed
+            .dashpay()
+            .outgoing_request(recipient)
+            .filter(|sent| asked_for.is_answered_by(sent))
+        {
+            return Ok(PublicPairClaim::AlreadySent(sent.clone()));
         }
         if store_read && !managed.dashpay().private_contact_requests_read() {
             return Err(PlatformWalletError::PrivateContactStoreNotRead(*sender));
@@ -741,13 +903,13 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 PlatformWalletError::PublicContactRequestUnconfirmed(*recipient).before_dispatch(),
             );
         }
-        private_pair_refusal(managed, &self.persister, sender, recipient)?;
+        private_pair_refusal(managed, &self.persister, recipient)?;
         let attempt = managed
             .claim_public_contact_request(*recipient)
             .ok_or_else(|| {
                 PlatformWalletError::PublicContactRequestUnconfirmed(*recipient).before_dispatch()
             })?;
-        Ok(Some(ContactClaim::new(
+        Ok(PublicPairClaim::Claimed(ContactClaim::new(
             &self.core, *sender, *recipient, attempt, None,
         )))
     }
@@ -769,15 +931,18 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn send_claimed_contact_request<S, C>(
         &self,
         claim: &mut ContactClaim,
         (sender_identity_id, recipient_identity_id): (&Identifier, &Identifier),
+        asked_for: &OlderRequestAskedFor,
+        shielded_address_choice: ShieldedAddressChoice,
         account_label: Option<String>,
         auto_accept_proof: AutoAcceptProofSource,
         signer: &S,
         crypto: &C,
-    ) -> WalletResult<ContactRequest>
+    ) -> WalletResult<Written<ContactRequestOutcome>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
         C: ContactCryptoProvider + Sync,
@@ -824,7 +989,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                     "contact request already on Platform; adopting it instead of sending another"
                 );
                 return self
-                    .record_sent_contact_request(
+                    .adopt_request_found_on_platform(
                         sender_identity_id,
                         recipient_identity_id,
                         request,
@@ -848,14 +1013,17 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         //     network's contact requests carry one; the request goes without it
         //     otherwise. The slot's shielded account is bound first if it is not.
         let shielded_address = self
-            .contact_shielded_address(
-                sender_identity_id,
-                recipient_identity_id,
+            .shielded_address_for(
+                (sender_identity_id, recipient_identity_id),
                 account_reference,
+                asked_for,
+                shielded_address_choice,
                 crypto,
             )
             .await
             .map_err(PlatformWalletError::before_dispatch)?;
+        let missing_shielded_address = shielded_address.as_ref().err().copied();
+        let shielded_address = shielded_address.ok();
 
         let prepared = self
             .core
@@ -948,6 +1116,25 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         if self.persister.private_payments_unrestored() {
             return Err(PlatformWalletError::PrivateContactPaymentsNotRestored.before_dispatch());
         }
+        // A sync can have read a request to the contact since the pair was claimed, and the reference
+        // of this one was then made to follow it
+        {
+            let state = self.core.ledger().read().await.map_err(|_| {
+                PlatformWalletError::WalletRemovedBeforeSend(hex::encode(self.core.wallet_id))
+            })?;
+            let managed = state
+                .identity_manager
+                .managed_identity(sender_identity_id)
+                .ok_or(PlatformWalletError::IdentityNotFound(*sender_identity_id))?;
+            if let Some(sent) = managed
+                .dashpay()
+                .outgoing_request(recipient_identity_id)
+                .filter(|sent| asked_for.is_answered_by(sent))
+            {
+                return Ok(tracked_as_sent(sent.clone()));
+            }
+            private_pair_refusal(managed, &self.persister, recipient_identity_id)?;
+        }
         claim.dispatching(
             &state_transition,
             account_reference,
@@ -970,16 +1157,47 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 Err(error)
             }
             BroadcastDelivery::Admitted | BroadcastDelivery::MaybeDelivered(_) => {
-                Box::pin(<Document as Waitable>::wait_for_response(
-                    &self.core.sdk,
-                    state_transition.clone(),
-                    None,
-                ))
+                Box::pin(
+                    <Document as WaitableWithWaitResult>::wait_for_response_with_wait_result(
+                        &self.core.sdk,
+                        state_transition.clone(),
+                        None,
+                    ),
+                )
                 .await
             }
         };
-        let document = confirmed.map_err(|error| PlatformWalletError::Sdk(unconfirmed(error)))?;
+        let confirmed = confirmed.map_err(|error| PlatformWalletError::Sdk(unconfirmed(error)))?;
 
+        let outcome = self
+            .record_confirmed_public_request(
+                (sender_identity_id, recipient_identity_id),
+                (sender_key_index, recipient_key_index),
+                account_reference,
+                confirmed,
+                (account_index, contact_xpub_ext),
+                missing_shielded_address,
+            )
+            .await?;
+        claim.settled();
+        Ok(outcome)
+    }
+
+    /// Records the request that the document of `confirmed`, as the wait for it proved it on
+    /// Platform, holds, and gives what the send of it came to, with what that wait established
+    /// ([`WriteStep::DashPayContactRequest`]). `receiving` is the account the sender gave the
+    /// contact, by its index and its key, and `missing_shielded_address` why the request carries
+    /// no shielded one.
+    pub(super) async fn record_confirmed_public_request(
+        &self,
+        (sender_identity_id, recipient_identity_id): (&Identifier, &Identifier),
+        (sender_key_index, recipient_key_index): (u32, u32),
+        account_reference: u32,
+        confirmed: TypedWaitResult<Document>,
+        (account_index, contact_xpub_ext): (u32, ExtendedPubKey),
+        missing_shielded_address: Option<MissingShieldedAddress>,
+    ) -> WalletResult<Written<ContactRequestOutcome>> {
+        let (document, wait) = confirmed.split();
         let encrypted_public_key = document
             .properties()
             .get("encryptedPublicKey")
@@ -1028,8 +1246,44 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 contact_xpub_ext,
             )
             .await?;
-        claim.settled();
-        Ok(recorded)
+        Ok(Written {
+            value: ContactRequestOutcome::Sent {
+                request: recorded,
+                missing_shielded_address,
+            },
+            evidence: WriteEvidence::waited(WriteStep::DashPayContactRequest, wait),
+        })
+    }
+
+    /// Records `found`, the request a read of this call returned from Platform, as sent, and
+    /// answers the send with the request the wallet tracks after that.
+    ///
+    /// That is `found` itself unless a newer request to the contact was tracked meanwhile, as a
+    /// sync running beside the send does: the newer one is kept and returned
+    /// ([`Self::record_sent_contact_request`]). The evidence says that a request was adopted
+    /// from Platform only where the request returned is the one the read found. A newer one
+    /// was not read by this call, so it is answered as tracked, with no step.
+    pub(super) async fn adopt_request_found_on_platform(
+        &self,
+        sender: &Identifier,
+        recipient: &Identifier,
+        found: ContactRequest,
+        account_index: u32,
+        contact_xpub: ExtendedPubKey,
+    ) -> WalletResult<Written<ContactRequestOutcome>> {
+        let tracked = self
+            .record_sent_contact_request(
+                sender,
+                recipient,
+                found.clone(),
+                account_index,
+                contact_xpub,
+            )
+            .await?;
+        Ok(match is_the_request_read(&found, &tracked) {
+            true => adopted_from_platform(tracked),
+            false => tracked_as_sent(tracked),
+        })
     }
 
     pub(super) async fn record_sent_contact_request(
@@ -1313,7 +1567,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                     .is_some_and(|held| held.attempt == attempt)
                     && !dashpay.private_payments_unrestored()
                     && !dashpay.private_store_read_rewound()
-                    && private_pair_refusal(managed, &self.persister, sender, recipient).is_ok()
+                    && private_pair_refusal(managed, &self.persister, recipient).is_ok()
             })
     }
 
@@ -1404,8 +1658,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         };
 
         let recipient_identity = {
-            use dash_sdk::platform::Fetch;
-            Identity::fetch_with_metadata(&self.core.sdk, *recipient_identity_id, recipient_lookup)
+            fetch_large_identity(&self.core.sdk, *recipient_identity_id, recipient_lookup)
                 .await
                 .map(|(identity, _)| identity)
                 .map_err(PlatformWalletError::identity_failure(
@@ -1414,12 +1667,23 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 .ok_or_else(|| PlatformWalletError::IdentityNotFound(*recipient_identity_id))?
         };
         {
+            // Only where it matters, as a scan can hold the shielded store for long
+            let settled_at_height =
+                if may_share_a_key_exchange(&sender_identity, &recipient_identity) {
+                    self.key_exchange_settled_height().await?
+                } else {
+                    0
+                };
             let info = self.core.read_info().await?;
             let managed = info
                 .identity_manager
                 .managed_identity(sender_identity_id)
                 .ok_or(PlatformWalletError::IdentityNotFound(*sender_identity_id))?;
-            refuse_older_request_behind_key_exchange(managed, &recipient_identity)?;
+            refuse_older_request_behind_key_exchange(
+                managed,
+                &recipient_identity,
+                settled_at_height,
+            )?;
         }
 
         let keys = select_own_encryption_key(&sender_identity).and_then(|own| {
@@ -2183,11 +2447,14 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// after a start, and tracks the newest to each contact, as the sent half of
     /// [`Self::sync_contact_requests_reporting`] does. Asks for the identity's own documents and
     /// names no contact. An error unless every one was read and what they changed is stored.
-    #[cfg(feature = "shielded")]
+    ///
+    /// Returns the requests of the documents this read found, proved, on Platform
+    /// ([`SentRequestsRead`]).
     pub(super) async fn read_sent_public_requests(
         &self,
         identity_id: &Identifier,
-    ) -> WalletResult<()> {
+    ) -> WalletResult<SentRequestsRead> {
+        let mut found = SentRequestsRead::default();
         let mut high_water = {
             let info = self.core.read_info().await?;
             info.identity_manager
@@ -2214,7 +2481,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                     .identity_manager
                     .managed_identity_mut(identity_id)
                     .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?;
-                let sent = documents().filter_map(Self::parse_own_sent_contact_request_doc);
+                let sent: Vec<ContactRequest> = documents()
+                    .filter_map(Self::parse_own_sent_contact_request_doc)
+                    .collect();
+                found.0.extend(sent.iter().cloned());
                 if !ingest_sent_sweep(managed, &self.persister, *identity_id, sent, read.complete) {
                     return Err(PlatformWalletError::Persistence(
                         "a public contact request read from the network was not stored".to_string(),
@@ -2224,7 +2494,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 high_water = managed.dashpay().high_water_sent_ms();
             }
             if read.complete {
-                return Ok(());
+                return Ok(found);
             }
             // The rest from where it stopped, not from the ten minutes before it that a new read goes
             // back over: those may hold as many as one read takes
@@ -2894,10 +3164,11 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                     }
 
                     let contact_identity = {
-                        use dash_sdk::platform::Fetch;
-                        let fetched =
-                            bounded(deadline, Identity::fetch(&self.core.sdk, entry.contact_id))
-                                .await;
+                        let fetched = bounded(
+                            deadline,
+                            fetch_large_identity(&self.core.sdk, entry.contact_id, None),
+                        )
+                        .await;
                         let Some(fetched) = fetched else {
                             tracing::info!(
                                 owner = %entry.owner_identity_id, contact = %entry.contact_id,
@@ -2906,8 +3177,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                             continue;
                         };
                         match fetched {
-                            Ok(Some(id)) => id,
-                            Ok(None) => {
+                            Ok((Some(id), _)) => id,
+                            Ok((None, _)) => {
                                 tracing::warn!(
                                     owner = %entry.owner_identity_id, contact = %entry.contact_id,
                                     "drain: contact identity not on Platform; leaving queued"
@@ -3371,7 +3642,12 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             }
 
             match self
-                .accept_contact_request_with_external_signer(&request, signer, provider)
+                .accept_contact_request_with_external_signer(
+                    &request,
+                    ShieldedAddressChoice::Give,
+                    signer,
+                    provider,
+                )
                 .await
             {
                 Ok(_) => {
@@ -3795,12 +4071,23 @@ struct ExternalAccountBuild {
 impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// Accept an incoming contact request using an externally-supplied
     /// signer.
+    ///
+    /// # The evidence
+    ///
+    /// An accept sends one state transition at most, its reply
+    /// ([`WriteStep::DashPayContactRequest`]), and its evidence is the reply's, as
+    /// [`Self::send_contact_request_with_external_signer`] gives it: what the wait for the reply
+    /// established, or [`AbsentWait::EarlierResultAdopted`] for a reply this call found on
+    /// Platform. An accept that sent no reply, because the wallet tracked one already, has no
+    /// step ([`WriteEvidence::none`]): this call holds no result of a wait. That does not say
+    /// that no reply was sent, nor that any call waited for it.
     pub async fn accept_contact_request_with_external_signer<S, C>(
         &self,
         request: &ContactRequest,
+        shielded_address_choice: ShieldedAddressChoice,
         signer: &S,
         crypto: &C,
-    ) -> WalletResult<EstablishedContact>
+    ) -> WalletResult<Written<AcceptedContactRequest>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
         C: ContactCryptoProvider + Sync,
@@ -3818,23 +4105,18 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             ));
         }
         self.accept_contact_request_replying_with(request, crypto, || async {
-            Ok(
-                match self
-                    .send_public_contact_request(
-                        &request.recipient_id,
-                        &request.sender_id,
-                        None,
-                        AutoAcceptProofSource::None,
-                        signer,
-                        crypto,
-                        true,
-                    )
-                    .await?
-                {
-                    Some(_) => ReplyOutcome::Sent,
-                    None => ReplyOutcome::AlreadyReplied,
-                },
+            self.send_public_contact_request(
+                &request.recipient_id,
+                &request.sender_id,
+                OlderRequestAskedFor::Reply,
+                shielded_address_choice,
+                None,
+                AutoAcceptProofSource::None,
+                signer,
+                crypto,
             )
+            .await
+            .map(|replied| replied.map(ReplyOutcome::from))
         })
         .await
     }
@@ -3863,11 +4145,11 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         request: &ContactRequest,
         crypto: &C,
         send_reply: R,
-    ) -> WalletResult<EstablishedContact>
+    ) -> WalletResult<Written<AcceptedContactRequest>>
     where
         C: ContactCryptoProvider + Sync,
         R: FnOnce() -> Fut,
-        Fut: std::future::Future<Output = WalletResult<ReplyOutcome>>,
+        Fut: std::future::Future<Output = WalletResult<Written<ReplyOutcome>>>,
     {
         let our_identity_id = request.recipient_id;
         let sender_id = request.sender_id;
@@ -3906,8 +4188,23 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         let our_decryption_key_index = request.recipient_key_index;
         let contact_encryption_key_index = request.sender_key_index;
 
-        let adopt =
-            already_reciprocated || matches!(send_reply().await?, ReplyOutcome::AlreadyReplied);
+        // The accept's evidence is its reply's, as `send_reply` hands it back. Where the wallet
+        // tracks a reply already none is sent, and the evidence has no step.
+        let Written {
+            value: reply,
+            evidence,
+        } = if already_reciprocated {
+            Written {
+                value: ReplyOutcome::AlreadyReplied,
+                evidence: WriteEvidence::none(),
+            }
+        } else {
+            send_reply().await?
+        };
+        let (adopt, missing_shielded_address) = match reply {
+            ReplyOutcome::Sent(missing_shielded_address) => (false, missing_shielded_address),
+            ReplyOutcome::AlreadyReplied => (true, None),
+        };
         if adopt {
             tracing::info!(
                 our_identity = %our_identity_id,
@@ -4004,11 +4301,19 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 .cloned()
                 .ok_or(PlatformWalletError::ContactRequestNotFound(sender_id))
         });
-        established.map_err(if adopt {
-            PlatformWalletError::before_dispatch
-        } else {
-            PlatformWalletError::after_dispatch
-        })
+        established
+            .map(|contact| Written {
+                value: AcceptedContactRequest {
+                    contact,
+                    missing_shielded_address,
+                },
+                evidence,
+            })
+            .map_err(if adopt {
+                PlatformWalletError::before_dispatch
+            } else {
+                PlatformWalletError::after_dispatch
+            })
     }
 
     async fn accept_register_external_validated<C: ContactCryptoProvider + Sync>(
@@ -4020,15 +4325,14 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         contact_encryption_key_index: u32,
         crypto: &C,
     ) -> WalletResult<()> {
-        use dash_sdk::platform::Fetch;
-
-        let contact_identity = Identity::fetch(&self.core.sdk, *contact_id)
+        let contact_identity = fetch_large_identity(&self.core.sdk, *contact_id, None)
             .await
             .map_err(|e| {
                 PlatformWalletError::InvalidIdentityData(format!(
                     "Failed to fetch contact identity {contact_id} for validation: {e}"
                 ))
             })?
+            .0
             .ok_or(PlatformWalletError::IdentityNotFound(*contact_id))?;
 
         let (our_identity, identity_index) = {
@@ -4113,7 +4417,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         Ok(())
     }
 
-    async fn receiving_xpub_for<C: ContactCryptoProvider + Sync>(
+    pub(super) async fn receiving_xpub_for<C: ContactCryptoProvider + Sync>(
         &self,
         our_identity_id: &Identifier,
         contact_id: &Identifier,

@@ -14,6 +14,7 @@
 #
 # The following build arguments can be provided using --build-arg:
 # - CARGO_BUILD_PROFILE - set to `release` to build final binary, without debugging information
+# - CARGO_PROFILE_DEV_DEBUG - debug information level of `dev` builds; empty keeps the default of the profile
 # - NODE_ENV - node.js environment name to use to build the library
 # - ALPINE_VERSION - use different version of Alpine base image; requires also rust:apline...
 #   image to be available
@@ -262,12 +263,26 @@ RUN --mount=type=secret,id=AWS <<EOS
 
     echo "export SCCACHE_SERVER_PORT=$((RANDOM+1025))" >> /root/env
 
-    # Configure compilers to use sccache
-    echo "export CXX='sccache clang++'" >> /root/env
-    echo "export CC='sccache clang'" >> /root/env
-    echo "export RUSTC_WRAPPER=sccache" >> /root/env
     # Disable Rust incremental builds, not supported by sccache
     echo 'export CARGO_INCREMENTAL=0' >> /root/env
+    # Keep the server for the whole build step, however long the pauses between compilations
+    echo 'export SCCACHE_IDLE_TIMEOUT=0' >> /root/env
+
+    # Start the server once per build step, before the compilers run in parallel. Each compiler that finds no
+    # server starts its own, and any one of them fails the build when the cache answers with an error or too late.
+    # The default limit is 10 seconds, and a server that misses it exits. `--zero-stats` connects to a running
+    # server or starts one. When the cache stays unavailable, the compilers set in deps-base are used directly.
+    echo 'server_startup_timeout_ms = 20000' > /root/sccache.toml
+    echo 'export SCCACHE_CONF=/root/sccache.toml' >> /root/env
+    cat >> /root/env <<'EOF'
+if sccache --zero-stats || { sleep 5; sccache --zero-stats; } || { sleep 5; sccache --zero-stats; }; then
+    export CXX='sccache clang++'
+    export CC='sccache clang'
+    export RUSTC_WRAPPER=sccache
+else
+    echo "WARNING: sccache server did not start, building without the compiler cache" >&2
+fi
+EOF
 
     # for debugging, we display what we generated
     cat /root/env
@@ -369,6 +384,11 @@ RUN --mount=type=secret,id=AWS \
     --no-track \
     --no-confirm
 
+ARG CARGO_PROFILE_DEV_DEBUG
+RUN if [ -n "${CARGO_PROFILE_DEV_DEBUG}" ]; then \
+    echo "export CARGO_PROFILE_DEV_DEBUG=${CARGO_PROFILE_DEV_DEBUG}" >> /root/env; \
+    fi
+
 #
 # Rust build planner to speed up builds
 #
@@ -406,6 +426,7 @@ COPY --parents \
     packages/rs-drive-abci \
     packages/rs-dapi \
     packages/rs-dash-async \
+    packages/rs-orchard-prover \
     packages/rs-dash-event-bus \
     packages/dashpay-contract \
     packages/withdrawals-contract \
@@ -531,6 +552,7 @@ COPY --parents \
     packages/rs-dash-platform-macros \
     packages/rs-dapi \
     packages/rs-dash-async \
+    packages/rs-orchard-prover \
     packages/rs-dash-event-bus \
     packages/rs-dpp \
     packages/rs-dpp-json-convertible-derive \
@@ -718,6 +740,7 @@ COPY --parents \
     packages/scripts \
     packages/rs-dapi \
     packages/rs-dash-async \
+    packages/rs-orchard-prover \
     packages/rs-dash-event-bus \
     packages/rs-dpp \
     packages/rs-dpp-json-convertible-derive \
@@ -798,8 +821,8 @@ RUN --mount=type=cache,sharing=shared,id=cargo_registry_index,target=${CARGO_HOM
     yarn install --inline-builds && \
     cp -R /platform/.yarn/unplugged /tmp/ && \
     export SKIP_GRPC_PROTO_BUILD=1 && \
-    # Build JS Dash SDK and dependencies
-    yarn run ultra -r --filter '+dash' --build && \
+    # Build the packages dashmate depends on
+    yarn run ultra -r --filter '+@dashevo/wallet-lib' --build && \
     if [[ -x /usr/bin/sccache ]]; then sccache --show-stats; fi && \
     # Remove target directory to save space
     rm -rf target
@@ -1272,6 +1295,7 @@ COPY --parents \
     packages/rs-drive-abci \
     packages/rs-dapi \
     packages/rs-dash-async \
+    packages/rs-orchard-prover \
     packages/rs-dash-event-bus \
     packages/dashpay-contract \
     packages/wallet-utils-contract \

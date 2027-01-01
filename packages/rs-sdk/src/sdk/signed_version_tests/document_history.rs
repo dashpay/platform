@@ -496,7 +496,8 @@ async fn should_select_signed_history_rules_before_ratchet_and_reject_forged_met
         .parse_proof_with_metadata_and_proof::<GetDocumentHistoryRequest, DocumentHistory>(
             fixture.request.clone(),
             forged,
-            "get_document_history"
+            "get_document_history",
+            sdk.metadata_arrival(),
         )
         .await
         .is_err());
@@ -506,6 +507,7 @@ async fn should_select_signed_history_rules_before_ratchet_and_reject_forged_met
             fixture.request.clone(),
             fixture.response.clone(),
             "get_document_history",
+            sdk.metadata_arrival(),
         )
         .await
         .expect("signed history selects PV15 before the ratchet");

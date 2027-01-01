@@ -13,23 +13,32 @@
  *
  * testIDs: the flows `dashpayStatus-read` and `dashpayStatus-unlock` (shown
  * with the banner that offers it), `dashpayStatus-banner`,
- * `dashpayStatus-received`.
+ * `dashpayStatus-received`, `dashpay.receivedPrivately` (with the `.note` and
+ * the read of `UnnamedPayments`).
  */
 import React from 'react';
 import {
   accountBalances,
+  receivedShieldedPayments,
   unlockWallet,
   walletUnlockStatus,
 } from '@dashevo/react-native-sdk';
 import type {
   AccountBalance,
+  ReceivedShieldedPayments,
   WalletUnlockStatus,
 } from '@dashevo/react-native-sdk';
 import { Section } from '../../components/fields';
-import { useScoped } from '../../scoped';
+import { useScoped, useScopedRead } from '../../scoped';
 import { useSession } from '../../session';
+import { postQuantumSearches } from '../addresses/postQuantumSearches';
 import { Flow, Line, rowsOf } from '../wallet/parts';
+import {
+  fromContactsText,
+  leavesPaymentsOut,
+} from '../shielded/receivedPayments';
 import { duffsToDash } from '../wallet/walletLogic';
+import { UnnamedPayments } from './UnnamedPayments';
 
 /** The account type of the funds a contact's payments arrive in (`AccountTypeTagFFI`). */
 const DASHPAY_RECEIVING_FUNDS = 12;
@@ -93,12 +102,23 @@ export function DashPayStatus() {
   const [received, setReceived] = useScoped<string>(
     `${managerId}\n${walletId}\n${identityId}`,
   );
+  const [receivedPrivately, startRead] = useScopedRead<
+    ReceivedShieldedPayments | { failure: string }
+  >(`${managerId}\n${walletId}\n${identityId}`);
+  // A wallet with no shielded side still has the rest to show
+  const readPrivately = () => {
+    const setReceivedPrivately = startRead();
+    return receivedShieldedPayments(managerId, walletId, identityId).then(
+      payments => setReceivedPrivately(payments ?? null),
+      (error: Error) => setReceivedPrivately({ failure: error.message }),
+    );
+  };
   const banner = unlockBanner(status);
 
   return (
     <Section
       title="DashPay status"
-      note="Of the session's wallet and identity."
+      note="Of the session's wallet and identity. Received privately from contacts: what is not spent of the payments to the private addresses this identity gave its contacts. That does not prove who paid."
       testID="dashpayStatus"
     >
       {banner === null ? null : (
@@ -129,6 +149,7 @@ export function DashPayStatus() {
                 "this wallet's mnemonic is not on this device, so contact setup cannot be finished here",
               );
             }
+            postQuantumSearches.searchAgain(managerId, walletId);
             return unlocked;
           }}
         />
@@ -138,6 +159,27 @@ export function DashPayStatus() {
         label="Received from contacts"
         value={received === null ? '-' : `${duffsToDash(received)} DASH`}
       />
+      {/* Credits in the identity's own shielded account, never coins: not added
+          to the line above. */}
+      <Line
+        testID="dashpay.receivedPrivately"
+        label="Received privately from contacts"
+        value={
+          receivedPrivately === null
+            ? '-'
+            : 'failure' in receivedPrivately
+            ? `Not known: ${receivedPrivately.failure}`
+            : fromContactsText(receivedPrivately)
+        }
+      />
+      {receivedPrivately !== null &&
+      !('failure' in receivedPrivately) &&
+      leavesPaymentsOut(receivedPrivately) ? (
+        <UnnamedPayments
+          name="dashpay.receivedPrivately"
+          onRead={readPrivately}
+        />
+      ) : null}
       <Flow
         name="dashpayStatus-read"
         title="Read"
@@ -145,6 +187,7 @@ export function DashPayStatus() {
           const [unlock, balances] = await Promise.all([
             walletUnlockStatus(managerId, walletId),
             accountBalances(managerId, walletId),
+            readPrivately(),
           ]);
           setStatus(unlock ?? null);
           setReceived(

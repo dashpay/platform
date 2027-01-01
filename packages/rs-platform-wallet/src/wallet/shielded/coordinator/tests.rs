@@ -8,8 +8,9 @@ use crate::wallet::shielded::{
     dispatch::tests::RecordingHook,
     note_selection::compute_token_purchase_from_pool_fee,
     operations::{
-        record_charged_fee, record_pending_private_document_create, record_pending_token_purchase,
-        settle_affected_state_spend, shielded_actions, PrivateDocumentPurpose,
+        record_activity_status_by_id, record_charged_fee, record_pending_private_document_create,
+        record_pending_token_purchase, settle_affected_state_spend, settle_shield_row,
+        shielded_actions, PrivateDocumentPurpose,
     },
     prover::CachedOrchardProver,
     store::{InMemoryShieldedStore, PendingRedrive, PrivateContactPayment, ShieldedNote, TipStage},
@@ -3409,7 +3410,7 @@ async fn should_not_let_a_pass_erase_a_fee_proved_after_it_copied_the_row() {
             }));
         } else {
             let store = coordinator.store();
-            record_charged_fee(store, Some(&persister), id, &Some(pending), FEE).await;
+            record_charged_fee(store, Some(&persister), id, &pending.id, FEE).await;
         }
         coordinator.queue_pass_changeset(&epoch, pass).await;
 
@@ -3424,6 +3425,36 @@ async fn should_not_let_a_pass_erase_a_fee_proved_after_it_copied_the_row() {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+/// A scan that confirmed a row while the host is still being given its older status would have its
+/// own row overwritten there: it cannot write before the host has the older one.
+#[tokio::test]
+async fn should_give_the_host_an_outcome_before_a_scan_can_confirm_the_row() {
+    let id = SubwalletId::new([0x11; 32], 0);
+    let recorder = Arc::new(RecordingPersistence::default());
+    let persister = WalletPersister::new(id.wallet_id, recorder.clone());
+    let store = Arc::new(RwLock::new(InMemoryShieldedStore::new()));
+    let pending = fixtures::outgoing([0xF1; 32], ShieldedActivityKind::Shield, 1_000);
+    store.write().await.save_activity(id, &pending).unwrap();
+    let a_scan_can_write = Arc::new(std::sync::Mutex::new(None));
+    *recorder.1.lock().unwrap() = Some(Box::new({
+        let (store, a_scan_can_write) = (Arc::clone(&store), Arc::clone(&a_scan_can_write));
+        move || *a_scan_can_write.lock().unwrap() = Some(store.try_write().is_ok())
+    }));
+
+    record_activity_status_by_id(
+        &store,
+        Some(&persister),
+        id.wallet_id,
+        id,
+        &pending.id,
+        ShieldedActivityStatus::Unknown,
+    )
+    .await;
+
+    assert_eq!(*a_scan_can_write.lock().unwrap(), Some(false));
+    assert!(store.try_write().is_ok());
 }
 
 #[tokio::test]
@@ -4022,6 +4053,43 @@ async fn release_stranded_spends_releases_pruned_and_retains_recorded() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The release of a spend's notes fails its row only when that tells more than the row does. A row
+/// a scan confirmed stays confirmed, also the one an account's first scan derives, which has no
+/// height.
+#[test]
+fn should_not_take_a_confirmed_row_back_when_its_notes_are_released() {
+    use ShieldedActivityStatus::{Confirmed, Failed, Pending, Unknown};
+
+    let id = SubwalletId::new([0x11; 32], 0);
+    let activity_id = [0xAC; 32];
+    for (status, block_height, failed) in [
+        (Pending, None, true),
+        (Unknown, None, true),
+        (Confirmed, None, false),
+        (Confirmed, Some(90), false),
+    ] {
+        let mut store = InMemoryShieldedStore::new();
+        let row = ShieldedActivityEntry {
+            status,
+            block_height,
+            ..fixtures::outgoing(activity_id, ShieldedActivityKind::Unshield, 2_000)
+        };
+        store.save_activity(id, &row).unwrap();
+
+        let told = fail_released_spend_row(&mut store, id, &activity_id);
+
+        let case = format!("{status:?} at {block_height:?}");
+        let expected = if failed { Failed } else { status };
+        let kept = store.get_activity_by_entry_id(id, &activity_id).unwrap();
+        assert_eq!(kept.map(|row| row.status), Some(expected), "{case}");
+        assert_eq!(
+            told.map(|row| row.status),
+            failed.then_some(Failed),
+            "{case}"
+        );
+    }
+}
+
 /// A stranded reservation of an account purged or re-keyed since the snapshot's watch was taken
 /// is not released by that pass: what the store keeps of it may be the old key's. (Its row is
 /// failed and delivered only after the release, through the same `pass_delivery` guard that
@@ -4295,6 +4363,7 @@ async fn should_hold_a_never_admitted_spend_until_its_anchor_is_pruned() {
                 id,
                 &recorded,
                 10,
+                &|| true,
                 &CancellationToken::new(),
             )
             .await;
@@ -5471,6 +5540,58 @@ async fn should_never_fail_a_pending_spend_that_executed_or_is_still_held() {
     }
 }
 
+/// The host can miss the write a release makes: the app ended before it, or the wallet had no row
+/// or no persister yet. A bind then restores the host's pending row as unknown in the store only.
+#[tokio::test]
+async fn should_tell_the_host_on_a_pass_that_a_released_transfer_is_unknown() {
+    use ShieldedActivityStatus::{Confirmed, Failed, Pending, Unknown};
+
+    for (stored, told) in [
+        (Pending, Some(Unknown)),
+        (Unknown, Some(Unknown)),
+        (Confirmed, None),
+        (Failed, None),
+    ] {
+        let dir = temp_dir("released_row_told");
+        let coordinator = coordinator_with_one_wallet(&dir).await;
+        let id = SubwalletId::new([0x11; 32], 0);
+        let keys = coordinator.accounts.read().await[&id].clone();
+        let row = ShieldedActivityEntry {
+            status: stored,
+            ..fixtures::outgoing([0xB6; 32], ShieldedActivityKind::Sent, 1_000)
+        };
+        let mut record = fixtures::redrive(row.id, [0x52; 32], vec![LEFT_INPUT_NF], vec![1]);
+        record.attempts = u32::MAX;
+        {
+            let mut store = coordinator.store().write().await;
+            store.arm_redrive(id, record).unwrap();
+            store.save_activity(id, &row).unwrap();
+        }
+
+        let mut changeset = ShieldedChangeSet::default();
+        coordinator
+            .derive_activity_into_changeset(
+                &[(id, keys)],
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+                &mut changeset,
+            )
+            .await;
+
+        let sent = changeset
+            .activity_entries
+            .get(&id)
+            .and_then(|rows| rows.iter().find(|entry| entry.id == row.id))
+            .map(|entry| entry.status);
+        assert_eq!(sent, told, "{stored:?}");
+        assert_eq!(
+            row_status(&coordinator, id, &row.id).await,
+            told.unwrap_or(stored)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 #[tokio::test]
 async fn should_leave_token_pool_shield_and_abandoned_identity_rows_to_their_own_settlement() {
     let dir = temp_dir("left_token_pool_spend");
@@ -5835,6 +5956,126 @@ async fn should_confirm_an_unknown_row_a_scan_sees_unless_it_has_a_height() {
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+/// A bind can drop the account of a shield's row, or not have restored it yet, just as the row is
+/// settled. The row is missing then, and the host still has it: only an account that is bound and
+/// restored tells by a missing row that it was cleared.
+#[tokio::test]
+async fn should_take_a_missing_row_of_a_shield_for_a_cleared_one_only_while_its_account_is_watched()
+{
+    let dir = temp_dir("missing_shield_row");
+    let (coordinator, host, id, _, row) =
+        coordinator_with_left_pending_spend(&dir, ShieldedActivityKind::Shield).await;
+    let persister = WalletPersister::new(id.wallet_id, Arc::clone(&host) as _);
+    let settle = async |entry_id: [u8; 32]| {
+        settle_shield_row(
+            &coordinator,
+            &persister,
+            id,
+            &entry_id,
+            ShieldedActivityStatus::Failed,
+        )
+        .await
+    };
+    let cleared = [0xEE; 32];
+
+    assert!(!settle(cleared).await, "its rows are not restored yet");
+    coordinator.mark_hydrated(id.wallet_id, true).await;
+    assert!(settle(cleared).await, "bound and restored: it was cleared");
+    let install = coordinator.begin_install(id.wallet_id).await;
+    assert!(!settle(cleared).await, "a bind is running");
+    drop(install);
+
+    let other = BTreeMap::from([(
+        1u32,
+        fixtures::orchard_keys(&[0x42u8; 64], 1).viewing_keys(),
+    )]);
+    coordinator
+        .register_wallet(id.wallet_id, other, persister.clone())
+        .await
+        .unwrap();
+    coordinator.mark_hydrated(id.wallet_id, true).await;
+    assert!(!settle(row.id).await, "its account was dropped");
+    assert_eq!(host_statuses(&host, id, &row.id), vec![]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A prune of a removed wallet's transfers holds the registry while it waits for the store, and a
+/// wallet that is being removed waits for the registry behind it. A shield's row that is settled
+/// first, with the store, waits for neither of them: it would never end, and nor would they.
+#[tokio::test]
+async fn should_not_wait_for_the_registry_while_it_settles_the_row_of_a_shield() {
+    let dir = temp_dir("settle_beside_a_removal");
+    let (coordinator, host) = coordinator_with_host(&dir).await;
+    let id = SubwalletId::new([0x11; 32], 0);
+    coordinator.mark_hydrated(id.wallet_id, true).await;
+    let persister = WalletPersister::new(id.wallet_id, Arc::clone(&host) as _);
+    let (missing, recorded) = ([0xEE; 32], HashSet::new());
+
+    let held = coordinator.store().write().await;
+    let settle = settle_shield_row(
+        &coordinator,
+        &persister,
+        id,
+        &missing,
+        ShieldedActivityStatus::Failed,
+    );
+    let prune = coordinator.drop_transfers_pruned_by(Vec::new(), &recorded, 0);
+    let removal = coordinator.unregister_wallet(id.wallet_id);
+    futures::pin_mut!(settle, prune, removal);
+    assert!(futures::poll!(settle.as_mut()).is_pending());
+    assert!(futures::poll!(prune.as_mut()).is_pending());
+    assert!(futures::poll!(removal.as_mut()).is_pending());
+    drop(held);
+
+    let (settled, (), ()) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(settle, prune, removal)
+    })
+    .await
+    .expect("none of the three waits for another for good");
+
+    assert!(
+        !settled,
+        "the account is being removed, so its row tells nothing"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The row of a shield that was not sent is failed before the shield's record is withdrawn. A stop
+/// in between leaves the record, and its bytes are sent after all: the scan that sees the note
+/// confirms the row, and keeps its fee.
+#[tokio::test]
+async fn should_confirm_the_failed_row_of_a_shield_a_scan_sees() {
+    let dir = temp_dir("failed_shield_seen");
+    let (coordinator, _, id, keys, row) =
+        coordinator_with_left_pending_spend(&dir, ShieldedActivityKind::Shield).await;
+    {
+        let mut store = coordinator.store().write().await;
+        let failed = ShieldedActivityEntry {
+            status: ShieldedActivityStatus::Failed,
+            fee: Some(123),
+            ..row.clone()
+        };
+        store.save_activity(id, &failed).unwrap();
+        let mut note = test_note([0xB4; 32], 1, false);
+        note.cmx = LEFT_CHANGE_CMX;
+        store.save_note(id, &note).unwrap();
+    }
+
+    end_completed_pass(&coordinator, id, keys).await;
+
+    let store = coordinator.store().read().await;
+    let seen = store
+        .get_activity_by_entry_id(id, &row.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (seen.status, seen.fee),
+        (ShieldedActivityStatus::Confirmed, Some(123))
+    );
+    drop(store);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// The sweep hands a Failed row over with writers kept out, so that no later status of the row

@@ -25,6 +25,9 @@ import org.dashfoundation.dashsdk.wallet.op
  * @property maximumSupportedVersion the highest version this SDK supports.
  * @property newerProtocolAvailable whether Platform runs a version newer than
  *   this SDK supports.
+ * @property zeroPriceIsFree whether the verified network carries out a purchase
+ *   at a price of 0, which makes a document or token priced at 0 free to anyone
+ *   who may buy it, for the fees alone; null before any proved response.
  */
 @Serializable
 data class ProtocolVersionInfo(
@@ -32,6 +35,7 @@ data class ProtocolVersionInfo(
     val effectiveVersion: Long,
     val maximumSupportedVersion: Long,
     val newerProtocolAvailable: Boolean,
+    val zeroPriceIsFree: Boolean? = null,
 ) {
     internal companion object {
         private val json = Json { ignoreUnknownKeys = true }

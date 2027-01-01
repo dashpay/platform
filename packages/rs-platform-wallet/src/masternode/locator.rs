@@ -9,7 +9,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 use dash_sdk::platform::types::identity::NonUniquePublicKeyHashQuery;
-use dash_sdk::platform::Fetch;
+use dash_sdk::platform::types::identity_with_keys::fetch_large_identity;
 use dashcore::blockdata::script::Script;
 use dashcore::crypto::ecdsa::EcdsaSecretKey;
 use dashcore::{Network, PrivateKey, PublicKey};
@@ -23,7 +23,7 @@ use zeroize::Zeroizing;
 
 use super::list::{find_in_summaries, MasternodeListQuery, MasternodeListSummary};
 use super::record::MasternodeRecord;
-use crate::spv::SpvRuntime;
+use crate::spv::{MasternodeListNotCurrentError, SpvRuntime};
 use crate::wallet::identity::network::{
     select_owner_withdrawal_key, select_transfer_withdrawal_key,
 };
@@ -429,10 +429,9 @@ pub struct LocateOptions {
 pub enum MasternodeLocateError {
     #[error(transparent)]
     Parse(#[from] LocatorParseError),
-    /// The deterministic masternode list cannot be searched while SPV is
-    /// stopped, masternode sync is incomplete or the header tip is stale.
-    #[error("the masternode list is not available yet")]
-    ListUnavailable,
+    /// A search requires a running, synced client and a current header tip.
+    #[error("the masternode list is not available yet: {0}")]
+    ListUnavailable(#[from] MasternodeListNotCurrentError),
 }
 
 /// secp256k1 key ids derived from the input, remembered for the Platform
@@ -622,11 +621,7 @@ impl MasternodeLocator {
         options: LocateOptions,
     ) -> Result<MasternodeLocateResult, MasternodeLocateError> {
         let parsed = parse_locator_input(text, self.network)?;
-        let summaries = self
-            .spv
-            .current_masternode_list_summaries()
-            .await
-            .ok_or(MasternodeLocateError::ListUnavailable)?;
+        let summaries = MasternodeListSummary::all_from_list(&self.spv.read_current_list().await?);
         let (mut matches, ecdsa) =
             locate_in_summaries(&parsed, &summaries, &self.in_wallet, &self.tracked);
 
@@ -688,7 +683,9 @@ impl MasternodeLocator {
                     key_hash: candidate.key_id,
                     after,
                 };
-                let identity = Identity::fetch(self.sdk.as_ref(), query)
+                // Anyone can register an identity with the hash: one of many keys must not
+                // hide the others
+                let (identity, _) = fetch_large_identity(self.sdk.as_ref(), query, None)
                     .await
                     .map_err(|e| e.to_string())?;
                 let Some(identity) = identity else {

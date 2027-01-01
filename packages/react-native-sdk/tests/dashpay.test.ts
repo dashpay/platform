@@ -177,6 +177,16 @@ describe('words both bridges pass for a request through a key exchange', () => {
     'sendKeyExchangeContactRequestFromCode',
     'acceptContactRequestThroughKeyExchange',
   ];
+  // Each paying call and its `...WithWaitResult` form share one private helper, in each module.
+  const HELPERS: Record<string, string> = {
+    sendKeyExchangeContactRequest: 'sendKeyExchangeRequest',
+    sendKeyExchangeContactRequestFromCode: 'sendKeyExchangeRequestFromCode',
+    acceptContactRequestThroughKeyExchange: 'acceptThroughKeyExchange',
+  };
+  const kotlinHelper = (module: string, name: string) => module
+    .split(`private suspend fun ModuleCalls.${HELPERS[name]}(`)[1]
+    .split('override fun ')[0];
+  const swiftHelper = (impl: string, name: string) => impl.split(`private func ${HELPERS[name]}(`)[1].split('@objc(')[0];
 
   it.each([...routes, ...intents, ...outcomes])('should write or read "%s" on both platforms', (word) => {
     expect(ios).toContain(`"${word}"`);
@@ -189,16 +199,25 @@ describe('words both bridges pass for a request through a key exchange', () => {
       'utf8',
     );
     const body = (name: string) => module.split(`override fun ${name}(`)[1].split('override fun ')[0];
+    const helper = (name: string) => kotlinHelper(module, name);
 
-    expect(body('sendKeyExchangeContactRequest')).toContain('takingPaidResult(');
-    // That the proof cannot be read says nothing against the send.
-    expect(body('sendKeyExchangeContactRequestFromCode')).toMatch(
-      /takingPaidResult\(sent, ::logFailure\) \{\s+val hasProof = orNullReporting\([^{]*\{\s+it\.request\.hasContactCodeProof\(\)/,
-    );
-    expect(body('acceptContactRequestThroughKeyExchange')).toContain('payingWith(');
-    expect(body('acceptContactRequestThroughKeyExchange')).toContain('takingPaidResult(');
     PAYING.forEach((name) => {
-      expect(body(name)).not.toMatch(/\.use\s*\{|\.close\(\)/);
+      expect(body(name)).toContain(`${HELPERS[name]}(`);
+      expect(body(`${name}WithWaitResult`)).toContain(`${HELPERS[name]}(`);
+    });
+    expect(helper('sendKeyExchangeContactRequest')).toContain('takingPaidResult(sent, ::logFailure)');
+    expect(helper('sendKeyExchangeContactRequest')).toContain('takingPaidResult(written.value, ::logFailure)');
+    // That the proof cannot be read says nothing against the send.
+    ['sent', 'written\\.value'].forEach((result) => {
+      expect(helper('sendKeyExchangeContactRequestFromCode')).toMatch(new RegExp(
+        `takingPaidResult\\(${result}, ::logFailure\\) \\{\\s+val hasProof = orNullReporting\\([^{]*\\{\\s+it\\.request\\.hasContactCodeProof\\(\\)`,
+      ));
+    });
+    expect(helper('acceptContactRequestThroughKeyExchange')).toContain('payingWith(');
+    expect(helper('acceptContactRequestThroughKeyExchange')).toContain('takingPaidResult(contact, ::logFailure)');
+    expect(helper('acceptContactRequestThroughKeyExchange')).toContain('takingPaidResult(written.value, ::logFailure)');
+    PAYING.forEach((name) => {
+      expect(helper(name)).not.toMatch(/\.use\s*\{|\.close\(\)/);
     });
   });
 
@@ -217,17 +236,25 @@ describe('words both bridges pass for a request through a key exchange', () => {
     const impl = read('ios', 'DashSdkDashPayImpl.swift');
 
     PAYING.forEach((name) => {
-      const kotlin = module.split(`override fun ${name}(`)[1].split('override fun ')[0];
-      expect(kotlin).toContain('calls.runPaying(promise) { onPaying ->');
-      expect(kotlin).toContain('onPaying = onPaying');
+      [name, `${name}WithWaitResult`].forEach((form) => {
+        const kotlin = module.split(`override fun ${form}(`)[1].split('override fun ')[0];
+        expect(kotlin).toContain('calls.runPaying(promise) { onPaying ->');
+        expect(kotlin).toContain(`${HELPERS[name]}(`);
+        expect(impl.split(`public func ${form}(`)[1].split('@objc(')[0]).toContain(`${HELPERS[name]}(`);
+      });
+      // The plain call and its twin both get the module's onPaying.
+      expect(kotlinHelper(module, name).split('onPaying = onPaying')).toHaveLength(3);
 
-      const swift = impl.split(`public func ${name}(`)[1].split('@objc(')[0];
+      const swift = swiftHelper(impl, name);
       expect(swift).toContain('DashSdkPayments.read(reject');
       expect(swift).toContain('DashSdkPayments.run(resolve, reject)');
       // Right before the SDK is called, after every lookup of the module's own.
       // The send from a code is the Swift SDK's send with one more argument.
       const sdkCall = name.replace('FromCode', '');
-      expect(swift).toMatch(new RegExp(`willPay\\(\\)\\s+(let outcome|_) = try await entry\\.manager\\.${sdkCall}\\(`));
+      expect(swift).toMatch(new RegExp(
+        `willPay\\(\\)\\s+if !wantWaitResult \\{\\s+(let outcome|_) = try await entry\\.manager\\.${sdkCall}\\(`,
+      ));
+      expect(swift).toMatch(new RegExp(`\\}\\s+let written = try await entry\\.manager\\.${sdkCall}WithWaitResult\\(`));
     });
   });
 
@@ -247,16 +274,16 @@ describe('words both bridges pass for a request through a key exchange', () => {
   it('should pass a contact code on as each SDK gives it, and send from it to the identity that was agreed to', () => {
     const read = (...parts: string[]) => readFileSync(path.join(ROOT, ...parts), 'utf8');
     const impl = read('ios', 'DashSdkDashPayImpl.swift');
-    const body = (name: string) => impl.split(`public func ${name}(`)[1].split('@objc(')[0];
-
     const fields: (keyof NativeShownContactCode)[] = ['code', 'kind', 'validUntil', 'recorded'];
     fields.forEach((field) => {
       expect(swiftBody('shownContactCode')).toMatch(new RegExp(`"${field}": [^\\n]*shown\\.${field}\\b`));
       expect(kotlinBody('shownContactCode')).toMatch(new RegExp(`"${field}" to [^\\n]*shown\\.${field}\\b`));
     });
-    expect(body('sendKeyExchangeContactRequestFromCode')).toMatch(
-      /senderIdentityId: input\.sender,\s+recipientIdentityId: input\.recipient,\s+contactCode: input\.code\)/,
+    // The plain call and its twin alike.
+    const sends = swiftHelper(impl, 'sendKeyExchangeContactRequestFromCode').match(
+      /senderIdentityId: input\.sender,\s+recipientIdentityId: input\.recipient,\s+contactCode: input\.code\)/g,
     );
+    expect(sends).toHaveLength(2);
     // That the proof cannot be read says nothing against the send.
     expect(swiftBody('keyExchangeRequestFromCode')).toContain('try? outcome.request.hasContactCodeProof()');
     expect(swiftBody('keyExchangeRequestFromCode')).not.toMatch(/try [^?]/);

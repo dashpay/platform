@@ -4,6 +4,8 @@
  * (a list, an object). Every call not listed in any `results/*.ts` resolves
  * `null`.
  */
+import { written } from './evidence';
+
 const OWNER = '11'.repeat(32);
 const BOB = '22'.repeat(32);
 const CAROL = '33'.repeat(32);
@@ -73,4 +75,30 @@ export const RESULTS: Readonly<Record<string, unknown>> = {
     },
   ],
   claimInvitation: '55'.repeat(32),
+  claimInvitationWithWaitResult: { value: '55'.repeat(32), evidence: written('identity_create') },
+  createProfileWithWaitResult: { value: { displayName: 'Alice' }, evidence: written('dashpay_profile_create') },
+  updateProfileWithWaitResult: { value: { displayName: 'Alice' }, evidence: written('dashpay_profile_replace') },
+  setContactInfoWithWaitResult: { value: 'published', evidence: written('dashpay_contact_info_create') },
+  sendContactRequestFromQrWithWaitResult: {
+    value: { outcome: 'sent', missingShieldedAddress: null },
+    evidence: written('dashpay_contact_request'),
+  },
+  acceptPublicContactRequestWithWaitResult: {
+    value: { missingShieldedAddress: null },
+    evidence: written('dashpay_contact_request'),
+  },
+  // The DashPay writes paid from the shielded pool.
+  acceptPrivateContactRequestWithWaitResult: {
+    value: { missingShieldedAddress: null },
+    evidence: written('dashpay_private_contact_request'),
+  },
+  sendKeyExchangeContactRequestWithWaitResult: {
+    value: 'sent',
+    evidence: written('dashpay_key_exchange_contact_request'),
+  },
+  sendKeyExchangeContactRequestFromCodeWithWaitResult: {
+    value: { outcome: 'sent', hasContactCodeProof: null },
+    evidence: written('dashpay_key_exchange_contact_request'),
+  },
+  acceptContactRequestThroughKeyExchangeWithWaitResult: written('dashpay_key_exchange_contact_request'),
 };

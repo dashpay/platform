@@ -11,9 +11,9 @@
 // (`createPrivateDocumentEntry`). This screen gathers the choices, shows
 // what Rust answers, and keeps nothing.
 //
-// Like the entries screen it reads the device's wallets and identities, so
-// the caller hands it the device's model context. The document type is read
-// only for its schema, to build the property form.
+// The document type is read only for its schema, to build the property form:
+// below a contract preview it is a row of another store than the wallets and
+// identities read here.
 
 import SwiftUI
 import SwiftData

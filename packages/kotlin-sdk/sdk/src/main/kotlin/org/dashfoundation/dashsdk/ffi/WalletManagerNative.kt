@@ -476,6 +476,13 @@ internal object WalletManagerNative {
     external fun defaultWithdrawalCoreFeePerByte(): Int
 
     /**
+     * `platform_wallet_manager_withdrawal_payout`: `[coreFee, payout, minimum]`
+     * in credits, what a withdrawal of `amountCredits` at `coreFeePerByte`
+     * duffs/byte pays out on Core and the smallest one Platform accepts.
+     */
+    external fun withdrawalPayout(managerHandle: Long, amountCredits: Long, coreFeePerByte: Int): LongArray
+
+    /**
      * `core_wallet_default_fee_for_size` — the fee in duffs of a transaction
      * of `sizeBytes` bytes at the default rate, rounded as the builder rounds.
      */
@@ -748,7 +755,7 @@ internal object WalletManagerNative {
 
     /**
      * [walletFundFromAssetLock] to recipients of any address type; binds
-     * `platform_address_wallet_fund_from_asset_lock_signer_typed`. The
+     * `platform_address_wallet_fund_from_asset_lock_signer_typed_with_wait_result`. The
      * fixed-row siblings above name P2PKH addresses only, which protocol
      * version 16 no longer credits.
      *
@@ -757,6 +764,8 @@ internal object WalletManagerNative {
      *   u64 credits`, each address a `PlatformAddress`'s storage bytes (see
      *   [org.dashfoundation.dashsdk.wallet.PlatformAddressDestination]).
      *   Rust decodes every address and applies the recipient rules.
+     * [waitResultOut] is null for no evidence, or a one-element array that receives the write's
+     * evidence text on success (`rs-unified-sdk-jni/src/wait_result.rs`).
      */
     external fun walletFundFromAssetLockTyped(
         walletHandle: Long,
@@ -768,12 +777,15 @@ internal object WalletManagerNative {
         recipientsBlob: ByteArray,
         signerHandle: Long,
         coreSignerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): ByteArray
 
     /**
      * [walletResumeFundFromAssetLock] to recipients of any address type,
      * with the recipient blob of [walletFundFromAssetLockTyped]; binds
-     * `platform_address_wallet_resume_fund_from_asset_lock_signer_typed`.
+     * `platform_address_wallet_resume_fund_from_asset_lock_signer_typed_with_wait_result`.
+     * [waitResultOut] is null for no evidence, or a one-element array that receives the write's
+     * evidence text on success (`rs-unified-sdk-jni/src/wait_result.rs`).
      */
     external fun walletResumeFundFromAssetLockTyped(
         walletHandle: Long,
@@ -783,6 +795,7 @@ internal object WalletManagerNative {
         recipientsBlob: ByteArray,
         signerHandle: Long,
         coreSignerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): ByteArray
 
     /**
@@ -834,8 +847,10 @@ internal object WalletManagerNative {
     /**
      * Resume an external Platform-address funding to the recipients its
      * tracked lock recorded, without naming them; binds
-     * `platform_address_wallet_resume_fund_from_asset_lock_to_recorded_recipients_signer`.
+     * `platform_address_wallet_resume_fund_from_asset_lock_to_recorded_recipients_signer_with_wait_result`.
      * Same changeset blob return as [walletResumeFundFromAssetLock].
+     * [waitResultOut] is null for no evidence, or a one-element array that receives the write's
+     * evidence text on success (`rs-unified-sdk-jni/src/wait_result.rs`).
      */
     external fun walletResumeFundFromAssetLockToRecordedRecipients(
         walletHandle: Long,
@@ -843,6 +858,7 @@ internal object WalletManagerNative {
         outPointVout: Int,
         signerHandle: Long,
         coreSignerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): ByteArray
 
     /**
@@ -860,11 +876,13 @@ internal object WalletManagerNative {
     /**
      * Take back an external Platform-address funding that can no longer be
      * paid; binds
-     * `platform_address_wallet_refund_unpayable_external_funding_signer`.
+     * `platform_address_wallet_refund_unpayable_external_funding_signer_with_wait_result`.
      * [confirmedRecipientsBlob] is the recipient blob of
      * [walletFundFromAssetLockTyped]. Same changeset blob return as
      * [walletResumeFundFromAssetLock], which lists P2PKH addresses only and
      * so is empty here.
+     * [waitResultOut] is null for no evidence, or a one-element array that receives the write's
+     * evidence text on success (`rs-unified-sdk-jni/src/wait_result.rs`).
      */
     external fun walletRefundUnpayableExternalFunding(
         walletHandle: Long,
@@ -873,6 +891,7 @@ internal object WalletManagerNative {
         confirmedRecipientsBlob: ByteArray,
         signerHandle: Long,
         coreSignerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): ByteArray
 
     // ── Wallet-signed Platform-address credit movement (ADDR-02/04) ───

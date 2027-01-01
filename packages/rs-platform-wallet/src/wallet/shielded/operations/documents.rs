@@ -87,15 +87,16 @@ impl PrivateDocumentAppend {
 /// builds them.
 ///
 /// Waits for the spent nullifiers to be proven before marking the notes
-/// spent, and returns the metadata of that proof. `payment_started` is
-/// marked right before the transition is broadcast.
+/// spent, and returns what that wait established ([`WaitResult`]): its
+/// metadata is the proof's. `payment_started` is marked right before the
+/// transition is broadcast.
 ///
 /// `purpose` says what the entries are for: it names the spend's activity row
 /// ([`record_pending_private_document_create`]) and, for a private contact
 /// request, the payment its journal records are kept for
 /// ([`PrivateDocumentPurpose::journaled_payment`]).
 #[allow(clippy::too_many_arguments)]
-pub(in crate::wallet) async fn private_document_create_from_pool_with_metadata<
+pub(in crate::wallet) async fn private_document_create_from_pool_waited<
     S: ShieldedStore,
     P: OrchardProver,
 >(
@@ -110,7 +111,7 @@ pub(in crate::wallet) async fn private_document_create_from_pool_with_metadata<
     payment_started: &PaymentStarted,
     dispatch: Option<&dyn ShieldedDispatch>,
     prover: &P,
-) -> WalletResult<ResponseMetadata> {
+) -> WalletResult<WaitResult> {
     let private_contact = purpose.paid_contact_request();
     let views = keys.viewing_keys();
     let change_addr = default_orchard_address(&views)?;
@@ -238,7 +239,7 @@ pub(in crate::wallet) async fn private_document_create_from_pool_with_metadata<
             payment_started,
         },
         |state_transition| async move {
-            broadcast_shielded_spend_classified(
+            broadcast_shielded_spend_waited(
                 sdk,
                 &state_transition,
                 "private document create from shielded pool",
@@ -261,6 +262,12 @@ pub(in crate::wallet) async fn private_document_create_from_pool_with_metadata<
 pub(in crate::wallet) enum PrivateDocumentPurpose {
     /// An entry of a private document type, with nothing journaled.
     Entry,
+    /// A key exchange that `sender` writes to `recipient`, alone. Not journaled: the saved spend holds
+    /// the pair.
+    KeyExchange {
+        sender: Identifier,
+        recipient: Identifier,
+    },
     /// A DashPay private contact request from `sender` to `recipient`, or
     /// the private request sent back to accept one.
     ContactRequest {
@@ -277,10 +284,11 @@ pub(in crate::wallet) enum PrivateDocumentPurpose {
 }
 
 impl PrivateDocumentPurpose {
-    /// The contact request the spend's saved record is to name.
+    /// The contact request, or the key exchange for one, that the spend's saved record is to name.
     pub(super) fn paid_contact_request(self) -> Option<PaidContactRequest> {
         match self {
-            Self::ContactRequestThroughKeyExchange { sender, recipient } => {
+            Self::KeyExchange { sender, recipient }
+            | Self::ContactRequestThroughKeyExchange { sender, recipient } => {
                 Some(PaidContactRequest::ThroughKeyExchange(ContactRequestPair {
                     sender: sender.to_buffer(),
                     recipient: recipient.to_buffer(),
@@ -304,6 +312,7 @@ impl PrivateDocumentPurpose {
                 account_reference,
             }),
             Self::Entry
+            | Self::KeyExchange { .. }
             | Self::ContactRequest { .. }
             | Self::ContactRequestThroughKeyExchange { .. } => None,
         }
@@ -318,7 +327,7 @@ impl PrivateDocumentPurpose {
             | Self::ContactRequestThroughKeyExchange { recipient, .. } => {
                 (ShieldedActivityKind::PrivateContactRequest, recipient)
             }
-            Self::Entry => (
+            Self::Entry | Self::KeyExchange { .. } => (
                 ShieldedActivityKind::PrivateDocumentCreate,
                 data_contract_id,
             ),
@@ -382,11 +391,11 @@ pub(super) struct PrivateDocumentSubmission<'a, S: ShieldedStore> {
 pub(super) async fn submit_private_document_payment<S, B, Fut>(
     submission: PrivateDocumentSubmission<'_, S>,
     broadcast: B,
-) -> WalletResult<ResponseMetadata>
+) -> WalletResult<WaitResult>
 where
     S: ShieldedStore,
     B: FnOnce(StateTransition) -> Fut,
-    Fut: Future<Output = Result<(StateTransitionProofResult, ResponseMetadata), SpendFailure>>,
+    Fut: Future<Output = Result<TypedWaitResult<StateTransitionProofResult>, SpendFailure>>,
 {
     let PrivateDocumentSubmission {
         store,
@@ -406,6 +415,7 @@ where
         payment_started,
     } = submission;
     let payment = private_contact.and_then(PaidContactRequest::journaled);
+    let for_key_exchange = pays_for_key_exchange(&state_transition);
     let mut pair_hold = JournaledPairHold::note(persister, payment, journaled);
     let result = async {
         let anchored = arm_spend_record(
@@ -455,7 +465,8 @@ where
         selected_notes,
         journaled,
         payment_started,
-        result.map(|(_proof, metadata)| metadata),
+        for_key_exchange,
+        result.map(|waited| split_typed_wait(waited).1),
     )
     .await
 }
@@ -516,6 +527,9 @@ impl Drop for JournaledPairHold<'_> {
     }
 }
 
+/// Ends the bookkeeping of a private document payment by the `result` of its broadcast. The block one
+/// `for_key_exchange` settled in is kept before its saved record is dropped
+/// ([`ShieldedStore::note_key_exchange_settled`]).
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn settle_private_document_payment<S: ShieldedStore>(
     store: &Arc<RwLock<S>>,
@@ -527,11 +541,29 @@ pub(super) async fn settle_private_document_payment<S: ShieldedStore>(
     selected_notes: &[ShieldedNote],
     journaled: Option<&[[u8; 32]]>,
     payment_started: &PaymentStarted,
-    result: Result<ResponseMetadata, SpendFailure>,
-) -> WalletResult<ResponseMetadata> {
+    for_key_exchange: bool,
+    result: Result<WaitResult, SpendFailure>,
+) -> WalletResult<WaitResult> {
     match result {
-        Ok(metadata) => {
+        Ok(settled) => {
             reservation.hand_over();
+            if for_key_exchange {
+                let settled_at = settled.metadata.height;
+                let noted = store
+                    .write()
+                    .await
+                    .note_key_exchange_settled(wallet_id, settled_at);
+                if let Err(e) = noted {
+                    // As if the app had ended here: the record stays, and a scan settles it
+                    warn!(
+                        account = id.account_index,
+                        error = %e,
+                        "the block a key exchange payment settled in was not kept; its saved \
+                         record stays until a scan reads that block"
+                    );
+                    return Ok(settled);
+                }
+            }
             settle_affected_state_spend(
                 store,
                 persister,
@@ -547,7 +579,7 @@ pub(super) async fn settle_private_document_payment<S: ShieldedStore>(
                 account = id.account_index,
                 "PrivateDocumentCreateFromShieldedPool broadcast succeeded"
             );
-            Ok(metadata)
+            Ok(settled)
         }
         Err(SpendFailure {
             error: e @ PlatformWalletError::ShieldedSpendUnconfirmed { .. },
@@ -666,7 +698,7 @@ pub(crate) async fn pay_private_document_with_outcome<S: ShieldedStore>(
     private_contact: PrivateContactPayment,
     payment_started: &PaymentStarted,
     outcome: TestBroadcastOutcome,
-) -> Result<ResponseMetadata, PlatformWalletError> {
+) -> Result<WaitResult, PlatformWalletError> {
     let reservation = {
         let mut locked = store.write().await;
         locked

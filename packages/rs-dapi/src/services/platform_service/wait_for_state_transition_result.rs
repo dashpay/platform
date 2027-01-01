@@ -8,7 +8,7 @@ use crate::clients::{TransactionEvent, TransactionResult};
 use crate::error::{DAPIResult, DapiError};
 use crate::server::grpc::IngressDeadline;
 use crate::services::platform_service::error_mapping::{
-    AbciErrorInfo, base64_decode, decode_abci_error_info,
+    base64_decode,
 };
 use crate::services::platform_service::{PlatformServiceImpl, TenderdashStatus};
 use crate::services::streaming_service::FilterType;
@@ -24,8 +24,8 @@ use dapi_grpc::platform::v0::wait_for_state_transition_result_response::wait_for
     Result as V1Result, TransactionReceipt,
 };
 use dapi_grpc::platform::v0::wait_for_state_transition_result_response::{
-    StateBeforeBlock, SuccessWithOwnerBalance, wait_for_state_transition_result_response_v0,
-    wait_for_state_transition_result_response_v1,
+    StateAfterBlock, StateBeforeBlock, SuccessWithOwnerBalance,
+    wait_for_state_transition_result_response_v0, wait_for_state_transition_result_response_v1,
 };
 use dapi_grpc::platform::v0::{
     GetIdentityBalanceRequest, Proof, ResponseMetadata, WaitForStateTransitionResultRequest,
@@ -357,16 +357,10 @@ impl PlatformServiceImpl {
                 (answer, 0)
             }
             TransactionResult::Error { code, info, data } => {
-                let abci_info = if info.is_empty() {
-                    AbciErrorInfo::default()
-                } else {
-                    decode_abci_error_info(&info)
-                };
-                let error = TenderdashStatus::with_item_index(
-                    i64::from(code),
-                    data,
-                    abci_info.consensus_error,
-                    abci_info.item_index,
+                let error = TenderdashStatus::from_abci_result(
+                    code,
+                    data.as_deref().unwrap_or_default(),
+                    &info,
                 );
                 (error_to_wait_response(error, options.version), code)
             }
@@ -380,6 +374,25 @@ impl PlatformServiceImpl {
         } else {
             None
         };
+
+        // A refusal the signer paid for is in a block as an execution is, so Drive proved its
+        // keys around that block too when the wait registered it in time. A version 1 answer
+        // has a place for the pair beside the error. It is looked up after the receipt and
+        // only beside one: a pair says nothing of the transition without it, and the receipt
+        // keeps the time a refusal's receipt always had. The lookup may take at most half of
+        // what is left of the wait, as a success's may.
+        if code != 0
+            && options.version == WaitResponseVersion::V1
+            && options.prove_state_before_block
+            && receipt.is_some()
+            && let Some(budget) = execution_proof_call_budget(Some(deadline), 2)
+            && let Some((before, after)) = self
+                .fetch_state_transition_execution_proof(requested_hash, height, budget)
+                .await
+        {
+            attach_refusal_state_around_block(response.get_mut(), before, after);
+        }
+
         attach_wait_receipt(response.get_mut(), receipt);
         Ok(response)
     }
@@ -505,7 +518,11 @@ impl PlatformServiceImpl {
             if options.prove_state_before_block
                 && let Some(budget) = execution_proof_call_budget(deadline, 2)
                 && let Some((before, after)) = self
-                    .fetch_state_transition_execution_proof(&tx_bytes, executed_at_height, budget)
+                    .fetch_state_transition_execution_proof(
+                        &hash_single(&tx_bytes),
+                        executed_at_height,
+                        budget,
+                    )
                     .await
             {
                 let state_before_block = Some(StateBeforeBlock {
@@ -675,17 +692,19 @@ impl PlatformServiceImpl {
         Some(registration)
     }
 
-    /// The proofs Drive made of the state before and after the block that executed the state
-    /// transition, each with its block's metadata, when Drive has them and they are the pair
-    /// around the block at `executed_at_height`.
+    /// The proofs Drive made of the state before and after the block that holds the state
+    /// transition with this hash, each with its block's metadata, when Drive has them and
+    /// they are the pair around the block at `executed_at_height`. Drive proves a registered
+    /// transition of a block whatever its result, so the block is the one that executed the
+    /// transition or the one that refused it after its signer paid.
     async fn fetch_state_transition_execution_proof(
         &self,
-        tx_bytes: &[u8],
+        state_transition_hash: &[u8],
         executed_at_height: u64,
         budget: Duration,
     ) -> Option<((Proof, ResponseMetadata), (Proof, ResponseMetadata))> {
         let request = GetStateTransitionExecutionProofRequest {
-            state_transition_hash: hash_single(tx_bytes).to_vec(),
+            state_transition_hash: state_transition_hash.to_vec(),
         };
 
         let mut client = self.drive_client.get_internal_client();
@@ -902,6 +921,7 @@ fn proof_wait_response(
                     )),
                     metadata: Some(metadata),
                     state_before_block,
+                    state_after_block: None,
                 },
             )),
         },
@@ -940,6 +960,7 @@ fn owner_balance_wait_response(
                     ),
                     metadata: Some(metadata),
                     state_before_block: None,
+                    state_after_block: None,
                 },
             )),
         },
@@ -969,6 +990,7 @@ fn metadata_only_wait_response(
                     result: None,
                     metadata: Some(metadata),
                     state_before_block: None,
+                    state_after_block: None,
                 },
             )),
         },
@@ -997,6 +1019,7 @@ fn empty_unproved_wait_response(
                     result: None,
                     metadata: None,
                     state_before_block: None,
+                    state_after_block: None,
                 },
             )),
         },
@@ -1028,6 +1051,34 @@ fn answer_takes_receipt(
     code != 0 || !reports_error
 }
 
+/// Put the pair Drive made around the block of a paid refusal beside the error of a version 1
+/// answer: the state before the block, and the state after it in the field a refusal has for
+/// what a success carries as its own proof. Any other answer is left as it is.
+///
+/// Whether the pair stays is decided by [`attach_wait_receipt`], which the caller runs next:
+/// only beside the receipt of the block the two proofs are around.
+fn attach_refusal_state_around_block(
+    response: &mut WaitForStateTransitionResultResponse,
+    before: (Proof, ResponseMetadata),
+    after: (Proof, ResponseMetadata),
+) {
+    let Some(wait_for_state_transition_result_response::Version::V1(wait)) = &mut response.version
+    else {
+        return;
+    };
+    if !matches!(wait.result, Some(V1Result::Error(_))) {
+        return;
+    }
+    wait.state_before_block = Some(StateBeforeBlock {
+        proof: Some(before.0),
+        metadata: Some(before.1),
+    });
+    wait.state_after_block = Some(StateAfterBlock {
+        proof: Some(after.0),
+        metadata: Some(after.1),
+    });
+}
+
 /// Put `receipt` in the answer when it is of the block the answer's proof is of or of an
 /// earlier one, and keep the answer's state before the block only when the receipt is of the
 /// block the two state proofs are around.
@@ -1044,11 +1095,18 @@ fn answer_takes_receipt(
 /// the one the two proofs name, which a client would refuse
 /// ([`check_block_of_state_proofs`]). The answer then keeps its proof, which is of the block
 /// that executed the transition.
+///
+/// A paid refusal of a version 1 wait carries the pair as its state before and after the
+/// block ([`attach_refusal_state_around_block`]), and it is held to the same rule: both sides
+/// stay beside a receipt of the block they are around, and both go otherwise, never one
+/// without the other. The receipt of a refusal stays either way: it proves the refusal on its
+/// own, as it did before a refusal had a pair.
 fn attach_wait_receipt(
     response: &mut WaitForStateTransitionResultResponse,
     receipt: Option<TransactionReceipt>,
 ) {
-    let (proof, metadata, state_before_block, slot) = match &mut response.version {
+    let (proof, metadata, state_before_block, state_after_block, slot) = match &mut response.version
+    {
         Some(wait_for_state_transition_result_response::Version::V0(wait)) => (
             match &wait.result {
                 Some(V0Result::Proof(proof)) => Some(proof),
@@ -1056,6 +1114,7 @@ fn attach_wait_receipt(
             },
             wait.metadata.as_ref(),
             &mut wait.state_before_block,
+            None,
             &mut wait.transaction_receipt,
         ),
         Some(wait_for_state_transition_result_response::Version::V1(wait)) => (
@@ -1065,6 +1124,7 @@ fn attach_wait_receipt(
             },
             wait.metadata.as_ref(),
             &mut wait.state_before_block,
+            Some(&mut wait.state_after_block),
             &mut wait.transaction_receipt,
         ),
         None => return,
@@ -1095,14 +1155,20 @@ fn attach_wait_receipt(
         consistent
     });
 
-    if let Some(before) = state_before_block.as_ref() {
+    // The side of the transition's own block: the answer's proof on a success, the state after
+    // the block on a paid refusal, which has no proof of its own
+    let state_after = state_after_block.as_deref().and_then(Option::as_ref);
+    let of_block = proof.or(state_after.and_then(|after| after.proof.as_ref()));
+    if state_before_block.is_some() || state_after.is_some() {
         let around_receipt = match (
             receipt.as_ref().and_then(|receipt| receipt.block_proof.as_ref()),
-            proof,
-            before.proof.as_ref(),
+            of_block,
+            state_before_block
+                .as_ref()
+                .and_then(|before| before.proof.as_ref()),
         ) {
-            (Some(block), Some(proof), Some(before)) => {
-                check_block_of_state_proofs(block, proof, before)
+            (Some(block), Some(of_block), Some(before)) => {
+                check_block_of_state_proofs(block, of_block, before)
                     .inspect_err(|error| {
                         tracing::warn!(
                             %error,
@@ -1113,13 +1179,16 @@ fn attach_wait_receipt(
             }
             _ => {
                 debug!(
-                    "No receipt for the transition; not using the state before its block without one"
+                    "No receipt for the transition, or one side of the pair around its block is missing; not using either side"
                 );
                 false
             }
         };
         if !around_receipt {
             *state_before_block = None;
+            if let Some(state_after_block) = state_after_block {
+                *state_after_block = None;
+            }
         }
     }
     *slot = receipt;
@@ -1391,8 +1460,9 @@ mod tests {
 
     mod drive_calls {
         use super::super::{
-            EXECUTION_PROOF_CALL_TIMEOUT, ExecutionProofRegistration, StateBeforeBlock,
-            SuccessWithOwnerBalance, WaitOptions, WaitResponseVersion, classify_multi_item_batch,
+            EXECUTION_PROOF_CALL_TIMEOUT, ExecutionProofRegistration, StateAfterBlock,
+            StateBeforeBlock, SuccessWithOwnerBalance, WaitOptions, WaitResponseVersion,
+            classify_multi_item_batch,
         };
         use super::event_wait::{Lookup, LookupTenderdash};
         use crate::clients::drive_client::{DriveChannel, DriveClient};
@@ -3844,6 +3914,287 @@ mod tests {
                         receipt
                     );
                 }
+            }
+        }
+
+        /// The two sides of Drive's pair as a wait answers a paid refusal with them: the
+        /// state after the block in the field of its own, since the answer's result is the
+        /// error.
+        fn refusal_sides(
+            pair: &GetStateTransitionExecutionProofResponse,
+        ) -> (StateBeforeBlock, StateAfterBlock) {
+            let (before, _) = sides(pair);
+            let after = pair.after.clone().unwrap();
+            (
+                before,
+                StateAfterBlock {
+                    proof: after.proof,
+                    metadata: after.metadata,
+                },
+            )
+        }
+
+        /// The event Tenderdash sends of `hash` in the block at [`EXECUTED_HEIGHT`], refused
+        /// with `code` after its signer paid. It carries no transaction bytes: a refusal's
+        /// pair is looked up by the hash the wait asked for.
+        fn refusal_event(hash: [u8; 32], code: u32) -> TransactionEvent {
+            TransactionEvent {
+                hash: hex::encode_upper(hash),
+                height: EXECUTED_HEIGHT,
+                result: TransactionResult::Error {
+                    code,
+                    info: String::new(),
+                    data: None,
+                },
+                tx: TransactionBytes::Missing,
+            }
+        }
+
+        /// A version 1 wait for a paid refusal that asked for the state before the block
+        /// answers with the error, the receipt, and both sides of the pair Drive proved
+        /// around the refusal's block, whether the refusal is found indexed or arrives as an
+        /// event.
+        #[tokio::test]
+        async fn should_answer_a_paid_refusal_with_both_sides_of_the_pair_beside_its_receipt() {
+            let tx = single_item_batch_bytes();
+            let hash = hash_single(&tx);
+            let code = 40001;
+            let block = receipt_block(&tx, code);
+            let drive_pair = pair_around(&block);
+            let (before, after) = refusal_sides(&drive_pair);
+
+            for streamed in [false, true] {
+                let mut fixture = Fixture::with_execution_proof(drive_pair.clone());
+                let lookup = if streamed {
+                    Lookup::Missing
+                } else {
+                    indexed(&tx, EXECUTED_HEIGHT, code, "")
+                };
+                let tenderdash =
+                    serve_receipt(&mut fixture, lookup, Lookup::Batch(block.clone())).await;
+                let deliver = async {
+                    if streamed {
+                        tenderdash.await_first_lookup().await;
+                        fixture
+                            .service
+                            .subscriber_manager
+                            .notify(StreamingEvent::PlatformTx {
+                                event: refusal_event(hash, code),
+                            })
+                            .await;
+                    }
+                };
+
+                let (response, ()) = tokio::join!(
+                    fixture
+                        .service
+                        .wait_for_state_transition_result_impl(wait_v1_request(hash, true, true)),
+                    deliver
+                );
+                let response = response.unwrap().into_inner();
+
+                let Some(WaitResponseProtoVersion::V1(wait)) = &response.version else {
+                    unreachable!()
+                };
+                // The refusal as it always was: the error, no proof and no metadata of its own
+                assert!(
+                    matches!(&wait.result, Some(WaitV1Result::Error(error)) if error.code == code)
+                );
+                assert_eq!(wait.metadata, None);
+                // And both sides of the pair around its block
+                assert_eq!(wait.state_before_block, Some(before.clone()));
+                assert_eq!(wait.state_after_block, Some(after.clone()));
+                assert_eq!(
+                    after.metadata.as_ref().map(|metadata| metadata.height),
+                    Some(EXECUTED_HEIGHT)
+                );
+
+                // A client accepts the receipt beside the pair: its block is the one between
+                // the two proofs, and it proves the code of the refusal
+                let verified = verified_inclusion(&tx, &response);
+                assert_eq!(verified.height, EXECUTED_HEIGHT);
+                assert_eq!((verified.code, verified.gas_used), (code, 456));
+
+                // Drive was asked for the pair by the hash the wait named, and for no proof
+                // of current state: a refusal has none
+                let calls = fixture.calls();
+                assert!(
+                    calls.contains(&Call::GetExecutionProof(hash.to_vec())),
+                    "{calls:?}"
+                );
+                assert!(
+                    !calls.iter().any(|call| matches!(call, Call::GetProofs(_))),
+                    "{calls:?}"
+                );
+            }
+        }
+
+        /// A node that has the pair of a refusal and cannot put the receipt of its block
+        /// beside it hands out neither side: the refusal is answered as one without a pair.
+        #[tokio::test]
+        async fn should_not_hand_out_either_side_of_the_pair_of_a_refusal_without_the_receipt_of_that_block()
+         {
+            let tx = single_item_batch_bytes();
+            let hash = hash_single(&tx);
+            let code = 40001;
+            let block = receipt_block(&tx, code);
+            let drive_pair = pair_around(&block);
+            // Drive's pair is around another block than the one Tenderdash holds the
+            // transition in
+            let mut another = drive_pair.clone();
+            let after_side = another.after.as_mut().unwrap().proof.as_mut().unwrap();
+            after_side.block_id_hash[0] ^= 1;
+            // Drive's state after the block is of Tenderdash's block, and its state before
+            // the block is not of the block that block follows
+            let mut another_before = drive_pair.clone();
+            let before_side = another_before
+                .before
+                .as_mut()
+                .unwrap()
+                .proof
+                .as_mut()
+                .unwrap();
+            before_side.block_id_hash[0] ^= 1;
+            // Drive has one side only
+            let mut one_side = drive_pair.clone();
+            one_side.after = None;
+
+            for (case, pair, batch, receipt, asked_drive) in [
+                // No block data: without a receipt Drive is not even asked for the pair
+                (
+                    "no block data",
+                    &drive_pair,
+                    Lookup::Batch(json!({})),
+                    false,
+                    false,
+                ),
+                (
+                    "a pair around another block",
+                    &another,
+                    Lookup::Batch(block.clone()),
+                    true,
+                    true,
+                ),
+                (
+                    "a state before another block",
+                    &another_before,
+                    Lookup::Batch(block.clone()),
+                    true,
+                    true,
+                ),
+                (
+                    "one side of a pair",
+                    &one_side,
+                    Lookup::Batch(block.clone()),
+                    true,
+                    true,
+                ),
+            ] {
+                let mut fixture = Fixture::with_execution_proof(pair.clone());
+                let _tenderdash =
+                    serve_receipt(&mut fixture, indexed(&tx, EXECUTED_HEIGHT, code, ""), batch)
+                        .await;
+
+                let response = fixture
+                    .service
+                    .wait_for_state_transition_result_impl(wait_v1_request(hash, true, true))
+                    .await
+                    .unwrap()
+                    .into_inner();
+
+                let Some(WaitResponseProtoVersion::V1(wait)) = &response.version else {
+                    unreachable!()
+                };
+                assert!(
+                    matches!(&wait.result, Some(WaitV1Result::Error(error)) if error.code == code),
+                    "{case}"
+                );
+                // Neither side, never one without the other
+                assert_eq!(wait.state_before_block, None, "{case}");
+                assert_eq!(wait.state_after_block, None, "{case}");
+                // The receipt of a refusal stands on its own, when there is one
+                assert_eq!(wait.transaction_receipt.is_some(), receipt, "{case}");
+                assert_eq!(
+                    fixture
+                        .calls()
+                        .contains(&Call::GetExecutionProof(hash.to_vec())),
+                    asked_drive,
+                    "{case}"
+                );
+                // What is left is an answer a client accepts
+                assert_eq!(
+                    verify_wait_inclusion(&tx, &response, &TestQuorum::new())
+                        .unwrap()
+                        .map(|verified| verified.code),
+                    receipt.then_some(code),
+                    "{case}"
+                );
+            }
+        }
+
+        /// A refusal is answered as before for a wait that did not ask for the state before
+        /// the block, and for a version 0 wait, whose answer has no place for the state after
+        /// it: Drive is not asked for the pair.
+        #[tokio::test]
+        async fn should_not_look_up_the_pair_of_a_refusal_for_a_wait_that_did_not_ask_or_a_version_0_wait()
+         {
+            let tx = single_item_batch_bytes();
+            let hash = hash_single(&tx);
+            let code = 40001;
+            let block = receipt_block(&tx, code);
+
+            for (case, request) in [
+                (
+                    "no state before the block",
+                    wait_v1_request(hash, true, false),
+                ),
+                ("no proof", wait_v1_request(hash, false, true)),
+                ("version 0", wait_v0_pair_request(hash)),
+            ] {
+                let mut fixture = Fixture::with_execution_proof(pair_around(&block));
+                let _tenderdash = serve_receipt(
+                    &mut fixture,
+                    indexed(&tx, EXECUTED_HEIGHT, code, ""),
+                    Lookup::Batch(block.clone()),
+                )
+                .await;
+
+                let response = fixture
+                    .service
+                    .wait_for_state_transition_result_impl(request)
+                    .await
+                    .unwrap()
+                    .into_inner();
+
+                let (state_before_block, state_after_block) = match &response.version {
+                    Some(WaitResponseProtoVersion::V0(wait)) => {
+                        assert!(
+                            matches!(&wait.result, Some(WaitResult::Error(error)) if error.code == code),
+                            "{case}"
+                        );
+                        (&wait.state_before_block, &None)
+                    }
+                    Some(WaitResponseProtoVersion::V1(wait)) => {
+                        assert!(
+                            matches!(&wait.result, Some(WaitV1Result::Error(error)) if error.code == code),
+                            "{case}"
+                        );
+                        (&wait.state_before_block, &wait.state_after_block)
+                    }
+                    None => unreachable!(),
+                };
+                assert_eq!(state_before_block, &None, "{case}");
+                assert_eq!(state_after_block, &None, "{case}");
+                assert!(
+                    !fixture
+                        .calls()
+                        .iter()
+                        .any(|call| matches!(call, Call::GetExecutionProof(_))),
+                    "{case}: {:?}",
+                    fixture.calls()
+                );
+                // The receipt proves the refusal, as it did
+                assert_eq!(verified_inclusion(&tx, &response).code, code, "{case}");
             }
         }
 

@@ -60,8 +60,9 @@ pub struct DataContractConfigV3 {
     )]
     pub roles: BTreeMap<String, ContractRole>,
     /// The shares of the contract's owner fee pot and who gets them, `None` for a contract
-    /// whose owner pot stays its owner's. Last in the layout. No protocol version selects fee
-    /// shares yet: a contract create or update declaring them is refused as not active.
+    /// whose owner pot stays its owner's. Last in the layout. Fee shares exist from protocol
+    /// version 16: before it a contract create or update declaring them is refused as not
+    /// active.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fee_shares: Option<ContractFeeShares>,
 }
@@ -299,6 +300,7 @@ mod tests {
     use crate::data_contract::config::fee_shares::{
         ContractFeeShareAllocation, FeeShareReleaseRule, GradualFeeShareRelease,
     };
+    use crate::data_contract::config::v1::DataContractConfigGettersV1;
     use crate::data_contract::config::v3::DataContractConfigGettersV3;
     use crate::data_contract::config::DataContractConfig;
     use crate::version::PlatformVersion;
@@ -618,6 +620,40 @@ mod tests {
             .is_some_and(|roles| roles.contains_key("member")));
     }
 
+    /// Declaring fee shares raises a config below V3 to V3, the only version that holds them,
+    /// keeping what it held; given none, a config below V3 stays as it is. A V3 config stays
+    /// V3 either way, its roles kept.
+    #[test]
+    fn should_raise_a_config_to_v3_only_when_it_declares_fee_shares() {
+        let lower_configs = [
+            DataContractConfig::V0(Default::default()),
+            DataContractConfig::V1(Default::default()),
+            DataContractConfig::V2(Default::default()),
+        ];
+        for lower in lower_configs {
+            assert_eq!(lower.clone().with_fee_shares(None), lower);
+
+            let declaring = lower.clone().with_fee_shares(Some(fee_shares()));
+            assert_eq!(declaring.version(), 3);
+            assert_eq!(declaring.fee_shares(), Some(&fee_shares()));
+            assert!(declaring.roles().is_some_and(|roles| roles.is_empty()));
+            assert_eq!(declaring.moderation(), lower.moderation());
+            assert_eq!(declaring.sized_integer_types(), lower.sized_integer_types());
+            // Once raised it stays V3, with or without the declaration.
+            let cleared = declaring.with_fee_shares(None);
+            assert_eq!(cleared.version(), 3);
+            assert_eq!(cleared.fee_shares(), None);
+        }
+
+        let declaring = with_a_role().with_fee_shares(Some(fee_shares()));
+        assert_eq!(declaring.version(), 3);
+        assert_eq!(declaring.fee_shares(), Some(&fee_shares()));
+        assert!(declaring
+            .roles()
+            .is_some_and(|roles| roles.contains_key("member")));
+        assert_eq!(declaring.with_fee_shares(None), with_a_role());
+    }
+
     fn fee_shares() -> ContractFeeShares {
         ContractFeeShares::V0(ContractFeeSharesV0 {
             total: 1_000_000,
@@ -718,10 +754,41 @@ mod tests {
             .is_none());
     }
 
+    /// The bytes a config V3 declaring fee shares writes, pinned, as state holds them from
+    /// protocol version 16: a field of the config or of the declaration reordered, added
+    /// before another or removed changes them, which a round trip does not see.
+    #[test]
+    fn should_encode_a_config_v3_with_fee_shares_as_pinned() {
+        use platform_serialization::PLATFORM_BINCODE_CONFIG;
+        let config = with_fee_shares();
+        let bytes = bincode::encode_to_vec(&config, PLATFORM_BINCODE_CONFIG).expect("encodes");
+        assert_eq!(hex::encode(&bytes), GOLDEN_CONFIG_V3_WITH_FEE_SHARES);
+        let (decoded, read): (DataContractConfig, usize) = bincode::decode_from_slice(
+            &hex::decode(GOLDEN_CONFIG_V3_WITH_FEE_SHARES).expect("hex"),
+            PLATFORM_BINCODE_CONFIG,
+        )
+        .expect("decodes");
+        assert_eq!(read, bytes.len());
+        assert_eq!(decoded, config);
+        assert_eq!(decoded.fee_shares(), Some(&fee_shares()));
+    }
+
+    /// Format 3 (`03`); V2's fields as in `GOLDEN_CONFIG_V3` (`000000000101`, `0000`, `01`);
+    /// no moderation (`00`); no roles (`00`); fee shares (`01`), the declaration of format 0
+    /// (`00`): the total 1,000,000 (`fc000f4240`); locked until 1,798,761,600,000 (`01`,
+    /// `fd000001a2ce8bd400`); two allocations (`02`): 32 bytes of `01`, 600,000 shares
+    /// (`fc000927c0`), no release rule (`00`); 32 bytes of `02`, 400,000 shares
+    /// (`fc00061a80`), a release rule (`01`) of the kind gradual (`00`) with its start, first
+    /// release and end.
+    const GOLDEN_CONFIG_V3_WITH_FEE_SHARES: &str = "030000000001010000010000\
+        0100fc000f424001fd000001a2ce8bd40002\
+        0101010101010101010101010101010101010101010101010101010101010101fc000927c000\
+        0202020202020202020202020202020202020202020202020202020202020202fc00061a80\
+        0100fd000001a2ce8bd400fd000001aa263d0000fd000001c03276e000";
+
     /// A config value without a format version declaring fee shares is read as a config V3
     /// keeping them, from protocol version 16; protocol version 15, which admits no config
-    /// V3, refuses them rather than reading the config without them. Whether a protocol
-    /// version selects fee shares is not a question of reading.
+    /// V3, refuses them rather than reading the config without them.
     #[test]
     fn should_read_a_config_value_declaring_fee_shares_as_version_3_where_admitted() {
         let latest = PlatformVersion::latest();

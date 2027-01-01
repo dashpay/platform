@@ -4,8 +4,15 @@
 //! The typed kinds are those of the SDK's `BatchError`: `insufficient_balance`, `refused`,
 //! `missing_detail` and `execution_not_proved`, each with a fixed `tag`. Any other failure
 //! (a network failure, an unverifiable answer) has no typed form and is reported by its
-//! `DashSDKError` alone. A refusal's consensus error and item index are the node's word: a
-//! receipt proves only that the refusal was included and paid, with its code.
+//! `DashSDKError` alone. Local preflight supplies its own error and index. For a remote
+//! refusal, the node supplies both. A receipt proves only inclusion, payment and the code.
+//!
+//! A `refused` or `missing_detail` error carries `state_around_block` beside its receipt: the
+//! verified state of the batch's keys around the receipt's block, the object
+//! `{"before": ..., "after": ...}` [`refusal_state_around_block_to_json`] writes (the shape
+//! `DashSDKError.refusal_state_around_block` has), or null. It is never present without the
+//! receipt. It shows what the block changed in those keys, the other transitions of that block
+//! included; the cost of the batch alone is the receipt's `gas_used`.
 
 use dash_sdk::dpp::consensus::codes::ErrorWithCode;
 use dash_sdk::dpp::consensus::state::identity::IdentityInsufficientBalanceError;
@@ -14,7 +21,7 @@ use dash_sdk::dpp::prelude::Identifier;
 use dash_sdk::platform::transition::batch::BatchError;
 use serde_json::{json, Value};
 
-use super::result_json::receipt_to_json;
+use super::result_json::{receipt_to_json, refusal_state_around_block_to_json};
 use crate::{
     consensus_error_detail, DashSDKConsensusErrorKind, DashSDKError, DashSDKErrorCode, FFIError,
 };
@@ -46,7 +53,7 @@ pub fn batch_error_to_json(error: &BatchError) -> Option<Value> {
         }),
         BatchError::Refused(refusal) => {
             let code = refusal.error.code();
-            json!({
+            let mut value = json!({
                 "type": "refused",
                 "tag": REFUSED_TAG,
                 "consensus_code": code,
@@ -55,14 +62,24 @@ pub fn batch_error_to_json(error: &BatchError) -> Option<Value> {
                 "message": refusal.error.to_string(),
                 "item_index": refusal.item_index,
                 "receipt": receipt_to_json(&refusal.receipt),
+                "state_around_block": refusal
+                    .state_around_block
+                    .as_deref()
+                    .map(refusal_state_around_block_to_json),
                 "proved_included_paid": refusal.proved_included_paid(),
-            })
+            });
+            if let Some(amounts) = error.insufficient_balance_amounts() {
+                value["required"] = amounts.required.into();
+                value["found"] = amounts.found.into();
+            }
+            value
         }
         BatchError::MissingDetail {
             code,
             message,
             item_index,
             receipt,
+            state_around_block,
         } => json!({
             "type": "missing_detail",
             "tag": MISSING_DETAIL_TAG,
@@ -70,6 +87,9 @@ pub fn batch_error_to_json(error: &BatchError) -> Option<Value> {
             "message": message,
             "item_index": item_index,
             "receipt": receipt_to_json(receipt),
+            "state_around_block": state_around_block
+                .as_deref()
+                .map(refusal_state_around_block_to_json),
             "proved_included_paid": receipt.is_some_and(|receipt| receipt.code != 0),
         }),
         BatchError::Sdk(sdk) => match sdk.as_ref() {

@@ -67,7 +67,12 @@
  */
 import NativeDashSdkAddresses from './NativeDashSdkAddresses';
 import { call } from './internal/call';
+import { runPostQuantumDiscovery } from './internal/post-quantum-discovery';
+import type { PostQuantumDiscoveryStop } from './internal/post-quantum-discovery';
+import type { WalletWriteResult } from './tokens';
 import type { Credits, Hex, ManagerId, Txid, UInt64String, WalletId } from './types';
+
+export { PostQuantumDiscoveryStop } from './internal/post-quantum-discovery';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -262,6 +267,16 @@ export interface PlatformWithdrawalPreflight {
   maxWithdrawable: Credits | null;
 }
 
+/** What a credit withdrawal pays out on Core, as {@link withdrawalPayout} answers it. */
+export interface WithdrawalPayout {
+  /** The Core fee taken out of the amount. `"0"` before protocol version 14, where the payout keeps the whole amount. */
+  coreFee: Credits;
+  /** What arrives at the Core address, a whole number of duffs. `"0"` when the amount does not cover `coreFee`. */
+  payout: Credits;
+  /** The smallest withdrawal Platform accepts at this rate, the Core fee included where it comes out of the amount. A smaller amount is refused even where `payout` is not `"0"`. */
+  minimum: Credits;
+}
+
 /** Arguments of {@link withdrawPlatformCreditsAmount}. */
 export interface WithdrawPlatformCreditsAmountArgs {
   /** The Platform payment account withdrawn from. */
@@ -409,6 +424,66 @@ export interface PostQuantumReceiveAddressOptions {
 /** Options of {@link postQuantumAddressesToDerive} and {@link derivePostQuantumAddresses}. Omitted: the Swift SDK's default key type. */
 export interface PostQuantumKeyTypeOptions {
   keyType?: number;
+}
+
+/** Options of {@link discoverPostQuantumAddresses}. */
+export interface DiscoverPostQuantumAddressesOptions extends PostQuantumKeyTypeOptions {
+  /** Ends the search early. Omitted: only closing the manager ends it. */
+  stop?: PostQuantumDiscoveryStop;
+}
+
+/**
+ * How a search for a wallet's post-quantum addresses ended, by the names of
+ * the SDKs' `P2pqkhDiscoveryEnd`. Only `complete` says that every address was
+ * found. Whether the balance may be short is
+ * {@link PostQuantumDiscovery.showsEveryCredit}, never a list of ends.
+ *
+ * - `notEnded`: no end was reported, or one this version does not know.
+ * - `complete`: the wallet holds every address up to Rust's gap limit past
+ *   the highest used one in each account, and a balance pass of this session
+ *   looked at every one.
+ * - `networkWithoutAddressType`: the network does not have the address type
+ *   yet. The addresses the wallet lacked were derived and stored, and no pass
+ *   looked at them.
+ * - `unresolved`: several passes in a row found no further address used and
+ *   still left the state of an address unknown.
+ * - `passLimit`: the search ran as many passes as one search may and was not
+ *   done. The same call continues from there.
+ * - `stopped`: the search was stopped, its wallet was locked, its manager
+ *   closed, or the Platform address sync state was reset.
+ * - `syncClosed`: the Platform address sync state was reset while the search
+ *   ran, or the balance sync was shutting down.
+ */
+export type PostQuantumDiscoveryEnd =
+  | 'notEnded'
+  | 'complete'
+  | 'networkWithoutAddressType'
+  | 'unresolved'
+  | 'passLimit'
+  | 'stopped'
+  | 'syncClosed';
+
+/** What {@link discoverPostQuantumAddresses} did and how it ended. */
+export interface PostQuantumDiscovery {
+  end: PostQuantumDiscoveryEnd;
+  /** How many addresses the search derived and stored. */
+  derived: UInt64String;
+  /** How many balance passes the search ran. */
+  passes: number;
+  /**
+   * Whether the credits the wallet shows for its post-quantum addresses are
+   * all it owns there, as far as the search can say. Rust's answer: true
+   * after a complete search, and on a network without the address type, where
+   * no credit can be at such an address. While it is false, and after a
+   * rejection, tell the user that the balance may be missing credits. It
+   * speaks for every key type a post-quantum address may use.
+   */
+  showsEveryCredit: boolean;
+  /**
+   * Whether every address was found and looked at (`end` is `complete`), of
+   * every key type. When false, search again later.
+   */
+  isComplete: boolean;
 }
 
 /** A Platform address's balance and nonce, as Platform proves them. */
@@ -654,6 +729,24 @@ export function defaultWithdrawalCoreFeePerByte(): Promise<number> {
 }
 
 /**
+ * What a withdrawal of `amountCredits` pays out on Core: the same for an
+ * identity's credits, a masternode's, a Platform address's and the private
+ * balance's. `coreFeePerByte` is in duffs per byte; omitted or `0`: the SDK's
+ * default, which identity withdrawals and masternode claims always pay. Local.
+ *
+ * It names the smallest withdrawal but checks neither the balance, the largest
+ * withdrawal nor the rate, and Platform's own fee is not part of it.
+ * `withdrawalPayout` in both SDKs.
+ */
+export function withdrawalPayout(
+  managerId: string,
+  amountCredits: Credits,
+  coreFeePerByte?: number,
+): Promise<WithdrawalPayout> {
+  return call(() => NativeDashSdkAddresses.withdrawalPayout(managerId, amountCredits, coreFeePerByte ?? null));
+}
+
+/**
  * The next unused receive address of the wallet's BIP-44 Core account, for
  * example to withdraw to the wallet's own Core funds. It advances the
  * account's receive pool: each call can return a new address.
@@ -825,6 +918,39 @@ export function fundPlatformAddressesFromAssetLockToDestinations(
 }
 
 /**
+ * {@link fundPlatformAddressesFromAssetLockToDestinations}, returning the
+ * updated balances with the evidence of the funding's wait: one step,
+ * `address_funding_from_asset_lock`, always `waited` (a funding succeeds only
+ * once its wait returned). When the transition was submitted again with a
+ * ChainLock proof, the evidence is that of the submission whose wait
+ * returned. A rejection with `delivery: 'lockHeld'` names the lock in
+ * `heldAssetLock`: resume from it with
+ * {@link resumeFundPlatformAddressesFromAssetLockToDestinationsWithWaitResult}
+ * rather than funding again; one with `maybeSent` may still execute.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see `WalletWriteEvidenceResult`), and a rejection
+ * does not by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `platformAddressWallet().fundFromAssetLockWithWaitResult(...destinations:...)`.
+ * Android: `ManagedPlatformWallet.fundFromAssetLockToDestinationsWithWaitResult`.
+ */
+export function fundPlatformAddressesFromAssetLockToDestinationsWithWaitResult(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: FundPlatformAddressesToDestinationsArgs,
+): Promise<WalletWriteResult<PlatformAddressUpdatedBalance[]>> {
+  return call(
+    () => NativeDashSdkAddresses.fundPlatformAddressesFromAssetLockToDestinationsWithWaitResult(
+        managerId,
+        walletId,
+        args,
+      ) as Promise<WalletWriteResult<PlatformAddressUpdatedBalance[]>>,
+  );
+}
+
+/**
  * Finishes an address funding whose asset lock is already tracked (built,
  * broadcast or locked) but whose Platform transition never landed, from
  * whatever stage remains. A lock not yet locked is broadcast again and
@@ -861,6 +987,45 @@ export function resumeFundPlatformAddressesFromAssetLockToDestinations(
 }
 
 /**
+ * {@link resumeFundPlatformAddressesFromAssetLockToDestinations}, returning
+ * the updated balances with the evidence of the funding's wait: one step,
+ * `address_funding_from_asset_lock`, always `waited`, as for
+ * {@link fundPlatformAddressesFromAssetLockToDestinationsWithWaitResult}.
+ *
+ * What a rejection asks for depends on its `delivery` and `retryable`, which
+ * are Rust's; a rejection does not by itself mean the lock can be resumed
+ * again. One with `delivery: 'lockHeld'` still holds the lock named in
+ * `heldAssetLock`: resume that outpoint rather than building a new lock. The
+ * wallet refuses a resume of a lock it does not track (wallet code 23,
+ * `notSent`; after a restart this can also be a lock already used) and of a
+ * lock that cannot be used again (wallet code 24, `maybeSent`): neither is
+ * to be resumed again, and the second does not say whether the funding it
+ * was built for went through, so treat that funding as possibly paid and do
+ * not pay it again on this signal alone.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see `WalletWriteEvidenceResult`), and a rejection
+ * does not by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `platformAddressWallet().resumeFundFromAssetLockWithWaitResult(...destinations:...)`.
+ * Android: `ManagedPlatformWallet.resumeFundFromAssetLockToDestinationsWithWaitResult`.
+ */
+export function resumeFundPlatformAddressesFromAssetLockToDestinationsWithWaitResult(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: ResumeFundPlatformAddressesToDestinationsArgs,
+): Promise<WalletWriteResult<PlatformAddressUpdatedBalance[]>> {
+  return call(
+    () => NativeDashSdkAddresses.resumeFundPlatformAddressesFromAssetLockToDestinationsWithWaitResult(
+        managerId,
+        walletId,
+        args,
+      ) as Promise<WalletWriteResult<PlatformAddressUpdatedBalance[]>>,
+  );
+}
+
+/**
  * Every asset lock the SDK tracks for the wallet, of every funding type, in
  * the order the store gives them. Read it to follow a funding's progress
  * and to find the locks a funding can be resumed from. These are the rows
@@ -884,10 +1049,11 @@ export function walletAssetLocks(managerId: ManagerId, walletId: WalletId): Prom
 // `configure(sdk:modelContainer:storesP2pqkhAddresses:)`, Kotlin
 // `PlatformWalletManager(..., storesP2pqkhAddresses)`): open the manager with
 // `openManager`'s `storesPostQuantumAddresses: true`. Without it the lists
-// are empty, the balance is zero and the calls that count, derive or offer
-// an address reject with the SDK's error. Each Android call is the
-// `ManagedPlatformWallet` extension of the same name; a call that derives
-// passes the manager's `mnemonicResolverHandle`.
+// are empty, the balance is zero and the calls that count, derive, search or
+// offer an address reject with the SDK's error. Each Android call but the
+// search, which is the manager's, is the `ManagedPlatformWallet` extension of
+// the same name; a call that derives passes the manager's
+// `mnemonicResolverHandle`.
 
 /**
  * Every post-quantum address the wallet holds, with what Platform is proven
@@ -936,8 +1102,11 @@ export function postQuantumReceiveAddress(
 }
 
 /**
- * How many post-quantum addresses the wallet should hold and does not.
- * Above zero, {@link derivePostQuantumAddresses} is due. No mnemonic.
+ * How many post-quantum addresses the wallet should hold and does not, as far
+ * as it knows which are used. No mnemonic. For a screen that shows the count:
+ * zero does not say that every used address was found. When a wallet is
+ * restored or unlocked, call {@link discoverPostQuantumAddresses}, which
+ * derives what is missing itself.
  * iOS: `platformAddressWallet().p2pqkhAddressesToDerive(keyType:)`.
  * Android: `ManagedPlatformWallet.p2pqkhAddressesToDerive(keyType)`.
  */
@@ -954,6 +1123,11 @@ export function postQuantumAddressesToDerive(
  * stores them, and returns the new ones. Reads the mnemonic (Keychain on
  * iOS, Keystore-wrapped storage on Android), so call it while the device is
  * unlocked.
+ *
+ * For a screen that needs an address now. When a wallet is restored or
+ * unlocked, call {@link discoverPostQuantumAddresses} once instead, and never
+ * loop over this call and a sync: a sync can find one of the new addresses
+ * used, which makes more due, and when to derive those is Rust's to decide.
  * iOS: `platformAddressWallet().deriveP2pqkhAddresses(keyType:)`.
  * Android: `ManagedPlatformWallet.deriveP2pqkhAddresses(mnemonicResolverHandle, keyType)`.
  */
@@ -963,6 +1137,58 @@ export function derivePostQuantumAddresses(
   options: PostQuantumKeyTypeOptions = {},
 ): Promise<PostQuantumAddressRecord[]> {
   return call(() => NativeDashSdkAddresses.derivePostQuantumAddresses(managerId, walletId, options));
+}
+
+/**
+ * Finds every post-quantum address of a wallet that holds or held credits:
+ * Rust derives the addresses the wallet lacks, runs a balance pass, and does
+ * both again until a pass finds no further address used. A balance sync
+ * alone cannot: it can mark an address used, but the addresses after it
+ * derive from the mnemonic, which the wallet does not keep.
+ *
+ * Call it once when a wallet is restored (after `createWallet` with an
+ * existing mnemonic) and once each time it is unlocked: after `loadWallets`
+ * at an app start, or after `unlockWalletWithMnemonic` for a `hostHeld`
+ * wallet. Do not loop over it, or over {@link derivePostQuantumAddresses} and
+ * a sync.
+ *
+ * A search covers every key type a post-quantum address may use, not only
+ * `options.keyType`. Once per wallet Rust looks at the first addresses of the
+ * key types the wallet does not hold, which reads the mnemonic, and keeps a
+ * key type that was used.
+ *
+ * Only {@link PostQuantumDiscovery.isComplete} says that every address was
+ * found, and {@link PostQuantumDiscovery.showsEveryCredit} whether the
+ * balance may be short. After any other end, and after a rejection, the
+ * wallet keeps what was derived and found, and the same call continues from
+ * there.
+ *
+ * Rust reads the mnemonic at most once, when there first is an address to
+ * derive, and holds the seed until the search ends. A wallet that lacks no
+ * address, and whose addresses a pass of this session already looked at,
+ * costs neither a read of the mnemonic nor a request.
+ *
+ * It takes several network round trips, and can take minutes. `options.stop`
+ * ends it early, for a host that goes to the background; `lockWallet`,
+ * closing the manager, a JavaScript reload and `resetPlatformAddressSyncState`
+ * end it too, the last as `stopped` or `syncClosed`. On iOS `deleteWallet` and
+ * `removeIdentityFromDevice` are refused while a search of the manager runs:
+ * stop it and wait for it first. On Android `deleteWallet` stops the wallet's
+ * search itself and waits for it, 30 seconds at most.
+ *
+ * Rejects on a manager opened without `storesPostQuantumAddresses: true`, and
+ * when the wallet is not loaded, the mnemonic cannot be read or is another
+ * wallet's, the store refuses what was derived or found, or a balance pass
+ * fails.
+ * iOS: `PlatformWalletManager.discoverP2pqkhAddresses(walletId:keyType:storage:stop:)`.
+ * Android: `PlatformWalletManager.discoverP2pqkhAddresses(walletId, keyType, stop)`.
+ */
+export function discoverPostQuantumAddresses(
+  managerId: ManagerId,
+  walletId: WalletId,
+  options: DiscoverPostQuantumAddressesOptions = {},
+): Promise<PostQuantumDiscovery> {
+  return runPostQuantumDiscovery(managerId, walletId, options);
 }
 
 /**

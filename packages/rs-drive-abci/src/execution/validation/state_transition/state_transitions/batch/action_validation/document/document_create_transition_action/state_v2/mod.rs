@@ -18,6 +18,7 @@ use drive::state_transition_action::batch::batched_transition::document_transiti
     DocumentCreateTransitionAction, DocumentCreateTransitionActionAccessorsV0,
 };
 
+use crate::execution::validation::state_transition::batch::charge_list_reads;
 use crate::error::Error;
 use crate::execution::types::execution_operation::ValidationOperation;
 use crate::execution::types::state_transition_execution_context::{
@@ -174,17 +175,33 @@ impl DocumentCreateTransitionActionStateValidationV2 for DocumentCreateTransitio
         // once the references hold, with the values their checks read: the structure
         // validation judged every other rule, and could not judge these before the reads.
         // A type without such a rule judges nothing more, and copies nothing
-        let result = self
-            .base()
-            .document_type()?
+        let document_type = self.base().document_type()?;
+        let system = DocumentSystemValues {
+            aggregates: Some(self.property_constraint_aggregates().clone()),
+            consensus: true,
+            ..system
+        };
+        // The create is charged for the list elements those rules may look through, in its
+        // own lists and in those of the documents referenced, before any is judged. Added in
+        // place, inert for the earlier protocol versions this generation serves: the count
+        // is 0 before protocol version 16 (`property_constraint_list_reads` is `None`)
+        charge_list_reads(
+            document_type
+                .referencing_property_constraint_list_reads(
+                    self.data(),
+                    &referenced_documents,
+                    &system,
+                    platform_version,
+                )
+                .map_err(Error::Protocol)?,
+            execution_context,
+            platform_version,
+        );
+        let result = document_type
             .validate_referencing_property_constraints(
                 self.data(),
                 referenced_documents,
-                DocumentSystemValues {
-                    aggregates: Some(self.property_constraint_aggregates().clone()),
-                    consensus: true,
-                    ..system
-                },
+                system,
                 platform_version,
             )
             .map_err(Error::Protocol)?;

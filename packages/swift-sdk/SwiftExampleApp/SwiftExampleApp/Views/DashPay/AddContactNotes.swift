@@ -11,41 +11,40 @@ struct AddContactError: Equatable {
     func afterRead() -> AddContactError? { isOfRead ? nil : self }
 }
 
-/// What Add Contact says above its button, from the top. A request that may be
-/// paid for comes first: under a text about a failed read, it was taken for the
+/// What Add Contact and Add via QR say above their button, from the top. A request that may
+/// be paid for comes first: under a text about a failed read, it was taken for the
 /// one that text is about. Why the route could not be read stands under the
 /// button.
 struct AddContactNotes: Equatable {
     enum Row: Hashable {
         /// What the contact waits for, with the sync that settles it
         case wait
-        case arrived
-        case error
-        /// What the wallet answered when it was asked again
+        /// How the last attempt for the contact ended
         case answer
+        case error
     }
 
     let wait: ContactRequestWait?
-    let arrived: String?
+    let answer: ContactRequestActivity.Ending?
     let error: String?
-    let answer: String?
 
-    /// `hasEarlierRequest`: whether one to the contact may be paid for
-    /// (`ContactRequestActivity.earlierRequest`). Then nothing new was sent.
+    /// `standing`: how the wallet says that the requests of the two stand. `ending`: of the
+    /// last attempt for them. `error`: why anything else was not done.
     init(
-        wait: ContactRequestWait?, hasEarlierRequest: Bool, notice: EarlierRequestNotice?, error: AddContactError?
+        standing: ContactStanding = .notAsked, isRunning: Bool = false,
+        ending: ContactRequestActivity.Ending? = nil, error: AddContactError? = nil
     ) {
-        self.wait = wait
+        wait = isRunning ? nil : standing.wait
+        let hasOurRequest = standing.hasOurRequest
+            ? ContactRequestActivity.Ending(text: ContactStanding.hasOurRequestMessage, isSettled: true) : nil
+        answer = isRunning ? nil : ending?.shown(beside: standing) ?? hasOurRequest
         self.error = error.map {
-            hasEarlierRequest ? ContactRequestSubmissionOutcome.sayingNothingNewSent($0.text) : $0.text
+            standing.isUnsettled ? ContactRequestSubmissionOutcome.sayingNothingNewSent($0.text) : $0.text
         }
-        if case .arrived(let text)? = notice { arrived = text } else { arrived = nil }
-        if case .answer(let text)? = notice, error == nil { answer = text } else { answer = nil }
     }
 
     var rows: [Row] {
-        (wait == nil ? [] : [.wait]) + (arrived == nil ? [] : [.arrived])
-            + (error == nil ? [] : [.error]) + (answer == nil ? [] : [.answer])
+        (wait == nil ? [] : [.wait]) + (answer == nil ? [] : [.answer]) + (error == nil ? [] : [.error])
     }
 
     /// What stands under **Send privately**, by its position: how the request that
@@ -56,73 +55,83 @@ struct AddContactNotes: Equatable {
             : "This request is public: anybody can see on chain which two identities it connects."
     }
 
-    /// Whether the contact is known to have the request now, and was not before:
-    /// what failed until then is over.
-    func hasArrived(since old: AddContactNotes) -> Bool { arrived != nil && old.arrived == nil }
+    /// What stands under **Don't allow shielded payments**. `isAlwaysGiven`: it is on for a
+    /// contact whose request always gives an address.
+    static func ofSwitch(noShieldedAddress: Bool, isAlwaysGiven: Bool = false) -> String {
+        if isAlwaysGiven {
+            return "A request to this contact always gives them a shielded address, as that is how they pay "
+                + "you. Turn this off to send it."
+        }
+        return noShieldedAddress
+            ? "This request gives them no shielded address. They can still pay one that they have from you, or "
+                + "that is on your profile."
+            : "This request gives them a shielded address of their own to pay you at privately."
+    }
 }
 
 /// The sections of `AddContactNotes`.
 struct AddContactNoteSections: View {
     let notes: AddContactNotes
+    let identifierPrefix: String
     let isSyncing: Bool
-    let isChecking: Bool
     let onSync: () -> Void
-    let onCheck: () -> Void
-    /// Asks the wallet again about the held request; nil when it is not offered.
-    let onRetry: (() -> Void)?
 
     var body: some View {
         ForEach(notes.rows, id: \.self) { row in
             Section {
                 switch row {
-                case .wait: waitRows
-                case .arrived: text(notes.arrived, .secondary, "arrived")
-                case .error: text(notes.error, FailureMark.failed.tint, "error")
-                case .answer: text(notes.answer, FailureMark.unsettled.tint, "error")
+                case .wait:
+                    if let wait = notes.wait {
+                        text(wait.text, wait.mark, "pending").id(AddContactNotes.Row.wait)
+                        if let control = wait.control {
+                            ContactRequestSyncButton(
+                                control: control, identifierPrefix: identifierPrefix, isSyncing: isSyncing,
+                                action: onSync)
+                        }
+                    }
+                case .answer:
+                    if let answer = notes.answer {
+                        text(answer.wholeText, answer.mark, answer.mark == nil ? "arrived" : "error")
+                            .id(AddContactNotes.Row.answer)
+                        if answer.offersSync, notes.wait?.control == nil {
+                            ContactRequestSyncButton(
+                                control: .syncPrivate, identifierPrefix: identifierPrefix, isSyncing: isSyncing,
+                                action: onSync)
+                        }
+                    }
+                case .error:
+                    text(notes.error ?? "", .failed, "error").id(AddContactNotes.Row.error)
                 }
             }
         }
     }
 
-    private func text(_ text: String?, _ color: Color, _ identifier: String) -> some View {
-        Text(text ?? "")
+    private func text(_ text: String, _ mark: FailureMark?, _ identifier: String) -> some View {
+        Text(text)
             .font(.caption)
-            .foregroundColor(color)
-            .accessibilityIdentifier("dashpay.addContact.\(identifier)")
-            .id(identifier) // `bringsWaitIntoView`
+            .foregroundColor(mark?.tint ?? .secondary)
+            .accessibilityIdentifier("\(identifierPrefix).\(identifier)")
     }
+}
 
-    @ViewBuilder
-    private var waitRows: some View {
-        text(notes.wait?.text, FailureMark.unsettled.tint, "pending")
-        switch notes.wait?.control {
-        case nil:
-            EmptyView()
-        case .checkPublic:
-            button("Check again", isRunning: isChecking, "checkPublic", action: onCheck)
-        case .syncPrivate:
-            button("Sync private requests", isRunning: isSyncing, "syncPrivate", action: onSync)
-            if let onRetry {
-                HeldRequestRetryButton(identifier: "dashpay.addContact.retryHeld", onConfirm: onRetry)
-                    .font(.caption)
-                    .disabled(isSyncing)
-            }
-        }
-    }
+/// The sync that a text about an earlier request asks for (`settleContactRequests`).
+struct ContactRequestSyncButton: View {
+    let control: ContactRequestWait.Control
+    let identifierPrefix: String
+    let isSyncing: Bool
+    let action: () -> Void
 
-    private func button(
-        _ title: String, isRunning: Bool, _ identifier: String, action: @escaping () -> Void
-    ) -> some View {
+    var body: some View {
         Button(action: action) {
-            if isRunning {
+            if isSyncing {
                 ProgressView()
             } else {
-                Text(title)
+                Text(control.title)
             }
         }
         .font(.caption)
-        .disabled(isRunning)
-        .accessibilityIdentifier("dashpay.addContact.\(identifier)")
+        .disabled(isSyncing)
+        .accessibilityIdentifier("\(identifierPrefix).\(control == .checkPublic ? "checkPublic" : "syncPrivate")")
     }
 }
 
@@ -136,11 +145,11 @@ extension View {
                 guard new.wait != nil else { return }
                 Task { @MainActor in
                     try? await Task.sleep(for: .milliseconds(100))
-                    if new.error != nil || new.answer != nil {
-                        withAnimation { proxy.scrollTo("error") }
+                    if let last = new.rows.last, last != .wait {
+                        withAnimation { proxy.scrollTo(last) }
                         try? await Task.sleep(for: .milliseconds(500))
                     }
-                    withAnimation { proxy.scrollTo("pending") }
+                    withAnimation { proxy.scrollTo(AddContactNotes.Row.wait) }
                 }
             }
         }

@@ -1,4 +1,4 @@
-use crate::contested_resource::request_limit;
+use crate::contested_resource::{request_limit, ContestReadError};
 use crate::decision_proposal::optional_identifier;
 use crate::types::SDKHandle;
 use crate::{DashSDKError, DashSDKErrorCode, DashSDKResult, DashSDKResultDataType};
@@ -85,14 +85,7 @@ pub unsafe extern "C" fn dash_sdk_contested_resource_get_identity_votes(
             data: std::ptr::null_mut(),
             error: std::ptr::null_mut(),
         },
-        Err(e) => DashSDKResult {
-            data_type: DashSDKResultDataType::NoData,
-            data: std::ptr::null_mut(),
-            error: Box::into_raw(Box::new(DashSDKError::new(
-                DashSDKErrorCode::InternalError,
-                e,
-            ))),
-        },
+        Err(e) => DashSDKResult::error(e.into()),
     }
 }
 
@@ -102,13 +95,13 @@ fn get_contested_resource_identity_votes(
     limit: Option<u16>,
     start_after: Option<Identifier>,
     order_ascending: bool,
-) -> Result<Option<String>, String> {
+) -> Result<Option<String>, ContestReadError> {
     if sdk_handle.is_null() {
-        return Err("SDK handle is null".to_string());
+        return Err("SDK handle is null".to_string().into());
     }
 
     if identity_id.is_null() {
-        return Err("Identity ID is null".to_string());
+        return Err("Identity ID is null".to_string().into());
     }
 
     let rt = crate::runtime::BigStackRuntime::new_isolated()
@@ -177,7 +170,7 @@ fn get_contested_resource_identity_votes(
 
                 Ok(Some(format!("[{}]", votes_json.join(","))))
             }
-            Err(e) => Err(format!("Failed to fetch contested resource identity votes: {}", e)),
+            Err(e) => Err(e.into()),
         }
     })
 }

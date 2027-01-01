@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use dapi_grpc::platform::v0::ResponseMetadata;
 use dpp::dashcore::Address;
 use dpp::identity::accessors::IdentityGettersV0;
@@ -6,7 +8,7 @@ use dpp::identity::core_script::CoreScript;
 use dpp::identity::signer::Signer;
 use dpp::identity::{Identity, IdentityPublicKey};
 
-use crate::platform::transition::broadcast::{BroadcastStateTransition, TypedWaitResult};
+use crate::platform::transition::broadcast::TypedWaitResult;
 use crate::platform::transition::put_settings::PutSettings;
 use crate::platform::transition::validation::ensure_valid_state_transition_structure;
 use crate::{Error, Sdk};
@@ -14,7 +16,9 @@ use dpp::state_transition::identity_credit_withdrawal_transition::methods::{
     IdentityCreditWithdrawalTransitionMethodsV0, PreferredKeyPurposeForSigningWithdrawal,
 };
 use dpp::state_transition::identity_credit_withdrawal_transition::IdentityCreditWithdrawalTransition;
-use dpp::state_transition::proof_result::StateTransitionProofResult;
+use dpp::state_transition::proof_result::{
+    StateTransitionProofGuarantee, StateTransitionProofResult,
+};
 use dpp::withdrawal::Pooling;
 
 /// The Core fee rate, in duffs per byte, a credit withdrawal pays when its
@@ -29,6 +33,16 @@ use dpp::withdrawal::Pooling;
 /// wallet's 100 duffs/byte rate for its own Core transactions: 144 is the
 /// smallest accepted rate at or above it.
 pub const DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE: u32 = 144;
+
+/// The Core fee rate a withdrawal pays for the rate a caller of the C interface gave, where 0
+/// means [`DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE`]. Any other rate is kept, valid or not: the
+/// protocol judges it.
+pub fn withdrawal_core_fee_per_byte_or_default(core_fee_per_byte: u32) -> u32 {
+    match core_fee_per_byte {
+        0 => DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE,
+        rate => rate,
+    }
+}
 
 #[async_trait::async_trait]
 pub trait WithdrawFromIdentity {
@@ -176,16 +190,18 @@ impl WithdrawFromIdentityWithWaitResult for Identity {
     ) -> Result<TypedWaitResult<u64>, Error> {
         let script = address.map(|address| CoreScript::new(address.script_pubkey()));
         let user_fee_increase = settings.and_then(|settings| settings.user_fee_increase);
-        let state_transition = sdk
-            .sign_with_identity_nonce(self.id(), settings, |new_identity_nonce| async move {
+        // Shared, as each signing takes a signer of its own.
+        let (script, signer) = (&script, &Arc::new(signer));
+        let sign = || {
+            sdk.sign_with_identity_nonce(self.id(), settings, |new_identity_nonce| async move {
                 let state_transition = IdentityCreditWithdrawalTransition::try_from_identity(
                     self,
-                    script,
+                    script.clone(),
                     amount,
                     Pooling::Never,
                     core_fee_per_byte.unwrap_or(DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE),
                     user_fee_increase.unwrap_or_default(),
-                    signer,
+                    Arc::clone(signer),
                     signing_withdrawal_key_to_use,
                     PreferredKeyPurposeForSigningWithdrawal::TransferPreferred,
                     new_identity_nonce,
@@ -196,10 +212,10 @@ impl WithdrawFromIdentityWithWaitResult for Identity {
                 ensure_valid_state_transition_structure(&state_transition, sdk.version())?;
                 Ok(state_transition)
             })
-            .await?;
+        };
 
-        let waited = state_transition
-            .broadcast_and_wait_for_affected_state_with_wait_result(sdk, settings)
+        let waited = sdk
+            .sign_and_wait(StateTransitionProofGuarantee::AffectedState, settings, sign)
             .await?;
 
         waited.try_map(|result| match result {
@@ -355,7 +371,7 @@ mod core_fee_tests {
 
 #[cfg(test)]
 mod default_core_fee_tests {
-    use super::DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE;
+    use super::{withdrawal_core_fee_per_byte_or_default, DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE};
     use dpp::util::is_non_zero_fibonacci_number::is_non_zero_fibonacci_number;
     use dpp::version::PlatformVersion;
 
@@ -364,6 +380,14 @@ mod default_core_fee_tests {
     #[test]
     fn should_default_to_144_duffs_per_byte() {
         assert_eq!(DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE, 144);
+    }
+
+    /// 4 is no rate Platform accepts, and is not replaced.
+    #[test]
+    fn should_read_only_a_rate_of_zero_as_the_default() {
+        for (given, paid) in [(0, 144), (1, 1), (4, 4), (144, 144)] {
+            assert_eq!(withdrawal_core_fee_per_byte_or_default(given), paid);
+        }
     }
 
     #[test]

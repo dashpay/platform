@@ -3,6 +3,7 @@ use dash_sdk::error::ContextProviderError;
 use dashcore::sml::llmq_entry_verification::LLMQEntryVerificationStatus;
 use dashcore::sml::quorum_validation_error::QuorumValidationError;
 use std::{
+    error::Error,
     net::{Ipv4Addr, SocketAddr, SocketAddrV4},
     sync::Mutex,
 };
@@ -1186,9 +1187,8 @@ async fn broadcast_and_wait_on_unstarted_client_is_never_sent() {
 }
 
 #[tokio::test]
-async fn should_drop_a_gated_read_while_the_runtime_does_not_follow_the_chain() {
+async fn should_report_not_running_when_reading_current_masternode_entries() {
     let runtime = unstarted_runtime();
-    assert_eq!(runtime.current_masternode_list_summaries().await, None);
     assert_matches!(
         runtime.current_masternode_list_entries().await,
         Err(PlatformWalletError::MasternodeListUnavailable(
@@ -1255,15 +1255,14 @@ async fn hold_restored_list(runtime: &SpvRuntime) -> [u8; 32] {
         let client = runtime.client.read().await;
         dash_spv::test_utils::masternode_list_engine(client.as_ref().unwrap()).unwrap()
     };
-    engine
-        .write()
-        .await
-        .masternode_lists
-        .insert(RESTORED_HEIGHT, list);
-
-    let summaries = runtime.masternode_list_summaries().await.unwrap();
-    assert_eq!(summaries.len(), 1);
-    summaries[0].pro_tx_hash
+    let mut engine = engine.write().await;
+    engine.masternode_lists.insert(RESTORED_HEIGHT, list);
+    assert!(engine
+        .latest_masternode_list()
+        .unwrap()
+        .masternodes
+        .contains_key(&pro_tx_hash));
+    pro_tx_hash.to_byte_array()
 }
 
 fn blocking_test_runtime() -> tokio::runtime::Runtime {
@@ -1303,7 +1302,7 @@ fn should_refuse_a_list_restored_from_disk_while_sync_catches_up() {
 }
 
 #[test]
-fn should_refuse_to_locate_in_a_list_restored_from_disk() {
+fn should_report_why_the_masternode_locator_refuses_a_restored_list() {
     let rt = blocking_test_runtime();
     let storage = tempfile::tempdir().unwrap();
     let (manager, _) = rt.block_on(test_platform_wallet_manager());
@@ -1314,7 +1313,16 @@ fn should_refuse_to_locate_in_a_list_restored_from_disk() {
     let listed = rt.block_on(hold_restored_list(&runtime));
     let locator = manager.masternode_locator_blocking();
     let result = rt.block_on(locator.locate(&hex::encode(listed), LocateOptions::default()));
-    assert_matches!(result, Err(MasternodeLocateError::ListUnavailable));
+    let Err(error) = result else {
+        panic!("expected the locator to refuse a restored list");
+    };
+    assert_matches!(error, MasternodeLocateError::ListUnavailable(_));
+    assert_eq!(
+        error
+            .source()
+            .and_then(|source| source.downcast_ref::<MasternodeListNotCurrentError>()),
+        Some(&MasternodeListNotCurrentError::Syncing)
+    );
     rt.block_on(runtime.stop()).unwrap();
 }
 

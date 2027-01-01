@@ -69,11 +69,12 @@ final class ContractFeeClaimDecodingTests: XCTestCase {
 
     func testShouldDecodeWhoMayClaimEachPot() throws {
         let json = """
-        {"contractId":"\(id1)","ownerPotClaimants":["\(id2)"],\
+        {"contractId":"\(id1)","ownerPotClaimants":["\(id2)"],"feeShareOwed":[],\
         "moderatorsPotClaimants":["\(id2)","\(id5)"],"moderatorsPotTeam":"electedSeated"}
         """
         let eligibility = try ContractFeeClaimEligibility.decode(fromJSON: json)
         XCTAssertEqual(eligibility.contractId, id1)
+        XCTAssertTrue(eligibility.feeShareOwed.isEmpty, "a contract without fee shares")
         XCTAssertEqual(eligibility.claimants(of: .owner), [id2])
         XCTAssertEqual(eligibility.claimants(of: .moderators), [id2, id5])
         XCTAssertEqual(eligibility.moderatorsPotTeam, .electedSeated)
@@ -85,8 +86,8 @@ final class ContractFeeClaimDecodingTests: XCTestCase {
             ("electedSeated", .electedSeated),
         ] {
             let decoded = try ContractFeeClaimEligibility.decode(fromJSON: """
-            {"contractId":"\(id1)","ownerPotClaimants":[],"moderatorsPotClaimants":[],\
-            "moderatorsPotTeam":"\(name)"}
+            {"contractId":"\(id1)","ownerPotClaimants":[],"feeShareOwed":[],\
+            "moderatorsPotClaimants":[],"moderatorsPotTeam":"\(name)"}
             """)
             XCTAssertEqual(decoded.moderatorsPotTeam, team)
         }

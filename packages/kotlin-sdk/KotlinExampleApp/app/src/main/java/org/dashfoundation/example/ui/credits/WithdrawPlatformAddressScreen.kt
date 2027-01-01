@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -23,6 +24,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -34,11 +36,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
 import org.dashfoundation.dashsdk.wallet.P2pqkhWithdrawalPreflight
+import org.dashfoundation.dashsdk.wallet.WithdrawalAmountPreflight
 import org.dashfoundation.dashsdk.wallet.WithdrawalFees
 import org.dashfoundation.dashsdk.wallet.preflightWithdrawalWithP2pqkh
 import org.dashfoundation.dashsdk.wallet.withdrawWithP2pqkh
@@ -49,8 +55,12 @@ import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.components.LabeledContent
 import org.dashfoundation.example.ui.components.PaymentHoldSection
 import org.dashfoundation.example.ui.components.SubmitButton
+import org.dashfoundation.example.ui.components.WithdrawalCoreFeeNote
+import org.dashfoundation.example.ui.components.WithdrawalPayoutRows
+import org.dashfoundation.example.ui.components.rememberWithdrawalPayout
 import org.dashfoundation.example.util.DashAddress
 import org.dashfoundation.example.util.DashAddressType
+import org.dashfoundation.example.util.KeyLimitsFormatting
 import org.dashfoundation.example.util.formatCredits
 import org.dashfoundation.example.util.hexToBytes
 
@@ -59,7 +69,8 @@ import org.dashfoundation.example.util.hexToBytes
  * L1 address — port of `WithdrawPlatformAddressView.swift` (ADDR-04). Drives
  * [withdrawWithP2pqkh] with the wallet's platform-address signer: Rust draws
  * from the account's post-quantum (P2PQKH) addresses as well as its P2PKH
- * ones. Full-account-balance AUTO withdrawal (no amount field); the Core
+ * ones. An empty amount withdraws the account's full balance (ADDR-04), a
+ * typed one exactly that much (ADDR-05), Rust choosing the addresses; the Core
  * address is checked with Rust's `Address.validate` for the active network.
  *
  * Submit is gated on a [preflightWithdrawalWithP2pqkh] whose
@@ -87,21 +98,41 @@ fun WithdrawPlatformAddressScreen(walletIdHex: String, navController: NavHostCon
 
     var coreFeePerByte by remember { mutableStateOf(WithdrawalFees.defaultCoreFeePerByte) }
     var toAddress by rememberSaveable { mutableStateOf("") }
-    var preflight by remember { mutableStateOf<P2pqkhWithdrawalPreflight?>(null) }
+    var amountText by rememberSaveable { mutableStateOf("") }
+    val amountInput = WithdrawalAmountInput.of(amountText)
+    // What Rust would do with the amount as it is now; null while it is asked.
+    // Kept with what it was asked for, so an edit takes it away at once.
+    var planned by remember { mutableStateOf<Pair<WithdrawalQuestion, PlannedWithdrawal>?>(null) }
+    val question = WithdrawalQuestion(sourceAccountIndex, coreFeePerByte, amountInput)
+    val preflight = planned?.takeIf { it.first == question }?.second
+    // The range Rust last reported for this account and fee rate.
+    var range by remember(sourceAccountIndex, coreFeePerByte) { mutableStateOf<WithdrawalAmountPreflight?>(null) }
+    var preflightError by remember { mutableStateOf<String?>(null) }
     val payment = paymentFormViewModel()
 
     // Recompute the preflight on appear and on any source/fee change — the
     // gate must reflect what the spend would accept (← Swift recomputePreflight).
     // When the account can't fund a withdrawal it carries Rust's reason.
     // An ended attempt runs it again: it may have been refused for new figures.
-    LaunchedEffect(wallet, manager, sourceAccountIndex, coreFeePerByte, payment.attempts) {
+    LaunchedEffect(wallet, manager, sourceAccountIndex, coreFeePerByte, payment.attempts, amountInput) {
         val w = wallet
         val mgr = manager
         val acct = sourceAccountIndex
-        preflight = if (w != null && mgr != null && acct != null) {
-            runCatching { w.preflightWithdrawalWithP2pqkh(acct, coreFeePerByte, mgr.signerHandle) }.getOrNull()
-        } else {
-            null
+        planned = null
+        preflightError = null
+        if (w == null || mgr == null || acct == null || amountInput == WithdrawalAmountInput.Invalid) {
+            return@LaunchedEffect
+        }
+        // Each preflight is a proof query: wait for the typing to settle.
+        if (amountInput is WithdrawalAmountInput.Exact) delay(PREFLIGHT_AFTER_TYPING_MILLIS)
+        try {
+            val answer = w.plannedWithdrawal(acct, amountInput, coreFeePerByte, mgr.signerHandle)
+            (answer as? PlannedWithdrawal.Amount)?.let { range = it.preflight }
+            planned = question to answer
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            preflightError = e.message ?: e.javaClass.simpleName
         }
     }
 
@@ -171,6 +202,14 @@ fun WithdrawPlatformAddressScreen(walletIdHex: String, navController: NavHostCon
                 }
             }
 
+            WithdrawalAmountSection(
+                text = amountText,
+                input = amountInput,
+                range = range,
+                enabled = !payment.isSubmitting,
+                onTextChange = { amountText = it },
+            )
+
             FormSection(title = "Destination") {
                 OutlinedTextField(
                     value = toAddress,
@@ -206,19 +245,44 @@ fun WithdrawPlatformAddressScreen(walletIdHex: String, navController: NavHostCon
             FormSection(title = "Preflight") {
                 val pf = preflight
                 when {
+                    amountInput == WithdrawalAmountInput.Invalid -> LabeledContent("Status", "No amount")
+                    preflightError != null -> Text(
+                        preflightError.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.testTag("withdrawPlatform.preflightError"),
+                    )
                     pf == null -> LabeledContent("Status", "Estimating…")
                     pf.canWithdraw -> {
-                        LabeledContent("Reserved for Core", formatCredits(pf.netWithdrawable))
-                        LabeledContent("Platform fee (estimated)", formatCredits(pf.estimatedFee))
-                        Text(
-                            "From protocol version 14 the Core fee at the rate above comes " +
-                                "out of the reserved amount, so the L1 payout is lower.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        LabeledContent(
+                            "Reserved for Core",
+                            formatCredits(pf.sentToCore),
+                            modifier = Modifier.testTag("withdrawPlatform.netWithdrawable"),
                         )
+                        LabeledContent("Platform fee (estimated)", formatCredits(pf.estimatedFee))
+                        if (pf is PlannedWithdrawal.Amount) {
+                            LabeledContent(
+                                "Addresses used",
+                                pf.preflight.inputCount.toString(),
+                                modifier = Modifier.testTag("withdrawPlatform.inputCount"),
+                            )
+                        }
+                        WithdrawalPayoutRows(
+                            pf.sentToCore,
+                            rememberWithdrawalPayout(pf.sentToCore, manager, coreFeePerByte),
+                            testTagPrefix = "withdrawPlatform",
+                        )
+                        WithdrawalCoreFeeNote(coreFeePerByte)
                     }
                     else -> {
-                        LabeledContent("Status", "Cannot withdraw from this account right now")
+                        LabeledContent(
+                            "Status",
+                            if (pf is PlannedWithdrawal.Amount) {
+                                "Cannot withdraw this amount"
+                            } else {
+                                "Cannot withdraw from this account right now"
+                            },
+                        )
                         pf.reason?.let { reason ->
                             Text(
                                 reason,
@@ -255,26 +319,39 @@ fun WithdrawPlatformAddressScreen(walletIdHex: String, navController: NavHostCon
                 val w = wallet ?: return@SubmitButton
                 val acct = sourceAccountIndex ?: return@SubmitButton
                 val fee = coreFeePerByte
+                val input = amountInput
                 // Re-run the preflight as a consent guard: the amount and the
                 // fee may have drifted while the screen was open (← Swift
                 // submit()). It sends nothing, so its failure holds nothing.
                 val check: suspend () -> String? = {
                     try {
-                        withdrawalChangeNotice(shown, w.preflightWithdrawalWithP2pqkh(acct, fee, mgr.signerHandle))
+                        withdrawalChangeNotice(shown, w.plannedWithdrawal(acct, input, fee, mgr.signerHandle))
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
                         "The withdrawal could not be checked, so nothing was sent: ${e.message}"
                     }
                 }
-                payment.submit(check) {
-                    w.withdrawWithP2pqkh(
-                        accountIndex = acct,
-                        coreAddress = trimmedAddr,
-                        coreFeePerByte = fee,
-                        // Rust plans again when it runs: never above the fee shown.
-                        maxFeeCredits = shown.estimatedFee,
-                    )
+                payment.submit(check = check) {
+                    when (shown) {
+                        is PlannedWithdrawal.Everything -> w.withdrawWithP2pqkh(
+                            accountIndex = acct,
+                            coreAddress = trimmedAddr,
+                            coreFeePerByte = fee,
+                            // Rust plans again when it runs: never above the fee shown.
+                            maxFeeCredits = shown.estimatedFee,
+                        )
+                        // The SDK call for an amount takes no fee limit: the check
+                        // above compared the fee just before.
+                        is PlannedWithdrawal.Amount -> w.withdrawWithP2pqkh(
+                            accountIndex = acct,
+                            coreAddress = trimmedAddr,
+                            amountCredits = shown.sentToCore,
+                            coreFeePerByte = fee,
+                            signerHandle = mgr.signerHandle,
+                            resolverHandle = mgr.mnemonicResolverHandle,
+                        )
+                    }
                 }
             }
         }
@@ -282,6 +359,130 @@ fun WithdrawPlatformAddressScreen(walletIdHex: String, navController: NavHostCon
 
     ErrorAlertDialog(message = payment.error, onDismiss = payment::dismissError)
 }
+
+/** What the amount field asks for (← Swift `WithdrawPlatformAddressView.amountInput`). */
+internal sealed interface WithdrawalAmountInput {
+    /** Nothing typed: the account's full balance. */
+    data object Everything : WithdrawalAmountInput
+
+    data object Invalid : WithdrawalAmountInput
+
+    data class Exact(val credits: Long) : WithdrawalAmountInput
+
+    companion object {
+        fun of(text: String): WithdrawalAmountInput {
+            if (text.isBlank()) return Everything
+            val credits = KeyLimitsFormatting.credits(fromDash = text)
+                ?.takeIf { it > 0uL && it <= Long.MAX_VALUE.toULong() }
+            return credits?.let { Exact(it.toLong()) } ?: Invalid
+        }
+    }
+}
+
+/** Rust's preflight of the withdrawal the form describes. */
+internal sealed interface PlannedWithdrawal {
+    val canWithdraw: Boolean
+
+    /** The credits that leave Platform for Core; 0 unless [canWithdraw]. */
+    val sentToCore: Long
+    val estimatedFee: Long
+    val reason: String?
+
+    data class Everything(val preflight: P2pqkhWithdrawalPreflight) : PlannedWithdrawal {
+        override val canWithdraw get() = preflight.canWithdraw
+        override val sentToCore get() = preflight.netWithdrawable
+        override val estimatedFee get() = preflight.estimatedFee
+        override val reason get() = preflight.reason
+    }
+
+    data class Amount(val preflight: WithdrawalAmountPreflight) : PlannedWithdrawal {
+        override val canWithdraw get() = preflight.canWithdraw
+        override val sentToCore get() = preflight.amount
+        override val estimatedFee get() = preflight.estimatedFee
+        override val reason get() = preflight.reason
+    }
+}
+
+/** What a preflight was asked for. */
+private data class WithdrawalQuestion(val accountIndex: Int?, val coreFeePerByte: Int, val input: WithdrawalAmountInput)
+
+private suspend fun ManagedPlatformWallet.plannedWithdrawal(
+    accountIndex: Int,
+    input: WithdrawalAmountInput,
+    coreFeePerByte: Int,
+    signerHandle: Long,
+): PlannedWithdrawal = when (input) {
+    is WithdrawalAmountInput.Exact -> PlannedWithdrawal.Amount(
+        preflightWithdrawalWithP2pqkh(accountIndex, input.credits, coreFeePerByte, signerHandle),
+    )
+    WithdrawalAmountInput.Everything ->
+        PlannedWithdrawal.Everything(preflightWithdrawalWithP2pqkh(accountIndex, coreFeePerByte, signerHandle))
+    // Never read as the full balance.
+    WithdrawalAmountInput.Invalid -> throw IllegalArgumentException("Enter an amount in DASH.")
+}
+
+/** The amount, with the range Rust last reported (← Swift `amountSection`). */
+@Composable
+private fun WithdrawalAmountSection(
+    text: String,
+    input: WithdrawalAmountInput,
+    range: WithdrawalAmountPreflight?,
+    enabled: Boolean,
+    onTextChange: (String) -> Unit,
+) {
+    val maximum = range?.maxWithdrawable
+    FormSection(title = "Amount") {
+        OutlinedTextField(
+            value = text,
+            onValueChange = onTextChange,
+            label = { Text("Full balance, or an amount (DASH)") },
+            singleLine = true,
+            enabled = enabled,
+            isError = input == WithdrawalAmountInput.Invalid,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            modifier = Modifier.fillMaxWidth().testTag("withdrawPlatform.amountField"),
+        )
+        if (input == WithdrawalAmountInput.Invalid) {
+            Text(
+                "Enter an amount in DASH, or leave the field empty.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.testTag("withdrawPlatform.amountInvalid"),
+            )
+        }
+        range?.minWithdrawable?.let {
+            LabeledContent("Minimum", formatCredits(it), modifier = Modifier.testTag("withdrawPlatform.minWithdrawable"))
+        }
+        maximum?.let {
+            LabeledContent("Maximum", formatCredits(it), modifier = Modifier.testTag("withdrawPlatform.maxWithdrawable"))
+        }
+        // Without a maximum from Rust it clears the field, which withdraws everything.
+        TextButton(
+            onClick = { onTextChange(maximum?.let { KeyLimitsFormatting.dashNumber(it.toULong()) }.orEmpty()) },
+            enabled = enabled && (maximum != null || text.isNotEmpty()),
+            modifier = Modifier.testTag("withdrawPlatform.maxButton"),
+        ) { Text("Max") }
+        Text(
+            "Leave it empty to withdraw the full balance. With an amount, the wallet chooses which addresses " +
+                "to draw from.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+private const val PREFLIGHT_AFTER_TYPING_MILLIS = 500L
+
+/** [withdrawalChangeNotice] for a withdrawal of either kind. */
+internal fun withdrawalChangeNotice(shown: PlannedWithdrawal, recheck: PlannedWithdrawal): String? = when {
+    !recheck.canWithdraw ->
+        "This withdrawal is no longer available. ${recheck.reason.orEmpty()}".trim()
+    recheck.sentToCore != shown.sentToCore || recheck.estimatedFee != shown.estimatedFee -> CHANGED_NOTICE
+    else -> null
+}
+
+private const val CHANGED_NOTICE =
+    "The amount or the fee changed since it was shown. Review the new figures and confirm again. Nothing was sent."
 
 /**
  * Why a withdrawal the user saw as [shown] must not go as [recheck] now says
@@ -291,8 +492,7 @@ fun WithdrawPlatformAddressScreen(walletIdHex: String, navController: NavHostCon
 internal fun withdrawalChangeNotice(shown: P2pqkhWithdrawalPreflight, recheck: P2pqkhWithdrawalPreflight): String? = when {
     !recheck.canWithdraw ->
         "Withdrawal no longer available for this account. ${recheck.reason.orEmpty()}".trim()
-    recheck != shown ->
-        "The amount or the fee changed since it was shown. Review the new figures and confirm again. Nothing was sent."
+    recheck != shown -> CHANGED_NOTICE
     else -> null
 }
 

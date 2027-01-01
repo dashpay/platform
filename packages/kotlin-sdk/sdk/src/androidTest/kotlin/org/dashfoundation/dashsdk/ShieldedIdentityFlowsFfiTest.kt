@@ -11,6 +11,7 @@ import org.dashfoundation.dashsdk.funding.ShieldedProver
 import org.dashfoundation.dashsdk.persistence.DashDatabase
 import org.dashfoundation.dashsdk.security.WalletStorage
 import org.dashfoundation.dashsdk.wallet.PlatformWalletManager
+import org.dashfoundation.dashsdk.wallet.ShieldedTransferHold
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -83,6 +84,24 @@ class ShieldedIdentityFlowsFfiTest {
                 }
 
                 assertEquals(emptyList<Any>(), manager.shieldedIdentityDebitRecoveryRecords(id))
+                // The whole object crosses JNI: nothing holds a wallet that sent no transfer.
+                assertEquals(
+                    ShieldedTransferHold(emptyList(), false),
+                    manager.shieldedTransferHold(id),
+                )
+                // A release needs the user's word, and one of a transfer that is not on
+                // file is no error: nothing holds for it.
+                try {
+                    manager.releaseShieldedTransferHold(id, 0u, activityId, false)
+                    fail("a release without the user's acknowledgement must be refused")
+                } catch (_: DashSdkError) {
+                }
+                manager.releaseShieldedTransferHold(id, 0u, activityId, true)
+                try {
+                    manager.releaseUnreadableShieldedTransferHold(id, false)
+                    fail("a release without the user's acknowledgement must be refused")
+                } catch (_: DashSdkError) {
+                }
 
                 try {
                     manager.abandonShieldedIdentityDebit(id, 0u, activityId, true)

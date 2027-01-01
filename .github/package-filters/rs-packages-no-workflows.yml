@@ -85,6 +85,7 @@ data-contracts: &data-contracts
 dpp: &dpp
   - packages/rs-dpp/**
   - packages/rs-dpp-json-convertible-derive/**
+  - packages/rs-orchard-prover/**
   - *data-contracts
   - *json-schema-compatibility-validator
   - packages/rs-platform-serialization/**

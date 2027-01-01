@@ -296,6 +296,11 @@ RCT_EXPORT_MODULE(DashSdkSync)
   [_impl masternodeWithdraw:managerId walletId:walletId proTxHash:proTxHash args:args resolve:resolve reject:reject];
 }
 
+- (void)masternodeWithdrawWithWaitResult:(NSString *)managerId walletId:(NSString *)walletId proTxHash:(NSString *)proTxHash args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl masternodeWithdrawWithWaitResult:managerId walletId:walletId proTxHash:proTxHash args:args resolve:resolve reject:reject];
+}
+
 - (void)masternodeProTxHashes:(NSString *)managerId
                   votingKeyId:(NSString *)votingKeyId
                       resolve:(RCTPromiseResolveBlock)resolve
@@ -379,6 +384,11 @@ RCT_EXPORT_MODULE(DashSdkSync)
                            reject:(RCTPromiseRejectBlock)reject
 {
   [_impl trackedMasternodeWithdraw:managerId args:args resolve:resolve reject:reject];
+}
+
+- (void)trackedMasternodeWithdrawWithWaitResult:(NSString *)managerId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl trackedMasternodeWithdrawWithWaitResult:managerId args:args resolve:resolve reject:reject];
 }
 
 - (void)masternodeCapabilities:(NSArray *)roles

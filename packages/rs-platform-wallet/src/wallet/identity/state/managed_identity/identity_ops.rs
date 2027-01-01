@@ -74,6 +74,7 @@ impl ManagedIdentity {
             unstored_for_its_lock: false,
             dashpay: Default::default(),
             key_exchanges: Default::default(),
+            unsaved: Default::default(),
         }
     }
 
@@ -97,13 +98,21 @@ impl ManagedIdentity {
             unstored_for_its_lock: false,
             dashpay: Default::default(),
             key_exchanges: Default::default(),
+            unsaved: Default::default(),
         }
     }
 
     /// Set the DashPay profile for this identity.
     ///
     /// Persists the resulting changeset via `persister` and returns `()`.
-    /// Pass `None` to clear the profile.
+    /// Pass `None` to clear the profile. The changeset names the new profile, or its removal, in
+    /// `dashpay_profiles` too: a store that hands its profile back at a later load must drop a
+    /// removed one, and the snapshot alone does not say so. That holds for an observed identity
+    /// as well, whose stored profile comes back once the wallet has taken it in.
+    ///
+    /// This says nothing of the block the profile was proved at, so a sync that was reading before
+    /// it can still replace it. For a write confirmed at a known height use
+    /// [`Self::take_written_dashpay_profile`].
     ///
     /// TODO: This is `pub` transitionally — evo-tool's backend tasks still fetch/create DashPay
     /// profiles themselves and push results back here. `IdentityWallet::sync_profiles` now covers
@@ -115,10 +124,54 @@ impl ManagedIdentity {
         persister: &WalletPersister,
     ) {
         self.dashpay.profile = profile;
-        let cs = self.snapshot_changeset();
-        if let Err(e) = persister.store_or_owe(cs.into()) {
-            tracing::error!("Failed to persist changeset: {}", e);
+        self.save_profile_or_log(persister);
+    }
+
+    /// Take the profile a proof at `height` shows (`None`: none the wallet keeps) from a sync.
+    /// One proved below the height already held is refused. A changed profile is stored, and so is
+    /// the first answer since the load when there is none: the store may still hold a row the
+    /// wallet was not handed back, as for an observed identity.
+    pub(crate) fn take_synced_dashpay_profile(
+        &mut self,
+        profile: Option<crate::wallet::identity::DashPayProfile>,
+        height: u64,
+        persister: &WalletPersister,
+    ) {
+        let first_answer = self.dashpay.profile_height.is_none();
+        if !self.raise_dashpay_profile_height(height) {
+            tracing::debug!(
+                identity = %self.id(),
+                height,
+                "Ignoring an own profile proved below the cached one"
+            );
+            return;
         }
+        if self.dashpay.profile != profile || (first_answer && profile.is_none()) {
+            self.set_dashpay_profile(profile, persister);
+        }
+    }
+
+    /// Take a profile that was just written, confirmed by a proof at block `height`, unless a sync
+    /// has already read a later one. An older answer of a sync cannot replace it from then on.
+    pub fn take_written_dashpay_profile(
+        &mut self,
+        profile: Option<crate::wallet::identity::DashPayProfile>,
+        height: u64,
+        persister: &WalletPersister,
+    ) {
+        if self.raise_dashpay_profile_height(height) {
+            self.set_dashpay_profile(profile, persister);
+        }
+    }
+
+    /// Whether `height` is not below the one the profile was proved at, which it then becomes.
+    fn raise_dashpay_profile_height(&mut self, height: u64) -> bool {
+        let held = &mut self.dashpay.profile_height;
+        if held.is_some_and(|held| height < held) {
+            return false;
+        }
+        *held = Some(height);
+        true
     }
 
     /// Record a DashPay payment under its transaction id.
@@ -145,7 +198,9 @@ impl ManagedIdentity {
         // self-healing sweep callers re-derive Received from UTXOs next pass).
         // A failed overwrite restores the previous entry rather than deleting
         // it. Either way the persist result is returned, not swallowed.
-        self.record_payment(tx_id, entry, |changeset| persister.store(changeset))
+        self.record_payment(tx_id, entry, |changeset| persister.store(changeset))?;
+        self.note_snapshot_stored();
+        Ok(())
     }
 
     /// [`Self::record_dashpay_payment`] for a payment already on the wire, whose memo exists
@@ -157,15 +212,21 @@ impl ManagedIdentity {
         entry: crate::wallet::identity::PaymentEntry,
         persister: &WalletPersister,
     ) -> Result<(), PersistenceError> {
+        let mut stored = true;
         self.record_payment(tx_id, entry, |changeset| {
             match persister.store_or_owe(changeset) {
                 Err(error) if error.is_reissuable() => {
                     tracing::warn!(%error, "a sent payment is not stored yet");
+                    stored = false;
                     Ok(())
                 }
-                stored => stored,
+                outcome => outcome,
             }
-        })
+        })?;
+        if stored {
+            self.note_snapshot_stored();
+        }
+        Ok(())
     }
 
     fn record_payment(
@@ -228,10 +289,7 @@ impl ManagedIdentity {
     /// Persists the resulting changeset via `persister` and returns `()`.
     pub fn set_status(&mut self, status: IdentityStatus, persister: &WalletPersister) {
         self.status = status;
-        let cs = self.snapshot_changeset();
-        if let Err(e) = persister.store_or_owe(cs.into()) {
-            tracing::error!("Failed to persist changeset: {}", e);
-        }
+        self.save_or_log(persister);
     }
 
     /// Add a DPNS name associated with this identity.
@@ -239,10 +297,7 @@ impl ManagedIdentity {
     /// Persists the resulting changeset via `persister` and returns `()`.
     pub fn add_dpns_name(&mut self, name: DpnsNameInfo, persister: &WalletPersister) {
         self.dpns_names.push(name);
-        let cs = self.snapshot_changeset();
-        if let Err(e) = persister.store_or_owe(cs.into()) {
-            tracing::error!("Failed to persist changeset: {}", e);
-        }
+        self.save_or_log(persister);
     }
 
     /// Merge fetched DPNS names into the list, skipping labels already
@@ -308,10 +363,7 @@ impl ManagedIdentity {
     /// Replace the DPNS-name list wholesale.
     pub fn set_dpns_names(&mut self, names: Vec<DpnsNameInfo>, persister: &WalletPersister) {
         self.dpns_names = names;
-        let cs = self.snapshot_changeset();
-        if let Err(e) = persister.store_or_owe(cs.into()) {
-            tracing::error!("Failed to persist changeset: {}", e);
-        }
+        self.save_or_log(persister);
     }
 
     /// Remove one DPNS name by label (the sold / transferred-away case).
@@ -323,10 +375,7 @@ impl ManagedIdentity {
         if self.dpns_names.len() == before {
             return;
         }
-        let cs = self.snapshot_changeset();
-        if let Err(e) = persister.store_or_owe(cs.into()) {
-            tracing::error!("Failed to persist changeset: {}", e);
-        }
+        self.save_or_log(persister);
     }
 
     /// Append a contested DPNS label (normalized, as a contest is known) this identity is
@@ -341,10 +390,7 @@ impl ManagedIdentity {
         if !added && !dropped {
             return;
         }
-        let cs = self.snapshot_changeset();
-        if let Err(e) = persister.store_or_owe(cs.into()) {
-            tracing::error!("Failed to persist changeset: {}", e);
-        }
+        self.save_or_log(persister);
     }
 
     /// Replace the contested-name list wholesale, and drop every name in it from
@@ -354,10 +400,7 @@ impl ManagedIdentity {
     pub fn set_contested_dpns_names(&mut self, labels: Vec<String>, persister: &WalletPersister) {
         self.contested_dpns_names = labels;
         self.drop_owned_names_in_a_contest();
-        let cs = self.snapshot_changeset();
-        if let Err(e) = persister.store_or_owe(cs.into()) {
-            tracing::error!("Failed to persist changeset: {}", e);
-        }
+        self.save_or_log(persister);
     }
 
     /// Remove from [`Self::dpns_names`] every name whose normalized label is in
@@ -587,13 +630,7 @@ impl ManagedIdentity {
         persister: &WalletPersister,
     ) -> Result<(), PersistenceError> {
         let keys_cs = self.layer_keys(keys);
-        let cs = PlatformWalletChangeSet {
-            identities: Some(self.snapshot_changeset()),
-            identity_keys: Some(keys_cs),
-            ..Default::default()
-        };
-        persister.store_or_owe(cs)?;
-        Ok(())
+        self.save(Some(keys_cs), persister)
     }
 
     fn layer_keys(&mut self, keys: Vec<KeyWithBreadcrumb>) -> IdentityKeysChangeSet {
@@ -662,13 +699,7 @@ impl ManagedIdentity {
                 derivation_indices: None,
             },
         );
-        let cs = PlatformWalletChangeSet {
-            identities: Some(self.snapshot_changeset()),
-            identity_keys: Some(keys_cs),
-            ..Default::default()
-        };
-        persister.store_or_owe(cs)?;
-        Ok(())
+        self.save(Some(keys_cs), persister)
     }
 
     /// Stamp `disabled_at` on the public keys named by `key_ids` and
@@ -726,13 +757,12 @@ impl ManagedIdentity {
 
         self.identity.set_public_keys(keys);
 
-        let cs = PlatformWalletChangeSet {
-            identities: Some(self.snapshot_changeset()),
-            identity_keys: Some(keys_cs),
-            ..Default::default()
-        };
-        if let Err(e) = persister.store_or_owe(cs) {
-            tracing::error!("Failed to persist changeset: {}", e);
+        if let Err(error) = self.save(Some(keys_cs), persister) {
+            tracing::error!(
+                identity = %identity_id,
+                %error,
+                "Failed to persist changeset; the change is kept and stored again later"
+            );
         }
     }
 }

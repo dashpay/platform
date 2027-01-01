@@ -47,6 +47,7 @@
 - [Platform Address Fees](fees/platform-address-fees.md)
 - [Shielded Transaction Fees](fees/shielded-fees.md)
 - [What a Document Costs](fees/document-cost.md)
+- [What Moving Credits Costs](fees/moving-credits-cost.md)
 
 # Error Handling
 
@@ -69,6 +70,7 @@
 - [Data Contracts](data-model/data-contracts.md)
 - [Contract Groups](data-model/contract-groups.md)
 - [Contract Moderation](data-model/contract-moderation.md)
+- [Fee Shares](data-model/fee-shares.md)
 - [Documents](data-model/documents.md)
 - [Document Time To Live](data-model/document-ttl.md)
 - [Contested Documents](data-model/contested-documents.md)
@@ -178,6 +180,7 @@
 - [Protocol Versions in the SDK](sdk/protocol-versions.md)
 - [Features from Protocol Version 14](sdk/protocol-version-gate.md)
 - [Updating Apps for Protocol Version 15](sdk/protocol-version-15-upgrade.md)
+- [Updating Apps for Protocol Version 16](sdk/protocol-version-16-upgrade.md)
 - [Put Operations](sdk/put-operations.md)
 - [Identity Keys Deep Dive](sdk/identity-keys.md)
 - [BLAST Sync](sdk/blast-sync.md)

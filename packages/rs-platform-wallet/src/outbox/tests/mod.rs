@@ -23,7 +23,7 @@ use crate::wallet::platform_wallet::WalletId;
 
 /// A store that records which calls it took, and fails the one it is told
 /// to.
-struct ScriptedStore {
+pub(crate) struct ScriptedStore {
     inner: Arc<dyn OutboxStore>,
     calls: Mutex<Vec<&'static str>>,
     failing: Mutex<Option<&'static str>>,
@@ -34,7 +34,7 @@ struct ScriptedStore {
 type StoreHook = Box<dyn Fn(&dyn OutboxStore) + Send + Sync>;
 
 impl ScriptedStore {
-    fn over(inner: Arc<dyn OutboxStore>) -> Arc<Self> {
+    pub(crate) fn over(inner: Arc<dyn OutboxStore>) -> Arc<Self> {
         Arc::new(Self {
             inner,
             calls: Mutex::default(),
@@ -44,14 +44,18 @@ impl ScriptedStore {
     }
 
     /// Fail every later call of `method`, until told otherwise.
-    fn fail(&self, method: &'static str) {
+    pub(crate) fn fail(&self, method: &'static str) {
         *self.failing.lock().expect("failing") = Some(method);
     }
 
     /// Run `hook` on the store right after each call of `method`
-    /// (`record_attempt`, `note_rebroadcast` or `get`), as another caller's
-    /// change landing at that moment.
-    fn after(&self, method: &'static str, hook: impl Fn(&dyn OutboxStore) + Send + Sync + 'static) {
+    /// (`record_attempt`, `note_rebroadcast`, `withdraw` or `get`), as another
+    /// caller's change landing at that moment.
+    pub(crate) fn after(
+        &self,
+        method: &'static str,
+        hook: impl Fn(&dyn OutboxStore) + Send + Sync + 'static,
+    ) {
         *self.after.lock().expect("hook") = Some((method, Box::new(hook)));
     }
 
@@ -64,7 +68,7 @@ impl ScriptedStore {
     }
 
     /// Fail nothing from here on.
-    fn heal(&self) {
+    pub(crate) fn heal(&self) {
         *self.failing.lock().expect("failing") = None;
     }
 
@@ -136,7 +140,9 @@ impl OutboxStore for ScriptedStore {
 
     fn withdraw(&self, id: OperationId) -> Result<(), OutboxStoreError> {
         self.call("withdraw")?;
-        self.inner.withdraw(id)
+        self.inner.withdraw(id)?;
+        self.ran("withdraw");
+        Ok(())
     }
 
     fn set_outcome(

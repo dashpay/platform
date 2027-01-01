@@ -19,8 +19,11 @@ import ReactTestRenderer, {
 } from 'react-test-renderer';
 import App from '../src/App';
 import { navigationRef } from '../src/navigation/Navigator';
+import { postQuantumSearches } from '../src/screens/addresses/postQuantumSearches';
 import { contactRequestReads } from '../src/screens/dashpay/contactRequestReads';
 import { contactRequests } from '../src/screens/dashpay/contactRequests';
+import { resetHolds } from '../src/screens/shielded/shieldedTransferHolds';
+import { withdrawalHolds } from '../src/screens/sync/trackedMasternodeLogic';
 import { light } from '../src/theme';
 import { textContent } from './textContent';
 
@@ -44,6 +47,9 @@ export async function renderApp(filesDirectory = FILES): Promise<void> {
   // Kept outside the React tree, as long as the bundle: a new app has none.
   contactRequests.reset();
   contactRequestReads.reset();
+  postQuantumSearches.reset();
+  resetHolds();
+  withdrawalHolds.reset();
   await ReactTestRenderer.act(async () => {
     renderer = ReactTestRenderer.create(
       <App filesDirectory={filesDirectory} />,

@@ -920,6 +920,32 @@ export function tokenTransfer(
 }
 
 /**
+ * {@link tokenTransfer}, returning the proved balances with the evidence of
+ * the write's wait: one `waited` step, `token_transfer`.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see {@link WalletWriteEvidenceResult}), and a rejection
+ * does not by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `ManagedPlatformWallet.tokenTransferWithWaitResult`. Android:
+ * `tokens.transferWithWaitResult`.
+ */
+export function tokenTransferWithWaitResult(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: TokenTransferArgs,
+): Promise<WalletWriteResult<TokenBalances | null>> {
+  return call(
+    () => NativeDashSdkTokens.tokenTransferWithWaitResult(
+        managerId,
+        walletId,
+        args,
+      ) as Promise<WalletWriteResult<TokenBalances | null>>,
+  );
+}
+
+/**
  * Mints `amount` of the token. Resolves with the proved balances (empty for
  * a group proposal); Android resolves `null` where the Kotlin SDK returns
  * none.
@@ -932,6 +958,31 @@ export function tokenMint(
   args: TokenMintArgs,
 ): Promise<TokenBalances | null> {
   return call(() => NativeDashSdkTokens.tokenMint(managerId, walletId, args)) as Promise<TokenBalances | null>;
+}
+
+/**
+ * {@link tokenMint}, returning the proved balances with the evidence of the
+ * write's wait: one `waited` step, `token_mint`, a group proposal's too.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see {@link WalletWriteEvidenceResult}), and a rejection
+ * does not by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `tokenMintWithWaitResult`. Android: `tokens.mintWithWaitResult`.
+ */
+export function tokenMintWithWaitResult(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: TokenMintArgs,
+): Promise<WalletWriteResult<TokenBalances | null>> {
+  return call(
+    () => NativeDashSdkTokens.tokenMintWithWaitResult(
+        managerId,
+        walletId,
+        args,
+      ) as Promise<WalletWriteResult<TokenBalances | null>>,
+  );
 }
 
 /**
@@ -950,6 +1001,31 @@ export function tokenBurn(
 }
 
 /**
+ * {@link tokenBurn}, returning the proved balance with the evidence of the
+ * write's wait: one `waited` step, `token_burn`, a group proposal's too.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see {@link WalletWriteEvidenceResult}), and a rejection
+ * does not by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `tokenBurnWithWaitResult`. Android: `tokens.burnWithWaitResult`.
+ */
+export function tokenBurnWithWaitResult(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: TokenBurnArgs,
+): Promise<WalletWriteResult<TokenBalances | null>> {
+  return call(
+    () => NativeDashSdkTokens.tokenBurnWithWaitResult(
+        managerId,
+        walletId,
+        args,
+      ) as Promise<WalletWriteResult<TokenBalances | null>>,
+  );
+}
+
+/**
  * Freezes the whole balance of `frozenIdentityId`.
  *
  * iOS: `tokenFreeze(...)`. Android: `tokens.freeze(...)`.
@@ -959,12 +1035,62 @@ export function tokenFreeze(managerId: ManagerId, walletId: WalletId, args: Toke
 }
 
 /**
+ * {@link tokenFreeze}, resolving with the evidence of the write's wait alone
+ * (the plain form returns nothing): one `waited` step, `token_freeze`.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see {@link WalletWriteEvidenceResult}), and a rejection
+ * does not by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `tokenFreezeWithWaitResult`. Android: `tokens.freezeWithWaitResult`.
+ */
+export function tokenFreezeWithWaitResult(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: TokenFrozenIdentityArgs,
+): Promise<WalletWriteEvidenceResult> {
+  return call(
+    () => NativeDashSdkTokens.tokenFreezeWithWaitResult(
+        managerId,
+        walletId,
+        args,
+      ) as Promise<WalletWriteEvidenceResult>,
+  );
+}
+
+/**
  * Unfreezes the frozen balance of `frozenIdentityId`.
  *
  * iOS: `tokenUnfreeze(...)`. Android: `tokens.unfreeze(...)`.
  */
 export function tokenUnfreeze(managerId: ManagerId, walletId: WalletId, args: TokenFrozenIdentityArgs): Promise<void> {
   return call(() => NativeDashSdkTokens.tokenUnfreeze(managerId, walletId, args));
+}
+
+/**
+ * {@link tokenUnfreeze}, resolving with the evidence of the write's wait alone:
+ * one `waited` step, `token_unfreeze`.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see {@link WalletWriteEvidenceResult}), and a rejection
+ * does not by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `tokenUnfreezeWithWaitResult`. Android: `tokens.unfreezeWithWaitResult`.
+ */
+export function tokenUnfreezeWithWaitResult(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: TokenFrozenIdentityArgs,
+): Promise<WalletWriteEvidenceResult> {
+  return call(
+    () => NativeDashSdkTokens.tokenUnfreezeWithWaitResult(
+        managerId,
+        walletId,
+        args,
+      ) as Promise<WalletWriteEvidenceResult>,
+  );
 }
 
 /**
@@ -981,12 +1107,63 @@ export function tokenDestroyFrozenFunds(
 }
 
 /**
+ * {@link tokenDestroyFrozenFunds}, resolving with the evidence of the write's
+ * wait alone: one `waited` step, `token_destroy_frozen_funds`.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see {@link WalletWriteEvidenceResult}), and a rejection
+ * does not by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `tokenDestroyFrozenFundsWithWaitResult`. Android:
+ * `tokens.destroyFrozenFundsWithWaitResult`.
+ */
+export function tokenDestroyFrozenFundsWithWaitResult(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: TokenFrozenIdentityArgs,
+): Promise<WalletWriteEvidenceResult> {
+  return call(
+    () => NativeDashSdkTokens.tokenDestroyFrozenFundsWithWaitResult(
+        managerId,
+        walletId,
+        args,
+      ) as Promise<WalletWriteEvidenceResult>,
+  );
+}
+
+/**
  * Pauses every operation of the token (an emergency action).
  *
  * iOS: `tokenPause(...)`. Android: `tokens.pause(...)`.
  */
 export function tokenPause(managerId: ManagerId, walletId: WalletId, args: TokenEmergencyActionArgs): Promise<void> {
   return call(() => NativeDashSdkTokens.tokenPause(managerId, walletId, args));
+}
+
+/**
+ * {@link tokenPause}, resolving with the evidence of the write's wait alone:
+ * one `waited` step, `token_pause`.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see {@link WalletWriteEvidenceResult}), and a rejection
+ * does not by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `tokenPauseWithWaitResult`. Android: `tokens.pauseWithWaitResult`.
+ */
+export function tokenPauseWithWaitResult(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: TokenEmergencyActionArgs,
+): Promise<WalletWriteEvidenceResult> {
+  return call(
+    () => NativeDashSdkTokens.tokenPauseWithWaitResult(
+        managerId,
+        walletId,
+        args,
+      ) as Promise<WalletWriteEvidenceResult>,
+  );
 }
 
 /**
@@ -999,12 +1176,62 @@ export function tokenResume(managerId: ManagerId, walletId: WalletId, args: Toke
 }
 
 /**
+ * {@link tokenResume}, resolving with the evidence of the write's wait alone:
+ * one `waited` step, `token_resume`.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see {@link WalletWriteEvidenceResult}), and a rejection
+ * does not by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `tokenResumeWithWaitResult`. Android: `tokens.resumeWithWaitResult`.
+ */
+export function tokenResumeWithWaitResult(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: TokenEmergencyActionArgs,
+): Promise<WalletWriteEvidenceResult> {
+  return call(
+    () => NativeDashSdkTokens.tokenResumeWithWaitResult(
+        managerId,
+        walletId,
+        args,
+      ) as Promise<WalletWriteEvidenceResult>,
+  );
+}
+
+/**
  * Claims a payout of `distributionType` for the acting identity.
  *
  * iOS: `tokenClaim(...)`. Android: `tokens.claim(...)`.
  */
 export function tokenClaim(managerId: ManagerId, walletId: WalletId, args: TokenClaimArgs): Promise<void> {
   return call(() => NativeDashSdkTokens.tokenClaim(managerId, walletId, args));
+}
+
+/**
+ * {@link tokenClaim}, resolving with the evidence of the write's wait alone:
+ * one `waited` step, `token_claim`.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see {@link WalletWriteEvidenceResult}), and a rejection
+ * does not by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `tokenClaimWithWaitResult`. Android: `tokens.claimWithWaitResult`.
+ */
+export function tokenClaimWithWaitResult(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: TokenClaimArgs,
+): Promise<WalletWriteEvidenceResult> {
+  return call(
+    () => NativeDashSdkTokens.tokenClaimWithWaitResult(
+        managerId,
+        walletId,
+        args,
+      ) as Promise<WalletWriteEvidenceResult>,
+  );
 }
 
 /**
@@ -1015,6 +1242,31 @@ export function tokenClaim(managerId: ManagerId, walletId: WalletId, args: Token
  */
 export function tokenSetPrice(managerId: ManagerId, walletId: WalletId, args: TokenSetPriceArgs): Promise<void> {
   return call(() => NativeDashSdkTokens.tokenSetPrice(managerId, walletId, args));
+}
+
+/**
+ * {@link tokenSetPrice}, resolving with the evidence of the write's wait alone:
+ * one `waited` step, `token_set_price`.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see {@link WalletWriteEvidenceResult}), and a rejection
+ * does not by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `tokenSetPriceWithWaitResult`. Android: `tokens.setPriceWithWaitResult`.
+ */
+export function tokenSetPriceWithWaitResult(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: TokenSetPriceArgs,
+): Promise<WalletWriteEvidenceResult> {
+  return call(
+    () => NativeDashSdkTokens.tokenSetPriceWithWaitResult(
+        managerId,
+        walletId,
+        args,
+      ) as Promise<WalletWriteEvidenceResult>,
+  );
 }
 
 /**
@@ -1031,6 +1283,31 @@ export function tokenSetPriceTiers(
 }
 
 /**
+ * {@link tokenSetPriceTiers}, resolving with the evidence of the write's wait
+ * alone: one `waited` step, `token_set_price`.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see {@link WalletWriteEvidenceResult}), and a rejection
+ * does not by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `tokenSetPriceTiersWithWaitResult`. Android: `tokens.setPriceTiersWithWaitResult`.
+ */
+export function tokenSetPriceTiersWithWaitResult(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: TokenSetPriceTiersArgs,
+): Promise<WalletWriteEvidenceResult> {
+  return call(
+    () => NativeDashSdkTokens.tokenSetPriceTiersWithWaitResult(
+        managerId,
+        walletId,
+        args,
+      ) as Promise<WalletWriteEvidenceResult>,
+  );
+}
+
+/**
  * Buys `amount` of the token at its direct-purchase price for
  * `expectedTotalCost` credits.
  *
@@ -1038,6 +1315,31 @@ export function tokenSetPriceTiers(
  */
 export function tokenPurchase(managerId: ManagerId, walletId: WalletId, args: TokenPurchaseArgs): Promise<void> {
   return call(() => NativeDashSdkTokens.tokenPurchase(managerId, walletId, args));
+}
+
+/**
+ * {@link tokenPurchase}, resolving with the evidence of the write's wait
+ * alone: one `waited` step, `token_direct_purchase`.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see {@link WalletWriteEvidenceResult}), and a rejection
+ * does not by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `tokenPurchaseWithWaitResult`. Android: `tokens.purchaseWithWaitResult`.
+ */
+export function tokenPurchaseWithWaitResult(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: TokenPurchaseArgs,
+): Promise<WalletWriteEvidenceResult> {
+  return call(
+    () => NativeDashSdkTokens.tokenPurchaseWithWaitResult(
+        managerId,
+        walletId,
+        args,
+      ) as Promise<WalletWriteEvidenceResult>,
+  );
 }
 
 /**
@@ -1060,6 +1362,31 @@ export function tokenUpdateConfig(
 }
 
 /**
+ * {@link tokenUpdateConfig}, returning what the update did with the evidence
+ * of the write's wait: one `waited` step, `token_config_update`. Its `null` fields
+ * are named for iOS as the plain form names them.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see {@link WalletWriteEvidenceResult}), and a rejection
+ * does not by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `tokenUpdateConfigWithWaitResult(identityId:contractId:tokenPosition:change:publicNote:groupAction:signer:)`.
+ * Android: `tokens.updateConfigWithWaitResult(...)`.
+ */
+export function tokenUpdateConfigWithWaitResult(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: TokenUpdateConfigArgs,
+): Promise<WalletWriteResult<TokenConfigUpdateOutcome>> {
+  return call(() => {
+    // A `null` in the change removes a setting: name it so iOS sees it.
+    const sent = withNullFieldsIn(args, 'change');
+    return NativeDashSdkTokens.tokenUpdateConfigWithWaitResult(managerId, walletId, sent);
+  }) as Promise<WalletWriteResult<TokenConfigUpdateOutcome>>;
+}
+
+/**
  * Signs a configuration change another group member proposed, as a member
  * who did not propose it.
  *
@@ -1074,6 +1401,32 @@ export function tokenCoSignConfigUpdate(
   return call(() => NativeDashSdkTokens.tokenCoSignConfigUpdate(managerId, walletId, args)) as Promise<
     TokenConfigUpdateOutcome
   >;
+}
+
+/**
+ * {@link tokenCoSignConfigUpdate}, returning what the update did with the
+ * evidence of the write's wait: one `waited` step, `token_config_update`.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see {@link WalletWriteEvidenceResult}), and a rejection
+ * does not by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `tokenUpdateConfigWithWaitResult(identityId:contractId:tokenPosition:proposedChange:publicNote:groupPosition:actionId:signer:)`.
+ * Android: `tokens.updateConfigWithWaitResult(..., proposedChange, ..., groupPosition, actionId, ...)`.
+ */
+export function tokenCoSignConfigUpdateWithWaitResult(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: TokenCoSignConfigUpdateArgs,
+): Promise<WalletWriteResult<TokenConfigUpdateOutcome>> {
+  return call(
+    () => NativeDashSdkTokens.tokenCoSignConfigUpdateWithWaitResult(
+        managerId,
+        walletId,
+        args,
+      ) as Promise<WalletWriteResult<TokenConfigUpdateOutcome>>,
+  );
 }
 
 /**
@@ -1713,7 +2066,9 @@ export type BatchStateBeforeBlock =
  * The evidence of a typed write's wait (`WaitEvidence`): what the native SDK
  * established beside the value the write returns. The proofs and the receipt
  * are verified; the metadata's `epoch` is reported by the node and is not
- * covered by the quorum signature. The `...WithWaitResult` calls return it.
+ * covered by the quorum signature. A vote's `...WithWaitResult` form resolves
+ * with it in a {@link WaitEvidenceResult}, and a wallet write's waited step
+ * holds it.
  */
 export interface WaitEvidence {
   /** What the proof of the write's value establishes. */
@@ -1729,6 +2084,277 @@ export interface WaitEvidence {
   /** What the transition's keys held at the block before `metadata`'s. */
   stateBeforeBlock: BatchStateBeforeBlock;
 }
+
+/**
+ * Why a successful step of a wallet write holds no result of a wait, as Rust
+ * gives it (`platform_wallet::AbsentWait`; Swift `WalletWriteAbsentWait`,
+ * Kotlin `AbsentWait`). The writes named below are the ones this package has
+ * a `...WithWaitResult` form for. The wallet gives these reasons to more
+ * writes, which the Swift and Kotlin SDKs document.
+ *
+ * - `earlierResultAdopted`: an earlier call sent the step's transition. This
+ *   call found its result with a proved read and took it over: it sent
+ *   nothing and waited for nothing. These writes give it today: a resumed
+ *   registration (`resumeIdentityWithAssetLock` and
+ *   `reclaimInvitationAsNewIdentity`, when an earlier attempt with the same
+ *   lock registered the identity), a DPNS registration for its
+ *   `dpns_preorder` step (`registerDpnsNameWithWaitResult`, when it revealed
+ *   a pending preorder an earlier registration left), and a wallet drain or
+ *   a resume of a drain's lock for its `shield_from_asset_lock` step
+ *   (`shieldedFundFromWalletDrainWithWaitResult`,
+ *   `shieldedResumeFundFromAssetLockWithWaitResult`, when Platform proved the
+ *   drain's lock consumed by an earlier attempt before anything was priced,
+ *   proved or sent). A DashPay send or accept gives it for its
+ *   `dashpay_contact_request` step when a proved read of the same call
+ *   returned the very request (the same sender, recipient, account reference
+ *   and kind) and the call took it over: `sendContactRequestWithWaitResult`,
+ *   `sendContactRequestFromQrWithWaitResult`,
+ *   `acceptPublicContactRequestWithWaitResult`, and of the writes paid from
+ *   the shielded pool `sendPrivateContactRequestWithWaitResult`,
+ *   `acceptPrivateContactRequestWithWaitResult` and
+ *   `acceptContactRequestThroughKeyExchangeWithWaitResult`; the read shows a
+ *   `contactRequest` document on Platform, not which transition created it.
+ *   An invitation claim (`claimInvitationWithWaitResult`) gives it for its
+ *   `identity_create` step when Platform refused this call's one submission
+ *   because the voucher is spent and a proved read found, at the
+ *   invitation's id, an identity carrying exactly the keys submitted. A
+ *   resumed top-up never does: the wallet refuses a lock that was already
+ *   used.
+ * - `provedByLaterRead`: this call sent the transition and its wait returned
+ *   no verified result (it failed, or the node that refused the transition
+ *   was not waited on), and a proved read made afterwards pins this call's
+ *   own transition: a proved block holds exactly the transition this call
+ *   sent, with result code 0. It executed, and no other transition can be
+ *   meant. These writes give it today: a credit transfer, between identities
+ *   (`transferCreditsWithWaitResult`) or to Platform addresses
+ *   (`transferCreditsToAddressesWithWaitResult`), whose only later-read reason
+ *   it is, a credit withdrawal (`withdrawCreditsWithWaitResult`), a shield
+ *   from an identity (`shieldFromIdentityWithWaitResult`), and an identity
+ *   registration paid by an asset lock
+ *   (`registerIdentityWithFundingWithWaitResult`,
+ *   `resumeIdentityWithAssetLockWithWaitResult`,
+ *   `reclaimInvitationAsNewIdentityWithWaitResult`).
+ * - `effectProvedByLaterRead`: this call sent the transition and its wait
+ *   returned no verified result, and proved reads made afterwards show the
+ *   state the transition writes. They cannot tell this call's transition
+ *   from another that writes the same state, such as another device with
+ *   the same seed or an earlier attempt: the effect is proved, which
+ *   transition caused it is not. These writes give it today, each with what
+ *   its read shows:
+ *   - a credit withdrawal: the nonce it signed is used, and Platform stores a
+ *     withdrawal document with its amount and script;
+ *   - a shield from an identity: the nonce it signed is used, and the pool
+ *     records the nullifiers of its bundle as spent;
+ *   - an identity registration paid by an asset lock: an identity at the
+ *     lock's id holds a key this call signed, which another registration the
+ *     same lock paid for would leave as well; and, for a resume or reclaim
+ *     that signed an open registration again, a proved block too, which can
+ *     hold an attempt an earlier call sent;
+ *   - an identity create from the shielded pool
+ *     (`shieldedIdentityCreateFromPoolWithWaitResult`, whose only later-read
+ *     reason it is): an identity at the id the create derives holds every
+ *     submitted key; another device with the same seed spending the same
+ *     notes for the same keys makes the same identity;
+ *   - a wallet drain or a resume of a drain's lock
+ *     (`shieldedFundFromWalletDrainWithWaitResult`,
+ *     `shieldedResumeFundFromAssetLockWithWaitResult`): a node refused this
+ *     call's submission as spending a lock that is already consumed, and a
+ *     proved read showed the lock consumed, by this submission or by an
+ *     earlier attempt's;
+ *   - an invitation claim the wallet adopted after a submission of this call
+ *     whose result is not known (`claimInvitationWithWaitResult`): Platform
+ *     refused a later submission because the voucher is spent, and a proved
+ *     read found an identity carrying exactly the submitted keys at the
+ *     invitation's id, which an earlier call's claim leaves as well.
+ * - `other`: a reason this version of the SDK does not know, passed on as it
+ *   came (see {@link BatchOtherValue}).
+ *
+ * Every other write with a `...WithWaitResult` form gives `waited` steps
+ * only today. The exceptions are those named above: the `dpns_preorder` step
+ * of a DPNS registration that revealed an earlier preorder, the identity
+ * registrations paid by an asset lock, the credit transfers and withdrawal,
+ * the shield from an identity, the identity create from the shielded pool, a
+ * wallet drain or a resume of a drain's lock, the DashPay sends and accepts
+ * that took a request over, and the invitation claim. A later version of the
+ * wallet may give any step a reason, so a host handles `absent` for every
+ * step.
+ */
+export type WalletWriteAbsentWait =
+  | { type: 'earlierResultAdopted' }
+  | { type: 'provedByLaterRead' }
+  | { type: 'effectProvedByLaterRead' }
+  | BatchOtherValue;
+
+/**
+ * What a wallet write's call knows of the wait for one of its state
+ * transitions (Rust's `platform_wallet::StepWait`): `waited`, with what the
+ * wait established, or `absent`, with why this call holds no result of a
+ * wait for it. Either way the step succeeded.
+ */
+export type WalletWriteStepWait =
+  | { kind: 'waited'; evidence: WaitEvidence }
+  | { kind: 'absent'; reason: WalletWriteAbsentWait };
+
+/** One state transition of a wallet write and what the call knows of the wait for it. */
+export interface WalletWriteStepEvidence {
+  /**
+   * Which of the write's transitions this is, by the name Rust writes for it
+   * (`platform_wallet::WriteStep::name`), passed on as written, also when
+   * this version does not know it. The writes with a `...WithWaitResult`
+   * form name:
+   *
+   * - identity credits: `identity_create`, `identity_create_from_addresses`,
+   *   `identity_top_up`, `identity_top_up_from_addresses`,
+   *   `identity_credit_transfer`, `identity_credit_transfer_to_addresses`,
+   *   `identity_credit_withdrawal`;
+   * - documents: `document_create`, `document_replace`, `document_delete`,
+   *   `document_erase`, `document_transfer`, `document_set_price`,
+   *   `document_purchase`;
+   * - tokens: `token_transfer`, `token_mint`, `token_burn`, `token_freeze`,
+   *   `token_unfreeze`, `token_destroy_frozen_funds`, `token_pause`,
+   *   `token_resume`, `token_claim`, `token_set_price` (one price and price
+   *   tiers), `token_direct_purchase`, `token_config_update`;
+   * - contracts: `data_contract_create`, `data_contract_update`,
+   *   `contract_fee_claim`;
+   * - identity keys: `identity_update`, `identity_key_limits_update`;
+   * - DPNS: `dpns_expiring_preorder_delete`, `dpns_preorder`, `dpns_domain`
+   *   (a registration, up to three steps), `dpns_name_delete`,
+   *   `dpns_name_tombstone` (a give-up); a name's sale, delist, transfer and
+   *   purchase are document writes and name `document_set_price`,
+   *   `document_transfer` or `document_purchase`;
+   * - proposals: `document_create` (a proposal or a choice entered),
+   *   `document_replace` (an edit);
+   * - moderation: `contract_user_moderation`, for all six moderation writes;
+   * - masternodes: `masternode_vote`, `identity_credit_withdrawal` (both
+   *   withdrawals);
+   * - fee shares: `fee_share_transfer`, `fee_share_offer`,
+   *   `fee_share_offer_withdrawal`, `fee_share_purchase`;
+   * - shielded: `shielded_transfer` (a tip too), `unshield`,
+   *   `shielded_withdrawal`, `identity_top_up_from_shielded_pool`,
+   *   `identity_create_from_shielded_pool`, `shield_from_identity`;
+   * - asset-lock shielded writes: `shield_from_asset_lock` (a funding from an
+   *   asset lock, its resume and a wallet drain, one step each; a seed pool
+   *   run, one step per batch);
+   * - token pools: `token_shielded_transfer_with_shielded_fee`,
+   *   `token_unshield_with_shielded_fee` and
+   *   `token_purchase_from_shielded_pool` (paid from the credit pool),
+   *   `token_shielded_transfer`, `token_unshield`, `token_burn_from_pool`,
+   *   `token_shield`, `token_direct_purchase_to_pool` and `token_mint_to_pool`
+   *   (signed by an identity);
+   * - Platform addresses: `address_funding_from_asset_lock` (a funding and its
+   *   resume);
+   * - DashPay: `dashpay_contact_request` (a public request or reply, and one a
+   *   send or accept took over), `dashpay_contact_info_create`,
+   *   `dashpay_contact_info_replace`, `dashpay_profile_create`,
+   *   `dashpay_profile_replace`, `identity_create` (an invitation claim);
+   *   paid from the shielded pool: `dashpay_private_contact_request` (a private
+   *   request or reply), `dashpay_key_exchange_contact_request` (a request
+   *   through a key exchange or its accept, with the key exchange where the
+   *   request starts one: one step) and `private_document_create` (a private
+   *   document entry).
+   *
+   * Find a step by this name, never by its position in `steps`: a write may
+   * send more than one transition, and how many can differ between calls (a
+   * DPNS registration sends the expiring-preorder delete only when it had
+   * one to delete). The step names within one write usually differ. A seed
+   * pool run (`seedShieldedPoolNotesWithWaitResult`) is the exception: every
+   * batch is a `shield_from_asset_lock` step, in the order the batches were
+   * sent, so read its whole list; a lookup by name finds the first batch
+   * only. The wallet names more steps than these, for writes this package has
+   * no such form of yet.
+   */
+  step: string;
+  wait: WalletWriteStepWait;
+}
+
+/**
+ * The evidence of a wallet write's waits, or why the call hands out none
+ * (Swift `Result<WalletWriteEvidence, WalletWriteEvidenceError>`, Kotlin
+ * `WalletWriteEvidenceResult`). It never fails the write: a write whose
+ * evidence could not be read still resolves, with its value.
+ *
+ * - `available`: one entry per state transition the write is made of, in
+ *   the order they were sent. Rust verified the proofs and the receipts and
+ *   gave every reason; nothing was read from the network again to fill it
+ *   in. An empty `steps` is evidence, not missing evidence: this call holds
+ *   no result of a wait. It never says that nothing was sent; the write's
+ *   value decides whether to make it again. These writes give it today: an
+ *   erase that submitted nothing (`eraseDocumentWithWaitResult`), a seed
+ *   pool run that found the pool at its target
+ *   (`seedShieldedPoolNotesWithWaitResult`), a contact info save that
+ *   published nothing (`setContactInfoWithWaitResult`), and a DashPay send
+ *   or accept whose request or reply the wallet tracked already (the public
+ *   and private sends and accepts, the sends through a key exchange and
+ *   their accept). The erase, the seed run and the contact info save are
+ *   the writes where empty steps do mean that nothing was sent; a private
+ *   document entry never has empty steps.
+ * - `notWritten`: the call succeeded and wrote no evidence. Rust writes it
+ *   for every successful write, so this is a bug on the Rust side.
+ * - `unreadable`: the call succeeded and wrote evidence this version of the
+ *   SDK cannot read, or the native module could not convert what the SDK
+ *   read; `reason` says what did not read, for people (its text differs
+ *   between the platforms).
+ *
+ * This shape for missing or unreadable evidence is the rule for every wallet
+ * write: the value always comes back, with the evidence or the reason there
+ * is none (decision D-100 = A).
+ */
+export type WalletWriteEvidenceResult =
+  | { kind: 'available'; steps: WalletWriteStepEvidence[] }
+  | { kind: 'notWritten' }
+  | { kind: 'unreadable'; reason: string };
+
+/**
+ * A wallet write's value with the evidence of its waits (Rust's
+ * `platform_wallet::Written`; Swift and Kotlin `WalletWriteResult`), what a
+ * wallet `...WithWaitResult` call returns when its plain form returns a
+ * value. One whose plain form returns nothing returns the
+ * {@link WalletWriteEvidenceResult} alone.
+ *
+ * A returned result means the write succeeded: `value` is what the plain form
+ * returns, whatever `evidence` says. For a token pool write that means
+ * submitted with its wait back, not executed: the wallet keeps it pending
+ * until a shielded sync settles it, and its step's `executionProved` says
+ * whether a verified receipt showed it executed. A rejection is the plain
+ * form's, and by itself does not mean that nothing was sent: read its
+ * `delivery` (`maybeSent`: never make the write again), `heldAssetLock`
+ * (resume from that lock, listed by `trackedAssetLocks`, instead of paying
+ * again) and `retryable` (see `DashSdkError`) first. The wallet keeps a credit
+ * transfer, a withdrawal or a credit shield whose outcome is not known as a
+ * pending operation: read `pendingOperations`. On Android a panic in the native code of one of these writes,
+ * plain form and twin alike, rejects too, with `delivery: 'maybeSent'`; the
+ * iOS library is built to abort on a panic, which ends the app.
+ */
+export interface WalletWriteResult<T> {
+  value: T;
+  evidence: WalletWriteEvidenceResult;
+}
+
+/**
+ * The evidence of a typed write's wait, or why the call hands out none (Swift
+ * `Result<WaitEvidence, WaitEvidenceError>`, Kotlin `WaitEvidenceResult`).
+ * The three votes signed with a stored voting key resolve with it
+ * (`castDecisionProposalVoteWithWaitResult`,
+ * `castMultipleChoiceProposalVoteWithWaitResult`,
+ * `castContestedResourceVoteWithWaitResult`): a vote returns no value, so
+ * this is the whole result.
+ *
+ * - `available`: the vote's one wait, as Rust verified it.
+ * - `notWritten` and `unreadable`: the two reasons of a wallet write's
+ *   {@link WalletWriteEvidenceResult}, which mean the same here. `notWritten`:
+ *   the call succeeded and wrote no evidence, a bug on the Rust side, which
+ *   logs it. `unreadable`: the call succeeded and wrote evidence this version
+ *   of the SDK cannot read, or the native module could not convert what the
+ *   SDK read; `reason` says what did not read, for people (its text differs
+ *   between the platforms).
+ *
+ * A resolved promise means the vote went through, whatever this holds: a
+ * missing or unreadable evidence never rejects it, and is no reason to vote
+ * again (decision D-100 = A). A rejection is the plain form's.
+ */
+export type WaitEvidenceResult =
+  | { kind: 'available'; evidence: WaitEvidence }
+  | Exclude<WalletWriteEvidenceResult, { kind: 'available' }>;
 
 /**
  * The verified outcome of an executed batch (`BatchResult`), in two parts
@@ -1758,6 +2384,28 @@ export interface BatchResult {
   /** What the batch's keys held at the block before `metadata.height`, when the node proved it. */
   stateBeforeBlock: BatchStateBeforeBlock;
 }
+
+/**
+ * What {@link executeBatch} resolves with: the batch's {@link BatchResult}, or
+ * why the call hands out none (Swift `Result<BatchResult, WaitEvidenceError>`,
+ * Kotlin `BatchOutcome`).
+ *
+ * - `available`: the batch's `result`, as Rust verified it.
+ * - `notWritten` and `unreadable`: the two reasons of a wallet write's
+ *   {@link WalletWriteEvidenceResult}, here for the outcome of the batch: the
+ *   call wrote none, or this version of the SDK or the native module could not
+ *   read it (`reason` is for people). Both are a fault in this package, in its
+ *   native SDKs or in Rust, not of the batch.
+ *
+ * A resolved promise means that the batch was sent, that its wait came back,
+ * and that nothing refused it, whatever this holds: never sign its items
+ * again (decision D-100 = A). Only `result.receipt` proves execution, so a
+ * batch without a readable outcome may still be unresolved:
+ * {@link listPendingBatches} shows whether the wallet still holds it.
+ */
+export type BatchOutcome =
+  | { kind: 'available'; result: BatchResult }
+  | Exclude<WalletWriteEvidenceResult, { kind: 'available' }>;
 
 /**
  * Signs, sends and waits for one atomic batch of document and token items,
@@ -1802,6 +2450,10 @@ export interface BatchResult {
  * platforms `configureShielded` is the only way. While the wallet has no
  * store available it signs nothing and the call rejects as above.
  *
+ * It resolves with a {@link BatchOutcome} for every batch that went through:
+ * its result, or why that could not be read. It rejects only when the call
+ * failed.
+ *
  * **A batch that may still execute must never be signed again**, its items
  * neither together nor one by one. A failure rejects with the signed batch
  * in `DashSdkError.batchIntent` (when the SDK read one) and the SDK's
@@ -1826,12 +2478,12 @@ export interface BatchResult {
  * with the manager's `KeychainSigner`. Android:
  * `PlatformWalletManager.executeBatch(walletId, identityId, items, userFeeIncrease)`.
  */
-export function executeBatch(managerId: ManagerId, walletId: WalletId, args: ExecuteBatchArgs): Promise<BatchResult> {
+export function executeBatch(managerId: ManagerId, walletId: WalletId, args: ExecuteBatchArgs): Promise<BatchOutcome> {
   return call(() => {
     // An item's `null` pricing stops direct purchases: name it so iOS sees it.
     const sent = withNullFieldsInEach(args, 'items');
     return NativeDashSdkTokens.executeBatch(managerId, walletId, sent);
-  }) as Promise<BatchResult>;
+  }) as Promise<BatchOutcome>;
 }
 
 /**

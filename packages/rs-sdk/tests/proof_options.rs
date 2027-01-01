@@ -1025,6 +1025,10 @@ fn should_preserve_proved_requests_for_older_protocol_versions() {
 mod fetch {
     use super::*;
     use dash_sdk::platform::contract_fee_pots::ContractFeePots;
+    use dash_sdk::platform::contract_fee_shares::{
+        ContractFeeShareHoldersPageQuery, ContractFeeShareHolding, ContractFeeShareHoldingQuery,
+        ContractFeeShareHoldingState, ContractFeeShareOffer, ContractFeeShareOffersPageQuery,
+    };
     use dash_sdk::platform::contract_groups::{
         ContractGroupInfo, ContractGroupMembersPage, ContractGroupMembersPageQuery,
         ContractGroupMembersQuery, ContractGroupMembershipsForContract,
@@ -1143,6 +1147,24 @@ mod fetch {
             ContractFeePots::fetch,
             proto::GetContractFeePotsRequest,
             id()
+        );
+        reject!(
+            ContractFeeShareHoldingState::fetch,
+            proto::GetContractFeeShareHoldingRequest,
+            ContractFeeShareHoldingQuery {
+                contract_id: id(),
+                identity_id: other_id(),
+            }
+        );
+        reject!(
+            ContractFeeShareHolding::fetch_many,
+            proto::GetContractFeeShareHoldersRequest,
+            ContractFeeShareHoldersPageQuery::new(id(), version)
+        );
+        reject!(
+            ContractFeeShareOffer::fetch_many,
+            proto::GetContractFeeShareOffersRequest,
+            ContractFeeShareOffersPageQuery::new(id(), version)
         );
         reject!(
             DataContractLatestVersion::fetch_many,

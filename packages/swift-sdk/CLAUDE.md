@@ -36,6 +36,10 @@ the result. Nothing else.
   already expose as a single entry point. If it needs stitching, add the
   helper in the Rust library (e.g. `platform-wallet`) first, then expose
   it.
+- No wrapper of an FFI function without a named caller: an example app,
+  another package in this repository such as the React Native SDK, or a
+  host wallet. The rule is the same for the Kotlin SDK. It is in
+  [the book's coding conventions](../../book/src/contributing/coding-conventions.md#an-sdk-bridges-an-ffi-function-only-for-a-named-caller).
 
 ## High-level operations go through `platform-wallet`
 
@@ -109,3 +113,5 @@ helper in the Rust library first.
 Capability parity between the two SDKs and example apps is tracked in
 `docs/sdk/sdk-parity-manifest.json`. See "Keeping parity with iOS" in
 `packages/kotlin-sdk/CLAUDE.md` for the rules and how to see the rendered summary.
+A bridged capability that SwiftExampleApp has no full screen for names its
+caller in `hosts.swift.caller`.

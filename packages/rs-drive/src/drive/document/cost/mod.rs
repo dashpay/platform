@@ -24,6 +24,7 @@ pub use archive::{document_type_create_cost_with_archive, DocumentCreateCostWith
 pub(crate) use document::value_of;
 pub use document::{sized_document, FieldChoice, FieldSize};
 
+use crate::drive::document::cost::document::{as_stored, keep_stored_fields, sized_sent_document};
 use crate::drive::document::cost::grove_costs::{new_element_bytes, NodeKind, PricedElement};
 use crate::drive::document::cost::writes::{document_writes, Write};
 use crate::drive::document::expiration::pricing::{
@@ -43,6 +44,13 @@ use dpp::data_contract::document_type::accessors::{
 };
 use dpp::data_contract::document_type::action_fees::{ActionFeePricing, DocumentActionFee};
 use dpp::data_contract::document_type::methods::DocumentTypeV0Methods;
+use dpp::data_contract::document_type::permissions::{
+    DocumentAction, DocumentTypePermissionsGetters,
+};
+use dpp::data_contract::document_type::property_constraints::{
+    condition_list_reads, most_condition_list_reads, DocumentSystemValues, PropertyConstraint,
+    StoredVersion,
+};
 use dpp::data_contract::document_type::DocumentTypeRef;
 use dpp::data_contract::DataContract;
 use dpp::document::serialization_traits::DocumentPlatformConversionMethodsV0;
@@ -294,10 +302,36 @@ impl DocumentCreateCost {
 /// It builds no batch, so it leaves out the archive fee and, from protocol
 /// version 16, the hash of the batch's signable bytes:
 /// [`document_type_create_cost_with_archive`] prices both.
+///
+/// From protocol version 16 it needs this crate's `server` or `document-create-cost`
+/// feature, which build in the document validator the charge for matching a document's
+/// texts against patterns is counted by, and is refused without either. That charge covers
+/// the texts `document` holds, so for a create that also sends transient texts, which a stored
+/// document does not hold, it is too low: [`document_type_create_cost`] samples those too.
 pub fn document_create_cost(
     contract: &DataContract,
     document_type: DocumentTypeRef,
     document: &Document,
+    assumptions: &CostAssumptions,
+    platform_version: &PlatformVersion,
+) -> Result<DocumentCreateCost, Error> {
+    document_create_cost_validated_as(
+        contract,
+        document_type,
+        document,
+        document,
+        assumptions,
+        platform_version,
+    )
+}
+
+/// [`document_create_cost`] of `document`, the document as it is stored, where `sent` is the
+/// document its create carries: validation checks that one, transient fields included.
+fn document_create_cost_validated_as(
+    contract: &DataContract,
+    document_type: DocumentTypeRef,
+    document: &Document,
+    sent: &Document,
     assumptions: &CostAssumptions,
     platform_version: &PlatformVersion,
 ) -> Result<DocumentCreateCost, Error> {
@@ -395,6 +429,8 @@ pub fn document_create_cost(
         &known,
         ephemeral_bytes,
         document_bytes,
+        pattern_match_fee(contract, document_type, sent, platform_version)?,
+        rule_list_fee(document_type, sent, platform_version)?,
         assumptions,
         platform_version,
     )?;
@@ -440,6 +476,125 @@ pub fn document_create_cost(
         refund_same_epoch,
         refund_after_one_year,
         fields: Vec::new(),
+    })
+}
+
+/// What a create of `sent` is charged for matching its texts against the patterns of its
+/// document type (protocol version 16, `DataContract::document_pattern_match_fee`), 0 at a
+/// protocol version that charges nothing for it. A create of a document charged more than
+/// `max_state_transition_pattern_match_fee` is priced all the same, though it is refused.
+#[cfg(any(feature = "server", feature = "document-create-cost"))]
+fn pattern_match_fee(
+    contract: &DataContract,
+    document_type: DocumentTypeRef,
+    sent: &Document,
+    platform_version: &PlatformVersion,
+) -> Result<Credits, Error> {
+    Ok(contract.document_pattern_match_fee(
+        document_type.name(),
+        sent.properties(),
+        true,
+        Credits::MAX,
+        platform_version,
+    )?)
+}
+
+/// Without the document validator the charge can not be counted, so a protocol version that
+/// makes it is refused rather than priced too low.
+#[cfg(not(any(feature = "server", feature = "document-create-cost")))]
+fn pattern_match_fee(
+    _contract: &DataContract,
+    _document_type: DocumentTypeRef,
+    _sent: &Document,
+    platform_version: &PlatformVersion,
+) -> Result<Credits, Error> {
+    match platform_version
+        .dpp
+        .contract_versions
+        .methods
+        .document_pattern_match_fee
+    {
+        None => Ok(0),
+        Some(_) => Err(Error::Drive(DriveError::NotSupported(
+            "pricing a document create at this protocol version needs drive's \
+             `document-create-cost` feature",
+        ))),
+    }
+}
+
+/// What a create is charged for the list elements the rules of its document type look through
+/// (protocol version 16).
+#[derive(Clone, Copy)]
+struct RuleListFee {
+    credits: Credits,
+    /// Whether a create pays exactly this.
+    exact: bool,
+}
+
+/// What a create of `sent` is charged for the list elements the rules of its document type
+/// look through (protocol version 16, `DocumentTypeV0Methods::property_constraint_list_reads`
+/// and the counts beside it), 0 at a protocol version that charges nothing for them and for a
+/// type whose rules look through no list. It counts the lists `sent` holds, for:
+///
+/// - the rules of `propertyConstraints`, those reading a document a reference points at
+///   included. A list of that document is not counted, since its length is not known here: the
+///   fee is then not exact, also when nothing else is counted;
+/// - the `when` of every permission rule granting a create. Which of them a create is judged
+///   by depends on who signs it, so this is the most they are charged, and not exact.
+fn rule_list_fee(
+    document_type: DocumentTypeRef,
+    sent: &Document,
+    platform_version: &PlatformVersion,
+) -> Result<RuleListFee, Error> {
+    // As batch advanced structure validation counts a create: consensus judges it, and it
+    // replaces no stored version
+    let system = DocumentSystemValues {
+        consensus: true,
+        stored: Some(StoredVersion::Absent),
+        ..Default::default()
+    };
+    let properties = sent.properties();
+    let mut elements =
+        document_type.property_constraint_list_reads(properties, &system, platform_version)?;
+    elements = elements.saturating_add(document_type.referencing_property_constraint_list_reads(
+        properties,
+        &BTreeMap::new(),
+        &system,
+        platform_version,
+    )?);
+    let mut exact = true;
+    for rule in document_type.property_constraints().values() {
+        // 0 at a protocol version that charges nothing for a list
+        if rule.looks_through_a_referenced_list()
+            && most_condition_list_reads(rule, platform_version)? > 0
+        {
+            exact = false;
+        }
+    }
+
+    let conditions: Vec<&PropertyConstraint> = document_type
+        .permissions()
+        .into_iter()
+        .flat_map(|permissions| permissions.rules_granting(DocumentAction::Create))
+        .filter_map(|(_, rule)| rule.when.as_ref())
+        .filter(|when| when.looks_through_a_list())
+        .collect();
+    if !conditions.is_empty() {
+        let data = Value::from(properties);
+        for when in conditions {
+            let read = condition_list_reads(when, &data, platform_version)?;
+            exact &= read == 0;
+            elements = elements.saturating_add(read);
+        }
+    }
+    Ok(RuleListFee {
+        credits: elements.saturating_mul(
+            platform_version
+                .fee_version
+                .document_validation
+                .rule_list_credits_per_element,
+        ),
+        exact,
     })
 }
 
@@ -641,11 +796,15 @@ pub fn document_type_create_cost(
     assumptions: &CostAssumptions,
     platform_version: &PlatformVersion,
 ) -> Result<DocumentCreateCost, Error> {
-    let (document, fields) = sized_document(contract, document_type, choices, platform_version)?;
-    let mut cost = document_create_cost(
+    let (sent, mut fields) =
+        sized_sent_document(contract, document_type, choices, platform_version)?;
+    keep_stored_fields(&mut fields, document_type);
+    let stored = as_stored(&sent, document_type);
+    let mut cost = document_create_cost_validated_as(
         contract,
         document_type,
-        &document,
+        &stored,
+        &sent,
         assumptions,
         platform_version,
     )?;
@@ -875,6 +1034,8 @@ fn processing_costs(
     known: &[bool],
     ephemeral_bytes: Scenarios,
     document_bytes: u64,
+    pattern_match_fee: Credits,
+    rule_list_fee: RuleListFee,
     assumptions: &CostAssumptions,
     platform_version: &PlatformVersion,
 ) -> Result<Vec<ProcessingCost>, Error> {
@@ -954,6 +1115,22 @@ fn processing_costs(
             exact: false,
         },
     ];
+    if pattern_match_fee > 0 {
+        parts.push(ProcessingCost {
+            code: "patternMatching",
+            text: "matching the document's texts against the patterns of its type".to_string(),
+            credits: exact(pattern_match_fee),
+            exact: true,
+        });
+    }
+    if rule_list_fee.credits > 0 || !rule_list_fee.exact {
+        parts.push(ProcessingCost {
+            code: "ruleLists",
+            text: "looking through the document's lists for the rules of its type".to_string(),
+            credits: exact(rule_list_fee.credits),
+            exact: rule_list_fee.exact,
+        });
+    }
     let derived_index_reads =
         derived_index_reads_processing(contract, document_type, assumptions, platform_version)?;
     if derived_index_reads > 0 {

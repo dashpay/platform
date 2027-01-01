@@ -161,8 +161,16 @@ may take 112,000 bytes and all other transitions may take 65,535.
 
 Verify the rendered file after restarting and before protocol version 16 activates.
 A node with a smaller limit may refuse large transactions and disconnect peers relaying
-them. Tenderdash caches invalid transactions, so a transaction rejected before activation
-may need to be signed again with fresh bytes after the active version changes.
+them.
+
+Dashmate renders `keep-invalid-txs-in-cache = false`, so a node checks a transaction it refused
+again when the same bytes are sent again. Platform has refusals that end: a transition type that
+is paused, a shielded pool that holds too few notes, an asset lock proof ahead of the node's view
+of Core, a transaction that only a later protocol version allows. Before dashmate 5.2 the value
+was `true`, and a node kept answering those bytes with its first refusal until it restarted or
+`cacheSize` newer transactions had pushed the entry out. Transactions already in a block, failed
+ones included, are still refused without a new check: Tenderdash remembers the last 10,000 apart
+from this cache.
 
 `size` and `maxTxsBytes` together are the node's budget for pending transactions: the memory
 they take, the work of checking each of them again after every block, and the bytes relayed to

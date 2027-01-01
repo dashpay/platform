@@ -279,38 +279,20 @@ final class SendViewModelIdentityShieldTests: XCTestCase {
             .shieldedIdentityDebitPending("x", payment: notSentFinal)))
     }
 
-    // MARK: - Ok path of the identity shield
-
-    func test_identityShieldOkPath_isSubmittedNotSuccess() {
+    func test_failureAfterASuccess_clearsIt() {
         let vm = makeIdentityShieldViewModel(amount: "0.001", balance: 1_000_000_000)
         vm.successMessage = "stale"
-        vm.paymentFailure = PaymentFailure(payment: maybeSent, detail: "stale")
-        vm.error = "stale"
-        vm.applyIdentityShieldSubmitted()
-        XCTAssertEqual(vm.submittedMessage, SendViewModel.identityShieldSubmittedMessage)
-        XCTAssertNil(vm.successMessage)
-        XCTAssertNil(vm.paymentFailure)
-        XCTAssertNil(vm.error)
-    }
-
-    func test_identityShieldSubmittedMessage_saysTheRowStaysPending() {
-        XCTAssertTrue(SendViewModel.identityShieldSubmittedMessage.contains("pending"))
-    }
-
-    func test_failureAfterASubmittedOutcome_clearsIt() {
-        let vm = makeIdentityShieldViewModel(amount: "0.001", balance: 1_000_000_000)
-        vm.applyIdentityShieldSubmitted()
         vm.applySendFailure(PlatformWalletError.walletOperation("x"), flow: .identityToShielded)
-        XCTAssertNil(vm.submittedMessage)
+        XCTAssertNil(vm.successMessage)
         XCTAssertNotNil(vm.paymentFailure)
 
         // A classed failure clears it too.
-        vm.applyIdentityShieldSubmitted()
+        vm.successMessage = "stale"
         vm.applySendFailure(
             PlatformWalletError.shieldedSpendUnconfirmed("x", payment: maybeSent),
             flow: .identityToShielded
         )
-        XCTAssertNil(vm.submittedMessage)
+        XCTAssertNil(vm.successMessage)
         XCTAssertNotNil(vm.paymentFailure)
     }
 
@@ -355,6 +337,26 @@ final class SendViewModelIdentityShieldTests: XCTestCase {
         XCTAssertEqual(vm.paymentFailure?.detail, SendViewModel.identityDebitPendingMessage)
         XCTAssertTrue(vm.paymentFailure?.message.contains(SendViewModel.identityDebitPendingMessage) == true)
         XCTAssertNil(vm.error)
+    }
+
+    /// An earlier shield of the identity that is not settled, or that is
+    /// found executed: nothing was sent for this one, the alert says so and
+    /// names the earlier operation, and the form stays open.
+    func test_identityShieldRefusedOverAnEarlierOne_saysNothingWasSent() {
+        let id = Data(repeating: 0xAB, count: 16)
+        for refusal in [
+            PlatformWalletError.pendingOperationInProgress(operationId: id, payment: notSentFinal),
+            .earlierOperationExecuted(operationId: id, payment: notSentFinal),
+        ] {
+            let vm = makeIdentityShieldViewModel(amount: "0.001", balance: 1_000_000_000)
+            vm.applySendFailure(refusal, flow: .identityToShielded)
+            XCTAssertEqual(vm.paymentFailure?.title, "Not sent", "\(refusal)")
+            XCTAssertEqual(vm.paymentFailure?.holdsSlot, false, "\(refusal)")
+            XCTAssertTrue(
+                vm.paymentFailure?.message.contains(String(repeating: "ab", count: 16)) == true,
+                "\(refusal)")
+            XCTAssertNil(vm.error)
+        }
     }
 
     // MARK: - Admitting a tapped send
@@ -416,35 +418,6 @@ final class SendViewModelIdentityShieldTests: XCTestCase {
         )
     }
 
-    // MARK: - Self-shield recipient
-
-    private let ownAddress = "tdash1zownaddressexample"
-
-    func test_selfShieldRecipient_sameAddress_isAccepted() {
-        XCTAssertNil(SendViewModel.selfShieldRecipientProblem(entered: ownAddress, ownAddress: ownAddress))
-        XCTAssertNil(SendViewModel.selfShieldRecipientProblem(entered: "  \(ownAddress)\n", ownAddress: ownAddress))
-    }
-
-    func test_selfShieldRecipient_caseDiffers_isAccepted() {
-        XCTAssertNil(SendViewModel.selfShieldRecipientProblem(
-            entered: ownAddress.uppercased(), ownAddress: ownAddress))
-        XCTAssertNil(SendViewModel.selfShieldRecipientProblem(
-            entered: ownAddress, ownAddress: ownAddress.uppercased()))
-    }
-
-    func test_selfShieldRecipient_differentAddress_isRefused() {
-        XCTAssertEqual(
-            SendViewModel.selfShieldRecipientProblem(entered: "tdash1zsomeoneelse", ownAddress: ownAddress),
-            SendViewModel.selfShieldRecipientMessage
-        )
-    }
-
-    func test_selfShieldRecipient_emptyOrUnknownOwnAddress_isRefused() {
-        XCTAssertNotNil(SendViewModel.selfShieldRecipientProblem(entered: "", ownAddress: ownAddress))
-        XCTAssertNotNil(SendViewModel.selfShieldRecipientProblem(entered: "   ", ownAddress: ownAddress))
-        XCTAssertNotNil(SendViewModel.selfShieldRecipientProblem(entered: ownAddress, ownAddress: nil))
-    }
-
     // MARK: - Identity captured at the Send tap
 
     func test_unchangedIdentity_sendsFromTheTappedIdentity() {
@@ -501,50 +474,7 @@ final class SendViewModelIdentityShieldTests: XCTestCase {
         XCTAssertTrue(vm.canSend)
     }
 
-    // MARK: - Which identity-shield outcomes may have saved a debit
-
-    func test_identityShieldReturnedNormally_mayHaveSavedADebit() {
-        // The submitted outcome: the wallet saved the record before broadcasting.
-        XCTAssertTrue(SendViewModel.identityShieldMayHaveSavedDebit(after: nil))
-    }
-
-    func test_identityShieldUnconfirmed_mayHaveSavedADebit() {
-        XCTAssertTrue(SendViewModel.identityShieldMayHaveSavedDebit(
-            after: PlatformWalletError.shieldedSpendUnconfirmed("x")))
-        XCTAssertTrue(SendViewModel.identityShieldMayHaveSavedDebit(
-            after: PlatformWalletError.transactionBroadcastUnconfirmed("x")))
-    }
-
-    func test_identityShieldOtherErrors_mayHaveSavedADebit() {
-        XCTAssertTrue(SendViewModel.identityShieldMayHaveSavedDebit(
-            after: PlatformWalletError.walletOperation("x")))
-        XCTAssertTrue(SendViewModel.identityShieldMayHaveSavedDebit(
-            after: PlatformWalletError.signingKeyUnavailable("x")))
-        XCTAssertTrue(SendViewModel.identityShieldMayHaveSavedDebit(
-            after: NSError(domain: "test", code: 1)))
-    }
-
-    func test_identityShieldPreSaveRefusals_saveNoDebit() {
-        let refusals: [PlatformWalletError] = [
-            .shieldedIdentityDebitPending("x"),
-            .insufficientIdentityCredits(identityId: "id", required: 2, available: 1),
-            .identityBalanceUnavailable("x"),
-            .protocolVersionNotActive("x"),
-            .sdkPinnedBelowProtocolVersion("x"),
-            .invalidParameter("x"),
-        ]
-        for refusal in refusals {
-            XCTAssertFalse(
-                SendViewModel.identityShieldMayHaveSavedDebit(after: refusal),
-                "\(refusal)"
-            )
-        }
-    }
-
-    func test_identityDebitFlag_startsUnset() {
-        let vm = makeIdentityShieldViewModel(amount: "0.001", balance: 1_000_000_000)
-        XCTAssertFalse(vm.identityDebitMayHaveBeenSaved)
-    }
+    // MARK: - Refusals of an identity shield
 
     func test_identityDebitPendingMessage_isWalletScoped() {
         // An unreadable record blocks every identity and the error names the
@@ -574,7 +504,7 @@ final class SendViewModelIdentityShieldTests: XCTestCase {
         let message = vm.paymentFailure?.message
         XCTAssertTrue(message?.contains(formatCreditsAsDash(150_000_000_000)) == true)
         XCTAssertTrue(message?.contains(formatCreditsAsDash(50_000_000_000)) == true)
-        XCTAssertTrue(message?.contains("Nothing was sent") == true)
+        XCTAssertEqual(message?.components(separatedBy: "Nothing was sent").count, 2, "said once")
         XCTAssertEqual(vm.paymentFailure?.holdsSlot, false)
         XCTAssertNil(vm.error)
     }
@@ -602,14 +532,13 @@ final class SendViewModelIdentityShieldTests: XCTestCase {
         let message = SendViewModel.identityShieldRefusalMessage(.protocolVersionNotActive("x"))
         XCTAssertEqual(
             message,
-            "This network has not activated shielding from an identity yet. Nothing was sent."
+            "This network has not activated shielding from an identity yet."
         )
     }
 
     func test_sdkPinnedBelowProtocolVersion_isReadable() {
         let message = SendViewModel.identityShieldRefusalMessage(.sdkPinnedBelowProtocolVersion("x"))
         XCTAssertTrue(message?.contains("pinned below") == true)
-        XCTAssertTrue(message?.contains("Nothing was sent") == true)
     }
 
     func test_identityBalanceUnavailable_saysNothingWasSent() {
@@ -621,7 +550,8 @@ final class SendViewModelIdentityShieldTests: XCTestCase {
         )
         XCTAssertEqual(vm.paymentFailure?.title, "Failed")
         XCTAssertTrue(vm.paymentFailure?.message.contains("could not be read") == true)
-        XCTAssertTrue(vm.paymentFailure?.message.contains("Nothing was sent") == true)
+        XCTAssertEqual(
+            vm.paymentFailure?.message.components(separatedBy: "Nothing was sent").count, 2, "said once")
         XCTAssertNil(vm.error)
     }
 

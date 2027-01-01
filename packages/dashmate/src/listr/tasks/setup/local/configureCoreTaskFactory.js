@@ -3,7 +3,14 @@ import { Observable } from 'rxjs';
 import DashCoreLib from '@dashevo/dashcore-lib';
 import getLocalSeedConfig from '../../../../config/getLocalSeedConfig.js';
 import { applySingleNodeProfile } from '../../../../core/quorum/detectSingleNodeQuorumSupport.js';
+import {
+  applyRotatingQuorums,
+  FIRST_ROTATING_WORK_HEIGHT,
+  getRegistrationHeight,
+  hasRotatingQuorums,
+} from '../../../../core/quorum/rotatingQuorums.js';
 import waitForNodesToHaveTheSameHeight from '../../../../core/waitForNodesToHaveTheSameHeight.js';
+import waitForNodesToHaveTheSameSporks from '../../../../core/waitForNodesToHaveTheSameSporks.js';
 import activateKnownCoreSporks from '../../../../core/activateKnownCoreSporks.js';
 
 import { NETWORK_LOCAL, HPMN_COLLATERAL_AMOUNT } from '../../../../constants.js';
@@ -28,6 +35,7 @@ export function collateralFunding(configGroup) {
  * @param {ConfigFile} configFile
  * @param {DockerCompose} dockerCompose
  * @param {enableSingleNodeQuorumsTask} enableSingleNodeQuorumsTask
+ * @param {enableRotatingQuorumsTask} enableRotatingQuorumsTask
  * @return {configureCoreTask}
  */
 export default function configureCoreTaskFactory(
@@ -43,8 +51,32 @@ export default function configureCoreTaskFactory(
   configFile,
   dockerCompose,
   enableSingleNodeQuorumsTask,
+  enableRotatingQuorumsTask,
 ) {
   const WAIT_FOR_NODES_TIMEOUT = 60 * 5 * 1000;
+
+  /**
+   * @param {CoreService} coreService
+   * @param {number} targetHeight
+   * @param {Object} task
+   * @return {Promise<void>}
+   */
+  async function mineToHeight(coreService, targetHeight, task) {
+    const blocksToGenerateInOneStep = 10;
+
+    let { result: height } = await coreService.getRpcClient().getBlockCount();
+
+    while (height < targetHeight) {
+      const blocks = Math.min(blocksToGenerateInOneStep, targetHeight - height);
+
+      await generateBlocks(coreService, blocks, NETWORK_LOCAL);
+
+      height += blocks;
+
+      // eslint-disable-next-line no-param-reassign
+      task.output = `Height ${height} of ${targetHeight}`;
+    }
+  }
 
   /**
    * @typedef {configureCoreTask}
@@ -53,6 +85,7 @@ export default function configureCoreTaskFactory(
    */
   function configureCoreTask(configGroup) {
     const single = configGroup.length === 1;
+    const rotating = hasRotatingQuorums(configGroup);
     const seed = getLocalSeedConfig(configGroup);
     let chain;
     return new Listr([
@@ -83,6 +116,10 @@ export default function configureCoreTaskFactory(
           }
 
           const seedNodes = [{ host: seed.get('externalIp'), port: seed.get('core.p2p.port') }];
+
+          if (rotating) {
+            configGroup.forEach(applyRotatingQuorums);
+          }
 
           configGroup.forEach((config) => {
             // Set seeds
@@ -143,7 +180,17 @@ export default function configureCoreTaskFactory(
               task: () => generateToAddressTask(seed, collateralFunding(configGroup)),
             },
             {
+              title: 'Mining up to the masternode registrations',
+              enabled: () => rotating,
+              task: (_, task) => mineToHeight(
+                ctx.coreService,
+                getRegistrationHeight(configGroup.filter((config) => config.get('core.masternode.enable')).length),
+                task,
+              ),
+            },
+            {
               title: 'Activating v19 and v20',
+              enabled: () => !rotating,
               task: () => new Observable(async (observer) => {
                 const dip3ActivationHeight = 901;
                 const blocksToGenerateInOneStep = 10;
@@ -212,6 +259,14 @@ export default function configureCoreTaskFactory(
               },
             },
             {
+              // The rotating quorums take members from the DKG cycles in these blocks.
+              // Core stores those members for every cycle, whether or not its DKG
+              // succeeds, so the masternodes do not have to run yet.
+              title: 'Mining the cycles before the first rotating quorums',
+              enabled: () => rotating,
+              task: (_, task) => mineToHeight(ctx.coreService, FIRST_ROTATING_WORK_HEIGHT, task),
+            },
+            {
               title: 'Stopping wallet',
               task: async () => {
                 await ctx.coreService.stop();
@@ -266,6 +321,15 @@ export default function configureCoreTaskFactory(
               },
             },
             {
+              // A masternode that gets the first block of a DKG before the spork skips that DKG
+              title: 'Wait for nodes to have the same sporks',
+              enabled: () => !single,
+              task: () => waitForNodesToHaveTheSameSporks(
+                ctx.coreServices,
+                WAIT_FOR_NODES_TIMEOUT,
+              ),
+            },
+            {
               title: 'Wait for nodes to have the same height',
               enabled: () => !single,
               task: () => waitForNodesToHaveTheSameHeight(
@@ -291,6 +355,9 @@ export default function configureCoreTaskFactory(
             {
               title: 'Wait for quorums to be enabled',
               task: () => {
+                if (rotating) {
+                  return enableRotatingQuorumsTask(ctx.seedCoreService, ctx.coreServices);
+                }
                 if (!single) { return enableCoreQuorumsTask(); }
                 return enableSingleNodeQuorumsTask(ctx.seedCoreService, chain.profile, true, ctx.proTxHash)
                   .then(() => { seed.set('core.local.chain', chain); });

@@ -245,19 +245,18 @@ impl Sdk {
         }
     }
 
-    #[cfg(all(feature = "mocks", test))]
+    #[cfg(feature = "mocks")]
     fn mock_enforces_protocol_gate(&self) -> bool {
         self.enforce_protocol_gate_on_mock
     }
 
-    #[cfg(all(feature = "mocks", not(test)))]
-    fn mock_enforces_protocol_gate(&self) -> bool {
-        false
-    }
-
-    /// Enforce the gate on a mock SDK, as on a network one.
-    #[cfg(all(feature = "mocks", test))]
-    pub(crate) fn with_protocol_gate_enforced(mut self) -> Self {
+    /// Enforce the gate on a mock SDK, as on a network one: a request that needs a protocol
+    /// version is then refused unless a verified answer showed the network runs it
+    /// ([`Self::mock_verified_protocol_version`] sets one). A mock enforces no gate
+    /// otherwise, so that its expectations need no version set up. For a test, in this crate
+    /// or in one that holds an SDK, of what a caller does on a network older than its SDK.
+    #[cfg(feature = "mocks")]
+    pub fn with_protocol_gate_enforced(mut self) -> Self {
         self.enforce_protocol_gate_on_mock = true;
         self
     }

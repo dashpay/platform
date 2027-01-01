@@ -1,11 +1,11 @@
 //! Tracked masternodes: nodes the user follows that belong to NO wallet.
 
 use crate::WalletResult;
+use dash_sdk::platform::types::identity_with_keys::fetch_large_identity;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use dash_sdk::platform::Fetch;
 use dashcore::transaction::special_transaction::provider_registration::ProviderMasternodeType;
 use dashcore::transaction::TransactionPayload;
 use dashcore::{Address as DashAddress, Network, OutPoint, Transaction};
@@ -37,6 +37,7 @@ use crate::wallet::outpoint_locks::{
     untrack_masternode_collateral_blocking,
 };
 use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
+use crate::write_evidence::Written;
 
 /// What the ProRegTx said at registration.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -907,7 +908,12 @@ impl TrackedMasternodes {
         mut snapshot: TrackedMasternodeSnapshot,
     ) -> (TrackedMasternodeSnapshot, RefreshOutcome) {
         // A list that does not follow the chain is no current entry: the cached one stays.
-        let list_now = self.spv.current_masternode_list_summaries().await;
+        let list_now = self
+            .spv
+            .current_masternode_list()
+            .await
+            .ok()
+            .map(|list| list.summaries);
         if let Some(Some(entry)) = list_now
             .as_ref()
             .map(|s| s.iter().find(|e| e.pro_tx_hash == *pro_tx_hash))
@@ -920,9 +926,7 @@ impl TrackedMasternodes {
         display.reverse();
         let mut first_error: Option<PlatformWalletError> = None;
 
-        match Identity::fetch_with_metadata(self.sdk.as_ref(), Identifier::from(display), None)
-            .await
-        {
+        match fetch_large_identity(self.sdk.as_ref(), Identifier::from(display), None).await {
             Ok((Some(identity), metadata)) => {
                 let rule = PayoutRule::fetch(self.sdk.as_ref(), metadata.protocol_version).await;
                 snapshot
@@ -947,9 +951,14 @@ impl TrackedMasternodes {
                 .as_ref()
                 .map(|r| r.operator_public_key));
         if let Some(operator_key) = operator_key {
-            match first_operator_identity(operator_identity_ids(&display, &operator_key), |id| {
-                Identity::fetch(self.sdk.as_ref(), id)
-            })
+            match first_operator_identity(
+                operator_identity_ids(&display, &operator_key),
+                |id| async move {
+                    fetch_large_identity(self.sdk.as_ref(), id, None)
+                        .await
+                        .map(|(identity, _)| identity)
+                },
+            )
             .await
             {
                 Ok(Some(identity)) => {
@@ -1005,7 +1014,8 @@ impl TrackedMasternodes {
     /// (`role == Owner`; pays the registered payout address, no destination allowed) or the
     /// payout-address key (`role == OwnerPayout`; destination optional, defaults to the payout
     /// address itself). The key is used for this call only — nothing is retained. Returns the
-    /// identity's new balance in credits. Owner withdrawals require a single registered
+    /// identity's new balance in credits, with what the wait for the withdrawal established
+    /// (`WriteStep::IdentityCreditWithdrawal`). Owner withdrawals require a single registered
     /// payout script. A later payout change can cause a refusal until it can be verified.
     pub async fn withdraw(
         &self,
@@ -1014,7 +1024,7 @@ impl TrackedMasternodes {
         role: MasternodeKeyRole,
         secret: &[u8; 32],
         destination: Option<String>,
-    ) -> WalletResult<u64> {
+    ) -> WalletResult<Written<u64>> {
         self.ensure_read().await?;
         let tracked = self
             .get(pro_tx_hash)

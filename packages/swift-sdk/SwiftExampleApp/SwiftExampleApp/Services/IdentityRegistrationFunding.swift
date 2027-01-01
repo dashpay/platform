@@ -9,8 +9,9 @@ import Foundation
 /// (`PlatformWalletError.identityFundingBelowMinimum`). This only turns Rust's
 /// figure into duffs and the amount to fill in.
 enum IdentityRegistrationFunding {
-    /// The amount filled in when Rust's minimum is below it, in duffs.
-    static let defaultCoreFundingDuffs: UInt64 = 250_000
+    /// The amount filled in when Rust's minimum is below it, in duffs:
+    /// 0.5 DASH, the same as KotlinExampleApp's `DEFAULT_CORE_FUNDING_DUFFS`.
+    static let defaultCoreFundingDuffs: UInt64 = 50_000_000
 
     /// Credits per duff.
     static let creditsPerDuff: UInt64 = 1_000
@@ -28,6 +29,19 @@ enum IdentityRegistrationFunding {
     /// is higher.
     static func prefillDuffs(minimumDuffs: UInt64) -> UInt64 {
         max(defaultCoreFundingDuffs, minimumDuffs)
+    }
+
+    /// Why an amount above the account's balance cannot be used, and what to
+    /// do about it, or nil while the balance covers it. The filled-in amount
+    /// can be more than the account holds, and **Create Identity** is off then.
+    /// `minimumDuffs` is nil while Rust's minimum is not known.
+    static func overBalanceNote(amountDuffs: UInt64, balanceDuffs: UInt64, minimumDuffs: UInt64?) -> String? {
+        guard amountDuffs > balanceDuffs else { return nil }
+        let holds = "This account holds \(dashText(duffs: balanceDuffs)) DASH"
+        if let minimumDuffs, balanceDuffs < minimumDuffs {
+            return "\(holds), less than the minimum for a new identity. Add funds or pick another funding source."
+        }
+        return "\(holds), less than this amount. Enter a smaller amount."
     }
 
     /// `duffs` as a DASH amount for the amount field, exact to the duff

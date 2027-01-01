@@ -217,14 +217,14 @@ thread_local! {
 /// for and kept in `indexes` where the check has some. The JSON object a map converts to
 /// finds an entry by a hash of its name; reading a large map once for each name the schema
 /// declares would take the product of the two.
-struct NamedEntries<'i, 'c> {
+pub(super) struct NamedEntries<'i, 'c> {
     entries: &'i [(Value, Value)],
     index: Option<Rc<NameIndex<'i>>>,
     indexes: Option<&'c NameIndexes<'i>>,
 }
 
 impl<'i, 'c> NamedEntries<'i, 'c> {
-    fn of(entries: &'i [(Value, Value)], indexes: Option<&'c NameIndexes<'i>>) -> Self {
+    pub(super) fn of(entries: &'i [(Value, Value)], indexes: Option<&'c NameIndexes<'i>>) -> Self {
         Self {
             entries,
             index: None,
@@ -232,7 +232,7 @@ impl<'i, 'c> NamedEntries<'i, 'c> {
         }
     }
 
-    fn get(&mut self, name: &str) -> Option<&'i Value> {
+    pub(super) fn get(&mut self, name: &str) -> Option<&'i Value> {
         let entries = self.entries;
         if entries.len() <= MAP_SCAN_LIMIT {
             return entries

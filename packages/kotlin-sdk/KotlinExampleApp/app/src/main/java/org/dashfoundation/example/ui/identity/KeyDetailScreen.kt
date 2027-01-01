@@ -23,6 +23,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -36,6 +37,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import kotlinx.coroutines.launch
 import org.dashfoundation.dashsdk.security.BiometricGate
+import org.dashfoundation.dashsdk.wallet.importIdentityPrivateKey
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.services.IdentityKeys
 import org.dashfoundation.example.services.KeyDisableGate
@@ -52,7 +54,8 @@ import org.dashfoundation.example.util.toHex
 /**
  * One public key's detail — port of `KeyDetailView.swift`. Shows the key
  * metadata + public key bytes, a biometric-gated private-key reveal (read
- * from [org.dashfoundation.dashsdk.security.WalletStorage]), and the Key
+ * from [org.dashfoundation.dashsdk.security.WalletStorage]), or
+ * [AddPrivateKeySection] when this device holds none, and the Key
  * Status section with the gated destructive Disable Key action: the
  * wallet's own answer ([KeyDisableGate]) in front of
  * `PlatformWalletManager.identityUpdates.disableKeys`, the
@@ -91,6 +94,7 @@ fun KeyDetailScreen(identityIdHex: String, keyId: Int, navController: NavHostCon
     val wallet = rememberManagedWalletFor(identity?.walletId)
 
     var hasPrivate by remember { mutableStateOf(false) }
+    var heldPrivateKeyRead by remember { mutableStateOf(false) }
     var revealed by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var showDisableConfirm by remember { mutableStateOf(false) }
@@ -109,10 +113,13 @@ fun KeyDetailScreen(identityIdHex: String, keyId: Int, navController: NavHostCon
 
     LaunchedEffect(manager, wallet, allKeys) { disableGate = askDisableGate() }
 
-    LaunchedEffect(key?.publicKeyData) {
+    // Counts the private keys stored here, so the screen reads again which it holds.
+    var storedKeys by remember { mutableIntStateOf(0) }
+    LaunchedEffect(key?.publicKeyData, storedKeys) {
         val row = key
         hasPrivate = row != null &&
             container.walletStorage.hasPrivateKey(row.publicKeyData.toHex())
+        heldPrivateKeyRead = row != null
     }
 
     Scaffold(
@@ -170,6 +177,9 @@ fun KeyDetailScreen(identityIdHex: String, keyId: Int, navController: NavHostCon
                 )
             }
 
+            // Shown while this device holds no private key for the key, and after one
+            // was stored here, for its result.
+            val showAddPrivateKey = heldPrivateKeyRead && (!hasPrivate || storedKeys > 0)
             FormSection(title = "Private Key") {
                 if (!hasPrivate) {
                     Text(
@@ -213,6 +223,18 @@ fun KeyDetailScreen(identityIdHex: String, keyId: Int, navController: NavHostCon
                 } else {
                     RevealedPrivateKey(revealed!!)
                 }
+            }
+
+            if (showAddPrivateKey) {
+                AddPrivateKeySection(
+                    shownKeyId = k.keyId,
+                    enabled = manager != null,
+                    import = { text ->
+                        val mgr = manager ?: throw IllegalStateException("No wallet manager is active.")
+                        mgr.importIdentityPrivateKey(idBytes, text)?.keyId
+                    },
+                    onStored = { storedKeys++ },
+                )
             }
 
             FormSection(title = "Key Status") {

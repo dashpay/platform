@@ -403,19 +403,22 @@ mod tests {
     use crate::error::dash_sdk_error_free;
     use crate::signer::VTableSigner;
     use crate::test_utils::test_utils::{
-        create_counting_signer, create_identity_with_classical_master_key,
-        create_mock_sdk_handle_on_network, destroy_mock_sdk_handle,
+        create_counting_signer, create_identity_with_a_hash160_key,
+        create_identity_with_classical_master_key, create_mock_sdk_handle_on_network,
+        destroy_mock_sdk_handle,
     };
     use crate::types::SignerHandle;
     use std::ffi::CStr;
     use std::sync::atomic::Ordering;
 
-    /// Creates the identity from one P2PKH input on a network at `network_version`, and
+    /// Creates `identity` from one P2PKH input on a network at `network_version`, and
     /// returns the error code and message, freeing the error, and how many signatures the
     /// identity's signer was asked for.
-    fn create_on_network(network_version: u32) -> (DashSDKErrorCode, u32, String, usize) {
+    fn create_on_network(
+        network_version: u32,
+        identity: &Identity,
+    ) -> (DashSDKErrorCode, u32, String, usize) {
         let sdk = create_mock_sdk_handle_on_network(network_version);
-        let identity = create_identity_with_classical_master_key();
         let (signer, signed) = create_counting_signer();
         let address = PlatformAddress::P2pkh([7; 20]).to_bytes();
         let private_key = [1u8; 32];
@@ -429,7 +432,7 @@ mod tests {
         let result = unsafe {
             dash_sdk_identity_create_from_addresses(
                 sdk,
-                &*identity as *const Identity as *const IdentityHandle,
+                identity as *const Identity as *const IdentityHandle,
                 &input,
                 1,
                 std::ptr::null(),
@@ -458,13 +461,14 @@ mod tests {
         )
     }
 
-    /// From protocol version 16 Platform refuses a new classical master key and charges the
+    /// From protocol version 16 Platform refuses a new ECDSA_HASH160 key and charges the
     /// input addresses for it: the create refuses it first, before it signs anything, with a
-    /// code no sent transition gives. While the network runs 15 the same key goes on to the
-    /// put, which signs it.
+    /// code no sent transition gives. While the network runs 15 the same keys go on to the
+    /// put, which signs the master key. A secp256k1 master key by itself is still taken at 16.
     #[test]
-    fn should_refuse_a_classical_master_key_before_signing_only_from_16() {
-        let (code, consensus_code, message, signed) = create_on_network(16);
+    fn should_refuse_a_hash160_key_before_signing_only_from_16() {
+        let (code, consensus_code, message, signed) =
+            create_on_network(16, &create_identity_with_a_hash160_key());
         assert_eq!(
             code,
             DashSDKErrorCode::IdentityCreateKeysRefused,
@@ -477,12 +481,18 @@ mod tests {
         );
         assert_eq!(signed, 0, "nothing was signed");
 
-        let (code, _, message, signed) = create_on_network(15);
-        assert_ne!(
-            code,
-            DashSDKErrorCode::IdentityCreateKeysRefused,
-            "{message}"
-        );
-        assert_eq!(signed, 1, "the put signed the identity's one key");
+        for (network, identity) in [
+            (15, create_identity_with_a_hash160_key()),
+            (15, create_identity_with_classical_master_key()),
+            (16, create_identity_with_classical_master_key()),
+        ] {
+            let (code, _, message, signed) = create_on_network(network, &identity);
+            assert_ne!(
+                code,
+                DashSDKErrorCode::IdentityCreateKeysRefused,
+                "at {network}: {message}"
+            );
+            assert_eq!(signed, 1, "at {network}: the put signed the master key");
+        }
     }
 }

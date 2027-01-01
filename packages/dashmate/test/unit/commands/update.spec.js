@@ -39,6 +39,8 @@ describe('Update command', () => {
   let homeDir;
   let stderr;
   let exitCode;
+  let dockerImageCleanup;
+  let imageCleanupSnapshot;
 
   /**
    * Docker answers a pull with a stream of newline separated JSON messages
@@ -108,9 +110,8 @@ describe('Update command', () => {
     const { container } = command;
     command.container = {
       ...container,
-      resolve: (name) => (name === 'gatewayCertificateTask'
-        ? gatewayCertificateTask
-        : container.resolve(name)),
+      resolve: (name) => ({ gatewayCertificateTask, dockerImageCleanup }[name]
+        ?? container.resolve(name)),
     };
 
     return command.runWithDependencies(
@@ -179,6 +180,11 @@ describe('Update command', () => {
         .callsFake((image, cb) => cb(false, createPullStream([mockDockerResponse]))),
     };
     dockerCompose = { isNodeRunning: this.sinon.stub().resolves(false) };
+    imageCleanupSnapshot = {};
+    dockerImageCleanup = {
+      prepare: this.sinon.stub().resolves(imageCleanupSnapshot),
+      cleanup: this.sinon.stub().resolves({ deleted: [], skipped: [] }),
+    };
 
     stderr = '';
     this.sinon.stub(process.stderr, 'write').callsFake((chunk, callback) => {
@@ -202,6 +208,54 @@ describe('Update command', () => {
 
     expect(mockGetServicesList).to.have.been.calledOnceWithExactly(config);
     expect(mockDocker.pull).to.have.been.calledOnceWith(mockServicesList[0].image);
+    expect(dockerImageCleanup.prepare).to.have.been.calledOnce();
+    expect(dockerImageCleanup.prepare).to.have.been.calledBefore(mockDocker.pull);
+    expect(dockerImageCleanup.cleanup).to.have.been.calledOnceWith(imageCleanupSnapshot);
+    expect(stderr).not.to.contain('Docker image cleanup');
+  });
+
+  it('should allow image cleanup to be disabled without inspecting Docker', async () => {
+    await runUpdate({ flags: { 'skip-image-cleanup': true } });
+
+    expect(dockerImageCleanup.prepare).not.to.have.been.called();
+    expect(dockerImageCleanup.cleanup).not.to.have.been.called();
+    expect(mockDocker.pull).to.have.been.calledOnce();
+  });
+
+  it('should still pull when preparing cleanup fails', async () => {
+    dockerImageCleanup.prepare.rejects(new Error('cannot inspect images'));
+
+    await runUpdate();
+
+    expect(mockDocker.pull).to.have.been.calledOnce();
+    expect(dockerImageCleanup.cleanup).not.to.have.been.called();
+    expect(stderr).to.contain('Docker image cleanup skipped: cannot inspect images');
+    expect(process.exitCode).to.equal(0);
+  });
+
+  it('should warn without failing the update when cleanup fails', async () => {
+    dockerImageCleanup.cleanup.rejects(new Error('cannot delete image'));
+
+    await runUpdate();
+
+    expect(stderr).to.contain('Docker image cleanup warning: cannot delete image');
+    expect(process.exitCode).to.equal(0);
+  });
+
+  it('should keep cleanup diagnostics out of JSON stdout', async function it() {
+    let stdout = '';
+    this.sinon.stub(process.stdout, 'write').callsFake((chunk) => {
+      stdout += chunk;
+      return true;
+    });
+    dockerImageCleanup.cleanup.resolves({ deleted: ['old-image'], skipped: [] });
+
+    await runUpdate();
+
+    expect(JSON.parse(stdout)).to.deep.equal([
+      { name: 'fake', title: 'FAKE', image: 'fake', updated: 'up to date' },
+    ]);
+    expect(stderr).to.contain('removed 1 old image(s)');
   });
 
   describe('bare non-interactive compatibility', () => {
@@ -436,6 +490,28 @@ describe('Update command', () => {
         expect(step).to.have.been.calledBefore(deps.restartNodeTask);
       }
       expect(fs.existsSync(homeDir.joinPath('.update-restart.lock'))).to.equal(false);
+    });
+
+    it('should clean up images only after the restart, from what ran before it', async () => {
+      await apply();
+
+      expect(dockerImageCleanup.prepare).to.have.been.calledBefore(updateNode);
+      expect(dockerImageCleanup.cleanup).to.have.been.calledOnceWith(imageCleanupSnapshot);
+      expect(dockerImageCleanup.cleanup).to.have.been.calledAfter(stop);
+    });
+
+    it('should keep every image when the restart fails', async () => {
+      deps.restartNodeTask.throws(new Error('Core did not start'));
+
+      expect((await apply()).node.state).to.equal('failed');
+      expect(dockerImageCleanup.cleanup).not.to.have.been.called();
+    });
+
+    it('should report the restart as done when the cleanup after it fails', async () => {
+      dockerImageCleanup.cleanup.rejects(new Error('cannot delete image'));
+
+      expect((await apply()).node.state).to.equal('restarted');
+      expect(process.exitCode).to.equal(0);
     });
 
     it('should print the image table and a single restart result in plain output', async () => {
@@ -1540,6 +1616,7 @@ describe('Update command', () => {
         restartNodeTask: asValue(sandbox.stub()),
         docker: asValue(mockDocker),
         dockerCompose: asValue(dockerCompose),
+        dockerImageCleanup: asValue(dockerImageCleanup),
         updateNode: asValue(updateNode),
         checkGatewayCertificate: asValue(() => passingVerdict()),
         gatewayCertificateTask: asFunction((configFile) => () => async () => {
@@ -2273,6 +2350,7 @@ describe('Update command', () => {
     expect(mockGetServicesList).to.have.been.calledOnceWithExactly(config);
     expect(mockDocker.pull.firstCall.firstArg).to.equal(mockServicesList[0].image);
     expect(mockDocker.pull.secondCall.firstArg).to.equal(mockServicesList[1].image);
+    expect(dockerImageCleanup.cleanup).not.to.have.been.called();
   });
 
   describe('the pull is never left unobserved', () => {
@@ -2304,6 +2382,7 @@ describe('Update command', () => {
 
       await expect(runUpdate({ updateNode: () => Promise.reject(rejection) }))
         .to.be.rejectedWith(rejection);
+      expect(dockerImageCleanup.cleanup).not.to.have.been.called();
     });
 
     // The certificate guidance is still worth printing, but it is not what the
@@ -2493,6 +2572,7 @@ describe('Update command', () => {
       await runUnresolved();
 
       expect(mockDocker.pull).to.have.been.calledOnce();
+      expect(dockerImageCleanup.cleanup).not.to.have.been.called();
     });
 
     it('should exit non-zero through a muted error', async () => {
@@ -2965,6 +3045,7 @@ describe('Update command', () => {
         'non-interactive',
         'prerelease',
         'skip-certificate-check',
+        'skip-image-cleanup',
         'upgrade',
         'verbose',
       ]);

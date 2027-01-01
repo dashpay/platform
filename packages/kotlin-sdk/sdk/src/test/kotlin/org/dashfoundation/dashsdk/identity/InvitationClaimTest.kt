@@ -26,7 +26,7 @@ class InvitationClaimTest {
         var capturedIndex = -1
         var capturedNow = 0L
         val registration = IdentityRegistration(
-            claimInvitationNative = ClaimInvitationNativeCall { _, uri, index, _, _, now ->
+            claimInvitationNative = ClaimInvitationNativeCall { _, uri, index, _, _, now, _ ->
                 capturedUri = uri
                 capturedIndex = index
                 capturedNow = now
@@ -56,7 +56,7 @@ class InvitationClaimTest {
     fun `claim frees the handle when native result validation fails`() = runTest {
         val destroyed = mutableListOf<Long>()
         val registration = IdentityRegistration(
-            claimInvitationNative = ClaimInvitationNativeCall { _, _, _, _, _, _ ->
+            claimInvitationNative = ClaimInvitationNativeCall { _, _, _, _, _, _, _ ->
                 IdentityRegistrationNativeResult(ByteArray(31), 91L)
             },
             destroyManagedIdentity = destroyed::add,
@@ -87,7 +87,7 @@ class InvitationClaimTest {
     fun `claim rejects a key set derived for a different slot before JNI`() = runTest {
         var called = false
         val registration = IdentityRegistration(
-            claimInvitationNative = ClaimInvitationNativeCall { _, _, _, _, _, _ ->
+            claimInvitationNative = ClaimInvitationNativeCall { _, _, _, _, _, _, _ ->
                 called = true
                 IdentityRegistrationNativeResult(ByteArray(32), 1)
             },

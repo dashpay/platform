@@ -9,7 +9,10 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
+import org.dashfoundation.dashsdk.errors.PaymentDelivery
+import org.dashfoundation.example.testing.nativeWalletError
 import org.dashfoundation.example.testing.spendUnconfirmed
+import org.dashfoundation.example.ui.wallet.ShieldedTransferHoldText
 import org.dashfoundation.example.testing.broadcastUnconfirmed
 
 /**
@@ -38,7 +41,30 @@ class ShieldedIdentityFlowsTest {
             assertEquals(ShieldedPaymentOutcome.MayHaveGoneThrough, IdentityShieldMessages.outcome(error))
         }
         assertTrue(IdentityShieldMessages.MAY_HAVE_GONE_THROUGH.contains("Do not retry"))
-        assertTrue(IdentityShieldMessages.MAY_HAVE_GONE_THROUGH.contains("In-Progress Identity Shields"))
+    }
+
+    /** A shield this build sent is a pending operation and never a record of the old list. */
+    @Test
+    fun `should send the user of an interrupted identity shield to Pending Operations`() {
+        val message = IdentityShieldMessages.MAY_HAVE_GONE_THROUGH
+        // A native failure before the wallet recorded it leaves no row, so none is promised.
+        assertTrue(
+            message,
+            message.contains("If it was sent, it is listed under Pending Operations on the wallet's detail screen"),
+        )
+        assertFalse(message, message.contains(IdentityShieldRecoveryDisplay.HEADER))
+        assertFalse(message, message.contains("Shielded Activity"))
+    }
+
+    @Test
+    fun `should say that the old list holds the shields of an older version of the app`() {
+        val refused = IdentityShieldMessages.DEBIT_PENDING
+        assertTrue(refused, refused.contains("sent by an older version of this app"))
+        assertTrue(refused, refused.contains(IdentityShieldRecoveryDisplay.HEADER))
+
+        val footer = IdentityShieldRecoveryDisplay.FOOTER
+        assertTrue(footer, footer.contains("an older version of this app sent"))
+        assertTrue(footer, footer.contains("A shield sent now is listed under Pending Operations"))
     }
 
     @Test
@@ -68,6 +94,18 @@ class ShieldedIdentityFlowsTest {
             val outcome = IdentityShieldMessages.outcome(error) as ShieldedPaymentOutcome.Failed
             assertTrue(outcome.message, outcome.message.endsWith("Nothing was sent."))
         }
+    }
+
+    /** The wallet's hold after a shielded transfer of unknown outcome to this recipient (code 133). */
+    @Test
+    fun `should report a shield the wallet refused for an unsettled transfer as not sent`() {
+        val outcome = IdentityShieldMessages.outcome(
+            nativeWalletError(133, "An earlier shielded transfer from this wallet is not settled", PaymentDelivery.NOT_SENT),
+        )
+        assertEquals(ShieldedPaymentOutcome.Failed(ShieldedTransferHoldText.POOL_PAYMENT_REFUSED), outcome)
+        val message = (outcome as ShieldedPaymentOutcome.Failed).message
+        assertTrue(message.startsWith("An earlier shielded transfer from this wallet is not settled, so this payment was not sent."))
+        assertFalse(message.contains("may have gone through"))
     }
 
     @Test

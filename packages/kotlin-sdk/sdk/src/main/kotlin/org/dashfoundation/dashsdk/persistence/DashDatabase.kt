@@ -8,6 +8,7 @@ import androidx.room.TypeConverters
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import org.dashfoundation.dashsdk.persistence.converters.Converters
+import org.dashfoundation.dashsdk.persistence.dao.ChainForkDao
 import org.dashfoundation.dashsdk.persistence.dao.AccountDao
 import org.dashfoundation.dashsdk.persistence.dao.AssetLockDao
 import org.dashfoundation.dashsdk.persistence.dao.CoreAddressDao
@@ -94,7 +95,7 @@ import org.dashfoundation.dashsdk.persistence.entities.WalletManagerMetadataEnti
  * `dashpay_contact_profiles` table (mirror of the Rust
  * `contact_profiles` map — persister-projected with tombstone deletes,
  * restored at load) and the `dashpay_payments` table (mirror of the Rust
- * `dashpay_payments` map — pull-persisted via `refreshDashPayPayments`,
+ * `dashpay_payments` map, written by Rust,
  * restored at load).
  *
  * Version 4 (wallet-scoped platform addresses): rebuilds
@@ -397,6 +398,7 @@ abstract class DashDatabase : RoomDatabase() {
     abstract fun publicKeyDao(): PublicKeyDao
     abstract fun dpnsNameDao(): DpnsNameDao
     abstract fun dashpayDao(): DashpayDao
+    abstract fun chainForkDao(): ChainForkDao
     abstract fun dataContractDao(): DataContractDao
     abstract fun documentDao(): DocumentDao
     abstract fun tokenDao(): TokenDao

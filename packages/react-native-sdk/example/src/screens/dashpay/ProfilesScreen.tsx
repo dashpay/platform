@@ -1,6 +1,6 @@
 /**
  * DashPay profiles: the cached reads, the network read, address rendering,
- * and the DashPay sync that fills the cache the cached reads return.
+ * and the DashPay sync that refreshes the cache the cached reads return.
  */
 import React, { useState } from 'react';
 import {
@@ -18,6 +18,7 @@ import { Action } from '../../components/Action';
 import { ChoiceField, Section, TextField } from '../../components/fields';
 import { NETWORKS } from '../../networks';
 import { useSession } from '../../session';
+import { thenAskShown } from './contactRequestWatch';
 
 const ADDRESS_KINDS = ['core', 'platform', 'shielded'] as const;
 
@@ -34,7 +35,7 @@ export function ProfilesScreen() {
     <>
       <Section
         title="Cached profiles"
-        note="getOwnProfile and getContactProfile read the SDK's cache, which only the DashPay sync below fills."
+        note="getOwnProfile and getContactProfile read the SDK's cache: the last known profiles, which loadWallets brings back and the DashPay sync below refreshes."
       />
 
       <Action
@@ -133,7 +134,7 @@ export function ProfilesScreen() {
       <Action
         call="dashPaySyncNow"
         note="Uses managerId. Resolves when the pass ends."
-        run={() => dashPaySyncNow(managerId)}
+        run={() => thenAskShown(() => dashPaySyncNow(managerId))}
       />
     </>
   );

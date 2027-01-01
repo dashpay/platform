@@ -1,4 +1,4 @@
-use crate::platform::transition::broadcast::{BroadcastStateTransition, TypedWaitResult};
+use crate::platform::transition::broadcast::TypedWaitResult;
 use crate::platform::transition::put_settings::PutSettings;
 use crate::{Error, Sdk};
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
@@ -11,7 +11,9 @@ use dpp::prelude::UserFeeIncrease;
 use dpp::state_transition::batch_transition::methods::v0::DocumentsBatchTransitionMethodsV0;
 use dpp::state_transition::batch_transition::methods::StateTransitionCreationOptions;
 use dpp::state_transition::batch_transition::BatchTransition;
-use dpp::state_transition::proof_result::StateTransitionProofResult;
+use dpp::state_transition::proof_result::{
+    StateTransitionProofGuarantee, StateTransitionProofResult,
+};
 use dpp::state_transition::StateTransition;
 use dpp::tokens::token_payment_info::TokenPaymentInfo;
 use dpp::version::PlatformVersion;
@@ -294,20 +296,22 @@ impl Sdk {
 
         let put_settings = replace_document_transition_builder.settings;
 
-        trace!("document_replace: signing state transition");
-        let state_transition = replace_document_transition_builder
-            .sign(self, signing_key, signer, platform_version)
-            .await?;
-        trace!("document_replace: state transition signed");
-
-        trace!("document_replace: broadcasting and awaiting response");
+        trace!("document_replace: signing, broadcasting and awaiting response");
         // The verifier tags the outcome with the guarantee the proof gives this write
         // (`waitable::wait_for_document_and_owner_balance` explains the rule), and it is accepted
         // as tagged
-        let waited = state_transition
-            .broadcast_and_wait_for_affected_state_with_wait_result::<StateTransitionProofResult>(
-                self,
+        let waited = self
+            .sign_and_wait::<StateTransitionProofResult, _, _>(
+                StateTransitionProofGuarantee::AffectedState,
                 put_settings,
+                || {
+                    replace_document_transition_builder.sign(
+                        self,
+                        signing_key,
+                        signer,
+                        platform_version,
+                    )
+                },
             )
             .await?;
         trace!("document_replace: broadcast completed");

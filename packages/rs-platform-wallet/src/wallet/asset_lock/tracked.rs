@@ -79,10 +79,14 @@ pub enum AssetLockStatus {
     /// consumed predicates. An explicit `resume_asset_lock` may consume it — Platform is the
     /// arbiter and rejects an already-spent outpoint with a typed error.
     RecoveredFromChain,
-    /// A wallet drain whose Type18 Platform executed, or whose resumed Type18 Platform rejected
-    /// because this exact outpoint was already consumed by an earlier attempt. Written only by
+    /// A wallet drain whose lock Platform proved used up in full. Written only by
     /// `complete_wallet_drain`; terminal and never regressed. Unlike generic `Consumed`, this is a
     /// durable drain-completion receipt.
+    ///
+    /// The proof does not say which transition used the lock, so this is not a proof that the
+    /// drain's recipient was paid. Only the holder of the seed can use the lock, and this wallet
+    /// uses it for that recipient alone; another installation of the same seed, which rebuilt the
+    /// row from the chain without its recipient, can have paid another address.
     DrainCompleted,
     /// An external Platform-address funding whose recorded recipients were **not** paid: the
     /// network could no longer credit them, and Platform credited the whole lock back to this
@@ -97,6 +101,20 @@ impl AssetLockStatus {
     /// Drain success requires `DrainCompleted`, not generic `Consumed`.
     pub fn is_consumed(&self) -> bool {
         matches!(self, Self::Consumed | Self::DrainCompleted | Self::Refunded)
+    }
+
+    /// Whether the status shows that the funding transaction reached the network and is final
+    /// there. A `Built` or `Broadcast` lock may never have been accepted.
+    pub fn is_accepted_by_core(&self) -> bool {
+        match self {
+            Self::Built | Self::Broadcast => false,
+            Self::InstantSendLocked
+            | Self::ChainLocked
+            | Self::Consumed
+            | Self::RecoveredFromChain
+            | Self::DrainCompleted
+            | Self::Refunded => true,
+        }
     }
 
     /// Whether this terminal status also says how the lock was used. No later snapshot replaces

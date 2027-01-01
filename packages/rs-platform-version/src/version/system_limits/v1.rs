@@ -66,7 +66,6 @@ pub const SYSTEM_LIMITS_V1: SystemLimits = SystemLimits {
     // nonce semantics fixed. Pulling the cap higher today would expose
     // those bugs to mainnet traffic.
     max_transitions_in_documents_batch: 1,
-    max_paid_rewinds_per_block: None,
     max_batch_proof_keys: 0,
     max_batch_proof_bytes: 0,
     withdrawal_transactions_per_block_limit: 4,
@@ -175,7 +174,10 @@ pub const SYSTEM_LIMITS_V1: SystemLimits = SystemLimits {
     max_temporary_classical_key_lifetime_ms: None, // read only from protocol version 16
     max_temporary_classical_key_budget: None, // read only from protocol version 16
     max_document_generated_bytes: None, // read only from protocol version 16
+    max_state_transition_pattern_match_fee: None, // read only from protocol version 16
     max_referenced_contracts_per_document: None, // read only from protocol version 16
     max_contract_fee_shares: 1_000_000, // read only by validate_fee_shares 0
     max_contract_fee_share_allocations: 64, // read only by validate_fee_shares 0
+    min_contract_fee_share_time_ms: None,
+    max_contract_fee_share_time_ms: None,
 };

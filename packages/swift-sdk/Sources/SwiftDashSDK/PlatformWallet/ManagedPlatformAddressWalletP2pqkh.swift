@@ -12,19 +12,19 @@ import Foundation
 /// `PlatformWalletError.p2pqkhAddressStorageUnsupported`.
 ///
 /// Every level of their derivation path is hardened, so the wallet cannot
-/// extend them without its mnemonic, and it does so in groups. A host
-/// therefore tops them up itself, at a moment the Keychain can be read, such
-/// as after the user unlocked the app:
+/// extend them without its mnemonic, and a balance sync alone does not find
+/// the credits of an address the wallet has not derived. A host therefore
+/// makes one call when a wallet is restored and each time it is unlocked,
+/// while the Keychain can be read:
 ///
 /// ```swift
-/// if try await addresses.p2pqkhAddressesToDerive() > 0 {
-///     try await addresses.deriveP2pqkhAddresses()
-/// }
+/// let found = try await manager.discoverP2pqkhAddresses(walletId: walletId)
+/// // Unless found.showsEveryCredit, credits may be missing: say so, and call again later.
 /// ```
 ///
-/// Do so once after turning the storage on for a wallet that is already
-/// stored, and from time to time after that: receiving at an address makes
-/// the wallet want a further one.
+/// It derives what is missing and syncs until nothing is, so do not loop over
+/// `deriveP2pqkhAddresses(keyType:storage:)` and a sync for that. Deriving
+/// alone is for a wallet that needs an address now, such as one to receive at.
 ///
 /// Their credits are spent by the calls named `…WithP2pqkh`; every other spend
 /// of this class draws from P2PKH addresses alone.
@@ -181,8 +181,9 @@ extension ManagedPlatformAddressWallet {
 
     /// How many P2PQKH addresses the wallet should hold and does not: those of
     /// `keyType`, and those missing from its addresses of other key types.
-    /// Above zero, `deriveP2pqkhAddresses(keyType:storage:)` is due: see the
-    /// extension's own documentation for when to ask.
+    /// Zero does not say that every used address was found: only
+    /// `PlatformWalletManager.discoverP2pqkhAddresses(walletId:keyType:storage:stop:)`
+    /// can. Above zero, `deriveP2pqkhAddresses(keyType:storage:)` adds them.
     ///
     /// No mnemonic is read and no network call is made, so a locked device
     /// can answer it. Throws `.p2pqkhAddressStorageUnsupported` on a manager
@@ -202,6 +203,10 @@ extension ManagedPlatformAddressWallet {
     /// Derive the P2PQKH addresses the wallet should hold and does not, store
     /// them, and return the new ones: those of `keyType`, and those missing
     /// from its addresses of other key types. Each record names its `keyType`.
+    ///
+    /// For a wallet that needs an address now. To find what a restored or
+    /// unlocked wallet holds, use
+    /// `PlatformWalletManager.discoverP2pqkhAddresses(walletId:keyType:storage:stop:)`.
     ///
     /// Needs the mnemonic: Rust reads it from `storage` for this call through
     /// a `MnemonicResolver` and wipes it, so call it while the Keychain can
@@ -283,7 +288,15 @@ extension ManagedPlatformAddressWallet {
     ///
     /// Returns the P2PKH addresses that changed, and never a P2PQKH one, as
     /// `UpdatedBalance` cannot hold it. Read `p2pqkhAddresses()` after the
-    /// call for the new balances of those.
+    /// call for the new balances of those. While the pending operation of a
+    /// transfer that succeeded is still open, they are not stored yet.
+    ///
+    /// The transfer is one of the wallet's pending operations, as
+    /// `transfer(accountIndex:outputs:signer:)` is: while an earlier transfer
+    /// from the account, or an earlier spend from an address it would take
+    /// from, has no known outcome, it throws
+    /// `PlatformWalletError.pendingOperationInProgress`. With `inputs` nil an
+    /// earlier spend from any address of the account counts.
     @discardableResult
     public func transferWithP2pqkh(
         accountIndex: UInt32,
@@ -292,17 +305,59 @@ extension ManagedPlatformAddressWallet {
         signer: KeychainSigner,
         storage: WalletStorage = WalletStorage()
     ) async throws -> [UpdatedBalance] {
-        try await spendWithP2pqkh("transferWithP2pqkh", signer: signer, storage: storage) {
-            wallet, signer, resolver, changeset in
+        try await transferWithP2pqkh(
+            accountIndex: accountIndex, inputs: inputs, destinations: destinations, signer: signer,
+            storage: storage, waitEvidence: .discard
+        ).value
+    }
+
+    /// ``transferWithP2pqkh(accountIndex:inputs:destinations:signer:storage:)``
+    /// with the evidence of its wait (``WalletWriteEvidence``) beside the
+    /// updated balances. Refuses, fails and succeeds exactly as the plain
+    /// call does.
+    ///
+    /// Its one step, ``WalletWriteStep/addressFundsTransfer``, holds what
+    /// the wait established, or ``WalletWriteAbsentWait/provedByLaterRead``
+    /// when the wait returned no verified result (it failed, or the node
+    /// refused the transition on arrival) and a proved block then held this
+    /// call's own transition with result code 0. Only that block shows that
+    /// the transfer executed, so the step never carries
+    /// ``WalletWriteAbsentWait/effectProvedByLaterRead``.
+    public func transferWithP2pqkhWithWaitResult(
+        accountIndex: UInt32,
+        inputs: [PlatformAddressDestinationCredit]? = nil,
+        destinations: [PlatformAddressDestinationCredit],
+        signer: KeychainSigner,
+        storage: WalletStorage = WalletStorage()
+    ) async throws -> WalletWriteResult<[UpdatedBalance]> {
+        let (value, evidence) = try await transferWithP2pqkh(
+            accountIndex: accountIndex, inputs: inputs, destinations: destinations, signer: signer,
+            storage: storage, waitEvidence: .keepWalletWrite
+        )
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func transferWithP2pqkh<Evidence>(
+        accountIndex: UInt32,
+        inputs: [PlatformAddressDestinationCredit]?,
+        destinations: [PlatformAddressDestinationCredit],
+        signer: KeychainSigner,
+        storage: WalletStorage,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: [UpdatedBalance], evidence: Evidence) {
+        try await spendWithP2pqkh(
+            "transferWithP2pqkh", signer: signer, storage: storage, waitEvidence: waitEvidence
+        ) {
+            wallet, signer, resolver, changeset, waitResultOut in
             Self.withInputRows(inputs) { inputType, inputRows in
                 PlatformAddressDestinationMarshalling.withCreditRows(destinations) { outputRows in
-                    platform_address_wallet_transfer_typed_with_mnemonic_resolver(
+                    platform_address_wallet_transfer_typed_with_mnemonic_resolver_with_wait_result(
                         wallet.handle, accountIndex, inputType,
                         inputRows.baseAddress, UInt(inputRows.count),
                         outputRows.baseAddress, UInt(outputRows.count),
                         // No fee strategy: Rust's default.
                         nil, 0,
-                        signer.handle, resolver.handle, changeset)
+                        signer.handle, resolver.handle, changeset, waitResultOut)
                 }
             }
         }
@@ -335,18 +390,66 @@ extension ManagedPlatformAddressWallet {
         signer: KeychainSigner,
         storage: WalletStorage = WalletStorage()
     ) async throws -> [UpdatedBalance] {
-        try await spendWithP2pqkh("transferWithP2pqkh", signer: signer, storage: storage) {
-            wallet, signer, resolver, changeset in
+        try await transferWithP2pqkh(
+            accountIndex: accountIndex, inputs: inputs, destinations: destinations,
+            feeFromDestination: feeFromDestination, maxFeeCredits: maxFeeCredits, signer: signer,
+            storage: storage, waitEvidence: .discard
+        ).value
+    }
+
+    /// ``transferWithP2pqkh(accountIndex:inputs:destinations:feeFromDestination:maxFeeCredits:signer:storage:)``
+    /// with the evidence of its wait (``WalletWriteEvidence``) beside the
+    /// updated balances. Refuses, fails and succeeds exactly as the plain
+    /// call does.
+    ///
+    /// Its one step, ``WalletWriteStep/addressFundsTransfer``, holds what
+    /// the wait established, or ``WalletWriteAbsentWait/provedByLaterRead``
+    /// when the wait returned no verified result (it failed, or the node
+    /// refused the transition on arrival) and a proved block then held this
+    /// call's own transition with result code 0. Only that block shows that
+    /// the transfer executed, so the step never carries
+    /// ``WalletWriteAbsentWait/effectProvedByLaterRead``.
+    public func transferWithP2pqkhWithWaitResult(
+        accountIndex: UInt32,
+        inputs: [PlatformAddressDestinationCredit]? = nil,
+        destinations: [PlatformAddressDestinationCredit],
+        feeFromDestination: Bool = false,
+        maxFeeCredits: UInt64,
+        signer: KeychainSigner,
+        storage: WalletStorage = WalletStorage()
+    ) async throws -> WalletWriteResult<[UpdatedBalance]> {
+        let (value, evidence) = try await transferWithP2pqkh(
+            accountIndex: accountIndex, inputs: inputs, destinations: destinations,
+            feeFromDestination: feeFromDestination, maxFeeCredits: maxFeeCredits, signer: signer,
+            storage: storage, waitEvidence: .keepWalletWrite
+        )
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func transferWithP2pqkh<Evidence>(
+        accountIndex: UInt32,
+        inputs: [PlatformAddressDestinationCredit]?,
+        destinations: [PlatformAddressDestinationCredit],
+        feeFromDestination: Bool,
+        maxFeeCredits: UInt64,
+        signer: KeychainSigner,
+        storage: WalletStorage,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: [UpdatedBalance], evidence: Evidence) {
+        try await spendWithP2pqkh(
+            "transferWithP2pqkh", signer: signer, storage: storage, waitEvidence: waitEvidence
+        ) {
+            wallet, signer, resolver, changeset, waitResultOut in
             Self.withInputRows(inputs) { inputType, inputRows in
                 PlatformAddressDestinationMarshalling.withCreditRows(destinations) { outputRows in
                     Self.withFeeStrategy(fromDestination: feeFromDestination) { steps in
-                        platform_address_wallet_transfer_typed_within_fee_limit_with_mnemonic_resolver(
+                        platform_address_wallet_transfer_typed_within_fee_limit_with_mnemonic_resolver_with_wait_result(
                             wallet.handle, accountIndex, inputType,
                             inputRows.baseAddress, UInt(inputRows.count),
                             outputRows.baseAddress, UInt(outputRows.count),
                             steps.baseAddress, UInt(steps.count),
                             maxFeeCredits,
-                            signer.handle, resolver.handle, changeset)
+                            signer.handle, resolver.handle, changeset, waitResultOut)
                     }
                 }
             }
@@ -406,6 +509,13 @@ extension ManagedPlatformAddressWallet {
     /// `storage`, what happens below protocol version 16 and the returned
     /// balances are as in
     /// `transferWithP2pqkh(accountIndex:inputs:destinations:signer:storage:)`.
+    ///
+    /// The withdrawal is one of the wallet's pending operations, as
+    /// `withdraw(accountIndex:coreAddress:coreFeePerByte:signer:)` is: while
+    /// an earlier withdrawal from the account, or an earlier spend from any
+    /// address of it, has no known outcome, it throws
+    /// `PlatformWalletError.pendingOperationInProgress`. With named inputs an
+    /// earlier spend from one of those counts.
     @discardableResult
     public func withdrawWithP2pqkh(
         accountIndex: UInt32,
@@ -416,7 +526,36 @@ extension ManagedPlatformAddressWallet {
     ) async throws -> [UpdatedBalance] {
         try await withdrawWithP2pqkh(
             accountIndex: accountIndex, coreAddress: coreAddress, optionalInputs: nil,
-            coreFeePerByte: coreFeePerByte, signer: signer, storage: storage)
+            coreFeePerByte: coreFeePerByte, signer: signer, storage: storage,
+            waitEvidence: .discard
+        ).value
+    }
+
+    /// ``withdrawWithP2pqkh(accountIndex:coreAddress:coreFeePerByte:signer:storage:)``
+    /// with the evidence of its wait (``WalletWriteEvidence``) beside the
+    /// updated balances. Refuses, fails and succeeds exactly as the plain
+    /// call does.
+    ///
+    /// Its one step, ``WalletWriteStep/addressCreditWithdrawal``, holds what
+    /// the wait established, or ``WalletWriteAbsentWait/provedByLaterRead``
+    /// when the wait returned no verified result (it failed, or the node
+    /// refused the transition on arrival) and a proved block then held this
+    /// call's own transition with result code 0. Only that block shows that
+    /// the withdrawal executed, so the step never carries
+    /// ``WalletWriteAbsentWait/effectProvedByLaterRead``.
+    public func withdrawWithP2pqkhWithWaitResult(
+        accountIndex: UInt32,
+        coreAddress: String,
+        coreFeePerByte: UInt32,
+        signer: KeychainSigner,
+        storage: WalletStorage = WalletStorage()
+    ) async throws -> WalletWriteResult<[UpdatedBalance]> {
+        let (value, evidence) = try await withdrawWithP2pqkh(
+            accountIndex: accountIndex, coreAddress: coreAddress, optionalInputs: nil,
+            coreFeePerByte: coreFeePerByte, signer: signer, storage: storage,
+            waitEvidence: .keepWalletWrite
+        )
+        return WalletWriteResult(value: value, evidence: evidence)
     }
 
     /// Withdraw the credits `inputs` name, each from the address its row
@@ -437,29 +576,62 @@ extension ManagedPlatformAddressWallet {
     ) async throws -> [UpdatedBalance] {
         try await withdrawWithP2pqkh(
             accountIndex: accountIndex, coreAddress: coreAddress, optionalInputs: inputs,
-            coreFeePerByte: coreFeePerByte, signer: signer, storage: storage)
+            coreFeePerByte: coreFeePerByte, signer: signer, storage: storage,
+            waitEvidence: .discard
+        ).value
     }
 
-    private func withdrawWithP2pqkh(
+    /// ``withdrawWithP2pqkh(accountIndex:coreAddress:inputs:coreFeePerByte:signer:storage:)``
+    /// with the evidence of its wait (``WalletWriteEvidence``) beside the
+    /// updated balances. Refuses, fails and succeeds exactly as the plain
+    /// call does.
+    ///
+    /// Its one step, ``WalletWriteStep/addressCreditWithdrawal``, holds what
+    /// the wait established, or ``WalletWriteAbsentWait/provedByLaterRead``
+    /// when the wait returned no verified result (it failed, or the node
+    /// refused the transition on arrival) and a proved block then held this
+    /// call's own transition with result code 0. Only that block shows that
+    /// the withdrawal executed, so the step never carries
+    /// ``WalletWriteAbsentWait/effectProvedByLaterRead``.
+    public func withdrawWithP2pqkhWithWaitResult(
+        accountIndex: UInt32,
+        coreAddress: String,
+        inputs: [PlatformAddressDestinationCredit],
+        coreFeePerByte: UInt32,
+        signer: KeychainSigner,
+        storage: WalletStorage = WalletStorage()
+    ) async throws -> WalletWriteResult<[UpdatedBalance]> {
+        let (value, evidence) = try await withdrawWithP2pqkh(
+            accountIndex: accountIndex, coreAddress: coreAddress, optionalInputs: inputs,
+            coreFeePerByte: coreFeePerByte, signer: signer, storage: storage,
+            waitEvidence: .keepWalletWrite
+        )
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func withdrawWithP2pqkh<Evidence>(
         accountIndex: UInt32,
         coreAddress: String,
         optionalInputs: [PlatformAddressDestinationCredit]?,
         coreFeePerByte: UInt32,
         signer: KeychainSigner,
-        storage: WalletStorage
-    ) async throws -> [UpdatedBalance] {
+        storage: WalletStorage,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: [UpdatedBalance], evidence: Evidence) {
         let coreAddress = try Self.coreAddressArgument(coreAddress)
-        return try await spendWithP2pqkh("withdrawWithP2pqkh", signer: signer, storage: storage) {
-            wallet, signer, resolver, changeset in
+        return try await spendWithP2pqkh(
+            "withdrawWithP2pqkh", signer: signer, storage: storage, waitEvidence: waitEvidence
+        ) {
+            wallet, signer, resolver, changeset, waitResultOut in
             Self.withInputRows(optionalInputs) { inputType, inputRows in
                 coreAddress.withCString { coreAddress in
-                    platform_address_wallet_withdraw_to_address_with_mnemonic_resolver(
+                    platform_address_wallet_withdraw_to_address_with_mnemonic_resolver_with_wait_result(
                         wallet.handle, accountIndex, inputType,
                         inputRows.baseAddress, UInt(inputRows.count),
                         coreAddress, coreFeePerByte,
                         // No fee strategy: Rust's default.
                         nil, 0,
-                        signer.handle, resolver.handle, changeset)
+                        signer.handle, resolver.handle, changeset, waitResultOut)
                 }
             }
         }
@@ -482,13 +654,58 @@ extension ManagedPlatformAddressWallet {
         signer: KeychainSigner,
         storage: WalletStorage = WalletStorage()
     ) async throws -> [UpdatedBalance] {
+        try await withdrawWithP2pqkh(
+            accountIndex: accountIndex, coreAddress: coreAddress, amountCredits: amountCredits,
+            coreFeePerByte: coreFeePerByte, signer: signer, storage: storage, waitEvidence: .discard
+        ).value
+    }
+
+    /// ``withdrawWithP2pqkh(accountIndex:coreAddress:amountCredits:coreFeePerByte:signer:storage:)``
+    /// with the evidence of its wait (``WalletWriteEvidence``) beside the
+    /// updated balances. Refuses, fails and succeeds exactly as the plain
+    /// call does.
+    ///
+    /// Its one step, ``WalletWriteStep/addressCreditWithdrawal``, holds what
+    /// the wait established, or ``WalletWriteAbsentWait/provedByLaterRead``
+    /// when the wait returned no verified result (it failed, or the node
+    /// refused the transition on arrival) and a proved block then held this
+    /// call's own transition with result code 0. Only that block shows that
+    /// the withdrawal executed, so the step never carries
+    /// ``WalletWriteAbsentWait/effectProvedByLaterRead``.
+    public func withdrawWithP2pqkhWithWaitResult(
+        accountIndex: UInt32,
+        coreAddress: String,
+        amountCredits: UInt64,
+        coreFeePerByte: UInt32,
+        signer: KeychainSigner,
+        storage: WalletStorage = WalletStorage()
+    ) async throws -> WalletWriteResult<[UpdatedBalance]> {
+        let (value, evidence) = try await withdrawWithP2pqkh(
+            accountIndex: accountIndex, coreAddress: coreAddress, amountCredits: amountCredits,
+            coreFeePerByte: coreFeePerByte, signer: signer, storage: storage,
+            waitEvidence: .keepWalletWrite
+        )
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func withdrawWithP2pqkh<Evidence>(
+        accountIndex: UInt32,
+        coreAddress: String,
+        amountCredits: UInt64,
+        coreFeePerByte: UInt32,
+        signer: KeychainSigner,
+        storage: WalletStorage,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: [UpdatedBalance], evidence: Evidence) {
         let coreAddress = try Self.coreAddressArgument(coreAddress)
-        return try await spendWithP2pqkh("withdrawWithP2pqkh", signer: signer, storage: storage) {
-            wallet, signer, resolver, changeset in
+        return try await spendWithP2pqkh(
+            "withdrawWithP2pqkh", signer: signer, storage: storage, waitEvidence: waitEvidence
+        ) {
+            wallet, signer, resolver, changeset, waitResultOut in
             coreAddress.withCString { coreAddress in
-                platform_address_wallet_withdraw_amount_to_address_with_mnemonic_resolver(
+                platform_address_wallet_withdraw_amount_to_address_with_mnemonic_resolver_with_wait_result(
                     wallet.handle, accountIndex, amountCredits, coreAddress, coreFeePerByte,
-                    signer.handle, resolver.handle, changeset)
+                    signer.handle, resolver.handle, changeset, waitResultOut)
             }
         }
     }
@@ -512,13 +729,58 @@ extension ManagedPlatformAddressWallet {
         signer: KeychainSigner,
         storage: WalletStorage = WalletStorage()
     ) async throws -> [UpdatedBalance] {
+        try await withdrawWithP2pqkh(
+            accountIndex: accountIndex, coreAddress: coreAddress, coreFeePerByte: coreFeePerByte,
+            maxFeeCredits: maxFeeCredits, signer: signer, storage: storage, waitEvidence: .discard
+        ).value
+    }
+
+    /// ``withdrawWithP2pqkh(accountIndex:coreAddress:coreFeePerByte:maxFeeCredits:signer:storage:)``
+    /// with the evidence of its wait (``WalletWriteEvidence``) beside the
+    /// updated balances. Refuses, fails and succeeds exactly as the plain
+    /// call does.
+    ///
+    /// Its one step, ``WalletWriteStep/addressCreditWithdrawal``, holds what
+    /// the wait established, or ``WalletWriteAbsentWait/provedByLaterRead``
+    /// when the wait returned no verified result (it failed, or the node
+    /// refused the transition on arrival) and a proved block then held this
+    /// call's own transition with result code 0. Only that block shows that
+    /// the withdrawal executed, so the step never carries
+    /// ``WalletWriteAbsentWait/effectProvedByLaterRead``.
+    public func withdrawWithP2pqkhWithWaitResult(
+        accountIndex: UInt32,
+        coreAddress: String,
+        coreFeePerByte: UInt32,
+        maxFeeCredits: UInt64,
+        signer: KeychainSigner,
+        storage: WalletStorage = WalletStorage()
+    ) async throws -> WalletWriteResult<[UpdatedBalance]> {
+        let (value, evidence) = try await withdrawWithP2pqkh(
+            accountIndex: accountIndex, coreAddress: coreAddress, coreFeePerByte: coreFeePerByte,
+            maxFeeCredits: maxFeeCredits, signer: signer, storage: storage,
+            waitEvidence: .keepWalletWrite
+        )
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func withdrawWithP2pqkh<Evidence>(
+        accountIndex: UInt32,
+        coreAddress: String,
+        coreFeePerByte: UInt32,
+        maxFeeCredits: UInt64,
+        signer: KeychainSigner,
+        storage: WalletStorage,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: [UpdatedBalance], evidence: Evidence) {
         let coreAddress = try Self.coreAddressArgument(coreAddress)
-        return try await spendWithP2pqkh("withdrawWithP2pqkh", signer: signer, storage: storage) {
-            wallet, signer, resolver, changeset in
+        return try await spendWithP2pqkh(
+            "withdrawWithP2pqkh", signer: signer, storage: storage, waitEvidence: waitEvidence
+        ) {
+            wallet, signer, resolver, changeset, waitResultOut in
             coreAddress.withCString { coreAddress in
-                platform_address_wallet_withdraw_to_address_within_fee_limit_with_mnemonic_resolver(
+                platform_address_wallet_withdraw_to_address_within_fee_limit_with_mnemonic_resolver_with_wait_result(
                     wallet.handle, accountIndex, coreAddress, coreFeePerByte, maxFeeCredits,
-                    signer.handle, resolver.handle, changeset)
+                    signer.handle, resolver.handle, changeset, waitResultOut)
             }
         }
     }
@@ -539,13 +801,61 @@ extension ManagedPlatformAddressWallet {
         signer: KeychainSigner,
         storage: WalletStorage = WalletStorage()
     ) async throws -> [UpdatedBalance] {
+        try await withdrawWithP2pqkh(
+            accountIndex: accountIndex, coreAddress: coreAddress, amountCredits: amountCredits,
+            coreFeePerByte: coreFeePerByte, maxFeeCredits: maxFeeCredits, signer: signer, storage:
+            storage, waitEvidence: .discard
+        ).value
+    }
+
+    /// ``withdrawWithP2pqkh(accountIndex:coreAddress:amountCredits:coreFeePerByte:maxFeeCredits:signer:storage:)``
+    /// with the evidence of its wait (``WalletWriteEvidence``) beside the
+    /// updated balances. Refuses, fails and succeeds exactly as the plain
+    /// call does.
+    ///
+    /// Its one step, ``WalletWriteStep/addressCreditWithdrawal``, holds what
+    /// the wait established, or ``WalletWriteAbsentWait/provedByLaterRead``
+    /// when the wait returned no verified result (it failed, or the node
+    /// refused the transition on arrival) and a proved block then held this
+    /// call's own transition with result code 0. Only that block shows that
+    /// the withdrawal executed, so the step never carries
+    /// ``WalletWriteAbsentWait/effectProvedByLaterRead``.
+    public func withdrawWithP2pqkhWithWaitResult(
+        accountIndex: UInt32,
+        coreAddress: String,
+        amountCredits: UInt64,
+        coreFeePerByte: UInt32,
+        maxFeeCredits: UInt64,
+        signer: KeychainSigner,
+        storage: WalletStorage = WalletStorage()
+    ) async throws -> WalletWriteResult<[UpdatedBalance]> {
+        let (value, evidence) = try await withdrawWithP2pqkh(
+            accountIndex: accountIndex, coreAddress: coreAddress, amountCredits: amountCredits,
+            coreFeePerByte: coreFeePerByte, maxFeeCredits: maxFeeCredits, signer: signer, storage:
+            storage, waitEvidence: .keepWalletWrite
+        )
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func withdrawWithP2pqkh<Evidence>(
+        accountIndex: UInt32,
+        coreAddress: String,
+        amountCredits: UInt64,
+        coreFeePerByte: UInt32,
+        maxFeeCredits: UInt64,
+        signer: KeychainSigner,
+        storage: WalletStorage,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: [UpdatedBalance], evidence: Evidence) {
         let coreAddress = try Self.coreAddressArgument(coreAddress)
-        return try await spendWithP2pqkh("withdrawWithP2pqkh", signer: signer, storage: storage) {
-            wallet, signer, resolver, changeset in
+        return try await spendWithP2pqkh(
+            "withdrawWithP2pqkh", signer: signer, storage: storage, waitEvidence: waitEvidence
+        ) {
+            wallet, signer, resolver, changeset, waitResultOut in
             coreAddress.withCString { coreAddress in
-                platform_address_wallet_withdraw_amount_to_address_within_fee_limit_with_mnemonic_resolver(
+                platform_address_wallet_withdraw_amount_to_address_within_fee_limit_with_mnemonic_resolver_with_wait_result(
                     wallet.handle, accountIndex, amountCredits, coreAddress, coreFeePerByte,
-                    maxFeeCredits, signer.handle, resolver.handle, changeset)
+                    maxFeeCredits, signer.handle, resolver.handle, changeset, waitResultOut)
             }
         }
     }
@@ -607,25 +917,32 @@ extension ManagedPlatformAddressWallet {
     }
 
     /// Run an export that spends with both signers and hands out a changeset,
-    /// copy its rows, and free it, admitted under `name`.
-    private func spendWithP2pqkh(
+    /// copy its rows, and free it, admitted under `name`. The export gets the
+    /// `wait_result_json_out` `waitEvidence` passes: null for a plain spend.
+    private func spendWithP2pqkh<Evidence>(
         _ name: String,
         signer: KeychainSigner,
         storage: WalletStorage,
+        waitEvidence: WaitEvidenceRequest<Evidence>,
         _ call: @escaping @Sendable (
             ManagedPlatformAddressWallet, KeychainSigner, MnemonicResolver,
-            UnsafeMutablePointer<PlatformAddressChangeSetFFI>
+            UnsafeMutablePointer<PlatformAddressChangeSetFFI>,
+            UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?
         ) -> PlatformWalletFFIResult
-    ) async throws -> [UpdatedBalance] {
+    ) async throws -> (value: [UpdatedBalance], evidence: Evidence) {
         let resolver = MnemonicResolver(storage: storage)
+        // `runP2pqkhCall` holds the wallet for the call.
         return try await runP2pqkhCall(name) { wallet in
             var changeset = PlatformAddressChangeSetFFI(updated: nil, updated_count: 0)
-            // Rust calls back into both, which their handles do not retain.
-            try withExtendedLifetime((signer, resolver)) {
-                call(wallet, signer, resolver, &changeset)
-            }.check()
-            defer { platform_address_wallet_free_changeset(&changeset) }
-            return Self.decodeChangeset(&changeset)
+            return try waitEvidence.walletCall({ waitResultOut in
+                // Rust calls back into both, which their handles do not retain.
+                withExtendedLifetime((signer, resolver)) {
+                    call(wallet, signer, resolver, &changeset, waitResultOut)
+                }
+            }, value: {
+                defer { platform_address_wallet_free_changeset(&changeset) }
+                return Self.decodeChangeset(&changeset)
+            })
         }
     }
 

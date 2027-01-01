@@ -42,7 +42,8 @@ pub const IDENTITY_GAP_LIMIT: u32 = 5;
 
 /// The keys a new identity registers, by key id (which is also the key's index in the
 /// wallet), each with its purpose, security level and type. All are post-quantum signing keys:
-/// from protocol version 16 Platform refuses new classical master and transfer keys.
+/// from protocol version 16 identities move to them. (Platform still takes ECDSA_SECP256K1 keys
+/// for now, a master key included, for applications that have not moved.)
 ///
 /// | key id | purpose        | level    | type                   | signs                          |
 /// |--------|----------------|----------|------------------------|--------------------------------|
@@ -402,7 +403,7 @@ mod derivation {
     };
     use crate::platform::proto::ResponseMetadata;
     use crate::platform::types::identity::{NonUniquePublicKeyHashQuery, PublicKeyHash};
-    use crate::platform::Fetch;
+    use crate::platform::types::identity_with_keys::fetch_large_identity;
     use crate::{Error, Sdk};
     #[cfg(feature = "key-exchange-contract")]
     use dpp::identity::KeyID;
@@ -908,8 +909,10 @@ mod derivation {
     ///
     /// 1. [`NEW_IDENTITY_MASTER_KEY_TYPE`], which a new identity registers.
     /// 2. `ECDSA_SECP256K1`: the key of DIP-9's BIP32 path, which every identity a wallet
-    ///    registered before protocol version 16 carries. Platform takes no new one as a
-    ///    lasting MASTER key from 16, so the rule below does not give it.
+    ///    registered before protocol version 16 carries, and which Platform still takes as a
+    ///    MASTER key for now. It is named here so that it stays looked up, in this place, once
+    ///    a later protocol version stops taking new ones and the rule below no longer gives
+    ///    it.
     /// 3. Every other key type the seed alone derives (`KeyType::seed_derivation_tree`), whose
     ///    keys are unique, so that Platform indexes the identity by the key's hash
     ///    (`KeyType::is_unique_key_type`), and which Platform at the latest protocol version
@@ -1162,7 +1165,7 @@ mod derivation {
         let answers = join_all(hashes.iter().map(|asked| async move {
             (
                 asked,
-                Identity::fetch_with_metadata(sdk, PublicKeyHash(asked.hash), None).await,
+                fetch_large_identity(sdk, PublicKeyHash(asked.hash), None).await,
             )
         }))
         .await;
@@ -1297,7 +1300,9 @@ mod derivation {
                 key_hash: asked.hash,
                 after,
             };
-            match Identity::fetch_with_metadata(sdk, query, None).await {
+            // Anyone can register an identity with the hash: one of many keys must not hide the
+            // others
+            match fetch_large_identity(sdk, query, None).await {
                 Ok((Some(identity), metadata)) => {
                     after = Some(identity.id().to_buffer());
                     if names_master_key(&identity, asked) {
@@ -1492,10 +1497,11 @@ mod tests {
         )
     }
 
-    /// A secp256k1 master key passes at protocol version 15 and is refused from 16. At 16 an
-    /// SLH_DSA_SHA2_128S master key passes and an ML_DSA_65 one is refused.
+    /// A secp256k1 master key passes at protocol version 15 and still at 16. An ECDSA_HASH160
+    /// master key passes at 15 and is refused from 16. At 16 an SLH_DSA_SHA2_128S master key
+    /// passes and an ML_DSA_65 one is refused.
     #[test]
-    fn should_refuse_a_secp256k1_master_key_only_from_protocol_version_16() {
+    fn should_take_a_secp256k1_master_key_and_refuse_a_hash160_one_from_protocol_version_16() {
         let secp256k1 = key(
             0,
             KeyType::ECDSA_SECP256K1,
@@ -1503,11 +1509,25 @@ mod tests {
             vec![2; 33],
         );
         assert!(check_identity_create_keys(15, [&secp256k1]).is_ok());
-        let refused = check_identity_create_keys(16, [&secp256k1]);
+        assert!(check_identity_create_keys(16, [&secp256k1]).is_ok());
+
+        let hash160 = key(
+            0,
+            KeyType::ECDSA_HASH160,
+            SecurityLevel::MASTER,
+            vec![2; 20],
+        );
+        assert!(check_identity_create_keys(15, [&hash160]).is_ok());
+        let refused = check_identity_create_keys(16, [&hash160]);
         assert!(
             matches!(
-                refused,
-                Err(IdentityCreateKeysError::Refused { network: 16, .. })
+                &refused,
+                Err(IdentityCreateKeysError::Refused { network: 16, error }) if matches!(
+                    **error,
+                    ConsensusError::BasicError(
+                        BasicError::ClassicalIdentityPublicKeyNotAllowedError(_)
+                    )
+                )
             ),
             "{refused:?}"
         );
@@ -1624,18 +1644,18 @@ mod tests {
     #[test]
     fn should_carry_platforms_consensus_error_in_a_refusal() {
         use dpp::consensus::codes::ErrorWithCode;
-        let secp256k1 = key(
+        let hash160 = key(
             0,
-            KeyType::ECDSA_SECP256K1,
+            KeyType::ECDSA_HASH160,
             SecurityLevel::MASTER,
-            vec![2; 33],
+            vec![2; 20],
         );
         let Err(IdentityCreateKeysError::Refused { network: 16, error }) =
-            check_identity_create_keys(16, [&secp256k1])
+            check_identity_create_keys(16, [&hash160])
         else {
             panic!("expected a refusal at 16");
         };
-        assert_ne!(ErrorWithCode::code(&*error), 0);
+        assert_eq!(ErrorWithCode::code(&*error), 10541);
     }
 
     #[test]
@@ -2888,6 +2908,30 @@ mod tests {
                 found,
                 vec![(0, identity_at(0).id()), (2, identity_at(2).id())]
             );
+        }
+
+        /// An identity of more keys than a plain fetch returns is found like any other, and does
+        /// not end the search for the ones after it.
+        #[tokio::test]
+        async fn should_find_an_identity_of_many_keys_and_the_ones_after_it() {
+            use crate::platform::types::identity_with_keys::WHOLE_IDENTITY_MAX_KEYS;
+
+            let mut large = identity_at(0);
+            for key_id in 100..=100 + WHOLE_IDENTITY_MAX_KEYS as u32 {
+                large.public_keys_mut().insert(key_id, foreign_key(key_id));
+            }
+            let mut sdk = mock_sdk();
+            for (identity_index, identity) in [(0, large.clone()), (1, identity_at(1))] {
+                let at_index = [(NEW_IDENTITY_MASTER_KEY_TYPE, identity)];
+                expect_lookups(&mut sdk, identity_index, &at_index).await;
+            }
+            expect_lookups(&mut sdk, 2, &[]).await;
+
+            let found = find_identities_from_seed(&sdk, &seed(), 0, Some(1))
+                .await
+                .expect("searches");
+            let found: Vec<Identifier> = found.iter().map(|found| found.identity.id()).collect();
+            assert_eq!(found, vec![large.id(), identity_at(1).id()]);
         }
 
         /// An identity registered with a MASTER key of the other post-quantum type Platform

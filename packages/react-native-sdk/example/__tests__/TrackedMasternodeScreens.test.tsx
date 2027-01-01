@@ -211,6 +211,14 @@ async function openFormWithKey(key = KEY) {
 
 beforeEach(async () => {
   resetNativeModule();
+  // The SDK's answer at 144 duffs per byte.
+  nativeModule.withdrawalPayout.mockImplementation(
+    async (_manager: string, amount: string) => ({
+      coreFee: '27360000',
+      payout: String(Math.max(Number(amount) - 27_360_000, 0)),
+      minimum: '28360000',
+    }),
+  );
   withdrawalHolds.reset();
   await renderApp();
 });
@@ -307,7 +315,8 @@ describe('the tracked list', () => {
     nativeModule.locateMasternode.mockRejectedValue(
       rejection({
         code: 46,
-        message: 'the masternode list is not available yet',
+        message:
+          'the masternode list is not available yet: Masternode list sync has not caught up',
       }),
     );
     await open('trackedMasternodes');
@@ -315,7 +324,7 @@ describe('the tracked list', () => {
     await press('trackedMasternodes.searchButton');
 
     expect(text('trackedMasternodes.searchError')).toBe(
-      'the masternode list is not available yet',
+      'the masternode list is not available yet: Masternode list sync has not caught up',
     );
     expect(inputValue('trackedMasternodes.searchField')).toBe(MASK.repeat(3));
     expect(shown('trackedMasternodes.noMatches')).toBe(false);
@@ -679,6 +688,17 @@ describe('a withdrawal with a typed key', () => {
     );
     expect(enabled('trackedMasternode.withdraw.submit')).toBe(true);
 
+    // The Core fee and what arrives follow the amount.
+    expect(text('trackedMasternode.withdraw.coreFee')).toBe('0.0002736 DASH');
+    expect(text('trackedMasternode.withdraw.payout')).toBe('0.0197264 DASH');
+    await type('trackedMasternode.withdraw.amountField', '28360000');
+    expect(text('trackedMasternode.withdraw.payout')).toBe('0.00001 DASH');
+    await type('trackedMasternode.withdraw.amountField', '27000000');
+    expect(shown('trackedMasternode.withdraw.payout')).toBe(false);
+    expect(text('trackedMasternode.withdraw.payoutProblem')).toBe(
+      'The smallest withdrawal is 0.0002836 DASH. It includes the Core fee of 0.0002736 DASH.',
+    );
+
     // Above the balance, zero and text that is no amount keep it off.
     for (const amount of ['2500000001', '0', '1.5', '']) {
       await type('trackedMasternode.withdraw.amountField', amount);
@@ -712,7 +732,8 @@ describe('a withdrawal with a typed key', () => {
       ],
     ]);
     expect(text('trackedMasternode.withdraw.result')).toBe(
-      'Withdrawal submitted. New balance: 0.005 DASH',
+      'Withdrawal submitted. Withdrawn: 0.02 DASH. Core fee: 0.0002736 DASH. ' +
+        'Arrives at the address: 0.0197264 DASH. New balance: 0.005 DASH',
     );
     expect(text('trackedMasternode.balance')).toBe('500000000 credits');
     // The form is closed, nothing is held and the key is gone.
@@ -994,7 +1015,8 @@ describe('a withdrawal with a typed key', () => {
     expect(nativeCalls().verifyMasternodeKey).toHaveLength(1);
     expect(nativeCalls().trackedMasternodeWithdraw).toHaveLength(1);
     expect(text('trackedMasternode.withdraw.result')).toBe(
-      'Withdrawal submitted. New balance: 0.005 DASH',
+      'Withdrawal submitted. Withdrawn: 0.02 DASH. Core fee: 0.0002736 DASH. ' +
+        'Arrives at the address: 0.0197264 DASH. New balance: 0.005 DASH',
     );
     expect(
       withdrawalHolds.get(withdrawalHoldKey('m', {}, WIRE)),
@@ -1363,6 +1385,54 @@ describe('the raw calls', () => {
       ok: true,
       value: '900',
     });
+  });
+
+  test('should withdraw with the evidence under the same hold as the plain form, the key cleared after each attempt', async () => {
+    nativeModule.trackedMasternodeWithdrawWithWaitResult.mockRejectedValueOnce(
+      rejection({
+        code: 20,
+        delivery: 'maybeSent',
+        message: 'the native call panicked',
+      }),
+    );
+    await type('trackedMasternodeCalls-key-input', KEY);
+    await type('trackedMasternodeWithdraw-amountCredits-input', '100');
+    await press('trackedMasternodeWithdrawWithWaitResult-button');
+
+    expect(nativeCalls().trackedMasternodeWithdrawWithWaitResult).toStrictEqual(
+      [
+        [
+          'm',
+          { proTxHash: WIRE, amountCredits: '100', role: 'owner', key: KEY },
+        ],
+      ],
+    );
+    expect(inputValue('trackedMasternodeCalls-key-input')).toBe('');
+    expect(shown('trackedMasternodeCalls.hold.release')).toBe(true);
+
+    // Held: the plain form is refused too, with no call.
+    await type('trackedMasternodeCalls-key-input', KEY);
+    await press('trackedMasternodeWithdraw-button');
+    expect(nativeCalls().trackedMasternodeWithdraw).toBeUndefined();
+    expect(inputValue('trackedMasternodeCalls-key-input')).toBe('');
+
+    await press('trackedMasternodeCalls.hold.release');
+    await press('trackedMasternodeCalls.hold.release.confirm');
+    const written = RESULTS.trackedMasternodeWithdrawWithWaitResult;
+    nativeModule.trackedMasternodeWithdrawWithWaitResult.mockResolvedValue(
+      written,
+    );
+    await type('trackedMasternodeCalls-key-input', KEY);
+    await press('trackedMasternodeWithdrawWithWaitResult-button');
+
+    expect(output('trackedMasternodeWithdrawWithWaitResult')).toStrictEqual({
+      call: 2,
+      ok: true,
+      value: written,
+    });
+    expect(shown('trackedMasternodeCalls.hold.release')).toBe(false);
+    expect(inputValue('trackedMasternodeCalls-key-input')).toBe('');
+    expect(everythingShown()).not.toContain(KEY);
   });
 
   test("should not hold after a refusal the wallet classed as not sent, and share a hold with the masternode's screen", async () => {

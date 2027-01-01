@@ -14,6 +14,7 @@ pub mod broadcast_request;
 pub mod checked_identity_create;
 pub mod contract_fee_claim;
 pub mod contract_user_moderation;
+pub mod fee_shares;
 #[cfg(feature = "shielded")]
 pub mod identity_create_from_shielded_pool;
 pub mod identity_intent;
@@ -41,6 +42,7 @@ pub mod shield_from_identity;
 pub mod shielded_transfer;
 #[cfg(feature = "shielded")]
 pub mod shielded_withdrawal;
+pub(crate) mod sign_and_send;
 pub mod status_by_hash;
 pub mod top_up_address;
 pub mod top_up_identity;
@@ -61,4 +63,6 @@ pub mod vote;
 pub mod waitable;
 pub mod withdraw_from_identity;
 pub use txid::TxId;
-pub use withdraw_from_identity::DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE;
+pub use withdraw_from_identity::{
+    withdrawal_core_fee_per_byte_or_default, DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE,
+};

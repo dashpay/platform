@@ -241,6 +241,34 @@ pub fn load_system_data_contracts(
         .collect()
 }
 
+/// Whether `platform_version` has no `system_contract`: loading one it has must not fail.
+#[cfg(all(test, feature = "validation"))]
+pub(crate) fn absent_at(
+    system_contract: SystemDataContract,
+    platform_version: &PlatformVersion,
+) -> bool {
+    let contract_versions = &platform_version.system_data_contracts;
+    match system_contract {
+        // A reserved slot, with no contract at any version
+        SystemDataContract::FeatureFlags => true,
+        // Inserted by the upgrade to protocol version 13; earlier meta-schemas
+        // refuse its schema
+        SystemDataContract::DocumentHistory => platform_version.protocol_version < 13,
+        SystemDataContract::AppConnect => contract_versions.app_connect == 0,
+        SystemDataContract::ModerationCharters => contract_versions.moderation_charters == 0,
+        SystemDataContract::DecisionProposals => contract_versions.decision_proposals == 0,
+        SystemDataContract::TokenMarket => contract_versions.token_market == 0,
+        SystemDataContract::KeyExchange => contract_versions.key_exchange == 0,
+        SystemDataContract::Withdrawals
+        | SystemDataContract::MasternodeRewards
+        | SystemDataContract::DPNS
+        | SystemDataContract::Dashpay
+        | SystemDataContract::WalletUtils
+        | SystemDataContract::TokenHistory
+        | SystemDataContract::KeywordSearch => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -261,33 +289,9 @@ mod tests {
         use platform_version::version::PLATFORM_VERSIONS;
 
         for platform_version in PLATFORM_VERSIONS.iter() {
-            let contract_versions = &platform_version.system_data_contracts;
             for system_contract in SystemDataContract::ALL {
                 // Only the contracts a version has; any of them failing to load fails the test
-                let absent = match system_contract {
-                    // A reserved slot, with no contract at any version
-                    SystemDataContract::FeatureFlags => true,
-                    // Inserted by the upgrade to protocol version 13; earlier meta-schemas
-                    // refuse its schema
-                    SystemDataContract::DocumentHistory => platform_version.protocol_version < 13,
-                    SystemDataContract::AppConnect => contract_versions.app_connect == 0,
-                    SystemDataContract::ModerationCharters => {
-                        contract_versions.moderation_charters == 0
-                    }
-                    SystemDataContract::DecisionProposals => {
-                        contract_versions.decision_proposals == 0
-                    }
-                    SystemDataContract::TokenMarket => contract_versions.token_market == 0,
-                    SystemDataContract::KeyExchange => contract_versions.key_exchange == 0,
-                    SystemDataContract::Withdrawals
-                    | SystemDataContract::MasternodeRewards
-                    | SystemDataContract::DPNS
-                    | SystemDataContract::Dashpay
-                    | SystemDataContract::WalletUtils
-                    | SystemDataContract::TokenHistory
-                    | SystemDataContract::KeywordSearch => false,
-                };
-                if absent {
+                if absent_at(system_contract, platform_version) {
                     continue;
                 }
                 let contract = load_system_data_contract(system_contract, platform_version)

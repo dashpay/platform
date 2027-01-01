@@ -146,8 +146,18 @@ class ShieldedTipPresentationTest {
     @Test
     fun `should keep the last identity balance only for a busy read and show any other failure`() {
         val known = ShieldedIdentityBalanceRead().applySuccess(ShieldedIdentityBalance.Available(3, 7))
-        assertEquals(known, known.applyFailure(DashSdkError.PlatformWallet.ShieldedBalanceBusy("store held")))
-        val failed = known.applyFailure(DashSdkError.PlatformWallet.WalletOperation("not bound"))
+        assertNull(known.busyText)
+        val busy = known.applyFailure(DashSdkError.PlatformWallet.ShieldedBalanceBusy("store held"))
+        assertEquals("the balance stays", known.text, busy.text)
+        assertEquals("The shielded store is busy. Reading again shortly.", busy.busyText)
+        assertEquals("a later read ends it", known, busy.applySuccess(ShieldedIdentityBalance.Available(3, 7)))
+        val failed = busy.applyFailure(DashSdkError.PlatformWallet.WalletOperation("not bound"))
+        assertNull(failed.busyText)
+        assertEquals(
+            "it is read again, so the failure before says nothing any more",
+            "Not read yet",
+            failed.applyFailure(DashSdkError.PlatformWallet.ShieldedBalanceBusy("store held")).text,
+        )
         assertEquals("Could not read: not bound", failed.text)
         assertNull("a failure replaces the last state", failed.balance)
         // An earlier Unverified cannot keep offering Prepare after a failed read.
@@ -269,5 +279,15 @@ class ShieldedTipPresentationTest {
 
         coordinator.acknowledge(key)
         assertNull(coordinator.states.value[key])
+    }
+
+    @Test
+    fun `should send a tip without a plan only when the account is not proved yet`() {
+        val identity = ShieldedTipSourceChoice.IDENTITY
+        assertEquals(ShieldedTipPayer.Known(5), ShieldedTipPayer.of(identity, ShieldedIdentityBalance.Available(5, 1)))
+        assertEquals(ShieldedTipPayer.Known(5), ShieldedTipPayer.of(identity, ShieldedIdentityBalance.Unavailable(5)))
+        assertEquals(ShieldedTipPayer.NotProved, ShieldedTipPayer.of(identity, ShieldedIdentityBalance.Unverified))
+        assertEquals("a failed read is not that", ShieldedTipPayer.NotKnown, ShieldedTipPayer.of(identity, null))
+        assertEquals(ShieldedTipPayer.Known(0), ShieldedTipPayer.of(ShieldedTipSourceChoice.MAIN_ACCOUNT, null))
     }
 }

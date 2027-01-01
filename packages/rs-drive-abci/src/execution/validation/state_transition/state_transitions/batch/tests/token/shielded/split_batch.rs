@@ -754,13 +754,8 @@ fn output_bundle(amount: u64) -> ([u8; 32], impl FnMut([u8; 32]) -> OrchardBundl
     builder
         .add_output(None, spend_keys().2, NoteValue::from_raw(amount), [0; 36])
         .unwrap();
-    let proved = builder
-        .build::<i64>(&mut rng)
-        .unwrap()
-        .unwrap()
-        .0
-        .create_proof(get_proving_key(), &mut rng)
-        .unwrap();
+    let proved = builder.build::<i64>(&mut rng).unwrap().unwrap().0;
+    let proved = orchard_prover::create_proof(proved, get_proving_key(), &mut rng).unwrap();
     let commitment = proved.commitment().into();
     let sign = move |hash| {
         bundle_params(
@@ -1115,7 +1110,6 @@ fn legacy_signed_bytes_hash_fee(transition: &StateTransition) -> u64 {
 fn batch_version() -> PlatformVersion {
     let mut version = TEST_PLATFORM_V8;
     version.system_limits.max_transitions_in_documents_batch = 3;
-    version.system_limits.max_paid_rewinds_per_block = Some(1);
     version
         .drive_abci
         .methods
@@ -1584,13 +1578,8 @@ fn group_mint_with_actions(
             .add_output(None, spend_keys().2, NoteValue::from_raw(1), [0; 36])
             .unwrap();
     }
-    let proved = builder
-        .build::<i64>(&mut rng)
-        .unwrap()
-        .unwrap()
-        .0
-        .create_proof(get_proving_key(), &mut rng)
-        .unwrap();
+    let proved = builder.build::<i64>(&mut rng).unwrap().unwrap().0;
+    let proved = orchard_prover::create_proof(proved, get_proving_key(), &mut rng).unwrap();
     let mut authorize = |hash| {
         bundle_params(
             &proved

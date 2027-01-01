@@ -9,7 +9,7 @@ import SwiftUI
 ///
 /// | Purpose         | Security level         | Contract bounds |
 /// |-----------------|------------------------|-----------------|
-/// | Authentication  | Critical / High / Medium | none            |
+/// | Authentication  | Critical / High / Medium | optional        |
 /// | Encryption      | Critical / High / Medium | required        |
 /// | Decryption      | Critical / High / Medium | required        |
 /// | Transfer        | Critical (forced)        | none            |
@@ -33,7 +33,7 @@ import SwiftUI
 ///      key this attempt stored is removed again.
 ///
 /// Which key the network takes is Rust's to say (from protocol version
-/// 16 a secp256k1 key below MASTER with or without limits, and an ECDSA
+/// 16 still a secp256k1 key, with or without limits, and an ECDSA
 /// P-384 key above MEDIUM only as a temporary key): the form offers
 /// the key types Rust reports for the chosen purpose and security level,
 /// preselects the first, shows the bounds Rust reports and words Rust's
@@ -84,6 +84,10 @@ struct AddIdentityKeyView: View {
     /// to `.singleContract`. A non-empty string maps to
     /// `.singleContractDocumentType`.
     @State private var boundDocumentTypeName: String = ""
+    /// What an Authentication key is limited to.
+    @State private var authenticationBound: AuthenticationKeyBound = .none
+    /// Base58 id of the contract group an Authentication key is bound to.
+    @State private var boundGroupId = ""
     /// Optional terms: an expiry and a total budget for the new key.
     @State private var hasExpiry = false
     @State private var expiry = Date().addingTimeInterval(86_400)
@@ -270,9 +274,18 @@ struct AddIdentityKeyView: View {
                 return trimmed.isEmpty
             }
             return false
+        case .authentication:
+            return authenticationBound != .none && authenticationBounds == nil
         default:
             return false
         }
+    }
+
+    /// The bounds chosen for an Authentication key, `nil` while none are
+    /// chosen or the choice is not complete.
+    private var authenticationBounds: ManagedPlatformWallet.ContractBounds? {
+        authenticationBound.bounds(
+            contractId: boundContractId, documentTypeName: boundDocumentTypeName, groupId: boundGroupId)
     }
 
     private var canSubmit: Bool {
@@ -311,6 +324,9 @@ struct AddIdentityKeyView: View {
 
                 if purpose == .encryption || purpose == .decryption {
                     contractBoundsSection
+                }
+                if purpose == .authentication {
+                    authenticationBoundsSection
                 }
 
                 Section("Slot") {
@@ -361,13 +377,17 @@ struct AddIdentityKeyView: View {
             .task { await loadBounds() }
             .task(id: keyTypesRequest) { await loadKeyTypes() }
             .onChange(of: purpose) { _, newValue in
-                // Reset contract-bounds state if the user toggles
-                // away from Encryption / Decryption — otherwise
-                // closing + reopening the section silently re-uses
-                // a stale binding.
+                // A binding chosen for another purpose is not carried over,
+                // except between Encryption and Decryption.
                 if newValue != .encryption && newValue != .decryption {
                     boundContractId = nil
                     boundDocumentTypeName = ""
+                }
+                if newValue == .authentication || authenticationBound != .none {
+                    boundContractId = nil
+                    boundDocumentTypeName = ""
+                    authenticationBound = .none
+                    boundGroupId = ""
                 }
             }
             .onChange(of: boundContractId) { _, _ in
@@ -379,7 +399,8 @@ struct AddIdentityKeyView: View {
                 // immediately (DashPay → `contactRequest`). When
                 // contract-scope is allowed, default to the empty
                 // "Any document type" option.
-                if let entry = selectedEntry,
+                if purpose != .authentication,
+                   let entry = selectedEntry,
                    !entry.allowsContractScope,
                    entry.documentTypesAllowingBounds.count == 1
                 {
@@ -534,6 +555,51 @@ struct AddIdentityKeyView: View {
         }
     }
 
+    /// Optional bounds of an Authentication key. Any contract on this device
+    /// can be picked: which bounds a key may have is Platform's to say.
+    private var authenticationBoundsSection: some View {
+        Section {
+            Picker("Bound to", selection: $authenticationBound) {
+                ForEach(AuthenticationKeyBound.allCases, id: \.self) { Text($0.title).tag($0) }
+            }
+            .accessibilityIdentifier("addIdentityKey.bound")
+            switch authenticationBound {
+            case .none:
+                EmptyView()
+            case .contract:
+                Picker("Contract", selection: $boundContractId) {
+                    Text("Select a contract").tag(Data?.none)
+                    ForEach(contractsForNetwork) { Text($0.name).tag(Optional($0.id)) }
+                }
+                .accessibilityIdentifier("addIdentityKey.boundContract")
+                Picker("Document Type (optional)", selection: $boundDocumentTypeName) {
+                    Text("Any document type").tag("")
+                    ForEach(authenticationDocumentTypes, id: \.self) { Text($0).tag($0) }
+                }
+                .accessibilityIdentifier("addIdentityKey.boundDocumentType")
+            case .contractGroup:
+                TextField("Contract group id", text: $boundGroupId)
+                    .machineTextEntry()
+                    .accessibilityIdentifier("addIdentityKey.boundGroupId")
+                if !boundGroupId.isEmpty, authenticationBounds == nil {
+                    Text("Enter the group's id as base58 text of 32 bytes.")
+                        .font(.caption)
+                        .foregroundColor(.red)
+                        .accessibilityIdentifier("addIdentityKey.boundGroupIdError")
+                }
+            }
+        } header: {
+            Text("Contract Bounds (optional)")
+        } footer: {
+            Text("A bound key signs only for that contract, document type or group of contracts. A contract has to be saved on this device to be listed.")
+        }
+    }
+
+    private var authenticationDocumentTypes: [String] {
+        contractsForNetwork.first { $0.id == boundContractId }
+            .map { ($0.documentTypes ?? []).map(\.name).sorted() } ?? []
+    }
+
     /// Optional expiry and total budget, with what Rust reports about a
     /// temporary classical key in the footer.
     private var termsSection: some View {
@@ -588,8 +654,8 @@ struct AddIdentityKeyView: View {
     }
 
     private var termsFooter: String {
-        var text = "From protocol version 16 the network still takes an ECDSA secp256k1 key below "
-            + "MASTER, with or without limits, and an ECDSA P-384 key above MEDIUM only as a "
+        var text = "From protocol version 16 the network still takes an ECDSA secp256k1 key, "
+            + "with or without limits, and an ECDSA P-384 key above MEDIUM only as a "
             + "temporary key, with an expiry and a total budget. The wallet checks the key before "
             + "it signs and sends nothing when the network would refuse it."
         if case .loaded(let bounds) = boundsLoad, let sentence = TemporaryKeyBoundsText.sentence(bounds) {
@@ -677,6 +743,8 @@ struct AddIdentityKeyView: View {
                     return .singleContract(id: id)
                 }
                 return .singleContractDocumentType(id: id, documentTypeName: trimmed)
+            case .authentication:
+                return authenticationBounds
             default:
                 return nil
             }
@@ -763,6 +831,42 @@ private struct ScrollToMessage: ViewModifier {
                     withAnimation { proxy.scrollTo(rowID) }
                 }
             }
+        }
+    }
+}
+
+// MARK: - Bounds of an Authentication key
+
+/// What an Authentication key may be limited to (ID-33).
+enum AuthenticationKeyBound: CaseIterable {
+    case none
+    case contract
+    case contractGroup
+
+    var title: String {
+        switch self {
+        case .none: return "Nothing"
+        case .contract: return "One contract"
+        case .contractGroup: return "Contract group"
+        }
+    }
+
+    /// The bounds the form's fields name, `nil` while they name none.
+    func bounds(
+        contractId: Data?, documentTypeName: String, groupId: String
+    ) -> ManagedPlatformWallet.ContractBounds? {
+        switch self {
+        case .none:
+            return nil
+        case .contract:
+            guard let contractId else { return nil }
+            return documentTypeName.isEmpty
+                ? .singleContract(id: contractId)
+                : .singleContractDocumentType(id: contractId, documentTypeName: documentTypeName)
+        case .contractGroup:
+            let typed = groupId.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let id = Data.identifier(fromBase58: typed), id.count == 32 else { return nil }
+            return .contractGroup(id: id)
         }
     }
 }

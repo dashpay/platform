@@ -9,6 +9,13 @@ pub(in crate::execution) use action_validation::token::token_shielded_pool_commo
 mod member;
 pub(in crate::execution) use member::{attach_group_digest, prepare_batch_action};
 mod advanced_structure;
+mod pattern_matching;
+pub(in crate::execution) use pattern_matching::charge_pattern_matching;
+mod rule_list_reads;
+use rule_list_reads::list_reads_bound;
+pub(in crate::execution) use rule_list_reads::{
+    charge_list_reads, charge_rule_list_reads, rule_list_read_reservation,
+};
 mod data_triggers;
 mod identity_contract_nonce;
 mod state;
@@ -33,6 +40,9 @@ pub(in crate::execution::validation::state_transition) use action_validation::do
 // And what the block's permission decisions may bill it: the role leaves they read for the
 // actor and the totals their rules' conditions read (protocol version 16).
 pub(in crate::execution::validation::state_transition) use action_validation::document::document_permissions::permission_reservation::permission_reservation;
+// And, for the fee share items (a transfer, the setting of a price and a purchase), the reads
+// their state rules make while a block builds their actions.
+pub(in crate::execution::validation::state_transition) use transformer::share_transition::share_transition_reservation;
 // Moderator field changes and restores judge the document's `propertyConstraints`, with
 // the totals after the replace or insertion respectively.
 pub(in crate::execution::validation::state_transition) use transformer::v0::property_constraint_aggregates::{

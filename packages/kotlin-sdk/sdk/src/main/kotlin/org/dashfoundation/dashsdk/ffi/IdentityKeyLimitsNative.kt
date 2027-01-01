@@ -11,6 +11,10 @@ package org.dashfoundation.dashsdk.ffi
  * [DashSDKException] with the platform-wallet code shifted by `PLATFORM_WALLET_CODE_OFFSET`;
  * a value the C types cannot carry throws code 1 before any C call. Every call blocks for
  * Rust's work; call it off the main thread.
+ *
+ * [updateKeyLimitsAsReviewed] takes the evidence of its wait as `CreditsNative`
+ * does (`rs-unified-sdk-jni/src/wait_result.rs`): it takes `wantWaitResult`
+ * and returns the text, or null when none was asked for or none was written.
  */
 internal object IdentityKeyLimitsNative {
 
@@ -34,9 +38,9 @@ internal object IdentityKeyLimitsNative {
     ): LongArray
 
     /**
-     * `platform_wallet_update_identity_key_limits_as_reviewed_with_signer`: sign exactly the
-     * limits [reviewed] (the slots [previewKeyLimitsUpdate] returned for key [keyId] of
-     * [identityId]) shows, or nothing.
+     * `platform_wallet_update_identity_key_limits_as_reviewed_with_signer_with_wait_result`: sign
+     * exactly the limits [reviewed] (the slots [previewKeyLimitsUpdate] returned for key [keyId]
+     * of [identityId]) shows, or nothing.
      */
     external fun updateKeyLimitsAsReviewed(
         walletHandle: Long,
@@ -44,7 +48,8 @@ internal object IdentityKeyLimitsNative {
         keyId: Int,
         reviewed: LongArray,
         signerHandle: Long,
-    )
+        wantWaitResult: Boolean,
+    ): String?
 
     /**
      * `platform_wallet_refresh_identity`: fold a proved fetch of [identityId] into the wallet.

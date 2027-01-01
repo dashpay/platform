@@ -186,7 +186,8 @@ struct TokenConfigChangeForm<NewValue: View>: View {
                         outcome,
                         contractId: contractId,
                         network: network,
-                        modelContext: modelContext
+                        token: token,
+                        appContext: modelContext
                     ) {
                         self.outcomeAlert = .init(
                             kind: .confirmedNotStored,
