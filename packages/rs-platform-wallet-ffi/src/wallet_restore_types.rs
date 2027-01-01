@@ -778,7 +778,8 @@ pub struct WalletRestoreEntryFFI {
     /// spend effect is restored — see
     /// [`UnconfirmedOutgoingTxRecordFFI`]. `null` / `0` when the wallet
     /// has none. Each entry's `tx_bytes` buffer is Swift-owned and
-    /// freed by `LoadWalletListFreeFn`.
+    /// freed by `LoadWalletListFreeFn`. A host need not leave out the
+    /// funding transactions of `tracked_asset_locks`: the load does.
     ///
     /// Appended at the end deliberately. This is a `#[repr(C)]` struct
     /// shared across the FFI boundary, so a field inserted anywhere else

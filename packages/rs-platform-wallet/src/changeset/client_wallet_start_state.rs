@@ -29,9 +29,11 @@ pub struct ClientWalletStartState {
     /// registration / top-up, keyed by account index → outpoint.
     ///
     /// The load applies the spend of each lock transaction Core has not settled, from
-    /// [`TrackedAssetLock::transaction`], so a persister restores the inputs as it stored them. An
-    /// unsettled lock transaction does not belong in [`Self::unconfirmed_outgoing_txs`], which the
-    /// load also sends again.
+    /// [`TrackedAssetLock::transaction`], so a persister restores the inputs as it stored them. A
+    /// lock transaction does not belong in [`Self::unconfirmed_outgoing_txs`], which the load also
+    /// sends again: [`leave_out_transactions_that_cannot_confirm`] takes it off that list.
+    ///
+    /// [`leave_out_transactions_that_cannot_confirm`]: crate::wallet::core::stored_send::leave_out_transactions_that_cannot_confirm
     pub unused_asset_locks: BTreeMap<u32, BTreeMap<OutPoint, TrackedAssetLock>>,
     /// Outgoing transactions the host still has as unconfirmed, in `first_seen` order (a parent
     /// send precedes a child that spends its change).

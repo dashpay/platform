@@ -7137,8 +7137,8 @@ fn decode_unconfirmed_outgoing(
 }
 
 /// Decode what the host's store says about the wallet's unconfirmed
-/// transactions, have those that can never confirm left out of `state`, and
-/// log the counts.
+/// transactions, have the funding transactions of asset locks and what can
+/// never confirm left out of `state`, and log the counts.
 ///
 /// Only the host's coin rows can show such a transaction: in the loaded wallet
 /// a coin another transaction took is missing, like one that never was the
@@ -7188,6 +7188,7 @@ fn leave_out_dead_transactions(entry: &WalletRestoreEntryFFI, state: &mut Client
         unreadable,
         left_off_cannot_confirm = left_out.sends,
         left_off_too_old = left_out.too_old,
+        left_off_asset_lock = left_out.asset_locks,
         cannot_confirm,
         coins_left_out = left_out.coins,
         "load: unconfirmed sends"
