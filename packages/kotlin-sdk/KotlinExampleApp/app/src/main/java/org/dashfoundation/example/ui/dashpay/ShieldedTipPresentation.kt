@@ -53,6 +53,31 @@ internal data class ReviewedShieldedTip(
     val review: ShieldedTipReview,
 )
 
+/** Which account pays a reviewed tip, as far as its exact fee can be planned. */
+internal sealed interface ShieldedTipPayer {
+    /** The account is known: the tip is sent as its plan only. */
+    data class Known(val account: Int) : ShieldedTipPayer
+
+    /** The wallet said the identity's account is not proved yet; it proves it when the tip is sent. */
+    data object NotProved : ShieldedTipPayer
+
+    /** Not read, or the read failed: nothing is sent until it is known. */
+    data object NotKnown : ShieldedTipPayer
+
+    companion object {
+        fun of(source: ShieldedTipSourceChoice, identityBalance: ShieldedIdentityBalance?): ShieldedTipPayer =
+            when (source) {
+                ShieldedTipSourceChoice.MAIN_ACCOUNT -> Known(SHIELDED_TIP_MAIN_ACCOUNT)
+                ShieldedTipSourceChoice.IDENTITY -> when (identityBalance) {
+                    is ShieldedIdentityBalance.Available -> Known(identityBalance.account)
+                    is ShieldedIdentityBalance.Unavailable -> Known(identityBalance.account)
+                    ShieldedIdentityBalance.Unverified -> NotProved
+                    null -> NotKnown
+                }
+            }
+    }
+}
+
 /** The saved contact a tip was opened from: its identity (lowercase hex) and DPNS name. */
 data class ShieldedTipContact(val identityIdHex: String, val username: String)
 
@@ -133,6 +158,10 @@ internal fun shieldedTipReviewStep(
 
 /** Wording for a shielded tip. */
 internal object ShieldedTipMessages {
+    const val ACCOUNT_READY =
+        "This identity's shielded account is ready now, so the exact fee can be shown. Nothing was sent. " +
+            "Review the tip again."
+
     const val SENDING =
         "Sending the tip. Building the proof takes tens of seconds; leaving this " +
             "screen does not stop it, and its outcome is shown when you come back."

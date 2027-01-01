@@ -3,8 +3,8 @@
  * unlock banner's status and the unlock, the seed phrase reveal, the
  * stored wallet metadata (the iOS app's rename), adding the wallet to
  * another network (iOS app feature; here it works where both managers are
- * open), and the way into its accounts, receive, send, transactions and key
- * health.
+ * open), and the way into its accounts, receive, send, transactions, pending
+ * operations and key health.
  *
  * The wallet is the `walletId` param, else the session's. testIDs of the
  * links: `walletDetail-open-<screenKey>`; the flow
@@ -50,6 +50,7 @@ const LINKS = [
   ['walletReceive', 'Receive'],
   ['walletSend', 'Send'],
   ['walletTransactions', 'Transactions'],
+  ['walletPendingOperations', 'Pending operations'],
   ['walletKeyHealth', 'Key health'],
 ] as const;
 

@@ -2,6 +2,7 @@ use super::v0::{
     next_block_info, recheck_asset_lock, reserve_unvalidated_state_work,
     validate_added_keys_contract_bounds_for_check_tx,
     validate_public_key_hashes_not_in_state_for_check_tx,
+    validate_token_pool_state_left_to_the_block,
 };
 use super::CheckTxExecutionEvent;
 use crate::error::{execution::ExecutionError, Error};
@@ -417,6 +418,17 @@ pub(in crate::execution) fn split_check_tx_event<'a, C: CoreRPCLike>(
         }
         action = result.into_data()?;
     } else {
+        // As in the legacy form: the pool reads of a batch whose state is left to the block
+        let result = validate_token_pool_state_left_to_the_block(
+            st,
+            execution_input.form(),
+            platform,
+            &mut context,
+            platform_version,
+        )?;
+        if !result.is_valid() {
+            return Ok(ConsensusValidationResult::new_with_errors(result.errors));
+        }
         reservation = reserve_unvalidated_state_work(&action, platform, platform_version)?;
     }
 

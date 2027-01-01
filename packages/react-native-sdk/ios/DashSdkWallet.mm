@@ -173,6 +173,23 @@ RCT_EXPORT_MODULE(DashSdkWallet)
   [_impl requestTestnetFaucet:address resolve:resolve reject:reject];
 }
 
+// MARK: - Pending operations
+
+- (void)pendingOperations:(NSString *)managerId walletId:(NSString *)walletId resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl pendingOperations:managerId walletId:walletId resolve:resolve reject:reject];
+}
+
+- (void)pendingOperationStoreStatus:(NSString *)managerId resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl pendingOperationStoreStatus:managerId resolve:resolve reject:reject];
+}
+
+- (void)abandonPendingOperation:(NSString *)managerId walletId:(NSString *)walletId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl abandonPendingOperation:managerId walletId:walletId args:args resolve:resolve reject:reject];
+}
+
 // MARK: - Key health
 
 - (void)deriveIdentityKeyAtSlot:(NSString *)managerId walletId:(NSString *)walletId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject

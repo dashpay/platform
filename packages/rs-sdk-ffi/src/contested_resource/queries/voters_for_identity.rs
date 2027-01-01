@@ -1,4 +1,4 @@
-use crate::contested_resource::{parse_index_values_json, request_limit};
+use crate::contested_resource::{parse_index_values_json, request_limit, ContestReadError};
 use crate::types::SDKHandle;
 use crate::{DashSDKError, DashSDKErrorCode, DashSDKResult, DashSDKResultDataType};
 use dash_sdk::dpp::platform_value::Value;
@@ -94,14 +94,7 @@ pub unsafe extern "C" fn dash_sdk_contested_resource_get_voters_for_identity(
             data: std::ptr::null_mut(),
             error: std::ptr::null_mut(),
         },
-        Err(e) => DashSDKResult {
-            data_type: DashSDKResultDataType::NoData,
-            data: std::ptr::null_mut(),
-            error: Box::into_raw(Box::new(DashSDKError::new(
-                DashSDKErrorCode::InternalError,
-                e,
-            ))),
-        },
+        Err(e) => DashSDKResult::error(e.into()),
     }
 }
 
@@ -115,29 +108,29 @@ fn get_contested_resource_voters_for_identity(
     contestant_id: *const c_char,
     limit: Option<u16>,
     order_ascending: bool,
-) -> Result<Option<String>, String> {
+) -> Result<Option<String>, ContestReadError> {
     if sdk_handle.is_null() {
-        return Err("SDK handle is null".to_string());
+        return Err("SDK handle is null".to_string().into());
     }
 
     if contract_id.is_null() {
-        return Err("Contract ID is null".to_string());
+        return Err("Contract ID is null".to_string().into());
     }
 
     if document_type_name.is_null() {
-        return Err("Document type name is null".to_string());
+        return Err("Document type name is null".to_string().into());
     }
 
     if index_name.is_null() {
-        return Err("Index name is null".to_string());
+        return Err("Index name is null".to_string().into());
     }
 
     if index_values_json.is_null() {
-        return Err("Index values JSON is null".to_string());
+        return Err("Index values JSON is null".to_string().into());
     }
 
     if contestant_id.is_null() {
-        return Err("Contestant ID is null".to_string());
+        return Err("Contestant ID is null".to_string().into());
     }
 
     let rt = crate::runtime::BigStackRuntime::new_isolated()
@@ -231,10 +224,7 @@ fn get_contested_resource_voters_for_identity(
 
                 Ok(Some(format!("[{}]", voters_json.join(","))))
             }
-            Err(e) => Err(format!(
-                "Failed to fetch contested resource voters for identity: {}",
-                e
-            )),
+            Err(e) => Err(e.into()),
         }
     })
 }

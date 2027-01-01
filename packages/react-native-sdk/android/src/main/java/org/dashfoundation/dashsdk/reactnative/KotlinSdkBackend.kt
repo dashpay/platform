@@ -10,6 +10,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 import org.dashfoundation.dashsdk.Network
 import org.dashfoundation.dashsdk.Sdk
@@ -134,6 +135,10 @@ internal class KotlinSdkBackend(private val context: Context) : ManagerBackend<W
      *   latest update changed ([Events.changedBalances]).
      * - `dashPaySyncIsSyncing`: a `dashPaySyncing` event when it changes; its
      *   value at subscription is a state, not a change, and is skipped.
+     * - `lastResolvedPendingOperation`: a `pendingOperationResolved` event for
+     *   every operation it holds. The manager is new, so one it already holds
+     *   at subscription was closed just now and is sent too; `null` is the SDK
+     *   clearing it as the manager closes.
      */
     private fun collectEvents(managerId: String, manager: PlatformWalletManager, owner: ManagerOwner): Job {
         val job = SupervisorJob()
@@ -155,6 +160,11 @@ internal class KotlinSdkBackend(private val context: Context) : ManagerBackend<W
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             manager.dashPaySyncIsSyncing.drop(1).collect { syncing ->
                 owner.emit(Events.dashPaySyncing(managerId, syncing))
+            }
+        }
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            manager.lastResolvedPendingOperation.filterNotNull().collect { operation ->
+                owner.emit(Events.pendingOperationResolved(managerId, operation))
             }
         }
         return job

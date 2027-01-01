@@ -207,6 +207,44 @@ export type NativePrivateContactSyncReport = {
 };
 
 /**
+ * Plain shape of `PendingOperationKind`: `identityId`, `recipientId` and `tag`
+ * only for the kinds that have them.
+ */
+export type NativePendingOperationKind = {
+  kind: string;
+  identityId?: string;
+  recipientId?: string;
+  tag?: number;
+};
+
+/**
+ * Plain shape of `PendingOperationStatus`: `height`, `code` and `raw` only for
+ * the statuses that have them.
+ */
+export type NativePendingOperationStatus = {
+  kind: string;
+  height?: string;
+  code?: number;
+  raw?: number;
+};
+
+/** Plain shape of `PendingOperation`, which the `pendingOperationResolved` event carries. */
+export type NativePendingOperation = {
+  id: string;
+  walletId: string;
+  kind: NativePendingOperationKind;
+  status: NativePendingOperationStatus;
+  isOpen: boolean;
+  outcomeApplied: boolean;
+  isStalled: boolean;
+  canAbandon: boolean;
+  createdAtUnixSeconds: string;
+  lastAttemptAtUnixSeconds: string | null;
+  closedAtUnixSeconds: string | null;
+  rebroadcasts: number;
+};
+
+/**
  * Plain shape of `DashSdkEvent`: `type` names the variant and only that
  * variant's fields are set.
  */
@@ -223,6 +261,7 @@ export type NativeEvent = {
   syncUnixSeconds?: string;
   walletCount?: number;
   syncing?: boolean;
+  operation?: NativePendingOperation;
 };
 
 export interface Spec extends TurboModule {

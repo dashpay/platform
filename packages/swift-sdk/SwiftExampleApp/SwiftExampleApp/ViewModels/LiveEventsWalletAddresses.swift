@@ -49,33 +49,25 @@ enum PostQuantumAddressList: Equatable {
     case read([String])
     case failed(String)
 
-    /// Reads the wallet's list until it has every one of the `stored` hashes. The wallet stores
-    /// a derived address before its own list has it, so a read that a stored row triggered can
-    /// come too early. Unused addresses come first: the one the wallet offers to receive at is
-    /// unused. `nil` when the task was cancelled.
-    @MainActor
-    static func readUntilComplete(
-        stored: Set<Data>,
-        attempts: Int = 20,
-        interval: Duration = .milliseconds(500),
-        read: () throws -> [(hash: Data, bech32m: String, isUsed: Bool)]
-    ) async -> PostQuantumAddressList? {
-        for _ in 0..<attempts {
-            do {
-                let found = try read()
-                if stored.isSubset(of: found.map(\.hash)) {
-                    return .read((found.filter { !$0.isUsed } + found.filter(\.isUsed)).map(\.bech32m))
-                }
-            } catch {
-                return .failed(error.localizedDescription)
-            }
-            do {
-                try await Task.sleep(for: interval)
-            } catch {
-                return nil
-            }
+    /// The post-quantum addresses to watch, from the wallet's `stored` rows, written out by
+    /// `write` (the hashes in, the addresses out). Every stored one is watched, as the wallet's
+    /// own event stream does: also one derived a moment ago, which is stored before the wallet
+    /// lists it, and the few the wallet stores only to notice when they are paid, which it does
+    /// not list (`p2pqkhAddressForms(hashes:)`). Unused ones come first: the one the wallet
+    /// offers to receive at is unused. `fetchError`: why the rows could not be read, which
+    /// leaves `stored` empty or old.
+    static func toWatch(
+        stored: [PersistentPlatformP2pqkhAddress],
+        fetchError: (any Error)? = nil,
+        write: ([Data]) throws -> [String]
+    ) -> PostQuantumAddressList {
+        if let fetchError { return .failed(fetchError.localizedDescription) }
+        let ordered = stored.filter { !$0.isUsed } + stored.filter(\.isUsed)
+        do {
+            return .read(try write(ordered.map(\.addressHash)))
+        } catch {
+            return .failed(error.localizedDescription)
         }
-        return .failed("the wallet does not list every address that is stored for it")
     }
 
     /// What a person must know about the listed addresses before relying on the events.

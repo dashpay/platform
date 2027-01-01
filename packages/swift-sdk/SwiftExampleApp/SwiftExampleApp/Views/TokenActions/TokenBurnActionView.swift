@@ -280,7 +280,7 @@ struct TokenBurnActionView: View {
     /// Best-effort — any failure is logged and swallowed; the periodic
     /// sync is the backstop.
     ///
-    /// `@MainActor`-isolated: writes the main-context `modelContext` via
+    /// `@MainActor`-isolated: writes the main context of the token's store via
     /// the SDK's `@MainActor` persist helper. No network round-trip.
     @MainActor
     private func persistBalanceAfterBurn(
@@ -296,7 +296,7 @@ struct TokenBurnActionView: View {
                 tokenPosition: tokenPosition,
                 tokenRelationshipKey: tokenRelationshipKey,
                 balances: balances,
-                in: modelContext
+                in: token.ownContext(or: modelContext)
             )
         } catch {
             print("⚠️ Post-burn balance persist failed: \(error)")

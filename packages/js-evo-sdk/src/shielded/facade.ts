@@ -24,7 +24,7 @@ export class ShieldedFacade {
     return w.getShieldedPoolState();
   }
 
-  async poolStateWithProof(): Promise<wasm.ProofMetadataResponseTyped<bigint | null>> {
+  async poolStateWithProof(): Promise<wasm.ProofMetadataResponseTyped<bigint | undefined>> {
     const w = await this.sdk.getWasmSdkConnected();
     return w.getShieldedPoolStateWithProofInfo();
   }
@@ -73,7 +73,7 @@ export class ShieldedFacade {
     return w.getMostRecentShieldedAnchor();
   }
 
-  async mostRecentAnchorWithProof(): Promise<wasm.ProofMetadataResponseTyped<Uint8Array | null>> {
+  async mostRecentAnchorWithProof(): Promise<wasm.ProofMetadataResponseTyped<Uint8Array | undefined>> {
     const w = await this.sdk.getWasmSdkConnected();
     return w.getMostRecentShieldedAnchorWithProofInfo();
   }

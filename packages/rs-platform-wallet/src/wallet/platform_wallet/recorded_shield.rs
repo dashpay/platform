@@ -27,10 +27,23 @@ pub(super) struct ShieldRows {
     /// The shielded account they are of, as the record names it. A record an earlier build wrote
     /// names none: a row is then looked for in every bound account that sees an output.
     pub(super) account: Option<u32>,
-    /// The Orchard actions the shield carries, from the stored bytes of its latest attempt. That is
-    /// its only one: a shield takes no further attempt. With none, nothing tells which rows they
-    /// are.
+    /// The Orchard actions of each bundle the shield was signed with, from the stored bytes. Only a
+    /// shield paid by an asset lock can have more than one: the others take no further attempt.
+    /// With none, nothing tells which rows they are, or there are none.
     pub(super) attempts: Vec<Vec<SerializedAction>>,
+}
+
+/// Which bundle of a shield Platform shows executed, of those it was signed with. At most one can:
+/// they spend the same thing.
+pub(super) enum ExecutedBundle {
+    /// The one at `index`, by `height`.
+    At { index: usize, height: u64 },
+    /// None of them: Platform had recorded the nullifiers of none.
+    None,
+    /// The node that answered is behind the height asked for, so its answer tells nothing.
+    ReadBehind,
+    /// Nothing tells.
+    Unknown,
 }
 
 impl PlatformWallet {
@@ -98,6 +111,42 @@ impl PlatformWallet {
         } else {
             Attribution::Unknown
         })
+    }
+
+    /// Which of `bundles` the nullifiers Platform recorded by `consumed_by_height` or later show
+    /// executed ([`Self::attribute_by_nullifiers`]). That none did is for the caller to believe
+    /// only where Platform records them.
+    pub(super) async fn executed_bundle(
+        &self,
+        bundles: &[Vec<SerializedAction>],
+        consumed_by_height: u64,
+    ) -> WalletResult<ExecutedBundle> {
+        let mut told = if bundles.is_empty() {
+            ExecutedBundle::Unknown
+        } else {
+            ExecutedBundle::None
+        };
+        for (index, actions) in bundles.iter().enumerate() {
+            match self
+                .attribute_by_nullifiers(actions, consumed_by_height)
+                .await?
+            {
+                Attribution::Landed { height } => {
+                    return Ok(ExecutedBundle::At { index, height });
+                }
+                Attribution::NotLanded => {}
+                Attribution::ReadBehind => told = ExecutedBundle::ReadBehind,
+                Attribution::Unknown
+                | Attribution::InputConsumed { .. }
+                | Attribution::FailedPaid { .. }
+                | Attribution::AttemptFailedPaid { .. } => {
+                    if !matches!(told, ExecutedBundle::ReadBehind) {
+                        told = ExecutedBundle::Unknown;
+                    }
+                }
+            }
+        }
+        Ok(told)
     }
 
     /// Give the activity rows of a recorded shield what `outcome` came to, once `applied` holds
@@ -175,7 +224,7 @@ impl PlatformWallet {
     }
 
     /// Give every one of `rows` the status `status`, durably.
-    async fn settle_shield_rows(
+    pub(super) async fn settle_shield_rows(
         &self,
         rows: &ShieldRows,
         status: ShieldedActivityStatus,

@@ -1,7 +1,7 @@
 //! JNI bridge for the wallet's own post-quantum (P2PQKH) Platform addresses,
 //! over the `platform_address_wallet_*p2pqkh*` entry points and the
 //! `*_with_mnemonic_resolver` spends of `platform-wallet-ffi`: the list, the
-//! balance, the addresses awaiting storage, the receive address, how many to
+//! forms of an address, the balance, the addresses awaiting storage, the receive address, how many to
 //! derive, the derive, the refresh, the transfer, the withdrawals and their
 //! preflights. The search for the wallet's addresses
 //! (`platform_wallet_manager_discover_p2pqkh_addresses`) takes the manager's
@@ -229,6 +229,25 @@ fn key_type_byte(env: &mut JNIEnv, key_type: jint) -> Option<u8> {
     }
 }
 
+/// The 32-byte hashes `hashes` holds end to end, refusing an array of
+/// another length.
+fn hashes_end_to_end(env: &mut JNIEnv, hashes: &JByteArray) -> Option<Vec<[u8; 32]>> {
+    let bytes = match env.convert_byte_array(hashes) {
+        Ok(bytes) => bytes,
+        Err(_) => {
+            let _ = env.exception_clear();
+            throw_sdk_exception(env, 1, "hashes was null/invalid");
+            return None;
+        }
+    };
+    let (rows, rest) = bytes.as_chunks::<32>();
+    if !rest.is_empty() {
+        throw_sdk_exception(env, 1, "hashes must be 32-byte hashes end to end");
+        return None;
+    }
+    Some(rows.to_vec())
+}
+
 /// The JSON of `value` as a Java string; `null` with an exception thrown
 /// for a failure.
 fn json_or_throw<T: Serialize>(env: &mut JNIEnv, value: Result<T, Failure>) -> jstring {
@@ -305,6 +324,31 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_P2pqkhNative_addresse
                 })
             };
             json_or_throw(env, rows)
+        })
+    })
+}
+
+/// `P2pqkhNative.addressForms(walletHandle, hashes): String`: a JSON array of
+/// the addresses whose 32-byte hashes `hashes` holds end to end, in that
+/// order, written out on the wallet's network. It says nothing about whether
+/// the wallet holds them. No network call and no mnemonic.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_P2pqkhNative_addressForms(
+    mut env: JNIEnv,
+    _class: JClass,
+    wallet_handle: jlong,
+    hashes: JByteArray,
+) -> jstring {
+    guard(&mut env, ptr::null_mut(), |env| {
+        let Some(hashes) = hashes_end_to_end(env, &hashes) else {
+            return ptr::null_mut();
+        };
+        with_address_wallet(env, wallet_handle, ptr::null_mut(), |env, handle| {
+            let addresses = hashes
+                .iter()
+                .map(|hash| unsafe { address_forms(handle, hash) })
+                .collect::<Result<Vec<_>, _>>();
+            json_or_throw(env, addresses)
         })
     })
 }
@@ -601,20 +645,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_P2pqkhNative_refresh(
     hashes: JByteArray,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
-        let bytes = match env.convert_byte_array(&hashes) {
-            Ok(bytes) => bytes,
-            Err(_) => {
-                let _ = env.exception_clear();
-                throw_sdk_exception(env, 1, "hashes was null/invalid");
-                return ptr::null_mut();
-            }
-        };
-        let (rows, rest) = bytes.as_chunks::<32>();
-        if !rest.is_empty() {
-            throw_sdk_exception(env, 1, "hashes must be 32-byte hashes end to end");
+        let Some(hashes) = hashes_end_to_end(env, &hashes) else {
             return ptr::null_mut();
-        }
-        let hashes: Vec<[u8; 32]> = rows.to_vec();
+        };
         with_address_wallet(env, wallet_handle, ptr::null_mut(), |env, handle| {
             let recorded = unsafe {
                 records(handle, |entries, count| {

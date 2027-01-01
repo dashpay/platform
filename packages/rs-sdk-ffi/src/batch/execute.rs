@@ -164,10 +164,11 @@ unsafe fn write_error_json(out_error_json: *mut *mut c_char, json: Option<serde_
 /// the outcome's, verified, in the shape of the outcome's final state. On
 /// failure an error, and in `out_error_json` the typed refusal (`insufficient_balance`,
 /// `refused`, `missing_detail`, `execution_not_proved`) or null, and the signed batch
-/// (`{"intent_id", "attempts": [{"id", "form", "transaction", "witness"}], "state"}`) or null. A non-null `intent`
-/// whose state is `unresolved` means the batch was signed and may still execute, after a
-/// timeout or a lost connection as much as after a refusal: its nonces stay reserved, and
-/// the items must not be signed again, together or one by one.
+/// (`{"intent_id", "attempts": [{"id", "form", "transaction", "witness"}], "state",
+/// "may_still_execute", "never_sent"}`) or null. While `may_still_execute` is true the batch
+/// was signed and may still execute, after a timeout or a lost connection as much as after a
+/// refusal: its nonces stay reserved, and the items must not be signed again, together or one
+/// by one. `never_sent` is always false here: only a wallet establishes it.
 ///
 /// # Safety
 /// - `sdk_handle`, `identity_public_key_handle` and `signer_handle` must be valid handles.

@@ -8,6 +8,7 @@ import org.dashfoundation.dashsdk.batch.BatchIntent
 import org.dashfoundation.dashsdk.batch.BatchItem
 import org.dashfoundation.dashsdk.batch.BatchItemKind
 import org.dashfoundation.dashsdk.batch.BatchItemResult
+import org.dashfoundation.dashsdk.batch.BatchOutcome
 import org.dashfoundation.dashsdk.batch.BatchResponseMetadata
 import org.dashfoundation.dashsdk.batch.BatchResult
 import org.dashfoundation.dashsdk.batch.EmergencyAction
@@ -223,16 +224,15 @@ internal object BatchMarshal {
     )
 
     /**
-     * `BatchIntent` of `src/types.ts`. `neverSent` is `null`: the Kotlin SDK's
-     * record has no such field. `wallet` is the wallet's record when the SDK
-     * read all of its fields, `null` otherwise.
+     * `BatchIntent` of `src/types.ts`. `wallet` is the wallet's record when the
+     * SDK read all of its fields, `null` otherwise.
      */
     fun intent(intent: BatchIntent): Map<String, Any?> = mapOf(
         "intentId" to intent.intentId,
         "attempts" to intent.attempts.map { mapOf("id" to it.id, "form" to it.form) },
         "state" to state(intent.state),
         "mayStillExecute" to intent.mayStillExecute,
-        "neverSent" to null,
+        "neverSent" to intent.neverSent,
         "wallet" to walletRecord(intent),
     )
 
@@ -284,6 +284,22 @@ internal object BatchMarshal {
         "intent" to result.intent?.let(::intent),
         "stateBeforeBlock" to stateBeforeBlock(result.stateBeforeBlock),
     )
+
+    /**
+     * `BatchOutcome` of `src/tokens.ts`: the result of a batch that went through, or why the call
+     * handed out none, with the wallet writes' two reasons.
+     *
+     * The batch was sent, so a failure to convert its result (an id in it that is not base58 text)
+     * gives `unreadable`, as for a wallet write's evidence ([evidenceOrUnreadable]), and never
+     * rejects it.
+     */
+    fun outcome(outcome: BatchOutcome): Map<String, Any?> = when (outcome) {
+        is BatchOutcome.Available -> evidenceOrUnreadable {
+            mapOf("kind" to "available", "result" to result(outcome.result))
+        }
+        WalletWriteEvidenceResult.NotWritten -> mapOf("kind" to "notWritten")
+        is WalletWriteEvidenceResult.Unreadable -> unreadable(outcome.reason)
+    }
 
     /** `BatchStateBeforeBlock` of `src/tokens.ts`. */
     private fun stateBeforeBlock(before: StateBeforeBlockVerification): Map<String, Any?> = when (before) {
@@ -385,7 +401,8 @@ internal object BatchMarshal {
     }
 
     /**
-     * What [convert] gives, or `unreadable` with why it failed. The write the evidence belongs to
+     * What [convert] gives, or `unreadable` with why it failed: a write's evidence, or a batch's
+     * result ([outcome]), which follows the same rule. The write the evidence belongs to
      * succeeded, so a failure to convert its evidence never fails it: without this, the
      * [BridgeException] of an id that is not base58 text (or any other failure) would reject the
      * promise of a paid write with no payment class, which reads as a refusal before anything
@@ -404,7 +421,7 @@ internal object BatchMarshal {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
-            unreadable("the module could not convert the evidence the SDK read: $e")
+            unreadable("the module could not convert what the SDK read: $e")
         }
 
     private fun unreadable(reason: String): Map<String, Any?> = mapOf("kind" to "unreadable", "reason" to reason)

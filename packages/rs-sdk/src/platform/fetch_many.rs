@@ -6,10 +6,11 @@
 //! - `[FetchMany]`: An async trait that fetches multiple items of a specific type from Platform.
 
 use super::fetch::{check_before_sending, ensure_asks_for_proof};
+use super::system_data_contract::UnreadAnswer;
 use super::{FetchUnproved, LimitQuery};
 use crate::platform::documents::document_query::DocumentQuery;
 use crate::sdk::ProofResponseMetadata;
-use crate::{error::Error, mock::MockResponse, platform::query::Query, sync::retry, Sdk};
+use crate::{error::Error, mock::MockResponse, platform::query::Query, Sdk};
 use dapi_grpc::platform::v0::get_contested_resource_identity_votes_request::Version as IdentityVotesRequestVersion;
 use dapi_grpc::platform::v0::get_vote_polls_by_end_date_request::Version as VotePollsRequestVersion;
 use dapi_grpc::platform::v0::{
@@ -47,7 +48,7 @@ use drive_proof_verifier::types::{
 use drive_proof_verifier::{types::Documents, FromProof};
 use rs_dapi_client::{
     transport::TransportRequest, DapiRequest, ExecutionError, ExecutionResponse, InnerInto,
-    IntoInner, RequestSettings,
+    RequestSettings,
 };
 
 /// Fetch multiple objects from Platform.
@@ -257,16 +258,22 @@ where
         let rich = &owned_rich;
         let wire = &owned_wire;
 
+        let unread = &UnreadAnswer::new();
         let fut = |settings: RequestSettings| async move {
-            let ExecutionResponse {
-                address,
-                retries,
-                inner: response,
-            } = wire
-                .clone()
-                .execute(sdk, settings)
-                .await
-                .map_err(|e| e.inner_into())?;
+            let ask = async {
+                wire.clone()
+                    .execute(sdk, settings)
+                    .await
+                    .map_err(|error| error.inner_into())
+            };
+            let (
+                ExecutionResponse {
+                    address,
+                    retries,
+                    inner: response,
+                },
+                arrival,
+            ) = unread.take_or_ask(sdk, ask).await?;
 
             let object_type = std::any::type_name::<Self>().to_string();
             tracing::trace!(
@@ -280,10 +287,14 @@ where
 
             sdk.parse_proof_with_metadata_and_proof::<<Self as FetchMany<K, O>>::Query, O>(
                 rich.clone(),
-                response,
+                response.clone(),
                 wire.method_name(),
+                arrival,
             )
             .await
+            .inspect_err(|error| {
+                unread.keep_if_unread(error, &address, retries, &response, arrival)
+            })
             .and_then(|parsed| {
                 sdk.ensure_answer_serves(required_protocol_version, &parsed.1)?;
                 Ok(parsed)
@@ -305,9 +316,10 @@ where
             .dapi_client_settings
             .override_by(request_settings.unwrap_or_default());
 
-        retry(sdk.address_list(), retry_settings, fut)
+        // An answer verified with a data contract the context provider does not hold is verified
+        // once the provider was given the contract.
+        sdk.retry_with_data_contracts_held(request_settings, retry_settings, fut)
             .await
-            .into_inner()
     }
 
     /// Fetch multiple objects from Platform by their identifiers.

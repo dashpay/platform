@@ -2,13 +2,20 @@ import Foundation
 import SwiftData
 import SwiftDashSDK
 
-/// Throwaway in-memory representation of a fetched contract used by
-/// the search-result preview path. Carries everything the preview UI
-/// renders; saving the contract fetches it again
-/// (`SDK.saveDataContract`).
+/// A contract opened from a search result and not saved on this device.
+/// Saving it fetches it again (`SDK.saveDataContract`).
 ///
-/// Intentionally not a SwiftData model — closing the preview drops it,
-/// which is the whole point of the "view without saving" flow.
+/// `contract` and its tokens and document types live in a throwaway store
+/// (`ContractDownloader.previewStore(sdkGeneration:)`). Every screen below the
+/// preview follows one rule about the two stores:
+///
+/// - The environment is the app's store, as on every other screen: `@Query`
+///   and `modelContext` find the wallets, identities and keys.
+/// - The previewed rows are handed on to be read. What a screen changes about
+///   the contract (a token's pause flag or balances, a new configuration) goes
+///   to the store the row is in: `PersistentModel.ownContext(or:)`.
+/// - No row of one store is linked to a row of the other or used in the
+///   other's context. What crosses over is an id.
 public struct ContractPreviewState: Identifiable {
     /// `Identifiable` conformance for `.sheet(item:)`. The base58 id
     /// is unique per contract.
@@ -16,13 +23,8 @@ public struct ContractPreviewState: Identifiable {
     /// Base58 form of the contract id, retained so the parent view
     /// can dedupe / look up the corresponding saved row.
     public let contractIdBase58: String
-    /// The parsed contract row, owned by `container`. Hand this to
-    /// `DataContractDetailsView` as its `contract` argument.
+    /// The parsed contract row, in the throwaway store.
     public let contract: PersistentDataContract
-    /// In-memory container backing `contract`. The caller MUST keep
-    /// this alive for the lifetime of the preview sheet — dropping it
-    /// invalidates the row.
-    public let container: ModelContainer
     /// `AppState.sdkGeneration` of the SDK the contract was fetched
     /// through. The moderation hub opened from the preview is scoped
     /// to it, so after an SDK rebuild the hub asks the user to reopen
@@ -31,22 +33,50 @@ public struct ContractPreviewState: Identifiable {
     public let sdkGeneration: Int
 }
 
+extension PersistentModel {
+    /// Whether this row is in the store `context` works on. False for a row of
+    /// a contract preview when `context` is the app's.
+    func isStored(in context: ModelContext) -> Bool {
+        modelContext?.container === context.container
+    }
+
+    /// The context to change this row, or what belongs to it, in. `appContext`
+    /// stands in for a row that was deleted meanwhile.
+    func ownContext(or appContext: ModelContext) -> ModelContext {
+        modelContext ?? appContext
+    }
+}
+
 /// The app's own uses of the SDK's contract store: a preview that never
 /// reaches the on-disk store, and what a token configuration update did.
 /// Fetching a contract and saving it is `SDK.saveDataContract`.
 @MainActor
 public enum ContractDownloader {
-    /// Fetch the data contract `contractId` (base58) for preview and store it
-    /// in a brand-new in-memory `ModelContainer`. The caller is expected to
-    /// present `DataContractDetailsView` against the returned row so the
-    /// entire detail UI (tokens, document types + indexes, groups) is reused
-    /// as-is for previews, under the name the saved row would get.
+    private static var previewStores: [Int: ModelContainer] = [:]
+
+    /// The in-memory store that holds the contracts previewed through the
+    /// connection `sdkGeneration` (``AppState/sdkGeneration``).
     ///
-    /// The in-memory container is returned alongside the row so the
-    /// caller can keep it alive for the lifetime of the preview
-    /// sheet — when the caller drops `ContractPreviewState`, the
-    /// container deallocates and every preview-only row goes with
-    /// it. No on-disk state is touched, and the contract is not put in the
+    /// It is kept until the app ends. SwiftData ends the app when a row is
+    /// read after its container is gone, and a request a screen started may
+    /// still come back to its token after the preview was closed.
+    /// One per connection, because a store keeps one row per contract id, and
+    /// another network can have another contract, or an older version, under
+    /// the same id.
+    static func previewStore(sdkGeneration: Int) throws -> ModelContainer {
+        if let store = previewStores[sdkGeneration] { return store }
+        let store = try DashModelContainer.createInMemory()
+        previewStores[sdkGeneration] = store
+        return store
+    }
+
+    /// Fetch the data contract `contractId` (base58) for preview into the
+    /// throwaway store. The caller is expected to present
+    /// `DataContractDetailsView` with the returned row so the entire detail UI
+    /// (tokens, document types + indexes, groups) is reused as-is for
+    /// previews, under the name the saved row would get.
+    ///
+    /// No on-disk state is touched, and the contract is not put in the
     /// SDK's context, so a previewed-but-not-saved contract never leaks into
     /// transition validation.
     /// `sdkGeneration` is `AppState.sdkGeneration` of `sdk`, kept on the
@@ -60,18 +90,42 @@ public enum ContractDownloader {
             throw SDKError.invalidParameter("The contract id is not base58")
         }
         let fetched = try await sdk.dataContractGetWithSerialization(id: contractId)
-        let container = try DashModelContainer.createInMemory()
         let saved = try DataContractStore.save(
             fetched,
             contractId: contractIdData,
             network: sdk.network,
-            in: container.mainContext
+            in: previewStore(sdkGeneration: sdkGeneration).mainContext
         )
         return ContractPreviewState(
             contractIdBase58: contractId,
             contract: saved.contract,
-            container: container,
             sdkGeneration: sdkGeneration
+        )
+    }
+
+    /// Store the version `preview` shows over `saved`, the copy just saved from
+    /// it, when that is older: the node may not have an update made from the
+    /// preview yet, or the update was confirmed while the save was fetching.
+    /// `register` puts a contract in the SDK's context
+    /// (`SDK.loadKnownContracts`), which got the older version from the save.
+    static func bringUpToDate(
+        _ saved: PersistentDataContract,
+        with preview: PersistentDataContract,
+        in modelContext: ModelContext,
+        register: (_ contractIdBase58: String, _ serialization: Data) throws -> Void
+    ) throws {
+        guard (preview.version ?? 0) > (saved.version ?? 0) else { return }
+        if let serialization = preview.binarySerialization {
+            try register(preview.idBase58, serialization)
+        }
+        _ = try DataContractStore.save(
+            DataContractWithSerialization(
+                json: String(decoding: preview.serializedContract, as: UTF8.self),
+                binarySerialization: preview.binarySerialization
+            ),
+            contractId: preview.id,
+            network: preview.network,
+            in: modelContext
         )
     }
 
@@ -87,6 +141,9 @@ public enum ContractDownloader {
     /// the app's SDK and registered the contract with its context provider
     /// before returning it.
     ///
+    /// It is stored where `token`, the updated one, is: an update made from a
+    /// preview does not save the contract on the device. When the user saved
+    /// it meanwhile, the saved copy in `appContext` is updated too.
     /// - Returns: nil when the stored contract is current, otherwise why it
     ///   still has the old configuration (the update itself is confirmed
     ///   either way).
@@ -94,7 +151,8 @@ public enum ContractDownloader {
         _ outcome: TokenConfigUpdateOutcome,
         contractId: Data,
         network: Network,
-        modelContext: ModelContext
+        token: PersistentToken,
+        appContext: ModelContext
     ) -> String? {
         switch outcome {
         case .pending:
@@ -103,15 +161,24 @@ public enum ContractDownloader {
             return reason
         case .applied(let contractJSON, let serialization):
             do {
-                _ = try DataContractStore.save(
-                    DataContractWithSerialization(
-                        json: String(decoding: contractJSON, as: UTF8.self),
-                        binarySerialization: serialization
-                    ),
-                    contractId: contractId,
-                    network: network,
-                    in: modelContext
+                let updated = DataContractWithSerialization(
+                    json: String(decoding: contractJSON, as: UTF8.self),
+                    binarySerialization: serialization
                 )
+                var contexts = [token.ownContext(or: appContext)]
+                if !token.isStored(in: appContext) {
+                    let networkRaw = network.rawValue
+                    let saved = try appContext.fetchCount(
+                        FetchDescriptor<PersistentDataContract>(
+                            predicate: #Predicate { $0.id == contractId && $0.networkRaw == networkRaw }
+                        )
+                    )
+                    if saved > 0 { contexts.append(appContext) }
+                }
+                for context in contexts {
+                    _ = try DataContractStore.save(
+                        updated, contractId: contractId, network: network, in: context)
+                }
                 return nil
             } catch {
                 return error.localizedDescription

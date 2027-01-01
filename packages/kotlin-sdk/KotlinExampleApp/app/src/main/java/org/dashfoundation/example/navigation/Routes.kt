@@ -163,6 +163,9 @@ import kotlinx.serialization.Serializable
 /** Top up an identity from a new Core asset lock (ID-05). */
 @Serializable data class TopUpIdentityFromCore(val identityIdHex: String)
 
+/** Top up an identity no wallet here manages, from Core or from Platform addresses. */
+@Serializable object TopUpExternalIdentity
+
 /** Transfer credits identity → identity (← `TransferCreditsView.swift`). */
 @Serializable data class TransferCredits(val identityIdHex: String)
 
@@ -405,6 +408,8 @@ import kotlinx.serialization.Serializable
     val contractIdHex: String,
     val typeName: String,
     val documentId: String = "",
+    /** The document as the search returned it: an index-only type is deleted by its values. */
+    val documentJson: String = "",
 )
 
 /**
@@ -610,6 +615,9 @@ import kotlinx.serialization.Serializable
 
 /** Query test-runner + environment snapshot (← `DiagnosticsView.swift`). */
 @Serializable object Diagnostics
+
+/** Review, sign and submit a state transition an app built (ID-44). */
+@Serializable object AppTransition
 
 /** Live wallet-manager memory state (← `WalletMemoryExplorerView.swift`). */
 @Serializable object WalletMemoryExplorer

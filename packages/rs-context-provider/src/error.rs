@@ -1,3 +1,5 @@
+use dpp::prelude::Identifier;
+
 /// Errors returned by the context provider
 #[derive(Debug, thiserror::Error)]
 pub enum ContextProviderError {
@@ -16,6 +18,26 @@ pub enum ContextProviderError {
     /// Data contract is invalid or not found, or some error occurred during data contract retrieval
     #[error("cannot get data contract: {0}")]
     DataContractFailure(String),
+
+    /// The provider holds no copy of data contracts an answer is verified with, so this client
+    /// cannot tell whether the answer is right.
+    ///
+    /// Every node's answer fails alike, so no node is at fault and asking another one cannot
+    /// help: the contracts have to be fetched and registered with the provider
+    /// ([`ContextProvider::register_data_contract`](crate::ContextProvider::register_data_contract)).
+    ///
+    /// The proof verifier raises it only for a contract the request names, or, for one the
+    /// answer names, after the answer's proof and signature verified: otherwise a node could
+    /// name a contract that does not exist and have its bad answer taken for the client's gap.
+    #[error(
+        "the context provider holds no copy of the data contracts the answer is verified with, \
+         fetch them first: {}",
+        .contract_ids.iter().map(|id| format!("{id}")).collect::<Vec<_>>().join(", ")
+    )]
+    DataContractsNotHeld {
+        /// The contracts to fetch, each once.
+        contract_ids: Vec<Identifier>,
+    },
 
     /// Token configuration is invalid or not found, or some error occurred during token configuration retrieval
     #[error("cannot get token configuration: {0}")]

@@ -217,6 +217,13 @@ impl<'a> BatchIntent<'a> {
         self.resolution.is_some()
     }
 
+    /// Whether an attempt may still be included, so that the items must not be signed again,
+    /// together or one by one. Only a proof ends it. `false` does not say that nothing
+    /// executed: read [`Self::resolution`].
+    pub fn may_still_execute(&self) -> bool {
+        !self.is_resolved()
+    }
+
     fn fallback_needs_persistence(&self) -> bool {
         self.fallback_signed && !self.fallback_persisted
     }

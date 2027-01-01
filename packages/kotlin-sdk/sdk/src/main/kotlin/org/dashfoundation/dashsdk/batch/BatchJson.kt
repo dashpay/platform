@@ -169,9 +169,15 @@ internal object BatchJson {
         else -> AbsentWait.Other(id.first, this)
     }
 
-    // Even with no intent, BatchException.underlying.delivery == MAYBE_SENT
-    // or any non-BatchException failure during or after submission means the
-    // batch may have been signed and sent. Do not re-sign until resolved.
+    /**
+     * The error of a failed call, from its envelope. A signed batch brings
+     * Rust's own answers on whether it may still execute and was ever sent; an
+     * envelope whose record lacks them is unreadable.
+     *
+     * Even with no intent, `BatchException.mayStillExecute` or any
+     * non-`BatchException` failure during or after submission means the batch
+     * may have been signed and sent. Do not re-sign until resolved.
+     */
     fun failure(text: String?, message: String): BatchError {
         if (text == null) return BatchError.SdkError(message)
         return try {
@@ -235,6 +241,8 @@ internal object BatchJson {
             heldNonces = optional("held_nonces"),
             consumedNonces = optional("consumed_nonces"),
             notesSpentElsewhere = optional("notes_spent_elsewhere"),
+            mayStillExecute = field("may_still_execute"),
+            neverSent = field("never_sent"),
         )
     }
 

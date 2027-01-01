@@ -18,6 +18,7 @@ mod identity_credit_transfer_to_addresses;
 mod identity_registration;
 pub(crate) mod identity_withdrawal;
 mod latest_contact_requests;
+mod lock_paid_attempts;
 #[cfg(feature = "shielded")]
 mod private_contact_requests_v2;
 #[cfg(feature = "shielded")]
@@ -36,6 +37,8 @@ mod resync;
 mod shield_from_addresses;
 #[cfg(feature = "shielded")]
 pub use shield_from_addresses::BegunAddressShield;
+#[cfg(feature = "shielded")]
+mod shield_from_asset_lock;
 #[cfg(feature = "shielded")]
 mod shield_from_identity;
 #[cfg(feature = "shielded")]

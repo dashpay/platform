@@ -7,7 +7,7 @@ mod transitions;
 pub use queries::*;
 pub use transitions::*;
 
-use crate::{DashSDKError, DashSDKErrorCode};
+use crate::{DashSDKError, DashSDKErrorCode, FFIError};
 use dash_sdk::dpp::platform_value::Value;
 
 /// Marks an index-value string as text whatever follows it. See
@@ -65,6 +65,38 @@ pub(crate) fn parse_index_values_json(json: &str) -> Result<Vec<Value>, String> 
     let strings: Vec<String> = serde_json::from_str(json)
         .map_err(|e| format!("Failed to parse index values JSON: {}", e))?;
     strings.into_iter().map(parse_index_value).collect()
+}
+
+/// Why a contest read gave no result.
+pub(crate) enum ContestReadError {
+    /// The read was not sent: an argument, or the runtime it runs on.
+    NotSent(String),
+    /// The SDK's own error. It reaches the host with the SDK's classification, so that a
+    /// missing contract is told from a failure of the network or of a proof.
+    Sdk(dash_sdk::Error),
+}
+
+impl From<String> for ContestReadError {
+    fn from(reason: String) -> Self {
+        Self::NotSent(reason)
+    }
+}
+
+impl From<dash_sdk::Error> for ContestReadError {
+    fn from(error: dash_sdk::Error) -> Self {
+        Self::Sdk(error)
+    }
+}
+
+impl From<ContestReadError> for DashSDKError {
+    fn from(error: ContestReadError) -> Self {
+        match error {
+            ContestReadError::NotSent(reason) => {
+                DashSDKError::new(DashSDKErrorCode::InternalError, reason)
+            }
+            ContestReadError::Sdk(error) => FFIError::SDKError(error).into(),
+        }
+    }
 }
 
 /// The Drive request limit for a contested-resource query's `count`: `None`
@@ -243,5 +275,161 @@ mod tests {
         assert!(parse_index_value("0xnothex".to_string()).is_err());
         // odd-length hex after the prefix is rejected too
         assert!(parse_index_value("0xabc".to_string()).is_err());
+    }
+}
+
+#[cfg(test)]
+mod missing_contract_tests {
+    use super::*;
+    use crate::sdk::SDKWrapper;
+    use crate::test_utils::test_utils::destroy_mock_sdk_handle;
+    use crate::types::{DashSDKResult, SDKHandle};
+    use dash_context_provider::{ContextProvider, ContextProviderError, MockContextProvider};
+    use dash_sdk::dpp::data_contract::TokenConfiguration;
+    use dash_sdk::dpp::prelude::CoreBlockHeight;
+    use dash_sdk::dpp::version::PlatformVersion;
+    use dash_sdk::platform::{DataContract, Identifier};
+    use std::ffi::{CStr, CString};
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    /// Serves the recorded quorum keys, and keeps no contract it is given.
+    struct KeepsNoContracts(MockContextProvider);
+
+    impl ContextProvider for KeepsNoContracts {
+        fn get_data_contract(
+            &self,
+            _: &Identifier,
+            _: &PlatformVersion,
+        ) -> Result<Option<Arc<DataContract>>, ContextProviderError> {
+            Ok(None)
+        }
+
+        fn get_token_configuration(
+            &self,
+            _: &Identifier,
+        ) -> Result<Option<TokenConfiguration>, ContextProviderError> {
+            Ok(None)
+        }
+
+        fn get_quorum_public_key(
+            &self,
+            quorum_type: u32,
+            quorum_hash: [u8; 32],
+            height: u32,
+        ) -> Result<[u8; 48], ContextProviderError> {
+            self.0
+                .get_quorum_public_key(quorum_type, quorum_hash, height)
+        }
+
+        fn get_platform_activation_height(&self) -> Result<CoreBlockHeight, ContextProviderError> {
+            Ok(1)
+        }
+    }
+
+    /// Run `read` on an SDK that answers from the recordings of `namespace` in the Rust SDK's
+    /// tests and holds no contract, and check the error that reaches the host.
+    fn assert_invalid_state(namespace: &str, read: impl FnOnce(*const SDKHandle) -> DashSDKResult) {
+        let recordings = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../rs-sdk/tests/vectors")
+            .join(namespace);
+        let mut keys = MockContextProvider::new();
+        keys.quorum_keys_dir(Some(recordings.clone()));
+        let mut wrapper = SDKWrapper::new_mock();
+        wrapper.sdk = dash_sdk::SdkBuilder::new_mock()
+            .with_dump_dir(&recordings)
+            .build()
+            .expect("a mock SDK");
+        wrapper
+            .sdk
+            .set_context_provider(KeepsNoContracts(keys))
+            .expect("the provider");
+        let handle = Box::into_raw(Box::new(wrapper)) as *mut SDKHandle;
+
+        let result = read(handle);
+
+        assert!(!result.error.is_null(), "{namespace}");
+        // SAFETY: the error was just returned by the export, and is freed once.
+        let (code, message) = unsafe {
+            let message = CStr::from_ptr((*result.error).message)
+                .to_string_lossy()
+                .into_owned();
+            let code = (*result.error).code;
+            crate::dash_sdk_error_free(result.error);
+            (code, message)
+        };
+        assert_eq!(
+            code,
+            DashSDKErrorCode::InvalidState,
+            "{namespace}: {message}"
+        );
+        assert!(
+            message.contains("GWRSAVFMjXx8HpQFaNJMqBV7MBgMK4br5UESsB4S31Ec"),
+            "{namespace}: {message}"
+        );
+        destroy_mock_sdk_handle(handle);
+    }
+
+    /// Each contest read tells the host by its code that the SDK lacks a contract, and names
+    /// the contract, instead of reporting an internal error.
+    #[test]
+    fn should_report_a_contract_the_sdk_does_not_hold_by_its_own_code() {
+        let text = |value: &str| CString::new(value).expect("no NUL");
+        let contract = text("GWRSAVFMjXx8HpQFaNJMqBV7MBgMK4br5UESsB4S31Ec");
+        let document_type = text("domain");
+        let index = text("parentNameAndLabel");
+        let name = text(r#"["dash","testname"]"#);
+        let parent = text(r#"["dash"]"#);
+        let contender = text("EJj9czNvpK3SwqC8uSLDnvUFbMzNsciYVTWjkFzU5WMT");
+        let voter = text("Sq12x3TSXy6VndaqiAZbPkd5kKQ5BWQ9HyT36RtwN1Q");
+
+        // SAFETY: every pointer is a live C string or null where the export allows it.
+        unsafe {
+            assert_invalid_state("contested_resource_vote_states_ok", |sdk| {
+                dash_sdk_contested_resource_get_vote_state(
+                    sdk,
+                    contract.as_ptr(),
+                    document_type.as_ptr(),
+                    index.as_ptr(),
+                    name.as_ptr(),
+                    2,
+                    true,
+                    0,
+                )
+            });
+            assert_invalid_state("test_contested_resources_ok", |sdk| {
+                dash_sdk_contested_resource_get_resources(
+                    sdk,
+                    contract.as_ptr(),
+                    document_type.as_ptr(),
+                    index.as_ptr(),
+                    parent.as_ptr(),
+                    std::ptr::null(),
+                    0,
+                    false,
+                )
+            });
+            assert_invalid_state("contested_resource_voters_for_existing_contestant", |sdk| {
+                dash_sdk_contested_resource_get_voters_for_identity(
+                    sdk,
+                    contract.as_ptr(),
+                    document_type.as_ptr(),
+                    index.as_ptr(),
+                    name.as_ptr(),
+                    contender.as_ptr(),
+                    0,
+                    true,
+                )
+            });
+            assert_invalid_state("contested_resource_identity_votes_ok", |sdk| {
+                dash_sdk_contested_resource_get_identity_votes(
+                    sdk,
+                    voter.as_ptr(),
+                    0,
+                    std::ptr::null(),
+                    true,
+                )
+            });
+        }
     }
 }

@@ -38,11 +38,22 @@ internal object PendingOperationText {
 
     fun kindLabel(kind: PendingOperationKind): String = when (kind) {
         is PendingOperationKind.IdentityTopUpFromAddresses ->
-            "Identity top-up from addresses → ${Base58.encode(kind.identityId).take(8)}…"
+            "Identity top-up from addresses → ${shortId(kind.identityId)}"
         is PendingOperationKind.IdentityCreditWithdrawal ->
-            "Identity credit withdrawal ← ${Base58.encode(kind.identityId).take(8)}…"
+            "Identity credit withdrawal ← ${shortId(kind.identityId)}"
+        is PendingOperationKind.IdentityCreditTransfer ->
+            "Identity credit transfer → ${shortId(kind.recipientId)} (from ${shortId(kind.identityId)})"
+        is PendingOperationKind.IdentityCreditTransferToAddresses ->
+            "Identity credit transfer to Platform address ← ${shortId(kind.identityId)}"
+        PendingOperationKind.PlatformAddressTransfer -> "Platform address transfer"
+        PendingOperationKind.PlatformAddressWithdrawal -> "Platform address withdrawal to Core"
+        PendingOperationKind.ShieldFromAddresses -> "Shield from Platform addresses"
+        is PendingOperationKind.ShieldFromIdentity ->
+            "Shield from identity ← ${shortId(kind.identityId)}"
         is PendingOperationKind.Unknown -> "Unknown operation (kind ${kind.tag})"
     }
+
+    private fun shortId(identityId: ByteArray): String = Base58.encode(identityId).take(8) + "…"
 
     fun statusLabel(operation: PendingOperation): String = when (val status = operation.status) {
         PendingOperationStatus.Recorded -> "Signing"

@@ -1272,6 +1272,8 @@ public final class DashSdkTokensImpl: NSObject, Sendable {
     // MARK: - Batch transactions
 
     /// `ManagedPlatformWallet.executeBatch(_:identityId:userFeeIncrease:signer:)`.
+    /// A batch that succeeded resolves with its result, or with the reason
+    /// its outcome could not be read (`DashSdkBatchMarshal.outcome(_:)`).
     /// A failure is the SDK's `BatchError`, whose signed batch and
     /// `mayStillExecute` the rejection carries (`DashSdkErrors`).
     @objc(executeBatch:walletId:args:resolve:reject:)
@@ -1287,16 +1289,16 @@ public final class DashSdkTokensImpl: NSObject, Sendable {
             let entry = try DashSdkCalls.entry(input.ids.manager)
             let wallet = try DashSdkCalls.wallet(entry, input.ids.wallet)
             // An omitted fee increase leaves the Swift SDK's own default.
-            let result: BatchResult
+            let outcome: Result<BatchResult, WaitEvidenceError>
             if let feeIncrease = input.feeIncrease {
-                result = try await wallet.executeBatch(
+                outcome = try await wallet.executeBatch(
                     input.items, identityId: input.identity, userFeeIncrease: feeIncrease,
                     signer: Self.signer(entry))
             } else {
-                result = try await wallet.executeBatch(
+                outcome = try await wallet.executeBatch(
                     input.items, identityId: input.identity, signer: Self.signer(entry))
             }
-            return DashSdkBatchMarshal.result(result)
+            return DashSdkBatchMarshal.outcome(outcome)
         }
     }
 

@@ -527,6 +527,9 @@ async fn should_release_no_nonce_on_an_unpaid_refusal_and_an_unused_nonce() {
         .submit_batch(&OWNER, two_mints(), &TestSigner, Default::default(), &store)
         .await
         .unwrap_err();
+    assert_eq!(error.payment_class(), (PaymentDelivery::MaybeSent, false));
+    assert!(error.may_still_execute());
+    assert!(!error.never_sent());
     let WalletBatchError::Batch {
         error: BatchError::Refused(refusal),
         intent: Some(intent),
@@ -628,6 +631,10 @@ async fn should_consume_only_the_first_nonce_of_a_proved_paid_refusal() {
         .submit_batch(&OWNER, two_mints(), &TestSigner, Default::default(), &store)
         .await
         .unwrap_err();
+    // It was sent for good, so its class stays; the proof is what ends the batch.
+    assert_eq!(error.payment_class(), (PaymentDelivery::MaybeSent, false));
+    assert!(!error.may_still_execute());
+    assert!(!error.never_sent());
     let WalletBatchError::Batch {
         error: BatchError::Refused(refusal),
         intent: Some(intent),
@@ -926,6 +933,42 @@ async fn should_refuse_fewer_than_two_items_before_anything_is_signed() {
             ),
             "{error:?}"
         );
+    }
+}
+
+#[tokio::test]
+async fn should_say_nothing_was_sent_when_the_balance_cannot_be_read() {
+    // No answer for the balance: the read before signing fails with an SDK error, which on
+    // its own reads as possibly sent.
+    let sdk = SdkBuilder::new_mock()
+        .with_version(batch_version())
+        .build()
+        .unwrap();
+    let wallet = wallet_on(&sdk).await;
+    let store = InMemoryPendingBatchStore::default();
+    let error = wallet
+        .identity()
+        .submit_batch(&OWNER, two_mints(), &TestSigner, Default::default(), &store)
+        .await
+        .unwrap_err();
+    let WalletBatchError::Wallet(source @ PlatformWalletError::Sdk(_)) = &error else {
+        panic!("{error:?}")
+    };
+    assert_eq!(source.payment_delivery(), PaymentDelivery::MaybeSent);
+    assert_eq!(error.payment_class(), (PaymentDelivery::NotSent, false));
+    assert!(error.signed_intent().is_none());
+    assert!(!error.never_sent(), "there is no signed batch to speak of");
+    assert!(!error.may_still_execute());
+}
+
+#[test]
+fn should_say_a_batch_may_still_execute_after_any_failed_recovery() {
+    for error in [
+        PendingBatchRecoveryError::StoreUnavailable,
+        PendingBatchRecoveryError::NotFound,
+        PendingBatchRecoveryError::Lookup(PlatformWalletError::PendingBatchStoreUnavailable),
+    ] {
+        assert!(error.may_still_execute(), "{error:?}");
     }
 }
 
@@ -1328,6 +1371,9 @@ async fn should_return_the_signed_batch_whose_record_could_not_be_kept() {
         .await
         .unwrap_err();
     // Signed, not kept, never sent: the caller still gets the batch and its nonces.
+    assert_eq!(error.payment_class(), (PaymentDelivery::NotSent, true));
+    assert!(error.never_sent());
+    assert!(!error.may_still_execute());
     let intent = signed_record(&error).expect("the signed batch is returned");
     assert_eq!(intent.intent_id, legacy.id());
     assert_eq!(intent.state, PendingBatchState::Unresolved);
@@ -1387,7 +1433,12 @@ async fn should_keep_the_fallback_before_it_is_sent() {
                 "a fallback that cannot be kept is not sent"
             );
             assert_eq!(sent, 0);
-            let Err(WalletBatchError::NotStored { intent, .. }) = submitted else {
+            let error = submitted.unwrap_err();
+            // The split attempt was sent before the fallback could not be kept.
+            assert_eq!(error.payment_class(), (PaymentDelivery::MaybeSent, false));
+            assert!(!error.never_sent());
+            assert!(error.may_still_execute());
+            let WalletBatchError::NotStored { intent, .. } = error else {
                 panic!("expected the fallback back as not kept");
             };
             assert_eq!(intent.attempts.len(), 2);

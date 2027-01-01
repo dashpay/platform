@@ -6,6 +6,7 @@ import { C, forward, I, M, W, written } from '../helpers/forwarding';
 import type { ForwardCase } from '../helpers/forwarding';
 import type { BatchIntent } from '../../src/types';
 import type {
+  BatchOutcome,
   BatchResult,
   ExecuteBatchArgs,
   GetTokenPreProgrammedDistributionsArgs,
@@ -248,7 +249,7 @@ const pendingIntent: BatchIntent = {
   attempts: [{ id: A, form: 'split' }],
   state: { type: 'unresolved' },
   mayStillExecute: true,
-  neverSent: null,
+  neverSent: false,
   wallet: {
     identityId: I,
     firstContract: C,
@@ -267,8 +268,9 @@ const includedIntent: BatchIntent = {
     receipt: { blockHeight: '18446744073709551615', code: 0, gasUsed: '-1' },
   },
   mayStillExecute: false,
-  neverSent: false,
 };
+
+const batchOutcome = (result: BatchResult): BatchOutcome => ({ kind: 'available', result });
 
 const batchResult: BatchResult = {
   items: [
@@ -628,14 +630,30 @@ export const cases: ForwardCase[] = [
   forward('getContractGroupInfo', [M, A], 'getContractGroupInfo', [M, A], null, 'Android, no such group'),
 
   // Batch transactions
-  forward('executeBatch', [M, W, batch], 'executeBatch', [M, W, batchAsSent], batchResult),
+  forward('executeBatch', [M, W, batch], 'executeBatch', [M, W, batchAsSent], batchOutcome(batchResult)),
   forward(
     'executeBatch',
     [M, W, { ...batch, userFeeIncrease: 2 }],
     'executeBatch',
     [M, W, { ...batchAsSent, userFeeIncrease: 2 }],
-    { ...batchResult, receipt: null, ownerBalance: null },
+    batchOutcome({ ...batchResult, receipt: null, ownerBalance: null }),
     'a fee increase, and an answer without a receipt',
+  ),
+  forward(
+    'executeBatch',
+    [M, W, batch],
+    'executeBatch',
+    [M, W, batchAsSent],
+    { kind: 'notWritten' } satisfies BatchOutcome,
+    'a batch that went through with no outcome written',
+  ),
+  forward(
+    'executeBatch',
+    [M, W, batch],
+    'executeBatch',
+    [M, W, batchAsSent],
+    { kind: 'unreadable', reason: '$.result.items: missing' } satisfies BatchOutcome,
+    'a batch that went through with an outcome that does not read',
   ),
   forward('listPendingBatches', [M, W, I], 'listPendingBatches', [M, W, I], [pendingIntent]),
   forward('listPendingBatches', [M, W, I], 'listPendingBatches', [M, W, I], [], 'nothing pending'),

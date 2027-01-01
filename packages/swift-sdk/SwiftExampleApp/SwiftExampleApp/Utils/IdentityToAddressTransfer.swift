@@ -111,10 +111,17 @@ final class IdentityPaymentSlots: ObservableObject {
 
     @Published private var running: Set<Data> = []
     @Published private var failures: [Data: PaymentFailure] = [:]
+    /// The Core transaction of a failed payment, where it has one.
+    private var transactions: [Data: Data] = [:]
 
     func isRunning(_ identityId: Data) -> Bool { running.contains(identityId) }
 
     func failure(of identityId: Data) -> PaymentFailure? { failures[identityId] }
+
+    /// The transaction to look for while the payment holds its slot.
+    func heldTransaction(of identityId: Data) -> Data? {
+        failures[identityId]?.holdsSlot == true ? transactions[identityId] : nil
+    }
 
     /// Whether a new payment may start: none runs, and none that may have
     /// gone through waits to be checked.
@@ -136,8 +143,9 @@ final class IdentityPaymentSlots: ObservableObject {
     }
 
     /// End the payment with `error`, and keep it when it is an SDK error.
-    func fail(_ identityId: Data, error: Error) {
+    func fail(_ identityId: Data, error: Error, transaction: Data? = nil) {
         running.remove(identityId)
+        transactions[identityId] = transaction
         failures[identityId] = PaymentFailure.ofPayment(error)
     }
 

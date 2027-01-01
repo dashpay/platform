@@ -31,8 +31,14 @@ class BatchTest {
          "state":{"type":"unresolved","tag":0},"identity_id":"owner","first_contract":"contract",
          "nonces":[{"contract_id":"contract","first":4,"last":5}],
          "held_nonces":[{"contract_id":"contract","first":4,"last":5}],
-         "consumed_nonces":[],"notes_spent_elsewhere":["cc"]}
+         "consumed_nonces":[],"notes_spent_elsewhere":["cc"],
+         "may_still_execute":true,"never_sent":false}
     """.trimIndent()
+
+    /** A record with Rust's two answers as given, whatever its state. */
+    private fun answering(record: String, mayStillExecute: Boolean, neverSent: Boolean = false) = record
+        .replace("\"may_still_execute\":true", "\"may_still_execute\":$mayStillExecute")
+        .replace("\"never_sent\":false", "\"never_sent\":$neverSent")
 
     @Test
     fun shouldOmitSignedBytesFromDiagnostics() {
@@ -282,6 +288,51 @@ class BatchTest {
         assertThrows(NoSuchElementException::class.java) { BatchJson.outcome(missing) }
     }
 
+    /**
+     * A batch whose native call succeeded went out and was not refused, so it is never thrown as a
+     * failure: the call returns its result, or why there is none, in the other writes' words.
+     */
+    @Test
+    fun should_return_the_result_of_a_call_that_succeeded_or_say_why_there_is_none() = runTest {
+        val sdk = result()
+        val wallet = """{"result":$sdk,"intent":$pending}"""
+        for (text in listOf(sdk, wallet)) {
+            assertEquals(
+                BatchOutcome.Available(BatchJson.outcome(text)),
+                null.submitBatch(emptyList()) { _, _ -> text },
+            )
+        }
+
+        assertSame(WalletWriteEvidenceResult.NotWritten, null.submitBatch(emptyList()) { _, _ -> null })
+
+        for ((broken, part) in listOf(
+            "not json" to "not json",
+            "{}" to "items",
+            sdk.replace(""","state_before_block":{"type":"not_in_response","tag":0}""", "") to "state_before_block",
+            """{"result":$sdk,"intent":{"intent_id":"aa"}}""" to "state",
+            """{"result":{},"intent":$pending}""" to "items",
+        )) {
+            val outcome = null.submitBatch(emptyList()) { _, _ -> broken }
+            assertTrue("$broken -> $outcome", outcome is WalletWriteEvidenceResult.Unreadable)
+            val reason = (outcome as WalletWriteEvidenceResult.Unreadable).reason
+            assertTrue("$reason does not name $part", reason.contains(part))
+        }
+    }
+
+    @Test
+    fun should_return_an_outcome_that_does_not_read_even_if_cancelled_during_the_native_call() = runTest {
+        var observed: BatchOutcome? = null
+        val operation = launch {
+            val caller = coroutineContext[Job]!!
+            observed = null.submitBatch(emptyList()) { _, _ ->
+                caller.cancel()
+                null
+            }
+        }
+        operation.join()
+        assertSame(WalletWriteEvidenceResult.NotWritten, observed)
+    }
+
     @Test
     fun should_never_treat_an_incomplete_envelope_as_an_unsigned_sdk_error() {
         for (text in listOf("{}", """{"error":null}""", """{"intent":null}""", """{"intent":$pending}""")) {
@@ -323,7 +374,7 @@ class BatchTest {
         )) {
             val resolved = pending.replace("""{"type":"unresolved","tag":0}""", state)
                 .replace(""""held_nonces":[{"contract_id":"contract","first":4,"last":5}]""", """"held_nonces":[]""")
-            val outcome = null.batchCall(BatchJson::resolved) { resolved }
+            val outcome = null.batchCall(BatchJson::resolved) { answering(resolved, mayStillExecute = false) }
             assertEquals(expected, outcome.state)
             assertEquals(false, outcome.mayStillExecute)
             assertEquals(emptyList<BatchIntent.NonceRange>(), outcome.heldNonces)
@@ -371,7 +422,181 @@ class BatchTest {
             error("Expected a recovery failure")
         } catch (e: BatchException) {
             assertEquals(BatchIntent.State.FirstNonceConsumed, e.error.intent?.state)
+            assertEquals("the record agrees with its error", true, e.error.intent?.mayStillExecute)
             assertEquals(true, e.mayStillExecute)
+        }
+    }
+
+    private val terminalStates = listOf(
+        """{"type":"included","tag":1,"attempt_id":"aa","receipt":{"block_height":42,"code":40105,"gas_used":9}}""",
+        """{"type":"first_nonce_consumed","tag":2}""",
+    )
+    private val futureState = """{"type":"future_state","tag":7}"""
+
+    private fun recordIn(state: String) = pending.replace("""{"type":"unresolved","tag":0}""", state)
+
+    /** What a failed wallet submission throws for [envelope] under Rust's class. */
+    private suspend fun failedSubmission(envelope: String?, delivery: PaymentDelivery?): BatchException = try {
+        null.submitBatch(emptyList()) { _, slot ->
+            slot[0] = envelope
+            throw DashSDKException(1006, "native", null, delivery)
+        }
+        error("Expected a failed submission")
+    } catch (e: BatchException) {
+        e
+    }
+
+    private val paidReceipt = """{"block_height":42,"code":40105,"gas_used":9}"""
+
+    private fun refused(receipt: String, paid: Boolean) =
+        """{"type":"refused","tag":1,"consensus_code":40105,"consensus_kind":"state","message":"duplicate",
+            "item_index":1,"receipt":$receipt,"proved_included_paid":$paid}"""
+
+    private fun missingDetail(receipt: String, paid: Boolean) =
+        """{"type":"missing_detail","tag":2,"code":40105,"message":"hint","item_index":null,
+            "receipt":$receipt,"proved_included_paid":$paid}"""
+
+    /**
+     * Rust's answer in the record is passed on beside every state and every
+     * class, also where they seem to say otherwise. `BatchMarshallingTests` of
+     * SwiftDashSDK holds the same.
+     */
+    private suspend fun assertTheRecordDecides(error: String, type: Class<out BatchError>) {
+        for (state in terminalStates + futureState + """{"type":"unresolved","tag":0}""") {
+            for (delivery in listOf(PaymentDelivery.MAYBE_SENT, PaymentDelivery.NOT_SENT, null)) {
+                for (answer in listOf(true, false)) {
+                    val record = answering(recordIn(state), mayStillExecute = answer)
+                    val e = failedSubmission("""{"error":$error,"intent":$record}""", delivery)
+                    assertEquals(type, e.error::class.java)
+                    assertEquals("$type in $state under $delivery", answer, e.mayStillExecute)
+                    assertEquals("the record agrees with its error", answer, e.error.intent?.mayStillExecute)
+                }
+            }
+        }
+    }
+
+    /** A call written before `mayStillExecute` was an argument must not turn into a "no". */
+    @Test
+    fun should_keep_the_meaning_of_a_record_built_by_position() {
+        val record = BatchIntent(
+            "aa", emptyList(), BatchIntent.State.Unresolved, null, null, null, null, null, null, false,
+        )
+        assertFalse(record.neverSent)
+        assertTrue(record.mayStillExecute)
+    }
+
+    @Test
+    fun should_read_a_record_without_rusts_answers_as_unreadable() = runTest {
+        for (field in listOf("\"may_still_execute\":true", "\"never_sent\":false")) {
+            val without = pending.replace(field, "\"absent\":0")
+            for (delivery in listOf(PaymentDelivery.MAYBE_SENT, PaymentDelivery.NOT_SENT)) {
+                val e = failedSubmission("""{"error":null,"intent":$without}""", delivery)
+                assertEquals(BatchError.UnreadableOutcome::class, e.error::class)
+                assertTrue(e.mayStillExecute)
+            }
+        }
+    }
+
+    @Test
+    fun should_say_a_batch_refused_in_a_block_can_no_longer_execute() = runTest {
+        val record = answering(recordIn(terminalStates.first()), mayStillExecute = false)
+        val e = failedSubmission(
+            """{"error":${refused(paidReceipt, true)},"intent":$record}""", PaymentDelivery.MAYBE_SENT,
+        )
+        assertTrue((e.error as BatchError.Refused).refusal.provedIncludedPaid)
+        assertEquals(PaymentDelivery.MAYBE_SENT, e.underlying.delivery)
+        assertFalse(e.mayStillExecute)
+    }
+
+    @Test
+    fun should_say_a_batch_refused_without_a_proof_may_still_execute() = runTest {
+        val e = failedSubmission(
+            """{"error":${refused("null", false)},"intent":$pending}""", PaymentDelivery.MAYBE_SENT,
+        )
+        assertFalse((e.error as BatchError.Refused).refusal.provedIncludedPaid)
+        assertTrue(e.mayStillExecute)
+    }
+
+    @Test
+    fun should_let_the_record_decide_for_a_refused_submission() = runTest {
+        assertTheRecordDecides(refused("null", false), BatchError.Refused::class.java)
+    }
+
+    @Test
+    fun should_let_the_record_decide_for_a_refusal_with_missing_detail() = runTest {
+        assertTheRecordDecides(missingDetail("null", false), BatchError.MissingDetail::class.java)
+        assertTheRecordDecides(missingDetail(paidReceipt, true), BatchError.MissingDetail::class.java)
+    }
+
+    @Test
+    fun should_let_the_record_decide_when_execution_was_not_proved() = runTest {
+        assertTheRecordDecides(
+            """{"type":"execution_not_proved","tag":3,"message":"state only"}""", BatchError.ExecutionNotProved::class.java,
+        )
+    }
+
+    @Test
+    fun should_let_the_record_decide_for_a_node_reported_shortfall() = runTest {
+        assertTheRecordDecides(
+            """{"type":"insufficient_balance","tag":0,"required":15,"found":2}""", BatchError.InsufficientBalance::class.java,
+        )
+    }
+
+    @Test
+    fun should_let_the_record_decide_for_an_untyped_or_unknown_failure_after_sending() = runTest {
+        assertTheRecordDecides("null", BatchError.FailedAfterSigning::class.java)
+        assertTheRecordDecides("""{"type":"future_error","tag":99}""", BatchError.Other::class.java)
+    }
+
+    @Test
+    fun should_say_a_batch_signed_and_never_sent_cannot_execute() = runTest {
+        for (error in listOf("null", """{"type":"future_error","tag":99}""")) {
+            val unsent = answering(pending, mayStillExecute = false, neverSent = true)
+            val notSent = failedSubmission("""{"error":$error,"intent":$unsent}""", PaymentDelivery.NOT_SENT)
+            assertEquals(BatchIntent.State.Unresolved, notSent.error.intent?.state)
+            assertEquals(true, notSent.error.intent?.neverSent)
+            assertEquals("the record agrees with its error", false, notSent.error.intent?.mayStillExecute)
+            assertFalse(notSent.mayStillExecute)
+            val kept = failedSubmission("""{"error":$error,"intent":$pending}""", PaymentDelivery.MAYBE_SENT)
+            assertEquals(false, kept.error.intent?.neverSent)
+            assertTrue(kept.mayStillExecute)
+        }
+    }
+
+    @Test
+    fun should_say_an_unreadable_report_may_still_execute_whatever_the_class() = runTest {
+        for (delivery in listOf(PaymentDelivery.NOT_SENT, PaymentDelivery.MAYBE_SENT, null)) {
+            val e = failedSubmission("{", delivery)
+            assertEquals(BatchError.UnreadableOutcome::class, e.error::class)
+            assertTrue("$delivery", e.mayStillExecute)
+        }
+    }
+
+    @Test
+    fun should_let_the_native_class_decide_for_a_failed_submission_without_a_record() = runTest {
+        val shortfall = """{"error":{"type":"insufficient_balance","tag":0,"required":15,"found":2},"intent":null}"""
+        for (envelope in listOf(null, """{"error":null,"intent":null}""", shortfall)) {
+            assertFalse(failedSubmission(envelope, PaymentDelivery.NOT_SENT).mayStillExecute)
+            assertFalse(failedSubmission(envelope, null).mayStillExecute)
+            // How the JNI bridge reports an outcome it could not hand back.
+            assertTrue(failedSubmission(envelope, PaymentDelivery.MAYBE_SENT).mayStillExecute)
+        }
+    }
+
+    @Test
+    fun should_let_the_native_class_decide_for_a_failed_resolution_without_a_record() = runTest {
+        for (envelope in listOf("""{"error":null,"intent":null}""", null)) {
+            for (delivery in listOf(PaymentDelivery.MAYBE_SENT, null, PaymentDelivery.NOT_SENT)) {
+                try {
+                    null.batchCall(BatchJson::resolved) { slot ->
+                        slot[0] = envelope
+                        throw DashSDKException(1113, "resolution failed", null, delivery)
+                    }
+                    error("Expected a recovery failure")
+                } catch (e: BatchException) {
+                    assertEquals("$envelope under $delivery", delivery != PaymentDelivery.NOT_SENT, e.mayStillExecute)
+                }
+            }
         }
     }
 
@@ -520,7 +745,8 @@ class BatchTest {
         val paid = """{"block_height":21,"code":8,"gas_used":70}"""
         val included = """
             {"intent_id":"aa","attempts":[{"id":"aa","form":"legacy"}],
-             "state":{"type":"included","tag":1,"attempt_id":"aa","receipt":$paid}}
+             "state":{"type":"included","tag":1,"attempt_id":"aa","receipt":$paid},
+             "may_still_execute":false,"never_sent":false}
         """
         for (proved in listOf(true, false)) {
             val text = """
@@ -608,7 +834,8 @@ class BatchTest {
     fun should_preserve_proved_inclusion_after_an_untyped_failure() {
         val included = """
             {"intent_id":"aa","attempts":[{"id":"aa","form":"legacy"}],
-             "state":{"type":"included","tag":1,"attempt_id":"aa","receipt":$receipt}}
+             "state":{"type":"included","tag":1,"attempt_id":"aa","receipt":$receipt},
+             "may_still_execute":false,"never_sent":false}
         """
         val error = BatchJson.failure("""{"error":null,"intent":$included}""", "proof unavailable")
             as BatchError.FailedAfterSigning

@@ -2,12 +2,7 @@
 //! a host calls. What tells the registration's own outcome, and what writes it, is
 //! [`super::identity_asset_lock`].
 
-use std::time::Duration;
-
-use dash_sdk::platform::transition::asset_lock_submission::{
-    as_asset_lock_proof_cl_height_too_low, as_state_transition_max_size_exceeded,
-    chain_lock_proof_covers_archive_shortfall, needs_chain_lock_proof,
-};
+use dash_sdk::platform::transition::asset_lock_submission::as_state_transition_max_size_exceeded;
 use dash_sdk::platform::transition::broadcast_request::checked_broadcast_request;
 use dash_sdk::platform::transition::put_identity::{
     identity_from_created_keys, CreatedIdentityKeys,
@@ -18,7 +13,6 @@ use dpp::asset_lock::StoredAssetLockInfo;
 use dpp::consensus::codes::ErrorWithCode;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::state_transition::asset_lock_proof::validate_asset_lock_transaction_inputs::validate_asset_lock_transaction_inputs;
-use dpp::identity::state_transition::OptionallyAssetLockProved;
 use dpp::identity::v0::IdentityV0;
 use dpp::identity::{KeyID, KeyType};
 use dpp::native_bls::NativeBlsModule;
@@ -40,36 +34,32 @@ use key_wallet::signer::ExtendedPubKeySigner;
 use tokio::sync::OwnedMutexGuard;
 
 use super::identity_asset_lock::{holds_a_signed_key, signed_keys, signed_keys_unreadable};
+use super::lock_paid_attempts::{
+    in_progress, is_left_to_the_user, outcome_not_known, Judged, LockPaidOutcome,
+    CORE_HEIGHT_CHECKS,
+};
 use super::*;
 use crate::broadcast_outcome::carries_consensus_rejection;
 use crate::outbox::admission::Admission;
 use crate::outbox::kind::{AssetLockIdentityCreate, OperationKind};
-use crate::outbox::policy::{ResumePolicy, MAX_ATTEMPTS};
+use crate::outbox::policy::MAX_ATTEMPTS;
 use crate::outbox::record::{
-    Attempt, DispatchState, IntentKey, LandedBy, OperationId, OperationState, OperationSummary,
+    DispatchState, IntentKey, LandedBy, OperationId, OperationState, OperationSummary,
     PendingOperation, PAID_FAILURE_CODE_NOT_KNOWN,
 };
-use crate::outbox::resolve::{OutcomeSource, Resolution, WaitProof};
+use crate::outbox::resolve::{OutcomeSource, WaitProof};
 use crate::outbox::store::OutboxStoreError;
-use crate::outbox::{FurtherAttemptError, Reservation};
+use crate::outbox::Reservation;
 use crate::wallet::asset_lock::fee_increase::unused_fee_increase;
 use crate::wallet::asset_lock::unfinished::{NewLockPayment, OutpointRead, RegisteredIdentity};
 use crate::wallet::asset_lock::AssetLockFunding;
 use crate::wallet::identity::network::{
-    refuse_keys_the_network_refuses_now, refuse_keys_without_a_master, unconfirmed,
-    FundedRegistration, IdentityKeySeedResolver, RegisteredAtSlot, RegistrationFunding,
-    SpendAnswer, WaitedResult,
+    refuse_keys_the_network_refuses_now, refuse_keys_without_a_master, FundedRegistration,
+    IdentityKeySeedResolver, RegisteredAtSlot, RegistrationFunding, SpendAnswer, WaitedResult,
 };
 use crate::wallet::pending_operations::store_error;
 use crate::write_evidence::{AbsentWait, WriteEvidence, WriteStep, Written};
 use crate::WalletResult;
-
-/// How many times one call tries a ChainLock proof Platform cannot check yet, before it gives up
-/// on it. A try asks how far Platform's Core chain is, or sends the registration.
-const CORE_HEIGHT_CHECKS: u32 = 8;
-
-/// The time between two of [`CORE_HEIGHT_CHECKS`].
-const CORE_HEIGHT_CHECK_INTERVAL: Duration = Duration::from_secs(30);
 
 /// The intent key of a registration paid by an asset lock: one is in flight per wallet at a time,
 /// whatever its lock and its slot.
@@ -106,43 +96,6 @@ enum EarlierRegistrations {
     Executed(RegisteredAtSlot),
     /// To register, in this record.
     LeaveIt(RegistrationRecord),
-}
-
-/// What proved reads show of a registration that was sent.
-enum Judged {
-    /// How it ended.
-    Known(RegistrationOutcome),
-    /// Nothing yet.
-    NotKnown {
-        /// Whether another attempt may be sent: it may still execute, and no attempt of it is known
-        /// to have been paid for.
-        takes_another_attempt: bool,
-    },
-}
-
-/// What a registration that a node refused needs to pass once it is signed again.
-enum NeedsToPass {
-    /// A ChainLock proof in place of its InstantSend one.
-    ChainLockProof {
-        /// What the node answered, for the log.
-        refusal: String,
-    },
-    /// Nodes that know Core up to the height `needed` of its ChainLock proof. The one that refused
-    /// it knew it up to `known`.
-    CoreHeight { known: u32, needed: u32 },
-}
-
-/// How a registration ended.
-enum RegistrationOutcome {
-    Executed {
-        height: u64,
-        /// What showed it.
-        by: LandedBy,
-    },
-    /// It failed in a block, and its lock was charged.
-    FailedPaid { height: u64, code: u32 },
-    /// It can no longer execute: something else used its lock.
-    LockUsed,
 }
 
 impl PlatformWallet {
@@ -433,10 +386,6 @@ impl PlatformWallet {
         registered
     }
 
-    fn removed(&self) -> PlatformWalletError {
-        PlatformWalletError::WalletRemovedBeforeSend(hex::encode(self.wallet_id()))
-    }
-
     /// The admission of a registration paid as `funding` says, or its refusal when `admitted` says
     /// that another one of this wallet has not recorded its own yet, whatever its lock and its slot
     /// ([`Self::register_identity_with_funding`]).
@@ -719,7 +668,10 @@ impl PlatformWallet {
                     }),
                     SpendAnswer::Waited(Err(_)) | SpendAnswer::RefusedOnArrival(_) => None,
                 };
-                match self.judge_registration(source, operation, wait_proof).await {
+                match self
+                    .judge_attempts(source, operation, wait_proof, "registration")
+                    .await
+                {
                     Judged::Known(outcome) => {
                         return self
                             .ended_registration(
@@ -734,7 +686,7 @@ impl PlatformWallet {
                     Judged::NotKnown {
                         takes_another_attempt: true,
                     } if self
-                        .may_pass_signed_again(needs.as_ref(), &mut waits_left)
+                        .may_pass_signed_again(needs.as_ref(), &mut waits_left, "registration")
                         .await => {}
                     Judged::NotKnown { .. } => break,
                 }
@@ -751,7 +703,10 @@ impl PlatformWallet {
                 .await;
             // An earlier attempt may have executed while that waited, or have been charged to the
             // lock: another one could be charged too.
-            match self.judge_registration(source, operation, None).await {
+            match self
+                .judge_attempts(source, operation, None, "registration")
+                .await
+            {
                 Judged::Known(outcome) => {
                     return self
                         .ended_registration(outcome, &create, signed, answer, sent_every_attempt)
@@ -788,7 +743,14 @@ impl PlatformWallet {
                 None => error.before_dispatch(),
             })?;
             match self
-                .send_further_and_wait(operation, &raw, settings, "registration", content.version)
+                .send_further_and_wait(
+                    operation,
+                    &raw,
+                    settings,
+                    "registration",
+                    || {},
+                    content.version,
+                )
                 .await
             {
                 Ok(answered) => {
@@ -800,8 +762,9 @@ impl PlatformWallet {
                     tracing::warn!(%operation, %error,
                         "another attempt of a registration was not sent");
                     // The record refuses an attempt once it is closed.
-                    if let Judged::Known(outcome) =
-                        self.judge_registration(source, operation, None).await
+                    if let Judged::Known(outcome) = self
+                        .judge_attempts(source, operation, None, "registration")
+                        .await
                     {
                         return self
                             .ended_registration(
@@ -821,71 +784,9 @@ impl PlatformWallet {
             }
         }
         Err(match answer {
-            Some(answer) => outcome_not_known(answer),
+            Some(answer) => outcome_not_known(answer, "registration"),
             None => in_progress(operation),
         })
-    }
-
-    /// What proved reads, and `wait`, the proof of the result wait when it gave one, show of the
-    /// registration `operation`.
-    async fn judge_registration(
-        &self,
-        source: &impl OutcomeSource,
-        operation: OperationId,
-        wait: Option<WaitProof<'_>>,
-    ) -> Judged {
-        match self.outbox().resolve(source, self, operation, wait).await {
-            // Proved executed. One the wallet's state does not hold yet is executed all the same:
-            // its record stays open and stores the identity later.
-            Ok(
-                Resolution::Closed(OperationState::Landed { height, by })
-                | Resolution::NotApplied {
-                    outcome: OperationState::Landed { height, by },
-                    ..
-                },
-            ) => Judged::Known(RegistrationOutcome::Executed { height, by }),
-            Ok(
-                Resolution::Closed(OperationState::FailedPaid { height, code })
-                | Resolution::NotApplied {
-                    outcome: OperationState::FailedPaid { height, code },
-                    ..
-                },
-            ) => Judged::Known(RegistrationOutcome::FailedPaid { height, code }),
-            Ok(
-                Resolution::Closed(OperationState::CannotLand { .. })
-                | Resolution::NotApplied {
-                    outcome: OperationState::CannotLand { .. },
-                    ..
-                },
-            ) => Judged::Known(RegistrationOutcome::LockUsed),
-            Ok(Resolution::StillPossible) => Judged::NotKnown {
-                takes_another_attempt: true,
-            },
-            Ok(
-                still_open @ (Resolution::Closed(
-                    OperationState::Recorded
-                    | OperationState::Dispatched
-                    | OperationState::AttemptFailedPaid { .. }
-                    | OperationState::Unattributed { .. }
-                    | OperationState::Abandoned,
-                )
-                | Resolution::AttemptFailedPaid { .. }
-                | Resolution::NotYetAttributed { .. }
-                | Resolution::NotApplied { .. }),
-            ) => {
-                tracing::debug!(%operation, ?still_open,
-                    "a registration's outcome is not proved and stored yet");
-                Judged::NotKnown {
-                    takes_another_attempt: false,
-                }
-            }
-            Err(error) => {
-                tracing::warn!(%operation, %error, "a registration could not be resolved yet");
-                Judged::NotKnown {
-                    takes_another_attempt: false,
-                }
-            }
-        }
     }
 
     /// What the call tells of the registration `create`, signed with the keys `signed`, that ended
@@ -893,14 +794,14 @@ impl PlatformWallet {
     /// sent one, and `sent_every_attempt` whether no earlier call sent one.
     async fn ended_registration(
         &self,
-        outcome: RegistrationOutcome,
+        outcome: LockPaidOutcome,
         create: &AssetLockIdentityCreate,
         signed: Vec<IdentityPublicKeyInCreation>,
         answer: Option<SpendAnswer>,
         sent_every_attempt: bool,
     ) -> WalletResult<Written<RegisteredAtSlot>> {
         match outcome {
-            RegistrationOutcome::Executed { height, by } => {
+            LockPaidOutcome::Executed { height, by } => {
                 // A proved block holds one of the attempts, and the record does not say which. Only
                 // when this call sent them all is it one of its own.
                 let by = if sent_every_attempt {
@@ -917,70 +818,13 @@ impl PlatformWallet {
                     .await?;
                 Ok(Written { value, evidence })
             }
-            RegistrationOutcome::FailedPaid { height, code } => {
+            LockPaidOutcome::FailedPaid { height, code } => {
                 let answered = answer.and_then(SpendAnswer::into_error);
                 Err(paid_failure(&create.out_point, height, code, answered))
             }
-            RegistrationOutcome::LockUsed => Err(PlatformWalletError::AssetLockAlreadyConsumed(
+            LockPaidOutcome::LockUsed => Err(PlatformWalletError::AssetLockAlreadyConsumed(
                 create.out_point,
             )),
-        }
-    }
-
-    /// What a registration sent with `proof` and answered with `answer` needs to pass once it is
-    /// signed again. `None` when it was not refused, or for a reason no other attempt answers.
-    ///
-    /// The answer is one node's word. It ends no attempt, and proves nothing of what it refused.
-    fn needs_to_pass(&self, answer: &SpendAnswer, proof: &AssetLockProof) -> Option<NeedsToPass> {
-        let refusal = match answer {
-            // How the SDK reports one that the result wait answered.
-            SpendAnswer::Waited(Err(dash_sdk::Error::StateTransitionResultUnconfirmed(
-                refusal,
-            ))) => refusal.as_ref(),
-            SpendAnswer::RefusedOnArrival(refusal) | SpendAnswer::Waited(Err(refusal)) => refusal,
-            SpendAnswer::Waited(Ok(_)) => return None,
-        };
-        if needs_chain_lock_proof(refusal, proof)
-            || chain_lock_proof_covers_archive_shortfall(refusal, proof, self.sdk().version())
-        {
-            return Some(NeedsToPass::ChainLockProof {
-                refusal: refusal.to_string(),
-            });
-        }
-        as_asset_lock_proof_cl_height_too_low(refusal).map(|behind| NeedsToPass::CoreHeight {
-            known: behind.current_core_chain_locked_height(),
-            needed: behind.proof_core_chain_locked_height(),
-        })
-    }
-
-    /// Whether a registration that `needs` this to pass may pass signed again now. One that needs a
-    /// node to know more of Core may once [`CORE_HEIGHT_CHECK_INTERVAL`] is over, which is one of
-    /// `waits_left`.
-    async fn may_pass_signed_again(
-        &self,
-        needs: Option<&NeedsToPass>,
-        waits_left: &mut u32,
-    ) -> bool {
-        match needs {
-            None => false,
-            Some(NeedsToPass::ChainLockProof { refusal }) => {
-                tracing::warn!(%refusal,
-                    "a node refused the InstantSend proof of a registration; signing it again \
-                     with a ChainLock proof");
-                true
-            }
-            Some(NeedsToPass::CoreHeight { .. }) if *waits_left == 0 => false,
-            Some(NeedsToPass::CoreHeight { known, needed }) => {
-                *waits_left -= 1;
-                tracing::warn!(
-                    known,
-                    needed,
-                    "a node does not know the Core height of a registration's ChainLock proof \
-                     yet; signing it again after a wait"
-                );
-                tokio::time::sleep(CORE_HEIGHT_CHECK_INTERVAL).await;
-                true
-            }
         }
     }
 
@@ -997,30 +841,6 @@ impl PlatformWallet {
                 tracing::warn!(%operation, %error,
                     "the record of a registration could not be read to sign it again");
                 false
-            }
-        }
-    }
-
-    /// The error of a resume whose attempt, the first of the call, was not sent as `error` says.
-    fn attempt_not_sent(
-        &self,
-        operation: OperationId,
-        error: FurtherAttemptError,
-    ) -> PlatformWalletError {
-        match error {
-            FurtherAttemptError::Refused(error) => {
-                PlatformWalletError::Sdk(error).before_dispatch()
-            }
-            // It is recorded, and the wallet sends it by itself later.
-            FurtherAttemptError::NeverDelivered(error) => unconfirmed(error),
-            FurtherAttemptError::WalletRemoved => self.removed(),
-            FurtherAttemptError::Store(OutboxStoreError::NotAllowed { .. }) => {
-                in_progress(operation)
-            }
-            error @ (FurtherAttemptError::Store(_)
-            | FurtherAttemptError::OtherWallet
-            | FurtherAttemptError::NotReplayable) => {
-                PlatformWalletError::PendingOperationStore(error.to_string()).before_dispatch()
             }
         }
     }
@@ -1098,7 +918,7 @@ impl PlatformWallet {
             lock = self.read_lock_again(out_point, lock).await;
         }
         let lock = self
-            .wait_for_platform_to_know(&proof, out_point, lock, waits_left)
+            .wait_for_platform_to_know(&proof, out_point, lock, waits_left, "registration")
             .await?;
 
         let user_fee_increase = match lock {
@@ -1130,68 +950,6 @@ impl PlatformWallet {
             user_fee_increase,
             version,
         })
-    }
-
-    /// Wait until Platform knows the Core height of `proof`, when it is a ChainLock proof: a node
-    /// behind it refuses the transition. `lock` is the last read of the lock at `out_point`; the
-    /// newest one is returned. Each wait is one of `waits_left`.
-    ///
-    /// Only a proved height shows that Platform is behind. When there is none to begin with, the
-    /// read having failed or not being served, nothing is waited for.
-    async fn wait_for_platform_to_know(
-        &self,
-        proof: &AssetLockProof,
-        out_point: &OutPoint,
-        mut lock: OutpointRead,
-        waits_left: &mut u32,
-    ) -> WalletResult<OutpointRead> {
-        let AssetLockProof::Chain(proof) = proof else {
-            return Ok(lock);
-        };
-        let needed = proof.core_chain_locked_height;
-        loop {
-            let known = match &lock {
-                OutpointRead::Proved {
-                    core_chain_locked_height,
-                    ..
-                } => *core_chain_locked_height,
-                OutpointRead::Failed | OutpointRead::NotServed => return Ok(lock),
-            };
-            if known >= needed {
-                return Ok(lock);
-            }
-            if *waits_left == 0 {
-                return Err(PlatformWalletError::AssetLockProofWait(format!(
-                    "Platform knows Core up to height {known}, and the ChainLock proof of asset \
-                     lock {out_point} needs height {needed}; nothing was signed or sent. Resume \
-                     the lock once Platform has caught up"
-                ))
-                .before_dispatch());
-            }
-            *waits_left -= 1;
-            tracing::info!(outpoint = %out_point, known, needed,
-                "Platform does not know the Core height of a registration's ChainLock proof yet; \
-                 waiting");
-            tokio::time::sleep(CORE_HEIGHT_CHECK_INTERVAL).await;
-            lock = self.read_lock_again(out_point, lock).await;
-        }
-    }
-
-    /// Platform's record of the lock at `out_point`, read again after it gave `last`. A read that
-    /// fails, or is answered from an older block, takes nothing back of what `last` proved: how far
-    /// Platform's Core chain is, and which registrations the lock was charged for.
-    async fn read_lock_again(&self, out_point: &OutPoint, last: OutpointRead) -> OutpointRead {
-        let proved_at = |read: &OutpointRead| match read {
-            OutpointRead::Proved { height, .. } => Some(*height),
-            OutpointRead::Failed | OutpointRead::NotServed => None,
-        };
-        let read = self.asset_locks().read_outpoint(out_point).await;
-        // A read that proved nothing comes before every height.
-        if proved_at(&read) < proved_at(&last) {
-            last
-        } else {
-            read
-        }
     }
 
     /// Record the registration `create` as a pending operation, which holds its lock. The next
@@ -1293,32 +1051,6 @@ impl PlatformWallet {
     }
 }
 
-/// Whether nothing but the user moves the open registration `record`, so that a resume signs it
-/// again: the wallet does not send its bytes any more, a node refused them for a reason another
-/// attempt answers, or no node is known to have taken their InstantSend proof, which nodes refuse
-/// for good once it is a few minutes old.
-///
-/// The last one is for a call that ended before it was told of the refusal.
-fn is_left_to_the_user(record: &PendingOperation) -> bool {
-    let has_an_instant_send_proof = |attempt: &Attempt| {
-        attempt.transition().is_some_and(|signed| {
-            matches!(
-                signed.optional_asset_lock_proof(),
-                Some(AssetLockProof::Instant(_))
-            )
-        })
-    };
-    ResumePolicy::DEFAULT.is_stalled(record.rebroadcasts)
-        || record
-            .attempts
-            .last()
-            .is_some_and(|last| match last.dispatch {
-                DispatchState::Refused => true,
-                DispatchState::Admitted => false,
-                DispatchState::NotYet | DispatchState::MaybeSent => has_an_instant_send_proof(last),
-            })
-}
-
 /// Whether the registration `record` takes another attempt, signed at `version`.
 ///
 /// All of them are signed at one protocol version, as which keys a registration can create depends
@@ -1330,13 +1062,6 @@ fn takes_another_attempt(record: &PendingOperation, version: &PlatformVersion) -
             .attempts
             .iter()
             .all(|attempt| attempt.protocol_version == version.protocol_version)
-}
-
-/// The refusal of a call beside the open registration `operation`.
-fn in_progress(operation: OperationId) -> PlatformWalletError {
-    PlatformWalletError::PendingOperationInProgress {
-        operation: operation.to_string(),
-    }
 }
 
 /// The evidence of a registration this call sent nothing of and waited for nothing.
@@ -1386,21 +1111,6 @@ async fn proved_by_the_wait(
         }
     });
     (identity, WriteEvidence::waited(step, wait))
-}
-
-/// The error of a registration that was answered with `answer` and that no proof tells the outcome
-/// of.
-fn outcome_not_known(answer: SpendAnswer) -> PlatformWalletError {
-    match answer {
-        SpendAnswer::Waited(Ok(_)) => unconfirmed(dash_sdk::Error::Generic(
-            "the node answered the registration's result, and no proof shows yet that it executed"
-                .to_string(),
-        )),
-        // The node's word is no proof, so the record keeps its hold on the lock.
-        SpendAnswer::RefusedOnArrival(refusal) => PlatformWalletError::Sdk(refusal),
-        // A refusal the wait reported too: another node may hold the registration.
-        SpendAnswer::Waited(Err(error)) => unconfirmed(error),
-    }
 }
 
 /// The registration of `keys` paid by the lock of `proof`, unsigned.

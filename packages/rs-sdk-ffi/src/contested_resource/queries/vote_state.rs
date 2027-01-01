@@ -1,5 +1,5 @@
 use crate::contested_resource::contender_document::json_members;
-use crate::contested_resource::{parse_index_values_json, request_limit};
+use crate::contested_resource::{parse_index_values_json, request_limit, ContestReadError};
 use crate::types::SDKHandle;
 use crate::{DashSDKError, DashSDKErrorCode, DashSDKResult, DashSDKResultDataType};
 use dash_sdk::dpp::data_contract::accessors::v0::DataContractV0Getters;
@@ -118,14 +118,7 @@ pub unsafe extern "C" fn dash_sdk_contested_resource_get_vote_state(
             data: std::ptr::null_mut(),
             error: std::ptr::null_mut(),
         },
-        Err(e) => DashSDKResult {
-            data_type: DashSDKResultDataType::NoData,
-            data: std::ptr::null_mut(),
-            error: Box::into_raw(Box::new(DashSDKError::new(
-                DashSDKErrorCode::InternalError,
-                e,
-            ))),
-        },
+        Err(e) => DashSDKResult::error(e.into()),
     }
 }
 
@@ -139,25 +132,25 @@ fn get_contested_resource_vote_state(
     result_type: u8,
     allow_include_locked_and_abstaining_vote_tally: bool,
     limit: Option<u16>,
-) -> Result<Option<String>, String> {
+) -> Result<Option<String>, ContestReadError> {
     if sdk_handle.is_null() {
-        return Err("SDK handle is null".to_string());
+        return Err("SDK handle is null".to_string().into());
     }
 
     if contract_id.is_null() {
-        return Err("Contract ID is null".to_string());
+        return Err("Contract ID is null".to_string().into());
     }
 
     if document_type_name.is_null() {
-        return Err("Document type name is null".to_string());
+        return Err("Document type name is null".to_string().into());
     }
 
     if index_name.is_null() {
-        return Err("Index name is null".to_string());
+        return Err("Index name is null".to_string().into());
     }
 
     if index_values_json.is_null() {
-        return Err("Index values JSON is null".to_string());
+        return Err("Index values JSON is null".to_string().into());
     }
 
     let rt = crate::runtime::BigStackRuntime::new_isolated()
@@ -206,7 +199,7 @@ fn get_contested_resource_vote_state(
             0 => ContestedDocumentVotePollDriveQueryResultType::Documents,
             1 => ContestedDocumentVotePollDriveQueryResultType::VoteTally,
             2 => ContestedDocumentVotePollDriveQueryResultType::DocumentsAndVoteTally,
-            _ => return Err("Invalid result type".to_string()),
+            _ => return Err("Invalid result type".to_string().into()),
         };
 
         let vote_poll = ContestedDocumentResourceVotePoll {
@@ -264,10 +257,7 @@ fn get_contested_resource_vote_state(
                     sdk.version(),
                 )))
             }
-            Err(e) => Err(format!(
-                "Failed to fetch contested resource vote state: {}",
-                e
-            )),
+            Err(e) => Err(e.into()),
         }
     })
 }

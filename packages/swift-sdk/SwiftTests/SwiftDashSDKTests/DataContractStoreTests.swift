@@ -160,6 +160,47 @@ final class DataContractStoreTests: XCTestCase {
         )
     }
 
+    /// A document created from a contract that was not saved is stored before
+    /// it. Another network's document is no document of this contract.
+    func testShouldLinkTheDocumentsStoredBeforeTheirContract() throws {
+        let fixture = try makeFixture()
+        defer { withExtendedLifetime(fixture.container) {} }
+        func insertDocument(_ id: String, network: Network) -> PersistentDocument {
+            let document = PersistentDocument(
+                documentId: id,
+                documentType: "note",
+                revision: 1,
+                data: Data("{}".utf8),
+                contractId: contractId.toBase58String(),
+                ownerId: ownerId.toBase58String(),
+                network: network
+            )
+            fixture.main.insert(document)
+            return document
+        }
+        let document = insertDocument("here", network: .testnet)
+        let elsewhere = insertDocument("elsewhere", network: .devnet)
+        try fixture.main.save()
+
+        let contract = try save(
+            [
+                "version": 1,
+                "documentSchemas": [
+                    "note": noteType(properties: ["message"], messageMaxLength: 63, index: "byMessage")
+                ]
+            ],
+            in: fixture
+        ).contract
+
+        let type = try XCTUnwrap(contract.documentTypes?.first)
+        XCTAssertTrue(document.dataContract === contract)
+        XCTAssertTrue(document.documentType_relation === type)
+        XCTAssertEqual(contract.documents.map(\.documentId), ["here"])
+        XCTAssertEqual(type.documents?.map(\.documentId), ["here"])
+        XCTAssertNil(elsewhere.dataContract)
+        XCTAssertNil(elsewhere.documentType_relation)
+    }
+
     func testShouldStoreANewContractUnderTheNameGivenUnlessItIsBlank() throws {
         for (given, stored) in [(" Mine ", "Mine"), ("  ", "Coin Token Contract")] {
             let fixture = try makeFixture()

@@ -701,8 +701,8 @@ const MAX_CORE_HEIGHT: u32 = i32::MAX as u32;
 /// it cannot serve a lookup the verifier makes (a quorum key, or a data contract or token
 /// configuration a proof is read with), is this SDK's own setup, which no node can change:
 /// it is a configuration error that is not retried and bans no node. A data contract the
-/// client's context cannot give as the request needs it fails every node's answer alike,
-/// and is not retried either. A verified result no node can return as the requested type
+/// client's context cannot give as the request needs it, or holds no copy of, fails every
+/// node's answer alike, and is not retried either. A verified result no node can return as the requested type
 /// is the request's to change ([`Error::InvalidRequest`]), and a verified document with
 /// properties the client's contract does not know means the contract has to be fetched again
 /// ([`Error::StaleDataContract`]); every other verifier failure stays `Proof`.
@@ -733,7 +733,8 @@ impl From<drive_proof_verifier::Error> for Error {
                 ))
             }
             drive_proof_verifier::Error::ContextProviderError(
-                error @ ContextProviderError::DataContractFailure(_),
+                error @ (ContextProviderError::DataContractFailure(_)
+                | ContextProviderError::DataContractsNotHeld { .. }),
             ) => Self::ContextProviderError(error),
             // Every honest node proves the same result, so it is the request's to change.
             drive_proof_verifier::Error::UnusableVerifiedResult { reason } => {

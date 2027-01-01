@@ -169,7 +169,8 @@ impl Sdk {
     /// provider has not cached ([`verify_fetching_quorum_keys`]).
     ///
     /// A verified response's metadata is then accepted
-    /// ([`Sdk::accept_verified_metadata`]). One that waited for a fetch is
+    /// ([`Sdk::accept_verified_metadata`]). `arrival` holds the SDK's anchors when the
+    /// response arrived. One that waited for a fetch is
     /// judged as fresh as it was when it arrived: neither time spent fetching
     /// nor responses other requests accepted while it waited make it stale.
     pub(crate) async fn verify_fetching_quorum_key<R, O: FromProof<R>>(
@@ -178,6 +179,7 @@ impl Sdk {
         response: O::Response,
         provider: &dyn ContextProvider,
         method_name: &'static str,
+        arrival: MetadataArrival,
     ) -> Result<(Option<O>, ResponseMetadata, Proof), Error>
     where
         O::Request: Clone,
@@ -187,8 +189,7 @@ impl Sdk {
         // response are copied on every call so a second verification can
         // follow a fetch; the copy is small next to proof verification itself.
         let metadata = response.response_metadata()?.clone();
-        let version = verifier_version(self.version(), metadata.protocol_version);
-        let arrival = self.metadata_arrival();
+        let version = verifier_version(arrival.version, metadata.protocol_version);
         let network = self.network;
         let verify = move || {
             O::maybe_from_proof_with_metadata(
@@ -239,7 +240,7 @@ impl Sdk {
         arrival: MetadataArrival,
     ) -> Result<StateTransitionResultAroundBlock, Error> {
         let metadata = response.response_metadata()?.clone();
-        let version = verifier_version(self.version(), metadata.protocol_version);
+        let version = verifier_version(arrival.version, metadata.protocol_version);
         let verify = move || {
             verify_state_transition_result_around_verified_inclusion(
                 request.clone(),
@@ -1097,6 +1098,7 @@ mod tests {
             request,
             response,
             "get_epochs_info",
+            sdk.metadata_arrival(),
         )
         .await
         .map(|(epoch, _, _)| epoch)

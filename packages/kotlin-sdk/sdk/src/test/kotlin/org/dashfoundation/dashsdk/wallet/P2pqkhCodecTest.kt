@@ -4,6 +4,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -49,8 +50,14 @@ class P2pqkhCodecTest {
         )
         assertFalse(blocked.canWithdraw)
         assertEquals("too many inputs", blocked.reason)
-        val address = P2pqkhCodec.address(org.json.JSONObject(addressJson))
-        assertEquals(64, P2pqkhCodec.hashes(listOf(address, address)).size)
+        val first = ByteArray(32) { 1 }
+        val second = ByteArray(32) { 2 }
+        assertArrayEquals(first + second, P2pqkhCodec.pack(listOf(first, second)))
+        assertEquals(0, P2pqkhCodec.pack(emptyList()).size)
+        // Two wrong lengths can add up to a right one: Rust could not tell.
+        assertThrows(IllegalArgumentException::class.java) {
+            P2pqkhCodec.pack(listOf(ByteArray(31), ByteArray(33)))
+        }
     }
 
     /**

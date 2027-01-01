@@ -263,7 +263,7 @@ struct TokenTransferActionView: View {
     /// without a follow-up query. Best-effort — any failure is logged
     /// and swallowed; the periodic sync is the backstop.
     ///
-    /// `@MainActor`-isolated: writes the main-context `modelContext` via
+    /// `@MainActor`-isolated: writes the main context of the token's store via
     /// the SDK's `@MainActor` persist helper. No network round-trip.
     @MainActor
     private func persistBalancesAfterTransfer(
@@ -279,7 +279,7 @@ struct TokenTransferActionView: View {
                 tokenPosition: tokenPosition,
                 tokenRelationshipKey: tokenRelationshipKey,
                 balances: balances,
-                in: modelContext
+                in: token.ownContext(or: modelContext)
             )
         } catch {
             print("⚠️ Post-transfer balance persist failed: \(error)")

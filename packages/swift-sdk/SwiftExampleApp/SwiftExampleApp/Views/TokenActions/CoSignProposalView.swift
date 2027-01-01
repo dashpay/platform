@@ -609,7 +609,8 @@ struct CoSignProposalView: View {
             outcome,
             contractId: contractId,
             network: identity.network,
-            modelContext: modelContext
+            token: token,
+            appContext: modelContext
         ) {
             return "The change is applied, but the updated contract could not be saved on this "
                 + "device (\(reason)). It keeps showing the old configuration until the contract "
@@ -637,7 +638,7 @@ struct CoSignProposalView: View {
                 tokenPosition: tokenPosition,
                 tokenRelationshipKey: token.id,
                 balances: balances,
-                in: modelContext
+                in: token.ownContext(or: modelContext)
             )
         } catch {
             print("⚠️ Co-signed balance persist failed: \(error)")

@@ -24,10 +24,21 @@ data class BatchIntent(
     val consumedNonces: List<ConsumedNonce>? = null,
     val notesSpentElsewhere: List<String>? = null,
     val firstContract: String? = null,
+    /**
+     * Whether Rust established that no attempt ever left the wallet, so that the
+     * batch cannot execute whatever [state] says. `false` whenever that is not
+     * established.
+     */
+    val neverSent: Boolean = false,
+    /**
+     * Whether the batch may still execute, as Rust says: while `true`, never
+     * sign its items again. Beside a failure it is the answer on that failure,
+     * which can be `true` over a state that looks settled. It is never worked
+     * out here from [state]. `false` does not say that nothing executed: read
+     * [state].
+     */
+    val mayStillExecute: Boolean = true,
 ) {
-    /** Unknown states are not proof of settlement. */
-    val mayStillExecute: Boolean get() = state is State.Unresolved || state is State.Other
-
     @Serializable
     data class Attempt @JvmOverloads constructor(
         val id: String,
@@ -94,6 +105,11 @@ sealed class BatchError(open val intent: BatchIntent?) {
     /** An incomplete report cannot establish that signing never happened. */
     data class UnreadableOutcome(val message: String) : BatchError(null)
 
+    /**
+     * What the report alone says. Before signing again read
+     * [BatchException.mayStillExecute], which also answers for a failure that
+     * brought no signed batch.
+     */
     val mayStillExecute: Boolean get() = this is UnreadableOutcome || intent?.mayStillExecute == true
 
     data class InsufficientBalance(
@@ -134,7 +150,30 @@ class BatchException internal constructor(
     val error: BatchError,
     val underlying: DashSdkError,
     val errorJson: String?,
+    /** The failed call was to settle or resend a stored batch, not to submit a new one. */
+    private val isRecovery: Boolean,
 ) : Exception(underlying.message, underlying) {
+    /**
+     * Whether the batch may still execute: while `true`, never sign its items
+     * again, together or one by one. Rust decides, and its answer comes with
+     * the signed batch ([BatchIntent.mayStillExecute]), as in SwiftDashSDK's
+     * `Batch/BatchError.swift`. What is left here is the careful reading of a
+     * failure that brought no signed batch:
+     *
+     * - a report that could not be read may hide one: `true`;
+     * - a failed recovery is about one: `true` unless Rust classed it
+     *   [PaymentDelivery.NOT_SENT];
+     * - a failed submission signed none, unless Rust or the JNI bridge classed
+     *   it [PaymentDelivery.MAYBE_SENT]: then the outcome could not be handed
+     *   back.
+     *
+     * `false` does not say that nothing executed: an included batch whose
+     * receipt has code 0 did. Read [BatchIntent.state] of [BatchError.intent].
+     */
     val mayStillExecute: Boolean
-        get() = error.mayStillExecute || underlying.delivery == PaymentDelivery.MAYBE_SENT
+        get() = error.intent?.mayStillExecute ?: when {
+            error is BatchError.UnreadableOutcome -> true
+            isRecovery -> underlying.delivery != PaymentDelivery.NOT_SENT
+            else -> underlying.delivery == PaymentDelivery.MAYBE_SENT
+        }
 }

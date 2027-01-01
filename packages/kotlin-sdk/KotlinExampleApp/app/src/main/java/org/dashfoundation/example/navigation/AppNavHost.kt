@@ -1,5 +1,6 @@
 package org.dashfoundation.example.navigation
 
+import org.dashfoundation.example.ui.credits.TopUpExternalIdentityScreen
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.navigation.NavHostController
@@ -84,6 +85,7 @@ import org.dashfoundation.example.ui.credits.TransferPlatformAddressScreen
 import org.dashfoundation.example.ui.credits.WithdrawCreditsScreen
 import org.dashfoundation.example.ui.identity.IdentityWithdrawalsScreen
 import org.dashfoundation.example.ui.credits.WithdrawPlatformAddressScreen
+import org.dashfoundation.example.ui.transitions.AppTransitionScreen
 import org.dashfoundation.example.ui.transitions.StateTransitionsScreen
 import org.dashfoundation.example.ui.transitions.TransitionCategoryScreen
 import org.dashfoundation.example.ui.transitions.TransitionDetailScreen
@@ -274,6 +276,8 @@ fun AppNavHost(
             )
         }
 
+        composable<TopUpExternalIdentity> { TopUpExternalIdentityScreen(navController) }
+
         composable<TransferCredits> { entry ->
             TransferCreditsScreen(entry.toRoute<TransferCredits>().identityIdHex, navController)
         }
@@ -434,6 +438,7 @@ fun AppNavHost(
                 typeName = route.typeName,
                 initialDocumentId = route.documentId,
                 navController = navController,
+                documentJson = route.documentJson,
             )
         }
 
@@ -626,6 +631,8 @@ fun AppNavHost(
         composable<LiveEvents> { LiveEventsScreen(navController) }
 
         composable<Diagnostics> { DiagnosticsScreen(navController) }
+
+        composable<AppTransition> { AppTransitionScreen(navController) }
 
         composable<WalletMemoryExplorer> { WalletMemoryExplorerScreen(navController) }
 

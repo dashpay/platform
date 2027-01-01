@@ -1,15 +1,10 @@
 //! Mempool admission prices isolated item views against committed state.
 //! Only block execution judges the effects of earlier items.
-use crate::execution::validation::state_transition::batch::{
-    charge_drive_operations, predicate_reservation,
-};
-#[cfg(test)]
-use crate::execution::platform_events::state_transition_processing::process_batch::v0::tests::check_tx::OMIT_POOL_READ_COST;
 use crate::error::{execution::ExecutionError, Error};
 use crate::execution::check_tx::v0::{committed_nonce, gas_wanted_without_reservations};
 use crate::execution::check_tx::{CheckTxLevel, CheckTxResult};
-use crate::execution::platform_events::state_transition_processing::process_batch::v0::gates;
 use crate::execution::platform_events::state_transition_processing::process_batch::eligible;
+use crate::execution::platform_events::state_transition_processing::process_batch::v0::gates;
 use crate::execution::types::execution_event::ExecutionEvent;
 use crate::execution::types::state_transition_execution_context::{
     StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
@@ -17,12 +12,13 @@ use crate::execution::types::state_transition_execution_context::{
 use crate::execution::validation::state_transition::authorization::{
     ExecutionInput, IdentitySignatureAuthorization,
 };
+use crate::execution::validation::state_transition::batch::predicate_reservation;
 use crate::execution::validation::state_transition::check_tx_verification::v0::{
     next_block_info, reserve_unvalidated_state_work,
 };
 use crate::execution::validation::state_transition::processor::traits::shielded_proof::{
-    check_batch_anchors, validate_batch_token_pool_nullifiers_unspent,
-    StateTransitionHasShieldedProofValidationV0, StateTransitionShieldedProofValidationV0,
+    validate_batch_token_pool_state_for_check_tx, StateTransitionHasShieldedProofValidationV0,
+    StateTransitionShieldedProofValidationV0,
 };
 use crate::execution::validation::state_transition::ValidationMode;
 use crate::platform_types::check_tx_proof_verifier::IdentityProofVerification;
@@ -187,37 +183,17 @@ impl<C: CoreRPCLike> Platform<C> {
             pattern_match_fee = context.pattern_match_fee();
             // Admission skips the action's state validation. Meter its pool reads on
             // the same item so its payer, the bid and the refusal reserve include them.
-            let mut reads = vec![];
-            let probe = validate_batch_token_pool_nullifiers_unspent(
-                view.batch()?,
-                platform.drive,
-                &mut reads,
-                platform_version,
-            )?;
-            if !probe.is_valid() {
-                return Ok(probe.errors);
-            }
-            let anchor = check_batch_anchors(
+            let pool = validate_batch_token_pool_state_for_check_tx(
                 view.batch()?,
                 view.form,
                 platform.drive,
-                &mut reads,
-                platform_version,
-            )?;
-            if !anchor.is_valid() {
-                return Ok(anchor.errors);
-            }
-            #[cfg(test)]
-            if OMIT_POOL_READ_COST.get() {
-                reads.clear();
-            }
-            charge_drive_operations(
-                platform.drive,
                 &block,
                 &mut context,
-                reads,
                 platform_version,
             )?;
+            if !pool.is_valid() {
+                return Ok(pool.errors);
+            }
             let action = prepared.into_data()?;
             let mut reservation =
                 reserve_unvalidated_state_work(&action, platform, platform_version)?;

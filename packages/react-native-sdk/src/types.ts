@@ -720,6 +720,112 @@ export interface PrivateContactSyncReport {
 }
 
 /**
+ * What a {@link PendingOperation} does. Branch on `kind`, with a default: a
+ * later version can name kinds that are `unknown` here.
+ *
+ * `unknown` is a kind the SDK has no case for, by the number `tag` the wallet
+ * keeps it under. On both platforms that is an identity registration paid by an
+ * asset lock (3), and a kind a newer version of the wallet recorded.
+ *
+ * With `tag` 0 and the status `unreadable`, the wallet cannot read the record at
+ * all, on both platforms: see {@link PendingOperationStatus}.
+ */
+export type PendingOperationKind =
+  /** A top-up of `identityId` from Platform addresses. */
+  | { kind: 'identityTopUpFromAddresses'; identityId: IdentityId }
+  /** A withdrawal of the credits of `identityId` to a Core address. */
+  | { kind: 'identityCreditWithdrawal'; identityId: IdentityId }
+  /** A transfer of the credits of `identityId` to the identity `recipientId`. */
+  | { kind: 'identityCreditTransfer'; identityId: IdentityId; recipientId: IdentityId }
+  /** A transfer of the credits of `identityId` to Platform addresses. */
+  | { kind: 'identityCreditTransferToAddresses'; identityId: IdentityId }
+  /** A transfer from Platform addresses of the wallet to other ones. */
+  | { kind: 'platformAddressTransfer' }
+  /** A withdrawal from Platform addresses of the wallet to Core. */
+  | { kind: 'platformAddressWithdrawal' }
+  /** A shield from Platform addresses of the wallet. */
+  | { kind: 'shieldFromAddresses' }
+  /** A shield of the credits of `identityId`. */
+  | { kind: 'shieldFromIdentity'; identityId: IdentityId }
+  | { kind: 'unknown'; tag: number };
+
+/**
+ * Where a {@link PendingOperation} stands. Branch on `kind`, with a default.
+ * `unknown` is a status the Kotlin SDK has no case for, by its number `raw`;
+ * iOS never sends it.
+ */
+export type PendingOperationStatus =
+  /** Recorded, and nothing was sent: it is being signed now. */
+  | { kind: 'recorded' }
+  /** Sent, or possibly sent, and its outcome is not known yet. */
+  | { kind: 'dispatched' }
+  /** It executed, by `height`. */
+  | { kind: 'landed'; height: UInt64String }
+  /**
+   * It failed in a block, by `height`, with the error `code`, and paid for it.
+   * With a `code` of 0 the error is not known, and `height` can be that of a
+   * later block.
+   */
+  | { kind: 'failedPaid'; height: UInt64String; code: number }
+  /** It did not execute and never will. */
+  | { kind: 'cannotLand' }
+  /**
+   * Its inputs were used up by `height`, and the wallet could not tell whether
+   * this operation was the one that used them.
+   */
+  | { kind: 'unattributed'; height: UInt64String }
+  /** The user gave up on it. It may have executed, or may still execute. */
+  | { kind: 'abandoned' }
+  /**
+   * This version of the wallet cannot read the record, or where it stands. It
+   * does not look for the outcome. When the record cannot be read at all, its
+   * `kind` is `unknown` with `tag` 0, `createdAtUnixSeconds` is `"0"`,
+   * `lastAttemptAtUnixSeconds` is `null` and `rebroadcasts` is 0: these say
+   * nothing about when or whether it was sent. Given up, such a record is
+   * removed from the list.
+   */
+  | { kind: 'unreadable' }
+  | { kind: 'unknown'; raw: number };
+
+/**
+ * One operation the wallet sent, or possibly sent, without seeing its outcome,
+ * or one it closed lately. Every field is the wallet's own. Swift and Kotlin
+ * `PendingOperation`.
+ */
+export interface PendingOperation {
+  /**
+   * The operation's id, 16 bytes. The message of wallet codes 101 and 102
+   * names it.
+   */
+  id: Hex;
+  walletId: WalletId;
+  kind: PendingOperationKind;
+  status: PendingOperationStatus;
+  /**
+   * Whether it still holds what it reserved: while it does, the same operation
+   * and any spend from its inputs are refused.
+   */
+  isOpen: boolean;
+  /** Whether its outcome is written to the wallet's state. */
+  outcomeApplied: boolean;
+  /**
+   * Whether the wallet stopped sending it again. The wallet still looks for its
+   * outcome, and the operation still holds what it reserved.
+   */
+  isStalled: boolean;
+  /** Whether {@link abandonPendingOperation} takes it. */
+  canAbandon: boolean;
+  /** When it was recorded. */
+  createdAtUnixSeconds: UInt64String;
+  /** When it was last handed to the network; `null` if it never was. */
+  lastAttemptAtUnixSeconds: UInt64String | null;
+  /** When it was closed; `null` while it is open. */
+  closedAtUnixSeconds: UInt64String | null;
+  /** How many times it was sent again after the first send. */
+  rebroadcasts: number;
+}
+
+/**
  * An event of the native module `DashSdk`, delivered to {@link addListener}.
  * Every event names the manager it came from.
  *
@@ -737,13 +843,21 @@ export interface PrivateContactSyncReport {
  *   read starts only with {@link startDashPaySync}, or with
  *   {@link loadWallets} when it restores at least one stored wallet: before
  *   either, a {@link dashPaySyncNow} pass sends no event.
+ * - `pendingOperationResolved`: the wallet closed a pending operation, in any
+ *   wallet of the manager. Read `operation.status` for what that means: after
+ *   `abandoned` and `unattributed` it is still not known whether the payment
+ *   executed. A signal to read {@link pendingOperations} again, not a history: an
+ *   operation closed while no manager was open sends none, one the user gave up
+ *   on may send none, and of two closed in quick succession Android can deliver
+ *   the later one only.
  */
 export type DashSdkCoreEvent =
   | ({ type: 'shieldedBalance'; managerId: ManagerId } & ShieldedBalanceUpdate)
   | { type: 'shieldedSyncProgress'; managerId: ManagerId; scanned: UInt64String; blockHeight: UInt64String }
   | { type: 'shieldedTreeProgress'; managerId: ManagerId; committed: UInt64String; total: UInt64String }
   | { type: 'shieldedSyncCompleted'; managerId: ManagerId; syncUnixSeconds: UInt64String; walletCount: number }
-  | { type: 'dashPaySyncing'; managerId: ManagerId; syncing: boolean };
+  | { type: 'dashPaySyncing'; managerId: ManagerId; syncing: boolean }
+  | { type: 'pendingOperationResolved'; managerId: ManagerId; operation: PendingOperation };
 
 /**
  * The events of the area modules, by area. Empty here: an area whose native
@@ -979,10 +1093,19 @@ export interface DashSdkErrorInfo {
    * error says: iOS `BatchError.mayStillExecute`, Android
    * `BatchException.mayStillExecute`. While it is `true`, the batch must
    * never be signed again, its items neither together nor one by one, until
-   * `resolvePendingBatch` proves what became of it. `null` for an error that
-   * is not a batch error; after a batch call such an error does not show
-   * that nothing was sent either (see `executeBatch`). Optional in this
-   * type for the same reason as `batchIntent`; `DashSdkError` always has it.
+   * `resolvePendingBatch` proves what became of it.
+   *
+   * `false` means that no attempt can be included any more: a proof settled
+   * the batch (also a refusal in a block, which charged for it), or nothing
+   * was sent. Never read it from `delivery`, which stays `maybeSent` for a
+   * batch refused in a block. A failed resolution is `true` even when the
+   * record in `batchIntent` looks settled. Rust gives the answer, so both
+   * platforms say the same.
+   *
+   * `null` for an error that is not a batch error; after a batch call such an
+   * error does not show that nothing was sent either (see `executeBatch`).
+   * Optional in this type for the same reason as `batchIntent`;
+   * `DashSdkError` always has it.
    */
   batchMayStillExecute?: boolean | null;
 }
@@ -1076,17 +1199,16 @@ export interface BatchIntent {
   attempts: BatchAttempt[];
   state: BatchIntentState;
   /**
-   * The SDK's `BatchIntent.mayStillExecute`: the state is `unresolved` or one
-   * this SDK version does not know (and, on iOS, the batch is not
-   * `neverSent`).
+   * The SDK's `BatchIntent.mayStillExecute`, which Rust decides: while it is
+   * `true`, never sign the items again. Beside a failure it is the answer on
+   * that failure, so it can be `true` over a state that looks settled.
    */
   mayStillExecute: boolean;
   /**
-   * iOS: `BatchIntent.neverSent`, whether Rust established that no attempt
-   * ever left the wallet, so that the batch cannot execute. Android: `null`,
-   * as the Kotlin SDK's record has no such field.
+   * The SDK's `BatchIntent.neverSent`: whether Rust established that no
+   * attempt ever left the wallet, so that the batch cannot execute.
    */
-  neverSent: boolean | null;
+  neverSent: boolean;
   /** The wallet's record; `null` when the SDK read none. */
   wallet: BatchWalletRecord | null;
 }

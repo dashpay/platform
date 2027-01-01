@@ -788,8 +788,8 @@ pub(crate) async fn identity_create_with_asset_lock_and_private_key<
     // `settings` straight through honours that knob without the
     // pre-extraction dance. The CL-height retry path in
     // `platform-wallet` relies on `user_fee_increase` to change the
-    // ST's signable bytes (Tenderdash's 24h invalid-tx hash cache
-    // would silently drop identical-bytes resubmits).
+    // ST's signable bytes (a node still on a dashmate before 5.2
+    // answers identical-bytes resubmits with its cached rejection).
     identity
         .broadcast_request_for_new_identity_with_private_key(
             asset_lock_proof,
