@@ -727,13 +727,6 @@ export interface PrivateContactSyncReport {
  * keeps it under. On both platforms that is an identity registration paid by an
  * asset lock (3), and a kind a newer version of the wallet recorded.
  *
- * On Android it is more: the Kotlin SDK has a case for the first two kinds
- * only, so the others arrive there as `unknown` with the `tag` 16
- * (`identityCreditTransfer`), 17 (`identityCreditTransferToAddresses`), 19
- * (`platformAddressTransfer`), 20 (`platformAddressWithdrawal`), 21
- * (`shieldFromAddresses`) or 23 (`shieldFromIdentity`), and without their
- * identities. Everything else in the row is the same.
- *
  * With `tag` 0 and the status `unreadable`, the wallet cannot read the record at
  * all, on both platforms: see {@link PendingOperationStatus}.
  */

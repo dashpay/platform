@@ -41,7 +41,30 @@ class ShieldedIdentityFlowsTest {
             assertEquals(ShieldedPaymentOutcome.MayHaveGoneThrough, IdentityShieldMessages.outcome(error))
         }
         assertTrue(IdentityShieldMessages.MAY_HAVE_GONE_THROUGH.contains("Do not retry"))
-        assertTrue(IdentityShieldMessages.MAY_HAVE_GONE_THROUGH.contains("In-Progress Identity Shields"))
+    }
+
+    /** A shield this build sent is a pending operation and never a record of the old list. */
+    @Test
+    fun `should send the user of an interrupted identity shield to Pending Operations`() {
+        val message = IdentityShieldMessages.MAY_HAVE_GONE_THROUGH
+        // A native failure before the wallet recorded it leaves no row, so none is promised.
+        assertTrue(
+            message,
+            message.contains("If it was sent, it is listed under Pending Operations on the wallet's detail screen"),
+        )
+        assertFalse(message, message.contains(IdentityShieldRecoveryDisplay.HEADER))
+        assertFalse(message, message.contains("Shielded Activity"))
+    }
+
+    @Test
+    fun `should say that the old list holds the shields of an older version of the app`() {
+        val refused = IdentityShieldMessages.DEBIT_PENDING
+        assertTrue(refused, refused.contains("sent by an older version of this app"))
+        assertTrue(refused, refused.contains(IdentityShieldRecoveryDisplay.HEADER))
+
+        val footer = IdentityShieldRecoveryDisplay.FOOTER
+        assertTrue(footer, footer.contains("an older version of this app sent"))
+        assertTrue(footer, footer.contains("A shield sent now is listed under Pending Operations"))
     }
 
     @Test
