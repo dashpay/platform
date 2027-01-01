@@ -14,7 +14,8 @@ use std::ffi::{c_char, c_void, CStr, CString};
 /// * `count` - Number of epochs to retrieve; 0 asks for the SDK's default page of 100 entries,
 ///   as in the other FFI reads
 /// * `ascending` - Whether to read up from `start_epoch`, oldest first, or down from it, newest
-///   first. Below protocol version 16 the epochs read down are listed oldest first too
+///   first. While the SDK verifies with a protocol version below 16, the epochs read down are
+///   listed oldest first too
 ///
 /// # Returns
 /// * JSON array of epoch information or null if not found

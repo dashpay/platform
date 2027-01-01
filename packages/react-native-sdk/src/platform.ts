@@ -73,7 +73,7 @@ export interface EpochsInfoArgs {
   count?: number;
   /**
    * Whether to read up from `startEpoch`, oldest first, or down from it,
-   * newest first. On a network below protocol version 16,
+   * newest first. While the SDK verifies with a protocol version below 16,
    * {@link getEpochsInfo} lists what it reads down in rising order too.
    * Required: the Swift SDK takes no default.
    */
