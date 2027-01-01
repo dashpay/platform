@@ -35,7 +35,11 @@ val items = BatchBuilder()
     .add(BatchItem.DocumentCreate(contractId, "note", properties))
     .add(BatchItem.TokenTransfer(tokenContractId, 0u, amount, recipientId))
     .build()
-val outcome = manager.executeBatch(walletId, identityId, items)
+when (val outcome = manager.executeBatch(walletId, identityId, items)) {
+    is BatchOutcome.Available -> show(outcome.result)
+    WalletWriteEvidenceResult.NotWritten -> showSentWithoutResult("no outcome came back")
+    is WalletWriteEvidenceResult.Unreadable -> showSentWithoutResult(outcome.reason)
+}
 ```
 
 Identifiers inside items are base58 strings. The wallet chooses one signing
@@ -52,11 +56,17 @@ running reserve exceeds the balance, it returns `BatchError.Refused`.
 Its `refusal.hints` carries the consensus error code and message, `itemIndex`,
 `required` and `found`. The SDK never splits the batch.
 
-Read `outcome.items` in signing order and `outcome.batchEntries` as the final
-snapshot at `outcome.metadata.height`. Only the separate receipt proves
+A returned `BatchOutcome` means that the batch was sent and nothing refused it.
+`NotWritten` and `Unreadable` are the reasons a wallet write gives for missing
+evidence: the outcome could not be read, which only a fault in this SDK or in
+Rust causes. They do not say whether the batch executed. Never sign its items
+again, and read `listPendingBatches` for whether the wallet still holds it.
+
+Read `result.items` in signing order and `result.batchEntries` as the final
+snapshot at `result.metadata.height`. Only the separate receipt proves
 execution (code zero) or a paid refusal (nonzero). A missing receipt leaves
 execution unproved. The refusal's index and explanation are unverified node hints.
-`outcome.stateBeforeBlock` is what the same keys held at the block before
+`result.stateBeforeBlock` is what the same keys held at the block before
 (`StateBeforeBlockVerification.Verified`, from protocol version 16), or
 `NotInResponse` when the node did not prove it, which is an ordinary result.
 

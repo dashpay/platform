@@ -288,6 +288,51 @@ class BatchTest {
         assertThrows(NoSuchElementException::class.java) { BatchJson.outcome(missing) }
     }
 
+    /**
+     * A batch whose native call succeeded went out and was not refused, so it is never thrown as a
+     * failure: the call returns its result, or why there is none, in the other writes' words.
+     */
+    @Test
+    fun should_return_the_result_of_a_call_that_succeeded_or_say_why_there_is_none() = runTest {
+        val sdk = result()
+        val wallet = """{"result":$sdk,"intent":$pending}"""
+        for (text in listOf(sdk, wallet)) {
+            assertEquals(
+                BatchOutcome.Available(BatchJson.outcome(text)),
+                null.submitBatch(emptyList()) { _, _ -> text },
+            )
+        }
+
+        assertSame(WalletWriteEvidenceResult.NotWritten, null.submitBatch(emptyList()) { _, _ -> null })
+
+        for ((broken, part) in listOf(
+            "not json" to "not json",
+            "{}" to "items",
+            sdk.replace(""","state_before_block":{"type":"not_in_response","tag":0}""", "") to "state_before_block",
+            """{"result":$sdk,"intent":{"intent_id":"aa"}}""" to "state",
+            """{"result":{},"intent":$pending}""" to "items",
+        )) {
+            val outcome = null.submitBatch(emptyList()) { _, _ -> broken }
+            assertTrue("$broken -> $outcome", outcome is WalletWriteEvidenceResult.Unreadable)
+            val reason = (outcome as WalletWriteEvidenceResult.Unreadable).reason
+            assertTrue("$reason does not name $part", reason.contains(part))
+        }
+    }
+
+    @Test
+    fun should_return_an_outcome_that_does_not_read_even_if_cancelled_during_the_native_call() = runTest {
+        var observed: BatchOutcome? = null
+        val operation = launch {
+            val caller = coroutineContext[Job]!!
+            observed = null.submitBatch(emptyList()) { _, _ ->
+                caller.cancel()
+                null
+            }
+        }
+        operation.join()
+        assertSame(WalletWriteEvidenceResult.NotWritten, observed)
+    }
+
     @Test
     fun should_never_treat_an_incomplete_envelope_as_an_unsigned_sdk_error() {
         for (text in listOf("{}", """{"error":null}""", """{"intent":null}""", """{"intent":$pending}""")) {
