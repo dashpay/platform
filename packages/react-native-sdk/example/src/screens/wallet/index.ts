@@ -11,6 +11,7 @@ import { AccountDetailScreen } from './AccountDetailScreen';
 import { AccountsScreen } from './AccountsScreen';
 import { CoreAddressDetailScreen } from './CoreAddressDetailScreen';
 import { KeyHealthScreen } from './KeyHealthScreen';
+import { PendingOperationsScreen } from './PendingOperationsScreen';
 import { ProviderKeysScreen } from './ProviderKeysScreen';
 import { ReceiveScreen } from './ReceiveScreen';
 import { SeedBackupScreen } from './SeedBackupScreen';
@@ -49,6 +50,13 @@ export const screens: readonly ScreenEntry[] = [
     key: 'walletDetail',
     title: 'Wallet detail',
     Component: WalletDetailScreen,
+  },
+  {
+    tab: 'wallets',
+    section: 'Wallets',
+    key: 'walletPendingOperations',
+    title: 'Pending operations',
+    Component: PendingOperationsScreen,
   },
   {
     tab: 'wallets',

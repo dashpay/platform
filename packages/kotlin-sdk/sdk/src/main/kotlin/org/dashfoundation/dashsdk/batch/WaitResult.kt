@@ -51,6 +51,22 @@ fun WaitEvidenceResult.evidenceOrThrow(): WaitEvidence = when (this) {
 }
 
 /**
+ * The outcome a successful batch call handed back (`dash_sdk_batch_execute`,
+ * `platform_wallet_batch_execute`), or why there is none to read, as [waitEvidenceResultOf] reads
+ * a typed write's evidence: [WalletWriteEvidenceResult.NotWritten] for no text,
+ * [WalletWriteEvidenceResult.Unreadable] for text that is not the object the contract describes.
+ * It never throws for the outcome: the call's success is its result code's.
+ */
+internal fun batchOutcomeOf(json: String?): BatchOutcome {
+    if (json == null) return WalletWriteEvidenceResult.NotWritten
+    return try {
+        BatchOutcome.Available(BatchJson.outcome(json))
+    } catch (e: Throwable) {
+        WalletWriteEvidenceResult.Unreadable(e.toString())
+    }
+}
+
+/**
  * The evidence a successful wallet write handed back (`platform_wallet_*_with_wait_result`),
  * or why there is none to read: [WalletWriteEvidenceResult.NotWritten] for no text,
  * [WalletWriteEvidenceResult.Unreadable] for text that is not the object the contract

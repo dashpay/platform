@@ -12,6 +12,8 @@ pub mod document_ranked;
 pub mod epoch;
 pub mod group;
 pub mod identity;
+#[cfg(all(test, target_arch = "wasm32"))]
+mod not_found_tests;
 pub mod protocol;
 pub mod shielded;
 pub mod subscriptions;

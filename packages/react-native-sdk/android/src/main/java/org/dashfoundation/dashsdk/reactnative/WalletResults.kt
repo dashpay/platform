@@ -13,6 +13,10 @@ import org.dashfoundation.dashsdk.security.WalletMetadata
 import org.dashfoundation.dashsdk.wallet.DashPayUnlockStatus
 import org.dashfoundation.dashsdk.wallet.DerivedIdentityKey
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
+import org.dashfoundation.dashsdk.wallet.PendingOperation
+import org.dashfoundation.dashsdk.wallet.PendingOperationKind
+import org.dashfoundation.dashsdk.wallet.PendingOperationStatus
+import org.dashfoundation.dashsdk.wallet.PendingOperationStoreStatus
 import org.dashfoundation.dashsdk.wallet.ProviderDerivedKey
 import org.json.JSONArray
 import org.json.JSONObject
@@ -211,6 +215,70 @@ internal object WalletResults {
         "publicKeyData" to Marshal.hex(key.publicKeyData),
         "publicKeyHash" to Marshal.hex(key.publicKeyHash),
     )
+
+    /** `PendingOperation`, also of the `pendingOperationResolved` event. */
+    fun pendingOperation(operation: PendingOperation): Map<String, Any?> = mapOf(
+        "id" to Marshal.hex(operation.id),
+        "walletId" to Marshal.hex(operation.walletId),
+        "kind" to pendingOperationKind(operation.kind),
+        "status" to pendingOperationStatus(operation.status),
+        "isOpen" to operation.isOpen,
+        "outcomeApplied" to operation.outcomeApplied,
+        "isStalled" to operation.isStalled,
+        "canAbandon" to operation.canAbandon,
+        "createdAtUnixSeconds" to Marshal.decimal(operation.createdAtUnixSeconds),
+        "lastAttemptAtUnixSeconds" to operation.lastAttemptAtUnixSeconds?.let(Marshal::decimal),
+        "closedAtUnixSeconds" to operation.closedAtUnixSeconds?.let(Marshal::decimal),
+        "rebroadcasts" to operation.rebroadcasts.toDouble(),
+    )
+
+    /**
+     * `PendingOperationKind`. A kind the Kotlin SDK has no case for stays
+     * `unknown` with its tag: which kind a number means is not decided here.
+     */
+    private fun pendingOperationKind(kind: PendingOperationKind): Map<String, Any?> = when (kind) {
+        is PendingOperationKind.IdentityTopUpFromAddresses ->
+            mapOf("kind" to "identityTopUpFromAddresses", "identityId" to Marshal.hex(kind.identityId))
+        is PendingOperationKind.IdentityCreditWithdrawal ->
+            mapOf("kind" to "identityCreditWithdrawal", "identityId" to Marshal.hex(kind.identityId))
+        is PendingOperationKind.IdentityCreditTransfer -> mapOf(
+            "kind" to "identityCreditTransfer",
+            "identityId" to Marshal.hex(kind.identityId),
+            "recipientId" to Marshal.hex(kind.recipientId),
+        )
+        is PendingOperationKind.IdentityCreditTransferToAddresses ->
+            mapOf("kind" to "identityCreditTransferToAddresses", "identityId" to Marshal.hex(kind.identityId))
+        PendingOperationKind.PlatformAddressTransfer -> mapOf("kind" to "platformAddressTransfer")
+        PendingOperationKind.PlatformAddressWithdrawal -> mapOf("kind" to "platformAddressWithdrawal")
+        PendingOperationKind.ShieldFromAddresses -> mapOf("kind" to "shieldFromAddresses")
+        is PendingOperationKind.ShieldFromIdentity ->
+            mapOf("kind" to "shieldFromIdentity", "identityId" to Marshal.hex(kind.identityId))
+        is PendingOperationKind.Unknown -> mapOf("kind" to "unknown", "tag" to kind.tag.toDouble())
+    }
+
+    private fun pendingOperationStatus(status: PendingOperationStatus): Map<String, Any?> = when (status) {
+        PendingOperationStatus.Recorded -> mapOf("kind" to "recorded")
+        PendingOperationStatus.Dispatched -> mapOf("kind" to "dispatched")
+        is PendingOperationStatus.Landed -> mapOf("kind" to "landed", "height" to Marshal.decimal(status.height))
+        is PendingOperationStatus.FailedPaid -> mapOf(
+            "kind" to "failedPaid",
+            "height" to Marshal.decimal(status.height),
+            "code" to status.code.toDouble(),
+        )
+        PendingOperationStatus.CannotLand -> mapOf("kind" to "cannotLand")
+        is PendingOperationStatus.Unattributed ->
+            mapOf("kind" to "unattributed", "height" to Marshal.decimal(status.height))
+        PendingOperationStatus.Abandoned -> mapOf("kind" to "abandoned")
+        PendingOperationStatus.Unreadable -> mapOf("kind" to "unreadable")
+        is PendingOperationStatus.Unknown -> mapOf("kind" to "unknown", "raw" to status.raw.toDouble())
+    }
+
+    /** `PendingOperationStoreStatus`. */
+    fun pendingOperationStoreStatus(status: PendingOperationStoreStatus): String = when (status) {
+        PendingOperationStoreStatus.IN_MEMORY -> "inMemory"
+        PendingOperationStoreStatus.FILE -> "file"
+        PendingOperationStoreStatus.DATABASE -> "database"
+    }
 
     fun unlockStatus(status: DashPayUnlockStatus): Map<String, Any?> = mapOf(
         "pendingAccountBuilds" to status.pendingAccountBuilds,

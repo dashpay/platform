@@ -2,7 +2,8 @@
 //!
 //! The load replays a lock from its row, in memory only, so the store has the lock's input as
 //! unspent until something tells it more. From then on it must have the coins of every linked lock:
-//! `load()` leaves out a consumed registration lock, and a lock with a spent input is not replayed.
+//! `load()` leaves out a used registration lock once its transaction is in a block, and a lock with a
+//! spent input is not replayed.
 
 use crate::common::secure_tempdir;
 use crate::sqlite_dashpay_backfill_relaunch::{close, open, relaunch};
@@ -28,7 +29,7 @@ use platform_wallet::test_support::{
     consume_asset_lock_for_test, test_platform_wallet_manager_with,
 };
 use platform_wallet::wallet::platform_wallet::WalletId;
-use platform_wallet::{AssetLockStatus, PlatformWallet, PlatformWalletManager};
+use platform_wallet::{AssetLockStatus, PlatformWallet, PlatformWalletManager, TrackedAssetLock};
 use platform_wallet_storage::SqlitePersister;
 use rusqlite::params;
 
@@ -225,6 +226,17 @@ impl App {
         Self::launch(&path, wallet_id).await
     }
 
+    /// The next launch after the app used the lock, or only stored its proof. The task that waits for
+    /// the proof writes it, and the test does not wait for that task.
+    async fn relaunch_after(self, heard: Heard, lock: &Transaction) -> Self {
+        let (path, wallet_id) = (self.path.clone(), self.wallet_id);
+        self.close().await;
+        if heard == Heard::InstantLock {
+            store_row(&open(&path), wallet_id, lock, Some(instant_lock(lock)));
+        }
+        Self::launch(&path, wallet_id).await
+    }
+
     async fn close(self) {
         close(self.manager, self.wallet, self.persister).await;
     }
@@ -232,6 +244,29 @@ impl App {
     fn store_lock(&self, lock: &Transaction, has_proof: bool) {
         let proof = has_proof.then(|| instant_lock(lock));
         store_row(&self.persister, self.wallet_id, lock, proof);
+    }
+
+    /// Track a lock built in this launch. The load did not replay it.
+    async fn build(&self, lock: &Transaction) {
+        self.store_lock(lock, false);
+        let out_point = OutPoint::new(lock.txid(), 0);
+        let tracked = TrackedAssetLock {
+            operation_id: None,
+            out_point,
+            transaction: lock.clone(),
+            account_index: 0,
+            funding_type: AssetLockFundingType::IdentityRegistration,
+            identity_index: 0,
+            amount: CREDIT,
+            status: AssetLockStatus::Built,
+            proof: None,
+            shielded_recipient: None,
+            identity_recipient: None,
+            minimum_recipient_credits: None,
+            platform_address_recipients: None,
+        };
+        let mut state = self.wallet.state_mut().await;
+        state.tracked_asset_locks.insert(out_point, tracked);
     }
 
     async fn mine(&self, transactions: &[&Transaction], height: u32) {
@@ -266,6 +301,10 @@ impl App {
             .first_bip44_managed_account()
             .expect("bip44 account");
         account.utxos.keys().copied().collect()
+    }
+
+    async fn balance(&self) -> u64 {
+        self.wallet.state().await.core_wallet.balance.total()
     }
 }
 
@@ -537,6 +576,230 @@ async fn should_keep_the_input_of_a_lock_used_after_a_chain_lock_dropped_its_rec
     app.close().await;
 }
 
+/// The store has the coin as spent and the load does not restore the lock's record, so only the
+/// lock's row says who took the coin when the coin's own block arrives.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_not_offer_the_coin_of_an_unfinished_lock_when_its_block_arrives_later() {
+    for heard in [Heard::InstantLock, Heard::Consumed] {
+        let Funded {
+            app,
+            coins,
+            change,
+            _tmp,
+        } = Funded::with(1).await;
+        let paid = TxOut {
+            value: COIN,
+            script_pubkey: change.script_pubkey(),
+        };
+        let funding = transaction(coins[0], vec![paid]);
+        app.see(&funding, Some(instant_lock(&funding))).await;
+        let lock = asset_lock(OutPoint::new(funding.txid(), 0), &change);
+        app.store_lock(&lock, false);
+        let app = app.relaunch().await;
+        app.hear(&[heard], &lock).await;
+        let app = app.relaunch_after(heard, &lock).await;
+        assert_eq!(app.held().await, [change_of(&lock)], "{heard:?}");
+
+        app.mine(&[&funding], 101).await;
+
+        assert_eq!(app.held().await, [change_of(&lock)], "{heard:?} its block");
+        let app = app.relaunch().await;
+        assert_eq!(app.held().await, [change_of(&lock)], "{heard:?} relaunch");
+        app.mine(&[&lock], 102).await;
+        let app = app.relaunch().await;
+        assert_eq!(app.held().await, [change_of(&lock)], "{heard:?} lock mined");
+        app.close().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_not_offer_the_change_a_child_lock_spent_when_the_parents_block_arrives_later() {
+    for parent_is_stored in [false, true] {
+        for heard in [Heard::InstantLock, Heard::Consumed] {
+            let Funded {
+                app,
+                coins,
+                change,
+                _tmp,
+            } = Funded::with(2).await;
+            let parent = asset_lock(coins[0], &change);
+            let child = child_lock(&parent, coins[1], &change);
+            app.store_lock(&parent, true);
+            app.store_lock(&child, true);
+            if parent_is_stored {
+                app.see(&parent, Some(instant_lock(&parent))).await;
+            }
+            let app = app.relaunch().await;
+            app.hear(&[heard], &parent).await;
+            let app = app.relaunch().await;
+
+            let case = format!("{parent_is_stored} {heard:?}");
+            app.see(&parent, Some(instant_lock(&parent))).await;
+            assert_eq!(app.held().await, [change_of(&child)], "{case} seen again");
+            let app = app.relaunch().await;
+            assert_eq!(
+                app.held().await,
+                [change_of(&child)],
+                "{case} seen again, relaunch"
+            );
+
+            app.mine(&[&parent], 101).await;
+
+            assert_eq!(app.held().await, [change_of(&child)], "{case}");
+            let app = app.relaunch().await;
+            assert_eq!(app.held().await, [change_of(&child)], "{case} relaunch");
+            app.close().await;
+        }
+    }
+}
+
+/// The child is settled and its parent is not, so the load applies the parent, and that credits the
+/// change the child spent. Neither the load nor the parent's block may offer or store it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_not_offer_the_change_a_settled_child_lock_spent_when_the_parent_is_mined() {
+    for heard in [Heard::InstantLock, Heard::Consumed] {
+        for first_seen_again in [false, true] {
+            let Funded {
+                app,
+                coins,
+                change,
+                _tmp,
+            } = Funded::with(2).await;
+            let parent = asset_lock(coins[0], &change);
+            let child = child_lock(&parent, coins[1], &change);
+            app.store_lock(&parent, false);
+            app.store_lock(&child, true);
+            app.see(&child, Some(instant_lock(&child))).await;
+            wait_for_row(&app.persister, "core_transactions", child.txid()).await;
+            let case = format!("{heard:?} {first_seen_again}");
+            let app = app.relaunch().await;
+            assert_eq!(app.held().await, [change_of(&child)], "{case} loaded");
+            app.hear(&[heard], &child).await;
+            let app = app.relaunch().await;
+            assert_eq!(app.held().await, [change_of(&child)], "{case} heard");
+            if first_seen_again {
+                app.see(&parent, Some(instant_lock(&parent))).await;
+                assert_eq!(app.held().await, [change_of(&child)], "{case} seen");
+            }
+
+            app.mine(&[&parent], 101).await;
+
+            assert_eq!(app.held().await, [change_of(&child)], "{case} mined");
+            let app = app.relaunch().await;
+            assert_eq!(app.held().await, [change_of(&child)], "{case} relaunch");
+            app.close().await;
+        }
+    }
+}
+
+/// Like the two tests above with a payment in place of the parent lock: the store has the payment
+/// without a block, and the lock spent its change and another coin.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_not_store_the_change_of_a_payment_back_when_a_settled_lock_took_it() {
+    for heard in [Heard::InstantLock, Heard::Consumed] {
+        let Funded {
+            app,
+            coins,
+            change,
+            _tmp,
+        } = Funded::with(2).await;
+        let paid = TxOut {
+            value: COIN,
+            script_pubkey: change.script_pubkey(),
+        };
+        let send = transaction(coins[0], vec![paid]);
+        app.see(&send, Some(instant_lock(&send))).await;
+        let mut lock = asset_lock(OutPoint::new(send.txid(), 0), &change);
+        lock.input.push(TxIn {
+            previous_output: coins[1],
+            ..Default::default()
+        });
+        app.build(&lock).await;
+        app.see(&lock, Some(instant_lock(&lock))).await;
+        app.hear(&[heard], &lock).await;
+        let app = app.relaunch_after(heard, &lock).await;
+        assert_eq!(app.held().await, [change_of(&lock)], "{heard:?} loaded");
+
+        app.mine(&[&send], 101).await;
+
+        assert_eq!(app.held().await, [change_of(&lock)], "{heard:?} mined");
+        let app = app.relaunch().await;
+        assert_eq!(app.held().await, [change_of(&lock)], "{heard:?} relaunch");
+        app.close().await;
+    }
+}
+
+/// Another transaction took one input of the lock, so the load does not apply the lock and its other
+/// input stays free.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_offer_the_free_input_of_a_contested_lock_after_its_block() {
+    let Funded {
+        app,
+        coins,
+        change,
+        _tmp,
+    } = Funded::with(2).await;
+    let paid = TxOut {
+        value: COIN,
+        script_pubkey: change.script_pubkey(),
+    };
+    let funding = transaction(coins[0], vec![paid]);
+    let free = OutPoint::new(funding.txid(), 0);
+    app.see(&funding, Some(instant_lock(&funding))).await;
+    let mut lock = asset_lock(free, &change);
+    lock.input.push(TxIn {
+        previous_output: coins[1],
+        ..Default::default()
+    });
+    app.store_lock(&lock, false);
+    let winner = payment(coins[1]);
+    app.see(&winner, Some(instant_lock(&winner))).await;
+    let app = app.relaunch().await;
+    assert_eq!(app.held().await, [free]);
+
+    app.mine(&[&funding], 101).await;
+
+    assert_eq!(app.held().await, [free], "its block");
+    let app = app.relaunch().await;
+    assert_eq!(app.held().await, [free], "relaunch");
+    app.close().await;
+}
+
+/// The app is killed before the store heard anything of a lock sent and used in the same launch,
+/// except that Platform used it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn should_not_offer_the_input_of_a_lock_sent_and_used_before_the_store_heard_of_it() {
+    let Funded {
+        app,
+        coins,
+        change,
+        _tmp,
+    } = Funded::with(1).await;
+    let lock = asset_lock(coins[0], &change);
+    app.build(&lock).await;
+    let stopped = AdapterStopped::now();
+    app.see(&lock, None).await;
+    app.mine(&[&lock], 101).await;
+    app.wallet
+        .state_mut()
+        .await
+        .apply_chain_lock(ChainLock::dummy(101));
+    app.consume(&lock).await;
+    let killed = copy_of_store(&app.path);
+    drop(stopped);
+    let wallet_id = app.wallet_id;
+    app.close().await;
+
+    let app = App::launch(&killed, wallet_id).await;
+
+    assert_eq!(app.held().await, [change_of(&lock)]);
+    assert_eq!(app.balance().await, COIN - CREDIT - FEE);
+    app.mine(&[&lock], 101).await;
+    let app = app.relaunch().await;
+    assert_eq!(app.held().await, [change_of(&lock)], "after its block");
+    app.close().await;
+}
+
 fn copy_of_store(path: &Path) -> PathBuf {
     let copy = path.with_file_name("killed.db");
     for suffix in ["", "-wal"] {
@@ -544,4 +807,37 @@ fn copy_of_store(path: &Path) -> PathBuf {
         std::fs::copy(with_suffix(path), with_suffix(&copy)).expect("copy the store");
     }
     copy
+}
+
+/// The store has only the row of the lock. The coin's block must not store the coin as spent: with
+/// nothing else of the lock stored, the next load would not apply the lock and would lose its
+/// change.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_keep_the_change_of_a_lock_when_only_the_block_of_its_coin_arrives() {
+    let Funded {
+        app,
+        coins,
+        change,
+        _tmp,
+    } = Funded::with(1).await;
+    let paid = TxOut {
+        value: COIN,
+        script_pubkey: change.script_pubkey(),
+    };
+    let funding = transaction(coins[0], vec![paid]);
+    app.see(&funding, Some(instant_lock(&funding))).await;
+    let lock = asset_lock(OutPoint::new(funding.txid(), 0), &change);
+    app.store_lock(&lock, false);
+    let app = app.relaunch().await;
+    assert_eq!(app.held().await, [change_of(&lock)]);
+
+    app.mine(&[&funding], 101).await;
+
+    assert_eq!(app.held().await, [change_of(&lock)], "its block");
+    let app = app.relaunch().await;
+    assert_eq!(app.held().await, [change_of(&lock)], "relaunch");
+    assert_eq!(app.balance().await, COIN - CREDIT - FEE);
+    let app = app.relaunch().await;
+    assert_eq!(app.held().await, [change_of(&lock)], "second relaunch");
+    app.close().await;
 }
