@@ -390,3 +390,52 @@ async fn should_not_undo_what_a_resend_of_the_record_taught_through_the_live_han
     assert_eq!(kept[0].notes_spent_elsewhere, [[9; 32]]);
     assert_eq!(next_singleton_nonce(&sdk).await, 3);
 }
+
+/// The same items signed again over the nonces their refused batch lent are the same bytes, so
+/// the same batch and the same record. The record keeps what it held, and whatever it says,
+/// it says that a node may hold the batch before either handle sends it.
+#[tokio::test]
+async fn should_keep_one_record_of_a_refused_batch_signed_again() {
+    let store = InMemoryPendingBatchStore::default();
+    let sdk = batch_sdk(0).await;
+    let wallet = wallet_on(&sdk).await;
+    let identity = wallet.identity();
+    let relay = Arrival {
+        refusing: AtomicBool::new(true),
+    };
+    let prepare =
+        || identity.prepare_batch(&OWNER, two_mints(), &TestSigner, through(&relay), &store);
+    let mut first = prepare().await.unwrap();
+    first
+        .submit(&TestSigner, None, through(&relay).split)
+        .await
+        .unwrap_err();
+    let intent_id = first.record().intent_id;
+    // The record holds more than the first attempt, as after a fallback.
+    let mut kept = first.record().clone();
+    kept.attempts.push(PendingBatchAttempt {
+        id: [7; 32],
+        transaction: vec![7],
+        witness: None,
+    });
+    store.store_pending_batch(&kept).await.unwrap();
+
+    let mut second = prepare().await.unwrap();
+    assert_eq!(second.record().intent_id, intent_id);
+    assert_eq!(second.record().attempts, kept.attempts);
+    assert!(!second.record().refused_on_arrival);
+    // Signed again and about to be sent: the first handle does not say otherwise.
+    first.reconcile().await.unwrap();
+    assert!(!store.unresolved_batches().await.unwrap()[0].refused_on_arrival);
+
+    // Even a row that wrongly says so is corrected before the send a node takes.
+    store.set_refused_on_arrival(intent_id, true).await.unwrap();
+    relay.refusing.store(false, Ordering::SeqCst);
+    second
+        .submit(&TestSigner, None, through(&relay).split)
+        .await
+        .unwrap();
+    let records = store.unresolved_batches().await.unwrap();
+    assert_eq!(records.len(), 1);
+    assert!(!records[0].refused_on_arrival);
+}

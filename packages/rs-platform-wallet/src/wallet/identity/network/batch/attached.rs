@@ -166,10 +166,16 @@ impl AttachedBatchStore {
     }
 
     /// The one lock of the batch `intent_id` in this wallet, over its live handle and its kept
-    /// record. What the record says of the batch's sends
-    /// ([`PendingBatch::refused_on_arrival`]) is read, written before a send, and written
-    /// after it under this lock, so the record never says that every send was refused while
-    /// one is under way or after one a node may have admitted. Taken before the gate.
+    /// record. Every write of an unresolved record happens under it, and what the record says
+    /// of the batch's sends ([`PendingBatch::refused_on_arrival`]) follows two rules, so that
+    /// it never says that every send was refused while one is under way or after one a node may
+    /// have admitted:
+    ///
+    /// - before anything is sent the record is written as one a node may hold, always: no
+    ///   answer held in memory, in the record or in the SDK, makes that write unneeded;
+    /// - any other write takes the SDK's answer at that moment, not one read before an await.
+    ///
+    /// Taken before the gate.
     pub(crate) async fn sending(&self, intent_id: [u8; 32]) -> OwnedMutexGuard<()> {
         let of_batch = {
             let mut sends = lock(&self.sends);

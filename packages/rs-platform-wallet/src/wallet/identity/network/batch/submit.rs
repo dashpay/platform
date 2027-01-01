@@ -164,6 +164,17 @@ fn wallet_error(error: BatchError) -> PlatformWalletError {
     }
 }
 
+/// The failure to write the record of `batch` before a send that was then not started. Earlier
+/// sends may have shown the batch to a node, so it may still execute.
+fn not_sent_again(error: PlatformWalletError, batch: PendingBatch) -> WalletBatchError {
+    WalletBatchError::Batch {
+        error: BatchError::from(dash_sdk::Error::Generic(format!(
+            "the batch was not sent: its record could not be written: {error}"
+        ))),
+        intent: Some(Box::new(batch)),
+    }
+}
+
 /// The key a batch needs: the security levels every item admits, and the bounds scopes of
 /// every item, one for what it acts on and one more for a token of another contract it pays in.
 pub(super) struct BatchKeyRequirement<'d> {
@@ -336,16 +347,44 @@ impl IdentityWallet {
         // Kept, with its pool deposits in the same write, before anything is sent. Its nonces
         // are pinned as a batch restored after a restart would be, so a record that cannot be
         // written stops the batch here, unsent, and returns it with its nonces held.
-        let record = PendingBatch::of_intent(*self.wallet_id(), *identity_id, &intent)?;
+        let mut record = PendingBatch::of_intent(*self.wallet_id(), *identity_id, &intent)?;
+        let _sending = self
+            .operations
+            .attached_batch_store
+            .sending(record.intent_id)
+            .await;
         self.core
             .sdk
             .pin_persisted_batch_nonces(&record.persisted_nonces());
+        // The same items signed again over the nonces a refused batch lent can be the same
+        // bytes, and so the same batch: its record keeps every attempt signed for it.
+        let signed_before = match store.pending_batches(*self.wallet_id(), *identity_id).await {
+            Ok(kept) => kept
+                .into_iter()
+                .find(|kept| kept.intent_id == record.intent_id),
+            // Whether a node saw it before is not known.
+            Err(error) => return Err(not_sent_again(error, record)),
+        };
+        if let Some(kept) = &signed_before {
+            record = PendingBatch {
+                refused_on_arrival: false,
+                ..kept.clone()
+            };
+            if let Err(error) = record.link_attempts(intent.attempts()) {
+                return Err(not_sent_again(error, record));
+            }
+        }
         let signed: Vec<_> = intent
             .attempts()
             .iter()
             .map(|attempt| attempt.transition())
             .collect();
         if let Err(error) = self.write_record(store, &record, Some(&signed)).await {
+            if let Some(kept) = signed_before {
+                // A node saw this batch when it refused it, so it may still execute: not
+                // `NotStored`, which says that nothing of it was ever sent.
+                return Err(not_sent_again(error, kept));
+            }
             return Err(WalletBatchError::NotStored {
                 error,
                 intent: Box::new(record),
@@ -500,8 +539,7 @@ impl IdentityWallet {
         // A node may hold the batch from here on: the record says so before anything is sent,
         // so that a restart in between does not have its first nonce lent.
         let mut nonces = batch.persisted_nonces();
-        if batch.refused_on_arrival && !store.set_refused_on_arrival(batch.intent_id, false).await?
-        {
+        if !store.set_refused_on_arrival(batch.intent_id, false).await? {
             return Err(PlatformWalletError::InvalidParameter(
                 "the batch was settled before it was sent again".into(),
             ));
@@ -709,25 +747,18 @@ impl WalletBatch<'_> {
         let sending = self.sending().await;
         // An attempt a previous submit signed but could not keep is kept before it is sent.
         self.keep_unlinked_attempts().await?;
-        // A node may hold the batch from here on: the record says so before anything is sent
-        // again, so that a restart in between does not have its first nonce lent.
-        if self.record.refused_on_arrival {
-            let noted = self
-                .store
-                .set_refused_on_arrival(self.record.intent_id, false)
-                .await;
-            if let Err(error) = noted {
-                // A node saw the batch when it refused it, so it may still execute: not
-                // `NotStored`, which says that nothing of it was ever sent.
-                return Err(WalletBatchError::Batch {
-                    error: BatchError::from(dash_sdk::Error::Generic(format!(
-                        "the batch was not sent again: its record could not be written: {error}"
-                    ))),
-                    intent: Some(Box::new(self.record.clone())),
-                });
-            }
-            self.record.refused_on_arrival = false;
+        // A node may hold the batch from here on: the record says so before anything is sent,
+        // so that a restart in between does not have its first nonce lent.
+        let noted = self
+            .store
+            .set_refused_on_arrival(self.record.intent_id, false)
+            .await;
+        if let Err(error) = noted {
+            // An earlier send may have shown the batch to a node: not `NotStored`, which says
+            // that nothing of it was ever sent.
+            return Err(not_sent_again(error, self.record.clone()));
         }
+        self.record.refused_on_arrival = false;
         let mut not_stored = None;
         let Self {
             wallet,
@@ -930,6 +961,8 @@ impl WalletBatch<'_> {
             self.record.record_inclusion(attempt_id, receipt);
         }
         let reconciled = self.intent.reconcile_nonces().await.map(drop);
+        // The same bytes may have been signed again while the proofs were read.
+        self.record.refused_on_arrival = self.intent.refused_on_arrival();
         if self.intent.is_resolved() && self.intent.resolution().is_none() {
             self.record.record_first_nonce_consumed();
         }

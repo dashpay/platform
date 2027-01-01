@@ -400,13 +400,23 @@ impl NonceRange {
         let Some(intent_id) = self.intent_id else {
             return false;
         };
-        let ended = window.signed.remove(&intent_id).is_some();
-        if ended {
-            // A record the caller keeps of the batch neither holds nor returns it again.
+        let Some(signed) = window.signed.remove(&intent_id) else {
+            return false;
+        };
+        if signed.pinned {
+            self.mark_settled();
+        }
+        true
+    }
+
+    /// Have a record the caller keeps of the batch neither hold nor return its nonces again.
+    /// Marked only for a batch that is pinned or whose settlement returned nonces: for any
+    /// other there is nothing left to return twice, and a mark is kept for the SDK's life.
+    fn mark_settled(&self) {
+        if let Some(intent_id) = self.intent_id {
             let mut settled = self.cache.reservations.1.lock().unwrap();
             settled.insert((intent_id, self.key));
         }
-        ended
     }
 
     /// A block executed the batch, or refused it with a fee when this is its only nonce on
@@ -485,20 +495,16 @@ impl NonceRange {
         if !self.end(window) {
             return Ok(Some(proof.height));
         }
-        window.release(
-            self.nonces
-                .clone()
-                .skip(usize::from(first_used))
-                .filter(|n| {
-                    validate_identity_contract_nonce_against_stored(
-                        proof.stored,
-                        *n,
-                        self.key.identity_id,
-                    )
-                    .is_valid()
-                }),
-            Some(singleton),
-        );
+        let usable: Vec<u64> = self
+            .nonces
+            .clone()
+            .skip(usize::from(first_used))
+            .filter(|n| window.usable(self.key, *n))
+            .collect();
+        if !usable.is_empty() {
+            self.mark_settled();
+        }
+        window.release(usable, Some(singleton));
         Ok(Some(proof.height))
     }
 }
@@ -1413,6 +1419,7 @@ mod tests {
         second.expose([62; 32]);
         assert_eq!(second.nonces, 2..=2);
 
+        let settled = || cache.reservations.1.lock().unwrap().len();
         // The batch is over by its nonce on another contract; nonce 2 was never used here.
         first.reconcile_after(&sdk, 42, false).await.unwrap();
         let single = single(&sdk, key).await;
@@ -1427,10 +1434,15 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(
-            cache.reserve_range(&sdk, key, 1).await.unwrap().nonces,
-            3..=3
-        );
+        assert_eq!(settled(), 1);
+        let mut next = cache.reserve_range(&sdk, key, 1).await.unwrap();
+        assert_eq!(next.nonces, 3..=3);
+
+        // A batch no record is kept of, settled with nothing to return, leaves no mark.
+        next.expose([66; 32]);
+        next.used();
+        drop(next);
+        assert_eq!(settled(), 1);
     }
 
     /// A range that fits nowhere else takes a nonce whose borrower had its time. Dropped
