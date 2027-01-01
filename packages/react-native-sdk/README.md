@@ -1784,6 +1784,13 @@ batch error other than a failed resolution has no Rust `code` and no
 `delivery`, as the Swift SDK's `BatchError` keeps neither; on Android the
 other fields are those of the SDK error the batch error wraps.
 
+A batch that went through resolves with a `BatchOutcome`: `available` with its
+`result`, or the reason there is none to read, `notWritten` or `unreadable`, as
+for the evidence of a write. Those two are a fault in our own code, not a
+refusal: the batch was sent and nothing refused it, but they do not say whether
+it executed. Never sign its items again, and read `listPendingBatches` for
+whether the wallet still holds it.
+
 On PV16, `executeBatch` can sign and send 2 to 10 items. A paid refusal
 rolls back item writes but charges fees and consumes only the first item's
 nonce. After an uncertain submission, check `listPendingBatches` for the
