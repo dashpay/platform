@@ -135,6 +135,11 @@ fun TopUpIdentityFromCoreScreen(identityIdHex: String, navController: NavHostCon
     // the earlier one may settle meanwhile, and Rust would then let a second
     // payment through with no warning.
     var refused by remember { mutableStateOf<RefusedTopUp?>(null) }
+    // True while that warning records the user's agreement, which its new lock
+    // follows. The funding operation cannot be switched then, nor while a
+    // top-up runs: so a resume and an agreement never run side by side, and no
+    // recorded agreement is left without its payment.
+    var isAgreeing by remember { mutableStateOf(false) }
     // The lock the user chose to resume, in that warning or in the picker: a
     // reload keeps it selected, or selects none when it is gone.
     var lockToResume by remember { mutableStateOf<AssetLockBuiltOutPoint?>(null) }
@@ -265,6 +270,7 @@ fun TopUpIdentityFromCoreScreen(identityIdHex: String, navController: NavHostCon
                     selected = mode,
                     optionLabel = { it.label },
                     testTag = "topUpIdentityFromCore.mode",
+                    enabled = !isSubmitting && !isAgreeing,
                     onSelected = { mode = it },
                 )
                 if (mode == TopUpCoreMode.EXISTING_LOCK) {
@@ -392,6 +398,7 @@ fun TopUpIdentityFromCoreScreen(identityIdHex: String, navController: NavHostCon
                         selectedRecoveryLock = IdentityAssetLockRecovery.preselect(recoveryLocks, it.outPoint)
                         mode = TopUpCoreMode.EXISTING_LOCK
                     },
+                    onAgreeing = { isAgreeing = it },
                     onAgreed = { submit(newLockDuffs = topUp.amountDuffs) },
                 )
             }

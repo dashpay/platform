@@ -62,8 +62,9 @@ private suspend fun refreshLocks(wallet: ManagedPlatformWallet) {
  * Resume for the ones a resume takes further (where the screen has one,
  * [onResume]), and the button that agrees to pay beside all of them
  * ([payAnywayLabel]), which is there whatever the locks can do. [onAgreed]
- * runs once Rust recorded the agreement for every lock.
- * ← Swift `UnfinishedLockWarningView`.
+ * runs once Rust recorded the agreement for every lock. [onAgreeing] says when
+ * that starts and ends, so a form can keep everything else still meanwhile.
+ * ← Swift `UnfinishedLockWarningView` (`UnfinishedLockWarningView.swift`).
  */
 @Composable
 fun UnfinishedLockWarningSection(
@@ -72,6 +73,7 @@ fun UnfinishedLockWarningSection(
     payAnywayLabel: String,
     guidance: String? = null,
     onResume: ((UnfinishedAssetLock) -> Unit)? = null,
+    onAgreeing: (Boolean) -> Unit = {},
     onAgreed: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -129,6 +131,7 @@ fun UnfinishedLockWarningSection(
                     val agreeing = wallet ?: return@OutlinedButton
                     val shownAsFinished = shown.orEmpty().filter { it.saysFinished }.map { it.outPoint }.toSet()
                     isPaying = true
+                    onAgreeing(true)
                     payError = null
                     scope.launch {
                         try {
@@ -153,13 +156,14 @@ fun UnfinishedLockWarningSection(
                             reads++
                         } finally {
                             isPaying = false
+                            onAgreeing(false)
                         }
                     }
                 },
                 // The user agrees to what the warning shows, so not before it does.
                 enabled = wallet != null && shown != null && !isPaying,
                 modifier = Modifier.fillMaxWidth().testTag("unfinishedWarning.payAnyway"),
-            ) { Text(payAnywayLabel) }
+            ) { Text(if (isPaying) "Checking the earlier payment…" else payAnywayLabel) }
             payError?.let {
                 Text(
                     "No new payment was made: $it",

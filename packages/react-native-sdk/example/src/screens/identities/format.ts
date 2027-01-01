@@ -110,7 +110,7 @@ export function unfinishedLockStep(lock: UnfinishedAssetLock): string {
     registerIdentity: `resume the registration at slot ${identityIndex}`,
     registrationSlotTaken: `cannot be resumed: slot ${identityIndex} holds another identity`,
     topUpIdentity: `resume the top-up of ${shortId(identityId ?? '')}`,
-    loadIdentity: `load the identity at slot ${identityIndex} first`,
+    loadIdentity: `load the identity at slot ${identityIndex} first (discoverIdentities, startIndex ${identityIndex})`,
     assignRecipient: 'assign the identity it tops up first',
   };
   return `${steps[kind] ?? kind}${lock.acknowledged ? ' · payment beside it agreed' : ''}`;

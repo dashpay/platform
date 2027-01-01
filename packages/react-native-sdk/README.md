@@ -1659,7 +1659,9 @@ anything is built or sent, and a restart does not lift it.
   (`resumeIdentityWithAssetLock`, `resumeTopUpToRecordedRecipient`, or a step
   before one of them). Nothing takes a `registrationSlotTaken` one further, and
   it must not be resumed. `refreshUnfinishedAssetLocks` asks Platform first and
-  drops the ones it has used.
+  drops the ones it has used, except a used registration lock whose identity the
+  wallet does not hold: that one stays listed, and its resume takes the identity
+  in and sends nothing. So a lock that is left can still be a used one.
 - **Let the user decide.** They resume a lock, or agree to pay beside it after a
   warning that both payments may go through. Pass each lock of the error to
   `acknowledgeUnfinishedAssetLock`, then make the call again. A refused

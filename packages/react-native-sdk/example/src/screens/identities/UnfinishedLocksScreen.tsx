@@ -34,7 +34,8 @@ function nextScreen(lock: UnfinishedAssetLock): { screen: string; params: Screen
       // It starts with no identity, never the session's.
       return { screen: 'identity-top-up', params: { ...outPoint, identityId: '' } };
     case 'loadIdentity':
-      return { screen: 'identity-search', params: {} };
+      // Its `discoverIdentities` loads the identity into the wallet.
+      return { screen: 'wallet', params: {} };
     default:
       return null;
   }
@@ -56,8 +57,14 @@ export function UnfinishedLocksScreen() {
     <>
       <Action
         call="refreshUnfinishedAssetLocks"
-        note="Uses managerId and walletId. Asks Platform which locks were used; a used one leaves the list below. Sends nothing that costs."
-        run={() => refreshUnfinishedAssetLocks(managerId, walletId)}
+        note="Uses managerId and walletId. Asks Platform which locks were used. It clears the list below, which may show a used one: read it again. Sends nothing that costs."
+        run={() =>
+          refreshUnfinishedAssetLocks(managerId, walletId).then(refresh => {
+            setLocks(null);
+            setChosen(null);
+            return refresh;
+          })
+        }
       />
 
       <Action

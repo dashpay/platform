@@ -13,7 +13,7 @@ import org.dashfoundation.example.util.toHex
  * ([DashSdkError.PlatformWallet.UnfinishedAssetLocks]), as the app keeps it
  * until the user has decided. Which locks refuse a payment is Rust's; what
  * follows is the user's: resume one, wait, or pay anyway.
- * ← Swift `UnfinishedLockRefusal`.
+ * ← Swift `UnfinishedLockRefusal` (`UnfinishedLockWarning.swift`).
  */
 data class UnfinishedLockRefusal(
     val payment: Payment,
@@ -99,7 +99,8 @@ data class UnfinishedLockRefusal(
 /**
  * One lock of a refusal, as the warning shows it: Rust's row in [lock], null
  * when Rust lists the lock as unfinished no longer or, without [wasRead], when
- * the list could not be read. ← Swift `UnfinishedLockWarning`.
+ * the list could not be read.
+ * ← Swift `UnfinishedLockWarning` (`UnfinishedLockWarning.swift`).
  */
 data class UnfinishedLockWarning(
     val outPoint: AssetLockBuiltOutPoint,

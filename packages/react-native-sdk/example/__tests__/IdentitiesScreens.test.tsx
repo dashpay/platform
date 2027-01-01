@@ -412,7 +412,9 @@ test('an unfinished lock opens the screen its action asks for, and a lock nothin
     unfinished('e2', { kind: 'topUpIdentity', identityId: 'dd'.repeat(32) }),
     unfinished('e3', { kind: 'assignRecipient' }),
     unfinished('e4', { kind: 'registrationSlotTaken', identityIndex: 6 }),
+    unfinished('e5', { kind: 'loadIdentity', identityIndex: 4 }),
   ]);
+  nativeModule.refreshUnfinishedAssetLocks.mockResolvedValue({ readFailed: 0, notServed: 0 });
   nativeModule.acknowledgeUnfinishedAssetLock.mockResolvedValue(undefined);
   await open('identity-unfinished-locks');
   await press('unfinishedAssetLocks-button');
@@ -436,12 +438,26 @@ test('an unfinished lock opens the screen its action asks for, and a lock nothin
   expect(inputValue('identity-top-up-identityId-input')).toBe('');
   await press('back-button');
 
+  // The screen that can load the identity, not the one that previews keys.
+  await press('unfinishedLocks-row-4');
+  await press('unfinishedLocks-next');
+  expect(shownTestIds().has('discoverIdentities-button')).toBe(true);
+  await press('back-button');
+
   await press('unfinishedLocks-row-3');
   expect(shownTestIds().has('unfinishedLocks-next')).toBe(false);
   await press('acknowledgeUnfinishedAssetLock-button');
   expect(nativeCalls().acknowledgeUnfinishedAssetLock).toStrictEqual([
     ['m', W, { txid: 'e4'.repeat(32), vout: 1 }],
   ]);
+
+  // A refresh can have used up a listed lock, so nothing read before it stays.
+  await press('unfinishedLocks-row-0');
+  await press('refreshUnfinishedAssetLocks-button');
+  expect(shownTestIds().has('unfinishedLocks-row-0')).toBe(false);
+  expect(shownTestIds().has('unfinishedLocks-next')).toBe(false);
+  await press('unfinishedAssetLocks-button');
+  expect(shownTestIds().has('unfinishedLocks-row-0')).toBe(true);
 
   // Another wallet: neither the list nor the chosen outpoint is kept.
   await type('session-walletId-input', 'ff'.repeat(32));
