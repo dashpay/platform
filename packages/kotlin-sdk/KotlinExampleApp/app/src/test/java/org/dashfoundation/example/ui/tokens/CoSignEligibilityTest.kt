@@ -4,6 +4,7 @@ import org.dashfoundation.dashsdk.queries.ContractWithSerialization
 import org.dashfoundation.dashsdk.tokens.TokenConfigUpdateOutcome
 import org.dashfoundation.dashsdk.tokens.TokenProposedConfigChange
 import org.dashfoundation.example.services.tokens.GroupActionProposal
+import org.dashfoundation.example.services.tokens.GroupActionSigner
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -71,7 +72,37 @@ class CoSignEligibilityTest {
         assertTrue(
             eligibility(configUpdate, signers = SignerListState.FAILED).disabledReason!!.contains("could not be loaded"),
         )
+        // Another member closed it since it was listed: Platform lists no active signer.
+        assertTrue(
+            eligibility(configUpdate, signers = SignerListState.NOT_OPEN).disabledReason!!.contains("no longer open"),
+        )
         assertTrue(eligibility(notReplayable).disabledReason!!.contains("can't be co-signed"))
+    }
+
+    @Test
+    fun `should not read a signer list it cannot read whole as one without signers`() {
+        assertEquals(
+            listOf(GroupActionSigner("a", 2)),
+            GroupActionSigner.parseList("""[{"identityId":"a","power":2}]"""),
+        )
+        assertEquals(emptyList<GroupActionSigner>(), GroupActionSigner.parseList("[]"))
+        for (json in listOf(
+            null, "", "not json", "{}", """[{"identityId":"a","power":2},{"power":1}]""", """[{"identityId":"a"}]""",
+        )) {
+            assertNull(json, GroupActionSigner.parseList(json))
+        }
+    }
+
+    @Test
+    fun `should list the proposals of the opened token only, each once`() {
+        fun at(position: Int, id: String) = GroupActionProposal.parse(
+            """{"actionId":"$id","type":"pause","proposer":"p","tokenContractPosition":$position,"params":{}}""",
+        )!!
+        val found = listOf(0 to at(0, "a"), 0 to at(1, "b"), 3 to at(0, "a"), 3 to at(0, "c"))
+        assertEquals(
+            listOf(0 to "a", 3 to "c"),
+            GroupActionProposal.forToken(found, 0).map { it.first to it.second.actionIdBase58 },
+        )
     }
 
     @Test

@@ -45,6 +45,25 @@ class TokenPoolDepositsTest {
     }
 
     @Test
+    fun `should wait for the pool a mint or a purchase was meant for instead of paying another way`() {
+        // After a rotation the choice is restored before Rust has answered again.
+        val asking = mintPoolUnavailableNote(ShieldedPurchaseAvailabilityState.Loading, true)
+        assertFalse(canMintTo(MintDestination.ShieldedPool, asking, hasWallet = true, hasRecipient = true))
+        assertTrue(canMintTo(MintDestination.ShieldedPool, null, hasWallet = true, hasRecipient = false))
+        assertFalse(canMintTo(MintDestination.ShieldedPool, null, hasWallet = false, hasRecipient = true))
+        assertTrue(canMintTo(MintDestination.IdentityBalance, asking, hasWallet = true, hasRecipient = true))
+
+        val toPool = PurchaseFundingSource.IdentityCreditsToPool
+        for (state in listOf(ShieldedPurchaseAvailabilityState.Loading, ShieldedPurchaseAvailabilityState.Failed, noPool)) {
+            assertFalse(canPayWith(toPool, state, hasWallet = true, shieldedBalance = 5))
+            assertFalse(canPayWith(PurchaseFundingSource.ShieldedPool, state, hasWallet = true, shieldedBalance = 5))
+            assertTrue(canPayWith(PurchaseFundingSource.IdentityCredits, state, hasWallet = true, shieldedBalance = null))
+        }
+        assertTrue(canPayWith(toPool, available, hasWallet = true, shieldedBalance = null))
+        assertFalse(canPayWith(toPool, available, hasWallet = false, shieldedBalance = null))
+    }
+
+    @Test
     fun `should check the amount against the balance only when it is known`() {
         assertTrue(canShield(5uL, 5uL))
         assertFalse(canShield(6uL, 5uL))

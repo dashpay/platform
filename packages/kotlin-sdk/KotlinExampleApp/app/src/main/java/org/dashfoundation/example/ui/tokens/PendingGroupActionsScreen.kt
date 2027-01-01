@@ -87,10 +87,9 @@ fun PendingGroupActionsScreen(
                     collected.add(position to proposal)
                 }
             }
-            // Dedupe by action id — first occurrence wins
-            // (← TokenGroupRuleResolver.dedupeByActionId).
-            val seen = HashSet<String>()
-            proposals = collected.filter { seen.add(it.second.actionIdBase58) }
+            // This token's only: tokens of one contract can share a group
+            // (dedupe ← TokenGroupRuleResolver.dedupeByActionId).
+            proposals = GroupActionProposal.forToken(collected, currentToken.position)
         } catch (e: Exception) {
             loadError = e.message ?: e.toString()
         } finally {

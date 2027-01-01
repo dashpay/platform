@@ -4,8 +4,10 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.dashfoundation.dashsdk.tokens.TokenProposedConfigChange
 import org.dashfoundation.example.util.LenientJson
 
@@ -123,6 +125,18 @@ data class GroupActionProposal(
             }
         }
 
+        /**
+         * The proposals of the token at [tokenPosition] among [proposals]: the
+         * query answers for a group, which tokens of one contract can share.
+         * Each action once, under the group it was first found at.
+         */
+        fun forToken(
+            proposals: List<Pair<Int, GroupActionProposal>>,
+            tokenPosition: Int,
+        ): List<Pair<Int, GroupActionProposal>> =
+            proposals.filter { it.second.tokenContractPosition == tokenPosition }
+                .distinctBy { it.second.actionIdBase58 }
+
         /** Decode one proposal element (also used for the nav-route payload). */
         fun parse(json: String): GroupActionProposal? = try {
             parse(LenientJson.parseToJsonElement(json).jsonObject)
@@ -159,21 +173,21 @@ data class GroupActionSigner(
     val power: Int,
 ) {
     companion object {
-        fun parseList(json: String?): List<GroupActionSigner> {
-            if (json.isNullOrBlank()) return emptyList()
-            return try {
-                LenientJson.parseToJsonElement(json).jsonArray.mapNotNull { element ->
-                    val obj = element as? JsonObject ?: return@mapNotNull null
-                    val id = (obj["identityId"] as? JsonPrimitive)?.content
-                        ?: return@mapNotNull null
-                    GroupActionSigner(
-                        identityIdBase58 = id,
-                        power = (obj["power"] as? JsonPrimitive)?.content?.toIntOrNull() ?: 0,
-                    )
-                }
-            } catch (_: Exception) {
-                emptyList()
+        /**
+         * The signers, or null when any of the answer cannot be read: a
+         * missing signer would read as "has not signed", and Platform charges
+         * for a second signature it refuses.
+         */
+        fun parseList(json: String?): List<GroupActionSigner>? = try {
+            LenientJson.parseToJsonElement(json.orEmpty()).jsonArray.map { element ->
+                val signer = element.jsonObject
+                GroupActionSigner(
+                    identityIdBase58 = signer.getValue("identityId").jsonPrimitive.content,
+                    power = signer.getValue("power").jsonPrimitive.int,
+                )
             }
+        } catch (_: Exception) {
+            null
         }
     }
 }

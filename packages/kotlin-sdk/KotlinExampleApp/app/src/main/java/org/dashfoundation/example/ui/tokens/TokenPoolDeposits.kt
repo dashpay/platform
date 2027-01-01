@@ -195,6 +195,21 @@ internal fun mintPoolUnavailableNote(
     )
 }
 
+/**
+ * Whether the Mint form may send to [destination]: a mint into the pool needs
+ * Rust's answer that it is offered ([poolUnavailable] null) and the identity's
+ * wallet, any other a recipient.
+ */
+internal fun canMintTo(
+    destination: MintDestination,
+    poolUnavailable: ShieldedUnavailableNote?,
+    hasWallet: Boolean,
+    hasRecipient: Boolean,
+): Boolean = when (destination) {
+    MintDestination.ShieldedPool -> poolUnavailable == null && hasWallet
+    MintDestination.IdentityBalance -> hasRecipient
+}
+
 /** Why a balance can't be shielded, or null when Rust says the token has a pool. */
 internal fun shieldUnavailableNote(state: ShieldedPurchaseAvailabilityState): ShieldedUnavailableNote? =
     when (state) {
@@ -224,7 +239,10 @@ private val CHECKING_POOL_NOTE = ShieldedUnavailableNote(
     offersRetry = false,
 )
 
-/** The Mint form's **Destination** section. */
+/**
+ * The Mint form's **Destination** section. The choice is shown when the pool is
+ * offered, and also while it is not but was chosen, so only the user changes it.
+ */
 @Composable
 internal fun MintDestinationSection(
     unavailable: ShieldedUnavailableNote?,
@@ -235,9 +253,9 @@ internal fun MintDestinationSection(
     onRetry: () -> Unit,
 ) {
     FormSection(title = "Destination") {
-        if (unavailable != null) {
+        if (unavailable != null) PoolUnavailableText(unavailable, "tokenMint.poolUnavailable", onRetry)
+        if (unavailable != null && selected == MintDestination.IdentityBalance) {
             LabeledContent("Destination", MintDestination.IdentityBalance.label)
-            PoolUnavailableText(unavailable, "tokenMint.poolUnavailable", onRetry)
             return@FormSection
         }
         SegmentedChoice(

@@ -76,28 +76,37 @@ object GroupActionRuleEvaluator {
      * discovery loop.
      */
     fun relevantGroupPositions(token: TokenEntity): List<Int> {
-        val ordered = LinkedHashSet<Int>()
-        for (rulesJson in groupCapableRules(token)) {
-            inferredGroupPosition(rulesJson, token.mainControlGroupPosition)
-                ?.let(ordered::add)
-        }
-        return ordered.toList()
+        val rules = groupCapableRules(token).filterNotNull()
+        // Who may act first, then who may change a rule: a change of the rule
+        // itself is a configuration update its administrators propose.
+        val takers = rules.map { it.authorizedToMakeChange } + rules.map { it.adminActionTakers } +
+            listOfNotNull(token.mainControlGroupCanBeModified)
+        return takers.mapNotNull { inferredGroupPositionForTaker(it, token.mainControlGroupPosition) }.distinct()
     }
 
     /**
-     * The rules whose actions ship with `GroupAction.Propose` — mirror of
-     * `TokenGroupRuleResolver.groupCapableRules`. The direct-purchase
-     * pricing rule rides inside the distribution-change-rules JSON blob.
+     * Every rule under which a group can hold an open proposal that this app
+     * shows: the token actions it proposes itself, and the configuration
+     * updates it co-signs, which another app may have proposed. Wider than
+     * Swift's `TokenGroupRuleResolver.groupCapableRules`.
      */
-    private fun groupCapableRules(token: TokenEntity): List<String?> = listOf(
-        token.manualMintingRules,
-        token.manualBurningRules,
-        token.freezeRules,
-        token.unfreezeRules,
-        token.destroyFrozenFundsRules,
-        token.emergencyActionRules,
-        token.maxSupplyChangeRules,
-        TokenDistributionChangeRules.parse(token.distributionChangeRules)
-            ?.changeDirectPurchasePricingRules?.toJson(),
-    )
+    private fun groupCapableRules(token: TokenEntity): List<ChangeControlRules?> {
+        val distribution = TokenDistributionChangeRules.parse(token.distributionChangeRules)
+        return listOf(
+            token.manualMintingRules,
+            token.manualBurningRules,
+            token.freezeRules,
+            token.unfreezeRules,
+            token.destroyFrozenFundsRules,
+            token.emergencyActionRules,
+            token.maxSupplyChangeRules,
+        ).map(ChangeControlRules::parse) + distribution?.changeDirectPurchasePricingRules + listOf(
+            token.conventionsChangeRules,
+            token.tradeModeChangeRules,
+        ).map(ChangeControlRules::parse) + listOf(
+            distribution?.newTokensDestinationIdentityRules,
+            distribution?.mintingAllowChoosingDestinationRules,
+            distribution?.perpetualDistributionRules,
+        )
+    }
 }

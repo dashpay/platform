@@ -98,7 +98,8 @@ fun CoSignProposalScreen(route: CoSignProposal, navController: NavHostController
                 actionId = actionId,
             )
             signers = GroupActionSigner.parseList(json)
-            signerList = SignerListState.LOADED
+                ?: throw IllegalStateException("Platform's list of signers could not be read.")
+            signerList = if (signers.isEmpty()) SignerListState.NOT_OPEN else SignerListState.LOADED
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

@@ -534,13 +534,15 @@ private fun IdentityMenu(
 
 /**
  * Who pays the fee and, for an identity, which of the wallet's identities.
- * Shown only when the wallet has an identity. The form only reads the choice;
+ * Shown when the wallet has an identity, and while Identity is chosen: the last
+ * identity can be removed with the form open, and the choice must stay
+ * changeable. The form only reads the choice;
  * Rust checks the identity's credits and picks its signing key.
  * ← Swift `ShieldedTokenFeePayerSection`.
  */
 @Composable
 @Suppress("LongParameterList")
-private fun FeePayerSection(
+internal fun FeePayerSection(
     viewModel: ShieldedTokenSpendViewModel,
     identities: List<SpendingIdentity>,
     payer: SpendingIdentity?,
@@ -549,7 +551,7 @@ private fun FeePayerSection(
     identityPickerTag: String,
     identityNote: String,
 ) {
-    if (identities.isEmpty()) return
+    if (identities.isEmpty() && viewModel.feePayer == ShieldedTokenFeePayer.CreditPool) return
     FormSection(title = "Fee paid by") {
         SegmentedChoice(
             options = ShieldedTokenFeePayer.entries,
@@ -561,7 +563,9 @@ private fun FeePayerSection(
         )
         if (viewModel.feePayer == ShieldedTokenFeePayer.Identity) {
             IdentityMenu(
-                identities, payer?.label ?: "Choose an identity", enabled,
+                identities,
+                payer?.label ?: if (identities.isEmpty()) "This wallet has no identity" else "Choose an identity",
+                enabled && identities.isNotEmpty(),
                 testTag = identityPickerTag,
                 itemTagPrefix = "$idPrefix.feeIdentity",
                 onPick = viewModel::chooseIdentity,

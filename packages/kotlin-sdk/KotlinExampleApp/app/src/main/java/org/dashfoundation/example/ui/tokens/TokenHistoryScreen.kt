@@ -130,7 +130,9 @@ fun TokenHistoryScreen(
     var submittedIdentityText by rememberSaveable { mutableStateOf(seed) }
     var changeItemTypeText by rememberSaveable { mutableStateOf("") }
     var submittedChangeItemTypeText by rememberSaveable { mutableStateOf("") }
-    // Counts Load taps, so that Load reads again even with unchanged inputs.
+    // Counts the requests to read again with unchanged inputs (Load, Reload, Try
+    // Again). Every read starts in the effect below, so a newer one cancels it
+    // also while it still computes the token id.
     var submission by remember { mutableIntStateOf(0) }
 
     val submitTypedText = {
@@ -210,7 +212,7 @@ fun TokenHistoryScreen(
                 },
                 actions = {
                     TextButton(
-                        onClick = { scope.launch { reload() } },
+                        onClick = { submission++ },
                         enabled = !loader.isLoading,
                         modifier = Modifier.testTag("tokenHistory.reload"),
                     ) { Text("Reload") }
@@ -344,7 +346,7 @@ fun TokenHistoryScreen(
                             // page, ask for that page again and keep the rows shown.
                             TextButton(
                                 onClick = {
-                                    scope.launch { if (loader.items.isEmpty()) reload() else loader.loadMore() }
+                                    if (loader.items.isEmpty()) submission++ else scope.launch { loader.loadMore() }
                                 },
                                 modifier = Modifier.testTag("tokenHistory.retry"),
                             ) { Text("Try Again") }

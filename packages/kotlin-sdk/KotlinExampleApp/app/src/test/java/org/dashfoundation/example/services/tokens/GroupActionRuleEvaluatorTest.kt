@@ -195,6 +195,23 @@ class GroupActionRuleEvaluatorTest {
     }
 
     @Test
+    fun `should find the groups of every configuration rule and of who may change a rule`() {
+        val bundle = TokenDistributionChangeRules(
+            newTokensDestinationIdentityRules = ChangeControlRules(authorizedToMakeChange = "Group:3"),
+            mintingAllowChoosingDestinationRules = ChangeControlRules(authorizedToMakeChange = "Group:4"),
+            perpetualDistributionRules = ChangeControlRules(authorizedToMakeChange = "Group:5"),
+        ).toJson()
+        val t = token(distributionChangeRules = bundle).copy(
+            conventionsChangeRules = rules("Group:1"),
+            tradeModeChangeRules = ChangeControlRules(
+                authorizedToMakeChange = "Group:2", adminActionTakers = "Group:6",
+            ).toJson(),
+            mainControlGroupCanBeModified = "Group:7",
+        )
+        assertEquals(listOf(1, 2, 3, 4, 5, 6, 7), GroupActionRuleEvaluator.relevantGroupPositions(t))
+    }
+
+    @Test
     fun `max-supply change group is included in pending proposal positions`() {
         assertEquals(
             listOf(11),

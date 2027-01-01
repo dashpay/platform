@@ -267,18 +267,19 @@ private fun MintForm(
         token.manualMintingRules, token.mainControlGroupPosition,
     )
     // The shielded pool is a second destination, offered on Rust's answer that
-    // the token has one; the choice falls back once it is no longer offered.
-    var savedDestination by rememberSaveable { mutableStateOf(MintDestination.IdentityBalance) }
+    // the token has one. A choice made stays until the user changes it: while
+    // the answer is asked again (a rotation) the mint waits, and never goes to
+    // the other destination by itself.
+    var destination by rememberSaveable { mutableStateOf(MintDestination.IdentityBalance) }
     val pool = rememberPoolAvailability(context.manager, token)
     val poolUnavailable = mintPoolUnavailableNote(pool.state, token.mintingAllowChoosingDestination)
-    val destination = if (poolUnavailable == null) savedDestination else MintDestination.IdentityBalance
     val toPool = destination == MintDestination.ShieldedPool
     val amountRaw = TokenAmounts.parse(amountText, token.decimals)
     val maxSupply = bigOrNull(token.maxSupply)
     val exceedsMaxSupply = amountRaw != null && maxSupply != null &&
         BigInteger(amountRaw.toString()) > maxSupply
     val canSubmit = amountRaw != null && amountRaw > 0u && !exceedsMaxSupply &&
-        (if (toPool) context.identity.walletId != null else mintToSelf || recipient != null)
+        canMintTo(destination, poolUnavailable, context.identity.walletId != null, mintToSelf || recipient != null)
 
     TokenActionScaffold(
         title = "Mint",
@@ -367,7 +368,7 @@ private fun MintForm(
             // Switching mid-proof would only relabel a mint under way.
             enabled = !viewModel.isSubmitting,
             namesGroup = banner is BannerState.Propose,
-            onSelect = { savedDestination = it },
+            onSelect = { destination = it },
             onRetry = pool.retry,
         )
         if (!toPool) {
@@ -799,23 +800,13 @@ private fun PurchaseForm(
     // Rust's answer that this token can be bought that way; identity credits
     // stay available either way.
     // Saved as the enum value itself (by name), so a restored form cannot
-    // pick a different source if the entries are ever reordered.
-    var savedFundingSource by rememberSaveable { mutableStateOf(PurchaseFundingSource.IdentityCredits) }
+    // pick a different source if the entries are ever reordered. A choice made
+    // stays until the user changes it: while Rust's answer is asked again (a
+    // rotation) the purchase waits, and is never paid another way by itself.
+    var fundingSource by rememberSaveable { mutableStateOf(PurchaseFundingSource.IdentityCredits) }
     val manager = context.manager
     val pool = rememberPoolAvailability(manager, token)
     val shieldedAvailability = pool.state
-    LaunchedEffect(shieldedAvailability) {
-        // A funding choice the answer no longer allows falls back to
-        // identity credits; while it is being asked the choice is kept.
-        if (shieldedAvailability != ShieldedPurchaseAvailabilityState.Loading &&
-            !shieldedAvailability.offersShieldedPayment
-        ) {
-            savedFundingSource = PurchaseFundingSource.IdentityCredits
-        }
-    }
-    val fundingSource = savedFundingSource
-        .takeIf { it == PurchaseFundingSource.IdentityCredits || shieldedAvailability.offersShieldedPayment }
-        ?: PurchaseFundingSource.IdentityCredits
     val isShielded = fundingSource == PurchaseFundingSource.ShieldedPool
     val isCreditsToPool = fundingSource == PurchaseFundingSource.IdentityCreditsToPool
 
@@ -869,9 +860,7 @@ private fun PurchaseForm(
     // amount isn't purchasable (below the minimum or outside u64).
     val expectedTotalCost = amountRaw?.let { pricing?.costFor(it) }
     val canSubmit = amountRaw != null && amountRaw > 0u && expectedTotalCost != null &&
-        (!isShielded || canSubmitShieldedPurchase(shieldedAvailability, walletId != null, shieldedBalance)) &&
-        // Whether the identity's credits cover price and fee is Rust's call.
-        (!isCreditsToPool || walletId != null)
+        canPayWith(fundingSource, shieldedAvailability, walletId != null, shieldedBalance)
 
     TokenActionScaffold(
         title = "Direct Purchase",
@@ -963,7 +952,7 @@ private fun PurchaseForm(
             selected = fundingSource,
             // Switching mid-proof would only relabel a purchase under way.
             enabled = !viewModel.isSubmitting,
-            onSelect = { savedFundingSource = it },
+            onSelect = { fundingSource = it },
             onRetry = pool.retry,
         )
         AmountSection(
@@ -1135,6 +1124,8 @@ private fun SetPriceForm(
         canSubmit = canSubmit,
         viewModel = viewModel,
         navController = navController,
+        // Leaving would drop the outcome, and with it the hold after one that is not known.
+        backBlocked = viewModel.isSubmitting,
         onSubmit = {
             val wallet = context.wallet ?: return@TokenActionScaffold
             val signer = context.signerHandle ?: return@TokenActionScaffold

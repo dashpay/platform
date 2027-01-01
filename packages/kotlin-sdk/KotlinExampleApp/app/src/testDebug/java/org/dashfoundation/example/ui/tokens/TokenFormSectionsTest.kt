@@ -63,6 +63,19 @@ class TokenFormSectionsTest {
     }
 
     @Test
+    fun `should keep a chosen pool on screen while Rust is asked again`() {
+        compose.setContent {
+            MintDestinationSection(
+                unavailable = mintPoolUnavailableNote(ShieldedPurchaseAvailabilityState.Loading, true),
+                selected = MintDestination.ShieldedPool, enabled = true, namesGroup = false,
+                onSelect = {}, onRetry = {},
+            )
+        }
+        compose.onNodeWithTag("tokenMint.destination.Shielded pool").assertIsSelected()
+        compose.onNodeWithTag("tokenMint.poolUnavailable").assertExists()
+    }
+
+    @Test
     fun `should say why the pool is not offered and ask again on Retry`() {
         var asked = 0
         compose.setContent {

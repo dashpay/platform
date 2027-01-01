@@ -149,6 +149,22 @@ internal fun canSubmitShieldedPurchase(
     shieldedBalance: Long?,
 ): Boolean = availability.offersShieldedPayment && hasWallet && shieldedBalance != null && shieldedBalance > 0
 
+/**
+ * Whether Buy is enabled for [source], beyond a valid amount and price. Both
+ * pool choices need Rust's answer that the token has a pool. Whether the
+ * identity's credits cover price and fee is Rust's call.
+ */
+internal fun canPayWith(
+    source: PurchaseFundingSource,
+    availability: ShieldedPurchaseAvailabilityState,
+    hasWallet: Boolean,
+    shieldedBalance: Long?,
+): Boolean = when (source) {
+    PurchaseFundingSource.IdentityCredits -> true
+    PurchaseFundingSource.ShieldedPool -> canSubmitShieldedPurchase(availability, hasWallet, shieldedBalance)
+    PurchaseFundingSource.IdentityCreditsToPool -> availability.offersShieldedPayment && hasWallet
+}
+
 /** The agreed total plus [fee], for display; null without either, or on overflow. */
 internal fun priceWithFee(totalCost: ULong?, fee: Long?): ULong? {
     if (totalCost == null || fee == null || fee < 0) return null
@@ -159,7 +175,8 @@ internal fun priceWithFee(totalCost: ULong?, fee: Long?): ULong? {
 /**
  * The "Pay with" section: a choice between the funding sources when
  * Rust offers the shielded payment, otherwise identity credits with the
- * reason the shielded payment is not offered.
+ * reason the shielded payment is not offered. A pool choice made before stays
+ * shown with that reason, so only the user changes it.
  */
 @Composable
 internal fun PurchaseFundingSection(
@@ -171,7 +188,7 @@ internal fun PurchaseFundingSection(
 ) {
     FormSection(title = "Pay with") {
         val note = shieldedUnavailableNote(availability)
-        if (note == null) {
+        if (note == null || selected != PurchaseFundingSource.IdentityCredits) {
             val sources = PurchaseFundingSource.entries
             SingleChoiceSegmentedButtonRow(
                 modifier = Modifier.fillMaxWidth().testTag("tokenPurchase.fundingSource"),
@@ -188,6 +205,8 @@ internal fun PurchaseFundingSection(
             }
         } else {
             LabeledContent("Pay with", PurchaseFundingSource.IdentityCredits.label)
+        }
+        if (note != null) {
             Text(
                 note.text,
                 style = MaterialTheme.typography.bodySmall,

@@ -3,7 +3,19 @@ package org.dashfoundation.example.ui.tokens
 import org.dashfoundation.example.services.tokens.GroupActionProposal
 
 /** What the co-sign screen knows about the signer list. */
-internal enum class SignerListState { LOADING, LOADED, FAILED }
+internal enum class SignerListState {
+    LOADING,
+
+    /** The signers of the open proposal. */
+    LOADED,
+
+    /**
+     * Platform holds no open proposal of this id: one that is open has at least
+     * its proposer's signature, and closing it removes its active signers.
+     */
+    NOT_OPEN,
+    FAILED,
+}
 
 /** Whether the acting identity can co-sign a proposal from this screen, and why not. */
 internal data class CoSignEligibility(val canSign: Boolean, val buttonLabel: String, val disabledReason: String?)
@@ -39,6 +51,8 @@ internal fun coSignEligibility(
                 "This configuration change can't be co-signed from this app."
             isProposer -> "You signed this proposal by proposing it."
             signers == SignerListState.LOADING -> "Checking who signed this proposal."
+            signers == SignerListState.NOT_OPEN ->
+                "This proposal is no longer open. Go back and refresh the pending group actions."
             signers == SignerListState.FAILED ->
                 "The signer list could not be loaded, so it is unknown whether you already signed."
             else -> null
