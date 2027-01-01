@@ -356,4 +356,88 @@ enum DashSdkWalletMarshal {
             "publicKeyHash": DashSdkMarshal.hex(key.publicKeyHash),
         ]
     }
+
+    // MARK: - Pending operations
+
+    /// The length of `PendingOperation.id`.
+    static let operationIdLength = 16
+
+    /// `AbandonPendingOperationArgs`: both fields are required.
+    static func abandonPendingOperation(_ args: Any?) throws -> (operationId: Data, acknowledged: Bool) {
+        let given = try DashSdkArguments.object(args, "args")
+        let operationId = try DashSdkArguments.bytes(
+            try given.string("operationId"), length: operationIdLength, "args.operationId")
+        guard let acknowledged = try given.optionalBoolean("acknowledgePossibleExecution") else {
+            throw DashSdkBridgeError("args.acknowledgePossibleExecution is required")
+        }
+        return (operationId, acknowledged)
+    }
+
+    static func pendingOperationStoreStatus(_ status: PendingOperationStoreStatus) -> String {
+        switch status {
+        case .inMemory: return "inMemory"
+        case .file: return "file"
+        case .modelContainer: return "database"
+        }
+    }
+
+    /// `PendingOperation`, also of the `pendingOperationResolved` event.
+    static func pendingOperation(_ operation: PendingOperation) -> [String: Any] {
+        [
+            "id": DashSdkMarshal.hex(operation.id),
+            "walletId": DashSdkMarshal.hex(operation.walletId),
+            "kind": pendingOperationKind(operation.kind),
+            "status": pendingOperationStatus(operation.status),
+            "isOpen": operation.isOpen,
+            "outcomeApplied": operation.outcomeApplied,
+            "isStalled": operation.isStalled,
+            "canAbandon": operation.canAbandon,
+            "createdAtUnixSeconds": DashSdkSyncMarshal.unixSeconds(operation.createdAt),
+            "lastAttemptAtUnixSeconds": DashSdkSyncMarshal.unixSeconds(operation.lastAttemptAt),
+            "closedAtUnixSeconds": DashSdkSyncMarshal.unixSeconds(operation.closedAt),
+            "rebroadcasts": NSNumber(value: operation.rebroadcasts),
+        ]
+    }
+
+    private static func pendingOperationKind(_ kind: PendingOperationKind) -> [String: Any] {
+        switch kind {
+        case .identityTopUpFromAddresses(let identityId):
+            return ["kind": "identityTopUpFromAddresses", "identityId": DashSdkMarshal.hex(identityId)]
+        case .identityCreditWithdrawal(let identityId):
+            return ["kind": "identityCreditWithdrawal", "identityId": DashSdkMarshal.hex(identityId)]
+        case .identityCreditTransfer(let identityId, let recipientId):
+            return [
+                "kind": "identityCreditTransfer",
+                "identityId": DashSdkMarshal.hex(identityId),
+                "recipientId": DashSdkMarshal.hex(recipientId),
+            ]
+        case .identityCreditTransferToAddresses(let identityId):
+            return ["kind": "identityCreditTransferToAddresses", "identityId": DashSdkMarshal.hex(identityId)]
+        case .platformAddressTransfer:
+            return ["kind": "platformAddressTransfer"]
+        case .platformAddressWithdrawal:
+            return ["kind": "platformAddressWithdrawal"]
+        case .shieldFromAddresses:
+            return ["kind": "shieldFromAddresses"]
+        case .shieldFromIdentity(let identityId):
+            return ["kind": "shieldFromIdentity", "identityId": DashSdkMarshal.hex(identityId)]
+        case .unknown(let tag):
+            return ["kind": "unknown", "tag": NSNumber(value: tag)]
+        }
+    }
+
+    private static func pendingOperationStatus(_ status: PendingOperationStatus) -> [String: Any] {
+        switch status {
+        case .recorded: return ["kind": "recorded"]
+        case .dispatched: return ["kind": "dispatched"]
+        case .landed(let height): return ["kind": "landed", "height": DashSdkMarshal.decimal(height)]
+        case .failedPaid(let height, let code):
+            return ["kind": "failedPaid", "height": DashSdkMarshal.decimal(height), "code": NSNumber(value: code)]
+        case .cannotLand: return ["kind": "cannotLand"]
+        case .unattributed(let height):
+            return ["kind": "unattributed", "height": DashSdkMarshal.decimal(height)]
+        case .abandoned: return ["kind": "abandoned"]
+        case .unreadable: return ["kind": "unreadable"]
+        }
+    }
 }

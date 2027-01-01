@@ -22,6 +22,9 @@ internal object P2pqkhNative {
 
     external fun addresses(walletHandle: Long): String
 
+    /** The addresses of [hashes], the 32-byte hashes end to end, in that order; the wallet need not hold them. */
+    external fun addressForms(walletHandle: Long, hashes: ByteArray): String
+
     /** `[proven, unprovenAddresses]`. */
     external fun balance(walletHandle: Long): LongArray
 

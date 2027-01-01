@@ -30,7 +30,10 @@ use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
 use crate::wallet::core::core_transaction_builder;
 
 const COIN: u64 = 1_000_000;
-const CREDIT: u64 = 600_000;
+/// Enough for a new identity at every protocol version, so a load applies a lock's spend.
+const CREDIT: u64 = 650_000;
+/// Less than the latest protocol version asks for.
+const SMALL: u64 = 600_000;
 const FEE: u64 = 1_000;
 const CHANGE: u64 = COIN - CREDIT - FEE;
 
@@ -351,6 +354,13 @@ fn row(transaction: &Transaction, status: AssetLockStatus) -> TrackedAssetLock {
         identity_recipient: None,
         minimum_recipient_credits: None,
         platform_address_recipients: None,
+    }
+}
+
+fn small_row(transaction: &Transaction, status: AssetLockStatus) -> TrackedAssetLock {
+    TrackedAssetLock {
+        amount: SMALL,
+        ..row(transaction, status)
     }
 }
 
@@ -1491,4 +1501,111 @@ async fn should_not_move_the_credit_address_window_past_a_lock_that_may_never_be
         let after = credit_pool_top(&wm.info(&loaded.wallet_id).core_wallet.accounts);
         assert_eq!(after > before, moves, "{status:?}");
     }
+}
+
+/// It may not be sent: whether it is large enough depends on the version the network runs.
+#[tokio::test]
+async fn should_only_lock_the_coins_of_a_small_lock_that_was_never_sent() {
+    let (mut host, coins) = Host::holding(2).await;
+    let lock = host.lock_spending(&coins, 2 * COIN, 0);
+    host.locks = vec![small_row(&lock, AssetLockStatus::Built)];
+
+    let loaded = host.load().await;
+
+    assert_eq!(loaded.outpoints().await, coins);
+    assert!(loaded.coins().await.values().all(|coin| coin.is_locked));
+    assert!(loaded.record(&lock.txid()).await.is_none());
+    let wallet = loaded.manager.registered_wallet(&loaded.wallet_id).await;
+    assert_eq!(wallet.balance().locked(), 2 * COIN);
+    assert_eq!(wallet.balance().confirmed(), 0);
+    assert!(loaded.manager.persister.stored_changesets().is_empty());
+
+    // Sent after all, by this wallet or by an app that ended before it wrote that down.
+    loaded.mine(&lock, 101).await;
+    assert_eq!(loaded.outpoints().await, vec![change_of(&lock)]);
+    assert!(!loaded.coins().await[&change_of(&lock)].is_locked);
+}
+
+#[tokio::test]
+async fn should_apply_a_small_lock_that_left_a_trace_of_being_sent() {
+    for trace in ["status", "record", "change", "spender"] {
+        let (mut host, coins) = Host::holding(1).await;
+        let lock = host.lock_spending(&coins, 2 * COIN, 0);
+        let mut status = AssetLockStatus::Built;
+        let mut held = change_of(&lock);
+        match trace {
+            "status" => status = AssetLockStatus::Broadcast,
+            "record" => host.store_bare_record(&lock, TransactionContext::Mempool),
+            "change" => host.store_change(&lock),
+            _ => {
+                let total = 2 * COIN - CREDIT - FEE;
+                let spender = host.lock_spending(&[change_of(&lock)], total, 1);
+                held = change_of(&spender);
+                host.locks.push(row(&spender, AssetLockStatus::Built));
+            }
+        }
+        host.locks.push(small_row(&lock, status));
+
+        let loaded = host.load().await;
+
+        assert_eq!(loaded.outpoints().await, vec![held], "{trace}");
+        assert!(loaded.record(&lock.txid()).await.is_some(), "{trace}");
+    }
+}
+
+/// A prerelease of 5.2 stored the change of a lock it had only built, and its inputs as spent.
+#[tokio::test]
+async fn should_not_take_change_that_is_not_final_for_a_sign_that_a_small_lock_was_sent() {
+    let (mut host, coins) = Host::holding(1).await;
+    let lock = host.lock_spending(&coins, 2 * COIN, 0);
+    host.store_change(&lock);
+    let change = host.account().utxos.get_mut(&change_of(&lock)).unwrap();
+    change.is_instantlocked = false;
+    host.account().utxos.remove(&coins[0]);
+    let small = small_row(&lock, AssetLockStatus::Built);
+    host.locks = vec![small.clone()];
+
+    let loaded = host.load().await;
+
+    let wm = loaded.manager.wallet_manager.read().await;
+    let unsent = &wm.info(&loaded.wallet_id).unsent_locks;
+    assert!(
+        unsent.contains_key(&small.out_point),
+        "the catch-up decides"
+    );
+}
+
+#[tokio::test]
+async fn should_leave_the_coins_of_a_small_lock_that_lost_an_input_free() {
+    let (mut host, coins) = Host::holding(2).await;
+    let lock = host.lock_spending(&coins, 2 * COIN, 0);
+    host.locks = vec![small_row(&lock, AssetLockStatus::Built)];
+    host.account().utxos.remove(&coins[0]);
+
+    let loaded = host.load().await;
+
+    assert_eq!(loaded.outpoints().await, vec![coins[1]]);
+    assert!(!loaded.coins().await[&coins[1]].is_locked);
+}
+
+/// A store that took the coin as spent would not offer it again once the lock is given up.
+#[tokio::test]
+async fn should_not_store_the_coin_of_a_small_lock_as_spent_with_news_of_its_parent() {
+    let (mut host, coins) = Host::holding(1).await;
+    let parent = host.lock_spending(&coins, 2 * COIN, 0);
+    let small = host.lock_spending(&[change_of(&parent)], 2 * COIN - CREDIT - FEE, 1);
+    host.locks = vec![
+        row(&parent, AssetLockStatus::Broadcast),
+        small_row(&small, AssetLockStatus::Built),
+    ];
+    let loaded = host.load().await;
+    assert!(loaded.coins().await[&change_of(&parent)].is_locked);
+
+    loaded.mine(&parent, 101).await;
+    let stored = loaded.first_stored_transaction().await;
+
+    let spent = outpoints_of(&stored.spent_utxos);
+    assert!(spent.contains(&coins[0]) && !spent.contains(&change_of(&parent)));
+    assert!(outpoints_of(&stored.new_utxos).contains(&change_of(&parent)));
+    assert!(loaded.coins().await[&change_of(&parent)].is_locked);
 }

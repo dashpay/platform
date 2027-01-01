@@ -47,6 +47,8 @@ class Dashpay internal constructor(private val walletHandle: Long,
     private val paymentNative: DashPayPaymentNativeCall =
         DashPayPaymentNativeCall(TokensNative::sendDashPayPayment),
     private val writes: DashpayWritesNative = DashpayWritesNative.Jni,
+    private val createInvitationNative: CreateInvitationNativeCall =
+        CreateInvitationNativeCall(DashpayNative::createInvitation),
 ) {
 
     /**
@@ -1320,6 +1322,10 @@ class Dashpay internal constructor(private val walletHandle: Long,
      * pure funding voucher.
      *
      * **The returned link embeds the plaintext one-time voucher key.**
+     *
+     * Cancellation: an invitation funded after its caller was cancelled still
+     * returns its link ([opReturningCompletedResult]). Handle the result before
+     * the next suspension point; creating another funds a second voucher.
      */
     suspend fun createInvitation(
         amountDuffs: Long,
@@ -1331,7 +1337,7 @@ class Dashpay internal constructor(private val walletHandle: Long,
         // default would go negative in 2038 and be rejected by the JNI
         // guard even though the API itself remains valid.
         nowUnix: Long = System.currentTimeMillis() / 1000L,
-    ): String = gate.op {
+    ): String = gate.opReturningCompletedResult {
         require(amountDuffs > 0) { "amountDuffs must be positive, got $amountDuffs" }
         require(fundingAccountIndex >= 0) {
             "fundingAccountIndex must be non-negative, got $fundingAccountIndex"
@@ -1343,7 +1349,7 @@ class Dashpay internal constructor(private val walletHandle: Long,
             "inviterUsername is required when inviterIdentityId is set"
         }
         val uri = mapNativeErrors {
-            DashpayNative.createInvitation(
+            createInvitationNative.call(
                 walletHandle, amountDuffs, fundingAccountIndex,
                 inviterIdentityId, inviterUsername, nowUnix, coreSignerHandle,
             )
@@ -1803,6 +1809,19 @@ internal fun interface DashPayPaymentNativeCall {
         memo: String?,
         coreSignerHandle: Long,
     ): ByteArray?
+}
+
+/** The JNI call behind [Dashpay.createInvitation] ([DashpayNative.createInvitation]), replaceable in tests. */
+internal fun interface CreateInvitationNativeCall {
+    fun call(
+        walletHandle: Long,
+        amountDuffs: Long,
+        fundingAccountIndex: Int,
+        inviterIdentityId: ByteArray?,
+        inviterUsername: String?,
+        nowUnix: Long,
+        coreSignerHandle: Long,
+    ): String?
 }
 
 // ── Free functions (unit-testable, no `this`) ─────────────────────────

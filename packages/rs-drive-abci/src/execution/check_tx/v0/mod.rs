@@ -5,8 +5,7 @@ use crate::execution::types::execution_operation::ValidationOperation;
 use crate::execution::validation::state_transition::check_tx_verification::state_transition_to_execution_event_for_check_tx;
 use crate::execution::validation::state_transition::processor::traits::shielded_proof::ShieldedProofAdmissionKey;
 use crate::execution::validation::state_transition::processor::traits::shielded_proof::{
-    validate_batch_token_pool_nullifiers_unspent, StateTransitionHasShieldedProofValidationV0,
-    StateTransitionShieldedProofValidationV0,
+    StateTransitionHasShieldedProofValidationV0, StateTransitionShieldedProofValidationV0,
 };
 use crate::platform_types::check_tx_proof_verifier::IdentityProofVerification;
 
@@ -310,31 +309,13 @@ where
             }
             check_tx_result.fee_result = Some(estimated_fee_result);
 
-            // A batch that spends a token shielded pool note the pool already records can only
-            // fail: block validation refuses it on that record. Reading the record costs a few
-            // key lookups against a pool tree; verifying the bundles the batch carries costs a
-            // Halo 2 verification per bundle, which the node would otherwise pay for before
-            // discovering the free reason to refuse. A batch needed this read of its own: the
-            // pool-paid transitions check their bundles against state in their own transformer,
-            // which runs here, while a batch's pool checks live in per-action state validation,
-            // which does not.
-            //
-            // Both levels read it. The first check keeps such a batch out; the re-check after
-            // every block is what evicts one that was admitted while its note was still unspent,
-            // and without it that batch sits in the mempool until a proposer spends a block slot
-            // on it. A batch's pool checks are in its per-action state validation, which a
-            // re-check does not run.
-            if errors.is_empty() {
-                if let StateTransition::Batch(batch) = &state_transition {
-                    let result = validate_batch_token_pool_nullifiers_unspent(
-                        batch,
-                        platform_ref.drive,
-                        &mut vec![],
-                        platform_version,
-                    )?;
-                    errors.extend(result.errors);
-                }
-            }
+            // A batch that spends a token shielded pool note the pool already records, or names
+            // an anchor the pool does not hold, can only fail: block validation refuses it on
+            // that. The event above was built after reading both, on the first check and on
+            // every recheck (`validate_token_pool_state_left_to_the_block`), so such a batch
+            // never gets here, and the estimate above includes what those reads cost. They come
+            // before the Halo 2 verification below, so the free reason to refuse is found first.
+            // Mempool admission is not consensus, so every protocol version gets this in place.
 
             // Orchard verification is intentionally last.
             // The preliminary balance floor includes an identity-write allowance;

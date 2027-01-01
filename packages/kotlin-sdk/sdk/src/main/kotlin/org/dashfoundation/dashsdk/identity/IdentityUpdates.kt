@@ -315,6 +315,20 @@ internal fun interface UpdateKeyLimitsAsReviewedNativeCall {
     ): String?
 }
 
+/** Seam over [TransactionsNative.updateIdentityKeyLimits], so a test can capture the call. */
+internal fun interface UpdateKeyLimitsNativeCall {
+    fun call(
+        walletHandle: Long,
+        identityId: ByteArray,
+        keyId: Int,
+        hasAddBudget: Boolean,
+        addBudget: Long,
+        hasExpiresAt: Boolean,
+        expiresAt: Long,
+        signerHandle: Long,
+    )
+}
+
 /** Seam over [IdentityKeyLimitsNative.refreshIdentity], so a test can capture the call. */
 internal fun interface RefreshIdentityNativeCall {
     fun call(walletHandle: Long, identityId: ByteArray, mnemonicResolverHandle: Long)
@@ -368,6 +382,8 @@ class IdentityUpdates internal constructor(
         RefreshIdentityNativeCall(IdentityKeyLimitsNative::refreshIdentity),
     private val updateKeyLimitsAsReviewedNative: UpdateKeyLimitsAsReviewedNativeCall =
         UpdateKeyLimitsAsReviewedNativeCall(IdentityKeyLimitsNative::updateKeyLimitsAsReviewed),
+    private val updateKeyLimitsNative: UpdateKeyLimitsNativeCall =
+        UpdateKeyLimitsNativeCall(TransactionsNative::updateIdentityKeyLimits),
 ) {
 
     /**
@@ -507,6 +523,10 @@ class IdentityUpdates internal constructor(
      * limit the key does not have, a zero top-up and an expiry that is not
      * later are refused before anything is signed. Room learns of the raised
      * limits through the persistence changeset, as it does for an added key.
+     *
+     * Cancellation: an update that completed after its caller was cancelled still
+     * returns normally ([opReturningCompletedResult]): running it again would add
+     * [addBudget] a second time.
      */
     suspend fun updateKeyLimits(
         walletHandle: Long,
@@ -515,7 +535,7 @@ class IdentityUpdates internal constructor(
         addBudget: Long? = null,
         expiresAt: Long? = null,
         signerHandle: Long,
-    ) = gate.op {
+    ): Unit = gate.opReturningCompletedResult {
         require(identityId.size == 32) {
             "identityId must be 32 bytes, got ${identityId.size}"
         }
@@ -530,7 +550,7 @@ class IdentityUpdates internal constructor(
             "expiresAt must be non-negative, got $expiresAt"
         }
         mapNativeErrors {
-            TransactionsNative.updateIdentityKeyLimits(
+            updateKeyLimitsNative.call(
                 walletHandle,
                 identityId,
                 keyId,

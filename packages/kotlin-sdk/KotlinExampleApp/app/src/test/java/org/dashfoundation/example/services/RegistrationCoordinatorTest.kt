@@ -10,6 +10,7 @@ import kotlinx.coroutines.test.runTest
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.dashfoundation.example.services.IdentityRegistrationController.Phase
+import org.dashfoundation.example.services.assetlock.UnfinishedLockRefusal
 import org.dashfoundation.example.util.PaymentFailure
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -404,6 +405,26 @@ class RegistrationCoordinatorTest {
      * would drop the slot's gate: refused, so a fresh registration on the
      * index still does not run.
      */
+    @Test
+    fun `a registration refused beside unfinished locks names them and frees its slot`() = runTest {
+        val coordinator = coordinator()
+        val outPoint = "${"07".repeat(32)}:1"
+        val refused = DashSdkError.fromNative(
+            DashSDKException(
+                DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 132, """{"outPoints":["$outPoint"]}""",
+                0, 0, 1, false,
+            ),
+        )
+        val controller = coordinator.startRegistration(walletA, 0, body = { throw refused })
+        advanceUntilIdle()
+
+        val failed = controller.phase.value as Phase.Failed
+        assertEquals(listOf(outPoint), failed.refusal?.outPoints?.map { it.outPointHex })
+        assertEquals(UnfinishedLockRefusal.Payment.REGISTRATION, failed.refusal?.payment)
+        assertNull("a new registration may start", coordinator.holdAgainst(walletA, 0, resuming = null))
+        assertTrue(coordinator.dismiss(walletA, 0))
+    }
+
     @Test
     fun `dismiss keeps a failed slot whose class forbids a fresh registration`() = runTest {
         val coordinator = coordinator()

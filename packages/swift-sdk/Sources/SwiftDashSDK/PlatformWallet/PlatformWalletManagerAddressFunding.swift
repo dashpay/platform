@@ -6,7 +6,8 @@ extension PlatformWalletManager {
     /// `AddressFundingFromAssetLockTransition`, computed at this manager's
     /// network-tracked platform version. This is the consensus admission-floor
     /// estimate, not a state-aware real-fee quote, and performs no network
-    /// request.
+    /// request. From protocol version 16 it leaves room for the percent each
+    /// ChainLock retry adds to the fee.
     public func estimateAddressFundingFee(
         inputCount: Int,
         outputCount: Int

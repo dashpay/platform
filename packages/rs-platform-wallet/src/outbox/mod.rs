@@ -357,8 +357,9 @@ impl Submission {
             witness: (!request.witness.is_empty()).then_some(request.witness),
         };
         checked_raw_broadcast_request(&raw, version).map_err(NotSubmittable::Refused)?;
-        let transition =
-            decode_submission(&raw, version).map_err(|_| NotSubmittable::NotReplayable)?;
+        let transition = decode_submission(&raw, version)
+            .map_err(|_| NotSubmittable::NotReplayable)?
+            .into_transition();
         if raw.witness.is_none() && !decodes_back(&raw.transaction) {
             return Err(NotSubmittable::NotReplayable);
         }
@@ -1128,8 +1129,21 @@ impl Outbox {
     /// attempt is refused with nothing sent, or reads the record with the
     /// attempt in it.
     ///
+    /// `once_recorded` is run once, when the attempt is durably recorded and
+    /// nothing of it is sent yet: where an operation tells the host of what
+    /// this attempt changed, as [`Reservation::on_dispatch_claimed`] does for
+    /// the first one. The record outlives a stop, and its outcome settles what
+    /// the host was told. Nor can the hook stop the send: the attempt is
+    /// recorded, so it goes out also when the host did not take what it was
+    /// told. For the same reason nothing that can fail comes before it: an
+    /// attempt whose dispatch is then not noted is sent later. It is not run
+    /// for an attempt that is not recorded. It runs under the
+    /// record's resolving lock and the generation payment guard, so it must
+    /// wait for neither, and must not call the outbox.
+    ///
     /// It takes the wallet's generation payment guard itself, as
     /// [`Self::send_recorded`] does. The caller must not hold it.
+    #[allow(clippy::too_many_arguments)] // what is sent, how, and what the host is told
     pub(crate) async fn send_further_attempt(
         &self,
         sdk: &dash_sdk::Sdk,
@@ -1137,6 +1151,7 @@ impl Outbox {
         id: OperationId,
         signed: &(impl BroadcastRequestForStateTransition + Sync),
         settings: Option<PutSettings>,
+        once_recorded: impl FnOnce() + Send,
         version: &PlatformVersion,
     ) -> Result<Sent, FurtherAttemptError> {
         // In the order a resolver takes them: its lock, then the guard.
@@ -1182,6 +1197,7 @@ impl Outbox {
             self.sending_further.of(id).try_lock_owned().ok()
         };
         self.reached(Stage::BytesStored);
+        once_recorded();
         // From here the bytes may be on the network. The record is already
         // dispatched, which is what a restart needs; this says the same of
         // the attempt.

@@ -9021,9 +9021,8 @@ extension ManagedPlatformWallet {
     /// registration.
     ///
     /// `amountDuffs` must meet the Rust-side minimum top-up asset-lock
-    /// balance; a smaller amount is rejected before any lock is broadcast
-    /// (callers should also gate on the minimum in the UI so a sub-floor
-    /// amount never reaches here). Returns the identity's post-transition
+    /// balance; a smaller amount is rejected, with an error that names the
+    /// minimum, before any lock is built. Returns the identity's post-transition
     /// credit balance; the local `ManagedIdentity` balance is updated inside
     /// the FFI call.
     ///

@@ -770,6 +770,7 @@ async fn should_number_fee_share_items_of_a_batch_of_several_in_wire_order() {
         .attempts()
         .last()
         .expect("expected an attempt")
+        .transition()
         .transition();
     assert_eq!(
         items_of(transition),

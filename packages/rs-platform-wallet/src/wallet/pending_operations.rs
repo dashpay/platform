@@ -366,20 +366,30 @@ impl PlatformWallet {
 
     /// Send `raw` as the next attempt of the dispatched `operation`
     /// ([`crate::outbox::Outbox::send_further_attempt`]) and wait for its result, as
-    /// [`Self::send_recorded_and_wait`] does for a first one.
+    /// [`Self::send_recorded_and_wait`] does for a first one. `once_recorded` is run when the
+    /// attempt is recorded and not sent yet.
     pub(crate) async fn send_further_and_wait(
         &self,
         operation: OperationId,
         raw: &RawStateTransition,
         settings: Option<PutSettings>,
         noun: &str,
+        once_recorded: impl FnOnce() + Send,
         version: &PlatformVersion,
     ) -> Result<SpendAnswer, FurtherAttemptError> {
         let Sent {
             delivery, refusal, ..
         } = self
             .outbox()
-            .send_further_attempt(self.sdk(), self, operation, raw, settings, version)
+            .send_further_attempt(
+                self.sdk(),
+                self,
+                operation,
+                raw,
+                settings,
+                once_recorded,
+                version,
+            )
             .await?;
         Ok(self
             .answer_to(operation, raw, settings, noun, delivery, refusal, version)

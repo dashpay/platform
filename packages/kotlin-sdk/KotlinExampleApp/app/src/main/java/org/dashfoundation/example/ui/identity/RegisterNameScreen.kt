@@ -5,6 +5,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -39,7 +41,9 @@ import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.di.LocalAppState
 import org.dashfoundation.example.ui.components.ErrorAlertDialog
 import org.dashfoundation.example.ui.components.FormSection
+import org.dashfoundation.example.ui.components.LabeledContent
 import org.dashfoundation.example.ui.components.SubmitButton
+import org.dashfoundation.example.util.formatCredits
 import org.dashfoundation.example.util.hexToBytes
 
 /**
@@ -78,6 +82,9 @@ fun RegisterNameScreen(identityIdHex: String, navController: NavHostController) 
     // `isNameContested` (`dash_sdk_dpns_is_contested_username`). Drives the
     // contest warning + the contested success wording.
     var isContested by remember { mutableStateOf(false) }
+    // What joining the contest of the name above costs now, and how often it was asked again.
+    var contestFund by remember { mutableStateOf<ContestFund?>(null) }
+    var contestFundReads by remember { mutableIntStateOf(0) }
     var isSubmitting by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var success by remember { mutableStateOf<String?>(null) }
@@ -107,6 +114,15 @@ fun RegisterNameScreen(identityIdHex: String, navController: NavHostController) 
         availability = shown
     }
 
+    // The fund to join the contest (← RegisterNameView's `loadContestFund`),
+    // read for the label the check called contested.
+    LaunchedEffect(availability, contestFundReads, sdk) {
+        contestFund = null
+        val checked = availability?.takeIf { it.isContested } ?: return@LaunchedEffect
+        val activeSdk = sdk ?: return@LaunchedEffect
+        contestFund = readContestFund(checked.label) { activeSdk.dpns.contestFundToJoin(it) }
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -120,7 +136,11 @@ fun RegisterNameScreen(identityIdHex: String, navController: NavHostController) 
         },
     ) { padding ->
         Column(
-            modifier = Modifier.fillMaxSize().padding(padding).padding(16.dp),
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             FormSection(title = "Name") {
@@ -203,6 +223,17 @@ fun RegisterNameScreen(identityIdHex: String, navController: NavHostController) 
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.testTag("registerName.contestWarning"),
                     )
+                    LabeledContent(
+                        "Fund to join",
+                        contestFundText(contestFund),
+                        modifier = Modifier.testTag("dpnsContestFundToJoin"),
+                    )
+                    if (contestFund is ContestFund.Failed) {
+                        androidx.compose.material3.TextButton(
+                            onClick = { contestFundReads++ },
+                            modifier = Modifier.testTag("dpnsContestFundToJoin.retry"),
+                        ) { Text("Read Again") }
+                    }
                 }
             }
 
@@ -220,15 +251,24 @@ fun RegisterNameScreen(identityIdHex: String, navController: NavHostController) 
                 // ← RegisterNameView's `.disabled(!isValidUsername ||
                 // isAvailable != true || isRegistering)`: only a label the
                 // FFI check reported available can be paid for.
-                enabled = canRegisterName(label, availability, isSubmitting),
+                // A contested name also waits for its fund: without a stated
+                // maximum Rust would pay whatever the contest costs at signing.
+                enabled = canRegisterName(label, availability, isSubmitting) &&
+                    contestFundAllowsRegistration(availability, contestFund),
                 modifier = Modifier.fillMaxWidth().testTag("registerName.submit"),
             ) {
                 // The button may still be drawn enabled from an earlier
                 // frame: ask again at the tap, against the live label.
                 val checked = availability
-                if (checked == null || !canRegisterName(label, checked, isSubmitting)) {
+                if (checked == null || !canRegisterName(label, checked, isSubmitting) ||
+                    !contestFundAllowsRegistration(checked, contestFund)
+                ) {
                     return@SubmitButton
                 }
+                // The most the registration pays into its contest is the fund shown.
+                // When the contest grew past it meanwhile, Platform refuses the
+                // registration instead of charging more.
+                val maxContestFund = maxContestFund(checked, contestFund)
                 val mgr = manager ?: run { error = "No active wallet manager"; return@SubmitButton }
                 // The label and contested-ness the availability check
                 // covered, taken at the tap: the field is locked from here
@@ -253,6 +293,7 @@ fun RegisterNameScreen(identityIdHex: String, navController: NavHostController) 
                             identityId = idBytes,
                             label = checkedLabel,
                             signerHandle = mgr.signerHandle,
+                            maxContestFund = maxContestFund,
                         )
                         // ← RegisterNameView.registerName's contested vs.
                         // direct success wording. A contested name only
@@ -275,6 +316,10 @@ fun RegisterNameScreen(identityIdHex: String, navController: NavHostController) 
                         availability = null
                     } catch (e: Exception) {
                         error = e.message ?: "Registration failed"
+                        // The contest may have grown past the fund this attempt stated: read
+                        // it again, so another attempt states a fund the person has seen.
+                        contestFund = null
+                        contestFundReads++
                     } finally {
                         isSubmitting = false
                     }
@@ -285,6 +330,46 @@ fun RegisterNameScreen(identityIdHex: String, navController: NavHostController) 
 
     ErrorAlertDialog(message = error, onDismiss = { error = null })
 }
+
+/** What a read of the fund to join [label]'s contest answered. */
+internal sealed interface ContestFund {
+    val label: String
+
+    /** The fund in credits; null when Platform says the name joins no contest. */
+    data class Known(override val label: String, val credits: Long?) : ContestFund
+
+    data class Failed(override val label: String, val message: String) : ContestFund
+}
+
+/** The fund to join the contest of [label], read with [read] (`Dpns.contestFundToJoin`). */
+internal suspend fun readContestFund(label: String, read: suspend (String) -> Long?): ContestFund = try {
+    ContestFund.Known(label, read(label))
+} catch (e: CancellationException) {
+    throw e
+} catch (e: Exception) {
+    ContestFund.Failed(label, e.message ?: e.javaClass.simpleName)
+}
+
+/** [fund] as the form shows it; null is a read that has not answered. */
+internal fun contestFundText(fund: ContestFund?): String = when (fund) {
+    null -> "Loading…"
+    is ContestFund.Failed -> fund.message
+    is ContestFund.Known -> fund.credits?.let { "${formatCredits(it)} ($it credits)" } ?: "None"
+}
+
+/**
+ * The fund a registration of the checked label states as the most it pays
+ * into the contest: the one shown for that label, null for a name that is not
+ * contested.
+ */
+internal fun maxContestFund(availability: NameAvailability?, fund: ContestFund?): Long? =
+    (fund as? ContestFund.Known)
+        ?.takeIf { availability?.isContested == true && it.label == availability.label }
+        ?.credits
+
+/** A contested name is not registered before its fund is shown (← `isWaitingForContestFund`). */
+internal fun contestFundAllowsRegistration(availability: NameAvailability?, fund: ContestFund?): Boolean =
+    availability?.isContested != true || maxContestFund(availability, fund) != null
 
 /**
  * The availability check's answer for one label: the label it was asked

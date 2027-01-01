@@ -386,7 +386,8 @@ async fn should_refuse_wire_errors_before_proving_or_signing() {
         .await
         .unwrap();
     let attempt = &intent.attempts()[0];
-    let StateTransition::Batch(BatchTransition::V1(batch)) = attempt.transition() else {
+    let StateTransition::Batch(BatchTransition::V1(batch)) = attempt.transition().transition()
+    else {
         panic!()
     };
     assert_eq!(
@@ -436,7 +437,8 @@ async fn should_bind_the_document_id_to_the_reserved_nonce() {
         .build_at(&sdk, &key, &signer, None, &version)
         .await
         .unwrap();
-    let StateTransition::Batch(BatchTransition::V1(batch)) = intent.attempts()[0].transition()
+    let StateTransition::Batch(BatchTransition::V1(batch)) =
+        intent.attempts()[0].transition().transition()
     else {
         panic!()
     };
@@ -698,7 +700,7 @@ async fn should_settle_a_strict_refusal_without_a_receipt_from_its_block(code: u
         .await
         .unwrap();
     let attempt = &intent.attempts()[0];
-    let st = attempt.transition();
+    let st = signed_inside(attempt);
     let request = st.broadcast_request_for_state_transition().unwrap();
     sdk.mock_dapi()
         .lock()
@@ -745,7 +747,7 @@ async fn should_require_a_paid_receipt_for_refusal_from_both_strict_batch_waits(
             .await
             .unwrap();
         let attempt = &intent.attempts()[0];
-        let st = attempt.transition();
+        let st = signed_inside(attempt);
         let request = st.broadcast_request_for_state_transition().unwrap();
         sdk.mock_dapi()
             .lock()
@@ -1189,8 +1191,7 @@ async fn should_sign_only_one_legacy_fallback_and_resend_it_after_witnesses_forb
         .build_at(&original, &key, &signer, None, &version)
         .await
         .unwrap();
-    let expected = legacy.attempts()[0]
-        .transition()
+    let expected = signed_inside(&legacy.attempts()[0])
         .broadcast_request_for_state_transition()
         .unwrap();
     sdk.mock_dapi()
@@ -1222,6 +1223,10 @@ async fn should_sign_only_one_legacy_fallback_and_resend_it_after_witnesses_forb
     assert_eq!(intent.attempts()[0].raw(), &split);
     assert_ne!(intent.attempts()[0].id(), intent.attempts()[1].id());
     assert_eq!(intent.attempts()[1].raw(), legacy.attempts()[0].raw());
+    // Only the batch signed again carries its signature, so only it gives its id by itself
+    assert!(intent.attempts()[0].transition().signed_inside().is_none());
+    let resent = &intent.attempts()[1];
+    assert_eq!(signed_inside(resent).transaction_id().unwrap(), resent.id());
     assert!(intent.resolution().is_none());
     assert_eq!(reserve_singleton(&sdk).await, 3);
     let attempt = &intent.attempts()[0];
@@ -1252,9 +1257,17 @@ fn receipt(raw: &RawStateTransition, code: u32) -> TransactionReceipt {
     }
 }
 
+/// The batch of an attempt in the legacy form, to send or wait for on its own.
+fn signed_inside(attempt: &BatchAttempt) -> &StateTransition {
+    attempt
+        .transition()
+        .signed_inside()
+        .expect("expected an attempt in the legacy form")
+}
+
 async fn answer(sdk: &Sdk, attempt: &BatchAttempt, wait: WaitForStateTransitionResultResponseV1) {
     let submission = TransitionSubmission::from_request(
-        attempt.transition(),
+        attempt.transition().transition(),
         attempt
             .raw()
             .broadcast_request_for_state_transition()
@@ -1369,8 +1382,7 @@ async fn should_fall_back_for_a_plain_group_confirmation() {
         .build_at(&original, &key, &signer, None, &version)
         .await
         .unwrap();
-    let request = legacy.attempts()[0]
-        .transition()
+    let request = signed_inside(&legacy.attempts()[0])
         .broadcast_request_for_state_transition()
         .unwrap();
     sdk.mock_dapi()
@@ -1516,8 +1528,7 @@ async fn should_resign_the_shielded_bundle_on_fallback() {
         .build_at(&original, &key, &signer, Some(&Wallet::default()), &version)
         .await
         .unwrap();
-    let expected = legacy.attempts()[0]
-        .transition()
+    let expected = signed_inside(&legacy.attempts()[0])
         .broadcast_request_for_state_transition()
         .unwrap();
     sdk.mock_dapi()
@@ -1542,7 +1553,8 @@ async fn should_resign_the_shielded_bundle_on_fallback() {
         .await
         .unwrap();
     let action_id = |attempt: &BatchAttempt| {
-        let StateTransition::Batch(BatchTransition::V1(batch)) = attempt.transition() else {
+        let StateTransition::Batch(BatchTransition::V1(batch)) = attempt.transition().transition()
+        else {
             panic!()
         };
         let BatchedTransition::Token(token) = &batch.transitions[0] else {
@@ -1608,7 +1620,7 @@ async fn wait_for_snapshot(
     };
     answer(sdk, attempt, wire).await;
     let submission = TransitionSubmission::from_request(
-        attempt.transition(),
+        attempt.transition().transition(),
         attempt
             .raw()
             .broadcast_request_for_state_transition()
@@ -1626,6 +1638,7 @@ async fn wait_for_snapshot(
                 assert_eq!(
                     request,
                     attempt
+                        .transition()
                         .transition()
                         .broadcast_request_for_state_transition()
                         .unwrap()
@@ -1672,7 +1685,7 @@ async fn should_allow_missing_batch_metadata_only_for_errors_without_a_snapshot(
         .await
         .unwrap();
     let attempt = &intent.attempts()[0];
-    let st = attempt.transition();
+    let st = signed_inside(attempt);
     let error = refusal(attempt, true);
     assert!(error.metadata.is_none());
     let proof = WaitForStateTransitionResultResponseV1 {
@@ -1727,7 +1740,7 @@ async fn should_return_a_single_item_outcome_from_the_latest_attempt() {
     .with_owner_balance(Some(456));
     sdk.clone()
         .mock()
-        .expect_batch_wait(attempt.transition(), response.into(), Some(outcome))
+        .expect_batch_wait(signed_inside(attempt), response.into(), Some(outcome))
         .await
         .unwrap();
     let wait = intent.wait().await.unwrap();
@@ -1753,7 +1766,7 @@ async fn should_require_a_verified_success_receipt_for_a_strict_batch_snapshot()
                 .await
                 .unwrap();
             let attempt = &intent.attempts()[0];
-            let st = attempt.transition();
+            let st = signed_inside(attempt);
             let response = WaitForStateTransitionResultResponseV1 {
                 metadata: Some(ResponseMetadata {
                     height: 43,
@@ -2081,8 +2094,7 @@ async fn should_send_no_fallback_the_caller_could_not_keep() {
         .build_at(&original, &key, &signer, None, &version)
         .await
         .unwrap();
-    let expected = legacy.attempts()[0]
-        .transition()
+    let expected = signed_inside(&legacy.attempts()[0])
         .broadcast_request_for_state_transition()
         .unwrap();
     network
@@ -2305,14 +2317,20 @@ async fn should_sign_a_transfer_for_the_selected_form_and_bind_wait_to_transacti
         .unwrap();
     assert_eq!(split.form(), StateTransitionForm::Split);
     assert_ne!(split.id(), legacy.id());
+    // Its own bytes are not the ones that are sent, and it says so
     let joined = decode_submission(&split, &version).unwrap();
-    assert_ne!(joined.transaction_id().unwrap(), split.id());
+    assert_eq!(joined.form(), StateTransitionForm::Split);
+    assert_ne!(joined.transition().transaction_id().unwrap(), split.id());
+    assert!(joined.signed_inside().is_none());
+    let inside = decode_submission(&legacy, &version).unwrap();
+    let inside = inside.signed_inside().unwrap();
+    assert_eq!(inside.transaction_id().unwrap(), legacy.id());
     let request = split.broadcast_request_for_state_transition().unwrap();
     assert_eq!(request.witness, split.witness.clone().unwrap());
     let wait = split.wait_for_state_transition_result_request().unwrap();
     assert_eq!(
         wait,
-        wait_request(TransitionSubmission::from_request(&joined, request).id())
+        wait_request(TransitionSubmission::from_request(joined.transition(), request).id())
     );
     assert_eq!(
         sign_identity_transition(unsigned.clone(), &key, &signer, Some(0), &version)
@@ -2674,7 +2692,7 @@ async fn should_keep_retries_and_fall_back_through_the_default_split_relay() {
         .metadata_mut()
         .insert("code", "-32000".parse().unwrap());
     let (outcome, sent, _) = retrying_broadcast(
-        intent.attempts()[1].transition(),
+        signed_inside(&intent.attempts()[1]),
         vec![Attempt::Error(cache), Attempt::Success],
         retries,
     )
@@ -3599,7 +3617,7 @@ fn batch_refusal_pair() -> RefusalStateAroundBlock {
 /// Stub the reading of the two state proofs of the pair `attempt`'s wait carries.
 async fn stub_refusal_state(sdk: &Sdk, attempt: &BatchAttempt, state: RefusalStateVerification) {
     let submission = TransitionSubmission::from_request(
-        attempt.transition(),
+        attempt.transition().transition(),
         attempt
             .raw()
             .broadcast_request_for_state_transition()

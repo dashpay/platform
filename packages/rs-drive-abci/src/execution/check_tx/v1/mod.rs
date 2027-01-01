@@ -13,8 +13,7 @@ use crate::execution::validation::state_transition::authorization::{
 };
 use crate::execution::validation::state_transition::check_tx_verification::split_check_tx_event;
 use crate::execution::validation::state_transition::processor::traits::shielded_proof::{
-    validate_batch_token_pool_nullifiers_unspent, ShieldedProofAdmissionKey,
-    StateTransitionHasShieldedProofValidationV0,
+    ShieldedProofAdmissionKey, StateTransitionHasShieldedProofValidationV0,
 };
 use crate::execution::validation::state_transition::shielded_common::SignedBundles;
 use crate::platform_types::block_proposal::witness_entry_size;
@@ -289,20 +288,8 @@ impl<C: CoreRPCLike> Platform<C> {
                     sponsored.errors,
                 ));
             }
-            if let StateTransition::Batch(batch) = st {
-                let nullifiers = validate_batch_token_pool_nullifiers_unspent(
-                    batch,
-                    platform.drive,
-                    &mut vec![],
-                    platform_version,
-                )?;
-                if !nullifiers.is_valid() {
-                    return Ok(ConsensusValidationResult::new_with_data_and_errors(
-                        result,
-                        nullifiers.errors,
-                    ));
-                }
-            }
+            // The event was built after the token pool reads of a single-item batch, which
+            // its estimate includes (`validate_token_pool_state_left_to_the_block`).
             Some((event, estimate))
         };
         let (keys, pending) = auth.into_parts();

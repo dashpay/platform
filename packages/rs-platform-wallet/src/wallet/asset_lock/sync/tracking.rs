@@ -320,7 +320,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                      committed to dispatch"
                 ),
                 Some(entry) if entry.status == AssetLockStatus::Built => {
-                    info.tracked_asset_locks.remove(out_point);
+                    info.untrack_lock(out_point);
                     cs.removed.insert(*out_point);
                 }
                 Some(entry) => tracing::warn!(
@@ -888,6 +888,7 @@ pub(crate) fn not_an_unbound_top_up(
 pub(crate) struct TrackedResumeMetadata {
     pub funding_type: AssetLockFundingType,
     pub identity_index: u32,
+    pub amount_duffs: u64,
     pub status: AssetLockStatus,
     pub identity_recipient: Option<Identifier>,
     /// The Platform addresses an external Platform-address funding was built
@@ -911,6 +912,7 @@ impl std::fmt::Debug for TrackedResumeMetadata {
         f.debug_struct("TrackedResumeMetadata")
             .field("funding_type", &self.funding_type)
             .field("identity_index", &self.identity_index)
+            .field("amount_duffs", &self.amount_duffs)
             .field("status", &self.status)
             .field("has_identity_recipient", &self.identity_recipient.is_some())
             .field(
@@ -931,6 +933,7 @@ impl TrackedResumeMetadata {
         Self {
             funding_type: lock.funding_type,
             identity_index: lock.identity_index,
+            amount_duffs: lock.amount,
             status: lock.status.clone(),
             identity_recipient: lock.identity_recipient,
             platform_address_recipients: lock.platform_address_recipients.clone(),
@@ -945,8 +948,8 @@ impl TrackedResumeMetadata {
     /// authorization can tell: same role, same index, same identity,
     /// shielded or Platform-address recipients and confirmed minimum. A
     /// resume can move the status.
-    /// The transaction is left out too: a row at the same outpoint carries
-    /// the same txid, so the same transaction.
+    /// The transaction and the amount are left out too: a row at the same
+    /// outpoint carries the same txid, so the same transaction.
     pub(crate) fn same_lock_as(&self, other: &Self) -> bool {
         self.funding_type == other.funding_type
             && self.identity_index == other.identity_index
@@ -1027,6 +1030,7 @@ mod tests {
         let row = TrackedResumeMetadata {
             funding_type: AssetLockFundingType::IdentityTopUpNotBound,
             identity_index: 0,
+            amount_duffs: 1_000_000,
             status: AssetLockStatus::Built,
             identity_recipient: Some(Identifier::from([0xab; 32])),
             platform_address_recipients: Some(

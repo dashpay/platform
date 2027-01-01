@@ -651,8 +651,7 @@ private fun UnlockBanner(
 
     val status = walletIdHex?.let { statusMap[it] }
     if (manager == null || status == null) return
-    val hasSignal = status.draining || status.seedMismatch || status.pendingAccountBuilds > 0
-    if (!hasSignal) return
+    val waitingText = dashPayWaitingText(status.pendingAccountBuilds)
 
     when {
         status.seedMismatch -> BannerRow(
@@ -668,12 +667,11 @@ private fun UnlockBanner(
             text = "Finishing contact setup…",
             action = null,
         )
-        status.pendingAccountBuilds > 0 -> {
-            val n = status.pendingAccountBuilds
+        waitingText != null -> {
             BannerRow(
                 icon = Icons.Default.Lock,
                 tint = MaterialTheme.colorScheme.tertiary,
-                text = "$n contact${if (n == 1) "" else "s"} waiting to finish setup",
+                text = waitingText,
                 // Guard against a double-tap stacking concurrent unlocks: the
                 // SDK's `draining` flag only flips true after the verify, so a
                 // second tap in that window would launch a second drain.

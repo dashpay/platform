@@ -132,6 +132,28 @@ class ErrorInfoTest {
         assertTrue(maybeSent.toMap().containsKey("heldAssetLock"))
     }
 
+    /** A new payment refused beside unfinished asset locks names every one of them, in the display order. */
+    @Test
+    fun shouldPassEveryLockOnThatRefusedANewPayment() {
+        val first = "${"0".repeat(62)}ab:3"
+        val second = "${"cd".repeat(32)}:0"
+        val refused = wallet(132, """{"outPoints":["$first","$second"]}""", NOT_SENT, false)
+
+        val info = ErrorInfo.of(refused)
+
+        assertEquals(132, info.code)
+        assertEquals("notSent", info.delivery)
+        assertEquals(
+            listOf(
+                mapOf("txid" to "${"0".repeat(62)}ab", "vout" to 3.0, "outPointHex" to first),
+                mapOf("txid" to "cd".repeat(32), "vout" to 0.0, "outPointHex" to second),
+            ),
+            info.unfinishedAssetLocks,
+        )
+        assertEquals(info.unfinishedAssetLocks, info.toMap()["unfinishedAssetLocks"])
+        assertNull(ErrorInfo.of(wallet(6, "operation failed", NOT_SENT, false)).unfinishedAssetLocks)
+    }
+
     /** An rs-sdk-ffi code crosses as it is, with the retry the SDK states for its type. */
     @Test
     fun shouldPassAnSdkErrorOnAsTheSdkReportedIt() {
@@ -367,7 +389,7 @@ class ErrorInfoTest {
             setOf(
                 "domain", "code", "consensusCode", "consensusKind", "delivery", "heldAssetLock", "retryable",
                 "platformRefusal", "message", "batchIntent", "batchMayStillExecute", "documentActionNotPermitted",
-                "refusalReceipt", "refusalStateAroundBlock",
+                "refusalReceipt", "refusalStateAroundBlock", "unfinishedAssetLocks",
             ),
             map.keys,
         )

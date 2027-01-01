@@ -48,7 +48,7 @@ use crate::execution::validation::state_transition::data_contract_common::fee_sh
 use crate::execution::validation::state_transition::common::asset_lock::proof::verify_is_not_spent::AssetLockProofVerifyIsNotSpent;
 use crate::execution::validation::state_transition::processor::address_witnesses::{StateTransitionAddressWitnessValidationV0, StateTransitionHasAddressWitnessValidationV0};
 use crate::execution::validation::state_transition::processor::traits::shielded_proof::{
-    StateTransitionHasShieldedProofValidationV0,
+    validate_batch_token_pool_state_for_check_tx, StateTransitionHasShieldedProofValidationV0,
     StateTransitionShieldedMinimumFeeValidationV0, StateTransitionShieldedProofValidationV0,
 };
 use crate::execution::validation::state_transition::processor::addresses_minimum_balance::StateTransitionAddressesMinimumBalanceValidationV0;
@@ -948,6 +948,16 @@ pub(super) fn legacy_event<'a, C: CoreRPCLike>(
             let reservation = if state_block_info.is_some() {
                 CheckTxReservation::default()
             } else {
+                let result = validate_token_pool_state_left_to_the_block(
+                    state_transition,
+                    TransitionForm::Legacy,
+                    platform,
+                    &mut state_transition_execution_context,
+                    platform_version,
+                )?;
+                if !result.is_valid() {
+                    return Ok(ConsensusValidationResult::new_with_errors(result.errors));
+                }
                 reserve_unvalidated_state_work(&action, platform, platform_version)?
             };
             let reserved_bounds = reservation.bounds.clone();
@@ -1326,6 +1336,16 @@ pub(super) fn legacy_event<'a, C: CoreRPCLike>(
                 let reservation = if state_block_info.is_some() {
                     CheckTxReservation::default()
                 } else {
+                    let result = validate_token_pool_state_left_to_the_block(
+                        state_transition,
+                        TransitionForm::Legacy,
+                        platform,
+                        &mut state_transition_execution_context,
+                        platform_version,
+                    )?;
+                    if !result.is_valid() {
+                        return Ok(ConsensusValidationResult::new_with_errors(result.errors));
+                    }
                     reserve_unvalidated_state_work(&action, platform, platform_version)?
                 };
                 let reserved_bounds = reservation.bounds.clone();
@@ -1353,6 +1373,39 @@ pub(super) fn legacy_event<'a, C: CoreRPCLike>(
             "CheckTxLevel must be first time check or recheck",
         ))),
     }
+}
+
+/// The token pool reads of a batch whose state check tx leaves to the block
+/// (`validate_batch_token_pool_state_for_check_tx`): a stale anchor or a spent nullifier is
+/// refused without a fee, and the reads of a batch that passes are charged to
+/// `execution_context`, which its execution event is then built from. Valid without reading
+/// anything for every other transition, and for a batch that spends from no token pool.
+///
+/// Where the state of a batch is validated in full, for a signer relying on a gas sponsor,
+/// the pool actions' own state validation reads and charges the same, so this is not called.
+///
+/// Both generations of `state_transition_to_execution_event_for_check_tx` and the split form
+/// call it, on the first check and on every recheck. Mempool admission only, so it is inert
+/// for consensus at every protocol version: no block runs this module, and a block reads and
+/// bills the pool in each pool action's state validation whatever admission concluded.
+pub(super) fn validate_token_pool_state_left_to_the_block<C>(
+    state_transition: &StateTransition,
+    form: TransitionForm,
+    platform: &PlatformRef<C>,
+    execution_context: &mut StateTransitionExecutionContext,
+    platform_version: &PlatformVersion,
+) -> Result<SimpleConsensusValidationResult, Error> {
+    let StateTransition::Batch(batch) = state_transition else {
+        return Ok(SimpleConsensusValidationResult::new());
+    };
+    validate_batch_token_pool_state_for_check_tx(
+        batch,
+        form,
+        platform.drive,
+        &next_block_info(platform.state.last_block_info()),
+        execution_context,
+        platform_version,
+    )
 }
 
 /// The operations check tx reserves, on top of the estimated fee of `action`, for the work a

@@ -204,13 +204,20 @@ group of the fee schedule).
 | Text | Pattern | Charge (credits) |
 |---|---|---|
 | 63 bytes | `^[a-zA-Z0-9][a-zA-Z0-9-]{0,61}[a-zA-Z0-9]$` | 70,912 |
-| 1,500 bytes | `^[a-z]*$` | 198,132 |
-| 1,500 bytes | `^[a-z]{0,2000}$` | 48,206,116 |
+| 1,000 bytes | `^[a-z]*$` | 132,132 |
+| 1,000 bytes | `^[a-z]{0,1000}$` | 16,132,116 |
 
 The count is the most the match can take. Most patterns match far faster, and
 are charged for it all the same, because which ones do cannot be read from their
 syntax. So bound a length with `maxLength`, not with a repetition: the last two
-rows admit the same texts when the property declares `"maxLength": 2000`.
+rows admit the same texts when the property declares `"maxLength": 1000`.
+
+A much longer repetition cannot be registered at all. A contract is refused when
+one of its patterns compiles to more than 128 KiB
+(`max_schema_pattern_compiled_size`, `InvalidContractStructure`, 10231), as
+`^[a-z]{0,2000}$` does. See
+[Strings](../contract-keywords/property-schemas.md#strings) for all the limits on
+patterns.
 
 The charge is made before anything is matched, so a document the pattern
 refuses pays it too. A create, a replace, an indexOnly delete and a moderator's
@@ -351,6 +358,15 @@ raised minimum of a transition, and `min_fee_with_user_fee_increase` raises a
 minimum for a caller that has no transition yet. The checks and clients both use
 them. Through protocol version 15 only a batch raised its minimum (from protocol
 version 14), and both functions return the minimum unraised.
+
+A client that builds an asset lock has to size it for the highest increase it may
+submit with. The SDK raises the increase by 1 each time it submits again because
+Platform has not seen the ChainLock of the proof yet, at most 14 times. The
+platform wallet therefore sizes a new lock for a top-up or an address funding for
+the chosen increase plus 14 (`highest_cl_height_retry_fee_increase` in
+`rs-sdk`), and one for a registration, which it signs at most 16 times, for the
+chosen increase plus 15. What the lock holds above the fee is credited and not
+lost.
 
 The base amounts:
 

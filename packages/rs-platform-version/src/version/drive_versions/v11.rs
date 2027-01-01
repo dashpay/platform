@@ -46,9 +46,11 @@ use crate::version::drive_versions::{
 ///   `get_first_epoch_start_block_info_between_epochs`, `get_finalized_epoch_infos` and
 ///   `prove_finalized_epoch_infos` excludes pool root keys before applying query limits. In
 ///   `DRIVE_VERIFY_METHOD_VERSIONS_V5`, generation 1 of `verify_finalized_epoch_infos` uses
-///   the same bounds. `prove_epochs_infos` and `verify_epoch_infos` stay at generation 0:
-///   released clients verify `getEpochsInfo` proofs with its query and refuse many proofs made
-///   with another one.
+///   the same bounds. `prove_epochs_infos` stays at generation 0, and generation 1 of
+///   `verify_epoch_infos` verifies with the query of generation 0: released clients verify
+///   `getEpochsInfo` proofs with that query and refuse many proofs made with another one.
+///   Generation 1 of `get_epochs_infos` and of `verify_epoch_infos` lists a descending request
+///   newest first.
 /// * **Contracts stored as typed definitions**: from protocol v16 a contract held as typed
 ///   definitions is stored in format version 3, its typed definitions alone, with no compiled
 ///   document type, and one held as JSON schemas in format version 2, as before.

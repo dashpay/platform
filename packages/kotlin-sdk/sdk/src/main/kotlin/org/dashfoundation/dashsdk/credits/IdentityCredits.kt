@@ -214,6 +214,16 @@ internal fun interface CreditTransferNativeCall {
     ): String?
 }
 
+/** The `CreditsNative.transferCreditsToAddresses` call, a seam for the JVM tests. */
+internal fun interface AddressTransferNativeCall {
+    fun call(
+        walletHandle: Long,
+        fromIdentityId: ByteArray,
+        outputsBlob: ByteArray,
+        signerHandle: Long,
+    ): Long
+}
+
 /** The JNI call behind [IdentityCredits.withdraw], returning as [CreditTransferNativeCall] does. */
 internal fun interface CreditWithdrawalNativeCall {
     fun call(
@@ -316,8 +326,8 @@ data class FundingInput(
  * before running the write again.
  *
  * The native call cannot observe cancellation, so a write can complete after
- * its caller was cancelled. Each write with a twin, plain form and twin alike,
- * then still returns its result to the immediate caller
+ * its caller was cancelled. Every write that moves credits, plain form and
+ * twin alike, then still returns its result to the immediate caller
  * ([opReturningCompletedResult][org.dashfoundation.dashsdk.wallet.opReturningCompletedResult]),
  * so a completed payment is never hidden; the calling coroutine stays
  * cancelled, so record the result before suspending again.
@@ -334,6 +344,8 @@ class IdentityCredits internal constructor(
         },
     private val destinationTransferNative: DestinationTransferNativeCall =
         DestinationTransferNativeCall(CreditsNative::transferCreditsToAddressesTyped),
+    private val addressTransferNative: AddressTransferNativeCall =
+        AddressTransferNativeCall(CreditsNative::transferCreditsToAddresses),
     private val accountAddressTopUpNative: AccountAddressTopUpNativeCall =
         AccountAddressTopUpNativeCall(P2pqkhFundingNative::topUpIdentity),
     private val transferNative: CreditTransferNativeCall =
@@ -806,16 +818,18 @@ class IdentityCredits internal constructor(
      * [FundingInput] row shape is reused since it is the identical
      * `addressType / hash / credits` triple the FFI marshals). Returns the
      * sender's post-transfer credit balance.
+     *
+     * Cancellation: as for [transferToDestinations].
      */
     suspend fun transferToAddresses(
         walletHandle: Long,
         fromIdentityId: ByteArray,
         outputs: List<FundingInput>,
         signerHandle: Long,
-    ): Long = gate.op {
+    ): Long = gate.opReturningCompletedResult {
         require(outputs.isNotEmpty()) { "outputs must not be empty" }
         mapNativeErrors {
-            CreditsNative.transferCreditsToAddresses(
+            addressTransferNative.call(
                 walletHandle,
                 fromIdentityId,
                 FundingInput.encode(outputs),
@@ -903,6 +917,11 @@ class IdentityCredits internal constructor(
      * manager's `MnemonicResolverHandle`. Returns the post-transition
      * balance. Port of the create-identity funding path applied to an
      * existing identity.
+     *
+     * Refused with
+     * [UnfinishedAssetLocks][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.UnfinishedAssetLocks]
+     * while an unfinished lock of the wallet pays the same identity: nothing
+     * was sent. That error says how the user goes on.
      */
     suspend fun topUpFromCore(
         walletHandle: Long,
@@ -964,7 +983,10 @@ class IdentityCredits internal constructor(
      * ([DashSdkError.NotFound][org.dashfoundation.dashsdk.errors.DashSdkError.NotFound]),
      * a lookup Platform could not answer
      * ([IdentityLookupFailed][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.IdentityLookupFailed]),
-     * and a store that does not keep identity recipients.
+     * and a store that does not keep identity recipients. Also, as for
+     * [topUpFromCore], a top-up beside an unfinished lock that pays the same
+     * identity
+     * ([UnfinishedAssetLocks][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.UnfinishedAssetLocks]).
      *
      * [onAssetLockBuilt] receives the outpoint of the lock this call built
      * as soon as it is built, before the lock's row is stored or it is

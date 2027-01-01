@@ -29,6 +29,7 @@ use dpp::{
     prelude::AssetLockProof,
     state_transition::address_funding_from_asset_lock_transition::methods::AddressFundingFromAssetLockTransitionMethodsV0,
     state_transition::proof_result::StateTransitionProofGuarantee,
+    state_transition::StateTransitionEstimatedFeeValidation,
     version::LATEST_PLATFORM_VERSION,
 };
 use key_wallet::{
@@ -444,7 +445,8 @@ fn funding_outputs() -> BTreeMap<PlatformAddress, Option<Credits>> {
 
 fn fresh_funding_minimum() -> u64 {
     let outputs = funding_outputs();
-    let reserve = address_funding_fee_reserve(0, outputs.len(), PlatformVersion::latest()).unwrap();
+    let reserve =
+        address_funding_fee_reserve(0, outputs.len(), 0, PlatformVersion::latest()).unwrap();
     (reserve + outputs.values().flatten().sum::<Credits>()).div_ceil(CREDITS_PER_DUFF)
 }
 
@@ -460,6 +462,7 @@ fn fresh_asset_lock_floor_rejects_undersized_exact_amount() {
     let err = enforce_asset_lock_amount_covers_address_funding_floor(
         funding,
         &funding_outputs(),
+        0,
         LATEST_PLATFORM_VERSION,
     )
     .unwrap_err();
@@ -488,6 +491,7 @@ fn fresh_asset_lock_floor_accepts_exact_minimum() {
     let funding = enforce_asset_lock_amount_covers_address_funding_floor(
         funding,
         &funding_outputs(),
+        0,
         LATEST_PLATFORM_VERSION,
     )
     .unwrap();
@@ -499,6 +503,69 @@ fn fresh_asset_lock_floor_accepts_exact_minimum() {
             account_index: 0,
             max_fee_duffs: None,
         } if amount_duffs == required);
+}
+
+/// A new lock of the smallest size meets what a node asks of the lock in every submission the
+/// SDK's ChainLock retry makes, from the fee increase the caller chose on.
+#[test]
+fn should_cover_the_minimum_of_every_retry_from_protocol_version_16() {
+    let outputs = funding_outputs();
+    let amounts = outputs.values().flatten().sum::<Credits>();
+    let smallest_lock = |increase, pv: &PlatformVersion| {
+        let fee = address_funding_fee_reserve(0, outputs.len(), increase, pv).unwrap();
+        let required = required_lock_duffs(&outputs, fee).unwrap();
+        let funding = |amount_duffs| AssetLockFunding::FromWalletBalance {
+            amount_duffs,
+            account_index: 0,
+            max_fee_duffs: None,
+        };
+        let held = |amount_duffs| {
+            enforce_asset_lock_amount_covers_address_funding_floor(
+                funding(amount_duffs),
+                &outputs,
+                increase,
+                pv,
+            )
+        };
+        assert!(held(required).is_ok());
+        assert_matches!(
+            held(required - 1),
+            Err(PlatformWalletError::AssetLockInsufficientFunds { required: named, .. })
+                if named == required);
+        required * CREDITS_PER_DUFF
+    };
+    let latest = PlatformVersion::latest();
+    for chosen in [0, 100] {
+        let lock = smallest_lock(chosen, latest);
+        for user_fee_increase in chosen..=highest_cl_height_retry_fee_increase(chosen) {
+            let required = AddressFundingFromAssetLockTransition::V0(
+                AddressFundingFromAssetLockTransitionV0 {
+                    outputs: outputs.clone(),
+                    user_fee_increase,
+                    ..Default::default()
+                },
+            )
+            .calculate_min_required_fee_with_user_fee_increase(latest)
+            .unwrap();
+            assert!(required > 62_000_000 || user_fee_increase == 0);
+            assert!(lock >= required + amounts, "{lock} at {user_fee_increase}");
+        }
+    }
+
+    let before = PlatformVersion::get(15).unwrap();
+    assert_eq!(smallest_lock(100, before), smallest_lock(0, before));
+}
+
+#[test]
+fn should_ask_for_the_compact_proof_by_the_chosen_fee_increase() {
+    let pv = PlatformVersion::latest();
+    let outputs = funding_outputs();
+    let proof = |amount| large_instant_proof(amount);
+    let fee = address_funding_fee(&proof(1), &outputs, 0, 0, pv).unwrap();
+    let enough = required_lock_duffs(&outputs, fee).unwrap();
+
+    assert!(!needs_compact_funding_proof(&proof(enough), &outputs, 0, pv).unwrap());
+    assert!(needs_compact_funding_proof(&proof(enough), &outputs, 50, pv).unwrap());
 }
 
 #[test]
@@ -514,6 +581,7 @@ fn address_funding_floor_is_installed_for_fresh_drain_builds() {
     let funding = enforce_asset_lock_amount_covers_address_funding_floor(
         funding,
         &funding_outputs(),
+        0,
         LATEST_PLATFORM_VERSION,
     )
     .unwrap();
@@ -540,6 +608,7 @@ fn address_funding_floor_preserves_higher_fresh_drain_floor() {
     let funding = enforce_asset_lock_amount_covers_address_funding_floor(
         funding,
         &funding_outputs(),
+        0,
         LATEST_PLATFORM_VERSION,
     )
     .unwrap();
@@ -562,6 +631,7 @@ fn address_funding_floor_does_not_block_existing_asset_lock_resume() {
     let funding = enforce_asset_lock_amount_covers_address_funding_floor(
         funding,
         &funding_outputs(),
+        0,
         LATEST_PLATFORM_VERSION,
     )
     .unwrap();
@@ -2999,21 +3069,24 @@ fn should_reserve_archive_for_large_instant_proof() {
     assert!(proof_bytes > 10_000);
     let outputs = funding_outputs();
     let pv = PlatformVersion::latest();
-    let reserve = address_funding_fee(&proof, &outputs, 0, pv).unwrap();
+    let reserve = address_funding_fee(&proof, &outputs, 0, 0, pv).unwrap();
     assert!(
         reserve
             > 62_000_000 + proof_bytes as u64 * pv.fee_version.archive.transaction_credit_per_byte
     );
     let required = required_lock_duffs(&outputs, reserve).unwrap();
-    assert!(needs_compact_funding_proof(&proof, &outputs, pv).unwrap());
-    assert!(needs_compact_funding_proof(&large_instant_proof(required - 1), &outputs, pv).unwrap());
-    assert!(!needs_compact_funding_proof(&large_instant_proof(required), &outputs, pv).unwrap());
+    assert!(needs_compact_funding_proof(&proof, &outputs, 0, pv).unwrap());
     assert!(
-        !needs_compact_funding_proof(&proof, &outputs, PlatformVersion::get(15).unwrap()).unwrap()
+        needs_compact_funding_proof(&large_instant_proof(required - 1), &outputs, 0, pv).unwrap()
+    );
+    assert!(!needs_compact_funding_proof(&large_instant_proof(required), &outputs, 0, pv).unwrap());
+    assert!(
+        !needs_compact_funding_proof(&proof, &outputs, 0, PlatformVersion::get(15).unwrap())
+            .unwrap()
     );
     assert!(fresh_funding_minimum() < 100_000);
     assert_eq!(
-        address_funding_fee(&proof, &outputs, 0, PlatformVersion::get(15).unwrap()).unwrap(),
+        address_funding_fee(&proof, &outputs, 0, 0, PlatformVersion::get(15).unwrap()).unwrap(),
         62_000_000
     );
 }
@@ -3028,23 +3101,27 @@ fn should_include_explicit_outputs_in_the_pv15_lock_floor() {
         max_fee_duffs: None,
     };
     assert_matches!(
-        enforce_asset_lock_amount_covers_address_funding_floor(funding(63_000), &outputs, pv),
+        enforce_asset_lock_amount_covers_address_funding_floor(funding(63_000), &outputs, 0, pv),
         Err(PlatformWalletError::AssetLockInsufficientFunds {
             required: 63_001,
             ..
         })
     );
-    enforce_asset_lock_amount_covers_address_funding_floor(funding(63_001), &outputs, pv).unwrap();
+    enforce_asset_lock_amount_covers_address_funding_floor(funding(63_001), &outputs, 0, pv)
+        .unwrap();
 }
 
 #[test]
 fn should_skip_the_wait_when_even_the_compact_proof_is_too_expensive() {
     let pv = PlatformVersion::latest();
     let outputs = funding_outputs();
-    let compact = address_funding_fee(&PlatformWallet::fallback_proof(), &outputs, 0, pv).unwrap();
+    let compact =
+        address_funding_fee(&PlatformWallet::fallback_proof(), &outputs, 0, 0, pv).unwrap();
     let minimum = required_lock_duffs(&outputs, compact).unwrap();
-    assert!(!needs_compact_funding_proof(&large_instant_proof(minimum - 1), &outputs, pv).unwrap());
-    assert!(needs_compact_funding_proof(&large_instant_proof(minimum), &outputs, pv).unwrap());
+    assert!(
+        !needs_compact_funding_proof(&large_instant_proof(minimum - 1), &outputs, 0, pv).unwrap()
+    );
+    assert!(needs_compact_funding_proof(&large_instant_proof(minimum), &outputs, 0, pv).unwrap());
 }
 
 #[test]

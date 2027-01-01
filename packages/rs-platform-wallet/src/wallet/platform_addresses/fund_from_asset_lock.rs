@@ -11,6 +11,7 @@ use crate::wallet::{PlatformAddressWallet, PlatformWallet};
 use crate::write_evidence::{split_typed_wait, WaitResult, WriteEvidence, WriteStep, Written};
 use crate::WalletResult;
 use crate::{PlatformAddressChangeSet, PlatformWalletError};
+use dash_sdk::platform::transition::asset_lock_submission::highest_cl_height_retry_fee_increase;
 use dash_sdk::platform::transition::broadcast::TypedWaitResult;
 use dash_sdk::platform::transition::put_settings::PutSettings;
 use dash_sdk::platform::transition::top_up_address::TopUpAddressWithWaitResult;
@@ -20,6 +21,7 @@ use dpp::address_funds::fee_strategy::AddressFundsFeeStrategyStep;
 use dpp::address_funds::{AddressFundsFeeStrategy, AddressWitness, PlatformAddress};
 use dpp::balances::credits::CREDITS_PER_DUFF;
 use dpp::fee::archive_fee::{archive_fee, ArchiveBytes};
+use dpp::fee::min_fee_with_user_fee_increase::min_fee_with_user_fee_increase;
 use dpp::fee::Credits;
 use dpp::identity::signer::Signer;
 use dpp::identity::KeyType;
@@ -616,9 +618,11 @@ impl PlatformAddressWallet {
         validate_funding_structure(&addresses, &fee_strategy, self.sdk.version())
             .map_err(|error| funding.refused_before_funding(error))?;
 
+        let user_fee_increase = PutSettings::effective_user_fee_increase(settings.as_ref());
         let funding = enforce_asset_lock_amount_covers_address_funding_floor(
             funding,
             &addresses,
+            user_fee_increase,
             self.sdk.version(),
         )?;
 
@@ -723,8 +727,12 @@ impl PlatformAddressWallet {
             .with_funded_lock(tracked_out_point, async {
                 // A large InstantSend proof can eat into the explicit outputs.
                 // Switch before submission so a paid refusal cannot consume funds.
-                let proof = if needs_compact_funding_proof(&proof, &addresses, self.sdk.version())?
-                {
+                let proof = if needs_compact_funding_proof(
+                    &proof,
+                    &addresses,
+                    user_fee_increase,
+                    self.sdk.version(),
+                )? {
                     self.asset_locks
                         .upgrade_to_persisted_chain_lock_proof(&proof_out_point, None)
                         .await?
@@ -952,6 +960,7 @@ fn validate_funding_structure(
 fn needs_compact_funding_proof(
     proof: &AssetLockProof,
     outputs: &BTreeMap<PlatformAddress, Option<Credits>>,
+    user_fee_increase: UserFeeIncrease,
     platform_version: &PlatformVersion,
 ) -> WalletResult<bool> {
     let AssetLockProof::Instant(instant) = proof else {
@@ -966,7 +975,7 @@ fn needs_compact_funding_proof(
             PlatformWalletError::AddressOperation("missing asset lock credit output".into())
         })?
         .value;
-    let fee = address_funding_fee(proof, outputs, 0, platform_version)?;
+    let fee = address_funding_fee(proof, outputs, 0, user_fee_increase, platform_version)?;
     if available >= required_lock_duffs(outputs, fee)? {
         return Ok(false);
     }
@@ -975,6 +984,7 @@ fn needs_compact_funding_proof(
         &PlatformWallet::fallback_proof(),
         outputs,
         0,
+        user_fee_increase,
         platform_version,
     )?;
     Ok(available >= required_lock_duffs(outputs, compact)?)
@@ -991,9 +1001,10 @@ fn required_lock_duffs(
 fn enforce_asset_lock_amount_covers_address_funding_floor(
     funding: AssetLockFunding,
     outputs: &BTreeMap<PlatformAddress, Option<Credits>>,
+    user_fee_increase: UserFeeIncrease,
     platform_version: &PlatformVersion,
 ) -> WalletResult<AssetLockFunding> {
-    let fee = address_funding_fee_reserve(0, outputs.len(), platform_version)
+    let fee = address_funding_fee_reserve(0, outputs.len(), user_fee_increase, platform_version)
         .map_err(|error| funding.refused_before_funding(error))?;
     let required =
         required_lock_duffs(outputs, fee).map_err(|error| funding.refused_before_funding(error))?;
@@ -1036,17 +1047,24 @@ fn enforce_asset_lock_amount_covers_address_funding_floor(
 /// Reserve for a lock before the Core transaction exists. A ChainLock can
 /// prove even a large transaction without carrying it. Use the widest output
 /// amounts and key-hash addresses, and full SLH witnesses for optional inputs.
+///
+/// `user_fee_increase` is the one the funding is submitted with. Platform raises its minimum by it
+/// from protocol version 16, and so does this, with room for the percent each ChainLock retry adds
+/// ([`highest_cl_height_retry_fee_increase`]).
 pub fn address_funding_fee_reserve(
     input_count: usize,
     output_count: usize,
+    user_fee_increase: UserFeeIncrease,
     platform_version: &PlatformVersion,
 ) -> WalletResult<Credits> {
+    let user_fee_increase = highest_cl_height_retry_fee_increase(user_fee_increase);
     if platform_version.dpp.methods.archive_fee.is_none() {
-        return Ok(calculate_address_funding_from_asset_lock_min_required_fee(
+        return address_funding_minimum(
             input_count,
             output_count,
+            user_fee_increase,
             platform_version,
-        ));
+        );
     }
     let limits = &platform_version.dpp.state_transitions;
     if input_count > usize::from(limits.max_address_inputs)
@@ -1068,21 +1086,45 @@ pub fn address_funding_fee_reserve(
         &PlatformWallet::fallback_proof(),
         &outputs,
         input_count,
+        user_fee_increase,
         platform_version,
     )
 }
 
+/// What Platform requires the lock to hold before it processes a funding submitted with
+/// `user_fee_increase`.
+fn address_funding_minimum(
+    input_count: usize,
+    output_count: usize,
+    user_fee_increase: UserFeeIncrease,
+    platform_version: &PlatformVersion,
+) -> WalletResult<Credits> {
+    let minimum = calculate_address_funding_from_asset_lock_min_required_fee(
+        input_count,
+        output_count,
+        platform_version,
+    );
+    Ok(
+        min_fee_with_user_fee_increase(minimum, user_fee_increase, platform_version)
+            .map_err(dash_sdk::Error::Protocol)?,
+    )
+}
+
+/// The fee a funding proved by `proof` and submitted with `user_fee_increase` has to leave the
+/// lock: the minimum and the archive fee.
 fn address_funding_fee(
     proof: &AssetLockProof,
     outputs: &BTreeMap<PlatformAddress, Option<Credits>>,
     input_count: usize,
+    user_fee_increase: UserFeeIncrease,
     platform_version: &PlatformVersion,
 ) -> WalletResult<Credits> {
-    let floor = calculate_address_funding_from_asset_lock_min_required_fee(
+    let floor = address_funding_minimum(
         input_count,
         outputs.len(),
+        user_fee_increase,
         platform_version,
-    );
+    )?;
     if platform_version.dpp.methods.archive_fee.is_none() {
         return Ok(floor);
     }
@@ -1090,7 +1132,7 @@ fn address_funding_fee(
         asset_lock_proof: proof.clone(),
         outputs: outputs.clone(),
         fee_strategy: remainder_fee_strategy(outputs)?,
-        // Leave room for fee bumps between submission attempts.
+        // The widest encoding: a higher increase takes more bytes.
         user_fee_increase: UserFeeIncrease::MAX,
         signature: vec![0; SignatureScheme::Secp256k1.signature_len()].into(),
         ..Default::default()
@@ -1117,6 +1159,7 @@ fn address_funding_fee(
         .ok_or(PlatformWalletError::InputSumOverflow)
 }
 
+/// The smallest lock for a funding submitted without a chosen fee increase.
 pub(crate) fn minimum_address_funding_asset_lock_duffs(
     output_count: usize,
     platform_version: &PlatformVersion,
@@ -1124,6 +1167,7 @@ pub(crate) fn minimum_address_funding_asset_lock_duffs(
     address_funding_fee_reserve(
         ADDRESS_FUNDING_FROM_ASSET_LOCK_INPUT_COUNT,
         output_count,
+        0,
         platform_version,
     )
     .map(ceil_credits_to_duffs)

@@ -1,8 +1,8 @@
 import SwiftDashSDK
 import SwiftUI
 
-/// One tracked masternode: its record, its label, and a withdrawal of its
-/// Platform credits signed with a key the user types in.
+/// One tracked masternode: its record, its label, its own status, and the
+/// withdrawal and the transactions signed with a key the user types in.
 struct TrackedMasternodeDetailView: View {
     /// 32 wire-order bytes.
     let proTxHash: Data
@@ -54,6 +54,12 @@ struct TrackedMasternodeDetailView: View {
                 // Only evonodes take part in Platform and earn credits.
                 if record.isEvonode {
                     balanceSection
+                }
+                if record.statusKind != .retired {
+                    MasternodeOperationsSection(masternode: OperatedMasternode(tracked: record))
+                }
+                if record.isEvonode {
+                    EvonodeStatusSection(nodeAddress: record.platformDAPIAddress)
                 }
                 stopSection
             } else if let refreshError {

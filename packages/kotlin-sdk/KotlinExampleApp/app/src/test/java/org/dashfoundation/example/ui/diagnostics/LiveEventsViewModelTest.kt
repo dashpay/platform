@@ -7,12 +7,18 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.consumeAsFlow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.last
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.dashfoundation.dashsdk.errors.DashSdkError
+import org.dashfoundation.dashsdk.persistence.entities.PlatformP2pqkhAddressEntity
 import org.dashfoundation.dashsdk.subscriptions.SubscriptionEvent
 import org.dashfoundation.dashsdk.subscriptions.SubscriptionFilter
 import org.dashfoundation.example.ui.diagnostics.LiveEventsViewModel.Status
@@ -271,25 +277,71 @@ class LiveEventsViewModelTest {
         assertTrue(only(both, earlier = 20).endsWith("the earlier list of 20."))
     }
 
-    /** The wallet stores a derived address before its own list has it. */
+    private fun row(hash: Int, keyType: Int = 5, index: Long = 0, isUsed: Boolean = false, balance: Long? = null) =
+        PlatformP2pqkhAddressEntity(
+            walletId = ByteArray(32), accountIndex = 0, keyClass = 0, keyType = keyType, addressIndex = index,
+            addressHash = ByteArray(32) { hash.toByte() }, balance = balance, isUsed = isUsed,
+            createdAtMillis = 0, lastUpdatedMillis = 0,
+        )
+
+    /** As Rust does, whatever the wallet lists. */
+    private val write: suspend (List<ByteArray>) -> List<String> = { hashes -> hashes.map { "q${it[0]}" } }
+
+    private suspend fun watched(vararg rows: PlatformP2pqkhAddressEntity): List<String>? =
+        postQuantumAddressesToWatch(flowOf(rows.toList()), write).last()?.getOrThrow()
+
+    /**
+     * Of a key type a search found unused the wallet stores one address, which it does not list.
+     * The screen used to wait for the wallet to list it, so it could never start.
+     */
     @Test
-    fun shouldReadTheAddressesAgainUntilTheStoredOnesAreThere() = runTest(dispatcher) {
-        val answers = ArrayDeque(listOf(listOf("h1" to "q1"), listOf("h1" to "q1"), listOf("h1" to "q1", "h2" to "q2")))
-        val shown = mutableListOf<List<String>?>()
-        readUntilComplete(setOf("h1", "h2"), { answers.removeFirst() }) { shown += it?.getOrThrow() }
-        assertEquals("neither an earlier nor an incomplete list is offered", listOf(null, listOf("q1", "q2")), shown)
-        assertEquals(2 * ADDRESS_READ_INTERVAL_MILLIS, testScheduler.currentTime)
+    fun shouldWatchAWalletThatStoresAddressesItDoesNotList() = runTest(dispatcher) {
+        val onlyWatched = arrayOf(row(8, keyType = 6), row(9, keyType = 7))
+        val listed = arrayOf(row(1, index = 0, isUsed = true), row(2, index = 1))
 
-        var reads = 0
-        readUntilComplete(setOf("h1"), { reads++; listOf("h1" to "q1", "h9" to "q9") }) {}
-        assertEquals("one read is enough when nothing is missing", 1, reads)
-        reads = 0
-        var failed: Result<List<String>>? = null
-        readUntilComplete(setOf("gone"), { reads++; listOf("h1" to "q1") }) { failed = it }
-        assertEquals("it gives up", ADDRESS_READ_ATTEMPTS, reads)
-        assertTrue("and says so", failed!!.isFailure)
+        assertEquals("unused ones first", listOf("q2", "q8", "q9", "q1"), watched(*listed, *onlyWatched))
+        assertEquals("no waiting", 0, testScheduler.currentTime)
+    }
 
-        readUntilComplete(setOf("h1"), { throw IllegalStateException("closed") }) { failed = it }
-        assertEquals("closed", failed?.exceptionOrNull()?.message)
+    /** It is stored before the wallet's own list has it. */
+    @Test
+    fun shouldWatchAnAddressDerivedAMomentAgo() = runTest(dispatcher) {
+        for (onlyWatched in listOf(emptyList(), listOf(row(8, keyType = 6)))) {
+            val stored = MutableStateFlow(onlyWatched + row(1))
+            val shown = mutableListOf<List<String>?>()
+            val reading = launch { postQuantumAddressesToWatch(stored, write).collect { shown += it?.getOrThrow() } }
+            advanceUntilIdle()
+            val before = onlyWatched.map { "q8" } + "q1"
+            assertEquals(listOf(null, before), shown)
+
+            stored.value = onlyWatched + row(1) + row(2, index = 1)
+            advanceUntilIdle()
+            assertEquals("the list without it is not offered meanwhile", listOf(null, before, null, before + "q2"), shown)
+
+            stored.value = onlyWatched + row(1, isUsed = true, balance = 5) + row(2, index = 1)
+            advanceUntilIdle()
+            assertEquals("a balance write changes nothing", 4, shown.size)
+            reading.cancel()
+        }
+    }
+
+    @Test
+    fun shouldSayWhyTheAddressesCouldNotBeRead() = runTest(dispatcher) {
+        val read = postQuantumAddressesToWatch(flowOf(listOf(row(1)))) { error("closed") }.toList()
+        assertNull(read.first())
+        assertEquals("closed", read.last()?.exceptionOrNull()?.message)
+    }
+
+    /** Also once an earlier list was read: that one is not offered any more. */
+    @Test
+    fun shouldSayWhyTheStoredAddressesCouldNotBeRead() = runTest(dispatcher) {
+        for (rowsBefore in listOf(emptyList(), listOf(listOf(row(1))))) {
+            val stored = flow {
+                rowsBefore.forEach { emit(it) }
+                error("database closed")
+            }
+            val last = postQuantumAddressesToWatch(stored, write).last()
+            assertEquals("database closed", last?.exceptionOrNull()?.message)
+        }
     }
 }

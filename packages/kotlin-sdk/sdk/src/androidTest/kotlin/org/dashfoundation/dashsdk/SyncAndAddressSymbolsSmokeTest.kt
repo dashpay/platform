@@ -132,6 +132,8 @@ class SyncAndAddressSymbolsSmokeTest {
         val defaults = P2pqkhNative.defaults()
         assertEquals(2, defaults.size)
         assertThrows(DashSDKException::class.java) { P2pqkhNative.addresses(0L) }
+        assertThrows(DashSDKException::class.java) { P2pqkhNative.addressForms(0L, ByteArray(32)) }
+        assertEquals(1, assertThrows(DashSDKException::class.java) { P2pqkhNative.addressForms(0L, ByteArray(31)) }.code)
         assertThrows(DashSDKException::class.java) { P2pqkhNative.balance(0L) }
         assertThrows(DashSDKException::class.java) { P2pqkhNative.awaitingStorage(0L) }
         val badKeyType = assertThrows(DashSDKException::class.java) {

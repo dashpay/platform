@@ -1,6 +1,7 @@
 /**
- * Recovery of identity debits for shields that did not finish: the records
- * of identity-funded shields the wallet keeps, and abandoning the automatic
+ * Recovery of identity debits for shields a version of the app from before the
+ * wallet's pending operations sent and that did not finish (a shield sent now
+ * is on `PendingOperationsScreen`): the records the wallet keeps of them, and abandoning the automatic
  * retry of one after the user acknowledged that the original may still
  * execute. The reference apps show this inside the activity screen
  * (`ShieldedIdentityDebitRecoveryView.swift`,
@@ -62,7 +63,7 @@ export function ShieldedRecoveryScreen() {
     <>
       <Section
         title="Identity debits to recover"
-        note="retrying: the wallet retries it; parked: it waits; unknown: its retry was abandoned and it may still execute. 'use' fills the abandon below."
+        note="Only shields from an identity that an older version of the app sent. One sent now is under Wallets > Pending operations. retrying: the wallet retries it; parked: it waits; unknown: its retry was abandoned and it may still execute. 'use' fills the abandon below."
       />
       <Action
         call="shieldedIdentityDebitRecoveryRecords"

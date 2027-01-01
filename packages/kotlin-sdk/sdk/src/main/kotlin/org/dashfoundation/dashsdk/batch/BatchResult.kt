@@ -22,6 +22,31 @@ data class BatchResult(
 )
 
 /**
+ * What a batch call whose native call succeeded handed back: the [BatchResult], or why there is
+ * none to read. Its two reasons are the other writes' own, [WalletWriteEvidenceResult.NotWritten]
+ * and [WalletWriteEvidenceResult.Unreadable]. Port of Swift's
+ * `Result<BatchResult, WaitEvidenceError>`.
+ *
+ * A returned outcome means that the batch was signed and sent, and that its wait came back with no
+ * refusal: the call's result code alone says so, and nothing about the outcome takes that back.
+ * Never sign its items again, whichever case it is. Only [BatchResult.receipt] proves execution,
+ * so a batch whose outcome did not read may still be unresolved: [listPendingBatches] shows
+ * whether the wallet still holds it. Match it with all three cases (or an `else`):
+ *
+ * ```kotlin
+ * when (val outcome = manager.executeBatch(walletId, identityId, items)) {
+ *     is BatchOutcome.Available -> show(outcome.result)
+ *     WalletWriteEvidenceResult.NotWritten -> log("the batch went through; no outcome came back")
+ *     is WalletWriteEvidenceResult.Unreadable -> log("the batch went through; ${outcome.reason}")
+ * }
+ * ```
+ */
+sealed interface BatchOutcome {
+    /** The result the call wrote. */
+    data class Available(val result: BatchResult) : BatchOutcome
+}
+
+/**
  * What the node's answer says of the state the batch's keys held at the
  * block before the one [BatchResult.metadata] names. Rust verified it; this
  * type only carries it. A missing or unread before side is an ordinary result.

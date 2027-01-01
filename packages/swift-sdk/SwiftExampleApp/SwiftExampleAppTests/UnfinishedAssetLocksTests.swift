@@ -134,6 +134,7 @@ final class UnfinishedAssetLocksTests: XCTestCase {
         XCTAssertEqual(Set(texts).count, AssetLockStuckReason.allCases.count)
         XCTAssertTrue(UnfinishedAssetLockRow.text(for: .notConnected).contains("connection"))
         XCTAssertTrue(UnfinishedAssetLockRow.text(for: .inputContested).contains("spent one of its coins"))
+        XCTAssertTrue(UnfinishedAssetLockRow.text(for: .belowMinimum).contains("take its coins back"))
     }
 
     func testShouldOfferTheStepRustNames() {
@@ -163,6 +164,7 @@ final class UnfinishedAssetLocksTests: XCTestCase {
         nonisolated let walletId: Data
         private var locks: [UnfinishedAssetLock]
         private var readError: Error?
+        private var giveUpError: Error?
         private var stuckReasons: [AssetLockBuiltOutPoint: AssetLockStuckReason] = [:]
         private let afterRefresh: [UnfinishedAssetLock]?
         private let answer: Result<UnfinishedAssetLocksRefresh, Error>
@@ -203,7 +205,13 @@ final class UnfinishedAssetLocksTests: XCTestCase {
             stuckReasons[outPoint]
         }
 
+        func giveUpUnsentAssetLock(outPoint: AssetLockBuiltOutPoint) async throws {
+            if let giveUpError { throw giveUpError }
+            locks.removeAll { $0.outPoint == outPoint }
+        }
+
         func failReads(_ error: Error) { readError = error }
+        func refuseToGiveUp(_ error: Error?) { giveUpError = error }
         func setStuckReason(_ reason: AssetLockStuckReason?, of lock: UnfinishedAssetLock) {
             stuckReasons[lock.outPoint] = reason
         }
@@ -296,6 +304,30 @@ final class UnfinishedAssetLocksTests: XCTestCase {
         await source.setStuckReason(nil, of: stuck)
         await model.reload(from: [source])
         XCTAssertEqual(model.rows.map(\.stuckReason), [nil, nil])
+    }
+
+    /// The one way back to the coins when no other can pay for a new
+    /// registration, so it does not depend on one.
+    func testShouldGiveUpOnlyALockRustLeavesUnsentAndDropItsRow() async throws {
+        let small = lock(1, .registerIdentity(identityIndex: 0), status: .built)
+        let other = lock(2, .registerIdentity(identityIndex: 1), status: .built)
+        let source = Source(walletId: walletA, locks: [small, other])
+        let model = UnfinishedAssetLocksModel()
+        await source.setStuckReason(.belowMinimum, of: small)
+        await source.setStuckReason(.sendUnconfirmed, of: other)
+        await model.reload(from: [source])
+        XCTAssertEqual(model.rows.map(UnfinishedAssetLockRow.canBeGivenUp), [true, false])
+
+        await source.refuseToGiveUp(Unreachable())
+        do {
+            try await model.giveUp(model.rows[0], from: [source])
+            XCTFail("the refusal was lost")
+        } catch is Unreachable {}
+        XCTAssertEqual(model.rows.map(\.lock), [small, other])
+
+        await source.refuseToGiveUp(nil)
+        try await model.giveUp(model.rows[0], from: [source])
+        XCTAssertEqual(model.rows.map(\.lock), [other])
     }
 
     /// Only a lock whose Core part Rust still works on is read again.

@@ -25,11 +25,12 @@ structure validation that reads state. A vote that a block would refuse, such as
 contest without locking, is refused when it is broadcast, with its error. So is a transfer to an
 identity that does not exist, with `IdentityNotFoundError`, and the sender's nonce stays free. As
 check_tx reads committed state only, a transfer to an identity whose creation still waits in the
-mempool is refused too. Once a block holds that identity, check_tx admits the transfer, but
-Tenderdash answers bytes it has seen refused from its own cache (`keep-invalid-txs-in-cache`)
-without asking check_tx again. The same bytes then pass at a node that has not refused them, or
-once they have left that cache. A transfer that differs in any field, such as its nonce, is
-checked afresh.
+mempool is refused too. Once a block holds that identity, check_tx admits the same bytes when
+they are sent again: dashmate configures Tenderdash not to remember refused transactions
+(`keep-invalid-txs-in-cache = false`). A node still on a dashmate before 5.2 has that setting on.
+It answers bytes it has refused from its own cache without asking check_tx again, until they have
+left that cache. There, only a transfer that differs in some field, such as its nonce, is checked
+afresh.
 
 A transition that adds keys to an identity (an identity update, and an identity create in each
 of its forms) has the contract bounds of those keys judged in check_tx too, with the validation

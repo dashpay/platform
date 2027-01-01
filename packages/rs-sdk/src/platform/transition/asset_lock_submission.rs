@@ -20,8 +20,11 @@
 //! - [`chain_lock_proof_covers_archive_shortfall`] — whether switching proofs
 //!   saves enough archive fees to cover a reported balance shortfall.
 //! - [`submit_with_cl_height_retry`] — retry-on-10506 wrapper that bumps
-//!   `user_fee_increase` between attempts so Tenderdash's invalid-tx hash
-//!   cache (24h on mainnet/testnet) can't silently drop resubmits.
+//!   `user_fee_increase` between attempts, so that a node still on a
+//!   dashmate before 5.2 checks the new bytes instead of answering with
+//!   its cached rejection.
+//! - [`highest_cl_height_retry_fee_increase`] — how far that wrapper may raise
+//!   the increase, for a caller that sizes the asset lock.
 
 use std::time::Duration;
 
@@ -35,7 +38,7 @@ use dpp::consensus::ConsensusError;
 use dpp::dashcore::OutPoint;
 use dpp::fee::archive_fee::{archive_fee, ArchiveBytes};
 use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
-use dpp::prelude::AssetLockProof;
+use dpp::prelude::{AssetLockProof, UserFeeIncrease};
 use dpp::version::PlatformVersion;
 
 use super::put_settings::PutSettings;
@@ -43,10 +46,9 @@ use crate::Error;
 
 /// Delay between retries when Platform rejected with CL-height-too-low.
 /// Each retry bumps `PutSettings::user_fee_increase` so the ST hash
-/// changes (Tenderdash caches rejected ST hashes for ~24h on
-/// mainnet/testnet — `keep-invalid-txs-in-cache = true` in dashmate's
-/// tenderdash template, hardcoded at
-/// `packages/dashmate/templates/platform/drive/tenderdash/config.toml.dot:355`).
+/// changes: a node still on a dashmate before 5.2 remembers the STs it
+/// rejected (`keep-invalid-txs-in-cache = true` in its Tenderdash config)
+/// and answers the same bytes with the old rejection.
 const CL_HEIGHT_RETRY_DELAY: Duration = Duration::from_secs(15);
 
 /// Total time we'll keep retrying before surfacing the error. Sized to
@@ -63,6 +65,19 @@ const CL_HEIGHT_RETRY_BUDGET: Duration = Duration::from_secs(210);
 /// the elapsed-time clock stalls, as a wall clock moved backward does on wasm32.
 const CL_HEIGHT_RETRY_MAX_ATTEMPTS: u32 =
     (CL_HEIGHT_RETRY_BUDGET.as_secs() / CL_HEIGHT_RETRY_DELAY.as_secs()) as u32 + 1;
+
+/// The highest `user_fee_increase` [`submit_with_cl_height_retry`] may submit with when it starts
+/// at `user_fee_increase`: every submission after the first raises it by 1.
+///
+/// From protocol version 16 Platform raises the minimum an asset lock must hold by the increase
+/// of the transition it pays for
+/// ([`min_fee_with_user_fee_increase`](dpp::fee::min_fee_with_user_fee_increase::min_fee_with_user_fee_increase)).
+/// A lock sized for the first submission alone can be too small for a later one, so a caller that
+/// builds the lock sizes it for this increase.
+pub fn highest_cl_height_retry_fee_increase(user_fee_increase: UserFeeIncrease) -> UserFeeIncrease {
+    const MAX_BUMPS: UserFeeIncrease = (CL_HEIGHT_RETRY_MAX_ATTEMPTS - 1) as UserFeeIncrease;
+    user_fee_increase.saturating_add(MAX_BUMPS)
+}
 
 /// Check whether an SDK error indicates that an InstantSend lock proof was
 /// rejected by Platform (e.g. the IS lock has expired).
@@ -114,9 +129,9 @@ pub fn is_asset_lock_already_consumed(error: &Error, out_point: &OutPoint) -> bo
 ///
 /// Returns `None` for everything else. The check is stateless and
 /// re-evaluated on every CheckTx, so a resubmit after Platform
-/// catches up will pass — but Tenderdash's mempool caches rejected-tx
-/// hashes for ~24h on mainnet/testnet (`keep-invalid-txs-in-cache =
-/// true` in dashmate's tenderdash template), so the resubmit must
+/// catches up will pass — but on a node still on a dashmate before 5.2
+/// Tenderdash's mempool remembers rejected-tx hashes
+/// (`keep-invalid-txs-in-cache = true`), so the resubmit must
 /// carry a *different* signable-bytes hash to bypass the cache. The
 /// submission layer handles that by bumping
 /// `PutSettings::user_fee_increase` before re-issuing.
@@ -294,10 +309,10 @@ fn encoded_len(proof: &AssetLockProof) -> Option<u64> {
 /// `InvalidAssetLockProofCoreChainHeightError` (consensus code 10506).
 ///
 /// Each retry bumps `settings.user_fee_increase` so the resubmitted ST
-/// hashes differently — Tenderdash caches rejected ST hashes for ~24h
-/// on mainnet/testnet (`keep-invalid-txs-in-cache = true`), so an
-/// identical-bytes resubmit would get the cached CheckTx rejection back
-/// without reaching Platform's CheckTx again.
+/// hashes differently — on a node still on a dashmate before 5.2
+/// (`keep-invalid-txs-in-cache = true`) an identical-bytes resubmit would
+/// get the cached CheckTx rejection back without reaching Platform's
+/// CheckTx again.
 ///
 /// **Retry scope.** This wrapper retries ONLY consensus code 10506
 /// (CL-height-too-low). Every other `Error` — including
@@ -465,9 +480,10 @@ mod tests {
     /// 1. Every retry under repeated `InvalidAssetLockProofCoreChainHeightError`
     ///    (consensus 10506) receives a `PutSettings::user_fee_increase`
     ///    strictly greater than the previous attempt. The retry's purpose
-    ///    is to bypass Tenderdash's 24h invalid-tx hash cache by changing
-    ///    the ST signable bytes; if `user_fee_increase` weren't bumped,
-    ///    every resubmit would hash identically and be silently dropped.
+    ///    is to get past the rejected-tx cache of a node still on a
+    ///    dashmate before 5.2 by changing the ST signable bytes; if
+    ///    `user_fee_increase` weren't bumped, every resubmit would hash
+    ///    identically and get the cached rejection back.
     ///    This invariant regressed silently once in the earlier
     ///    swift-funding-with-asset-lock series — the test exists so it
     ///    can't regress quietly again.
@@ -552,7 +568,7 @@ mod tests {
         // starting from Some(1) and bumping by 1 each retry. The exact
         // values are load-bearing: Tenderdash hashes the full ST bytes
         // including this field, so consecutive identical values would
-        // hit the 24h invalid-tx cache.
+        // hit the rejected-tx cache of a node still on a dashmate before 5.2.
         for (i, val) in captured.iter().enumerate().skip(1) {
             let expected = Some(i as u16);
             assert_eq!(
@@ -560,6 +576,22 @@ mod tests {
                 "attempt #{i} (1-indexed retry) must carry user_fee_increase = {expected:?}, got {val:?}"
             );
         }
+
+        // A lock is sized for this increase, so it has to be the one the last attempt carried.
+        assert_eq!(
+            captured.last().copied().flatten(),
+            Some(highest_cl_height_retry_fee_increase(0))
+        );
+    }
+
+    #[test]
+    fn should_add_the_retries_to_the_chosen_fee_increase() {
+        assert_eq!(highest_cl_height_retry_fee_increase(0), 14);
+        assert_eq!(highest_cl_height_retry_fee_increase(100), 114);
+        assert_eq!(
+            highest_cl_height_retry_fee_increase(UserFeeIncrease::MAX - 1),
+            UserFeeIncrease::MAX
+        );
     }
 
     #[tokio::test(start_paused = true)]

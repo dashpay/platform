@@ -9,6 +9,9 @@ use crate::handle::{Handle, PLATFORM_WALLET_MANAGER_STORAGE};
 /// Estimate the address funding reserve in credits before building a Core lock.
 /// Includes the archive charge for a ChainLock and full key-hash witnesses
 /// where enabled. A larger InstantSend proof can require waiting for ChainLock.
+/// For a funding without a raised Platform fee, which no funding export takes;
+/// from protocol version 16 it leaves room for the percent each ChainLock retry
+/// adds to the fee increase.
 /// This estimate excludes the principal and performs no network request.
 ///
 /// # Safety
@@ -31,7 +34,7 @@ pub unsafe extern "C" fn platform_wallet_address_funding_estimate_fee(
         );
     };
 
-    *out_fee = match address_funding_fee_reserve(input_count, output_count, platform_version) {
+    *out_fee = match address_funding_fee_reserve(input_count, output_count, 0, platform_version) {
         Ok(fee) => fee,
         Err(error) => return error.into(),
     };
@@ -41,6 +44,8 @@ pub unsafe extern "C" fn platform_wallet_address_funding_estimate_fee(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dash_sdk::platform::transition::asset_lock_submission::highest_cl_height_retry_fee_increase;
+    use dpp::fee::min_fee_with_user_fee_increase::min_fee_with_user_fee_increase;
 
     unsafe extern "C" fn begin_changeset(
         _context: *mut std::os::raw::c_void,
@@ -103,7 +108,13 @@ mod tests {
             let result = platform_wallet_address_funding_estimate_fee(handle, 0, 2, &mut fee);
 
             assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
-            assert!(fee > 62_000_000);
+            let minimum_of_the_last_retry = min_fee_with_user_fee_increase(
+                62_000_000,
+                highest_cl_height_retry_fee_increase(0),
+                dpp::version::LATEST_PLATFORM_VERSION,
+            )
+            .unwrap();
+            assert!(fee > minimum_of_the_last_retry, "no archive fee in {fee}");
 
             let destroy = crate::manager::platform_wallet_manager_destroy(handle);
             assert_eq!(destroy.code, PlatformWalletFFIResultCode::Success);
@@ -122,7 +133,8 @@ mod tests {
             assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
             assert_eq!(
                 fee,
-                address_funding_fee_reserve(0, 1, dpp::version::PlatformVersion::latest()).unwrap()
+                address_funding_fee_reserve(0, 1, 0, dpp::version::PlatformVersion::latest())
+                    .unwrap()
             );
 
             let destroy = crate::manager::platform_wallet_manager_destroy(handle);

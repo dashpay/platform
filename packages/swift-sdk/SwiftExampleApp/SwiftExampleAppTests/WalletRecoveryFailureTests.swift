@@ -14,6 +14,18 @@ final class WalletRecoveryFailureTests: XCTestCase {
             walletName: name, network: network, devnetQuorumURL: quorumURL, error: BuildError())
     }
 
+    func testShouldCallItARecoveryPhraseInBothAlerts() {
+        for count in [1, 2] {
+            for message in [
+                WalletRecoveryPrompt.recoverMessage(walletCount: count),
+                WalletRecoveryPrompt.deleteMessage(walletCount: count),
+            ] {
+                XCTAssertTrue(message.contains("recovery phrase"), message)
+                XCTAssertFalse(message.localizedCaseInsensitiveContains("mnemonic"), message)
+            }
+        }
+    }
+
     func testShouldSayOnceThatTheDevnetAddressGoesInSettingsFirst() {
         for quorumURL in [nil, ""] {
             let failures = [
