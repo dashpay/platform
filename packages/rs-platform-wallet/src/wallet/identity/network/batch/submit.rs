@@ -29,7 +29,7 @@ use super::super::key_selection::{batch_signing_key, SigningScope, WALLET_SIGNIN
 use super::super::signing_key::SignerRef;
 use super::attached::other_store_error;
 use super::pending::{is_pool_deposit, PendingBatch, PendingBatchState, PendingBatchStore};
-use crate::error::PlatformWalletError;
+use crate::error::{PaymentDelivery, PlatformWalletError};
 use crate::wallet::identity::network::IdentityWallet;
 
 /// The fewest items a batch call takes. A single item has its own typed proof
@@ -75,9 +75,10 @@ pub struct WalletBatchOutcome {
 /// Why a batch call returned no result.
 #[derive(Debug, thiserror::Error)]
 pub enum WalletBatchError {
-    /// Stopped by the wallet before anything was signed: an input it refused, a key it could
-    /// not choose, a balance or a stored batch it could not read. Nothing was sent and no
-    /// nonce is held.
+    /// Stopped by the wallet before anything was sent: an input it refused, a key it could
+    /// not choose, a balance or a stored batch it could not read. No step that can follow a
+    /// send returns it, so the failure is [`PaymentDelivery::NotSent`] whatever the class of
+    /// the error inside.
     #[error(transparent)]
     Wallet(#[from] PlatformWalletError),
     /// Signed, not kept, never sent: the record of the batch's newest attempt could not be
@@ -115,6 +116,42 @@ impl WalletBatchError {
             Self::NotStored { intent, .. } => Some(intent),
             Self::Batch { intent, .. } => intent.as_deref(),
         }
+    }
+
+    /// Whether the batch may have left the wallet, and whether the same call may be run again.
+    ///
+    /// The step that failed decides, which the error inside cannot know: an SDK error alone
+    /// reads as possibly sent, also when it is the read of the signer's balance before
+    /// anything is signed. A signed batch that reached a node stays
+    /// [`PaymentDelivery::MaybeSent`] for good, also after a block refused it, and is never
+    /// retryable: running the call again would sign a second batch beside it. Whether it can
+    /// still execute is [`Self::may_still_execute`]'s to say.
+    pub fn payment_class(&self) -> (PaymentDelivery, bool) {
+        match self {
+            Self::Wallet(error) => (PaymentDelivery::NotSent, error.is_retryable()),
+            Self::NotStored { intent, .. } => intent.store_failure_payment_class(),
+            Self::Batch {
+                intent: Some(_), ..
+            } => (PaymentDelivery::MaybeSent, false),
+            Self::Batch { intent: None, .. } => (PaymentDelivery::NotSent, true),
+        }
+    }
+
+    /// Whether the batch was signed and no attempt of it ever left the wallet, so that it
+    /// cannot execute although its record is unresolved.
+    pub fn never_sent(&self) -> bool {
+        self.signed_intent().is_some() && self.payment_class().0 == PaymentDelivery::NotSent
+    }
+
+    /// Whether the batch may still execute, so that its items must not be signed again,
+    /// together or one by one: it may have been sent and no proof resolved it. The one answer
+    /// for every host. `false` does not say that nothing executed: read the state of
+    /// [`Self::signed_intent`].
+    pub fn may_still_execute(&self) -> bool {
+        self.payment_class().0 != PaymentDelivery::NotSent
+            && self
+                .signed_intent()
+                .is_none_or(PendingBatch::may_still_execute)
     }
 }
 
@@ -785,9 +822,17 @@ impl WalletBatch<'_> {
     async fn keep_unlinked_attempts(&mut self) -> Result<(), WalletBatchError> {
         let held = self.record.attempts.len();
         let mut linked = self.record.clone();
-        let added = linked
-            .link_attempts(self.intent.attempts())
-            .map_err(WalletBatchError::Wallet)?;
+        // Every attempt but the newest was sent, so a failure carries the record: never
+        // `WalletBatchError::Wallet`, which says that nothing was.
+        let added = match linked.link_attempts(self.intent.attempts()) {
+            Ok(added) => added,
+            Err(error) => {
+                return Err(WalletBatchError::NotStored {
+                    error,
+                    intent: Box::new(linked),
+                })
+            }
+        };
         if !added {
             return Ok(());
         }

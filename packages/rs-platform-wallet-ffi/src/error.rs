@@ -2281,12 +2281,13 @@ impl PlatformWalletFFIResult {
     /// `ErrorWalletOperation`, with Platform's verdict stamped beside it when the node sent a
     /// readable one; `execution_not_proved` is `ErrorInvalidParameter`; any other SDK failure
     /// keeps the classification every SDK failure gets. The host reads the refusal itself
-    /// from the batch's error JSON. A batch that was signed may still execute (`MaybeSent`),
-    /// and is never retryable: running the call again would sign a second batch beside the
-    /// pending one. One refused before it was signed sent nothing.
+    /// from the batch's error JSON. `class` is the wallet's class of the whole failure
+    /// ([`WalletBatchError::payment_class`]), which `error` alone does not decide.
+    ///
+    /// [`WalletBatchError::payment_class`]: platform_wallet::wallet::identity::network::WalletBatchError::payment_class
     pub(crate) fn from_batch_error(
         error: dash_sdk::platform::transition::batch::BatchError,
-        signed: bool,
+        class: (PaymentDelivery, bool),
     ) -> Self {
         use dash_sdk::platform::transition::batch::BatchError;
         let result = match error {
@@ -2307,11 +2308,7 @@ impl PlatformWalletFFIResult {
                 error.to_string(),
             ),
         };
-        result.with_payment_class(if signed {
-            (PaymentDelivery::MaybeSent, false)
-        } else {
-            (PaymentDelivery::NotSent, true)
-        })
+        result.with_payment_class(class)
     }
 }
 

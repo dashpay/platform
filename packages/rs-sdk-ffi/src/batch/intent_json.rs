@@ -1,12 +1,13 @@
 //! The envelope a failed batch call writes: `{"error": <typed refusal | null>, "intent":
 //! <signed batch | null>}`, the same for `dash_sdk_batch_execute` and the wallet's entry
-//! point.
+//! points.
 //!
 //! `intent` is present whenever the batch was signed, whatever ended the call: a typed
-//! refusal, a timeout, a lost connection or an answer that could not be verified. An intent
-//! whose state is `unresolved` was signed and may still execute: its nonces stay reserved,
-//! and the host must not sign the items again, together or one by one. Only a proof resolves
-//! it. `error` is null for a failure without a typed form.
+//! refusal, a timeout, a lost connection or an answer that could not be verified. Its
+//! `may_still_execute` is the answer a host acts on, for the failure as for the record: while
+//! it is true, the batch's nonces stay reserved and the host must not sign the items again,
+//! together or one by one. A host passes it on and never works it out from the state or the
+//! payment class. `error` is null for a failure without a typed form.
 
 use crate::transition::attempt_json;
 use dash_sdk::dpp::state_transition::split_form::RawStateTransition;
@@ -52,10 +53,16 @@ pub struct SignedBatch {
     pub intent_id: [u8; 32],
     pub attempts: Vec<BatchIntentAttempt>,
     pub state: BatchIntentState,
+    /// Whether an attempt may still be included, so that the items must not be signed again.
+    pub may_still_execute: bool,
+    /// Whether it is established that no attempt was ever sent, so that the batch cannot
+    /// execute whatever its state says.
+    pub never_sent: bool,
 }
 
 impl SignedBatch {
-    /// The attempts `intent` signed and what it proved so far.
+    /// The attempts `intent` signed and what it proved so far. The SDK does not say that a
+    /// signed batch was never sent: until a proof resolves it, it may still execute.
     pub fn of(intent: &BatchIntent<'_>) -> Self {
         let attempts: Vec<BatchIntentAttempt> = intent
             .attempts()
@@ -79,12 +86,15 @@ impl SignedBatch {
                 .unwrap_or_default(),
             attempts,
             state,
+            may_still_execute: intent.may_still_execute(),
+            never_sent: false,
         }
     }
 }
 
-/// The JSON of a signed batch: `{"intent_id", "attempts": [{"id", "form", "transaction", "witness"}], "state"}`, with
-/// `state` tagged `unresolved` (0), `included` (1, with `attempt_id` and `receipt`) or
+/// The JSON of a signed batch: `{"intent_id", "attempts": [{"id", "form", "transaction",
+/// "witness"}], "state", "may_still_execute", "never_sent"}`, with `state` tagged
+/// `unresolved` (0), `included` (1, with `attempt_id` and `receipt`) or
 /// `first_nonce_consumed` (2), and `form` `split` or `legacy`. The wallet adds the nonces
 /// its record holds to the same object.
 pub fn signed_batch_to_json(batch: &SignedBatch) -> Value {
@@ -111,6 +121,8 @@ pub fn signed_batch_to_json(batch: &SignedBatch) -> Value {
             .map(|attempt| attempt_json(&attempt.raw))
             .collect::<Vec<_>>(),
         "state": state,
+        "may_still_execute": batch.may_still_execute,
+        "never_sent": batch.never_sent,
     })
 }
 

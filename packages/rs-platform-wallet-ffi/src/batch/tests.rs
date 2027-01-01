@@ -50,6 +50,7 @@ use platform_version::version::mocks::v8_test::TEST_PLATFORM_V8;
 use platform_wallet::wallet::identity::network::{
     InMemoryPendingBatchStore, PendingBatch, PendingBatchAttempt, PendingBatchStore, ReservedNonces,
 };
+use platform_wallet::PaymentDelivery;
 use rs_sdk_ffi::batch_failure_to_json;
 use std::ffi::c_void;
 use std::fs;
@@ -105,6 +106,8 @@ fn should_write_the_wallets_record_of_a_batch() {
     let unresolved = pending_batch_to_json(&batch);
     assert_eq!(unresolved["intent_id"], hex::encode(first));
     assert_eq!(unresolved["state"], json!({"type": "unresolved", "tag": 0}));
+    assert_eq!(unresolved["may_still_execute"], true);
+    assert_eq!(unresolved["never_sent"], false);
     assert_eq!(
         unresolved["attempts"],
         json!([
@@ -131,15 +134,86 @@ fn should_write_the_wallets_record_of_a_batch() {
         json!({"type": "included", "tag": 1, "attempt_id": hex::encode(second),
                "receipt": {"block_height": 42, "code": 10431, "gas_used": 7}})
     );
+    assert_eq!(paid["may_still_execute"], false);
+    assert_eq!(paid["never_sent"], false);
     assert_eq!(paid["held_nonces"], json!([]));
     assert_eq!(
         paid["consumed_nonces"],
         json!([{"contract_id": contract, "nonce": 1}])
     );
+    let consumed = pending_batch_to_json(&record(PendingBatchState::FirstNonceConsumed));
     assert_eq!(
-        pending_batch_to_json(&record(PendingBatchState::FirstNonceConsumed))["state"],
+        consumed["state"],
         json!({"type": "first_nonce_consumed", "tag": 2})
     );
+    assert_eq!(consumed["may_still_execute"], false);
+}
+
+/// Every answer comes from the wallet, and the record carries it: a block that refused the
+/// batch settles it, while its class stays `MaybeSent`.
+#[test]
+fn should_carry_the_wallets_answer_on_a_failed_batch_in_its_record() {
+    let states = [
+        (PendingBatchState::Unresolved, true),
+        (
+            PendingBatchState::Included {
+                attempt_id: record(PendingBatchState::Unresolved).attempts[0].id,
+                receipt: PAID,
+            },
+            false,
+        ),
+        (PendingBatchState::FirstNonceConsumed, false),
+    ];
+    for (state, may_still_execute) in states {
+        for error in [
+            refused(),
+            BatchError::from(dash_sdk::Error::Generic("down".into())),
+        ] {
+            let (envelope, result) = batch_failure(WalletBatchError::Batch {
+                error,
+                intent: Some(Box::new(record(state))),
+            });
+            let intent = &envelope.expect("a signed batch is reported")["intent"];
+            assert_eq!(intent["may_still_execute"], may_still_execute, "{state:?}");
+            assert_eq!(intent["never_sent"], false);
+            assert_eq!(
+                result.payment_delivery,
+                PlatformWalletFFIPaymentDelivery::MaybeSent
+            );
+            assert!(!result.retryable);
+        }
+    }
+}
+
+/// An SDK error reads as possibly sent on its own. The wallet knows that it stopped before
+/// sending, and the code and message stay those of the error.
+#[test]
+fn should_say_nothing_was_sent_when_the_wallet_stopped_before_sending() {
+    let down = || PlatformWalletError::Sdk(dash_sdk::Error::Generic("down".into()));
+    let alone = PlatformWalletFFIResult::from(down());
+    assert_eq!(
+        alone.payment_delivery,
+        PlatformWalletFFIPaymentDelivery::MaybeSent
+    );
+    let (envelope, result) = batch_failure(WalletBatchError::Wallet(down()));
+    assert_eq!(envelope, None);
+    assert_eq!(
+        result.payment_delivery,
+        PlatformWalletFFIPaymentDelivery::NotSent
+    );
+    assert_eq!(result.code, alone.code);
+    assert_eq!(unsafe { message(&result) }, unsafe { message(&alone) });
+
+    // A batch that was sent and whose outcome cannot be handed back says so by its class.
+    let lost = not_handed_back(PlatformWalletFFIResult::err(
+        PlatformWalletFFIResultCode::ErrorSerialization,
+        "unwritable",
+    ));
+    assert_eq!(
+        lost.payment_delivery,
+        PlatformWalletFFIPaymentDelivery::MaybeSent
+    );
+    assert!(!lost.retryable);
 }
 
 #[test]
@@ -159,7 +233,8 @@ fn should_carry_the_detail_of_a_batch_refusal() {
         receipt: None,
         state_around_block: None,
     }));
-    let result = PlatformWalletFFIResult::from_batch_error(batch, true);
+    let result =
+        PlatformWalletFFIResult::from_batch_error(batch, (PaymentDelivery::MaybeSent, false));
     assert_eq!(result.consensus_code, 40156);
     assert_eq!(result.consensus_detail(), Some(expected.as_c_str()));
 }
@@ -268,7 +343,17 @@ fn should_keep_the_signed_intent_when_the_wait_has_no_merged_state() {
 #[test]
 fn should_classify_a_batch_failure_by_whether_it_was_signed() {
     let erase: ConsensusError = BatchDocumentEraseError::new(1).into();
-    let sent = PlatformWalletFFIResult::from_batch_error(refused(), true);
+    let unsigned = |error| {
+        batch_failure(WalletBatchError::Batch {
+            error,
+            intent: None,
+        })
+        .1
+    };
+    let (_, sent) = batch_failure(WalletBatchError::Batch {
+        error: refused(),
+        intent: Some(Box::new(record(PendingBatchState::Unresolved))),
+    });
     assert_eq!(sent.code, PlatformWalletFFIResultCode::ErrorWalletOperation);
     assert_eq!(sent.consensus_code, erase.code());
     assert_eq!(
@@ -279,13 +364,10 @@ fn should_classify_a_batch_failure_by_whether_it_was_signed() {
     // A signed batch Platform refused reads as Platform's refusal; the delivery stays.
     assert!(sent.platform_refusal);
 
-    let local = PlatformWalletFFIResult::from_batch_error(
-        BatchError::InsufficientBalance {
-            required: 2,
-            found: 1,
-        },
-        false,
-    );
+    let local = unsigned(BatchError::InsufficientBalance {
+        required: 2,
+        found: 1,
+    });
     assert_eq!(
         local.code,
         PlatformWalletFFIResultCode::ErrorWalletOperation
@@ -297,10 +379,9 @@ fn should_classify_a_batch_failure_by_whether_it_was_signed() {
     assert!(local.retryable);
     assert!(!local.platform_refusal);
 
-    let strict = PlatformWalletFFIResult::from_batch_error(
-        BatchError::from(dash_sdk::Error::ExecutionNotProved("batch".into())),
-        false,
-    );
+    let strict = unsigned(BatchError::from(dash_sdk::Error::ExecutionNotProved(
+        "batch".into(),
+    )));
     assert_eq!(
         strict.code,
         PlatformWalletFFIResultCode::ErrorInvalidParameter
@@ -697,6 +778,8 @@ fn should_carry_a_signed_batch_whose_record_could_not_be_kept() {
         json["intent"]["first_contract"],
         CONTRACT.to_string(Encoding::Base58)
     );
+    assert_eq!(json["intent"]["never_sent"], true);
+    assert_eq!(json["intent"]["may_still_execute"], false);
     assert_ne!(result.code, PlatformWalletFFIResultCode::Success);
     assert_eq!(
         result.payment_delivery,
@@ -704,13 +787,10 @@ fn should_carry_a_signed_batch_whose_record_could_not_be_kept() {
     );
     // Its split attempt was sent before the fallback could not be kept: it may execute.
     let (json, result) = unkept(2);
-    assert_eq!(
-        json.unwrap()["intent"]["attempts"]
-            .as_array()
-            .unwrap()
-            .len(),
-        2
-    );
+    let intent = &json.unwrap()["intent"];
+    assert_eq!(intent["attempts"].as_array().unwrap().len(), 2);
+    assert_eq!(intent["never_sent"], false);
+    assert_eq!(intent["may_still_execute"], true);
     assert_eq!(
         result.payment_delivery,
         PlatformWalletFFIPaymentDelivery::MaybeSent

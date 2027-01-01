@@ -985,10 +985,8 @@ export interface DashSdkErrorInfo {
    * the batch (also a refusal in a block, which charged for it), or nothing
    * was sent. Never read it from `delivery`, which stays `maybeSent` for a
    * batch refused in a block. A failed resolution is `true` even when the
-   * record in `batchIntent` looks settled. Both platforms answer alike, but
-   * for one case: an `executeBatch` that failed before it signed anything (the
-   * signer's balance could not be read, for example) can be `true` on Android,
-   * with `batchIntent` `null`, where iOS says `false`.
+   * record in `batchIntent` looks settled. Rust gives the answer, so both
+   * platforms say the same.
    *
    * `null` for an error that is not a batch error; after a batch call such an
    * error does not show that nothing was sent either (see `executeBatch`).
@@ -1087,8 +1085,9 @@ export interface BatchIntent {
   attempts: BatchAttempt[];
   state: BatchIntentState;
   /**
-   * The SDK's `BatchIntent.mayStillExecute`: the batch is not `neverSent`,
-   * and the state is `unresolved` or one this SDK version does not know.
+   * The SDK's `BatchIntent.mayStillExecute`, which Rust decides: while it is
+   * `true`, never sign the items again. Beside a failure it is the answer on
+   * that failure, so it can be `true` over a state that looks settled.
    */
   mayStillExecute: boolean;
   /**

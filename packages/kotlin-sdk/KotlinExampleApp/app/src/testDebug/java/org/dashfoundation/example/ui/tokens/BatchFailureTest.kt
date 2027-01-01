@@ -92,6 +92,7 @@ class BatchFailureTest {
         val open = BatchIntent("aa", emptyList(), BatchIntent.State.Unresolved)
         val refused = open.copy(
             state = BatchIntent.State.Included("aa", VerifiedTransactionReceipt(42uL, 40105u, 9)),
+            mayStillExecute = false,
         )
         var last by mutableStateOf<BatchIntent?>(null)
         var presses = 0
@@ -102,7 +103,9 @@ class BatchFailureTest {
             compose.onNodeWithTag("batch.newBatch").assertDoesNotExist()
         }
         val settled = listOf(
-            refused, open.copy(state = BatchIntent.State.FirstNonceConsumed), open.copy(neverSent = true),
+            refused,
+            open.copy(state = BatchIntent.State.FirstNonceConsumed, mayStillExecute = false),
+            open.copy(mayStillExecute = false, neverSent = true),
         )
         for (record in settled) {
             compose.runOnIdle { last = record }
