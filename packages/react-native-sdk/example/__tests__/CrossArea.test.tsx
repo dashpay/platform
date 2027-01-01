@@ -460,6 +460,10 @@ describe('an identity created from the shielded pool', () => {
 });
 
 describe('the DashPay status under the home list', () => {
+  /** The same words stand in the Swift and Kotlin example apps. */
+  const WAITING =
+    'DashPay setup is waiting: contact accounts to build, or requests from your contact code to check. Unlock finishes it and reads the saved names and notes of contacts.';
+
   const balance = (typeTag: number, userIdentityId: string) => ({
     ...(WALLET_RESULTS.accountBalances as object[])[0],
     typeTag,
@@ -468,7 +472,7 @@ describe('the DashPay status under the home list', () => {
     unconfirmed: '50000000',
   });
 
-  test('should word the banner as the reference apps do, a seed mismatch first, and offer Unlock only for waiting contacts', () => {
+  test('should word the banner as the reference apps do, a seed mismatch first, and offer Unlock only for waiting setup', () => {
     const status = {
       pendingAccountBuilds: 0,
       seedMismatch: false,
@@ -476,10 +480,13 @@ describe('the DashPay status under the home list', () => {
     };
     expect(unlockBanner(null)).toBeNull();
     expect(unlockBanner(status)).toBeNull();
-    expect(unlockBanner({ ...status, pendingAccountBuilds: 1 })).toStrictEqual({
-      text: '1 contact waiting to finish setup',
-      offersUnlock: true,
-    });
+    // The SDK counts operations, not contacts: the number is not shown
+    for (const pendingAccountBuilds of [1, 4]) {
+      expect(unlockBanner({ ...status, pendingAccountBuilds })).toStrictEqual({
+        text: WAITING,
+        offersUnlock: true,
+      });
+    }
     expect(
       unlockBanner({ ...status, pendingAccountBuilds: 2, draining: true }),
     ).toStrictEqual({ text: 'Finishing contact setup…', offersUnlock: false });
@@ -513,9 +520,7 @@ describe('the DashPay status under the home list', () => {
 
     await press('dashpayStatus-read-button');
     expect(text('dashpayStatus-received')).toBe('1.50000000 DASH');
-    expect(text('dashpayStatus-banner')).toBe(
-      '2 contacts waiting to finish setup',
-    );
+    expect(text('dashpayStatus-banner')).toBe(WAITING);
 
     nativeModule.unlockWallet.mockResolvedValue(true);
     nativeModule.walletUnlockStatus.mockResolvedValueOnce(null);
