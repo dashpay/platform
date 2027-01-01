@@ -4,8 +4,8 @@
 // Withdraw Platform credits from an identity to an L1 Dash address.
 // The source is fixed to the `identity` this flow opened from; the
 // destination is a network-aware L1 Dash address the user types in, or
-// the next Core address of one of the identity's DashPay contacts, which
-// the wallet reserves when the user submits.
+// a Core address of one of the identity's DashPay contacts, which the
+// wallet gives for each submission.
 // Structurally mirrors `TransferCreditsView` (DASH-amount entry,
 // `creditsPerDash` divisor, NavigationStack + Cancel toolbar, submit
 // guard, target + success sections) — the material differences are a
@@ -62,7 +62,6 @@ struct WithdrawCreditsView: View {
     /// Whether a contact is paid and not the typed address.
     @State private var paysContact = false
     @State private var contactId: Data?
-    @StateObject private var contactAddress = ContactPayoutAddress()
     /// The wallet is asked for the contact's address: nothing runs yet, and a
     /// second tap would use up a second address.
     @State private var isReserving = false
@@ -185,7 +184,7 @@ struct WithdrawCreditsView: View {
             Text(paysContact ? "Destination Contact" : "Destination L1 Address")
         } footer: {
             Text(paysContact
-                ? "The withdrawal goes to a new Core address of this contact, which the wallet reserves when you submit. It needs no Core balance. The contact's wallet shows the funds as received; your list of payments to them does not."
+                ? "The withdrawal goes to a Core address of this contact, which the wallet gives when you submit. It needs no Core balance. The contact's wallet shows the funds as received; your list of payments to them does not."
                 : "Enter a Dash (Layer 1) address to receive the withdrawn funds. The address is validated against this wallet's network when you submit.")
         }
     }
@@ -202,13 +201,20 @@ struct WithdrawCreditsView: View {
             Picker("Contact", selection: $contactId) {
                 Text("Choose…").tag(Data?.none)
                 ForEach(contacts) { contact in
-                    Text(contact.name)
+                    Text(contact.label)
                         .tag(Optional(contact.id))
                         .accessibilityIdentifier("withdrawCredits.contact.\(contact.id.toBase58String())")
                 }
             }
             .accessibleFormPicker("withdrawCredits.contactPicker")
             .disabled(isSubmitting)
+            if let chosenContact {
+                Text("Identity \(chosenContact.toBase58String())")
+                    .font(.caption.monospaced())
+                    .foregroundColor(.secondary)
+                    .textSelection(.enabled)
+                    .accessibilityIdentifier("withdrawCredits.contactId")
+            }
         }
     }
 
@@ -455,10 +461,11 @@ struct WithdrawCreditsView: View {
                 isReserving = true
                 defer { isReserving = false }
                 do {
-                    address = try await contactAddress.address(of: payee) {
-                        try await wallet.reserveDashPayPaymentAddress(
-                            fromIdentityId: fromId, toContactIdentityId: $0)
-                    }
+                    // Asked for each submission, also after one that sent
+                    // nothing: which address of a contact is current is the
+                    // wallet's to say.
+                    address = try await wallet.reserveDashPayPaymentAddress(
+                        fromIdentityId: fromId, toContactIdentityId: payee)
                 } catch {
                     submitError = .init(
                         title: "Nothing was sent",
@@ -487,7 +494,6 @@ struct WithdrawCreditsView: View {
                 // view's @Query reflects automatically.
                 // Asked again: the withdrawal can learn a newer protocol
                 // version, with other rules for the fee.
-                contactAddress.forget()
                 paidAddress = address
                 submittedPayout = try? walletManager.withdrawalPayout(ofAmount: credits)
                 didComplete = true
@@ -495,7 +501,6 @@ struct WithdrawCreditsView: View {
                 // Rust's class of the error says whether anything was
                 // sent; the slot kept the failure when it is an SDK error.
                 if let failure = withdrawals.failure(of: fromId) {
-                    if failure.holdsSlot { contactAddress.forget() }
                     submitError = .init(title: failure.title, message: failure.message)
                 } else {
                     submitError = .init(message: error.localizedDescription)

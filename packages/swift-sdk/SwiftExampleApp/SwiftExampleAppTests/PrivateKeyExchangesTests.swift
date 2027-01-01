@@ -24,17 +24,27 @@ final class PrivateKeyExchangesTests: XCTestCase {
         return try KeyExchangeSyncResult(ffi: report)
     }
 
-    private func exchange(with counterparty: Data, sent: Bool) -> KeyExchange {
+    /// Under the keys and in the bucket that `result` names.
+    private func exchange(
+        with counterparty: Data, sent: Bool, position: UInt64 = 1, recipientKeyId: UInt32 = 4
+    ) -> KeyExchange {
         var row = KeyExchangeFFI()
         withUnsafeMutableBytes(of: &row.counterparty_id) { $0.copyBytes(from: counterparty) }
         row.initiated_by_owner = sent
         row.block_height = 7
+        row.bucket = 2
+        row.initiator_key_id = 3
+        row.recipient_key_id = recipientKeyId
+        row.position = position
         return KeyExchange(ffi: row)
     }
 
     private func result(proved: Bool) -> KeyExchangeSendResult {
         var sent = KeyExchangeSentFFI()
         sent.proved = proved
+        sent.bucket = 2
+        sent.initiator_key_id = 3
+        sent.recipient_key_id = 4
         return KeyExchangeSendResult(ffi: sent)
     }
 
@@ -95,6 +105,65 @@ final class PrivateKeyExchangesTests: XCTestCase {
         let (found, row) = (try synced(), exchange(with: bob, sent: true))
         await model.read(alice, sync: { found }, list: { [row] })
         XCTAssertTrue(model.state(of: alice).maySend(to: bob), "the wallet refuses a second one by itself")
+        XCTAssertEqual(model.state(of: alice).send?.ending, .proved)
+    }
+
+    /// The recipient changed its key, so there is an older exchange with it. That
+    /// one does not stand for the one that was just paid for.
+    func testShouldNotTakeAnOlderExchangeForTheOnePaidFor() async throws {
+        let model = PrivateKeyExchanges()
+        let unproved = result(proved: false)
+        let underOldKey = exchange(with: bob, sent: true, position: 1, recipientKeyId: 9)
+        let listedBefore = exchange(with: bob, sent: true, position: 5)
+        let received = exchange(with: bob, sent: false, position: 6)
+        let older = [received, listedBefore, underOldKey]
+        await model.send(from: alice, to: bob, { unproved }, list: { older })
+        XCTAssertFalse(model.state(of: alice).maySend(to: bob))
+        let found = try synced()
+        await model.read(alice, sync: { found }, list: { older })
+        XCTAssertFalse(model.state(of: alice).maySend(to: bob), "nothing new is listed")
+        let paidFor = exchange(with: bob, sent: true, position: 7)
+        await model.read(alice, sync: { found }, list: { [paidFor] + older })
+        XCTAssertTrue(model.state(of: alice).maySend(to: bob))
+    }
+
+    /// A payment that may have left is released by the user alone, whatever is
+    /// listed, and stays in reach after a send to somebody else.
+    func testShouldKeepEveryHoldInReach() async {
+        let model = PrivateKeyExchanges()
+        let (row, proved) = (exchange(with: bob, sent: true), result(proved: true))
+        await model.send(
+            from: alice, to: bob,
+            { throw PlatformWalletError.shieldedSpendUnconfirmed("x", payment: .maybeSent) }, list: { [] })
+        XCTAssertEqual(model.state(of: alice).otherHolds, [], "it is the last send, which is shown")
+        await model.send(from: alice, to: carol, { proved }, list: { [row] })
+        XCTAssertEqual(model.state(of: alice).otherHolds.map(\.recipientId), [bob])
+        model.release(from: alice, to: bob)
+        XCTAssertEqual(model.state(of: alice).otherHolds, [])
+        XCTAssertEqual(model.state(of: alice).send?.recipientId, carol)
+    }
+
+    func testShouldSayThatThereIsNoneOnlyAfterACompleteRead() async throws {
+        for (disposition, locked, isEmpty) in [
+            (KEY_EXCHANGE_READ_COMPLETE, false, true), (KEY_EXCHANGE_READ_COMPLETE, true, false),
+            (KEY_EXCHANGE_READ_AGAIN, false, false), (KEY_EXCHANGE_READ_BLOCKED, false, false),
+        ] {
+            let model = PrivateKeyExchanges()
+            XCTAssertFalse(model.state(of: alice).isKnownEmpty)
+            let found = try synced(disposition, locked: locked)
+            await model.read(alice, sync: { found }, list: { [] })
+            XCTAssertEqual(model.state(of: alice).isKnownEmpty, isEmpty)
+        }
+    }
+
+    func testShouldKeepTheResultOfAReadWhenTheListFails() async throws {
+        let model = PrivateKeyExchanges()
+        let found = try synced()
+        await model.read(alice, sync: { found }, list: { throw Offline() })
+        XCTAssertEqual(model.state(of: alice).read, .read(found))
+        XCTAssertNotNil(model.state(of: alice).listProblem)
+        model.list(alice) { [] }
+        XCTAssertNil(model.state(of: alice).listProblem)
     }
 
     func testShouldHoldARecipientOnlyAfterASendThatMayHaveLeft() async {

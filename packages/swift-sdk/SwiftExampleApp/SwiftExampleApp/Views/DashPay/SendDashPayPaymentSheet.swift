@@ -335,6 +335,11 @@ struct SendDashPayPaymentSheet: View {
 
     private func dash(_ duffs: UInt64) -> String { formatTokenAmount(duffs, decimals: 8) + " DASH" }
 
+    /// An earlier payment to this contact that may have gone through.
+    private var heldFailure: PaymentFailure? {
+        slots.failure(of: slot).flatMap { $0.holdsSlot ? $0 : nil }
+    }
+
     /// What the last step came to, and a payment that may have gone through,
     /// also on a sheet opened again.
     @ViewBuilder
@@ -347,13 +352,13 @@ struct SendDashPayPaymentSheet: View {
                     .textSelection(.enabled)
                     .accessibilityIdentifier("dashpay.send.result")
             }
-        } else if let problem = flow.problem ?? slots.failure(of: slot)?.message {
+        } else if let problem = flow.problem ?? heldFailure?.message {
             Section {
                 Text(problem)
                     .font(.caption)
                     .foregroundColor(slots.failure(of: slot)?.mark.tint ?? .red)
                     .accessibilityIdentifier("dashpay.send.result")
-                if let txid = flow.unsettledTxid {
+                if let txid = slots.heldTransaction(of: slot) {
                     Text("Look for transaction \(txidDisplayHex(txid))")
                         .font(.caption2)
                         .textSelection(.enabled)

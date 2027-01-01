@@ -3,8 +3,7 @@ import XCTest
 @testable import SwiftExampleApp
 
 /// A Core payment to a contact is signed, shown with its exact fee, and then sent
-/// or dropped (TEST_PLAN DP-52); and the contact's address a withdrawal pays
-/// (DP-53).
+/// or dropped (TEST_PLAN DP-52); and the contact a withdrawal pays (DP-53).
 @MainActor
 final class ContactPaymentFlowTests: XCTestCase {
     private final class Signed: SignedContactPayment {
@@ -89,7 +88,8 @@ final class ContactPaymentFlowTests: XCTestCase {
             await flow.sign(5, actions())
             await flow.send(actions(sending: error))
             XCTAssertTrue(flow.isEditing)
-            XCTAssertEqual(flow.unsettledTxid != nil, holds, "\(error)")
+            // Kept with the hold, so a sheet opened again names it too
+            XCTAssertEqual(slots.heldTransaction(of: slot), holds ? Data(repeating: 9, count: 32) : nil, "\(error)")
             XCTAssertEqual(slots.permitsPayment(from: slot), !holds, "\(error)")
 
             let again = ContactPaymentFlow<Signed>(slot: slot, slots: slots)
@@ -98,6 +98,7 @@ final class ContactPaymentFlowTests: XCTestCase {
             flow.release()
             XCTAssertTrue(slots.permitsPayment(from: slot))
             XCTAssertNil(flow.problem)
+            XCTAssertNil(slots.heldTransaction(of: slot))
         }
     }
 
@@ -107,35 +108,25 @@ final class ContactPaymentFlowTests: XCTestCase {
         XCTAssertNotEqual(slot, other)
     }
 
-    // MARK: - The address of a contact
-
-    /// A reserved address is used up for good, so a try that sent nothing keeps it
-    /// for the next one.
-    func testShouldReserveOneAddressForEachWithdrawal() async throws {
-        let payout = ContactPayoutAddress()
-        var reserved = 0
-        let reserve: @MainActor (Data) async throws -> String = { _ in
-            reserved += 1
-            return "address \(reserved)"
-        }
-        let (alice, bob) = (Data([1]), Data([2]))
-        let first = try await payout.address(of: alice, reserve: reserve)
-        let retried = try await payout.address(of: alice, reserve: reserve)
-        XCTAssertEqual([first, retried], ["address 1", "address 1"])
-        let other = try await payout.address(of: bob, reserve: reserve)
-        XCTAssertEqual(other, "address 2", "never another contact's address")
-        payout.forget()
-        let next = try await payout.address(of: bob, reserve: reserve)
-        XCTAssertEqual(next, "address 3")
+    /// The next payment is not shown beside the failure of the one before it.
+    func testShouldForgetASettledFailureWhenAnotherPaymentIsSigned() async {
+        let slots = IdentityPaymentSlots()
+        let flow = ContactPaymentFlow<Signed>(slot: slot, slots: slots)
+        await flow.sign(5, actions())
+        await flow.send(actions(sending: PlatformWalletError.staleReservationToken("x", payment: notSent())))
+        XCTAssertNotNil(slots.failure(of: slot))
+        await flow.sign(6, actions())
+        XCTAssertNil(slots.failure(of: slot))
+        XCTAssertNil(flow.problem)
     }
 
-    func testShouldKeepNoAddressWhenTheWalletGaveNone() async throws {
-        let payout = ContactPayoutAddress()
-        do {
-            _ = try await payout.address(of: Data([1])) { _ in throw PlatformWalletError.walletOperation("x") }
-            XCTFail("it has no address")
-        } catch {}
-        let address = try await payout.address(of: Data([1])) { _ in "a" }
-        XCTAssertEqual(address, "a")
+    // MARK: - A contact a withdrawal can pay (DP-53)
+
+    func testShouldTellTwoContactsOfOneNameApart() {
+        let (one, two) = (
+            PayableContact(id: Data(repeating: 1, count: 32), name: "Alice"),
+            PayableContact(id: Data(repeating: 2, count: 32), name: "Alice"))
+        XCTAssertNotEqual(one.label, two.label)
+        XCTAssertTrue(one.label.hasPrefix("Alice ("))
     }
 }

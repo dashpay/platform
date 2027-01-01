@@ -16,8 +16,9 @@ struct PrivateKeyExchangesView: View {
     static let aboutText = "A private key exchange lets two identities write private documents to each other. It "
         + "adds no contact and asks for none: use Add Contact for a contact request."
 
-    static let costText = "It is paid from this wallet's shielded balance, so nothing on the network names either "
-        + "identity. It adds no contact."
+    static let costText = "It is paid from this wallet's shielded balance, so what is written on chain names "
+        + "neither identity. The nodes asked for the two identities' keys do see which ones are looked up. It adds "
+        + "no contact."
 
     private var state: PrivateKeyExchanges.State { exchanges.state(of: identity.identityId) }
 
@@ -52,7 +53,7 @@ struct PrivateKeyExchangesView: View {
     private func listSection(_ wallet: ManagedPlatformWallet) -> some View {
         let state = state
         return Section {
-            if state.exchanges.isEmpty, case .read = state.read {
+            if state.isKnownEmpty {
                 Text("This identity has no private key exchanges.")
                     .foregroundColor(.secondary)
                     .accessibilityIdentifier("keyExchange.empty")
@@ -66,6 +67,12 @@ struct PrivateKeyExchangesView: View {
                 .font(.caption)
                 .foregroundColor(.secondary)
                 .accessibilityIdentifier("keyExchange.sync.result")
+            if let problem = state.listProblem {
+                Text("The list could not be refreshed: \(problem)")
+                    .font(.caption)
+                    .foregroundColor(.red)
+                    .accessibilityIdentifier("keyExchange.listProblem")
+            }
             Button {
                 Task {
                     await exchanges.read(
@@ -114,6 +121,9 @@ struct PrivateKeyExchangesView: View {
             if let send = state.send {
                 sendRows(send)
             }
+            ForEach(state.otherHolds) { held in
+                endingRows(held.ending, to: held.recipientId, identifier: "keyExchange.held")
+            }
             Button("Send a private key exchange") { isConfirming = true }
                 .disabled(recipient.map { !state.maySend(to: $0.identityId) } ?? true)
                 .accessibilityIdentifier("keyExchange.send")
@@ -134,20 +144,7 @@ struct PrivateKeyExchangesView: View {
     @ViewBuilder
     private func sendRows(_ send: PrivateKeyExchanges.Send) -> some View {
         if let ending = send.ending {
-            VStack(alignment: .leading, spacing: 4) {
-                Label(ending.title, systemImage: Self.icon(ending))
-                    .font(.headline)
-                    .foregroundColor(Self.tint(ending))
-                Text("To \(shortIdentityId(send.recipientId)). \(ending.text)")
-                    .font(.caption)
-            }
-            .accessibilityElement(children: .combine)
-            .accessibilityIdentifier("keyExchange.send.result")
-            if case .failed(let failure) = ending {
-                ReleasePaymentHoldButton(failure: failure) {
-                    exchanges.release(from: identity.identityId, to: send.recipientId)
-                }
-            }
+            endingRows(ending, to: send.recipientId, identifier: "keyExchange.send.result")
         } else {
             HStack(spacing: 10) {
                 ProgressView()
@@ -156,6 +153,27 @@ struct PrivateKeyExchangesView: View {
             }
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("keyExchange.send.running")
+        }
+    }
+
+    /// How a send to `recipientId` ended, with the release where it has one.
+    @ViewBuilder
+    private func endingRows(
+        _ ending: PrivateKeyExchanges.Ending, to recipientId: Data, identifier: String
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Label(ending.title, systemImage: Self.icon(ending))
+                .font(.headline)
+                .foregroundColor(Self.tint(ending))
+            Text("To \(shortIdentityId(recipientId)). \(ending.text)")
+                .font(.caption)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier(identifier)
+        if case .failed(let failure) = ending {
+            ReleasePaymentHoldButton(failure: failure) {
+                exchanges.release(from: identity.identityId, to: recipientId)
+            }
         }
     }
 

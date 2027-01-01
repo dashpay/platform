@@ -1,34 +1,14 @@
 import Foundation
 import SwiftDashSDK
-import SwiftUI
-
-/// The Core address of a contact that a withdrawal pays.
-///
-/// The wallet gives one address for each reservation, and a reserved one is used
-/// up for good. So it is reserved only once the user submits, and kept for the
-/// next try while nothing was sent to it.
-@MainActor
-final class ContactPayoutAddress: ObservableObject {
-    private var kept: (contactId: Data, address: String)?
-
-    /// `reserve` is `ManagedPlatformWallet.reserveDashPayPaymentAddress`.
-    func address(
-        of contactId: Data, reserve: @MainActor (Data) async throws -> String
-    ) async throws -> String {
-        if let kept, kept.contactId == contactId { return kept.address }
-        let address = try await reserve(contactId)
-        kept = (contactId, address)
-        return address
-    }
-
-    /// A withdrawal went to the address, or may have: the next one gets another.
-    func forget() { kept = nil }
-}
 
 /// A contact a withdrawal can pay.
 struct PayableContact: Identifiable, Equatable {
     let id: Data
+    /// An alias or a name the contact chose, so two contacts can share it.
     let name: String
+
+    /// The name with the identity's id, which tells two of one name apart.
+    var label: String { "\(name) (\(shortIdentityId(id)))" }
 
     /// The established contacts among an identity's request rows, by name: both
     /// sides sent a request, and the payment channel between them works. Whether

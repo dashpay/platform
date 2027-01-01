@@ -48,8 +48,6 @@ final class ContactPaymentFlow<Payment: SignedContactPayment>: ObservableObject 
     @Published private(set) var phase: Phase = .editing
     /// Why the last step did not go through, nil after one that did.
     @Published private(set) var problem: String?
-    /// The transaction of a payment that may have gone through, to look for.
-    @Published private(set) var unsettledTxid: Data?
 
     private let slots: IdentityPaymentSlots
     private let slot: Data
@@ -84,6 +82,8 @@ final class ContactPaymentFlow<Payment: SignedContactPayment>: ObservableObject 
         guard isEditing, slots.permitsPayment(from: slot) else { return }
         phase = .signing
         problem = nil
+        // It spoke of the payment before this one
+        slots.clearSettledFailure(of: slot)
         do {
             phase = .signed(try await actions.sign(amountDuffs))
         } catch {
@@ -102,10 +102,8 @@ final class ContactPaymentFlow<Payment: SignedContactPayment>: ObservableObject 
             slots.succeed(slot)
             phase = .sent(txid: payment.txid)
         } catch {
-            slots.fail(slot, error: error)
-            let failure = slots.failure(of: slot)
-            problem = failure?.message ?? error.localizedDescription
-            unsettledTxid = failure?.holdsSlot == true ? payment.txid : nil
+            slots.fail(slot, error: error, transaction: payment.txid)
+            problem = slots.failure(of: slot)?.message ?? error.localizedDescription
             phase = .editing
         }
     }
@@ -125,6 +123,5 @@ final class ContactPaymentFlow<Payment: SignedContactPayment>: ObservableObject 
     func release() {
         slots.release(slot)
         problem = nil
-        unsettledTxid = nil
     }
 }
