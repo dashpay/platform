@@ -257,6 +257,8 @@ struct LiveEventsView: View {
         let networkRaw: UInt32
         let walletId: Data?
         let stored: Set<Data>
+        /// Why the stored rows could not be read, `nil` when they were.
+        let fetchError: String?
     }
 
     /// The active wallet's stored rows.
@@ -270,7 +272,8 @@ struct LiveEventsView: View {
         PostQuantumRequest(
             networkRaw: appState.currentNetwork.rawValue,
             walletId: walletManager.firstWallet?.walletId,
-            stored: Set(storedOfActiveWallet.map(\.addressHash)))
+            stored: Set(storedOfActiveWallet.map(\.addressHash)),
+            fetchError: _storedPostQuantum.fetchError?.localizedDescription)
     }
 
     /// The active wallet's list. One read for another wallet or network, or before an address was
@@ -317,7 +320,9 @@ struct LiveEventsView: View {
 
     private func readPostQuantumAddresses() {
         guard let wallet = walletManager.firstWallet else { return }
-        let list = PostQuantumAddressList.toWatch(stored: storedOfActiveWallet) { hashes in
+        let list = PostQuantumAddressList.toWatch(
+            stored: storedOfActiveWallet, fetchError: _storedPostQuantum.fetchError
+        ) { hashes in
             try wallet.platformAddressWallet().p2pqkhAddressForms(hashes: hashes).map(\.bech32m)
         }
         postQuantumRead = (postQuantumRequest, list)

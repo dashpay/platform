@@ -89,6 +89,12 @@ final class LiveEventsWalletAddressesTests: XCTestCase {
         }
         guard case .failed(let message) = failed else { return XCTFail("\(failed)") }
         XCTAssertTrue(message.contains("no handle"), message)
+
+        // Not a wallet without post-quantum addresses.
+        let notFetched = PostQuantumAddressList.toWatch(
+            stored: [], fetchError: PlatformWalletError.walletOperation("no store")) { _ in [] }
+        guard case .failed(let reason) = notFetched else { return XCTFail("\(notFetched)") }
+        XCTAssertTrue(reason.contains("no store"), reason)
     }
 
     func testShouldSayWhatTheListedAddressesDoNotCover() {

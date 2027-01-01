@@ -47,6 +47,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.filterNotNull
@@ -361,6 +362,8 @@ internal fun postQuantumAddressesToWatch(
             },
         )
     }
+    // The stored rows could not be read: also not an empty list.
+    .catch { emit(Result.failure(it)) }
 
 /**
  * What a person must know about the listed addresses before relying on the events.

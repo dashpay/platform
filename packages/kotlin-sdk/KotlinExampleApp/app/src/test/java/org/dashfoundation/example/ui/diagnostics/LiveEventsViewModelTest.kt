@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.consumeAsFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.last
 import kotlinx.coroutines.flow.toList
@@ -329,5 +330,18 @@ class LiveEventsViewModelTest {
         val read = postQuantumAddressesToWatch(flowOf(listOf(row(1)))) { error("closed") }.toList()
         assertNull(read.first())
         assertEquals("closed", read.last()?.exceptionOrNull()?.message)
+    }
+
+    /** Also once an earlier list was read: that one is not offered any more. */
+    @Test
+    fun shouldSayWhyTheStoredAddressesCouldNotBeRead() = runTest(dispatcher) {
+        for (rowsBefore in listOf(emptyList(), listOf(listOf(row(1))))) {
+            val stored = flow {
+                rowsBefore.forEach { emit(it) }
+                error("database closed")
+            }
+            val last = postQuantumAddressesToWatch(stored, write).last()
+            assertEquals("database closed", last?.exceptionOrNull()?.message)
+        }
     }
 }

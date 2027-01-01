@@ -54,11 +54,14 @@ enum PostQuantumAddressList: Equatable {
     /// own event stream does: also one derived a moment ago, which is stored before the wallet
     /// lists it, and the few the wallet stores only to notice when they are paid, which it does
     /// not list (`p2pqkhAddressForms(hashes:)`). Unused ones come first: the one the wallet
-    /// offers to receive at is unused.
+    /// offers to receive at is unused. `fetchError`: why the rows could not be read, which
+    /// leaves `stored` empty or old.
     static func toWatch(
         stored: [PersistentPlatformP2pqkhAddress],
+        fetchError: (any Error)? = nil,
         write: ([Data]) throws -> [String]
     ) -> PostQuantumAddressList {
+        if let fetchError { return .failed(fetchError.localizedDescription) }
         let ordered = stored.filter { !$0.isUsed } + stored.filter(\.isUsed)
         do {
             return .read(try write(ordered.map(\.addressHash)))
