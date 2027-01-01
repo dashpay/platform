@@ -839,8 +839,8 @@ pub unsafe extern "C" fn platform_wallet_manager_sync_fault_detected(
 /// - `MaybeSent` with no lock named, when the call had already submitted to Platform with an
 ///   InstantSend proof before it waited: find the lock in the tracked list before resuming.
 /// - The code is the one the same export gives for a finality timeout: `ErrorWalletOperation`
-///   from the funding exports, which fold their errors, and `ErrorUnknown` from those that pass
-///   the wallet error's own code (the wallet drain).
+///   from the funding exports that fold their errors, and `ErrorUnknown` from those that pass
+///   the wallet error's own code (the wallet drain and the CoinJoin drain).
 ///
 /// Waits that have a deadline run to it.
 ///
