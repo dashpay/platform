@@ -135,7 +135,8 @@ fun TopUpIdentityFromCoreScreen(identityIdHex: String, navController: NavHostCon
     // the earlier one may settle meanwhile, and Rust would then let a second
     // payment through with no warning.
     var refused by remember { mutableStateOf<RefusedTopUp?>(null) }
-    // The lock the user chose to resume in that warning, to preselect.
+    // The lock the user chose to resume, in that warning or in the picker: a
+    // reload keeps it selected, or selects none when it is gone.
     var lockToResume by remember { mutableStateOf<AssetLockBuiltOutPoint?>(null) }
 
     LaunchedEffect(manager, wallet, identity?.identityIndex, mode, reloadKey) {
@@ -293,7 +294,9 @@ fun TopUpIdentityFromCoreScreen(identityIdHex: String, navController: NavHostCon
                             testTag = "topUpIdentityFromCore.resume.outpoint",
                             onSelected = {
                                 selectedRecoveryLock = it
-                                lockToResume = null
+                                lockToResume = it?.let { lock ->
+                                    PaymentFailure.outPoint(lock.outpointTxid, lock.outpointVout)
+                                }
                             },
                         )
                         Text(
