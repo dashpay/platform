@@ -2319,10 +2319,9 @@ export type WalletWriteEvidenceResult =
  * form's, and by itself does not mean that nothing was sent: read its
  * `delivery` (`maybeSent`: never make the write again), `heldAssetLock`
  * (resume from that lock, listed by `trackedAssetLocks`, instead of paying
- * again) and `retryable` (see `DashSdkError`) first. Both SDKs keep a credit
- * transfer or withdrawal whose outcome is not known as a pending operation
- * (`PlatformWalletManager.pendingOperations`), which this package does not
- * bridge yet. On Android a panic in the native code of one of these writes,
+ * again) and `retryable` (see `DashSdkError`) first. The wallet keeps a credit
+ * transfer, a withdrawal or a credit shield whose outcome is not known as a
+ * pending operation: read `pendingOperations`. On Android a panic in the native code of one of these writes,
  * plain form and twin alike, rejects too, with `delivery: 'maybeSent'`; the
  * iOS library is built to abort on a panic, which ends the app.
  */
@@ -2387,6 +2386,28 @@ export interface BatchResult {
 }
 
 /**
+ * What {@link executeBatch} resolves with: the batch's {@link BatchResult}, or
+ * why the call hands out none (Swift `Result<BatchResult, WaitEvidenceError>`,
+ * Kotlin `BatchOutcome`).
+ *
+ * - `available`: the batch's `result`, as Rust verified it.
+ * - `notWritten` and `unreadable`: the two reasons of a wallet write's
+ *   {@link WalletWriteEvidenceResult}, here for the outcome of the batch: the
+ *   call wrote none, or this version of the SDK or the native module could not
+ *   read it (`reason` is for people). Both are a fault in this package, in its
+ *   native SDKs or in Rust, not of the batch.
+ *
+ * A resolved promise means that the batch was sent, that its wait came back,
+ * and that nothing refused it, whatever this holds: never sign its items
+ * again (decision D-100 = A). Only `result.receipt` proves execution, so a
+ * batch without a readable outcome may still be unresolved:
+ * {@link listPendingBatches} shows whether the wallet still holds it.
+ */
+export type BatchOutcome =
+  | { kind: 'available'; result: BatchResult }
+  | Exclude<WalletWriteEvidenceResult, { kind: 'available' }>;
+
+/**
  * Signs, sends and waits for one atomic batch of document and token items,
  * signed by `args.identityId`, an identity the wallet holds. All items go to
  * Rust as one list, in order, in one call: the wallet chooses the signing
@@ -2429,6 +2450,10 @@ export interface BatchResult {
  * platforms `configureShielded` is the only way. While the wallet has no
  * store available it signs nothing and the call rejects as above.
  *
+ * It resolves with a {@link BatchOutcome} for every batch that went through:
+ * its result, or why that could not be read. It rejects only when the call
+ * failed.
+ *
  * **A batch that may still execute must never be signed again**, its items
  * neither together nor one by one. A failure rejects with the signed batch
  * in `DashSdkError.batchIntent` (when the SDK read one) and the SDK's
@@ -2453,12 +2478,12 @@ export interface BatchResult {
  * with the manager's `KeychainSigner`. Android:
  * `PlatformWalletManager.executeBatch(walletId, identityId, items, userFeeIncrease)`.
  */
-export function executeBatch(managerId: ManagerId, walletId: WalletId, args: ExecuteBatchArgs): Promise<BatchResult> {
+export function executeBatch(managerId: ManagerId, walletId: WalletId, args: ExecuteBatchArgs): Promise<BatchOutcome> {
   return call(() => {
     // An item's `null` pricing stops direct purchases: name it so iOS sees it.
     const sent = withNullFieldsInEach(args, 'items');
     return NativeDashSdkTokens.executeBatch(managerId, walletId, sent);
-  }) as Promise<BatchResult>;
+  }) as Promise<BatchOutcome>;
 }
 
 /**

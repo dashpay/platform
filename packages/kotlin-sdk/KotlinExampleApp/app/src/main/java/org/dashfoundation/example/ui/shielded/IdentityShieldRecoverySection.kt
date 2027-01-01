@@ -27,10 +27,11 @@ import androidx.compose.ui.unit.dp
 import org.dashfoundation.dashsdk.wallet.ShieldedIdentityDebitRecoveryRecord
 
 /**
- * "In-Progress Identity Shields": the durable Type 21 records Rust keeps,
- * shown above Pending so an interrupted shield is visible after the app is
- * killed and relaunched. Renders nothing when there are no records and the
- * last read did not fail. Port of `ShieldedIdentityDebitRecoverySection` in
+ * "In-Progress Identity Shields": the durable Type 21 records an older build
+ * of the app left in Rust's store, shown above Pending until each is settled.
+ * A shield this build sends is on
+ * [org.dashfoundation.example.ui.wallet.PendingOperationsScreen] instead.
+ * Renders nothing when there are no records and the last read did not fail. Port of `ShieldedIdentityDebitRecoverySection` in
  * `packages/swift-sdk/SwiftExampleApp/SwiftExampleApp/Core/Views/ShieldedIdentityDebitRecoveryView.swift`;
  * the accessibility identifiers are reused as test tags.
  */

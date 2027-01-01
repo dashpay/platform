@@ -90,6 +90,23 @@ fn handback_failed(env: &mut JNIEnv) -> jstring {
     ptr::null_mut()
 }
 
+/// The outcome a submission that succeeded wrote, as a Java string, or null when it wrote none
+/// or the JVM cannot make the string, whose exception is cleared. The result code alone says that
+/// the batch went through, so nothing here fails it: Kotlin reads the null as an outcome not
+/// written. `text` is null or a NUL-terminated string that outlives the call.
+unsafe fn submitted_outcome(env: &mut JNIEnv, text: *const c_char) -> jstring {
+    if text.is_null() {
+        return ptr::null_mut();
+    }
+    match env.new_string(CStr::from_ptr(text).to_string_lossy()) {
+        Ok(json) => json.into_raw(),
+        Err(_) => {
+            let _ = env.exception_clear();
+            ptr::null_mut()
+        }
+    }
+}
+
 fn checked_fee(handles: &[jlong], fee: jint) -> Result<u16, &'static str> {
     if handles.contains(&0) {
         return Err("A required batch handle was null");
@@ -185,14 +202,7 @@ pub unsafe extern "system" fn Java_org_dashfoundation_dashsdk_ffi_BatchNative_ex
             }
             return ptr::null_mut();
         }
-        // dash_sdk_batch_execute returns a string on every success.
-        if result.0.data.is_null() {
-            return handback_failed(env);
-        }
-        match CStr::from_ptr(result.0.data.cast()).to_str() {
-            Ok(json) => paid_jstring(env, json),
-            Err(_) => handback_failed(env),
-        }
+        submitted_outcome(env, result.0.data.cast())
     })
 }
 
@@ -226,27 +236,27 @@ pub unsafe extern "system" fn Java_org_dashfoundation_dashsdk_ffi_BatchNative_ex
             &mut output.value,
             &mut error.value,
         );
-        wallet_output(env, result, output, error, &slot)
+        if threw_wallet_failure(env, &result, &error, &slot) {
+            return ptr::null_mut();
+        }
+        submitted_outcome(env, output.value)
     })
 }
 
-fn wallet_output(
+/// Whether the wallet call failed. Its envelope is then in `slot` and its failure is thrown.
+fn threw_wallet_failure(
     env: &mut JNIEnv,
-    result: PlatformWalletFFIResult,
-    output: Output,
-    error: Output,
+    result: &PlatformWalletFFIResult,
+    error: &Output,
     slot: &JObjectArray,
-) -> jstring {
-    if result.code != PlatformWalletFFIResultCode::Success {
-        if error.deliver_error(env, slot) {
-            throw_pwffi_result(env, &result);
-        }
-        return ptr::null_mut();
+) -> bool {
+    if result.code == PlatformWalletFFIResultCode::Success {
+        return false;
     }
-    match output.text() {
-        Ok(Some(json)) => paid_jstring(env, json),
-        _ => handback_failed(env),
+    if error.deliver_error(env, slot) {
+        throw_pwffi_result(env, result);
     }
+    true
 }
 
 /// # Safety
@@ -358,7 +368,13 @@ fn recover_batch(
             &mut output.value,
             &mut error.value,
         );
-        wallet_output(env, result, output, error, &slot)
+        if threw_wallet_failure(env, &result, &error, &slot) {
+            return ptr::null_mut();
+        }
+        match output.text() {
+            Ok(Some(json)) => paid_jstring(env, json),
+            _ => handback_failed(env),
+        }
     }))
     .unwrap_or_else(|_| handback_failed(env))
 }

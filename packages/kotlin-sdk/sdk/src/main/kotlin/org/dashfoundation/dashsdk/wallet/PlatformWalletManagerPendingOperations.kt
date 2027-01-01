@@ -92,6 +92,57 @@ sealed interface PendingOperationKind {
     }
 
     /**
+     * A transfer of the credits of the identity [identityId] to the identity [recipientId]
+     * (32 bytes each).
+     */
+    class IdentityCreditTransfer(val identityId: ByteArray, val recipientId: ByteArray) : PendingOperationKind {
+        override fun equals(other: Any?): Boolean =
+            other is IdentityCreditTransfer &&
+                identityId.contentEquals(other.identityId) &&
+                recipientId.contentEquals(other.recipientId)
+
+        override fun hashCode(): Int = 31 * identityId.contentHashCode() + recipientId.contentHashCode()
+
+        override fun toString(): String =
+            "IdentityCreditTransfer(${identityId.toLowerHex()} -> ${recipientId.toLowerHex()})"
+    }
+
+    /** A transfer of the credits of the identity [identityId] (32 bytes) to Platform addresses. */
+    class IdentityCreditTransferToAddresses(val identityId: ByteArray) : PendingOperationKind {
+        override fun equals(other: Any?): Boolean =
+            other is IdentityCreditTransferToAddresses && identityId.contentEquals(other.identityId)
+
+        override fun hashCode(): Int = identityId.contentHashCode()
+
+        override fun toString(): String = "IdentityCreditTransferToAddresses(${identityId.toLowerHex()})"
+    }
+
+    /** A transfer from Platform addresses of the wallet to other Platform addresses. */
+    data object PlatformAddressTransfer : PendingOperationKind
+
+    /** A withdrawal from Platform addresses of the wallet to Core. */
+    data object PlatformAddressWithdrawal : PendingOperationKind
+
+    /**
+     * A shield from Platform addresses of the wallet into the shielded pool, for this wallet or
+     * for someone else.
+     */
+    data object ShieldFromAddresses : PendingOperationKind
+
+    /**
+     * A shield of the credits of the identity [identityId] (32 bytes) into the shielded pool, for
+     * this wallet or for someone else.
+     */
+    class ShieldFromIdentity(val identityId: ByteArray) : PendingOperationKind {
+        override fun equals(other: Any?): Boolean =
+            other is ShieldFromIdentity && identityId.contentEquals(other.identityId)
+
+        override fun hashCode(): Int = identityId.contentHashCode()
+
+        override fun toString(): String = "ShieldFromIdentity(${identityId.toLowerHex()})"
+    }
+
+    /**
      * A kind this build does not know. [tag] is the tag Rust stores it under
      * when Rust does not know it either, and otherwise the number Rust's
      * library gave a kind this Kotlin layer has no case for.
@@ -254,6 +305,7 @@ private fun BlobReader.pendingOperation(): PendingOperation {
     val kindRaw = u32()
     val kindTag = u16()
     val identityId = fixed(32)
+    val counterpartyId = fixed(32)
     val statusRaw = u32()
     val height = u64Bits()
     val errorCode = u32()
@@ -269,6 +321,12 @@ private fun BlobReader.pendingOperation(): PendingOperation {
         0L -> PendingOperationKind.Unknown(kindTag)
         1L -> PendingOperationKind.IdentityTopUpFromAddresses(identityId)
         2L -> PendingOperationKind.IdentityCreditWithdrawal(identityId)
+        16L -> PendingOperationKind.IdentityCreditTransfer(identityId, recipientId = counterpartyId)
+        17L -> PendingOperationKind.IdentityCreditTransferToAddresses(identityId)
+        19L -> PendingOperationKind.PlatformAddressTransfer
+        20L -> PendingOperationKind.PlatformAddressWithdrawal
+        21L -> PendingOperationKind.ShieldFromAddresses
+        23L -> PendingOperationKind.ShieldFromIdentity(identityId)
         else -> PendingOperationKind.Unknown(kindRaw.toInt())
     }
     val status = when (statusRaw) {

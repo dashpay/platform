@@ -3,6 +3,9 @@ import type {
   NativeCoreAddressPrivateKey,
   NativeCoreSendOutcome,
   NativeIdentityKeyAtSlot,
+  NativePendingOperation,
+  NativePendingOperationKind,
+  NativePendingOperationStatus,
   NativeProviderKey,
   NativeStoredAccount,
   NativeStoredCoreAddress,
@@ -32,6 +35,7 @@ import type {
   WalletKeychainMetadata,
   WalletUnlockStatus,
 } from '../src/wallet';
+import type { PendingOperation, PendingOperationKind, PendingOperationStatus } from '../src/types';
 import * as api from '../src/index';
 import { isDashSdkError, NATIVE_ERROR_CODE } from '../src/index';
 import { shape } from './helpers/shapes';
@@ -55,6 +59,9 @@ describe('native shapes of DashSdkWallet', () => {
       shape<CoreSendOutcome, NativeCoreSendOutcome>(true),
       shape<TestnetFaucetOutcome, NativeTestnetFaucetOutcome>(true),
       shape<IdentityKeyAtSlot, NativeIdentityKeyAtSlot>(true),
+      shape<PendingOperation, NativePendingOperation>(true),
+      shape<PendingOperationKind, NativePendingOperationKind>(true),
+      shape<PendingOperationStatus, NativePendingOperationStatus>(true),
     ];
 
     expect(checks.every(Boolean)).toBe(true);
