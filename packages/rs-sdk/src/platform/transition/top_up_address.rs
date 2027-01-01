@@ -378,7 +378,8 @@ impl<S: Signer<PlatformAddress>> TopUpAddressWithWaitResult<S> for AddressesWith
         // (`asset_lock_submission::submit_with_cl_height_retry`)
         // bumps this value between attempts to change the ST's
         // signable bytes — if we silently dropped it here, retries
-        // would hash identically and get cached out by Tenderdash.
+        // would hash identically and get the cached rejection back from
+        // a node still on a dashmate before 5.2.
         let user_fee_increase = settings
             .as_ref()
             .and_then(|settings| settings.user_fee_increase)

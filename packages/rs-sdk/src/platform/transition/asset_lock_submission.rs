@@ -20,8 +20,9 @@
 //! - [`chain_lock_proof_covers_archive_shortfall`] — whether switching proofs
 //!   saves enough archive fees to cover a reported balance shortfall.
 //! - [`submit_with_cl_height_retry`] — retry-on-10506 wrapper that bumps
-//!   `user_fee_increase` between attempts so Tenderdash's invalid-tx hash
-//!   cache (24h on mainnet/testnet) can't silently drop resubmits.
+//!   `user_fee_increase` between attempts, so that a node still on a
+//!   dashmate before 5.2 checks the new bytes instead of answering with
+//!   its cached rejection.
 
 use std::time::Duration;
 
@@ -464,9 +465,10 @@ mod tests {
     /// 1. Every retry under repeated `InvalidAssetLockProofCoreChainHeightError`
     ///    (consensus 10506) receives a `PutSettings::user_fee_increase`
     ///    strictly greater than the previous attempt. The retry's purpose
-    ///    is to bypass Tenderdash's 24h invalid-tx hash cache by changing
-    ///    the ST signable bytes; if `user_fee_increase` weren't bumped,
-    ///    every resubmit would hash identically and be silently dropped.
+    ///    is to get past the rejected-tx cache of a node still on a
+    ///    dashmate before 5.2 by changing the ST signable bytes; if
+    ///    `user_fee_increase` weren't bumped, every resubmit would hash
+    ///    identically and get the cached rejection back.
     ///    This invariant regressed silently once in the earlier
     ///    swift-funding-with-asset-lock series — the test exists so it
     ///    can't regress quietly again.
@@ -551,7 +553,7 @@ mod tests {
         // starting from Some(1) and bumping by 1 each retry. The exact
         // values are load-bearing: Tenderdash hashes the full ST bytes
         // including this field, so consecutive identical values would
-        // hit the 24h invalid-tx cache.
+        // hit the rejected-tx cache of a node still on a dashmate before 5.2.
         for (i, val) in captured.iter().enumerate().skip(1) {
             let expected = Some(i as u16);
             assert_eq!(
