@@ -105,6 +105,35 @@ pub(super) fn confirming(item: &BatchedTransition) -> bool {
         if token.base().using_group_info().is_some_and(|g| !g.action_is_proposer))
 }
 
+/// What `batch` does, without what each signing of it makes anew: the identity signature, the
+/// proof and signatures of a bundle, and the action id of a proposal, which the form decides
+/// ([`proposal`]). Equal for the attempts of one batch in either form, and for no others.
+pub(super) fn operation(batch: &BatchTransitionV1) -> Result<BatchTransitionV1, Error> {
+    let mut batch = batch.clone();
+    batch.signature = Default::default();
+    for item in &mut batch.transitions {
+        if item.shielded_actions().is_some() {
+            let fields = witness(item)?;
+            fields.proof.clear();
+            *fields.binding = [0; 64];
+            for action in fields.actions {
+                action.spend_auth_sig = [0; 64];
+            }
+        }
+        if let BatchedTransition::Token(token) = item {
+            if let Some(mut group) = token
+                .base()
+                .using_group_info()
+                .filter(|group| group.action_is_proposer)
+            {
+                group.action_id = Identifier::default();
+                token.base_mut().set_using_group_info(Some(group));
+            }
+        }
+    }
+    Ok(batch)
+}
+
 /// Recompute after assigning nonces and again after legacy spend signatures
 /// have changed. A split proposal binds the commitment instead.
 fn proposal(

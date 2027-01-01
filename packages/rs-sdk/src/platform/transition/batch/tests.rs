@@ -1368,6 +1368,7 @@ async fn should_keep_a_split_pool_confirmation_on_its_original_form() {
 #[tokio::test]
 async fn should_resign_the_shielded_bundle_on_fallback() {
     let original = sdk(0).await;
+    let later = sdk(0).await;
     let sdk = sdk(0).await;
     let version = version();
     let (key, signer) = signer();
@@ -1441,6 +1442,18 @@ async fn should_resign_the_shielded_bundle_on_fallback() {
     );
     assert_eq!(*wallet.0.lock().unwrap(), [true, false]);
     assert_eq!(intent.attempts()[1].raw(), legacy.attempts()[0].raw());
+
+    // Its proof, signatures and action id differ from the split form's, and it is the same
+    // batch: an intent of the same items takes it over.
+    let mut again = builder()
+        .with_verified_max_witness_bytes(9999)
+        .build_at(&later, &key, &signer, Some(&wallet), &version)
+        .await
+        .unwrap();
+    again
+        .adopt_attempts(&[legacy.attempts()[0].raw().clone()])
+        .unwrap();
+    assert_eq!(again.attempts()[1].id(), legacy.attempts()[0].id());
 }
 
 fn snapshot() -> VerifiedBatchFinalState {

@@ -1,5 +1,5 @@
 use super::builder::SigningPlan;
-use super::bundle::confirming;
+use super::bundle::{confirming, operation};
 use super::{BatchBundleSigner, BatchError, BatchNonceResolution, VerifiedTransactionReceipt};
 use crate::internal_cache::{first_contract_first, NonceRange};
 use crate::platform::transition::broadcast::{
@@ -16,9 +16,9 @@ use crate::{Error, Sdk};
 use async_trait::async_trait;
 use dpp::identity::{signer::Signer, IdentityPublicKey};
 use dpp::prelude::Identifier;
-use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
+use dpp::state_transition::batch_transition::BatchTransition;
 use dpp::state_transition::split_form::{RawStateTransition, StateTransitionForm};
-use dpp::state_transition::{StateTransition, StateTransitionOwned};
+use dpp::state_transition::StateTransition;
 use dpp::version::PlatformVersion;
 use rs_dapi_client::transport::TransportError;
 use rs_dapi_client::{
@@ -263,27 +263,21 @@ impl<'a> BatchIntent<'a> {
     /// kept: the same items signed again over the same nonces can be the same bytes, and so
     /// the same batch. Waits and lookups then know every attempt, and a legacy fallback among
     /// them is the one sent next, in place of a second one. Attempts held already are skipped.
-    /// Refused, changing nothing, for bytes that are not a batch of this signer over the
-    /// nonces of this one.
+    /// Refused, changing nothing, for bytes that do anything else than this batch does, also
+    /// over the same nonces: another recipient, amount, fee or signing key.
     pub fn adopt_attempts(&mut self, earlier: &[RawStateTransition]) -> Result<(), BatchError> {
-        let nonces = |transition: &StateTransition| match transition {
-            StateTransition::Batch(batch) => Some((
-                batch.owner_id(),
-                batch
-                    .transitions_iter()
-                    .map(|item| (item.data_contract_id(), item.identity_contract_nonce()))
-                    .collect::<Vec<_>>(),
-            )),
-            _ => None,
+        let operation_of = |transition: &StateTransition| match transition {
+            StateTransition::Batch(BatchTransition::V1(batch)) => operation(batch).map(Some),
+            _ => Ok(None),
         };
-        let own = nonces(&Self::current_attempt(&self.attempts)?.transition);
+        let own = operation_of(&Self::current_attempt(&self.attempts)?.transition)?;
         let mut adopted = Vec::new();
         for raw in earlier {
             if self.attempts.iter().any(|held| held.id() == raw.id()) {
                 continue;
             }
             let transition = decode_submission(raw, self.plan.platform_version)?;
-            if own.is_none() || nonces(&transition) != own {
+            if own.is_none() || operation_of(&transition)? != own {
                 return Err(Error::InvalidRequest(
                     "the earlier attempt is not one of this batch".into(),
                 )

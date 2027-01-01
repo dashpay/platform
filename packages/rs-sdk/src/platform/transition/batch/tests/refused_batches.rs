@@ -439,21 +439,25 @@ async fn should_take_over_the_attempts_of_the_same_batch_only() {
     drop(earlier);
     // The legacy form of the same batch, as a fallback signs it.
     let twin = sdk_reading(&mut NodeNonce::storing(Some(1))).await;
-    let legacy = |count: usize| {
+    let legacy = async |recipients: &[Identifier]| {
         let mut builder = BatchBuilder::new(OWNER, u64::MAX);
-        for _ in 0..count {
-            builder = builder.with_item(mint(0, Some(OWNER)));
+        for recipient in recipients {
+            builder = builder.with_item(mint(0, Some(*recipient)));
         }
-        builder.build_at(&twin, &key, &signer, None, &version)
+        let intent = builder.build_at(&twin, &key, &signer, None, &version).await;
+        intent.unwrap().attempts()[0].raw().clone()
     };
-    let fallback = legacy(2).await.unwrap().attempts()[0].raw().clone();
+    let fallback = legacy(&[OWNER, OWNER]).await;
 
     let mut again = signed_batch(&sdk, &version, 2).await.unwrap();
     assert_eq!(again.attempts()[0].id(), id);
     let kept = [again.attempts()[0].raw().clone(), fallback.clone()];
-    let other = legacy(3).await.unwrap().attempts()[0].raw().clone();
-    assert!(again.adopt_attempts(&[other]).is_err());
-    assert_eq!(again.attempts().len(), 1);
+    // Another number of items, and the same number over the same nonces for someone else.
+    for other in [legacy(&[OWNER; 3]).await, legacy(&[OWNER, OTHER]).await] {
+        let mixed = [fallback.clone(), other];
+        assert!(again.adopt_attempts(&mixed).is_err());
+        assert_eq!(again.attempts().len(), 1, "nothing is taken over");
+    }
     again.adopt_attempts(&kept).unwrap();
     again.adopt_attempts(&kept).unwrap();
     let ids: Vec<_> = again.attempts().iter().map(|a| a.id()).collect();
