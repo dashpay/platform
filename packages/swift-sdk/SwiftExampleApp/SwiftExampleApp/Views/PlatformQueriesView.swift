@@ -194,6 +194,19 @@ struct QueryCategoryDetailView: View {
                             .padding(.vertical, 4)
                         }
                         .accessibilityIdentifier("votingQueries.emergencySwitchesLink")
+                    } else if query.name == "openNameContests" {
+                        NavigationLink(destination: OpenNameContestsView()) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(query.label)
+                                    .font(.headline)
+                                Text(query.description)
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(2)
+                            }
+                            .padding(.vertical, 4)
+                        }
+                        .accessibilityIdentifier("dpnsQueries.openNameContestsLink")
                     } else if query.name == "testDPNSQueries" {
                         NavigationLink(destination: DPNSTestView()) {
                             VStack(alignment: .leading, spacing: 4) {
@@ -271,6 +284,7 @@ struct QueryCategoryDetailView: View {
                 QueryDefinition(name: "dpnsResolve", label: "DPNS Resolve Name", description: "Resolve a DPNS name to an identity ID"),
                 QueryDefinition(name: "dpnsSearch", label: "DPNS Search", description: "Search for DPNS names by prefix"),
                 // Contested DPNS queries
+                QueryDefinition(name: "openNameContests", label: "Open Name Contests", description: "Every open username contest with its contenders, the names they asked for and the end time"),
                 QueryDefinition(name: "getContestedDpnsNames", label: "Get Contested DPNS Names", description: "Get list of contested DPNS names"),
                 QueryDefinition(name: "getContestedDpnsNameVoteState", label: "Get Contested DPNS Name Vote State", description: "Get the current vote state for a contested DPNS name"),
                 QueryDefinition(name: "getContestedDpnsNameVotersForIdentity", label: "Get Contested DPNS Name Voters for Identity", description: "Get voters who voted for a specific identity for a contested DPNS name"),
