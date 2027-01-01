@@ -85,6 +85,7 @@ mod sqlite_store_generation;
 mod sqlite_structural_hardening;
 mod sqlite_trait_dispatch;
 mod sqlite_transaction_sweeps;
+mod sqlite_unconfirmed_send_relaunch;
 mod sqlite_unowned_identities;
 mod sqlite_used_core_addresses;
 mod sqlite_v008_isolation;

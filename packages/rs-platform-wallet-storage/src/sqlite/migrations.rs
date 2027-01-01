@@ -455,18 +455,25 @@ pub fn embedded_migrations_sql() -> Vec<String> {
 /// pending operations of V029 are lost with their tables too, along with the
 /// asset lock recipient and minimum payout columns, V031's DashPay
 /// backfill, outbound-account marker and contact shielded address columns,
-/// V033's Platform-address recipient column and V035's retired contact pools.
+/// V033's Platform-address recipient column, V035's retired contact pools and
+/// V037's first-seen times.
 #[cfg(test)]
 pub(crate) fn rewind_to_v021(conn: &rusqlite::Connection) {
     use crate::sqlite::schema::contacts::RequestSide;
+    use rusqlite::limits::Limit;
 
     let request_columns: String = [RequestSide::Outgoing, RequestSide::Incoming]
         .iter()
         .flat_map(|side| side.columns().iter())
         .map(|column| format!("ALTER TABLE contacts DROP COLUMN {column}; "))
         .collect();
+    // Dropping a column rewrites every row, also one over the limit that a test set.
+    let limit = conn
+        .set_limit(Limit::SQLITE_LIMIT_LENGTH, i32::MAX)
+        .unwrap();
     conn.execute_batch(&format!(
-        "DROP TABLE core_address_pool_retired; \
+        "ALTER TABLE core_transactions DROP COLUMN first_seen; \
+         DROP TABLE core_address_pool_retired; \
          DROP TABLE core_transaction_inputs; DROP TABLE core_transaction_record_originals; \
          ALTER TABLE asset_locks DROP COLUMN minimum_recipient_credits; \
          DROP TRIGGER asset_locks_identity_recipient_immutable; \
@@ -490,6 +497,7 @@ pub(crate) fn rewind_to_v021(conn: &rusqlite::Connection) {
          DELETE FROM refinery_schema_history WHERE version >= 22;",
     ))
     .unwrap();
+    conn.set_limit(Limit::SQLITE_LIMIT_LENGTH, limit).unwrap();
 }
 
 /// A migrated in-memory database holding one testnet wallet born at 0.

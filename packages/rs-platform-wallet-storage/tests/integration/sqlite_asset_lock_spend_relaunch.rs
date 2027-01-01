@@ -32,12 +32,13 @@ use platform_wallet::wallet::platform_wallet::WalletId;
 use platform_wallet::{AssetLockStatus, PlatformWallet, PlatformWalletManager, TrackedAssetLock};
 use platform_wallet_storage::SqlitePersister;
 use rusqlite::params;
+use tokio::runtime::{Builder, Runtime};
 
-const COIN: u64 = 1_000_000;
-const CREDIT: u64 = 600_000;
-const FEE: u64 = 1_000;
+pub(crate) const COIN: u64 = 1_000_000;
+pub(crate) const CREDIT: u64 = 600_000;
+pub(crate) const FEE: u64 = 1_000;
 
-fn transaction(input: OutPoint, output: Vec<TxOut>) -> Transaction {
+pub(crate) fn transaction(input: OutPoint, output: Vec<TxOut>) -> Transaction {
     Transaction {
         version: 2,
         lock_time: 0,
@@ -51,7 +52,7 @@ fn transaction(input: OutPoint, output: Vec<TxOut>) -> Transaction {
 }
 
 /// An asset lock that spends `coin` and pays its change to `change`.
-fn asset_lock(coin: OutPoint, change: &Address) -> Transaction {
+pub(crate) fn asset_lock(coin: OutPoint, change: &Address) -> Transaction {
     let credit = TxOut {
         value: CREDIT,
         script_pubkey: ScriptBuf::new_p2pkh(&dashcore::PubkeyHash::from_byte_array([7; 20])),
@@ -73,7 +74,7 @@ fn asset_lock(coin: OutPoint, change: &Address) -> Transaction {
     }
 }
 
-fn store_row(
+pub(crate) fn store_row(
     persister: &SqlitePersister,
     wallet_id: WalletId,
     lock: &Transaction,
@@ -113,12 +114,12 @@ fn store_row(
         .expect("store the lock row");
 }
 
-fn change_of(lock: &Transaction) -> OutPoint {
+pub(crate) fn change_of(lock: &Transaction) -> OutPoint {
     OutPoint::new(lock.txid(), 1)
 }
 
 /// A lock on the change of `parent` and one more `coin`.
-fn child_lock(parent: &Transaction, coin: OutPoint, change: &Address) -> Transaction {
+pub(crate) fn child_lock(parent: &Transaction, coin: OutPoint, change: &Address) -> Transaction {
     let mut child = asset_lock(change_of(parent), change);
     child.input.push(TxIn {
         previous_output: coin,
@@ -137,32 +138,63 @@ fn payment(coin: OutPoint) -> Transaction {
     transaction(coin, vec![paid])
 }
 
-fn instant_lock(transaction: &Transaction) -> InstantLock {
+pub(crate) fn instant_lock(transaction: &Transaction) -> InstantLock {
     InstantLock {
         txid: transaction.txid(),
         ..InstantLock::default()
     }
 }
 
+/// What a load started for a launch. It ends with the launch, as it does with a process: the task
+/// that sends payments again waits for peers long after the manager shut down.
+struct Session(Option<Runtime>);
+
+impl Session {
+    async fn load(
+        persister: &Arc<SqlitePersister>,
+    ) -> (Self, Arc<PlatformWalletManager<SqlitePersister>>) {
+        let runtime = Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        let persister = Arc::clone(persister);
+        let manager = runtime
+            .spawn(async move { relaunch(&persister).await })
+            .await
+            .expect("the load");
+        (Self(Some(runtime)), manager)
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        if let Some(runtime) = self.0.take() {
+            runtime.shutdown_background();
+        }
+    }
+}
+
 /// One launch of the app on a store.
-struct App {
-    path: PathBuf,
-    persister: Arc<SqlitePersister>,
+pub(crate) struct App {
+    pub(crate) path: PathBuf,
+    pub(crate) persister: Arc<SqlitePersister>,
     manager: Arc<PlatformWalletManager<SqlitePersister>>,
-    wallet: Arc<PlatformWallet>,
-    wallet_id: WalletId,
+    pub(crate) wallet: Arc<PlatformWallet>,
+    pub(crate) wallet_id: WalletId,
+    session: Session,
 }
 
 /// A wallet's first launch: `coins` mined coins of [`COIN`] each.
-struct Funded {
-    app: App,
-    coins: Vec<OutPoint>,
-    change: Address,
-    _tmp: tempfile::TempDir,
+pub(crate) struct Funded {
+    pub(crate) app: App,
+    pub(crate) coins: Vec<OutPoint>,
+    pub(crate) change: Address,
+    pub(crate) _tmp: tempfile::TempDir,
 }
 
 impl Funded {
-    async fn with(coins: usize) -> Self {
+    pub(crate) async fn with(coins: usize) -> Self {
         let tmp = secure_tempdir().expect("tempdir");
         let path = tmp.path().join("wallet.db");
         let persister = open(&path);
@@ -191,6 +223,7 @@ impl Funded {
             manager,
             wallet,
             wallet_id,
+            session: Session(None),
         };
         app.mine(&[&funding], 100).await;
         wait_for_row(&app.persister, "core_transactions", funding.txid()).await;
@@ -206,9 +239,9 @@ impl Funded {
 }
 
 impl App {
-    async fn launch(path: &Path, wallet_id: WalletId) -> Self {
+    pub(crate) async fn launch(path: &Path, wallet_id: WalletId) -> Self {
         let persister = open(path);
-        let manager = relaunch(&persister).await;
+        let (session, manager) = Session::load(&persister).await;
         let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
         Self {
             path: path.to_path_buf(),
@@ -216,11 +249,12 @@ impl App {
             manager,
             wallet,
             wallet_id,
+            session,
         }
     }
 
     /// The next launch, after everything this one had to store is stored.
-    async fn relaunch(self) -> Self {
+    pub(crate) async fn relaunch(self) -> Self {
         let (path, wallet_id) = (self.path.clone(), self.wallet_id);
         self.close().await;
         Self::launch(&path, wallet_id).await
@@ -237,7 +271,10 @@ impl App {
         Self::launch(&path, wallet_id).await
     }
 
-    async fn close(self) {
+    pub(crate) async fn close(self) {
+        let report = self.manager.shutdown().await;
+        assert!(report.all_clean(), "{report:?}");
+        drop(self.session);
         close(self.manager, self.wallet, self.persister).await;
     }
 
@@ -247,7 +284,7 @@ impl App {
     }
 
     /// Track a lock built in this launch. The load did not replay it.
-    async fn build(&self, lock: &Transaction) {
+    pub(crate) async fn build(&self, lock: &Transaction) {
         self.store_lock(lock, false);
         let out_point = OutPoint::new(lock.txid(), 0);
         let tracked = TrackedAssetLock {
@@ -269,7 +306,7 @@ impl App {
         state.tracked_asset_locks.insert(out_point, tracked);
     }
 
-    async fn mine(&self, transactions: &[&Transaction], height: u32) {
+    pub(crate) async fn mine(&self, transactions: &[&Transaction], height: u32) {
         let transactions = transactions.iter().map(|tx| (*tx).clone()).collect();
         let block = Block::dummy(height, transactions);
         self.wallet
@@ -280,7 +317,7 @@ impl App {
             .await;
     }
 
-    async fn see(&self, transaction: &Transaction, lock: Option<InstantLock>) {
+    pub(crate) async fn see(&self, transaction: &Transaction, lock: Option<InstantLock>) {
         self.wallet
             .wallet_manager()
             .write()
@@ -294,7 +331,7 @@ impl App {
     }
 
     /// The coins the wallet offers.
-    async fn held(&self) -> Vec<OutPoint> {
+    pub(crate) async fn held(&self) -> Vec<OutPoint> {
         let state = self.wallet.state().await;
         let account = state
             .core_wallet
@@ -303,13 +340,13 @@ impl App {
         account.utxos.keys().copied().collect()
     }
 
-    async fn balance(&self) -> u64 {
+    pub(crate) async fn balance(&self) -> u64 {
         self.wallet.state().await.core_wallet.balance.total()
     }
 }
 
 /// Wait until the manager's event adapter has committed a row for `txid` to `table`.
-async fn wait_for_row(persister: &SqlitePersister, table: &str, txid: Txid) {
+pub(crate) async fn wait_for_row(persister: &SqlitePersister, table: &str, txid: Txid) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while rows(persister, table, txid) == 0 {
         assert!(Instant::now() < deadline, "no {table} row for {txid}");
