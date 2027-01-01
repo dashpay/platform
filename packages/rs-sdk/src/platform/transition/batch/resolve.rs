@@ -16,6 +16,7 @@ use dpp::dashcore::key::rand::{Rng, SeedableRng};
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::associated_token::token_distribution_key::TokenDistributionType;
 use dpp::data_contract::config::fee_shares::ContractFeeShareOffer;
+use dpp::data_contract::document_type::action_fees::agreement::DocumentActionFeeAgreement;
 use dpp::data_contract::document_type::methods::DocumentTypeV0Methods;
 use dpp::data_contract::{GroupContractPosition, TokenContractPosition};
 use dpp::document::document_methods::DocumentMethodsV0;
@@ -92,6 +93,10 @@ pub enum BatchItemRequest {
         /// The entropy of the document id; random when absent.
         entropy: Option<[u8; 32]>,
         payment: Option<TokenPaymentInfo>,
+        /// What the signer agrees to pay in action fees (protocol version 14), built from
+        /// the contract it was shown. Required when the document type charges a fee for the
+        /// action: the batch is refused without it, and when it does not match.
+        action_fee_agreement: Option<DocumentActionFeeAgreement>,
         /// The most a contested document pays into the contest it joins.
         contest_fund: Option<Credits>,
     },
@@ -102,12 +107,14 @@ pub enum BatchItemRequest {
         /// Every property of the replaced document.
         properties: BTreeMap<String, Value>,
         payment: Option<TokenPaymentInfo>,
+        action_fee_agreement: Option<DocumentActionFeeAgreement>,
     },
     DocumentDelete {
         contract_id: Identifier,
         document_type: String,
         document_id: Identifier,
         payment: Option<TokenPaymentInfo>,
+        action_fee_agreement: Option<DocumentActionFeeAgreement>,
     },
     DocumentTransfer {
         contract_id: Identifier,
@@ -115,6 +122,7 @@ pub enum BatchItemRequest {
         document_id: Identifier,
         recipient_id: Identifier,
         payment: Option<TokenPaymentInfo>,
+        action_fee_agreement: Option<DocumentActionFeeAgreement>,
     },
     DocumentUpdatePrice {
         contract_id: Identifier,
@@ -122,6 +130,7 @@ pub enum BatchItemRequest {
         document_id: Identifier,
         price: Credits,
         payment: Option<TokenPaymentInfo>,
+        action_fee_agreement: Option<DocumentActionFeeAgreement>,
     },
     DocumentPurchase {
         contract_id: Identifier,
@@ -129,6 +138,7 @@ pub enum BatchItemRequest {
         document_id: Identifier,
         price: Credits,
         payment: Option<TokenPaymentInfo>,
+        action_fee_agreement: Option<DocumentActionFeeAgreement>,
     },
     TokenMint {
         contract_id: Identifier,
@@ -503,6 +513,16 @@ pub(super) fn share_transition(item: &BatchItemRequest) -> Option<ShareTransitio
     }
 }
 
+/// The options of a document item whose signer agrees to `action_fee_agreement`.
+fn agreeing_to(
+    action_fee_agreement: Option<DocumentActionFeeAgreement>,
+) -> StateTransitionCreationOptions {
+    StateTransitionCreationOptions {
+        action_fee_agreement,
+        ..Default::default()
+    }
+}
+
 fn random_entropy() -> Result<[u8; 32], Error> {
     let mut rng =
         StdRng::try_from_os_rng().map_err(|e| Error::Generic(format!("document entropy: {e}")))?;
@@ -638,6 +658,7 @@ impl ResolvedBatch {
                     mut properties,
                     entropy,
                     payment,
+                    action_fee_agreement,
                     contest_fund,
                     ..
                 } => {
@@ -666,7 +687,7 @@ impl ResolvedBatch {
                         payment,
                         StateTransitionCreationOptions {
                             contest_fund,
-                            ..Default::default()
+                            ..agreeing_to(action_fee_agreement)
                         },
                     )
                 }
@@ -675,6 +696,7 @@ impl ResolvedBatch {
                     document_id,
                     mut properties,
                     payment,
+                    action_fee_agreement,
                     ..
                 } => {
                     let ty = contract
@@ -689,13 +711,14 @@ impl ResolvedBatch {
                         DocumentAction::Replace,
                         stored,
                         payment,
-                        Default::default(),
+                        agreeing_to(action_fee_agreement),
                     )
                 }
                 BatchItemRequest::DocumentDelete {
                     document_type,
                     document_id,
                     payment,
+                    action_fee_agreement,
                     ..
                 } => {
                     let stored = current(&document_type, document_id).await?;
@@ -704,7 +727,7 @@ impl ResolvedBatch {
                         DocumentAction::Delete,
                         stored,
                         payment,
-                        Default::default(),
+                        agreeing_to(action_fee_agreement),
                     )
                 }
                 BatchItemRequest::DocumentTransfer {
@@ -712,6 +735,7 @@ impl ResolvedBatch {
                     document_id,
                     recipient_id,
                     payment,
+                    action_fee_agreement,
                     ..
                 } => {
                     let stored = changed(current(&document_type, document_id).await?)?;
@@ -722,7 +746,7 @@ impl ResolvedBatch {
                         },
                         stored,
                         payment,
-                        Default::default(),
+                        agreeing_to(action_fee_agreement),
                     )
                 }
                 BatchItemRequest::DocumentUpdatePrice {
@@ -730,6 +754,7 @@ impl ResolvedBatch {
                     document_id,
                     price,
                     payment,
+                    action_fee_agreement,
                     ..
                 } => {
                     let stored = changed(current(&document_type, document_id).await?)?;
@@ -738,7 +763,7 @@ impl ResolvedBatch {
                         DocumentAction::UpdatePrice { price },
                         stored,
                         payment,
-                        Default::default(),
+                        agreeing_to(action_fee_agreement),
                     )
                 }
                 BatchItemRequest::DocumentPurchase {
@@ -746,6 +771,7 @@ impl ResolvedBatch {
                     document_id,
                     price,
                     payment,
+                    action_fee_agreement,
                     ..
                 } => {
                     let stored = changed(current(&document_type, document_id).await?)?;
@@ -754,7 +780,7 @@ impl ResolvedBatch {
                         DocumentAction::Purchase { price },
                         stored,
                         payment,
-                        Default::default(),
+                        agreeing_to(action_fee_agreement),
                     )
                 }
                 other => match share_transition(&other) {

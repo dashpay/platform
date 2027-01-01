@@ -42,6 +42,8 @@ pub unsafe fn convert_state_transition_creation_options(
         } else {
             Some(options.base_feature_version)
         },
+        // A token transition acts on no document, so no document type charges it a fee:
+        // `options.action_fee_agreement` is not read
         action_fee_agreement: None,
         // A token transition joins no contest, so `options.contest_fund` is not read
         contest_fund: None,

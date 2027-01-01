@@ -50,6 +50,7 @@
     "dash_sdk_contract_moderation_get_team_actions": "packages/rs-sdk-ffi/src/contract_moderation/queries.rs",
     "dash_sdk_create_adaptive": "packages/rs-sdk-ffi/src/sdk.rs",
     "dash_sdk_decision_proposal_cast_vote_with_signer": "packages/rs-sdk-ffi/src/decision_proposal/transitions.rs",
+    "dash_sdk_document_action_fee_quote": "packages/rs-sdk-ffi/src/document/action_fee.rs",
     "dash_sdk_dpns_get_contest_fund_to_join": "packages/rs-sdk-ffi/src/dpns/queries/contest_fund.rs",
     "dash_sdk_get_context_provider_source": "packages/rs-sdk-ffi/src/sdk.rs",
     "dash_sdk_masternode_voting_address_from_private_key": "packages/rs-sdk-ffi/src/voting/masternode_vote.rs",
@@ -3252,6 +3253,64 @@
           "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/services/transitions/StateTransitionDefinitionsTest.kt",
           "id": "document create routes to its dedicated bridged screen",
           "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "documents.action_fee_agreement",
+      "title": "A document write agrees to the action fee its document type charges, quoted from the contract the user was shown (protocol version 14)",
+      "area": "example_app",
+      "shared_apis": [
+        "dash_sdk_document_action_fee_quote"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "supported",
+          "example_app": "unsupported",
+          "restart": "not_applicable",
+          "caller": "React Native SDK: the quote and the agreement of each document write and batch item on iOS, in a follow-up change; nothing calls them yet.",
+          "reason": "SDK.documentActionFeeQuote (and PersistentDocumentType.actionFeeQuote over the stored contract) returns what a type charges for an action and the DocumentActionFeeAgreement to accept it. The seven ManagedPlatformWallet document writes, the six SDK document writes and the six document items of a batch take that agreement and pass it on; without it Platform refuses a write the type charges for (40132). Swift tests cover the quote through the FFI, the C struct and the batch JSON, and Rust tests that each wallet export signs the agreement it is given. SwiftExampleApp neither shows an action fee nor agrees to one, so it cannot write a document its type charges for. No run against a network is recorded. Nothing is stored."
+        },
+        "kotlin": {
+          "sdk": "unsupported",
+          "example_app": "unsupported",
+          "restart": "not_applicable",
+          "reason": "rs-unified-sdk-jni passes no agreement to the seven wallet writes and does not bridge the quote, and the Kotlin BatchItem has no field for an agreement, so a write its document type charges for is refused (40132)."
+        }
+      },
+      "verification": [
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-sdk-ffi/src/document/action_fee.rs",
+          "id": "should_quote_what_is_charged_at_the_multiplier_beside_the_declared_amounts",
+          "command": "cargo test -p rs-sdk-ffi --lib document::action_fee",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/document/action_fee_tests.rs",
+          "id": "should_sign_each_document_write_with_the_action_fee_agreement_it_is_given",
+          "command": "cargo test -p platform-wallet-ffi --lib document::action_fee_tests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/DocumentActionFeesTests.swift",
+          "id": "testAQuoteSaysWhatIsChargedBesideTheDeclaredAmounts",
+          "command": "swift test --package-path packages/swift-sdk --filter DocumentActionFeesTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/BatchMarshallingTests.swift",
+          "id": "testShouldWriteTheActionFeeAgreementOfEveryDocumentItem",
+          "command": "swift test --package-path packages/swift-sdk --filter BatchMarshallingTests",
           "covers_restart": false
         }
       ]

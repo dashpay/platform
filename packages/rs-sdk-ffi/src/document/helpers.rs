@@ -15,6 +15,7 @@ use dash_sdk::dpp::tokens::token_payment_info::TokenPaymentInfo;
 use dash_sdk::dpp::version::PlatformVersion;
 use dash_sdk::dpp::ProtocolError;
 
+use crate::document::action_fee::convert_action_fee_agreement;
 use crate::types::{
     DashSDKGasFeesPaidBy, DashSDKStateTransitionCreationOptions, DashSDKTokenPaymentInfo,
 };
@@ -132,7 +133,8 @@ pub unsafe fn convert_token_payment_info(
 /// # Safety
 /// - `ffi_options` may be null; when non-null it must be a valid pointer to a `DashSDKStateTransitionCreationOptions`
 ///   that remains valid for the duration of the call, whose `signer_identity_id`, when non-null, points to 32
-///   readable bytes.
+///   readable bytes and whose `action_fee_agreement`, when non-null, points to a readable
+///   `DashSDKDocumentActionFeeAgreement`.
 pub unsafe fn convert_state_transition_creation_options(
     ffi_options: *const DashSDKStateTransitionCreationOptions,
 ) -> Option<StateTransitionCreationOptions> {
@@ -164,7 +166,7 @@ pub unsafe fn convert_state_transition_creation_options(
         } else {
             Some(options.base_feature_version)
         },
-        action_fee_agreement: None,
+        action_fee_agreement: convert_action_fee_agreement(options.action_fee_agreement),
         // 0 leaves a contested create stating the fund to join, which rs-sdk reads when it signs
         contest_fund: if options.contest_fund == 0 {
             None
@@ -184,6 +186,7 @@ pub unsafe fn convert_state_transition_creation_options(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::types::DashSDKDocumentActionFeeAgreement;
 
     fn creation_options(contest_fund: u64) -> DashSDKStateTransitionCreationOptions {
         DashSDKStateTransitionCreationOptions {
@@ -194,6 +197,7 @@ mod tests {
             base_feature_version: 0,
             contest_fund,
             signer_identity_id: std::ptr::null(),
+            action_fee_agreement: std::ptr::null(),
         }
     }
 
@@ -223,5 +227,32 @@ mod tests {
 
         let stated = unsafe { convert_state_transition_creation_options(&creation_options(7)) };
         assert_eq!(stated.and_then(|options| options.contest_fund), Some(7));
+    }
+    #[test]
+    fn should_carry_the_action_fee_agreement_only_when_it_is_given() {
+        let unset = unsafe { convert_state_transition_creation_options(&creation_options(0)) };
+        assert_eq!(unset.and_then(|options| options.action_fee_agreement), None);
+
+        for has_fee_multiplier in [true, false] {
+            let agreement = DashSDKDocumentActionFeeAgreement {
+                owner: 10,
+                moderators: 20,
+                has_fee_multiplier,
+                known_fee_multiplier_permille: 1500,
+                fee_multiplier_increase_tolerance_percent: 25,
+            };
+            let given = DashSDKStateTransitionCreationOptions {
+                action_fee_agreement: &agreement,
+                ..creation_options(0)
+            };
+            let given = unsafe { convert_state_transition_creation_options(&given) };
+            assert_eq!(
+                given,
+                Some(StateTransitionCreationOptions {
+                    action_fee_agreement: Some(agreement.into()),
+                    ..Default::default()
+                })
+            );
+        }
     }
 }

@@ -24,6 +24,7 @@ use dpp::state_transition::identity_credit_transfer_transition::v0::IdentityCred
 use dpp::state_transition::StateTransition;
 use dpp::version::PlatformVersion;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
+use rs_sdk_ffi::DashSDKDocumentActionFeeAgreement;
 
 /// A write of each family hands its host the evidence in the one shape, under its own step.
 #[test]
@@ -282,6 +283,7 @@ fn should_refuse_the_same_inputs_in_both_forms_of_each_document_token_and_contra
     }];
     let signed = signed_credit_transfer();
     let no_note: *const c_char = ptr::null();
+    let no_agreement: *const DashSDKDocumentActionFeeAgreement = ptr::null();
     let no_action: *const u8 = ptr::null();
     let mut document_id = [0u8; 32];
     let document_id: *mut u8 = document_id.as_mut_ptr();
@@ -305,6 +307,7 @@ fn should_refuse_the_same_inputs_in_both_forms_of_each_document_token_and_contra
                     name,
                     properties,
                     0,
+                    no_agreement,
                     signer,
                     document_id,
                     json,
@@ -318,6 +321,7 @@ fn should_refuse_the_same_inputs_in_both_forms_of_each_document_token_and_contra
                     name,
                     properties,
                     0,
+                    no_agreement,
                     signer,
                     document_id,
                     json,
@@ -336,6 +340,7 @@ fn should_refuse_the_same_inputs_in_both_forms_of_each_document_token_and_contra
                     name,
                     id,
                     properties,
+                    no_agreement,
                     signer,
                     document_id,
                     json,
@@ -349,6 +354,7 @@ fn should_refuse_the_same_inputs_in_both_forms_of_each_document_token_and_contra
                     name,
                     id,
                     properties,
+                    no_agreement,
                     signer,
                     document_id,
                     json,
@@ -359,7 +365,18 @@ fn should_refuse_the_same_inputs_in_both_forms_of_each_document_token_and_contra
         assert_same_refusal(
             "document delete",
             NotFound,
-            || platform_wallet_document_delete(NO_WALLET, id, id, name, id, signer, document_id),
+            || {
+                platform_wallet_document_delete(
+                    NO_WALLET,
+                    id,
+                    id,
+                    name,
+                    id,
+                    no_agreement,
+                    signer,
+                    document_id,
+                )
+            },
             |out| {
                 platform_wallet_document_delete_with_wait_result(
                     NO_WALLET,
@@ -367,6 +384,7 @@ fn should_refuse_the_same_inputs_in_both_forms_of_each_document_token_and_contra
                     id,
                     name,
                     id,
+                    no_agreement,
                     signer,
                     document_id,
                     out,
@@ -384,6 +402,7 @@ fn should_refuse_the_same_inputs_in_both_forms_of_each_document_token_and_contra
                     name,
                     id,
                     properties,
+                    no_agreement,
                     signer,
                     document_id,
                 )
@@ -396,6 +415,7 @@ fn should_refuse_the_same_inputs_in_both_forms_of_each_document_token_and_contra
                     name,
                     id,
                     properties,
+                    no_agreement,
                     signer,
                     document_id,
                     out,
@@ -427,6 +447,7 @@ fn should_refuse_the_same_inputs_in_both_forms_of_each_document_token_and_contra
                     name,
                     id,
                     id,
+                    no_agreement,
                     signer,
                     document_id,
                     json,
@@ -440,6 +461,7 @@ fn should_refuse_the_same_inputs_in_both_forms_of_each_document_token_and_contra
                     name,
                     id,
                     id,
+                    no_agreement,
                     signer,
                     document_id,
                     json,
@@ -458,6 +480,7 @@ fn should_refuse_the_same_inputs_in_both_forms_of_each_document_token_and_contra
                     name,
                     id,
                     10,
+                    no_agreement,
                     signer,
                     document_id,
                     json,
@@ -471,6 +494,7 @@ fn should_refuse_the_same_inputs_in_both_forms_of_each_document_token_and_contra
                     name,
                     id,
                     10,
+                    no_agreement,
                     signer,
                     document_id,
                     json,
@@ -489,6 +513,7 @@ fn should_refuse_the_same_inputs_in_both_forms_of_each_document_token_and_contra
                     name,
                     id,
                     10,
+                    no_agreement,
                     signer,
                     document_id,
                     json,
@@ -502,6 +527,7 @@ fn should_refuse_the_same_inputs_in_both_forms_of_each_document_token_and_contra
                     name,
                     id,
                     10,
+                    no_agreement,
                     signer,
                     document_id,
                     json,

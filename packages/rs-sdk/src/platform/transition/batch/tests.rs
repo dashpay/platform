@@ -15,7 +15,7 @@ use crate::platform::transition::identity_intent::IdentityTransitionIntent;
 use crate::platform::transition::put_settings::PutSettings;
 use crate::platform::transition::transfer::TransferToIdentity;
 use crate::platform::types::epoch::current_epoch_probe_query;
-use crate::platform::Fetch;
+use crate::platform::{DocumentQuery, Fetch};
 use crate::sdk::test::expect_epoch_refresh;
 use crate::{Error, Sdk, SdkBuilder};
 use async_trait::async_trait;
@@ -46,6 +46,8 @@ use dpp::consensus::state::emergency_switch::state_transition_refused_by_emergen
 use dpp::consensus::state::identity::IdentityInsufficientBalanceError;
 use dpp::consensus::ConsensusError;
 use dpp::data_contract::accessors::v0::{DataContractV0Getters, DataContractV0Setters};
+use dpp::data_contract::document_type::action_fees::agreement::v0::DocumentActionFeeAgreementV0;
+use dpp::data_contract::document_type::action_fees::agreement::DocumentActionFeeAgreement;
 use dpp::document::{Document, DocumentV0};
 use dpp::fee::archive_fee::{archive_fee, ArchiveBytes};
 use dpp::group::GroupStateTransitionInfo;
@@ -101,8 +103,9 @@ use platform_version::version::mocks::v8_test::TEST_PLATFORM_V8;
 use rs_dapi_client::transport::{TransportRequest, TransportError};
 use rs_dapi_client::{DapiClientError, ExecutionError, ExecutionResponse, RequestSettings, TenderdashErrorCode};
 use secp256k1::{PublicKey, SecretKey};
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 #[derive(Debug)]
 struct BatchSigner([u8; 32]);
@@ -549,6 +552,118 @@ async fn should_reject_a_group_confirmation_without_an_action_id_before_contract
     assert!(
         matches!(result, Err(BatchError::Sdk(error)) if matches!(*error, Error::InvalidRequest(ref message) if message.contains("batch item 0") && message.contains("action")))
     );
+}
+
+/// Each document item resolves with the action fee agreement its request carries, and with none
+/// when it carries none: nothing is agreed to on the signer's behalf.
+#[tokio::test]
+async fn should_resolve_each_document_item_with_the_action_fee_agreement_it_carries() {
+    let version = PlatformVersion::latest();
+    let contract = load_system_data_contract(SystemDataContract::DPNS, version).unwrap();
+    let document_id = Identifier::new([9; 32]);
+    let stored: Document = DocumentV0 {
+        id: document_id,
+        owner_id: OWNER,
+        revision: Some(1),
+        ..Default::default()
+    }
+    .into();
+    let mut sdk = sdk(0).await;
+    sdk.mock()
+        .expect_fetch(contract.id(), Some(contract.clone()))
+        .await
+        .unwrap();
+    let query = DocumentQuery::new(Arc::new(contract.clone()), "domain")
+        .unwrap()
+        .with_document_id(&document_id);
+    sdk.mock().expect_fetch(query, Some(stored)).await.unwrap();
+
+    let agreed = |owner| {
+        Some(DocumentActionFeeAgreement::from(
+            DocumentActionFeeAgreementV0 {
+                owner,
+                moderators: 7,
+                fee_multiplier: None,
+            },
+        ))
+    };
+    let contract_id = contract.id();
+    let document_type = || "domain".to_string();
+    let requests = |agreements: [Option<DocumentActionFeeAgreement>; 6]| {
+        let [create, replace, delete, transfer, update_price, purchase] = agreements;
+        vec![
+            BatchItemRequest::DocumentCreate {
+                contract_id,
+                document_type: document_type(),
+                properties: BTreeMap::new(),
+                entropy: Some([1; 32]),
+                payment: None,
+                action_fee_agreement: create,
+                contest_fund: Some(5),
+            },
+            BatchItemRequest::DocumentReplace {
+                contract_id,
+                document_type: document_type(),
+                document_id,
+                properties: BTreeMap::new(),
+                payment: None,
+                action_fee_agreement: replace,
+            },
+            BatchItemRequest::DocumentDelete {
+                contract_id,
+                document_type: document_type(),
+                document_id,
+                payment: None,
+                action_fee_agreement: delete,
+            },
+            BatchItemRequest::DocumentTransfer {
+                contract_id,
+                document_type: document_type(),
+                document_id,
+                recipient_id: OTHER,
+                payment: None,
+                action_fee_agreement: transfer,
+            },
+            BatchItemRequest::DocumentUpdatePrice {
+                contract_id,
+                document_type: document_type(),
+                document_id,
+                price: 10,
+                payment: None,
+                action_fee_agreement: update_price,
+            },
+            BatchItemRequest::DocumentPurchase {
+                contract_id,
+                document_type: document_type(),
+                document_id,
+                price: 10,
+                payment: None,
+                action_fee_agreement: purchase,
+            },
+        ]
+    };
+    for agreements in [[1, 2, 3, 4, 5, 6].map(agreed), [None; 6]] {
+        let batch = ResolvedBatch::resolve(&sdk, OWNER, requests(agreements))
+            .await
+            .unwrap();
+        let carried: Vec<_> = batch
+            .batch_items()
+            .unwrap()
+            .into_iter()
+            .map(|item| match item {
+                BatchItem::Document { options, .. } => options,
+                other => panic!("not a document item: {other:?}"),
+            })
+            .collect();
+        assert_eq!(carried[0].contest_fund, Some(5));
+        assert_eq!(
+            carried
+                .iter()
+                .map(|options| options.action_fee_agreement)
+                .collect::<Vec<_>>(),
+            agreements
+        );
+    }
 }
 
 fn assert_execution_not_proved(error: &Error, combined: bool) -> &str {

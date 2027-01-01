@@ -26,18 +26,34 @@ func signerCanSign(_ signer: OpaquePointer, _ key: IdentityPublicKey) -> Bool {
     }
 }
 
-/// Calls `body` with state transition creation options naming `signerIdentityId`, the
-/// identity whose key signs, as the identity the transition is signed as: the document's
-/// owner, or an identity the document type's permissions grant the action on a document it
-/// does not own. The options point at the identifier only while `body` runs.
-private func withSignerCreationOptions<T>(
-    signerIdentityId: Identifier,
-    _ body: (UnsafePointer<DashSDKStateTransitionCreationOptions>) -> T
+/// Calls `body` with the creation options of a document write, or with null when it states
+/// none of them.
+///
+/// `signerIdentityId` is the identity whose key signs: the document's owner, or an identity the
+/// document type's permissions grant the action on a document it does not own. `contestFund` is
+/// the most a contested create pays into the contest it joins, and `actionFeeAgreement` what
+/// the signer agrees to pay in action fees. The options and what they point at are only valid
+/// while `body` runs.
+func withDocumentCreationOptions<T>(
+    signerIdentityId: Identifier? = nil,
+    contestFund: UInt64? = nil,
+    actionFeeAgreement: DocumentActionFeeAgreement?,
+    _ body: (UnsafePointer<DashSDKStateTransitionCreationOptions>?) -> T
 ) -> T {
-    var options = DashSDKStateTransitionCreationOptions()
-    return signerIdentityId.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> T in
-        options.signer_identity_id = raw.bindMemory(to: UInt8.self).baseAddress
-        return withUnsafePointer(to: &options) { body($0) }
+    guard signerIdentityId != nil || contestFund != nil || actionFeeAgreement != nil else {
+        return body(nil)
+    }
+    return actionFeeAgreement.withFFIPointer { agreement -> T in
+        var options = DashSDKStateTransitionCreationOptions()
+        options.contest_fund = contestFund ?? 0
+        options.action_fee_agreement = agreement
+        guard let signerIdentityId else {
+            return withUnsafePointer(to: &options) { body($0) }
+        }
+        return signerIdentityId.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> T in
+            options.signer_identity_id = raw.bindMemory(to: UInt8.self).baseAddress
+            return withUnsafePointer(to: &options) { body($0) }
+        }
     }
 }
 
@@ -509,6 +525,12 @@ extension SDK {
     /// `minimumSecurityLevel` is the document type's signature security level:
     /// Platform refuses a key below it. `nil` takes an authentication key of any
     /// level but MASTER, which signs no document.
+    ///
+    /// `actionFeeAgreement` is what the owner agrees to pay in action fees,
+    /// from `documentActionFeeQuote(serializedContract:documentType:action:feeMultiplier:)`
+    /// over the contract the user was shown. `nil` agrees to nothing, and
+    /// Platform then refuses the write where the document type charges for it
+    /// (see ``DocumentActionFeeAgreement``).
     public func documentCreate(
         contractId: String,
         documentType: String,
@@ -516,17 +538,18 @@ extension SDK {
         properties: [String: Any],
         signer: OpaquePointer,
         maxContestFund: UInt64? = nil,
-        minimumSecurityLevel: SecurityLevel? = nil
+        minimumSecurityLevel: SecurityLevel? = nil,
+        actionFeeAgreement: DocumentActionFeeAgreement? = nil
     ) async throws -> [String: Any] {
         try await documentCreate(
             contractId: contractId, documentType: documentType, ownerIdentity: ownerIdentity,
             properties: properties, signer: signer, maxContestFund: maxContestFund,
             minimumSecurityLevel: minimumSecurityLevel,
-            waitEvidence: .discard
+            actionFeeAgreement: actionFeeAgreement, waitEvidence: .discard
         ).value
     }
 
-    /// ``documentCreate(contractId:documentType:ownerIdentity:properties:signer:maxContestFund:minimumSecurityLevel:)``
+    /// ``documentCreate(contractId:documentType:ownerIdentity:properties:signer:maxContestFund:minimumSecurityLevel:actionFeeAgreement:)``
     /// with the evidence of its wait: what Rust verified beside the created document.
     ///
     /// - Returns: The plain method's value and, beside it, the evidence of
@@ -541,13 +564,14 @@ extension SDK {
         properties: [String: Any],
         signer: OpaquePointer,
         maxContestFund: UInt64? = nil,
-        minimumSecurityLevel: SecurityLevel? = nil
+        minimumSecurityLevel: SecurityLevel? = nil,
+        actionFeeAgreement: DocumentActionFeeAgreement? = nil
     ) async throws -> TypedWaitResult<[String: Any]> {
         let (value, evidence) = try await documentCreate(
             contractId: contractId, documentType: documentType, ownerIdentity: ownerIdentity,
             properties: properties, signer: signer, maxContestFund: maxContestFund,
             minimumSecurityLevel: minimumSecurityLevel,
-            waitEvidence: .keep)
+            actionFeeAgreement: actionFeeAgreement, waitEvidence: .keep)
         return TypedWaitResult(value: value, evidence: evidence)
     }
 
@@ -559,6 +583,7 @@ extension SDK {
         signer: OpaquePointer,
         maxContestFund: UInt64?,
         minimumSecurityLevel: SecurityLevel?,
+        actionFeeAgreement: DocumentActionFeeAgreement?,
         waitEvidence: WaitEvidenceRequest<Evidence>
     ) async throws -> (value: [String: Any], evidence: Evidence) {
         let signerBox = SendableOpaque(signer)
@@ -674,10 +699,6 @@ extension SDK {
                 // 4. Create put settings (null for defaults)
                 let putSettings: UnsafePointer<DashSDKPutSettings>? = nil
                 let tokenPaymentInfo: UnsafePointer<DashSDKTokenPaymentInfo>? = nil
-                // Creation options only carry a stated `maxContestFund`; without
-                // one they stay null and rs-sdk states the current fund to join.
-                var stateTransitionOptions = DashSDKStateTransitionCreationOptions()
-                stateTransitionOptions.contest_fund = maxContestFund ?? 0
 
                 // Use the entropy from document creation (already generated)
 
@@ -689,7 +710,10 @@ extension SDK {
                 var waitEvidenceJSON: UnsafeMutablePointer<CChar>?
                 defer { dash_sdk_string_free(waitEvidenceJSON) }
                 let putResult = waitEvidence.passing(&waitEvidenceJSON) { waitResultOut in
-                    withUnsafePointer(to: &stateTransitionOptions) { optionsPtr in
+                    // Without a stated `maxContestFund` rs-sdk states the current fund to join.
+                    withDocumentCreationOptions(
+                        contestFund: maxContestFund, actionFeeAgreement: actionFeeAgreement
+                    ) { optionsPtr in
                         withUnsafePointer(to: &mutableEntropy) { entropyPtr in
                             contractId.withCString { contractIdCStr in
                                 documentType.withCString { docTypeCStr in
@@ -703,7 +727,7 @@ extension SDK {
                                         signerBox.p,
                                         tokenPaymentInfo,
                                         putSettings,
-                                        maxContestFund == nil ? nil : optionsPtr,
+                                        optionsPtr,
                                         waitResultOut
                                     )
                                 }
@@ -762,6 +786,9 @@ extension SDK {
     /// `minimumSecurityLevel` is the document type's signature security level:
     /// Platform refuses a key below it. `nil` takes an authentication key of any
     /// level but MASTER, which signs no document.
+    ///
+    /// `actionFeeAgreement` is what the signing identity agrees to pay for
+    /// the replace, as `documentCreate` takes it.
     public func documentReplace(
         contractId: String,
         documentType: String,
@@ -769,17 +796,18 @@ extension SDK {
         ownerIdentity: DPPIdentity,
         properties: [String: Any],
         signer: OpaquePointer,
-        minimumSecurityLevel: SecurityLevel? = nil
+        minimumSecurityLevel: SecurityLevel? = nil,
+        actionFeeAgreement: DocumentActionFeeAgreement? = nil
     ) async throws -> [String: Any] {
         try await documentReplace(
             contractId: contractId, documentType: documentType, documentId: documentId,
             ownerIdentity: ownerIdentity, properties: properties, signer: signer,
             minimumSecurityLevel: minimumSecurityLevel,
-            waitEvidence: .discard
+            actionFeeAgreement: actionFeeAgreement, waitEvidence: .discard
         ).value
     }
 
-    /// ``documentReplace(contractId:documentType:documentId:ownerIdentity:properties:signer:minimumSecurityLevel:)``
+    /// ``documentReplace(contractId:documentType:documentId:ownerIdentity:properties:signer:minimumSecurityLevel:actionFeeAgreement:)``
     /// with the evidence of its wait: what Rust verified beside the replaced document.
     ///
     /// - Returns: The plain method's value and, beside it, the evidence of
@@ -794,13 +822,14 @@ extension SDK {
         ownerIdentity: DPPIdentity,
         properties: [String: Any],
         signer: OpaquePointer,
-        minimumSecurityLevel: SecurityLevel? = nil
+        minimumSecurityLevel: SecurityLevel? = nil,
+        actionFeeAgreement: DocumentActionFeeAgreement? = nil
     ) async throws -> TypedWaitResult<[String: Any]> {
         let (value, evidence) = try await documentReplace(
             contractId: contractId, documentType: documentType, documentId: documentId,
             ownerIdentity: ownerIdentity, properties: properties, signer: signer,
             minimumSecurityLevel: minimumSecurityLevel,
-            waitEvidence: .keep)
+            actionFeeAgreement: actionFeeAgreement, waitEvidence: .keep)
         return TypedWaitResult(value: value, evidence: evidence)
     }
 
@@ -812,6 +841,7 @@ extension SDK {
         properties: [String: Any],
         signer: OpaquePointer,
         minimumSecurityLevel: SecurityLevel?,
+        actionFeeAgreement: DocumentActionFeeAgreement?,
         waitEvidence: WaitEvidenceRequest<Evidence>
     ) async throws -> (value: [String: Any], evidence: Evidence) {
         let signerBox = SendableOpaque(signer)
@@ -960,7 +990,9 @@ extension SDK {
                 var waitEvidenceJSON: UnsafeMutablePointer<CChar>?
                 defer { dash_sdk_string_free(waitEvidenceJSON) }
                 let replaceResult = waitEvidence.passing(&waitEvidenceJSON) { waitResultOut in
-                    withSignerCreationOptions(signerIdentityId: signerIdentityId) { optionsPtr in
+                    withDocumentCreationOptions(
+                        signerIdentityId: signerIdentityId, actionFeeAgreement: actionFeeAgreement
+                    ) { optionsPtr in
                         contractId.withCString { contractIdCStr in
                             documentType.withCString { docTypeCStr in
                                 dash_sdk_document_replace_on_platform_and_wait_with_wait_result(
@@ -1015,19 +1047,24 @@ extension SDK {
     /// `ownerIdentity` is the identity that signs: the document's owner, or an identity the
     /// document type's permissions grant the delete (protocol version 16). A delete names the
     /// document by its id alone, so the batch is signed as this identity whoever owns it.
+    ///
+    /// `actionFeeAgreement` is what the signing identity agrees to pay for
+    /// the delete, as `documentCreate` takes it.
     public func documentDelete(
         contractId: String,
         documentType: String,
         documentId: String,
         ownerIdentity: DPPIdentity,
-        signer: OpaquePointer
+        signer: OpaquePointer,
+        actionFeeAgreement: DocumentActionFeeAgreement? = nil
     ) async throws {
         try await documentDelete(
             contractId: contractId, documentType: documentType, documentId: documentId,
-            ownerIdentity: ownerIdentity, signer: signer, waitEvidence: .discard)
+            ownerIdentity: ownerIdentity, signer: signer,
+            actionFeeAgreement: actionFeeAgreement, waitEvidence: .discard)
     }
 
-    /// ``documentDelete(contractId:documentType:documentId:ownerIdentity:signer:)``
+    /// ``documentDelete(contractId:documentType:documentId:ownerIdentity:signer:actionFeeAgreement:)``
     /// with the evidence of its wait: what Rust verified about the deletion.
     ///
     /// - Returns: The evidence of its wait (`.success`), or the reason there
@@ -1039,11 +1076,13 @@ extension SDK {
         documentType: String,
         documentId: String,
         ownerIdentity: DPPIdentity,
-        signer: OpaquePointer
+        signer: OpaquePointer,
+        actionFeeAgreement: DocumentActionFeeAgreement? = nil
     ) async throws -> Result<WaitEvidence, WaitEvidenceError> {
         try await documentDelete(
             contractId: contractId, documentType: documentType, documentId: documentId,
-            ownerIdentity: ownerIdentity, signer: signer, waitEvidence: .keep)
+            ownerIdentity: ownerIdentity, signer: signer,
+            actionFeeAgreement: actionFeeAgreement, waitEvidence: .keep)
     }
 
     private func documentDelete<Evidence>(
@@ -1052,6 +1091,7 @@ extension SDK {
         documentId: String,
         ownerIdentity: DPPIdentity,
         signer: OpaquePointer,
+        actionFeeAgreement: DocumentActionFeeAgreement?,
         waitEvidence: WaitEvidenceRequest<Evidence>
     ) async throws -> Evidence {
         let signerBox = SendableOpaque(signer)
@@ -1103,19 +1143,21 @@ extension SDK {
                     print("🗑️ [DOCUMENT DELETE] Owner ID: \(ownerIdentity.id.toBase58String())")
 
                     let result = waitEvidence.passing(&waitEvidenceJSON) { waitResultOut in
-                        dash_sdk_document_delete_and_wait_with_wait_result(
-                            handle,
-                            documentIdCString,
-                            ownerIdCString,
-                            contractIdCString,
-                            documentTypeCString,
-                            keyHandle,
-                            signerBox.p,
-                            nil,  // token_payment_info
-                            nil,  // put_settings
-                            nil,  // state_transition_creation_options
-                            waitResultOut
-                        )
+                        withDocumentCreationOptions(actionFeeAgreement: actionFeeAgreement) { optionsPtr in
+                            dash_sdk_document_delete_and_wait_with_wait_result(
+                                handle,
+                                documentIdCString,
+                                ownerIdCString,
+                                contractIdCString,
+                                documentTypeCString,
+                                keyHandle,
+                                signerBox.p,
+                                nil,  // token_payment_info
+                                nil,  // put_settings
+                                optionsPtr,
+                                waitResultOut
+                            )
+                        }
                     }
 
                     let networkTime = Date().timeIntervalSince(networkStartTime)
@@ -1155,22 +1197,26 @@ extension SDK {
     /// matched the text "already in chain" or "AlreadyExists" in the error and returned
     /// `["success": true, "message": "Document transfer already processed", ...]`; it now
     /// throws that error.
+    ///
+    /// `actionFeeAgreement` is what the signing identity agrees to pay for
+    /// the transfer, as `documentCreate` takes it.
     public func documentTransfer(
         contractId: String,
         documentType: String,
         documentId: String,
         fromIdentity: DPPIdentity,
         toIdentityId: String,
-        signer: OpaquePointer
+        signer: OpaquePointer,
+        actionFeeAgreement: DocumentActionFeeAgreement? = nil
     ) async throws -> [String: Any] {
         try await documentTransfer(
             contractId: contractId, documentType: documentType, documentId: documentId,
             fromIdentity: fromIdentity, toIdentityId: toIdentityId, signer: signer,
-            waitEvidence: .discard
+            actionFeeAgreement: actionFeeAgreement, waitEvidence: .discard
         ).value
     }
 
-    /// ``documentTransfer(contractId:documentType:documentId:fromIdentity:toIdentityId:signer:)``
+    /// ``documentTransfer(contractId:documentType:documentId:fromIdentity:toIdentityId:signer:actionFeeAgreement:)``
     /// with the evidence of its wait: what Rust verified beside the transferred document.
     /// It succeeds and fails exactly as the plain method does.
     ///
@@ -1185,12 +1231,13 @@ extension SDK {
         documentId: String,
         fromIdentity: DPPIdentity,
         toIdentityId: String,
-        signer: OpaquePointer
+        signer: OpaquePointer,
+        actionFeeAgreement: DocumentActionFeeAgreement? = nil
     ) async throws -> TypedWaitResult<[String: Any]> {
         let (value, evidence) = try await documentTransfer(
             contractId: contractId, documentType: documentType, documentId: documentId,
             fromIdentity: fromIdentity, toIdentityId: toIdentityId, signer: signer,
-            waitEvidence: .keep)
+            actionFeeAgreement: actionFeeAgreement, waitEvidence: .keep)
         return TypedWaitResult(value: value, evidence: evidence)
     }
 
@@ -1201,6 +1248,7 @@ extension SDK {
         fromIdentity: DPPIdentity,
         toIdentityId: String,
         signer: OpaquePointer,
+        actionFeeAgreement: DocumentActionFeeAgreement?,
         waitEvidence: WaitEvidenceRequest<Evidence>
     ) async throws -> (value: [String: Any], evidence: Evidence) {
         let signerBox = SendableOpaque(signer)
@@ -1317,7 +1365,9 @@ extension SDK {
                 var waitEvidenceJSON: UnsafeMutablePointer<CChar>?
                 defer { dash_sdk_string_free(waitEvidenceJSON) }
                 let result = waitEvidence.passing(&waitEvidenceJSON) { waitResultOut in
-                    withSignerCreationOptions(signerIdentityId: signerIdentityId) { optionsPtr in
+                    withDocumentCreationOptions(
+                        signerIdentityId: signerIdentityId, actionFeeAgreement: actionFeeAgreement
+                    ) { optionsPtr in
                         dash_sdk_document_transfer_to_identity_and_wait_with_wait_result(
                             handle,
                             OpaquePointer(documentHandle),
@@ -1372,22 +1422,26 @@ extension SDK {
     /// `ownerIdentity` is the identity that signs: the document's owner, or an identity the
     /// document type's permissions grant the price update (protocol version 16), whose key and
     /// identity contract nonce then sign it.
+    ///
+    /// `actionFeeAgreement` is what the signing identity agrees to pay for
+    /// the price update, as `documentCreate` takes it.
     public func documentUpdatePrice(
         contractId: String,
         documentType: String,
         documentId: String,
         newPrice: UInt64,
         ownerIdentity: DPPIdentity,
-        signer: OpaquePointer
+        signer: OpaquePointer,
+        actionFeeAgreement: DocumentActionFeeAgreement? = nil
     ) async throws -> [String: Any] {
         try await documentUpdatePrice(
             contractId: contractId, documentType: documentType, documentId: documentId,
             newPrice: newPrice, ownerIdentity: ownerIdentity, signer: signer,
-            waitEvidence: .discard
+            actionFeeAgreement: actionFeeAgreement, waitEvidence: .discard
         ).value
     }
 
-    /// ``documentUpdatePrice(contractId:documentType:documentId:newPrice:ownerIdentity:signer:)``
+    /// ``documentUpdatePrice(contractId:documentType:documentId:newPrice:ownerIdentity:signer:actionFeeAgreement:)``
     /// with the evidence of its wait: what Rust verified beside the repriced document.
     ///
     /// - Returns: The plain method's value and, beside it, the evidence of
@@ -1401,12 +1455,13 @@ extension SDK {
         documentId: String,
         newPrice: UInt64,
         ownerIdentity: DPPIdentity,
-        signer: OpaquePointer
+        signer: OpaquePointer,
+        actionFeeAgreement: DocumentActionFeeAgreement? = nil
     ) async throws -> TypedWaitResult<[String: Any]> {
         let (value, evidence) = try await documentUpdatePrice(
             contractId: contractId, documentType: documentType, documentId: documentId,
             newPrice: newPrice, ownerIdentity: ownerIdentity, signer: signer,
-            waitEvidence: .keep)
+            actionFeeAgreement: actionFeeAgreement, waitEvidence: .keep)
         return TypedWaitResult(value: value, evidence: evidence)
     }
 
@@ -1417,6 +1472,7 @@ extension SDK {
         newPrice: UInt64,
         ownerIdentity: DPPIdentity,
         signer: OpaquePointer,
+        actionFeeAgreement: DocumentActionFeeAgreement?,
         waitEvidence: WaitEvidenceRequest<Evidence>
     ) async throws -> (value: [String: Any], evidence: Evidence) {
         let signerBox = SendableOpaque(signer)
@@ -1519,7 +1575,9 @@ extension SDK {
                 var waitEvidenceJSON: UnsafeMutablePointer<CChar>?
                 defer { dash_sdk_string_free(waitEvidenceJSON) }
                 let updateResult = waitEvidence.passing(&waitEvidenceJSON) { waitResultOut in
-                    withSignerCreationOptions(signerIdentityId: signerIdentityId) { optionsPtr in
+                    withDocumentCreationOptions(
+                        signerIdentityId: signerIdentityId, actionFeeAgreement: actionFeeAgreement
+                    ) { optionsPtr in
                         contractId.withCString { contractIdCStr in
                             documentType.withCString { documentTypeCStr in
                                 dash_sdk_document_update_price_of_document_and_wait_with_wait_result(
@@ -1569,22 +1627,26 @@ extension SDK {
     }
 
     /// Purchase a document
+    ///
+    /// `actionFeeAgreement` is what the purchaser agrees to pay for
+    /// the purchase, as `documentCreate` takes it.
     public func documentPurchase(
         contractId: String,
         documentType: String,
         documentId: String,
         purchaserIdentity: DPPIdentity,
         price: UInt64,
-        signer: OpaquePointer
+        signer: OpaquePointer,
+        actionFeeAgreement: DocumentActionFeeAgreement? = nil
     ) async throws -> [String: Any] {
         try await documentPurchase(
             contractId: contractId, documentType: documentType, documentId: documentId,
             purchaserIdentity: purchaserIdentity, price: price, signer: signer,
-            waitEvidence: .discard
+            actionFeeAgreement: actionFeeAgreement, waitEvidence: .discard
         ).value
     }
 
-    /// ``documentPurchase(contractId:documentType:documentId:purchaserIdentity:price:signer:)``
+    /// ``documentPurchase(contractId:documentType:documentId:purchaserIdentity:price:signer:actionFeeAgreement:)``
     /// with the evidence of its wait: what Rust verified beside the purchased document.
     ///
     /// - Returns: The plain method's value and, beside it, the evidence of
@@ -1598,12 +1660,13 @@ extension SDK {
         documentId: String,
         purchaserIdentity: DPPIdentity,
         price: UInt64,
-        signer: OpaquePointer
+        signer: OpaquePointer,
+        actionFeeAgreement: DocumentActionFeeAgreement? = nil
     ) async throws -> TypedWaitResult<[String: Any]> {
         let (value, evidence) = try await documentPurchase(
             contractId: contractId, documentType: documentType, documentId: documentId,
             purchaserIdentity: purchaserIdentity, price: price, signer: signer,
-            waitEvidence: .keep)
+            actionFeeAgreement: actionFeeAgreement, waitEvidence: .keep)
         return TypedWaitResult(value: value, evidence: evidence)
     }
 
@@ -1614,6 +1677,7 @@ extension SDK {
         purchaserIdentity: DPPIdentity,
         price: UInt64,
         signer: OpaquePointer,
+        actionFeeAgreement: DocumentActionFeeAgreement?,
         waitEvidence: WaitEvidenceRequest<Evidence>
     ) async throws -> (value: [String: Any], evidence: Evidence) {
         let signerBox = SendableOpaque(signer)
@@ -1711,20 +1775,22 @@ extension SDK {
                 var waitEvidenceJSON: UnsafeMutablePointer<CChar>?
                 defer { dash_sdk_string_free(waitEvidenceJSON) }
                 let result = waitEvidence.passing(&waitEvidenceJSON) { waitResultOut in
-                    dash_sdk_document_purchase_and_wait_with_wait_result(
-                        handle,
-                        OpaquePointer(documentHandle),
-                        contractIdCString,
-                        documentTypeCString,
-                        price,
-                        purchaserIdCString,
-                        keyHandle,
-                        signerBox.p,
-                        nil,  // token_payment_info - null for now
-                        nil,  // put_settings - null for now
-                        nil,  // state_transition_creation_options - null for now
-                        waitResultOut
-                    )
+                    withDocumentCreationOptions(actionFeeAgreement: actionFeeAgreement) { optionsPtr in
+                        dash_sdk_document_purchase_and_wait_with_wait_result(
+                            handle,
+                            OpaquePointer(documentHandle),
+                            contractIdCString,
+                            documentTypeCString,
+                            price,
+                            purchaserIdCString,
+                            keyHandle,
+                            signerBox.p,
+                            nil,  // token_payment_info - null for now
+                            nil,  // put_settings - null for now
+                            optionsPtr,
+                            waitResultOut
+                        )
+                    }
                 }
 
                 print("📝 [DOCUMENT PURCHASE] Purchase executed in \(Date().timeIntervalSince(purchaseStartTime)) seconds")

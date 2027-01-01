@@ -795,6 +795,7 @@ mod tests {
             base_feature_version: 0,
             contest_fund: 0,
             signer_identity_id: other_identity.as_ptr(),
+            action_fee_agreement: ptr::null(),
         };
 
         let mut messages = Vec::new();

@@ -1104,21 +1104,65 @@ final class BatchMarshallingTests: XCTestCase {
         XCTAssertEqual(resume?[1].objectFields?["payment"]?.objectFields?["gas_fees_paid_by"], "contract_owner")
     }
 
+    func testShouldWriteTheActionFeeAgreementOfEveryDocumentItem() throws {
+        let c = Self.id(3), d = Self.id(9), r = Self.id(4)
+        func items(_ agreement: DocumentActionFeeAgreement?) -> [BatchItem] {
+            [
+                .documentCreate(contractId: c, documentType: "note", properties: [:], actionFeeAgreement: agreement),
+                .documentReplace(contractId: c, documentType: "note", documentId: d, properties: [:],
+                                 actionFeeAgreement: agreement),
+                .documentDelete(contractId: c, documentType: "note", documentId: d, actionFeeAgreement: agreement),
+                .documentTransfer(contractId: c, documentType: "note", documentId: d, recipientId: r,
+                                  actionFeeAgreement: agreement),
+                .documentUpdatePrice(contractId: c, documentType: "note", documentId: d, price: 1,
+                                     actionFeeAgreement: agreement),
+                .documentPurchase(contractId: c, documentType: "note", documentId: d, price: 1,
+                                  actionFeeAgreement: agreement),
+            ]
+        }
+        func written(_ agreement: DocumentActionFeeAgreement?) throws -> [BatchJSONValue?] {
+            let wire = try BatchJSONValue(json: BatchItem.wireJSON(items(agreement)))
+            return try XCTUnwrap(wire.arrayElements).map { $0.objectFields?["action_fee_agreement"] }
+        }
+
+        let multiplier = AgreedFeeMultiplier(knownPermille: 1500, increaseTolerancePercent: 25)
+        let byMultiplier: BatchJSONValue = [
+            "owner": 10, "moderators": 20,
+            "fee_multiplier": ["known_permille": 1500, "increase_tolerance_percent": 25],
+        ]
+        XCTAssertEqual(
+            try written(DocumentActionFeeAgreement(owner: 10, moderators: 20, feeMultiplier: multiplier)),
+            Array(repeating: byMultiplier, count: 6))
+        let fixed: BatchJSONValue = ["owner": 10, "moderators": 0]
+        XCTAssertEqual(
+            try written(DocumentActionFeeAgreement(owner: 10, moderators: 0, feeMultiplier: nil)),
+            Array(repeating: fixed, count: 6))
+        XCTAssertEqual(try written(nil), Array(repeating: nil, count: 6))
+    }
+
     /// Rust's own parser reads every kind Swift writes: the wallet call reads
     /// the list before it looks up the wallet, so a wallet handle that does
     /// not exist answers "not found" for a list Rust accepts and "invalid
     /// batch items" for one it refuses.
     func testShouldWriteItemsRustsParserAccepts() async throws {
         let c = Self.id(3), d = Self.id(9), r = Self.id(4)
+        let fixedFee = DocumentActionFeeAgreement(owner: 10, moderators: 0, feeMultiplier: nil)
+        let scaledFee = DocumentActionFeeAgreement(
+            owner: 10, moderators: 20,
+            feeMultiplier: AgreedFeeMultiplier(knownPermille: 1500, increaseTolerancePercent: 25))
         let every: [BatchItem] = [
             .documentCreate(contractId: c, documentType: "note", properties: ["message": "hi"], entropy: Self.id(7),
                             payment: BatchItem.TokenPaymentInfo(tokenContractPosition: 1, maximumTokenCost: 5),
-                            contestFund: 1),
-            .documentReplace(contractId: c, documentType: "note", documentId: d, properties: ["message": "x"]),
-            .documentDelete(contractId: c, documentType: "note", documentId: d),
-            .documentTransfer(contractId: c, documentType: "note", documentId: d, recipientId: r),
-            .documentUpdatePrice(contractId: c, documentType: "note", documentId: d, price: 1),
-            .documentPurchase(contractId: c, documentType: "note", documentId: d, price: 1),
+                            contestFund: 1, actionFeeAgreement: scaledFee),
+            .documentReplace(contractId: c, documentType: "note", documentId: d, properties: ["message": "x"],
+                             actionFeeAgreement: fixedFee),
+            .documentDelete(contractId: c, documentType: "note", documentId: d, actionFeeAgreement: scaledFee),
+            .documentTransfer(contractId: c, documentType: "note", documentId: d, recipientId: r,
+                              actionFeeAgreement: fixedFee),
+            .documentUpdatePrice(contractId: c, documentType: "note", documentId: d, price: 1,
+                                 actionFeeAgreement: scaledFee),
+            .documentPurchase(contractId: c, documentType: "note", documentId: d, price: 1,
+                              actionFeeAgreement: fixedFee),
             .tokenMint(contractId: c, tokenPosition: 0, amount: 1, recipientId: r, group: .propose(position: 0)),
             .tokenBurn(contractId: c, tokenPosition: 0, amount: 1, group: .confirm(position: 0, actionId: Self.id(8))),
             .tokenTransfer(contractId: c, tokenPosition: 0, amount: 1, recipientId: r, publicNote: "n"),
