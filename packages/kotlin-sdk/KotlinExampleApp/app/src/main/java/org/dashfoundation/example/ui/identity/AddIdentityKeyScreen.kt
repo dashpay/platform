@@ -28,6 +28,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.dashfoundation.dashsdk.identity.ContractBounds
 import org.dashfoundation.dashsdk.identity.KeyPurpose
@@ -45,7 +46,10 @@ import org.dashfoundation.example.ui.components.SubmitButton
 import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
 import org.dashfoundation.example.ui.contracts.ParsedContract
 import org.dashfoundation.example.ui.credits.rememberManagedWalletFor
+import org.dashfoundation.example.util.errorMessageWithCode
 import org.dashfoundation.example.util.hexToBytes
+import org.dashfoundation.example.util.mayHaveGoneThroughMessage
+import org.dashfoundation.example.util.paymentMayHaveGoneThrough
 
 /**
  * Form for adding a new public key to an existing identity — port of
@@ -53,7 +57,8 @@ import org.dashfoundation.example.util.hexToBytes
  * combinations Drive accepts:
  *
  * - Authentication → Critical / High / Medium, no contract bounds
- * - Encryption / Decryption → Medium (locked), contract bounds required
+ * - Encryption / Decryption → Medium (locked), contract bounds required, a
+ *   secp256k1 key or a key exchange (ML-KEM) key
  * - Transfer → Critical (locked), no bounds
  *
  * Master / System / Voting / Owner aren't pickable — the first three are
@@ -65,6 +70,11 @@ import org.dashfoundation.example.util.hexToBytes
  * `platform_wallet_update_identity_with_signer` call Swift makes. The
  * derive step runs `PlatformWalletManager.deriveIdentityKeyPair` with the
  * picked key type.
+ *
+ * The pickers offer the types the wallet derives ([SIGNING_KEY_TYPES],
+ * [ENCRYPTION_KEY_TYPES]), not a list of what the network takes: the types
+ * added at protocol version 16 are refused below it, and which level takes a
+ * type is Rust's and Platform's rule, whose refusal is shown.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -90,19 +100,22 @@ fun AddIdentityKeyScreen(identityIdHex: String, navController: NavHostController
     val wallet = rememberManagedWalletFor(identity?.walletId)
 
     var keyType by remember { mutableStateOf(KeyType.ECDSA_SECP256K1) }
+    var encryptionKeyType by remember { mutableStateOf(KeyType.ECDSA_SECP256K1) }
     var purpose by remember { mutableStateOf(KeyPurpose.AUTHENTICATION) }
     var authSecurityLevel by remember { mutableStateOf(SecurityLevel.HIGH) }
     var boundEntry by remember { mutableStateOf<BoundsPickerEntry?>(null) }
     var boundDocumentTypeName by remember { mutableStateOf("") }
     var isSubmitting by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    // Set after an update that may have been sent: the key may be on the identity.
+    var isHeld by remember { mutableStateOf(false) }
 
     // Locked combinations (← AddIdentityKeyView.effectiveKeyType /
-    // effectiveSecurityLevel): ENCRYPTION/DECRYPTION do ECDH so the key
-    // type is pinned to secp256k1 and DPP pins their level to MEDIUM;
-    // TRANSFER is protocol-locked to CRITICAL.
+    // effectiveSecurityLevel): a key to encrypt to is a secp256k1 key (ECDH)
+    // or an ML-KEM one, and DPP pins its level to MEDIUM; TRANSFER is
+    // protocol-locked to CRITICAL.
     val boundsRequired = purpose == KeyPurpose.ENCRYPTION || purpose == KeyPurpose.DECRYPTION
-    val effectiveKeyType = if (boundsRequired) KeyType.ECDSA_SECP256K1 else keyType
+    val effectiveKeyType = if (boundsRequired) encryptionKeyType else keyType
     val effectiveSecurityLevel = when (purpose) {
         KeyPurpose.TRANSFER -> SecurityLevel.CRITICAL
         KeyPurpose.ENCRYPTION, KeyPurpose.DECRYPTION -> SecurityLevel.MEDIUM
@@ -131,7 +144,7 @@ fun AddIdentityKeyScreen(identityIdHex: String, navController: NavHostController
     val contractBoundsMissing = boundsRequired &&
         (boundEntry == null || (documentTypeRequired && boundDocumentTypeName.isBlank()))
 
-    val canSubmit = !isSubmitting && wallet != null && manager != null &&
+    val canSubmit = !isSubmitting && !isHeld && wallet != null && manager != null &&
         effectiveKeyType != KeyType.BLS12_381 && !contractBoundsMissing
 
     Scaffold(
@@ -156,18 +169,21 @@ fun AddIdentityKeyScreen(identityIdHex: String, navController: NavHostController
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             FormSection(title = "New Key") {
-                if (boundsRequired) {
-                    LabeledContent("Key Type", "ECDSA secp256k1")
-                } else {
-                    AccessiblePicker(
-                        label = "Key Type",
-                        options = listOf(
-                            KeyType.ECDSA_SECP256K1, KeyType.ECDSA_HASH160, KeyType.BLS12_381,
-                        ),
-                        selected = keyType,
-                        optionLabel = { it.displayName() },
-                        testTag = "addIdentityKey.keyTypePicker",
-                        onSelected = { keyType = it },
+                AccessiblePicker(
+                    label = "Key Type",
+                    options = if (boundsRequired) ENCRYPTION_KEY_TYPES else SIGNING_KEY_TYPES,
+                    selected = effectiveKeyType,
+                    optionLabel = { it.displayName() },
+                    testTag = "addIdentityKey.keyTypePicker",
+                    optionTestTag = { "addIdentityKey.keyType.${it.name}" },
+                    onSelected = { if (boundsRequired) encryptionKeyType = it else keyType = it },
+                )
+                if (effectiveKeyType.ffiValue >= KeyType.ML_DSA_65.ffiValue) {
+                    Text(
+                        "A key type added at protocol version 16: a network below it refuses the key.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.testTag("addIdentityKey.newTypeNote"),
                     )
                 }
                 AccessiblePicker(
@@ -352,8 +368,15 @@ fun AddIdentityKeyScreen(identityIdHex: String, navController: NavHostController
                             signerHandle = mgr.signerHandle,
                         )
                         navController.popBackStack()
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
-                        error = e.message ?: "Add key failed"
+                        if (paymentMayHaveGoneThrough(e)) {
+                            isHeld = true
+                            error = mayHaveGoneThroughMessage(e)
+                        } else {
+                            error = errorMessageWithCode(e) ?: "Add key failed"
+                        }
                     } finally {
                         isSubmitting = false
                     }
@@ -364,6 +387,18 @@ fun AddIdentityKeyScreen(identityIdHex: String, navController: NavHostController
 
     ErrorAlertDialog(message = error, onDismiss = { error = null })
 }
+
+/** The types of key that sign which the form offers, as the wallet derives them; BLS is shown as not derivable. */
+internal val SIGNING_KEY_TYPES = listOf(
+    KeyType.ECDSA_SECP256K1, KeyType.ECDSA_HASH160, KeyType.ECDSA_P384, KeyType.ML_DSA_65_ECDSA_P384,
+    KeyType.ML_DSA_65_ECDSA_P384_HASH256, KeyType.ML_DSA_65, KeyType.ML_DSA_65_HASH256, KeyType.ML_DSA_44,
+    KeyType.SLH_DSA_SHA2_128S, KeyType.BLS12_381,
+)
+
+/** The types of key to encrypt to which the form offers, as the wallet derives them. */
+internal val ENCRYPTION_KEY_TYPES = listOf(
+    KeyType.ECDSA_SECP256K1, KeyType.ML_KEM_768, KeyType.ML_KEM_1024, KeyType.ML_KEM_768_ECDH_P384,
+)
 
 /**
  * Unified row shape for the bounds picker — covers the static system
