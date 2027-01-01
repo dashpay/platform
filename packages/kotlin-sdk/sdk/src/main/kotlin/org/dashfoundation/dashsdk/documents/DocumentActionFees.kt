@@ -5,7 +5,8 @@ import org.dashfoundation.dashsdk.batch.BatchJson
 
 /**
  * What the signer of a document write agrees to pay in action fees (a document type's
- * `actionFees`, protocol version 14). Port of Swift's `DocumentActionFeeAgreement`.
+ * `actionFees`, protocol version 14). Port of Swift's `DocumentActionFeeAgreement`
+ * (`Core/Utils/DocumentActionFees.swift`, as the other types of this file).
  *
  * Platform reads the contract when the write executes, not when it was signed, so a write its
  * document type charges for names the fee its signer saw. Without an agreement Platform refuses
