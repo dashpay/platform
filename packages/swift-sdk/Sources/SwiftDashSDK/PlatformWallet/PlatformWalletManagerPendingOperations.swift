@@ -125,6 +125,36 @@ public enum PendingOperationStoreStatus: Sendable, Equatable {
     case modelContainer
 }
 
+extension PendingOperationKind {
+    /// The number the wallet keeps the kind under: a host that names only some
+    /// of the kinds shows the others by it.
+    public var tag: UInt16 {
+        let named: PendingOperationKindFFI
+        switch self {
+        case .identityTopUpFromAddresses:
+            named = PENDING_OPERATION_KIND_FFI_IDENTITY_TOP_UP_FROM_ADDRESSES
+        case .identityCreditWithdrawal:
+            named = PENDING_OPERATION_KIND_FFI_IDENTITY_CREDIT_WITHDRAWAL
+        case .identityCreditTransfer:
+            named = PENDING_OPERATION_KIND_FFI_IDENTITY_CREDIT_TRANSFER
+        case .identityCreditTransferToAddresses:
+            named = PENDING_OPERATION_KIND_FFI_IDENTITY_CREDIT_TRANSFER_TO_ADDRESSES
+        case .platformAddressTransfer:
+            named = PENDING_OPERATION_KIND_FFI_ADDRESS_FUNDS_TRANSFER
+        case .platformAddressWithdrawal:
+            named = PENDING_OPERATION_KIND_FFI_ADDRESS_CREDIT_WITHDRAWAL
+        case .shieldFromAddresses:
+            named = PENDING_OPERATION_KIND_FFI_SHIELD_FROM_ADDRESSES
+        case .shieldFromIdentity:
+            named = PENDING_OPERATION_KIND_FFI_SHIELD_FROM_IDENTITY
+        case .unknown(let tag):
+            return tag
+        }
+        // A kind with a C value of its own has its tag as that value.
+        return UInt16(named.rawValue)
+    }
+}
+
 extension PendingOperation {
     /// Copies a native row into Swift values. Returns `nil` for a kind or a
     /// status this build of the Swift layer has no case for.

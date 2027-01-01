@@ -124,6 +124,22 @@ final class PendingOperationsTests: XCTestCase {
         XCTAssertEqual(try status(PENDING_OPERATION_STATUS_FFI_UNREADABLE), .unreadable)
     }
 
+    func testShouldGiveTheTagOfEveryKindItHasACaseFor() throws {
+        let tags: [(PendingOperationKindFFI, UInt16)] = [
+            (PENDING_OPERATION_KIND_FFI_IDENTITY_TOP_UP_FROM_ADDRESSES, 1),
+            (PENDING_OPERATION_KIND_FFI_IDENTITY_CREDIT_WITHDRAWAL, 2),
+            (PENDING_OPERATION_KIND_FFI_IDENTITY_CREDIT_TRANSFER, 16),
+            (PENDING_OPERATION_KIND_FFI_IDENTITY_CREDIT_TRANSFER_TO_ADDRESSES, 17),
+            (PENDING_OPERATION_KIND_FFI_ADDRESS_FUNDS_TRANSFER, 19),
+            (PENDING_OPERATION_KIND_FFI_ADDRESS_CREDIT_WITHDRAWAL, 20),
+            (PENDING_OPERATION_KIND_FFI_SHIELD_FROM_ADDRESSES, 21),
+            (PENDING_OPERATION_KIND_FFI_SHIELD_FROM_IDENTITY, 23),
+        ]
+        for (kind, tag) in tags {
+            XCTAssertEqual(try XCTUnwrap(PendingOperation.decode(row(kind: kind))).kind.tag, tag)
+        }
+    }
+
     func testShouldCarryTheTagOfAKindThisBuildDoesNotKnow() throws {
         var ffi = row(
             kind: PENDING_OPERATION_KIND_FFI_UNKNOWN,
@@ -136,6 +152,7 @@ final class PendingOperationsTests: XCTestCase {
         let operation = try XCTUnwrap(PendingOperation.decode(ffi))
 
         XCTAssertEqual(operation.kind, .unknown(tag: 900))
+        XCTAssertEqual(operation.kind.tag, 900)
         XCTAssertNil(operation.lastAttemptAt)
         XCTAssertEqual(operation.closedAt, Date(timeIntervalSince1970: 500))
     }

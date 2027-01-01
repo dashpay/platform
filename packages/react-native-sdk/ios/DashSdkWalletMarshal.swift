@@ -421,8 +421,10 @@ enum DashSdkWalletMarshal {
             return ["kind": "shieldFromAddresses"]
         case .shieldFromIdentity(let identityId):
             return ["kind": "shieldFromIdentity", "identityId": DashSdkMarshal.hex(identityId)]
-        case .unknown(let tag):
-            return ["kind": "unknown", "tag": NSNumber(value: tag)]
+        // A kind the Swift SDK does not know, and one it has a case for that `PendingOperationKind`
+        // of `src/types.ts` does not name yet.
+        default:
+            return ["kind": "unknown", "tag": NSNumber(value: kind.tag)]
         }
     }
 
