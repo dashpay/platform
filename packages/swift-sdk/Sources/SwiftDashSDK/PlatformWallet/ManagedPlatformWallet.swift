@@ -5738,6 +5738,8 @@ extension ManagedPlatformWallet {
     /// `PlatformWalletError.pendingOperationInProgress` and nothing is
     /// signed. `.earlierOperationExecuted` means an earlier transfer of this
     /// sender turned out to have executed; calling again transfers again.
+    /// `.earlierOperationUnattributed` means that nothing shows whether it
+    /// did: the user checks the balance before calling again.
     /// After an error whose `payment` class is `.maybeSent`, a node's own
     /// refusal included, do not transfer again until the operation is
     /// resolved or the user gives up on it.
@@ -5830,6 +5832,8 @@ extension ManagedPlatformWallet {
     /// they are, throws `PlatformWalletError.pendingOperationInProgress` and
     /// nothing is signed. `.earlierOperationExecuted` means an earlier one
     /// turned out to have executed; calling again transfers again.
+    /// `.earlierOperationUnattributed` means that nothing shows whether it
+    /// did: the user checks the balance before calling again.
     /// After an error whose `payment` class is `.maybeSent`, a node's own
     /// refusal included, do not transfer again until the operation is
     /// resolved or the user gives up on it.
@@ -6039,7 +6043,9 @@ extension ManagedPlatformWallet {
     /// is not known, a second withdrawal of the same identity throws
     /// `PlatformWalletError.pendingOperationInProgress` and nothing is
     /// signed. `.earlierOperationExecuted` means an earlier withdrawal
-    /// turned out to have executed; calling again withdraws again. An error
+    /// turned out to have executed; calling again withdraws again.
+    /// `.earlierOperationUnattributed` means that nothing shows whether it
+    /// did: the user checks the balance before calling again. An error
     /// whose `payment` class is `.maybeSent`, a node's own refusal
     /// included, usually leaves the operation open: do not withdraw again
     /// until it is resolved or the user gives up on it. The class does not
@@ -8581,7 +8587,8 @@ extension ManagedPlatformWallet {
     /// proved, after a restart too. Until then this throws
     /// `PlatformWalletError.pendingOperationInProgress` with nothing built or
     /// signed; `.earlierOperationExecuted` says once that an earlier one, paid by
-    /// another lock, turns out to have registered its identity.
+    /// another lock, turns out to have registered its identity, and
+    /// `.earlierOperationUnattributed` that nothing shows whether it did.
     ///
     /// Returns `(identityId, ManagedIdentity)` for the freshly
     /// registered identity.

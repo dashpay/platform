@@ -79,10 +79,9 @@
 //!   registered on Platform already. That can happen at a slot the wallet
 //!   provisioned: another device with the same seed may have registered at
 //!   it since.
-//! - `ErrorUnknown` (99), classed as not sent and not retryable, with a
-//!   message that says to check: an earlier registration was closed by this
-//!   call with nothing to show whether it executed. The refusal is made
-//!   once.
+//! - `ErrorEarlierOperationUnattributed` (134), with a message that says to
+//!   check: an earlier registration was closed by this call with nothing to
+//!   show whether it executed. The refusal is made once.
 //!
 //! Any of them can come with the lock named as held (`LockHeld`): the lock
 //! is paid for and stays in the unfinished list, so resume it rather than

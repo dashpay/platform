@@ -120,9 +120,9 @@ const ADDRESS_TOP_UP_PANIC_GUIDANCE: &str = "The top-up may have been signed and
 /// shows after 24 hours whether this top-up used them, it is closed with the
 /// outcome unknown and the hold ends. So check the identity's balance before
 /// paying again. When it is a second top-up of this identity that ends that
-/// wait, that top-up is refused once, before it is signed: `ErrorUnknown`
-/// (99), classed as not sent and not retryable, with a message that says
-/// the earlier top-up may have executed and to check the balance. The same
+/// wait, that top-up is refused once, before it is signed:
+/// `ErrorEarlierOperationUnattributed` (134), with a message that says the
+/// earlier top-up may have executed and to check the balance. The same
 /// top-up asked again goes ahead. The record lasts only as long as the
 /// manager unless the manager was given a pending operation store that
 /// keeps it.

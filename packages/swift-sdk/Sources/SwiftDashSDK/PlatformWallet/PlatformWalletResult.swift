@@ -665,6 +665,11 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// `errorShieldedSpendUnconfirmed` (18), which the earlier transfer
     /// returned.
     case errorShieldedTransferUnresolved = 133
+    /// An earlier request for this same operation, whose outcome was not
+    /// known, was closed with nothing to show whether it executed. It may
+    /// have. Nothing new was signed or sent, and the refusal is made once. The
+    /// message is text that says what to check, not JSON.
+    case errorEarlierOperationUnattributed = 134
 
     init(ffi: PlatformWalletFFIResultCode) {
         switch ffi {
@@ -912,6 +917,8 @@ public enum PlatformWalletResultCode: Int32, Sendable {
             self = .errorUnfinishedAssetLocks
         case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_SHIELDED_TRANSFER_UNRESOLVED:
             self = .errorShieldedTransferUnresolved
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_EARLIER_OPERATION_UNATTRIBUTED:
+            self = .errorEarlierOperationUnattributed
         default:
             self = .errorUnknown
         }
@@ -1332,6 +1339,13 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// new was signed or sent, and the wallet's state now shows the earlier
     /// result. The same request made again is a new operation.
     case earlierOperationExecuted(operationId: Data, payment: PlatformPaymentClass? = nil)
+    /// An earlier request for this same operation, whose outcome was not
+    /// known, was closed with nothing to show whether it executed (code 134).
+    /// It may have, so unlike `earlierOperationExecuted` this does not say
+    /// that it went through. Nothing new was signed or sent. Show the
+    /// message: it asks the user to check the balance first. The refusal is
+    /// made once; the same request made again is a new operation.
+    case earlierOperationUnattributed(String, payment: PlatformPaymentClass? = nil)
     /// The store of pending operations could not be read or written (code
     /// 103); the message carries the reason. A new request refused with it
     /// was not sent; it may have been signed first, when the store failed
@@ -2126,6 +2140,7 @@ public enum PlatformWalletError: LocalizedError, Equatable {
              .identityFundingBelowMinimum(_, _, let payment),
              .pendingOperationInProgress(_, let payment),
              .earlierOperationExecuted(_, let payment),
+             .earlierOperationUnattributed(_, let payment),
              .pendingOperationStore(_, let payment),
              .pendingOperationNotAbandoned(_, let payment),
              .newIdentityClassicalDashPayKeys(_, _, let payment),
@@ -2292,6 +2307,7 @@ public enum PlatformWalletError: LocalizedError, Equatable {
         case .identityUpdateKeysAlreadyHeld: return .errorIdentityUpdateKeysAlreadyHeld
         case .pendingOperationInProgress: return .errorPendingOperationInProgress
         case .earlierOperationExecuted: return .errorEarlierOperationExecuted
+        case .earlierOperationUnattributed: return .errorEarlierOperationUnattributed
         case .pendingOperationStore: return .errorPendingOperationStore
         case .pendingOperationNotAbandoned: return .errorPendingOperationNotAbandoned
         case .p2pqkhAddressStorageUnsupported: return .errorP2pqkhAddressStorageUnsupported
@@ -2438,7 +2454,7 @@ public enum PlatformWalletError: LocalizedError, Equatable {
              .identityLookupFailed(let m, _),
              .balanceHistoryInconsistentHeights(let m, _),
              .shieldedTipPending(let m, _), .shieldedTipRecipientMismatch(let m, _),
-             .shieldedTransferUnresolved(let m, _),
+             .shieldedTransferUnresolved(let m, _), .earlierOperationUnattributed(let m, _),
              .shieldedTipNameNotFound(let m, _), .shieldedTipNoShieldedAddress(let m, _),
              .shieldedTipRecipientChanged(let m, _),
              .shieldedBalanceBusy(let m, _),
@@ -2668,6 +2684,8 @@ public enum PlatformWalletError: LocalizedError, Equatable {
             } else {
                 self = .unknown(detail, payment: payment)
             }
+        case .errorEarlierOperationUnattributed:
+            self = .earlierOperationUnattributed(detail, payment: payment)
         case .errorPendingOperationStore:
             self = .pendingOperationStore(detail, payment: payment)
         case .errorPendingOperationNotAbandoned:
