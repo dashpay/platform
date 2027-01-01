@@ -145,7 +145,7 @@ impl TenderdashStatus {
             status
         };
         let status = build(self);
-        if headers_size(status.message(), status.metadata()) <= MAX_ERROR_HEADERS_SIZE {
+        if headers_size(status.clone()) <= MAX_ERROR_HEADERS_SIZE {
             return status;
         }
         build(&self.shortened_for_headers())
@@ -156,7 +156,7 @@ impl TenderdashStatus {
     fn write_grpc_metadata(&self, metadata: &mut tonic::metadata::MetadataMap) {
         let mut own = tonic::metadata::MetadataMap::new();
         self.write_full_grpc_metadata(&mut own);
-        if headers_size("", &own) <= MAX_ERROR_HEADERS_SIZE {
+        if headers_size(tonic::Status::with_metadata(Code::Ok, "", own)) <= MAX_ERROR_HEADERS_SIZE {
             self.write_full_grpc_metadata(metadata);
         } else {
             self.shortened_for_headers()
@@ -276,20 +276,14 @@ fn is_consensus_code(code: i64) -> bool {
     (10_000..50_000).contains(&code)
 }
 
-/// The bytes `message` and `metadata` take as the names and values of headers.
-fn headers_size(message: &str, metadata: &tonic::metadata::MetadataMap) -> usize {
-    // tonic escapes all but the visible ASCII characters, and some of those
-    let escaped = |byte: u8| !byte.is_ascii_graphic() || br##""#%<>`?{}"##.contains(&byte);
-    let message: usize = message
-        .bytes()
-        .map(|b| if escaped(b) { 3 } else { 1 })
-        .sum();
-    let metadata: usize = metadata
-        .as_ref()
+/// The bytes the headers of `status` take, names and values together, with those tonic adds.
+fn headers_size(status: tonic::Status) -> usize {
+    status
+        .into_http::<()>()
+        .headers()
         .iter()
         .map(|(name, value)| name.as_str().len() + value.len())
-        .sum();
-    "grpc-message".len() + message + metadata
+        .sum()
 }
 
 /// `message` in [`SHORTENED_MESSAGE_SIZE`]. Drive's own failures reach clients as encoded error
@@ -1627,7 +1621,8 @@ mod tests {
         )
         .into_wait_response_v1();
 
-        assert!(headers_size("", response.metadata()) <= MAX_ERROR_HEADERS_SIZE);
+        let headers = tonic::Status::with_metadata(Code::Ok, "", response.metadata().clone());
+        assert!(headers_size(headers) <= MAX_ERROR_HEADERS_SIZE);
         assert_eq!(response.metadata().get("code").unwrap(), "10101");
         let Some(wait_for_state_transition_result_response::Version::V1(answer)) =
             response.into_inner().version
@@ -1647,6 +1642,24 @@ mod tests {
     }
 
     #[test]
+    fn should_count_the_headers_tonic_adds_toward_the_limit() {
+        let mut largest = 0;
+        for len in 3_300..3_600 {
+            let response = TenderdashStatus::new(10103, Some("a".repeat(len)), None)
+                .to_status()
+                .into_http::<()>();
+            let size: usize = response
+                .headers()
+                .iter()
+                .map(|(name, value)| name.as_str().len() + value.len())
+                .sum();
+            assert!(size <= MAX_ERROR_HEADERS_SIZE, "{len}: {size}");
+            largest = largest.max(size);
+        }
+        assert!(largest > MAX_ERROR_HEADERS_SIZE - 8, "{largest}");
+    }
+
+    #[test]
     fn should_keep_the_headers_of_a_tenderdash_error_small() {
         let long = "\u{1F980}".repeat(10_000);
         for code in [-32007, -32603] {
@@ -1655,7 +1668,7 @@ mod tests {
             }))
             .to_status();
 
-            assert!(headers_size(status.message(), status.metadata()) <= MAX_ERROR_HEADERS_SIZE);
+            assert!(headers_size(status.clone()) <= MAX_ERROR_HEADERS_SIZE);
             assert_eq!(
                 status.metadata().get("code").unwrap(),
                 code.to_string().as_str()
