@@ -21,6 +21,7 @@ use dpp::prelude::Identifier;
 use dpp::state_transition::batch_transition::batched_transition::share_transition::ShareTransitionV0Methods;
 use dpp::state_transition::batch_transition::batched_transition::token_transition::TokenTransitionV0Methods;
 use dpp::state_transition::batch_transition::token_base_transition::v0::v0_methods::TokenBaseTransitionV0Methods;
+use dpp::state_transition::split_form::StateTransitionInForm;
 use dpp::state_transition::StateTransition;
 use dpp::version::PlatformVersion;
 use tracing::warn;
@@ -474,8 +475,8 @@ impl IdentityWallet {
         let transition = decode_submission(&raw, version)?;
         if raw.id() != attempt.id
             || batch.attempts.first().map(|first| first.id) != Some(intent_id)
-            || !matches!(transition, StateTransition::Batch(_))
-            || transition.owner_id() != Some(*identity_id)
+            || !matches!(transition.transition(), StateTransition::Batch(_))
+            || transition.transition().owner_id() != Some(*identity_id)
         {
             return Err(PlatformWalletError::InvalidParameter(
                 "invalid stored batch attempt".into(),
@@ -609,7 +610,7 @@ impl IdentityWallet {
         &self,
         store: &dyn PendingBatchStore,
         record: &PendingBatch,
-        transitions: Option<&[&StateTransition]>,
+        transitions: Option<&[&StateTransitionInForm]>,
     ) -> Result<(), PlatformWalletError> {
         let _admitted = self
             .operations

@@ -22,7 +22,9 @@ use dpp::state_transition::batch_transition::batched_transition::{
     BatchedTransitionRef, TokenTransition,
 };
 use dpp::state_transition::batch_transition::token_base_transition::v0::v0_methods::TokenBaseTransitionV0Methods;
-use dpp::state_transition::split_form::{RawStateTransition, StateTransitionForm};
+use dpp::state_transition::split_form::{
+    RawStateTransition, StateTransitionForm, StateTransitionInForm,
+};
 use dpp::state_transition::StateTransition;
 
 use crate::error::{
@@ -211,7 +213,7 @@ impl PendingBatch {
         let first = attempts.first().ok_or_else(|| {
             PlatformWalletError::InvalidParameter("a signed batch has no attempt".to_string())
         })?;
-        let StateTransition::Batch(batch) = first.transition() else {
+        let StateTransition::Batch(batch) = first.transition().transition() else {
             return Err(PlatformWalletError::InvalidParameter(
                 "a signed batch is not a batch transition".to_string(),
             ));
@@ -394,7 +396,7 @@ pub trait PendingBatchStore: Send + Sync {
     async fn store_signed_batch(
         &self,
         batch: &PendingBatch,
-        transitions: &[&StateTransition],
+        transitions: &[&StateTransitionInForm],
     ) -> Result<(), PlatformWalletError>;
 }
 
@@ -461,9 +463,12 @@ impl PendingBatchStore for InMemoryPendingBatchStore {
     async fn store_signed_batch(
         &self,
         batch: &PendingBatch,
-        transitions: &[&StateTransition],
+        transitions: &[&StateTransitionInForm],
     ) -> Result<(), PlatformWalletError> {
-        if transitions.iter().any(|t| carries_pool_deposit(t)) {
+        if transitions
+            .iter()
+            .any(|signed| carries_pool_deposit(signed.transition()))
+        {
             return Err(PlatformWalletError::InvalidParameter(
                 "a batch with a shielded pool deposit is kept only by the shielded store, \
                  which records the deposit under its nonce"

@@ -357,8 +357,9 @@ impl Submission {
             witness: (!request.witness.is_empty()).then_some(request.witness),
         };
         checked_raw_broadcast_request(&raw, version).map_err(NotSubmittable::Refused)?;
-        let transition =
-            decode_submission(&raw, version).map_err(|_| NotSubmittable::NotReplayable)?;
+        let transition = decode_submission(&raw, version)
+            .map_err(|_| NotSubmittable::NotReplayable)?
+            .into_transition();
         if raw.witness.is_none() && !decodes_back(&raw.transaction) {
             return Err(NotSubmittable::NotReplayable);
         }
