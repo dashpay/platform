@@ -11,6 +11,8 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 
+use dpp::prelude::UserFeeIncrease;
+
 use super::record::OperationId;
 
 /// How many signed transitions one operation may hold.
@@ -20,6 +22,13 @@ use super::record::OperationId;
 /// and is asked about each time the operation is resolved, so the number is
 /// bounded.
 pub(crate) const MAX_ATTEMPTS: usize = 16;
+
+/// The highest user fee increase an operation reaches that signs its first attempt with
+/// `user_fee_increase` and each further one with 1 percent more, as an identity registration does.
+pub(crate) fn highest_attempt_fee_increase(user_fee_increase: UserFeeIncrease) -> UserFeeIncrease {
+    const MAX_BUMPS: UserFeeIncrease = (MAX_ATTEMPTS - 1) as UserFeeIncrease;
+    user_fee_increase.saturating_add(MAX_BUMPS)
+}
 
 /// The pace of the resume loop, in seconds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

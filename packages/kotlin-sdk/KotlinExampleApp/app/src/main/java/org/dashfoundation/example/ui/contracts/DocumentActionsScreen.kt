@@ -76,6 +76,9 @@ import org.dashfoundation.example.util.truncateMiddle
  * picks the signing key. Only the owner is offered them, except on a type with
  * permission rules (protocol version 16), where Platform judges who may act
  * ([mayOfferDocumentAction]).
+ *
+ * [documentJson] is the document as a search returned it, when the screen was
+ * opened from one: an `indexOnly` type is deleted by its values ([DeleteByValuesSection]).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -84,6 +87,7 @@ fun DocumentActionsScreen(
     typeName: String,
     initialDocumentId: String,
     navController: NavHostController,
+    documentJson: String = "",
 ) {
     val container = LocalAppContainer.current
     val appState = LocalAppState.current
@@ -163,7 +167,14 @@ fun DocumentActionsScreen(
     val canBeDeleted = capabilities.canBeDeleted
     val canBeErased = capabilities.canBeErased
 
-    val actingIdentity = actingIdentityFor(pickedIdentity, identities, probed?.ownerBase58)
+    // An index-only type keeps no document row: the probe by id finds none, so
+    // the owner and the values come from the search result the row passed on.
+    val isIndexOnly = schema?.boolField("indexOnly") == true
+    val ownerBase58 = probed?.ownerBase58 ?: documentOwner(documentJson).takeIf { isIndexOnly }
+    var valuesJson by rememberSaveable(documentJson) { mutableStateOf(indexOnlyDeleteValuesText(documentJson)) }
+    var deleteByValuesResult by remember { mutableStateOf<String?>(null) }
+
+    val actingIdentity = actingIdentityFor(pickedIdentity, identities, ownerBase58)
 
     // Debounced probe (← DocumentWithPriceScreen's 0.5 s debounce; also fires
     // for the pre-seeded id from the row / catalog).
@@ -217,7 +228,7 @@ fun DocumentActionsScreen(
     val actingB58 = actingIdentity?.let { Base58.encode(it.identityId) }
     val probedDoc = probed
     val hasRules = hasPermissionRules(schema)
-    val mayOfferAction = mayOfferDocumentAction(schema, probedDoc?.ownerBase58, actingB58)
+    val mayOfferAction = mayOfferDocumentAction(schema, ownerBase58, actingB58)
     // Whoever signs, the document leaves its owner
     val ownerIdHex = probedDoc?.ownerBase58?.let { Base58.decodeIdentifier(it) }?.toHex()
     val recipient = transferRecipientFor(pickedRecipient, ownerIdHex)
@@ -486,8 +497,43 @@ fun DocumentActionsScreen(
                 }
             }
 
-            // ── Delete (DOC-04) ───────────────────────────────────────────
-            FormSection(title = "Delete") {
+            // ── Delete (DOC-04, DOC-26) ───────────────────────────────────
+            if (isIndexOnly) {
+                DeleteByValuesSection(
+                    valuesJson = valuesJson,
+                    onValuesJson = { valuesJson = it },
+                    enabled = !isSubmitting && !isHeld && mayOfferAction && manager != null &&
+                        deleteByValuesResult == null && documentIdText.isNotBlank(),
+                    isSubmitting = isSubmitting,
+                    result = deleteByValuesResult,
+                ) {
+                    val signer = actingIdentity ?: return@DeleteByValuesSection
+                    val docIdBytes = Base58.decodeIdentifier(documentIdText.trim())
+                    if (docIdBytes == null) {
+                        error = "Invalid document ID format"
+                        return@DeleteByValuesSection
+                    }
+                    submitDocumentTransaction(
+                        begin = { isSubmitting = true },
+                        end = { isSubmitting = false },
+                        hold = { isHeld = true },
+                        fail = { error = it },
+                        scope = scope,
+                    ) {
+                        val (wallet, mgr) = resolveWallet(container, signer)
+                        mgr.documentTransactions.deleteByValues(
+                            walletHandle = wallet,
+                            ownerId = signer.identityId,
+                            contractId = contractIdBytes,
+                            documentType = typeName,
+                            documentId = docIdBytes,
+                            propertiesJson = valuesJson,
+                            signerHandle = mgr.signerHandle,
+                        )
+                        deleteByValuesResult = DELETED_BY_VALUES
+                    }
+                }
+            } else FormSection(title = "Delete") {
                 Text(
                     "Permanently remove this document. This cannot be undone.",
                     style = MaterialTheme.typography.bodySmall,

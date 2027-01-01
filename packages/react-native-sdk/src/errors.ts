@@ -73,6 +73,19 @@ export const KEY_EXCHANGE_ERROR_CODES = {
 export const SHIELDED_BALANCE_HELD_ERROR_CODE = 130;
 
 /**
+ * The wallet code of a new Core-funded registration or top-up refused because earlier asset locks
+ * of the wallet for the same purpose are unfinished: any registration lock for a registration, the
+ * locks that pay the same identity for a top-up. {@link DashSdkError.unfinishedAssetLocks} names
+ * them all. Nothing was built or sent, and the same call is refused again. Resume one of the locks,
+ * or warn the user that both may be paid, pass each one to `acknowledgeUnfinishedAssetLock` and
+ * call again. A refused registration has given its slot back: provision a new one first.
+ *
+ * Recognise the refusal by this code, not by its `delivery`, which is `lockHeld` for a top-up whose
+ * earlier lock can be resumed and `notSent` otherwise.
+ */
+export const UNFINISHED_ASSET_LOCKS_ERROR_CODE = 132;
+
+/**
  * The wallet code of a shielded transfer, or a payment into the pool, refused because an earlier
  * shielded transfer from the wallet is not settled: it is being sent, or it may have been sent.
  * Nothing was sent by the refused call (`delivery` `notSent`), and the same call is refused again
@@ -112,6 +125,8 @@ export class DashSdkError extends Error implements DashSdkErrorInfo {
 
   readonly heldAssetLock: HeldAssetLock | null;
 
+  readonly unfinishedAssetLocks: HeldAssetLock[] | null;
+
   readonly retryable: boolean;
 
   readonly platformRefusal: boolean;
@@ -137,6 +152,7 @@ export class DashSdkError extends Error implements DashSdkErrorInfo {
     this.documentActionNotPermitted = info.documentActionNotPermitted ?? null;
     this.delivery = info.delivery;
     this.heldAssetLock = info.heldAssetLock ?? null;
+    this.unfinishedAssetLocks = info.unfinishedAssetLocks ?? null;
     this.retryable = info.retryable;
     this.platformRefusal = info.platformRefusal ?? false;
     this.refusalReceipt = info.refusalReceipt ?? null;
@@ -170,6 +186,7 @@ export class DashSdkError extends Error implements DashSdkErrorInfo {
         documentActionNotPermitted: info.documentActionNotPermitted,
         delivery: info.delivery,
         heldAssetLock: info.heldAssetLock,
+        unfinishedAssetLocks: info.unfinishedAssetLocks,
         retryable: info.retryable,
         platformRefusal: info.platformRefusal,
         refusalReceipt: info.refusalReceipt,

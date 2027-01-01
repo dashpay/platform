@@ -53,6 +53,7 @@ enum DashSdkErrors {
                 consensus: error.consensusError,
                 delivery: delivery(error.delivery),
                 heldAssetLock: heldAssetLock(error.delivery),
+                unfinishedAssetLocks: unfinishedAssetLocks(error),
                 retryable: error.isRetryable,
                 platformRefusal: error.isPlatformRefusal,
                 message: error.localizedDescription
@@ -117,7 +118,20 @@ enum DashSdkErrors {
     /// outpoint text.
     private static func heldAssetLock(_ delivery: PlatformPaymentDelivery?) -> [String: Any]? {
         guard case .lockHeld(let outPoint)? = delivery else { return nil }
-        return [
+        return assetLock(outPoint)
+    }
+
+    /// `HeldAssetLock[]`: the locks `unfinishedAssetLocks` names, `nil` for
+    /// any other error, and for one that names a text that is no outpoint
+    /// rather than leave that lock out.
+    private static func unfinishedAssetLocks(_ error: PlatformWalletError) -> [[String: Any]]? {
+        guard case .unfinishedAssetLocks(let texts, _) = error else { return nil }
+        let outPoints = texts.compactMap { AssetLockBuiltOutPoint(outPointHex: $0) }
+        return outPoints.count == texts.count ? outPoints.map(assetLock) : nil
+    }
+
+    private static func assetLock(_ outPoint: AssetLockBuiltOutPoint) -> [String: Any] {
+        [
             "txid": DashSdkMarshal.displayHex(outPoint.txid),
             "vout": NSNumber(value: outPoint.vout),
             "outPointHex": outPoint.outPointHex,
@@ -194,6 +208,7 @@ enum DashSdkErrors {
         consensus: PlatformConsensusError?,
         delivery: String?,
         heldAssetLock: [String: Any]? = nil,
+        unfinishedAssetLocks: [[String: Any]]? = nil,
         retryable: Bool,
         platformRefusal: Bool = false,
         refusalReceipt receipt: VerifiedTransactionReceipt? = nil,
@@ -209,6 +224,7 @@ enum DashSdkErrors {
                 documentActionNotPermitted(consensus?.documentActionNotPermitted)),
             "delivery": delivery ?? NSNull(),
             "heldAssetLock": DashSdkMarshal.orNull(heldAssetLock),
+            "unfinishedAssetLocks": DashSdkMarshal.orNull(unfinishedAssetLocks),
             "retryable": retryable,
             "platformRefusal": platformRefusal,
             "refusalReceipt": DashSdkMarshal.orNull(refusalReceipt(receipt)),

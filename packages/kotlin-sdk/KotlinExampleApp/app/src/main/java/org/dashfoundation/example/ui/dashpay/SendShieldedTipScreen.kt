@@ -1,5 +1,9 @@
 package org.dashfoundation.example.ui.dashpay
 
+import org.dashfoundation.example.ui.shielded.rememberShieldedPlan
+import org.dashfoundation.example.ui.shielded.ShieldedPlanRows
+import org.dashfoundation.example.ui.shielded.ShieldedPlanRequest
+import org.dashfoundation.dashsdk.wallet.ShieldedSpendKind
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -216,6 +220,16 @@ fun SendShieldedTipScreen(
         if (reviewed?.review?.unresolved == true) review(recheck = true)
     }
 
+    // The exact fee and notes of the reviewed tip, which is sent as that plan
+    // only. An identity's account is not known before it was proved; such a
+    // tip is sent without a plan, as the wallet proves the account then.
+    val tipPayer = reviewed?.let { ShieldedTipPayer.of(it.source, identityBalance) }
+    val planRequest = reviewed?.takeIf { !sending }?.let { tip ->
+        val account = (tipPayer as? ShieldedTipPayer.Known)?.account
+        walletIdHex?.let { id -> account?.let { ShieldedPlanRequest(id, ShieldedSpendKind.Transfer, tip.credits, it) } }
+    }
+    val tipPlan = rememberShieldedPlan(planRequest, manager, syncPasses, mainBalance, identityBalance)
+
     fun syncNow() {
         val m = manager ?: return
         checkStatus = CheckNowStatus.Checking
@@ -260,15 +274,28 @@ fun SendShieldedTipScreen(
         // From the payer the review was made for, never the one picked now.
         val source = tip.source.source(idBytes)
         val memoText = memo.ifEmpty { null }
+        val plan = tipPlan.planFor(planRequest)
+        if (plan == null && tipPayer != ShieldedTipPayer.NotProved) return
         // Whatever the outcome, the next tip is reviewed again.
         reviewed = null
         formError = null
         // The call and its outcome belong to the coordinator, not to this screen.
         val started = paymentCoordinator.start(key, tip.credits) {
             val error = try {
-                m.sendShieldedTip(
-                    wid, source, tip.username, tip.review.recipient, tip.credits, memoText, contactIdentityId,
-                )
+                // The balance on screen can be from before the account was proved: ask now.
+                if (plan == null && m.shieldedIdentityBalance(wid, idBytes) != ShieldedIdentityBalance.Unverified) {
+                    return@start ShieldedPaymentOutcome.Failed(ShieldedTipMessages.ACCOUNT_READY)
+                }
+                if (plan != null) {
+                    m.sendShieldedTip(
+                        wid, source, tip.username, tip.review.recipient, plan.amount, memoText, contactIdentityId,
+                        plan,
+                    )
+                } else {
+                    m.sendShieldedTip(
+                        wid, source, tip.username, tip.review.recipient, tip.credits, memoText, contactIdentityId,
+                    )
+                }
                 null
             } catch (e: CancellationException) {
                 throw e
@@ -439,6 +466,21 @@ fun SendShieldedTipScreen(
                     onSyncNow = ::syncNow,
                     syncEnabled = !busy,
                 )
+                FormSection(title = "Exact Cost") {
+                    if (planRequest != null) {
+                        ShieldedPlanRows(tipPlan, planRequest)
+                    } else {
+                        Text(
+                            if (tipPayer == ShieldedTipPayer.NotProved) {
+                                "The exact fee is known once this identity's shielded account is prepared."
+                            } else {
+                                "This identity's shielded account could not be read, so the tip cannot be sent yet."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
             }
 
             if (holdEnded) {
@@ -473,7 +515,8 @@ fun SendShieldedTipScreen(
                 SubmitButton(
                     text = "Send tip",
                     isLoading = sending,
-                    enabled = !busy && !tip.review.unresolved,
+                    enabled = !busy && !tip.review.unresolved &&
+                        (tipPayer == ShieldedTipPayer.NotProved || tipPlan.planFor(planRequest) != null),
                     modifier = Modifier.fillMaxWidth().testTag("dashpay.tip.send"),
                     onClick = ::send,
                 )
@@ -516,7 +559,11 @@ fun SendShieldedTipScreen(
         ErrorAlertDialog(
             message = failed.message,
             title = "Tip not sent",
-            onDismiss = { paymentCoordinator.acknowledge(paymentKey) },
+            onDismiss = {
+                paymentCoordinator.acknowledge(paymentKey)
+                // The account may have been proved meanwhile, which refused the tip: the next review needs its plan.
+                balanceEpoch++
+            },
         )
     }
 }

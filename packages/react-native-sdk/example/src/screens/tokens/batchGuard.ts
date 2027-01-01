@@ -8,9 +8,9 @@
  *   for signing again.
  * - While the last batch may still execute, nothing new is offered either,
  *   until a proof settles it: `resolvePendingBatch` of its intent returns a
- *   record that can no longer execute. A failure that names no intent (the
- *   SDK could not read the outcome, or the error is not a batch error) is
- *   lifted only by reading the wallet's pending batches after it, which list
+ *   record that can no longer execute. An end that names no intent (the
+ *   batch went through and its outcome could not be read, or the error names
+ *   none or is not a batch error) is lifted only by reading the wallet's pending batches after it, which list
  *   whatever the wallet holds.
  *
  * The SDK's own verdict decides: `DashSdkError.batchMayStillExecute` for a
@@ -18,7 +18,7 @@
  * else is read as may still execute, never as not sent.
  */
 import { isDashSdkError } from '@dashevo/react-native-sdk';
-import type { BatchIntent, BatchResult } from '@dashevo/react-native-sdk';
+import type { BatchIntent, BatchOutcome } from '@dashevo/react-native-sdk';
 
 /** What one `executeBatch` press ended with. */
 export interface BatchAttempt {
@@ -34,12 +34,12 @@ export interface BatchAttempt {
   pendingReadsBefore: number;
 }
 
-/** The attempt a successful `executeBatch` ended. */
-export function executedAttempt(result: BatchResult, pendingReads: number): BatchAttempt {
-  const intent = result.intent ?? null;
+/** The attempt a successful `executeBatch` ended, its outcome readable or not. */
+export function executedAttempt(outcome: BatchOutcome, pendingReads: number): BatchAttempt {
+  const intent = outcome.kind === 'available' ? (outcome.result.intent ?? null) : null;
   return {
     intent,
-    // A result without the wallet's record is read as one that may still execute.
+    // An outcome without the wallet's record is read as one that may still execute.
     mayStillExecute: intent === null || intent.mayStillExecute,
     verdictGiven: intent !== null,
     itemsSent: true,
@@ -83,6 +83,26 @@ export function holds(
   }
   const intentId = attempt.intent.intentId;
   return !settled.some(record => record.intentId === intentId && !record.mayStillExecute);
+}
+
+/**
+ * What to show for "may the last batch still execute?". Lifting the hold is
+ * only the permission to start another batch, not a verdict: a batch no record
+ * names stays `unknown`, since a pending list, of whichever identity, does not
+ * say which of its records it is, or that it settled.
+ */
+export function verdictText(
+  attempt: BatchAttempt | null,
+  settled: readonly BatchIntent[],
+  pendingReads: number,
+): string {
+  if (attempt === null) {
+    return 'no batch sent yet';
+  }
+  if (holds(attempt, settled, pendingReads)) {
+    return 'YES';
+  }
+  return attempt.intent === null && attempt.mayStillExecute ? 'unknown' : 'no';
 }
 
 /**

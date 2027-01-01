@@ -55,9 +55,12 @@ mod external_identity_tests;
 
 /// What the first input of an automatic address top-up keeps to pay the fee, for each number
 /// of inputs a selection may have: `fee_reserve`, the credits the caller names, and never
-/// less than the fee `platform_version` requires the paying input to afford
-/// (`calculate_min_required_fee`, the version's own rule, raised by `user_fee_increase` in
-/// percent), below which the network refuses the top-up outright.
+/// less than the fee `platform_version` requires the paying input to afford for a top-up with
+/// `user_fee_increase` (`calculate_min_required_fee_with_user_fee_increase`, the version's own
+/// rule), below which the network refuses the top-up outright. The newest version this build knows
+/// counts beside `platform_version`, the SDK's: an SDK pinned to an older one, or not told of the
+/// upgrade yet, can meet a network that raises its minimum by the increase, as it does from
+/// protocol version 16.
 ///
 /// The caller names the reserve because nothing here can work the fee out: Drive charges the
 /// paying input what it meters for the operations it runs, storage included, which the
@@ -80,26 +83,27 @@ pub(crate) fn top_up_fee_for_inputs(
         PlatformAddress::P2pkh(hash)
     };
     let max_inputs = usize::from(platform_version.dpp.state_transitions.max_address_inputs);
-    let fees: Vec<Credits> =
-        (0..=max_inputs)
-            .map(|input_count| {
-                let floor = IdentityTopUpFromAddressesTransition::from(
-                    IdentityTopUpFromAddressesTransitionV0 {
-                        inputs: (0..input_count)
-                            .map(|index| (placeholder(index), (0, 0)))
-                            .collect(),
-                        ..Default::default()
-                    },
-                )
-                .calculate_min_required_fee(platform_version);
-                match floor {
-                    Ok(floor) => fee_reserve.max(floor.saturating_add(
-                        floor.saturating_mul(Credits::from(user_fee_increase)) / 100,
-                    )),
-                    Err(_) => Credits::MAX,
-                }
-            })
-            .collect();
+    let fees: Vec<Credits> = (0..=max_inputs)
+        .map(|input_count| {
+            let top_up = IdentityTopUpFromAddressesTransition::from(
+                IdentityTopUpFromAddressesTransitionV0 {
+                    inputs: (0..input_count)
+                        .map(|index| (placeholder(index), (0, 0)))
+                        .collect(),
+                    user_fee_increase,
+                    ..Default::default()
+                },
+            );
+            [platform_version, PlatformVersion::latest()]
+                .into_iter()
+                .map(|version| {
+                    top_up
+                        .calculate_min_required_fee_with_user_fee_increase(version)
+                        .unwrap_or(Credits::MAX)
+                })
+                .fold(fee_reserve, Credits::max)
+        })
+        .collect();
     move |input_count| {
         fees.get(input_count)
             .or(fees.last())
@@ -568,6 +572,7 @@ impl IdentityWallet {
                         operation,
                         &raw,
                         settings,
+                        || {},
                         version,
                     )
                     .await

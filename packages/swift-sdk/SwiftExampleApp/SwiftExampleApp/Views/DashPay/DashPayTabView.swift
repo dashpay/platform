@@ -61,6 +61,7 @@ struct DashPayTabView: View {
     // pattern as IdentityDetailView's DashPay Profile section).
     @State private var ownProfile: DashPayProfile?
     @ObservedObject private var profileSaveHolds = DashPayProfileSaveHolds.shared
+    @ObservedObject private var requestReads = ContactRequestReads.shared
     @State private var showProfileView = false
     @State private var showProfileEditor = false
     @State private var pendingEditorAfterProfileView = false
@@ -178,10 +179,10 @@ struct DashPayTabView: View {
                                 .symbolEffect(
                                     .rotate,
                                     options: .nonRepeating,
-                                    isActive: walletManager.dashPaySyncIsSyncing
+                                    isActive: isRefreshing
                                 )
                         }
-                        .disabled(walletManager.dashPaySyncIsSyncing)
+                        .disabled(isRefreshing)
                         .accessibilityIdentifier("dashpay.refresh")
                     }
                     ToolbarItem(placement: .navigationBarTrailing) {
@@ -512,8 +513,8 @@ struct DashPayTabView: View {
     /// identity's wallet. Priority: a seed mismatch (signing disabled) supersedes
     /// everything; an in-flight drain shows a non-actionable "finishing" state;
     /// otherwise a pending account-build backlog offers Unlock. Nothing renders
-    /// on a healthy wallet. The count is wallet-scoped (may include sibling
-    /// identities on the same wallet), so the copy says "waiting," not a promise.
+    /// on a healthy wallet. What waits may belong to a sibling identity of the
+    /// same wallet.
     @ViewBuilder
     private func dashPayUnlockBanner(identity: PersistentIdentity) -> some View {
         if let walletId = identity.wallet?.walletId,
@@ -534,10 +535,9 @@ struct DashPayTabView: View {
                     tint: .orange,
                     action: nil
                 )
-            } else if status.pendingAccountBuilds > 0 {
-                let n = Int(status.pendingAccountBuilds)
+            } else if let text = dashPayWaitingText(pendingOperations: status.pendingAccountBuilds) {
                 unlockBannerRow(
-                    text: "\(n) contact\(n == 1 ? "" : "s") waiting to finish setup",
+                    text: text,
                     systemImage: "lock.fill",
                     tint: .orange,
                     action: walletManager.wallet(for: walletId).map { wallet in
@@ -975,13 +975,23 @@ struct DashPayTabView: View {
         dashPayKeysAnswers[identityId] = answers
     }
 
-    /// Toolbar refresh — fires one sweep through the manager. The
-    /// Rust side skips if a pass is already in flight (§6.4 single
-    /// sync-in-progress signal), and the button is disabled while
-    /// `dashPaySyncIsSyncing` anyway.
+    /// Whether a sync or a read of the active identity's requests runs, which
+    /// the toolbar refresh would only repeat.
+    private var isRefreshing: Bool {
+        walletManager.dashPaySyncIsSyncing
+            || activeIdentity.map { requestReads.state(of: $0.persistentModelID) == .reading } ?? false
+    }
+
+    /// Toolbar refresh: what a pull on either list does, so it reads the private
+    /// contact requests too.
     private func refresh() {
+        let identity = activeIdentity
         Task { @MainActor in
-            await runDashPaySync(walletManager)
+            if let identity {
+                await refreshContactRequests(of: identity, walletManager: walletManager)
+            } else {
+                await runDashPaySync(walletManager)
+            }
         }
     }
 

@@ -71,26 +71,42 @@ public struct WaitEvidence: Sendable, Equatable {
 /// way: the call's result reported success, and that is never taken back for
 /// its evidence. Both cases are a fault of this SDK or of Rust, not of the
 /// write.
+///
+/// It also says why a successful atomic batch (`SDK.executeBatch`,
+/// `ManagedPlatformWallet.executeBatch`) hands out no outcome. That batch was
+/// sent and nothing refused it, so its items must never be signed again; only
+/// its outcome could not be read here.
 public enum WaitEvidenceError: Error, Sendable, Equatable {
-    /// The call succeeded and wrote no evidence. Rust writes it for every
-    /// successful write, so this is a bug on the Rust side, which logs it.
+    /// The call succeeded and wrote no evidence, or a batch no outcome. Rust
+    /// writes one for every successful call, so this is a bug on the Rust
+    /// side, which logs a write's missing evidence.
     case notWritten
-    /// The call succeeded and wrote evidence this SDK version cannot read: not
-    /// the object the contract describes. What did not read, and where.
+    /// The call succeeded and wrote evidence, or a batch an outcome, this SDK
+    /// version cannot read: not the object the contract describes. What did
+    /// not read, and where.
     case unreadable(String)
 
-    /// The one reader of the evidence a successful `*_with_wait_result` call
-    /// wrote to `pointer`, for SDK and wallet writes alike: `decode` of its
-    /// text, `.notWritten` for a null `pointer`, `.unreadable` with `decode`'s
-    /// error for text `decode` refuses. Never throws, so reading the evidence
-    /// cannot fail the write. `pointer` is not freed.
+    /// The evidence a successful `*_with_wait_result` call wrote to `pointer`,
+    /// for SDK and wallet writes alike: ``read(text:decode:)`` of its text, or
+    /// of none for a null `pointer`. `pointer` is not freed.
     static func read<Evidence>(
         _ pointer: UnsafeMutablePointer<CChar>?,
         decode: (String) throws -> Evidence
     ) -> Result<Evidence, WaitEvidenceError> {
-        guard let pointer else { return .failure(.notWritten) }
+        read(text: pointer.map { String(cString: $0) }, decode: decode)
+    }
+
+    /// The one reader of what a successful call wrote, a write's evidence and
+    /// a batch's outcome alike: `decode` of `text`, `.notWritten` for no
+    /// `text`, `.unreadable` with `decode`'s error for text `decode` refuses.
+    /// Never throws, so reading cannot fail the call.
+    static func read<Evidence>(
+        text: String?,
+        decode: (String) throws -> Evidence
+    ) -> Result<Evidence, WaitEvidenceError> {
+        guard let text else { return .failure(.notWritten) }
         do {
-            return .success(try decode(String(cString: pointer)))
+            return .success(try decode(text))
         } catch {
             return .failure(.unreadable(String(describing: error)))
         }

@@ -522,9 +522,9 @@ unsafe fn funding_rows(
 ///
 /// `amount_duffs` must be at least Platform's top-up minimum, the largest
 /// across the protocol versions this build supports
-/// ([`min_top_up_duffs`](platform_wallet::wallet::identity::network::min_top_up_duffs),
-/// 50_500 duffs today); the wallet rejects a smaller amount with
-/// `ErrorInvalidParameter` before any lock is built.
+/// ([`min_top_up_duffs`](platform_wallet::wallet::identity::network::min_top_up_duffs)),
+/// with room for the SDK's retries; the wallet rejects a smaller amount with
+/// `ErrorInvalidParameter`, which names the minimum, before any lock is built.
 ///
 /// Refused with `ErrorUnfinishedAssetLocks` (132) while an unfinished lock of
 /// the wallet pays this identity, before anything is built: that top-up may
@@ -700,8 +700,8 @@ unsafe fn platform_wallet_top_up_identity_with_funding_signer_inner(
 ///
 /// Errors before anything is built: `ErrorInvalidParameter` for an amount
 /// below [`min_top_up_duffs`](platform_wallet::wallet::identity::network::min_top_up_duffs)
-/// (the largest top-up minimum across the supported protocol versions, 50_500
-/// duffs today), `ErrorIdentityNotFound` (7) for an identity
+/// (the largest top-up minimum across the supported protocol versions, with
+/// room for the SDK's retries; the message names it), `ErrorIdentityNotFound` (7) for an identity
 /// Platform does not know, and a persistence error when the host's persister
 /// does not declare `ASSET_LOCK_IDENTITY_RECIPIENTS` with `ATOMIC_CHANGESETS` and
 /// `ASSET_LOCK_FUNDING_INDICES`, and

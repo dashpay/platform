@@ -233,15 +233,7 @@ struct ContentView: View {
     }
 
     private var recoverAlertMessage: String {
-        let count = orphanEntries.count
-        if count <= 1 {
-            return "A wallet mnemonic is stored on this device, but no "
-                + "wallet data was found. Authorize to re-derive the "
-                + "wallet's public keys from the stored mnemonic."
-        }
-        return "\(count) wallet mnemonics are stored on this device, but "
-            + "no matching wallet data was found. Authorize to re-derive "
-            + "their public keys from the stored mnemonics."
+        WalletRecoveryPrompt.recoverMessage(walletCount: orphanEntries.count)
     }
 
     private var deletePromptTitle: String {
@@ -249,14 +241,7 @@ struct ContentView: View {
     }
 
     private var deletePromptMessage: String {
-        if orphanEntries.count <= 1 {
-            return "Recreate will re-derive the wallet from the stored "
-                + "mnemonic. Delete will permanently remove the "
-                + "mnemonic from this device."
-        }
-        return "Recreate will re-derive every wallet from its stored "
-            + "mnemonic. Delete will permanently remove "
-            + "\(orphanEntries.count) mnemonics from this device."
+        WalletRecoveryPrompt.deleteMessage(walletCount: orphanEntries.count)
     }
 
     private var deletePromptDestructiveLabel: String {
@@ -475,11 +460,11 @@ struct ContentView: View {
     @MainActor
     private func recoverWallet(entry: OrphanWalletEntry) async -> WalletRecoveryFailure? {
         let storage = WalletStorage()
-        let mnemonic: String
+        let seed: StoredWalletSeed
         do {
-            mnemonic = try storage.retrieveMnemonic(for: entry.walletId)
+            seed = try StoredWalletSeed.read(for: entry.walletId, from: storage)
         } catch {
-            let message = "\"\(entry.displayName)\": failed to read stored mnemonic — "
+            let message = "\"\(entry.displayName)\": failed to read the stored recovery phrase: "
                 + error.localizedDescription
             SDKLogger.error("Recovery: \(message)")
             return WalletRecoveryFailure(message)
@@ -542,7 +527,8 @@ struct ContentView: View {
             // that metadata — never the current tip, which would skip the
             // history recovery exists to recover.
             let managed = try await recoveryManager.createWallet(
-                mnemonic: mnemonic,
+                mnemonic: seed.mnemonic,
+                passphrase: seed.passphrase,
                 network: restoredNetwork,
                 name: restoredName,
                 birthHeight: restoredBirthHeight ?? 0
@@ -613,6 +599,7 @@ struct ContentView: View {
         var failures: [String] = []
         for entry in orphanEntries {
             do {
+                try storage.deletePassphrase(for: entry.walletId)
                 try storage.deleteMnemonic(for: entry.walletId)
             } catch {
                 failures.append("\(entry.displayName): \(error.localizedDescription)")

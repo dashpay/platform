@@ -293,6 +293,7 @@ NativeLoader.preparedFallbacks(): Array<DashSDKException>
 NativeLoader.preparedHandbackFailure(): DashSDKException
 P2pqkhFundingNative.registerIdentity(Long, Int, ByteArray, Long, Long, Int, Long, Array<String>): ByteArray
 P2pqkhFundingNative.topUpIdentity(Long, ByteArray, Int, Long, Long, Long, Long, Array<String>): Long
+P2pqkhNative.addressForms(Long, ByteArray): String
 P2pqkhNative.addresses(Long): String
 P2pqkhNative.addressesToDerive(Long, Int): Long
 P2pqkhNative.awaitingStorage(Long): String
@@ -509,6 +510,9 @@ TransitionNative.broadcast(Long, ByteArray, ByteArray): String
 TransitionNative.pair(ByteArray, ByteArray): String
 TransitionNative.verifiedReceipt(Long, ByteArray, ByteArray): String
 TxDecodeNative.decodeTransaction(ByteArray, Int): ByteArray
+UnfinishedAssetLocksNative.acknowledgeUnfinishedAssetLock(Long, ByteArray, Int): Unit
+UnfinishedAssetLocksNative.refreshUnfinishedAssetLocks(Long): LongArray
+UnfinishedAssetLocksNative.unfinishedAssetLocks(Long): ByteArray
 WalletDpnsNative.fetchContestVoteState(Long, ByteArray, String): String
 WalletDpnsNative.syncDpnsNames(Long, ByteArray): Long
 WalletDrainNative.attemptFinished(Int): Boolean

@@ -8,6 +8,7 @@ protocol UnfinishedAssetLocksSource: Sendable {
     func unfinishedAssetLocks() async throws -> [UnfinishedAssetLock]
     func refreshUnfinishedAssetLocks() async throws -> UnfinishedAssetLocksRefresh
     func assetLockStuckReason(of outPoint: AssetLockBuiltOutPoint) async throws -> AssetLockStuckReason?
+    func giveUpUnsentAssetLock(outPoint: AssetLockBuiltOutPoint) async throws
 }
 
 extension ManagedPlatformWallet: UnfinishedAssetLocksSource {}
@@ -80,6 +81,23 @@ final class UnfinishedAssetLocksModel: ObservableObject {
         // Read every few seconds while a lock waits, so publish changes only.
         if rows != fresh { rows = fresh }
         if readError != failure { readError = failure }
+    }
+
+    /// Gives up the lock of `row`, which Rust leaves unsent as too small, and
+    /// reads the lists again, also when Rust refused: what the row says may
+    /// have changed.
+    func giveUp(_ row: Row, from sources: [any UnfinishedAssetLocksSource]) async throws {
+        guard let source = sources.first(where: { $0.walletId == row.walletId }) else {
+            throw SDKError.invalidState("The wallet of this asset lock is not loaded.")
+        }
+        let outcome: Result<Void, Error>
+        do {
+            outcome = .success(try await source.giveUpUnsentAssetLock(outPoint: row.lock.outPoint))
+        } catch {
+            outcome = .failure(error)
+        }
+        await reload(from: sources)
+        try outcome.get()
     }
 
     /// Shows what the wallets hold, asks Platform which of the locks are used,

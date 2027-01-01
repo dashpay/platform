@@ -1,8 +1,8 @@
 //! Sending a recorded operation: what is on disk before the first dispatch,
 //! and what a send that failed leaves behind.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use dpp::serialization::PlatformSerializable;
 use futures::FutureExt;
@@ -522,6 +522,7 @@ async fn send_further(
             id,
             &asset_lock_transition(n, 1),
             None,
+            || {},
             sdk.version(),
         )
         .await
@@ -577,6 +578,114 @@ async fn should_store_a_further_attempt_before_it_is_sent_and_keep_the_earlier_o
             .expect("holder"),
         Some((out_point_gate(1), id))
     );
+}
+
+/// Where an operation tells the host of what the attempt changed: the record outlives a stop by
+/// then, and nothing is sent yet.
+#[tokio::test]
+async fn should_run_the_hook_of_a_further_attempt_between_its_record_and_its_dispatch() {
+    let (outbox, store) = engine();
+    let Registered {
+        manager: _manager,
+        wallet,
+    } = registered().await;
+    let (sdk, _port) = sdk_refusing_connections();
+    let id = dispatched_asset_lock_operation(&store, wallet.wallet_id());
+    let before = store.calls().len();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let stages = Arc::clone(&seen);
+    outbox.on_stage(move |stage| stages.lock().unwrap().push(format!("{stage:?}")));
+
+    outbox
+        .send_further_attempt(
+            &sdk,
+            &wallet,
+            id,
+            &asset_lock_transition(1, 1),
+            None,
+            || {
+                assert_eq!(store.calls()[before..], ["record_attempt"]);
+                seen.lock().unwrap().push("the hook".to_string());
+            },
+            sdk.version(),
+        )
+        .await
+        .expect("sent");
+
+    assert_eq!(
+        *seen.lock().unwrap(),
+        ["BytesStored", "the hook", "DispatchClaimed", "Dispatched"]
+    );
+}
+
+#[tokio::test]
+async fn should_not_run_the_hook_of_a_further_attempt_that_is_refused() {
+    let (outbox, store) = engine();
+    let Registered {
+        manager: _manager,
+        wallet,
+    } = registered().await;
+    let (sdk, _port) = sdk_refusing_connections();
+    let id = dispatched_asset_lock_operation(&store, wallet.wallet_id());
+
+    // The attempt spends another outpoint than the operation holds, or the store does not keep it.
+    for (n, failing) in [(2, None), (1, Some("record_attempt"))] {
+        if let Some(call) = failing {
+            store.fail(call);
+        }
+        let refused = outbox
+            .send_further_attempt(
+                &sdk,
+                &wallet,
+                id,
+                &asset_lock_transition(n, 1),
+                None,
+                || panic!("the hook ran for a refused attempt"),
+                sdk.version(),
+            )
+            .await;
+        assert!(
+            matches!(refused, Err(FurtherAttemptError::Store(_))),
+            "{refused:?}"
+        );
+        store.heal();
+    }
+}
+
+/// The attempt is recorded, so the resume loop sends it later: the host has to know of it.
+#[tokio::test]
+async fn should_run_the_hook_of_a_recorded_attempt_whose_dispatch_is_not_noted() {
+    let (outbox, store) = engine();
+    let Registered {
+        manager: _manager,
+        wallet,
+    } = registered().await;
+    let (sdk, _port) = sdk_refusing_connections();
+    let id = dispatched_asset_lock_operation(&store, wallet.wallet_id());
+    store.fail("note_delivery");
+    let ran = AtomicBool::new(false);
+
+    let refused = outbox
+        .send_further_attempt(
+            &sdk,
+            &wallet,
+            id,
+            &asset_lock_transition(1, 1),
+            None,
+            || ran.store(true, Ordering::SeqCst),
+            sdk.version(),
+        )
+        .await;
+
+    assert!(
+        matches!(refused, Err(FurtherAttemptError::Store(_))),
+        "{refused:?}"
+    );
+    assert!(ran.load(Ordering::SeqCst));
+    store.heal();
+    let attempts = store.get(id).unwrap().expect("kept").attempts;
+    assert_eq!(attempts.len(), 2);
+    assert_eq!(attempts[1].dispatch, DispatchState::NotYet);
 }
 
 #[tokio::test]

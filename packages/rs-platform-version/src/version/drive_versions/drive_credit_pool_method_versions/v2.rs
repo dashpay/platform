@@ -5,9 +5,10 @@ use super::{
 };
 
 /// Protocol version 16 counts archive fees and excludes root pool items from epoch reads and
-/// from proofs of finalized epochs. `prove_epochs_infos` stays 0: released clients verify
-/// `getEpochsInfo` proofs with the query of that generation, at whatever protocol version the
-/// network runs, and refuse many proofs made with another one.
+/// from proofs of finalized epochs. `get_epochs_infos` 1 also lists a descending request newest
+/// first, where generation 0 lists every request oldest first. `prove_epochs_infos` stays 0:
+/// released clients verify `getEpochsInfo` proofs with the query of that generation, at whatever
+/// protocol version the network runs, and refuse many proofs made with another one.
 pub const CREDIT_POOL_METHOD_VERSIONS_V2: DriveCreditPoolMethodVersions =
     DriveCreditPoolMethodVersions {
         add_update_epoch_storage_fee_pools_sequence_operations: 1,

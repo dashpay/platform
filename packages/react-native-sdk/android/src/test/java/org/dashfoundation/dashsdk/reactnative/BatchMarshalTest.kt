@@ -9,6 +9,7 @@ import org.dashfoundation.dashsdk.batch.BatchIntent
 import org.dashfoundation.dashsdk.batch.BatchItem
 import org.dashfoundation.dashsdk.batch.BatchItemKind
 import org.dashfoundation.dashsdk.batch.BatchItemResult
+import org.dashfoundation.dashsdk.batch.BatchOutcome
 import org.dashfoundation.dashsdk.batch.BatchResponseMetadata
 import org.dashfoundation.dashsdk.batch.BatchResult
 import org.dashfoundation.dashsdk.batch.BatchStateBeforeBlock
@@ -28,6 +29,7 @@ import org.dashfoundation.dashsdk.batch.TokenPaymentInfo
 import org.dashfoundation.dashsdk.batch.TokenPriceTier
 import org.dashfoundation.dashsdk.batch.TokenPricing
 import org.dashfoundation.dashsdk.batch.VerifiedTransactionReceipt
+import org.dashfoundation.dashsdk.batch.WalletWriteEvidenceResult
 import org.dashfoundation.dashsdk.batch.WaitEvidence
 import org.dashfoundation.dashsdk.documents.AgreedFeeMultiplier
 import org.dashfoundation.dashsdk.documents.DocumentActionFeeAgreement
@@ -347,6 +349,38 @@ class BatchMarshalTest {
         assertNull(record["wallet"])
         assertEquals(mapOf("type" to "other", "tag" to 9, "json" to payload.toString()), record["state"])
         assertTrue((record["state"] as Map<*, *>)["json"].toString().contains("18446744073709551615"))
+    }
+
+    /** A batch that went through is never a rejection: its result, or the writes' two reasons for none. */
+    @Test
+    fun shouldGiveTheResultOfABatchThatWentThroughOrSayWhyThereIsNone() {
+        fun withBalanceOf(identityId: String) = BatchResult(
+            items = emptyList(),
+            batchEntries = listOf(
+                StateEntry(StateKey.IdentityCreditBalance(identityId), EntryState.Value(StateValue.Credits(7u))),
+            ),
+            guarantee = ProofGuarantee.AffectedState,
+            ownerBalance = 7u,
+            metadata = BatchResponseMetadata(42uL, 7u, 3u, 1766000000000uL, 16u, "local"),
+            receipt = null,
+            intent = null,
+        )
+        val readable = withBalanceOf(identity)
+        assertEquals(
+            mapOf("kind" to "available", "result" to BatchMarshal.result(readable)),
+            BatchMarshal.outcome(BatchOutcome.Available(readable)),
+        )
+        assertEquals(mapOf("kind" to "notWritten"), BatchMarshal.outcome(WalletWriteEvidenceResult.NotWritten))
+        assertEquals(
+            mapOf("kind" to "unreadable", "reason" to "items is missing"),
+            BatchMarshal.outcome(WalletWriteEvidenceResult.Unreadable("items is missing")),
+        )
+
+        // The SDK keeps an id as the text Rust wrote: one that is not base58 does not convert.
+        val given = BatchMarshal.outcome(BatchOutcome.Available(withBalanceOf("0OIl0OIl")))
+        assertEquals("unreadable", given["kind"])
+        val reason = given["reason"] as String
+        assertTrue(reason, reason.contains("is not base58 text"))
     }
 
     @Test

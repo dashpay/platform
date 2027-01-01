@@ -48,7 +48,8 @@ impl WasmSdk {
         let sdk = self.as_ref();
         let version = sdk.retained_submission_version(raw, settings).await?;
         let transition = decode_submission(raw, version)?;
-        self.prepare_state_transition_context(&transition).await?;
+        self.prepare_state_transition_context(transition.transition())
+            .await?;
         sdk.wait_for_raw_outcome_in_version(raw, guarantee, settings, version)
             .await
             .map_err(WasmSdkError::wait_after_send)?
@@ -71,7 +72,8 @@ impl WasmSdk {
         let sdk = self.as_ref();
         let version = sdk.retained_submission_version(raw, settings).await?;
         let transition = decode_submission(raw, version)?;
-        self.prepare_state_transition_context(&transition).await?;
+        self.prepare_state_transition_context(transition.transition())
+            .await?;
         sdk.broadcast_and_wait_raw_in_version(raw, guarantee, settings, version)
             .await
             .map_err(WasmSdkError::broadcast_and_wait)?

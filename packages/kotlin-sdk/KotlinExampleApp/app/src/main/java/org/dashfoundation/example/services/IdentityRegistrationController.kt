@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet.AssetLockBuiltOutPoint
+import org.dashfoundation.example.services.assetlock.UnfinishedLockRefusal
 import org.dashfoundation.example.util.PaymentFailure
 
 /**
@@ -67,9 +68,14 @@ class IdentityRegistrationController(
          * Failure terminal state, presented by [PaymentFailure] from the
          * native wallet's class: its message is shown inline, and its action
          * says what may run again (a retry, or only the resume of the held
-         * lock). Stays until dismissed.
+         * lock). Stays until dismissed. [refusal] when the wallet refused it
+         * beside unfinished registration locks: nothing was sent, and the slot
+         * is free again.
          */
-        data class Failed(val failure: PaymentFailure) : Phase {
+        data class Failed(
+            val failure: PaymentFailure,
+            val refusal: UnfinishedLockRefusal? = null,
+        ) : Phase {
             val message: String get() = failure.message
         }
 
@@ -191,7 +197,10 @@ class IdentityRegistrationController(
                 } else {
                     _failureStage.value = if (isBroadcastNotSent(e)) FailureStage.BroadcastNotSent else null
                     terminalAt = now()
-                    _phase.value = Phase.Failed(PaymentFailure.of(e))
+                    _phase.value = Phase.Failed(
+                        PaymentFailure.of(e),
+                        UnfinishedLockRefusal.of(e, UnfinishedLockRefusal.Payment.REGISTRATION),
+                    )
                 }
             }
         }

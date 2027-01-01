@@ -357,6 +357,22 @@ fun SettingsScreen(navController: NavHostController) {
                 ) {
                     Text("Diagnostics")
                 }
+                androidx.compose.material3.TextButton(
+                    onClick = { navController.navigate(org.dashfoundation.example.navigation.AppTransition) },
+                    modifier = Modifier.testTag("settings.appTransition"),
+                ) {
+                    Text("App Transition (developer)")
+                }
+            }
+
+            // Calls a wallet app makes that no everyday flow here needs.
+            FormSection(title = "Developer") {
+                androidx.compose.material3.TextButton(
+                    onClick = { navController.navigate(org.dashfoundation.example.navigation.SignedCorePayment) },
+                    modifier = Modifier.testTag("settings.signedCorePayment"),
+                ) {
+                    Text("Signed Core Payment")
+                }
             }
 
             FormSection(title = "About") {

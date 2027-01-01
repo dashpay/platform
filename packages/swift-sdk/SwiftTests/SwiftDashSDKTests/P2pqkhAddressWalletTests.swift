@@ -113,6 +113,16 @@ final class P2pqkhAddressWalletTests: XCTestCase {
                 .init(proven: 0, unprovenAddresses: UInt64(records.count)))
             XCTAssertTrue(try wallet.p2pqkhAddressesAwaitingStorage().isEmpty)
 
+            // A stored hash alone gives the same address, in the order asked.
+            let addresses = records.map(\.address)
+            XCTAssertEqual(
+                try wallet.p2pqkhAddressForms(hashes: addresses.reversed().map(\.hash)),
+                addresses.reversed())
+            await self.assertThrows({ try wallet.p2pqkhAddressForms(hashes: [Data(count: 31)]) }) {
+                if case .invalidParameter = $0 { return true }
+                return false
+            }
+
             let receive = try await wallet.p2pqkhReceiveAddress()
             XCTAssertEqual(receive, records.first?.address)
             // The P2PKH list stays what it was.
@@ -216,6 +226,7 @@ final class P2pqkhAddressWalletTests: XCTestCase {
             return false
         }
         await assertThrows({ try wallet.p2pqkhAddresses() }, notFound)
+        await assertThrows({ try wallet.p2pqkhAddressForms(hashes: [Data(count: 32)]) }, notFound)
         await assertThrows({ try wallet.p2pqkhBalance() }, notFound)
         await assertThrows({ try wallet.p2pqkhAddressesAwaitingStorage() }, notFound)
         await assertThrows({ try await wallet.p2pqkhReceiveAddress(accountIndex: 0) }, notFound)

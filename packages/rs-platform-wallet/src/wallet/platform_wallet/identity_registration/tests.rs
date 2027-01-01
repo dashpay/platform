@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use dash_sdk::dapi_client::transport::BoxFuture;
+use dash_sdk::platform::transition::asset_lock_submission::as_asset_lock_proof_cl_height_too_low;
 use dash_sdk::platform::types::identity::PublicKeyHash;
 use dashcore::{InstantLock, Transaction};
 use dpp::address_funds::AddressWitness;
@@ -37,6 +38,7 @@ use key_wallet::transaction_checking::TransactionType;
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 use tokio::time::timeout;
 
+use super::super::lock_paid_attempts::CORE_HEIGHT_CHECK_INTERVAL;
 use super::*;
 use crate::broadcast_outcome::BroadcastDelivery;
 use crate::error::PaymentDelivery;
@@ -1308,7 +1310,13 @@ async fn should_not_wait_for_a_platform_nothing_proves_to_be_behind() {
         let shown = format!("{read:?}");
         let known = fixture
             .wallet
-            .wait_for_platform_to_know(&proof, &fixture.out_point, read, &mut waits_left)
+            .wait_for_platform_to_know(
+                &proof,
+                &fixture.out_point,
+                read,
+                &mut waits_left,
+                "registration",
+            )
             .await
             .unwrap();
         assert_eq!(format!("{known:?}"), shown);
@@ -3186,12 +3194,15 @@ fn refusal_of_the_wait() -> dash_sdk::Error {
 /// what another node does.
 #[test]
 fn should_return_an_unproved_refusal_as_it_is_only_when_it_was_met_on_arrival() {
-    let on_arrival = outcome_not_known(SpendAnswer::RefusedOnArrival(refusal_on_arrival()));
+    let on_arrival = outcome_not_known(
+        SpendAnswer::RefusedOnArrival(refusal_on_arrival()),
+        "registration",
+    );
     assert_matches!(&on_arrival, PlatformWalletError::Sdk(refusal)
         if carries_consensus_rejection(refusal));
 
     for reported in [refusal_on_arrival(), refusal_of_the_wait()] {
-        let from_the_wait = outcome_not_known(SpendAnswer::Waited(Err(reported)));
+        let from_the_wait = outcome_not_known(SpendAnswer::Waited(Err(reported)), "registration");
         assert_matches!(&from_the_wait, PlatformWalletError::Sdk(error)
             if error.is_state_transition_result_unconfirmed(), "{from_the_wait:?}");
     }

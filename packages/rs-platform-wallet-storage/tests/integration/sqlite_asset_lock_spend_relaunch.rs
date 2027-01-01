@@ -34,7 +34,8 @@ use platform_wallet_storage::SqlitePersister;
 use rusqlite::params;
 
 const COIN: u64 = 1_000_000;
-const CREDIT: u64 = 600_000;
+/// Enough for a new identity at every protocol version, so a load applies a lock's spend.
+const CREDIT: u64 = 650_000;
 const FEE: u64 = 1_000;
 
 fn transaction(input: OutPoint, output: Vec<TxOut>) -> Transaction {

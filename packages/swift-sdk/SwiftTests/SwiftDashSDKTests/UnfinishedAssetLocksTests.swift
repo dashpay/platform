@@ -104,6 +104,7 @@ final class UnfinishedAssetLocksTests: XCTestCase {
             (ASSET_LOCK_STUCK_REASON_FFI_SEND_UNCONFIRMED, .sendUnconfirmed),
             (ASSET_LOCK_STUCK_REASON_FFI_NOT_CREDITED, .notCredited),
             (ASSET_LOCK_STUCK_REASON_FFI_OTHER, .other),
+            (ASSET_LOCK_STUCK_REASON_FFI_BELOW_MINIMUM, .belowMinimum),
         ]
         for (native, expected) in cases {
             XCTAssertEqual(try AssetLockStuckReason.decode(native), expected)
@@ -130,11 +131,12 @@ final class UnfinishedAssetLocksTests: XCTestCase {
         }
     }
 
-    /// The refresh stores what it reads, so a manager that shuts down waits
-    /// for it, and it is refused once that has begun. The list stores nothing
-    /// and holds no admission.
+    /// The refresh and the giving up of a lock store what they change, so a
+    /// manager that shuts down waits for them, and they are refused once that
+    /// has begun. The list stores nothing and holds no admission.
     @MainActor
-    func testShouldHoldTheManagersAdmissionForTheRefreshOnly() async {
+    func testShouldHoldTheManagersAdmissionForTheCallsThatStore() async throws {
+        let outPoint = try XCTUnwrap(AssetLockBuiltOutPoint(rawBytes: Data(repeating: 1, count: 36)))
         let ok: PlatformWalletNativeTeardownCalls.Call = { _ in
             PlatformWalletFFIResult(code: PLATFORM_WALLET_FFI_RESULT_CODE_SUCCESS, message: nil)
         }
@@ -155,17 +157,42 @@ final class UnfinishedAssetLocksTests: XCTestCase {
         XCTAssertEqual(admitted, [])
         _ = try? await wallet.refreshUnfinishedAssetLocks()
         XCTAssertEqual(admitted, ["refreshUnfinishedAssetLocks"])
+        do {
+            try await wallet.giveUpUnsentAssetLock(outPoint: outPoint)
+            XCTFail("expected notFound")
+        } catch PlatformWalletError.notFound {
+        } catch {
+            XCTFail("expected notFound, got \(error)")
+        }
+        XCTAssertEqual(admitted, ["refreshUnfinishedAssetLocks", "giveUpUnsentAssetLock"])
         XCTAssertNoThrow(
             try manager.ensureSyncNativeOpAllowed("deleteWallet"), "the admission was not given back")
 
         await manager.shutdown()
+        for call in [
+            { _ = try await wallet.refreshUnfinishedAssetLocks() },
+            { try await wallet.giveUpUnsentAssetLock(outPoint: outPoint) },
+        ] as [@Sendable () async throws -> Void] {
+            do {
+                try await call()
+                XCTFail("a call ran after shutdown")
+            } catch PlatformWalletError.invalidHandle {
+            } catch {
+                XCTFail("expected the shutdown refusal, got \(error)")
+            }
+        }
+        XCTAssertEqual(admitted.count, 2)
+    }
+
+    /// Another manager may hold the wallet's rows by then.
+    func testShouldGiveUpNoLockOnceTheManagerIsGone() async throws {
+        let outPoint = try XCTUnwrap(AssetLockBuiltOutPoint(rawBytes: Data(repeating: 1, count: 36)))
         do {
-            _ = try await wallet.refreshUnfinishedAssetLocks()
-            XCTFail("a refresh ran after shutdown")
+            try await wallet.giveUpUnsentAssetLock(outPoint: outPoint)
+            XCTFail("a lock was given up without a manager")
         } catch PlatformWalletError.invalidHandle {
         } catch {
-            XCTFail("expected the shutdown refusal, got \(error)")
+            XCTFail("expected invalidHandle, got \(error)")
         }
-        XCTAssertEqual(admitted.count, 1)
     }
 }

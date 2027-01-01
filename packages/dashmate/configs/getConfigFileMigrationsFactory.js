@@ -2218,6 +2218,8 @@ export default function getConfigFileMigrationsFactory(homeDir, defaultConfigs) 
         }
         return configFile;
       },
+      // Re-render the Tenderdash config with `keep-invalid-txs-in-cache = false`.
+      '5.2.0-dev.11': (configFile) => configFile,
     };
   }
 

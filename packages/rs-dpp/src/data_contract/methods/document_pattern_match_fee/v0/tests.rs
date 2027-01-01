@@ -93,6 +93,42 @@ fn should_charge_a_text_for_its_bytes_and_the_end_at_the_price_of_its_pattern() 
     );
 }
 
+/// The patterns and the charges of the table in `book/src/fees/overview.md` ("Matching a
+/// document's texts against patterns"), and the pattern it says is refused, which
+/// `book/src/contract-keywords/property-schemas.md` names too. A change here is one there.
+#[test]
+fn should_register_the_patterns_the_book_prices_at_the_charges_it_gives() {
+    let schema = |pattern: &str| {
+        platform_value!({
+            "type": "object",
+            "properties": {
+                "text": { "type": "string", "pattern": pattern, "maxLength": 1000, "position": 0 },
+            },
+            "additionalProperties": false,
+        })
+    };
+    let registers = |pattern: &str| {
+        let schemas = BTreeMap::from([("item".to_string(), schema(pattern))]);
+        DataContract::validate_schema_patterns(&schemas, None, PlatformVersion::latest())
+            .expect("expected the patterns to be judged")
+            .is_valid()
+    };
+    for (pattern, text_bytes, credits) in [
+        ("^[a-zA-Z0-9][a-zA-Z0-9-]{0,61}[a-zA-Z0-9]$", 63, 70_912),
+        ("^[a-z]*$", 1000, 132_132),
+        ("^[a-z]{0,1000}$", 1000, 16_132_116),
+    ] {
+        assert!(registers(pattern), "{pattern}");
+        let document = platform_value!({ "text": "a".repeat(text_bytes) });
+        assert_eq!(
+            fee(&contract(schema(pattern)), document, false),
+            credits,
+            "{pattern}"
+        );
+    }
+    assert!(!registers("^[a-z]{0,2000}$"));
+}
+
 #[test]
 fn should_charge_nothing_for_what_reaches_no_pattern() {
     let contract = texts_contract();
