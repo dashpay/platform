@@ -54,6 +54,9 @@ struct ReceiveAddressView: View {
     @State private var platformRecipient: OwnFundingRecipient<ManagedPlatformAddressWallet.P2pqkhAddress> = .asking
     @State private var isDerivingPlatformAddresses = false
     @State private var platformDeriveError: String?
+    /// The fresh shielded address drawn here (`ShieldedReceiveControls`), nil
+    /// while the default one is shown.
+    @State private var freshShieldedAddress: String?
 
     /// Lowest-indexed external address on the primary BIP44 account
     /// that has never received an inbound transaction.
@@ -112,7 +115,7 @@ struct ReceiveAddressView: View {
     /// (`rebindWalletScopedServices`), so `shieldedDefaultAddress`
     /// resolves for any of them; `nil` until this wallet's bind lands.
     private var shieldedReceiveAddress: String? {
-        walletManager.shieldedDisplayAddress(
+        freshShieldedAddress ?? walletManager.shieldedDisplayAddress(
             walletId: wallet.walletId,
             network: platformState.currentNetwork
         )
@@ -237,6 +240,7 @@ struct ReceiveAddressView: View {
                             .onTapGesture {
                                 copyToClipboard(currentAddress)
                             }
+                            .accessibilityIdentifier("receive.address")
 
                         if let path = currentDerivationPath {
                             HStack(spacing: 4) {
@@ -281,6 +285,14 @@ struct ReceiveAddressView: View {
                     .buttonStyle(.borderedProminent)
                     .tint(tabColor)
                     .padding(.horizontal)
+
+                    if selectedTab == .shielded {
+                        ShieldedReceiveControls(
+                            walletId: wallet.walletId,
+                            network: platformState.currentNetwork,
+                            freshAddress: $freshShieldedAddress
+                        )
+                    }
 
                     // Faucet button — only on local Docker, Core tab
                     if selectedTab == .core && platformState.useDockerSetup {
@@ -368,6 +380,9 @@ struct ReceiveAddressView: View {
             .onChange(of: selectedAccountIndex) { _, _ in
                 copiedToClipboard = false
             }
+            .onChange(of: freshShieldedAddress) { _, _ in
+                copiedToClipboard = false
+            }
         }
     }
 
@@ -376,7 +391,8 @@ struct ReceiveAddressView: View {
         case .core: return "Your Core Address"
         case .platform:
             return platformReceive.isClassical ? "Your Platform Address" : "Your Platform Address (post-quantum)"
-        case .shielded: return "Your Shielded Address"
+        case .shielded:
+            return freshShieldedAddress == nil ? "Your Shielded Address" : "Your Fresh Shielded Address"
         }
     }
 

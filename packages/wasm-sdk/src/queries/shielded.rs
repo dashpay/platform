@@ -182,7 +182,7 @@ impl WasmSdk {
 
     #[wasm_bindgen(
         js_name = "getShieldedPoolStateWithProofInfo",
-        unchecked_return_type = "ProofMetadataResponseTyped<bigint | null>"
+        unchecked_return_type = "ProofMetadataResponseTyped<bigint | undefined>"
     )]
     pub async fn get_shielded_pool_state_with_proof_info(
         &self,
@@ -196,7 +196,7 @@ impl WasmSdk {
 
         let data = result
             .map(|s| JsValue::from(BigInt::from(s.0)))
-            .unwrap_or(JsValue::NULL);
+            .unwrap_or(JsValue::UNDEFINED);
 
         Ok(ProofMetadataResponseWasm::from_sdk_parts(
             data, metadata, proof,
@@ -265,7 +265,7 @@ impl WasmSdk {
 
     #[wasm_bindgen(
         js_name = "getMostRecentShieldedAnchorWithProofInfo",
-        unchecked_return_type = "ProofMetadataResponseTyped<Uint8Array | null>"
+        unchecked_return_type = "ProofMetadataResponseTyped<Uint8Array | undefined>"
     )]
     pub async fn get_most_recent_shielded_anchor_with_proof_info(
         &self,
@@ -282,7 +282,7 @@ impl WasmSdk {
 
         let data = result
             .map(|a| JsValue::from(Uint8Array::from(a.0.as_slice())))
-            .unwrap_or(JsValue::NULL);
+            .unwrap_or(JsValue::UNDEFINED);
 
         Ok(ProofMetadataResponseWasm::from_sdk_parts(
             data, metadata, proof,

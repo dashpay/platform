@@ -66,6 +66,13 @@ class AppContainer(private val context: Context) {
     val oncePerIdentityClaimStore =
         org.dashfoundation.example.services.tokens.OncePerIdentityClaimStore(dataStore)
 
+    /** The signed app transition of each network whose end is not known. */
+    val signedAppTransitionStore =
+        org.dashfoundation.example.services.transitions.SignedAppTransitionStore(dataStore)
+
+    /** The requests of [scope] whose outcome this device does not know. */
+    fun requestHolds(scope: String) = org.dashfoundation.example.services.holds.RequestHolds(dataStore, scope)
+
     val appUiState = AppUiState()
 
     /** Fast-cadence SPV progress feed for the global overlay (A-M4 wires the source). */

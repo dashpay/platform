@@ -85,6 +85,14 @@ struct StateTransitionsView: View {
                     .padding(.vertical, 8)
                 }
                 .accessibilityIdentifier("transition.batch")
+                NavigationLink(destination: AppTransitionView()) {
+                    Label("Another App's Transition", systemImage: "signature")
+                }
+                .accessibilityIdentifier("transition.appTransition")
+                NavigationLink(destination: WriteEvidenceView()) {
+                    Label("Write Evidence", systemImage: "checkmark.seal")
+                }
+                .accessibilityIdentifier("transition.writeEvidence")
             }
         }
         .navigationTitle("State Transitions")

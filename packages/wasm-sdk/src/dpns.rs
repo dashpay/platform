@@ -657,7 +657,7 @@ impl WasmSdk {
                     WasmSdkError::serialization(format!("Failed to serialize username info: {}", e))
                 })?
         } else {
-            JsValue::NULL
+            JsValue::UNDEFINED
         };
 
         let response = ProofMetadataResponseWasm::from_sdk_parts(data, metadata, proof);
@@ -728,7 +728,7 @@ impl WasmSdk {
         let username = if usernames.length() > 0 {
             usernames.get(0)
         } else {
-            JsValue::NULL
+            JsValue::UNDEFINED
         };
 
         response.set_data(username);
@@ -756,14 +756,19 @@ mod tests {
     /// homograph-safe label `a11ce` and the parent domain `dash`. It answers the query for
     /// that stored form and no other.
     async fn sdk_holding_alice_dot_dash() -> WasmSdk {
-        let mut inner_sdk = Sdk::new_mock();
-        let dpns = load_system_data_contract(SystemDataContract::DPNS, inner_sdk.version())
-            .expect("the DPNS contract loads");
-        let domain = Document::V0(DocumentV0 {
+        sdk_answering_for_alice_dot_dash(Some(Document::V0(DocumentV0 {
             id: Identifier::new(DOMAIN_DOCUMENT_ID),
             owner_id: Identifier::new(DOMAIN_OWNER),
             ..Default::default()
-        });
+        })))
+        .await
+    }
+
+    /// An SDK that answers the query for the stored form of `alice.dash` with `domain`.
+    async fn sdk_answering_for_alice_dot_dash(domain: Option<Document>) -> WasmSdk {
+        let mut inner_sdk = Sdk::new_mock();
+        let dpns = load_system_data_contract(SystemDataContract::DPNS, inner_sdk.version())
+            .expect("the DPNS contract loads");
         // The Rust SDK asks the context provider for the DPNS contract first, and fetches it
         // when the provider does not hold it.
         let context = WasmTrustedContext::for_testing(vec![]);
@@ -805,7 +810,12 @@ mod tests {
             .mock()
             .expect_fetch_many::<Identifier, Document, DocumentQuery, Documents>(
                 stored_name_query,
-                Some([(domain.id(), Some(domain))].into_iter().collect()),
+                Some(
+                    domain
+                        .into_iter()
+                        .map(|domain| (domain.id(), Some(domain)))
+                        .collect(),
+                ),
             )
             .await
             .expect("the domain query is expected");
@@ -858,6 +868,61 @@ mod tests {
                 "documentId": DOMAIN_DOCUMENT_ID,
             })
         );
+    }
+
+    /// A name nobody registered answers `undefined`, as its declared type says, like the lookup
+    /// without the proof.
+    #[cfg(target_arch = "wasm32")]
+    #[wasm_bindgen_test::wasm_bindgen_test]
+    async fn should_answer_undefined_for_a_name_nobody_registered() {
+        let sdk = sdk_answering_for_alice_dot_dash(None).await;
+        let info = sdk.get_dpns_username_by_name("alice.dash").await;
+        assert!(info.expect("the lookup succeeds").is_none());
+
+        let sdk = sdk_answering_for_alice_dot_dash(None).await;
+        let response = sdk
+            .get_dpns_username_by_name_with_proof_info("alice.dash")
+            .await
+            .expect("the lookup succeeds");
+        assert!(response.data().is_undefined());
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    #[wasm_bindgen_test::wasm_bindgen_test]
+    async fn should_answer_undefined_for_an_identity_without_a_username() {
+        let mut inner_sdk = Sdk::new_mock();
+        let dpns = load_system_data_contract(SystemDataContract::DPNS, inner_sdk.version())
+            .expect("the DPNS contract loads");
+        inner_sdk
+            .mock()
+            .expect_fetch(dpns.id(), Some(dpns.clone()))
+            .await
+            .expect("the DPNS contract fetch is expected");
+        let usernames_query = DocumentQuery::new(dpns, DPNS_DOCUMENT_TYPE)
+            .expect("the document type exists")
+            .with_where(WhereClause {
+                field: "records.identity".to_string(),
+                operator: WhereOperator::Equal,
+                value: Value::Identifier(DOMAIN_OWNER),
+            })
+            .with_limit(1);
+        inner_sdk
+            .mock()
+            .expect_fetch_many::<Identifier, Document, DocumentQuery, Documents>(
+                usernames_query,
+                Some(Documents::default()),
+            )
+            .await
+            .expect("the username query is expected");
+        let sdk = WasmSdk::new_for_testing(inner_sdk, None);
+
+        let response = sdk
+            .get_dpns_username_with_proof_info(
+                JsValue::from(IdentifierWasm::from(Identifier::new(DOMAIN_OWNER))).into(),
+            )
+            .await
+            .expect("the lookup succeeds");
+        assert!(response.data().is_undefined());
     }
 
     /// A name that is not a label and a parent domain is refused as an invalid argument,

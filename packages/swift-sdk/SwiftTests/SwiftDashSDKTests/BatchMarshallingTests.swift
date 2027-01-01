@@ -87,6 +87,27 @@ final class BatchMarshallingTests: XCTestCase {
         #"{"error": \#(error), "intent": \#(intent)}"#
     }
 
+    /// What `BatchExecution.run` returns for a native call that succeeded and
+    /// wrote `json`.
+    private static func succeeded(
+        _ shape: BatchExecution.ResultShape, writing json: String?
+    ) throws -> Result<BatchResult, WaitEvidenceError> {
+        try BatchExecution.run([], shape: shape) { _ in
+            BatchNativeOutput(succeeded: true, resultJSON: json, errorMessage: "", errorJSON: nil)
+        }
+    }
+
+    /// Asserts that `outcome` is `.unreadable` with a reason naming `part`.
+    private func assertUnreadable(
+        _ outcome: Result<BatchResult, WaitEvidenceError>, naming part: String, _ message: String = "",
+        file: StaticString = #filePath, line: UInt = #line
+    ) {
+        guard case .failure(.unreadable(let reason)) = outcome else {
+            return XCTFail("expected an unreadable outcome, got \(outcome). \(message)", file: file, line: line)
+        }
+        XCTAssertTrue(reason.contains(part), "\(reason) does not name \(part). \(message)", file: file, line: line)
+    }
+
     // MARK: Results
 
     func testShouldRoundTripOpaquePairsAndTheNativeId() throws {
@@ -283,38 +304,34 @@ final class BatchMarshallingTests: XCTestCase {
         XCTAssertEqual(wallet.stateBeforeBlock, result.stateBeforeBlock)
     }
 
-    func testShouldRefuseAnOutcomeWithoutItsStateBeforeTheBlock() {
+    func testShouldSayThatAnOutcomeWithoutItsStateBeforeTheBlockDoesNotRead() throws {
         let missing = Self.outcomeJSON(receipt: "null")
             .replacingOccurrences(of: #","# + "\n" + #"  "state_before_block": \#(Self.notInResponse)"#, with: "")
         XCTAssertFalse(missing.contains("state_before_block"))
-        XCTAssertThrowsError(try BatchExecution.run([], shape: .outcome) { _ in
-            BatchNativeOutput(succeeded: true, resultJSON: missing, errorMessage: "", errorJSON: nil)
-        }) { error in
-            guard case .unreadableOutcome = error as? BatchError else {
-                return XCTFail("expected an unreadable outcome, got \(error)")
-            }
-        }
+        assertUnreadable(try Self.succeeded(.outcome, writing: missing), naming: "state_before_block")
     }
 
-    func testShouldRefuseAWalletSuccessWithoutItsRecord() {
+    func testShouldSayThatAWalletSuccessWithoutItsRecordDoesNotRead() throws {
         let outcome = Self.outcomeJSON(receipt: Self.receiptJSON)
         let withoutIdentity = Self.intentJSON(state: Self.unresolved, wallet: true)
             .replacingOccurrences(of: #""identity_id": "\#(Self.owner)","#, with: "")
         let withoutFirstContract = Self.intentJSON(state: Self.unresolved, wallet: true)
             .replacingOccurrences(of: #""first_contract": "\#(Self.contract)","#, with: "")
         // The wallet's success carries its record of the batch; without it, or
-        // with a record missing the wallet's fields, the answer cannot be
-        // reconciled and is not read as a success.
-        for intent in [nil, "null", Self.intentJSON(state: Self.unresolved), withoutIdentity, withoutFirstContract] {
+        // with a record missing the wallet's fields, the batch's attempts and
+        // nonces cannot be reconciled, so the outcome does not read. The reason
+        // names what is missing.
+        let records: [(String?, String)] = [
+            (nil, "intent"),
+            ("null", "intent"),
+            (Self.intentJSON(state: Self.unresolved), "identity_id"),
+            (withoutIdentity, "identity_id"),
+            (withoutFirstContract, "first_contract"),
+        ]
+        for (intent, part) in records {
             let json = intent.map { #"{"result": \#(outcome), "intent": \#($0)}"# } ?? #"{"result": \#(outcome)}"#
-            XCTAssertThrowsError(try BatchExecution.run([], shape: .walletEnvelope) { _ in
-                BatchNativeOutput(succeeded: true, resultJSON: json, errorMessage: "", errorJSON: nil)
-            }, intent ?? "no intent") { error in
-                guard case .unreadableOutcome = error as? BatchError else {
-                    return XCTFail("expected an unreadable outcome for \(intent ?? "no intent"), got \(error)")
-                }
-                XCTAssertTrue((error as? BatchError)?.mayStillExecute ?? false)
-            }
+            assertUnreadable(
+                try Self.succeeded(.walletEnvelope, writing: json), naming: part, intent ?? "no intent")
         }
     }
 
@@ -364,7 +381,7 @@ final class BatchMarshallingTests: XCTestCase {
                        .other(BatchOtherValue(type: "revision", tag: 9, fields: [:])))
     }
 
-    func testShouldRefuseADocumentValueWithoutItsDocument() throws {
+    func testShouldSayThatADocumentValueWithoutItsDocumentDoesNotRead() throws {
         func outcome(_ value: String) -> String {
             """
             {"items": [{"item_index": 0, "kind": {"type": "document_create", "tag": 0},
@@ -382,13 +399,7 @@ final class BatchMarshallingTests: XCTestCase {
             #"{"type": "document", "tag": 0, "document": null}"#,
             #"{"type": "document", "tag": 0, "document": "note"}"#,
         ] {
-            XCTAssertThrowsError(try BatchExecution.run([], shape: .outcome) { _ in
-                BatchNativeOutput(succeeded: true, resultJSON: outcome(value), errorMessage: "", errorJSON: nil)
-            }, value) { error in
-                guard case .unreadableOutcome = error as? BatchError else {
-                    return XCTFail("expected an unreadable outcome for \(value), got \(error)")
-                }
-            }
+            assertUnreadable(try Self.succeeded(.outcome, writing: outcome(value)), naming: "document", value)
         }
 
         let stored = try BatchResult.decode(sdkJSON: outcome(#"{"type": "document", "tag": 0, "document": {"title": "a"}}"#))
@@ -765,21 +776,73 @@ final class BatchMarshallingTests: XCTestCase {
         guard case .unresolvedAfterSigning = signed else { return XCTFail("expected an unresolved batch, got \(signed)") }
     }
 
-    func testShouldNeverReadAnUnreadableAnswerAsNothingHappened() {
+    func testShouldNeverReadAnUnreadableErrorReportAsNothingHappened() {
         // An envelope that does not read may hide a signed batch.
         let broken = BatchError(nativeMessage: "x", envelopeJSON: #"{"error": null, "intent": {"intent_id": 5}}"#)
         guard case .unreadableOutcome = broken else { return XCTFail("expected an unreadable outcome, got \(broken)") }
         XCTAssertTrue(broken.mayStillExecute)
+    }
 
-        // A call that succeeded executed the batch, whatever its JSON says.
-        for json in [nil, "{", #"{"items": []}"#] {
-            XCTAssertThrowsError(try BatchExecution.run([], shape: .outcome) { _ in
-                BatchNativeOutput(succeeded: true, resultJSON: json, errorMessage: "", errorJSON: nil)
-            }) { error in
-                guard case .unreadableOutcome = error as? BatchError else {
-                    return XCTFail("expected an unreadable outcome, got \(error)")
+    /// A batch whose native call succeeded went out and was not refused, so it
+    /// is never reported as failed: both calls return the outcome, or the
+    /// reason there is none.
+    func testShouldReturnTheOutcomeOfACallThatSucceededOrSayWhyThereIsNone() throws {
+        let outcome = Self.outcomeJSON(receipt: Self.receiptJSON)
+        let envelope = """
+        {"result": \(outcome), "intent": \(Self.intentJSON(state: Self.unresolved, wallet: true))}
+        """
+        XCTAssertEqual(
+            try Self.succeeded(.outcome, writing: outcome), .success(try BatchResult.decode(sdkJSON: outcome)))
+        XCTAssertEqual(
+            try Self.succeeded(.walletEnvelope, writing: envelope),
+            .success(try BatchResult.decode(walletJSON: envelope)))
+
+        for shape in [BatchExecution.ResultShape.outcome, .walletEnvelope] {
+            XCTAssertEqual(try Self.succeeded(shape, writing: nil), .failure(.notWritten), "\(shape)")
+            guard case .failure(.unreadable(let reason)) = try Self.succeeded(shape, writing: "{") else {
+                return XCTFail("text that is not JSON read as an outcome for \(shape)")
+            }
+            XCTAssertFalse(reason.isEmpty, "the reason says what did not read")
+        }
+        assertUnreadable(try Self.succeeded(.outcome, writing: #"{"items": []}"#), naming: "batch_entries")
+        // Each call's JSON is read in its own shape only.
+        assertUnreadable(try Self.succeeded(.walletEnvelope, writing: outcome), naming: "intent")
+        assertUnreadable(try Self.succeeded(.outcome, writing: envelope), naming: "items")
+    }
+
+    func testShouldThrowTheErrorOfACallThatFailed() {
+        let signed = Self.intentJSON(state: Self.unresolved, wallet: true)
+        let maybeSent = PlatformPaymentClass(delivery: .maybeSent, isRetryable: false)
+        let unreadable: [(String?, PlatformPaymentClass?)] = [
+            (#"{"error": null, "intent": {"intent_id": 5}}"#, nil),
+            ("{", nil),
+            ("{}", maybeSent),
+            (nil, maybeSent),
+        ]
+        let others: [(String?, PlatformPaymentClass?)] = [
+            (nil, nil),
+            (Self.envelope(error: "null", intent: signed), maybeSent),
+            (Self.envelope(
+                error: #"{"type": "insufficient_balance", "tag": 0, "required": 2, "found": 1}"#, intent: "null"), nil),
+        ]
+        for shape in [BatchExecution.ResultShape.outcome, .walletEnvelope] {
+            func thrown(_ envelope: String?, _ payment: PlatformPaymentClass?) -> BatchError? {
+                var thrown: Error?
+                XCTAssertThrowsError(try BatchExecution.run([], shape: shape) { _ in
+                    BatchNativeOutput(
+                        succeeded: false, resultJSON: nil, errorMessage: "x", errorJSON: envelope, payment: payment)
+                }, envelope ?? "no envelope") { thrown = $0 }
+                return thrown as? BatchError
+            }
+            for (envelope, payment) in unreadable + others {
+                XCTAssertEqual(
+                    thrown(envelope, payment),
+                    BatchError(nativeMessage: "x", envelopeJSON: envelope, payment: payment), envelope ?? "no envelope")
+            }
+            for (envelope, payment) in unreadable {
+                guard case .unreadableOutcome? = thrown(envelope, payment) else {
+                    return XCTFail("a failed call's report that does not read stays an error: \(envelope ?? "none")")
                 }
-                XCTAssertTrue((error as? BatchError)?.mayStillExecute ?? false)
             }
         }
     }

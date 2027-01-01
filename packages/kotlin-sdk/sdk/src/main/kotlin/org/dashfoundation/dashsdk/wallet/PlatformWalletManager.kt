@@ -2977,18 +2977,23 @@ class PlatformWalletManager(
      *  - [org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.IdentityBalanceUnavailable]:
      *    Platform has no balance for the identity yet; retry later.
      *
-     * Do NOT retry on either of these errors; the original debit may have executed:
+     * The wallet records the shield as a pending operation
+     * ([pendingOperations]) before it first sends it, and looks for its
+     * outcome by itself, also after a restart. A completed shielded sync is
+     * not permission to send the payment again.
+     *
+     * Do NOT retry on any of these errors; the original debit may have executed:
      *  - [org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed]:
      *    the transition may already have executed. A panic in the native call
      *    comes back as this error.
+     *  - [org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.PendingOperationInProgress]:
+     *    an earlier shield from this identity, whoever it pays, is not settled,
+     *    so this one was never signed or broadcast.
      *  - [org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.ShieldedIdentityDebitPending]:
-     *    an earlier identity debit is still unresolved, so this one was
-     *    never built or broadcast.
+     *    the same for a shield an older build of the app sent. Only those are
+     *    in [shieldedIdentityDebitRecoveryRecords].
      *
-     * The shield debits the identity and spends no shielded notes. Sync
-     * attempts reconciliation but can leave the debit unresolved. Use
-     * [shieldedIdentityDebitRecoveryRecords] to inspect its recovery state;
-     * a completed sync is not permission to resubmit the payment.
+     * The shield debits the identity and spends no shielded notes.
      *
      * Cancellation: if the native call successfully returns a balance,
      * cancellation during the handoff does not discard it (see
@@ -3031,10 +3036,9 @@ class PlatformWalletManager(
      * not by itself mean that nothing was sent: read its payment class
      * ([DashSdkError.delivery], [isRetryable][DashSdkError.isRetryable]) before sending again.
      * [DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed] means the identity debit may have
-     * executed and must not be sent again. Sync attempts reconciliation but can leave the debit
-     * unresolved; inspect [shieldedIdentityDebitRecoveryRecords]. A panic in the native call comes
-     * back as that error. An evidence with no steps means this call holds no result of a wait; it
-     * never means that nothing was sent.
+     * executed and must not be sent again: if it was sent, it is one of the wallet's
+     * [pendingOperations] until its outcome is known. A panic in the native call comes back as that error. An evidence with
+     * no steps means this call holds no result of a wait; it never means that nothing was sent.
      */
     suspend fun shieldedShieldFromIdentityWithWaitResult(
         walletId: ByteArray,
@@ -3080,16 +3084,20 @@ class PlatformWalletManager(
      *  - [org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.IdentityBalanceUnavailable]:
      *    Platform has no balance for the identity yet; retry later.
      *
-     * Do NOT retry on either of these errors; the original debit may have executed:
+     * The wallet records the shield as a pending operation
+     * ([pendingOperations]) before it first sends it, and looks for its
+     * outcome by itself, also after a restart. A completed shielded sync is
+     * not permission to send the payment again.
+     *
+     * Do NOT retry on any of these errors; the original debit may have executed:
      *  - [org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed]:
      *    the transition may already have executed.
+     *  - [org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.PendingOperationInProgress]:
+     *    an earlier shield from this identity, whoever it pays, is not settled,
+     *    so this one was never signed or broadcast.
      *  - [org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.ShieldedIdentityDebitPending]:
-     *    an earlier identity debit is still unresolved, so this one was
-     *    never built or broadcast.
-     *
-     * Sync attempts reconciliation but can leave the debit unresolved. Use
-     * [shieldedIdentityDebitRecoveryRecords] to inspect its recovery state;
-     * a completed sync is not permission to resubmit the payment.
+     *    the same for a shield an older build of the app sent. Only those are
+     *    in [shieldedIdentityDebitRecoveryRecords].
      *
      * Cancellation: if the native call successfully returns a balance,
      * cancellation during the handoff does not discard it (see
@@ -3228,7 +3236,11 @@ class PlatformWalletManager(
         }
     }
 
-    /** List active and archived durable identity-funded shields for this manager's wallet. */
+    /**
+     * The identity-funded shields of this manager's wallet that an older build of the app
+     * sent, active and archived. A shield this build sends is never among them: it is one of
+     * the wallet's [pendingOperations].
+     */
     suspend fun shieldedIdentityDebitRecoveryRecords(
         walletId: ByteArray,
     ): List<ShieldedIdentityDebitRecoveryRecord> = teardownGate.op {

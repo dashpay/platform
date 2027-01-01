@@ -1610,25 +1610,23 @@ bytes again for a while, and goes on after a restart once `openManager` and
 **A `kind` can be `unknown`.** It is never left out of the list: where the wallet
 can read the record, it keeps its other fields, can be given up like any other,
 and `tag` holds the number the wallet keeps the kind under. Show such a row with plain words ("A payment whose
-outcome is not known"). The two SDKs differ here, and the package passes that on:
+outcome is not known"). Both platforms name the same kinds:
 
-| Operation | iOS `kind` | Android `kind` |
+| Operation | `kind` | Its identities |
 |---|---|---|
-| Top-up of an identity from Platform addresses | `identityTopUpFromAddresses` | `identityTopUpFromAddresses` |
-| Withdrawal of an identity's credits | `identityCreditWithdrawal` | `identityCreditWithdrawal` |
-| Transfer of credits to an identity | `identityCreditTransfer` | `unknown`, `tag` 16 |
-| Transfer of credits to Platform addresses | `identityCreditTransferToAddresses` | `unknown`, `tag` 17 |
-| Transfer between Platform addresses | `platformAddressTransfer` | `unknown`, `tag` 19 |
-| Withdrawal from Platform addresses | `platformAddressWithdrawal` | `unknown`, `tag` 20 |
-| Shield from Platform addresses | `shieldFromAddresses` | `unknown`, `tag` 21 |
-| Shield from an identity | `shieldFromIdentity` | `unknown`, `tag` 23 |
-| Registration paid by an asset lock ([#7912](https://github.com/dashpay/platform/issues/7912)) | `unknown`, `tag` 3 | `unknown`, `tag` 3 |
-| A record the wallet cannot read at all | `unknown`, `tag` 0 | `unknown`, `tag` 0 |
+| Top-up of an identity from Platform addresses | `identityTopUpFromAddresses` | `identityId` |
+| Withdrawal of an identity's credits | `identityCreditWithdrawal` | `identityId` |
+| Transfer of credits to an identity | `identityCreditTransfer` | `identityId`, `recipientId` |
+| Transfer of credits to Platform addresses | `identityCreditTransferToAddresses` | `identityId` |
+| Transfer between Platform addresses | `platformAddressTransfer` | none |
+| Withdrawal from Platform addresses | `platformAddressWithdrawal` | none |
+| Shield from Platform addresses | `shieldFromAddresses` | none |
+| Shield from an identity | `shieldFromIdentity` | `identityId` |
+| Registration paid by an asset lock ([#7912](https://github.com/dashpay/platform/issues/7912)) | `unknown`, `tag` 3 | not known |
+| A record the wallet cannot read at all | `unknown`, `tag` 0 | not known |
 
-The Kotlin SDK has a case for the first two only ([#8348](https://github.com/dashpay/platform/issues/8348)), so the
-identities of the other rows are not known on Android. A `status` the Kotlin SDK
-has no case for is `unknown` with its number `raw`; iOS has no such status, and
-both platforms report one the wallet itself cannot read as `unreadable`.
+A `status` the Kotlin SDK has no case for is `unknown` with its number `raw`; iOS
+has no such status, and both platforms report one the wallet itself cannot read as `unreadable`.
 
 **A record the wallet cannot read at all**, for example one a newer version of
 the app wrote, is listed as open with the status `unreadable`, `tag` 0,
@@ -1785,6 +1783,13 @@ either: read `listPendingBatches` before signing anything again. On iOS a
 batch error other than a failed resolution has no Rust `code` and no
 `delivery`, as the Swift SDK's `BatchError` keeps neither; on Android the
 other fields are those of the SDK error the batch error wraps.
+
+A batch that went through resolves with a `BatchOutcome`: `available` with its
+`result`, or the reason there is none to read, `notWritten` or `unreadable`, as
+for the evidence of a write. Those two are a fault in our own code, not a
+refusal: the batch was sent and nothing refused it, but they do not say whether
+it executed. Never sign its items again, and read `listPendingBatches` for
+whether the wallet still holds it.
 
 On PV16, `executeBatch` can sign and send 2 to 10 items. A paid refusal
 rolls back item writes but charges fees and consumes only the first item's

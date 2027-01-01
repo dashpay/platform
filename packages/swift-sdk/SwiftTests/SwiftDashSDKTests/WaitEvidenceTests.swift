@@ -283,6 +283,20 @@ final class WaitEvidenceTests: XCTestCase {
         let read: Result<String, WaitEvidenceError> = WaitEvidenceError.read(text) { $0 }
         XCTAssertEqual(read, .success("anything"))
 
+        // A string already copied out of the call's output, as a batch's
+        // outcome is, reads the same way.
+        asked = false
+        let missingCopy: Result<Int, WaitEvidenceError> = WaitEvidenceError.read(text: nil) { _ in
+            asked = true
+            return 1
+        }
+        XCTAssertEqual(missingCopy, missing)
+        XCTAssertFalse(asked)
+        let refusedCopy: Result<Int, WaitEvidenceError> =
+            WaitEvidenceError.read(text: "anything") { _ in throw DecodeRefusal() }
+        XCTAssertEqual(refusedCopy, refused)
+        XCTAssertEqual(WaitEvidenceError.read(text: "anything") { $0 }, read)
+
         // The wallet's reason is the same type, and its reader gives the same
         // reasons for the same outputs.
         let walletReason: WalletWriteEvidenceError = .notWritten
