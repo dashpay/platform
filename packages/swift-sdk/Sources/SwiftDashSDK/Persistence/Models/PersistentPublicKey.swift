@@ -260,13 +260,10 @@ extension PersistentPublicKey {
             return nil
         }
 
-        // Validate the persisted id is a canonical 32-byte identifier
-        // before constructing a `ContractBounds` variant. Downstream FFI marshalling
-        // (`ManagedPlatformWallet.pinContractBounds`) hard-asserts
-        // a 32-byte payload, so a corrupt / short / over-long
-        // row would crash on the NEXT call instead of being
-        // rejected here. Drop the bounds projection on length
-        // mismatch — the rest of the key is still recoverable.
+        // Project a bound only from a 32-byte id. On any other length report
+        // no bounds, so the rest of the key stays readable; the FFI
+        // marshalling (`ManagedPlatformWallet.pinContractBounds`) would
+        // refuse such an id with `PlatformWalletError.invalidParameter`.
         let bounds: ContractBounds?
         let boundsKind = effectiveContractBoundsKind
         if (1...3).contains(boundsKind), let id = contractBounds?.first, id.count == 32 {
