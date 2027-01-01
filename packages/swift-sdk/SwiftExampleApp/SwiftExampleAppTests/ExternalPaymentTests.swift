@@ -127,6 +127,29 @@ final class ExternalPaymentTests: XCTestCase {
         XCTAssertEqual(runs, 2, "it may have left")
     }
 
+    /// The form offers a second payment only where one would start, and not where
+    /// the slot would answer with the attempt before it.
+    func testShouldOfferASecondPaymentOnlyWhereOneWouldStart() async throws {
+        for (payment, starts) in [
+            (nil, true), (notSent, true), (.maybeSent, false),
+            (PlatformPaymentClass(delivery: .lockHeld(lock), isRetryable: false), false),
+        ] as [(PlatformPaymentClass?, Bool)] {
+            let coordinator = AddressFundFromAssetLockCoordinator()
+            XCTAssertTrue(coordinator.startsNewPayment(walletId: walletId, to: storageBytes))
+            let controller = coordinator.startFunding(
+                walletId: walletId, destination: .someoneElse(address: storageBytes)
+            ) {
+                if let payment { throw PlatformWalletError.walletOperation("x", payment: payment) }
+                return nil
+            }
+            XCTAssertFalse(coordinator.startsNewPayment(walletId: walletId, to: storageBytes), "it runs")
+            try await waitUntil { controller.phase != .inFlight }
+            XCTAssertEqual(
+                coordinator.startsNewPayment(walletId: walletId, to: storageBytes), starts,
+                "\(String(describing: payment))")
+        }
+    }
+
     /// A payment held by its lock is finished from the lock's own row. Once that
     /// went through, the recipient can be paid again.
     func testShouldFreeTheRecipientOnceTheHeldPaymentWasFinished() async throws {

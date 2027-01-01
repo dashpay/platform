@@ -184,13 +184,16 @@ struct FundFromAssetLockPlatformAddressView: View {
                     submitSection
                 }
             } else {
-                walletSection
-                payeeSection
-                coreFundingSection
-                if paysOther { otherRecipientSection }
-                platformAccountSection
-                recipientSection
-                amountSection
+                Group {
+                    walletSection
+                    payeeSection
+                    coreFundingSection
+                    if paysOther { otherRecipientSection }
+                    platformAccountSection
+                    recipientSection
+                    amountSection
+                }
+                .disabled(isCheckingEarlier)
                 earlierPaymentSection
                 if canSubmit {
                     submitSection
@@ -203,8 +206,12 @@ struct FundFromAssetLockPlatformAddressView: View {
         .toolbar {
             ToolbarItem(placement: .navigationBarLeading) {
                 Button("Cancel") { dismiss() }
+                    .disabled(isCheckingEarlier)
             }
         }
+        // A payment the user confirmed starts when the check is over: until then
+        // the form neither closes nor changes.
+        .interactiveDismissDisabled(isCheckingEarlier)
         .alert(item: $submitError) { err in
             Alert(
                 title: Text(alertTitle),
@@ -294,7 +301,15 @@ struct FundFromAssetLockPlatformAddressView: View {
     /// Shown in place of a payment the wallet may have made already.
     @ViewBuilder
     private var earlierPaymentSection: some View {
-        if paysOther, let waiting = paymentBesideEarlier, waiting.payment == otherPayment {
+        if isCheckingEarlier {
+            HStack(spacing: 10) {
+                ProgressView()
+                Text("Looking for an unfinished payment to this address…")
+                    .foregroundColor(.secondary)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("fundExternalAddress.checking")
+        } else if paysOther, let waiting = paymentBesideEarlier, waiting.payment == otherPayment {
             Section {
                 Label("An earlier payment to this address is unfinished", systemImage: FailureMark.unsettled.icon)
                     .foregroundColor(FailureMark.unsettled.tint)
@@ -306,11 +321,18 @@ struct FundFromAssetLockPlatformAddressView: View {
                         .foregroundColor(.secondary)
                         .textSelection(.enabled)
                 }
-                Button("Pay a second time", role: .destructive) {
-                    pay(waiting.payment, besideEarlier: waiting.locks)
+                if walletManager.addressFundFromAssetLockCoordinator.startsNewPayment(
+                    walletId: wallet.walletId, to: waiting.payment.recipient) {
+                    Button("Pay a second time", role: .destructive) {
+                        pay(waiting.payment, besideEarlier: waiting.locks)
+                    }
+                    .accessibilityIdentifier("fundExternalAddress.payAgain")
+                } else {
+                    Text("This app is still holding that payment. Finish or release it first, under Unfinished "
+                        + "Payments to Others on the wallet screen.")
+                        .font(.callout)
+                        .accessibilityIdentifier("fundExternalAddress.earlierHeld")
                 }
-                .disabled(isCheckingEarlier)
-                .accessibilityIdentifier("fundExternalAddress.payAgain")
             } footer: {
                 Text("Nothing was sent now. The earlier payment pays this address, or its recipients cannot be read, "
                     + "and it may still go through. Close this form and finish it under Unfinished Payments to "

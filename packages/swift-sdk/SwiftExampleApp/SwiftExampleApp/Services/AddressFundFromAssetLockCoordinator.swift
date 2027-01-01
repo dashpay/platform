@@ -215,6 +215,15 @@ final class AddressFundFromAssetLockCoordinator: ObservableObject {
         return controller
     }
 
+    /// Whether a new payment to someone else's `address` would start now, and not
+    /// show the attempt that holds the recipient's slot.
+    func startsNewPayment(walletId: Data, to address: Data) -> Bool {
+        guard let existing = controller(walletId: walletId, destination: .someoneElse(address: address))
+        else { return true }
+        if case .completed = existing.phase { return true }
+        return existing.permitsSubmit(.funding, resuming: nil)
+    }
+
     /// Drops the failed payment to someone else that built `lock`, once the lock
     /// was used to its end from another slot.
     private func dropAttempt(thatBuilt lock: AssetLockBuiltOutPoint, walletId: Data) {
