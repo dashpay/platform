@@ -41,16 +41,20 @@ function nextScreen(lock: UnfinishedAssetLock): { screen: string; params: Screen
   }
 }
 
+const lockKey = (lock: UnfinishedAssetLock) => `${lock.outPointTxid}:${lock.outPointVout}`;
+
 export function UnfinishedLocksScreen() {
   const { managerId, walletId } = useSession();
   // One wallet's locks say nothing about another's.
   const handles = `${managerId}\n${walletId}`;
   const [locks, startRead] = useScopedRead<readonly UnfinishedAssetLock[]>(handles);
-  const [chosen, setChosen] = useScoped<UnfinishedAssetLock>(handles);
+  const [chosenKey, setChosenKey] = useScoped<string>(handles);
   const [typedTxid, setTxid] = useScoped<string>(handles);
   const [typedVout, setVout] = useScoped<string>(handles);
   const txid = typedTxid ?? '';
   const vout = typedVout ?? '';
+  // Looked up in the list shown now, so a lock that left it is never offered.
+  const chosen = locks?.find(lock => lockKey(lock) === chosenKey) ?? null;
   const next = chosen === null ? null : nextScreen(chosen);
 
   return (
@@ -63,7 +67,6 @@ export function UnfinishedLocksScreen() {
             // A read of its own, so one still running cannot bring back a lock
             // that was used up.
             startRead()(null);
-            setChosen(null);
             return refresh;
           })
         }
@@ -74,7 +77,6 @@ export function UnfinishedLocksScreen() {
         note="Uses managerId and walletId. Tap a lock below to choose it."
         run={() => {
           const setLocks = startRead();
-          setChosen(null);
           return unfinishedAssetLocks(managerId, walletId).then(rows => {
             setLocks(Array.isArray(rows) ? rows : []);
             return rows;
@@ -89,7 +91,7 @@ export function UnfinishedLocksScreen() {
           title: unfinishedLockLabel(lock),
           detail: unfinishedLockStep(lock),
           onPress: () => {
-            setChosen(lock);
+            setChosenKey(lockKey(lock));
             setTxid(lock.outPointTxid);
             setVout(String(lock.outPointVout));
           },

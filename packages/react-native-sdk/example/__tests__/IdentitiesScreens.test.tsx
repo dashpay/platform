@@ -465,7 +465,7 @@ test('an unfinished lock opens the screen its action asks for, and a lock nothin
   expect(inputValue('acknowledgeUnfinishedAssetLock-txid-input')).toBe('');
 });
 
-test('a list of unfinished locks read before a refresh ended does not come back after it', async () => {
+test('a list of unfinished locks read before a refresh ended does not come back after it, and a chosen lock goes with its row', async () => {
   let answer: (rows: object[]) => void = () => {};
   nativeModule.unfinishedAssetLocks.mockImplementation(
     () =>
@@ -493,6 +493,13 @@ test('a list of unfinished locks read before a refresh ended does not come back 
   await press('unfinishedAssetLocks-button');
   await settle(() => answer([used]));
   expect(shownTestIds().has('unfinishedLocks-row-0')).toBe(true);
+
+  // A lock chosen while the list is read again goes with its row.
+  await press('unfinishedAssetLocks-button');
+  await press('unfinishedLocks-row-0');
+  expect(shownTestIds().has('unfinishedLocks-next')).toBe(true);
+  await settle(() => answer([]));
+  expect(shownTestIds().has('unfinishedLocks-next')).toBe(false);
 });
 
 test('should open a top-up lock that records no recipient with an empty recipient, under the manager and wallet it was listed under', async () => {
