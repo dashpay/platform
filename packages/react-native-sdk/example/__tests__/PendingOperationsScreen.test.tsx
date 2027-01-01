@@ -229,7 +229,7 @@ test.each<[PendingOperation['kind'], string]>([
     'Platform address withdrawal to Core',
   ],
   [{ kind: 'shieldFromAddresses' }, 'Shield from Platform addresses'],
-  [{ kind: 'unknown', tag: 23 }, 'Unknown operation (kind 23)'],
+  [{ kind: 'unknown', tag: 3 }, 'Unknown operation (kind 3)'],
 ])('should name the kind %j', (kind, label) => {
   expect(pendingOperationLabel({ ...shield, kind })).toBe(
     `${label}, Sent, outcome unknown, open, can be given up`,

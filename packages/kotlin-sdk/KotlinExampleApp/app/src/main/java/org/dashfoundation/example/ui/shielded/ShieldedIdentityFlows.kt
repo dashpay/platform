@@ -52,17 +52,20 @@ internal object IdentityShieldMessages {
 
     const val MAY_HAVE_GONE_THROUGH =
         "The shield from this identity may have gone through. Do not retry. " +
-            "It is listed under In-Progress Identity Shields in Shielded " +
-            "Activity, and the wallet keeps checking it on each shielded sync."
+            "It is listed under Pending Operations on the wallet's detail screen, " +
+            "and the wallet keeps looking for its outcome by itself."
 
     /**
+     * Only for a shield an older build of the app sent: one this build sent is a pending
+     * operation, and refuses the next with an error of its own.
      * Wallet-scoped on purpose: an unreadable record blocks shields from
      * every identity in the wallet, and the error then names the requested
      * identity, not the record's.
      */
     const val DEBIT_PENDING =
-        "An earlier shield from an identity in this wallet is still unresolved, " +
-            "or its record could not be read, so a new one was not sent. See " +
+        "An earlier shield from an identity in this wallet, sent by an older " +
+            "version of this app, is still unresolved, or its record could not be " +
+            "read, so a new one was not sent. See " +
             "In-Progress Identity Shields in Shielded Activity: the wallet resolves " +
             "readable ones on a shielded sync, and you can stop retrying any of them there."
 
@@ -121,7 +124,10 @@ internal object IdentityShieldMessages {
 }
 
 /**
- * Plain-language text for a durable identity shield (Type 21) record. The
+ * Plain-language text for a durable identity shield (Type 21) record that an
+ * older build of the app left. A shield this build sends has none: it is one
+ * of the wallet's pending operations
+ * ([org.dashfoundation.example.ui.wallet.PendingOperationText]). The
  * status itself is decided in Rust; this only labels it. A record whose
  * signed bytes do not decode has no identity id: the wallet cannot resend
  * it, and until it is stopped it blocks new identity shields from every
@@ -132,9 +138,11 @@ internal object IdentityShieldRecoveryDisplay {
     const val HEADER = "In-Progress Identity Shields"
 
     const val FOOTER =
-        "Shields from an identity's balance whose outcome is not known yet. A " +
-            "shielded sync checks each shield for its note; each row shows what " +
-            "the wallet can still do with it."
+        "Shields from an identity's balance that an older version of this app " +
+            "sent and whose outcome is not known yet. A shielded sync checks each " +
+            "shield for its note; each row shows what the wallet can still do with " +
+            "it. A shield sent now is listed under Pending Operations on the " +
+            "wallet's detail screen."
 
     const val STOP_TITLE = "Stop retrying this shield?"
 
