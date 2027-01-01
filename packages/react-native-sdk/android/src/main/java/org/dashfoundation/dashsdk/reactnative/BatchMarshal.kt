@@ -32,6 +32,8 @@ import org.dashfoundation.dashsdk.batch.VerifiedTransactionReceipt
 import org.dashfoundation.dashsdk.batch.WaitEvidence
 import org.dashfoundation.dashsdk.batch.WaitEvidenceResult
 import org.dashfoundation.dashsdk.batch.WalletWriteEvidenceResult
+import org.dashfoundation.dashsdk.documents.AgreedFeeMultiplier
+import org.dashfoundation.dashsdk.documents.DocumentActionFeeAgreement
 
 /**
  * Conversions of the batch calls of the tokens module (`executeBatch`,
@@ -70,21 +72,27 @@ internal object BatchMarshal {
             entropy = a.optString("entropy")?.let { Marshal.hex(Marshal.bytes(it, "${a.path}.entropy")) },
             contestFund = a.optULong("contestFund"),
             payment = payment(a),
+            actionFeeAgreement = actionFeeAgreement(a),
         )
         "documentReplace" -> BatchItem.DocumentReplace(
             id(a, "contractId"), a.string("documentType"), id(a, "documentId"), properties(a), payment(a),
+            actionFeeAgreement(a),
         )
         "documentDelete" -> BatchItem.DocumentDelete(
             id(a, "contractId"), a.string("documentType"), id(a, "documentId"), payment(a),
+            actionFeeAgreement(a),
         )
         "documentTransfer" -> BatchItem.DocumentTransfer(
             id(a, "contractId"), a.string("documentType"), id(a, "documentId"), id(a, "recipientId"), payment(a),
+            actionFeeAgreement(a),
         )
         "documentUpdatePrice" -> BatchItem.DocumentUpdatePrice(
             id(a, "contractId"), a.string("documentType"), id(a, "documentId"), a.ulong("price"), payment(a),
+            actionFeeAgreement(a),
         )
         "documentPurchase" -> BatchItem.DocumentPurchase(
             id(a, "contractId"), a.string("documentType"), id(a, "documentId"), a.ulong("price"), payment(a),
+            actionFeeAgreement(a),
         )
         "tokenMint" -> BatchItem.TokenMint(
             contractId = id(a, "contractId"),
@@ -162,6 +170,21 @@ internal object BatchMarshal {
             ?: return TokenPaymentInfo(position, contract, minimum, maximum)
         return TokenPaymentInfo(position, contract, minimum, maximum, gasFeesPaidBy(payer, "${p.path}.gasFeesPaidBy"))
     }
+
+    /**
+     * The `actionFeeAgreement` of a document item or of a single document write, or `null` when
+     * omitted or `null`. An omitted `feeMultiplier` is `null`, a fixed fee, as on iOS.
+     */
+    fun actionFeeAgreement(a: TokensArgs): DocumentActionFeeAgreement? {
+        val fee = a.optObj("actionFeeAgreement") ?: return null
+        return DocumentActionFeeAgreement(
+            fee.ulong("owner"), fee.ulong("moderators"), fee.optObj("feeMultiplier")?.let(::feeMultiplier),
+        )
+    }
+
+    /** An `AgreedFeeMultiplier`. */
+    fun feeMultiplier(a: TokensArgs): AgreedFeeMultiplier =
+        AgreedFeeMultiplier(a.ulong("knownPermille"), a.uint16("increaseTolerancePercent").toUShort())
 
     private fun gasFeesPaidBy(text: String, field: String): GasFeesPaidBy = when (text) {
         "documentOwner" -> GasFeesPaidBy.DocumentOwner

@@ -52,6 +52,7 @@
  * No `bindShielded` and no seed is needed. See `executeBatch`.
  */
 import NativeDashSdkTokens from './NativeDashSdkTokens';
+import type { DocumentActionFeeAgreement } from './contracts';
 import { call } from './internal/call';
 import { withNullFieldsIn, withNullFieldsInEach } from './internal/null-fields';
 import type {
@@ -1771,6 +1772,8 @@ interface BatchDocumentTarget {
   documentType: string;
   documentId: Hex;
   payment?: BatchTokenPayment | null;
+  /** What the signer agrees to pay in action fees; see {@link DocumentActionFeeAgreement}. */
+  actionFeeAgreement?: DocumentActionFeeAgreement | null;
 }
 
 /** The token an item acts on. */
@@ -1801,6 +1804,8 @@ export type BatchItem =
       payment?: BatchTokenPayment | null;
       /** The most a contested document pays into the contest it joins. */
       contestFund?: UInt64String | null;
+      /** As on the other document items. */
+      actionFeeAgreement?: DocumentActionFeeAgreement | null;
     }
   | ({ kind: 'documentReplace'; properties: string } & BatchDocumentTarget)
   | ({ kind: 'documentDelete' } & BatchDocumentTarget)

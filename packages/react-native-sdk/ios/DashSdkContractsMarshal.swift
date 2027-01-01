@@ -99,6 +99,12 @@ struct DashSdkContractsObject {
         try optionalString(key).map { try DashSdkArguments.uint64($0, path(key)) }
     }
 
+    /// The same object as the batch marshalling reads it: a document write's
+    /// fee agreement is a batch item's.
+    var batchArgs: DashSdkTokensArgs {
+        DashSdkTokensArgs(name: name, fields: fields)
+    }
+
     func object(_ key: String) throws -> DashSdkContractsObject {
         try DashSdkContractsObject(field(key), path(key))
     }
@@ -264,6 +270,26 @@ enum DashSdkContractsMarshal {
                 ["reference": $0.reference, "path": $0.path, "kind": $0.kind.name]
             },
         ]
+    }
+
+    /// `DocumentActionFeeQuote`, or `null` for an action that is not charged.
+    static func actionFeeQuote(_ quote: DocumentActionFeeQuote?) -> Any {
+        guard let quote else { return NSNull() }
+        let multiplier: Any = quote.agreement.feeMultiplier.map {
+            [
+                "knownPermille": String($0.knownPermille),
+                "increaseTolerancePercent": $0.increaseTolerancePercent,
+            ] as [String: Any]
+        } ?? NSNull()
+        return [
+            "chargedOwner": String(quote.chargedOwner),
+            "chargedModerators": String(quote.chargedModerators),
+            "agreement": [
+                "owner": String(quote.agreement.owner),
+                "moderators": String(quote.agreement.moderators),
+                "feeMultiplier": multiplier,
+            ] as [String: Any],
+        ] as [String: Any]
     }
 
     static func violation(_ violation: PropertyConstraintViolation?) -> Any {

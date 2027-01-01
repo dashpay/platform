@@ -29,6 +29,8 @@ import org.dashfoundation.dashsdk.batch.TokenPriceTier
 import org.dashfoundation.dashsdk.batch.TokenPricing
 import org.dashfoundation.dashsdk.batch.VerifiedTransactionReceipt
 import org.dashfoundation.dashsdk.batch.WaitEvidence
+import org.dashfoundation.dashsdk.documents.AgreedFeeMultiplier
+import org.dashfoundation.dashsdk.documents.DocumentActionFeeAgreement
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -118,6 +120,40 @@ class BatchMarshalTest {
                 "documentId", actionHex, "price", "18446744073709551615",
             ),
         )
+    }
+
+    /** The agreement of each document item, by the fee multiplier and fixed, and none for an item without one. */
+    @Test
+    fun shouldReadTheActionFeeAgreementOfEveryDocumentItem() {
+        fun agreed(multiplier: Any?) = JavaOnlyMap.of("owner", "18446744073709551615", "moderators", "0", "feeMultiplier", multiplier)
+        val byMultiplier = DocumentActionFeeAgreement(ULong.MAX_VALUE, 0uL, AgreedFeeMultiplier(1500uL, 20u))
+        val read = mapOf(
+            byMultiplier to agreed(JavaOnlyMap.of("knownPermille", "1500", "increaseTolerancePercent", 20.0)),
+            byMultiplier.copy(feeMultiplier = null) to agreed(null),
+            null to null,
+        )
+        for ((expected, given) in read) {
+            val kinds = listOf(
+                "documentCreate", "documentReplace", "documentDelete", "documentTransfer", "documentUpdatePrice", "documentPurchase",
+            )
+            val agreements = kinds.map { kind ->
+                when (
+                    val item = item(
+                        "kind", kind, "contractId", contractHex, "documentType", "note", "documentId", actionHex,
+                        "recipientId", recipientHex, "properties", "{}", "price", "5", "actionFeeAgreement", given,
+                    )
+                ) {
+                    is BatchItem.DocumentCreate -> item.actionFeeAgreement
+                    is BatchItem.DocumentReplace -> item.actionFeeAgreement
+                    is BatchItem.DocumentDelete -> item.actionFeeAgreement
+                    is BatchItem.DocumentTransfer -> item.actionFeeAgreement
+                    is BatchItem.DocumentUpdatePrice -> item.actionFeeAgreement
+                    is BatchItem.DocumentPurchase -> item.actionFeeAgreement
+                    else -> error("not a document item: $item")
+                }
+            }
+            assertEquals(List(kinds.size) { expected }, agreements)
+        }
     }
 
     /** Every token item, with its group action and pricing as the SDK takes them. */

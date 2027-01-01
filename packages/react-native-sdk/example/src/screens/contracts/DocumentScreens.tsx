@@ -2,7 +2,7 @@
  * Documents: the query of one type with where, order and limit
  * (KotlinExampleApp's DocumentsScreen; the reference apps' list rows open the
  * document), the document's fields, creating one with the property
- * constraints pre-check, the document actions (replace, delete, erase with
+ * constraints pre-check and the action fee quote, the document actions (replace, delete, erase with
  * the lifecycle re-read, transfer, set price, purchase, the document with
  * price lookup), and count, sum and average.
  */
@@ -16,6 +16,7 @@ import {
   deleteDocument,
   deleteDocumentWithWaitResult,
   deleteDocumentByValues,
+  documentActionFeeQuote,
   documentLifecycle,
   eraseDocument,
   eraseDocumentWithWaitResult,
@@ -31,9 +32,19 @@ import {
   transferDocument,
   transferDocumentWithWaitResult,
 } from '@dashevo/react-native-sdk';
+import type {
+  DocumentActionFeeAgreement,
+  DocumentFeeAction,
+} from '@dashevo/react-native-sdk';
 import { Action } from '../../components/Action';
 import { Button, Section, TextField } from '../../components/fields';
-import { numberArg, optionalText, withoutOmitted } from '../../inputs';
+import {
+  jsonArg,
+  numberArg,
+  optionalText,
+  requiredNumberArg,
+  withoutOmitted,
+} from '../../inputs';
 import { useNavigation } from '../../navigation/Navigator';
 import type { ScreenProps } from '../../navigation/types';
 import { useSession } from '../../session';
@@ -197,6 +208,15 @@ export function DocumentDetailScreen({ params }: ScreenProps) {
   );
 }
 
+/**
+ * The fee agreement field of a write, as JSON text: left out when empty, so
+ * the write agrees to nothing; text that is not an agreement reaches the
+ * native module, which refuses it.
+ */
+function agreementArg(text: string): DocumentActionFeeAgreement | undefined {
+  return jsonArg(text) as DocumentActionFeeAgreement | undefined;
+}
+
 export function CreateDocumentScreen({ params }: ScreenProps) {
   const { managerId, walletId, identityId } = useSession();
   const [owner, setOwner] = useState(identityId);
@@ -204,6 +224,10 @@ export function CreateDocumentScreen({ params }: ScreenProps) {
   const [documentType, setDocumentType] = useState(params.documentType ?? '');
   const [properties, setProperties] = useState('{}');
   const [maxContestFund, setMaxContestFund] = useState('');
+  const [feeAction, setFeeAction] = useState('create');
+  const [knownPermille, setKnownPermille] = useState('1000');
+  const [tolerance, setTolerance] = useState('20');
+  const [agreement, setAgreement] = useState('');
   const [serialization, setSerialization] = useState(
     loadedContract(params.contractId)?.serialization ?? '',
   );
@@ -258,6 +282,50 @@ export function CreateDocumentScreen({ params }: ScreenProps) {
       </Action>
 
       <Action
+        call="documentActionFeeQuote"
+        note="What the type charges for an action, for the user to see before agreeing to it. Uses the serialized contract above. null: not charged. The quote fills the agreement below; the create then agrees to pay it. For another action, copy the agreement to the document transitions screen."
+        run={() =>
+          documentActionFeeQuote(managerId, {
+            serializedContract: serialization,
+            documentType,
+            action: feeAction as DocumentFeeAction,
+            feeMultiplier: {
+              knownPermille,
+              increaseTolerancePercent: requiredNumberArg(tolerance),
+            },
+          })
+        }
+        onSuccess={quote =>
+          setAgreement(quote ? JSON.stringify(quote.agreement) : '')
+        }
+      >
+        <TextField
+          testID="documentActionFeeQuote-action-input"
+          label="action (create, replace, delete, transfer, update_price, purchase)"
+          value={feeAction}
+          onChangeText={setFeeAction}
+        />
+        <TextField
+          testID="documentActionFeeQuote-knownPermille-input"
+          label="fee multiplier, permille (fee_multiplier_permille of getCurrentEpoch)"
+          value={knownPermille}
+          onChangeText={setKnownPermille}
+        />
+        <TextField
+          testID="documentActionFeeQuote-tolerance-input"
+          label="accepted increase of the multiplier, percent"
+          value={tolerance}
+          onChangeText={setTolerance}
+        />
+        <TextField
+          testID="contracts-document-create-actionFeeAgreement-input"
+          label="action fee agreement (JSON; empty: agree to none)"
+          value={agreement}
+          onChangeText={setAgreement}
+        />
+      </Action>
+
+      <Action
         call="createDocument"
         note="Uses managerId and walletId."
         run={() =>
@@ -270,6 +338,7 @@ export function CreateDocumentScreen({ params }: ScreenProps) {
               documentType,
               propertiesJson: properties,
               maxContestFund: optionalText(maxContestFund),
+              actionFeeAgreement: agreementArg(agreement),
             }),
           )
         }
@@ -295,6 +364,7 @@ export function CreateDocumentScreen({ params }: ScreenProps) {
               documentType,
               propertiesJson: properties,
               maxContestFund: optionalText(maxContestFund),
+              actionFeeAgreement: agreementArg(agreement),
             }),
           )
         }
@@ -314,6 +384,7 @@ export function DocumentActionsScreen({ params }: ScreenProps) {
   const [owner, setOwner] = useState(identityId);
   const [properties, setProperties] = useState('{}');
   const [recipient, setRecipient] = useState('');
+  const [agreement, setAgreement] = useState('');
   const [price, setPrice] = useState(
     documentPrice(document) ?? '',
   );
@@ -323,6 +394,9 @@ export function DocumentActionsScreen({ params }: ScreenProps) {
     documentType,
     documentId: idAsHex(documentId),
   });
+  /** What a write that a type may charge for takes: every one but the erase. */
+  const charged = () =>
+    withoutOmitted({ ...ref(), actionFeeAgreement: agreementArg(agreement) });
 
   return (
     <>
@@ -354,6 +428,12 @@ export function DocumentActionsScreen({ params }: ScreenProps) {
           value={owner}
           onChangeText={setOwner}
         />
+        <TextField
+          testID="contracts-document-actions-actionFeeAgreement-input"
+          label="action fee agreement (JSON, from documentActionFeeQuote for this action; empty: agree to none)"
+          value={agreement}
+          onChangeText={setAgreement}
+        />
       </Section>
 
       <Action
@@ -379,7 +459,7 @@ export function DocumentActionsScreen({ params }: ScreenProps) {
         note="Uses managerId and walletId."
         run={() =>
           replaceDocument(managerId, walletId, {
-            ...ref(),
+            ...charged(),
             ownerIdentityId: owner,
             propertiesJson: properties,
           })
@@ -398,7 +478,7 @@ export function DocumentActionsScreen({ params }: ScreenProps) {
         note="The same replace with the fields above, returning the confirmed document with the evidence of its wait (value and evidence). It is a replace of its own: press one of the two."
         run={() =>
           replaceDocumentWithWaitResult(managerId, walletId, {
-            ...ref(),
+            ...charged(),
             ownerIdentityId: owner,
             propertiesJson: properties,
           })
@@ -410,7 +490,7 @@ export function DocumentActionsScreen({ params }: ScreenProps) {
         note="Uses managerId and walletId."
         run={() =>
           deleteDocument(managerId, walletId, {
-            ...ref(),
+            ...charged(),
             ownerIdentityId: owner,
           })
         }
@@ -421,7 +501,7 @@ export function DocumentActionsScreen({ params }: ScreenProps) {
         note="The same delete with the fields above, returning the document's id with the evidence of its wait (value and evidence). It is a delete of its own: press one of the two."
         run={() =>
           deleteDocumentWithWaitResult(managerId, walletId, {
-            ...ref(),
+            ...charged(),
             ownerIdentityId: owner,
           })
         }
@@ -432,7 +512,7 @@ export function DocumentActionsScreen({ params }: ScreenProps) {
         note="For an indexOnly type: uses the properties above, with $createdAt where its entries commit to it."
         run={() =>
           deleteDocumentByValues(managerId, walletId, {
-            ...ref(),
+            ...charged(),
             ownerIdentityId: owner,
             propertiesJson: properties,
           })
@@ -479,7 +559,7 @@ export function DocumentActionsScreen({ params }: ScreenProps) {
         note="Uses managerId and walletId."
         run={() =>
           transferDocument(managerId, walletId, {
-            ...ref(),
+            ...charged(),
             ownerIdentityId: owner,
             recipientId: idAsHex(recipient),
           })
@@ -498,7 +578,7 @@ export function DocumentActionsScreen({ params }: ScreenProps) {
         note="The same transfer with the fields above, returning the confirmed document with the evidence of its wait (value and evidence). It is a transfer of its own: press one of the two."
         run={() =>
           transferDocumentWithWaitResult(managerId, walletId, {
-            ...ref(),
+            ...charged(),
             ownerIdentityId: owner,
             recipientId: idAsHex(recipient),
           })
@@ -510,7 +590,7 @@ export function DocumentActionsScreen({ params }: ScreenProps) {
         note={`Uses managerId and walletId; the price in credits. 0 does not take the document off sale: transfer it to its current owner for that. ${FREE_AT_ZERO}`}
         run={() =>
           setDocumentPrice(managerId, walletId, {
-            ...ref(),
+            ...charged(),
             ownerIdentityId: owner,
             price,
           })
@@ -529,7 +609,7 @@ export function DocumentActionsScreen({ params }: ScreenProps) {
         note="The same price update with the fields above, returning the confirmed document with the evidence of its wait (value and evidence). It is a price update of its own: press one of the two."
         run={() =>
           setDocumentPriceWithWaitResult(managerId, walletId, {
-            ...ref(),
+            ...charged(),
             ownerIdentityId: owner,
             price,
           })
@@ -541,7 +621,7 @@ export function DocumentActionsScreen({ params }: ScreenProps) {
         note="Uses managerId and walletId; the identity above buys it for the price above. fetchDocument fills in the document's own price and leaves it empty when the document is not for sale. 0 buys a document priced at 0 for the fees alone where zeroPriceIsFree of protocolVersionInfo is true."
         run={() =>
           purchaseDocument(managerId, walletId, {
-            ...ref(),
+            ...charged(),
             purchaserId: owner,
             price,
           })
@@ -553,7 +633,7 @@ export function DocumentActionsScreen({ params }: ScreenProps) {
         note="The same purchase with the fields above, returning the confirmed document with the evidence of its wait (value and evidence). It is a purchase of its own: press one of the two."
         run={() =>
           purchaseDocumentWithWaitResult(managerId, walletId, {
-            ...ref(),
+            ...charged(),
             purchaserId: owner,
             price,
           })
