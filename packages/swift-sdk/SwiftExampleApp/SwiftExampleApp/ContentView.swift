@@ -233,15 +233,7 @@ struct ContentView: View {
     }
 
     private var recoverAlertMessage: String {
-        let count = orphanEntries.count
-        if count <= 1 {
-            return "A wallet mnemonic is stored on this device, but no "
-                + "wallet data was found. Authorize to re-derive the "
-                + "wallet's public keys from the stored mnemonic."
-        }
-        return "\(count) wallet mnemonics are stored on this device, but "
-            + "no matching wallet data was found. Authorize to re-derive "
-            + "their public keys from the stored mnemonics."
+        WalletRecoveryPrompt.recoverMessage(walletCount: orphanEntries.count)
     }
 
     private var deletePromptTitle: String {
@@ -249,14 +241,7 @@ struct ContentView: View {
     }
 
     private var deletePromptMessage: String {
-        if orphanEntries.count <= 1 {
-            return "Recreate will re-derive the wallet from the stored "
-                + "mnemonic. Delete will permanently remove the "
-                + "mnemonic from this device."
-        }
-        return "Recreate will re-derive every wallet from its stored "
-            + "mnemonic. Delete will permanently remove "
-            + "\(orphanEntries.count) mnemonics from this device."
+        WalletRecoveryPrompt.deleteMessage(walletCount: orphanEntries.count)
     }
 
     private var deletePromptDestructiveLabel: String {
