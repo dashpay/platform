@@ -169,6 +169,9 @@ struct UnfinishedAssetLockRow: View {
             return "Platform would not credit it, so the app does not send it by itself."
         case .other:
             return "The last attempt to finish it failed. The app keeps trying."
+        case .belowMinimum:
+            return "It holds less than a new identity needs now, so the app does not send it. "
+                + "You can spend its coins again: register a new identity instead."
         }
     }
 

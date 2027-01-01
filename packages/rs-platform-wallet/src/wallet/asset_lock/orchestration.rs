@@ -11,6 +11,7 @@ use std::time::Duration;
 use crate::changeset::{AssetLockRecipient, PlatformAddressRecipients};
 use dashcore::OutPoint;
 use dpp::address_funds::{validate_credited_address_types, PlatformAddress};
+use dpp::balances::credits::CREDITS_PER_DUFF;
 use dpp::consensus::basic::state_transition::StateTransitionNotActiveError;
 use dpp::consensus::basic::BasicError;
 use dpp::consensus::ConsensusError;
@@ -35,9 +36,12 @@ use crate::outbox::kind::IdentityCreateOrigin;
 use crate::wallet::asset_lock::lock_signatures::LockSignatures;
 use crate::wallet::asset_lock::manager::AssetLockManager;
 use crate::wallet::asset_lock::registration_slot::{refuse_a_used_slot, registration_slot};
+use crate::wallet::asset_lock::sync::locate::Located;
 use crate::wallet::asset_lock::sync::tracking::TrackedResumeMetadata;
+use crate::wallet::asset_lock::tracked::AssetLockStatus;
 use crate::wallet::asset_lock::unfinished::{LockReconciliation, NewLockAdmission};
 use crate::wallet::asset_lock::AssetLockOperationContext;
+use crate::wallet::identity::network::new_identity_funding_minimum;
 use crate::wallet::platform_addresses::funds_address_type;
 use crate::PaymentDelivery;
 
@@ -292,13 +296,16 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     }
 
     /// Whether the catch-up of the tracked lock at `out_point`, which has no proof, may send its
-    /// Core transaction: whether Platform takes what the lock's payment can credit, at the
-    /// protocol version the network, asked afresh, runs. An error says that this could not be
-    /// learnt.
+    /// Core transaction: whether Platform takes what the lock's payment can credit, and the lock
+    /// of a registration holds enough for one, at the protocol version the network, asked afresh,
+    /// runs. An error says that this could not be learnt.
     pub(super) async fn catch_up_send(&self, out_point: &OutPoint) -> WalletResult<CatchUpSend> {
         let Some(row) = self.tracked_resume_metadata(out_point).await else {
             return Ok(CatchUpSend::Allowed);
         };
+        if row.funding_type == AssetLockFundingType::IdentityRegistration {
+            return self.catch_up_registration_send(out_point, &row).await;
+        }
         let credits = TrackedLockCredits::of(row, self.persister.persists_p2pqkh_addresses());
         if matches!(credits, TrackedLockCredits::NoAddress) {
             return Ok(CatchUpSend::Allowed);
@@ -310,6 +317,61 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             Err(refusal) => CatchUpSend::NotCredited(refusal),
         })
     }
+
+    /// [`Self::catch_up_send`] for the lock of a registration, read as `row`. An amount that was
+    /// enough when the lock was built can be too small for the keys a new identity registers after
+    /// a protocol upgrade, and an outpoint cannot be made larger once it exists.
+    ///
+    /// Only a lock that was never sent is held back. A `Broadcast` row was handed to the network,
+    /// and so may a `Built` one have been, by an app that ended before it wrote that down: such a
+    /// lock is withheld only when the network does not know its transaction.
+    async fn catch_up_registration_send(
+        &self,
+        out_point: &OutPoint,
+        row: &TrackedResumeMetadata,
+    ) -> WalletResult<CatchUpSend> {
+        // No version this build knows asks for more than the latest one does.
+        if row.status != AssetLockStatus::Built
+            || row.amount_duffs
+                >= self.new_identity_minimum_duffs(PlatformVersion::latest().protocol_version)?
+        {
+            return Ok(CatchUpSend::Allowed);
+        }
+        let network_version =
+            verified_network_version(|| self.core.sdk.network_protocol_version_now()).await?;
+        let minimum_duffs = self.new_identity_minimum_duffs(network_version.protocol_version)?;
+        if row.amount_duffs >= minimum_duffs {
+            return Ok(CatchUpSend::Allowed);
+        }
+        match self.mined_height_locator.locate(&out_point.txid).await {
+            Located::NotFound => Ok(CatchUpSend::BelowMinimum(
+                PlatformWalletError::IdentityFundingBelowMinimum {
+                    funding_duffs: row.amount_duffs,
+                    minimum_duffs,
+                },
+            )),
+            Located::Unavailable(reason) => Err(
+                PlatformWalletError::TransactionBroadcastUnconfirmed(format!(
+                    "asset lock {out_point} holds less than a new identity needs, and whether \
+                         the network has its transaction could not be learnt: {reason}"
+                )),
+            ),
+            Located::Mined { .. }
+            | Located::NotMined
+            | Located::HeaderMissing { .. }
+            | Located::HeaderMismatch { .. }
+            | Located::NotIncluded { .. }
+            | Located::BlockUnverifiable { .. } => Ok(CatchUpSend::Allowed),
+        }
+    }
+
+    /// The duffs a lock must hold for the keys a new identity registers at protocol version
+    /// `network_version`, rounded up. The least a registration of this wallet asks for: a host can
+    /// add keys or a fee increase, and the resume it starts checks its own.
+    fn new_identity_minimum_duffs(&self, network_version: u32) -> WalletResult<u64> {
+        let credits = new_identity_funding_minimum(self.core.sdk.network, false, network_version)?;
+        Ok(credits.div_ceil(CREDITS_PER_DUFF))
+    }
 }
 
 /// Whether the catch-up of an asset lock may send it.
@@ -317,6 +379,8 @@ pub(super) enum CatchUpSend {
     Allowed,
     /// Platform would refuse the payment the lock is for.
     NotCredited(PlatformWalletError),
+    /// The lock holds less than the registration it is for needs, and the network does not have it.
+    BelowMinimum(PlatformWalletError),
 }
 
 /// The platform addresses the payment a tracked asset lock funds can credit, as far as its row

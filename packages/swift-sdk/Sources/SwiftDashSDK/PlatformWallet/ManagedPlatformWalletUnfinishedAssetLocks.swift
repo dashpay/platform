@@ -82,6 +82,11 @@ public enum AssetLockStuckReason: Sendable, Equatable, CaseIterable {
     case notCredited
     /// The attempt failed otherwise.
     case other
+    /// The lock holds less than a new identity needs now, so Rust does not
+    /// send it, and the coins it was to spend are spendable again. A new
+    /// registration can use them. Only a resume the user asks for, with keys
+    /// the lock covers, sends it.
+    case belowMinimum
 }
 
 /// What a refresh of the unfinished asset locks got no answer about. Both are
@@ -148,6 +153,7 @@ extension AssetLockStuckReason {
         case ASSET_LOCK_STUCK_REASON_FFI_SEND_UNCONFIRMED: return .sendUnconfirmed
         case ASSET_LOCK_STUCK_REASON_FFI_NOT_CREDITED: return .notCredited
         case ASSET_LOCK_STUCK_REASON_FFI_OTHER: return .other
+        case ASSET_LOCK_STUCK_REASON_FFI_BELOW_MINIMUM: return .belowMinimum
         default: throw PlatformWalletError.deserialization("Unknown asset lock stuck reason")
         }
     }

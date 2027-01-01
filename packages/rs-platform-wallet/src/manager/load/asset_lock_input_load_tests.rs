@@ -27,6 +27,7 @@ use crate::test_support::core_fixtures::{owned_pubkey, signed_by};
 use crate::test_support::{NoopTestEventHandler, RecordingPersister, WalletSigner};
 use crate::wallet::asset_lock::restored_record::held_output_details;
 use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
+use crate::wallet::asset_lock::unsettled_spends::undo_replayed_spend;
 use crate::wallet::core::core_transaction_builder;
 
 const COIN: u64 = 1_000_000;
@@ -315,6 +316,13 @@ impl Loaded {
             assert!(Instant::now() < deadline, "nothing like it is stored");
             tokio::task::yield_now().await;
         }
+    }
+
+    /// What the catch-up does about a lock it does not send.
+    async fn give_back_the_coins_of(&self, lock: &Transaction) -> Vec<Utxo> {
+        let mut wm = self.manager.wallet_manager.write().await;
+        let (wallet, info) = wm.get_wallet_and_info_mut(&self.wallet_id).unwrap();
+        undo_replayed_spend(wallet, info, &lock.txid())
     }
 
     async fn mine(&self, transaction: &Transaction, height: u32) {
@@ -1491,4 +1499,52 @@ async fn should_not_move_the_credit_address_window_past_a_lock_that_may_never_be
         let after = credit_pool_top(&wm.info(&loaded.wallet_id).core_wallet.accounts);
         assert_eq!(after > before, moves, "{status:?}");
     }
+}
+
+#[tokio::test]
+async fn should_give_back_every_coin_of_a_replayed_lock_that_is_not_sent() {
+    let (mut host, coins) = Host::holding(2).await;
+    let lock = host.lock_spending(&coins, 2 * COIN, 0);
+    host.locks = vec![row(&lock, AssetLockStatus::Built)];
+    let loaded = host.load().await;
+    assert_eq!(loaded.outpoints().await, vec![change_of(&lock)]);
+
+    let given_back = loaded.give_back_the_coins_of(&lock).await;
+
+    assert_eq!(outpoints_of(&given_back), coins);
+    assert_eq!(loaded.outpoints().await, coins);
+    assert!(loaded.coins().await.values().all(|coin| coin.is_confirmed));
+    assert_eq!(loaded.total().await, 2 * COIN);
+    assert!(loaded.record(&lock.txid()).await.is_none());
+    assert!(loaded.give_back_the_coins_of(&lock).await.is_empty());
+
+    // It was on the network after all, and no node said so.
+    loaded.mine(&lock, 101).await;
+    assert_eq!(loaded.outpoints().await, vec![change_of(&lock)]);
+}
+
+#[tokio::test]
+async fn should_keep_the_coins_of_a_replayed_lock_that_was_sent() {
+    let (mut host, coins) = Host::holding(1).await;
+    let parent = host.lock_spending(&coins, COIN, 0);
+    host.locks = vec![row(&parent, AssetLockStatus::Built)];
+    let mined = host.load().await;
+    mined.mine(&parent, 101).await;
+    assert!(mined.give_back_the_coins_of(&parent).await.is_empty());
+    assert_eq!(mined.outpoints().await, vec![change_of(&parent)]);
+
+    // The wallet spends the change of a lock only once it sent it.
+    let (mut host, coins) = Host::holding(1).await;
+    let total = 2 * (CREDIT + FEE);
+    host.account().utxos.get_mut(&coins[0]).unwrap().txout.value = total;
+    let parent = host.lock_spending(&coins, total, 0);
+    let child = host.lock_spending(&[change_of(&parent)], CREDIT + FEE, 1);
+    host.locks = vec![
+        row(&parent, AssetLockStatus::Built),
+        row(&child, AssetLockStatus::Built),
+    ];
+    let spent_from = host.load().await;
+    let held = spent_from.outpoints().await;
+    assert!(spent_from.give_back_the_coins_of(&parent).await.is_empty());
+    assert_eq!(spent_from.outpoints().await, held);
 }

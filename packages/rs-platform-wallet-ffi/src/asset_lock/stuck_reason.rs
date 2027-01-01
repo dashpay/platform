@@ -36,6 +36,11 @@ pub enum AssetLockStuckReasonFFI {
     NotCredited = 5,
     /// The attempt failed otherwise. The wallet keeps trying.
     Other = 6,
+    /// The lock holds less than a new identity needs now, so the wallet does
+    /// not send it, and the coins it was to spend are spendable again. A new
+    /// registration can use them. Only a resume the user asks for, with keys
+    /// the lock covers, sends it.
+    BelowMinimum = 7,
 }
 
 impl From<Option<AssetLockStuckReason>> for AssetLockStuckReasonFFI {
@@ -48,6 +53,7 @@ impl From<Option<AssetLockStuckReason>> for AssetLockStuckReasonFFI {
             Some(AssetLockStuckReason::SendUnconfirmed) => Self::SendUnconfirmed,
             Some(AssetLockStuckReason::NotCredited) => Self::NotCredited,
             Some(AssetLockStuckReason::Other) => Self::Other,
+            Some(AssetLockStuckReason::BelowMinimum) => Self::BelowMinimum,
         }
     }
 }
@@ -120,6 +126,7 @@ mod tests {
             (AssetLockStuckReason::SendUnconfirmed, 4),
             (AssetLockStuckReason::NotCredited, 5),
             (AssetLockStuckReason::Other, 6),
+            (AssetLockStuckReason::BelowMinimum, 7),
         ] {
             PLATFORM_WALLET_STORAGE.with_item(handle, |wallet| {
                 wallet

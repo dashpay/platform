@@ -194,7 +194,7 @@ impl PlatformWalletInfo {
         added
     }
 
-    fn publish_core_balance(&self) {
+    pub(crate) fn publish_core_balance(&self) {
         let balance = &self.core_wallet.balance;
         self.generation.set(
             balance.confirmed(),

@@ -89,6 +89,11 @@ pub enum AssetLockStuckReason {
     NotCredited,
     /// The attempt failed otherwise. The loop tries again.
     Other,
+    /// The lock holds less than a new identity needs at the protocol version the network runs, so
+    /// the loop does not send it, and the coins it was to spend are the wallet's again. A new
+    /// registration can spend them. Only a resume the user asks for, with keys the lock covers,
+    /// sends it.
+    BelowMinimum,
 }
 
 impl AssetLockStuckReason {
@@ -110,6 +115,8 @@ pub(crate) enum CatchUpAttempt {
     NotConnected,
     /// Platform would not credit what the lock pays, so nothing was sent.
     NotCredited,
+    /// The lock holds less than its registration needs, so nothing was sent.
+    BelowMinimum,
     /// Another failure.
     Failed(PlatformWalletError),
 }
@@ -202,6 +209,7 @@ impl InterruptedLocks {
             CatchUpAttempt::AwaitingProof => None,
             CatchUpAttempt::NotConnected => Some(AssetLockStuckReason::NotConnected),
             CatchUpAttempt::NotCredited => Some(AssetLockStuckReason::NotCredited),
+            CatchUpAttempt::BelowMinimum => Some(AssetLockStuckReason::BelowMinimum),
             CatchUpAttempt::Failed(error) => Some(AssetLockStuckReason::of_failure(error)),
         };
         let mut ledger = self.ledger();
@@ -209,7 +217,10 @@ impl InterruptedLocks {
             Some(reason) => ledger.reasons.insert(out_point, reason),
             None => ledger.reasons.remove(&out_point),
         };
-        if matches!(attempt, CatchUpAttempt::NotCredited) {
+        if matches!(
+            attempt,
+            CatchUpAttempt::NotCredited | CatchUpAttempt::BelowMinimum
+        ) {
             ledger.open.remove(&out_point);
         }
         let Some(pace) = ledger.open.get_mut(&out_point) else {

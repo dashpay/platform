@@ -104,6 +104,7 @@ final class UnfinishedAssetLocksTests: XCTestCase {
             (ASSET_LOCK_STUCK_REASON_FFI_SEND_UNCONFIRMED, .sendUnconfirmed),
             (ASSET_LOCK_STUCK_REASON_FFI_NOT_CREDITED, .notCredited),
             (ASSET_LOCK_STUCK_REASON_FFI_OTHER, .other),
+            (ASSET_LOCK_STUCK_REASON_FFI_BELOW_MINIMUM, .belowMinimum),
         ]
         for (native, expected) in cases {
             XCTAssertEqual(try AssetLockStuckReason.decode(native), expected)

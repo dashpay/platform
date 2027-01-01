@@ -1497,9 +1497,10 @@ fn asset_lock_coins(info: &PlatformWalletInfo, txid: &Txid) -> CoreChangeSet {
     if coins.spent_utxos.is_empty() {
         // A ChainLock dropped the record.
         let replayed = info.replayed_lock_spends.get(txid);
+        let records = replayed.into_iter().flat_map(|spend| &spend.records);
         coins
             .spent_utxos
-            .extend(replayed.into_iter().flatten().flat_map(derive_spent_utxos));
+            .extend(records.flat_map(derive_spent_utxos));
     }
     coins
 }
@@ -1665,8 +1666,7 @@ async fn build_core_changeset(
                         .iter()
                         .filter_map(|t| info.replayed_lock_spends.get(t))
                 })
-                .flatten()
-                .cloned()
+                .flat_map(|spend| spend.records.iter().cloned())
                 .collect();
             let mut records = account_records.clone();
             fold_same_txid_records(&mut records);

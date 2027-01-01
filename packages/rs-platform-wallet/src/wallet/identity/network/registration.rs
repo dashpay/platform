@@ -2,6 +2,7 @@
 
 use crate::WalletResult;
 use std::collections::{BTreeMap, BTreeSet};
+use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
@@ -331,20 +332,13 @@ impl IdentityWallet {
         let seed_verified = self
             .refuse_keys_not_derived_at_slot(&seed, *out_point, identity_index, keys.values())
             .await?;
-        if let Some(amount_duffs) = self
-            .asset_locks
-            .amount_of_a_lock_a_resume_would_send(out_point)
-            .await
-        {
-            let network_version =
-                refuse_keys_the_network_refuses_now(&self.core.sdk, keys.values()).await?;
-            refuse_a_lock_below_the_keys_minimum(
-                amount_duffs,
-                keys.values(),
-                network_version,
-                user_fee_increase,
-            )?;
-        }
+        self.refuse_to_send_a_lock_below_the_keys_minimum(
+            out_point,
+            keys,
+            user_fee_increase,
+            refuse_keys_the_network_refuses_now(&self.core.sdk, keys.values()),
+        )
+        .await?;
         // Last of the checks, so that a refused resume leaves the lock for any slot.
         match origin {
             IdentityCreateOrigin::Registration => {
@@ -357,6 +351,38 @@ impl IdentityWallet {
             }
         }
         Ok(ResumedLock::Unused { seed_verified })
+    }
+
+    /// Refuses the lock at `out_point` when the resume would send it and it holds less than an
+    /// identity registering `keys` needs. `network_version` asks the network, only for a lock the
+    /// resume would send, which protocol version it runs, and refuses keys it does not take.
+    async fn refuse_to_send_a_lock_below_the_keys_minimum(
+        &self,
+        out_point: &OutPoint,
+        keys: &BTreeMap<KeyID, IdentityPublicKey>,
+        user_fee_increase: UserFeeIncrease,
+        network_version: impl Future<Output = WalletResult<u32>>,
+    ) -> WalletResult<()> {
+        let amount_to_send = || {
+            self.asset_locks
+                .amount_of_a_lock_a_resume_would_send(out_point)
+        };
+        if amount_to_send().await.is_none() {
+            return Ok(());
+        }
+        let network_version = network_version.await?;
+        // Asked again: an earlier send may have been proved final while the network answered, and
+        // the resume then sends nothing. The other way round needs no check: a lock that loses its
+        // ChainLock proof is on the chain already.
+        match amount_to_send().await {
+            Some(amount_duffs) => refuse_a_lock_below_the_keys_minimum(
+                amount_duffs,
+                keys.values(),
+                network_version,
+                user_fee_increase,
+            ),
+            None => Ok(()),
+        }
     }
 
     /// `proof`, or a ChainLock proof of the same lock when `proof` costs more to archive than the
