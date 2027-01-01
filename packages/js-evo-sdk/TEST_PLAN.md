@@ -67,13 +67,13 @@ const both = await sdk.identities.balanceAndRevision(id);
 assert.equal(both.balance, balance);
 assert.equal(both.revision, (await sdk.identities.fetch(id)).revision); // as in JSID-01
 
-// One entry per id asked, keyed by base58 id; an identity that does not exist maps to null.
+// One entry per id asked, keyed by base58 id; an identity that does not exist maps to undefined.
 const balances = await sdk.identities.balances(ids);
 assert.equal(balances.size, 3);
 assert.equal(balances.get(id), balance);
 assert.equal(typeof balances.get(secondId), 'bigint');
 assert.ok(balances.has(randomId));
-assert.equal(balances.get(randomId), null);
+assert.equal(balances.get(randomId), undefined);
 const proved = await sdk.identities.balancesWithProof(ids);
 assert.deepEqual([...proved.data.entries()], [...balances.entries()]);
 assert.ok(BigInt(proved.metadata.height) > 0n);

@@ -149,12 +149,12 @@ describe('Identities', function describeIdentities() {
   describe('getIdentityContractNonce()', () => {
     it('should get contract nonce', async () => {
       // getIdentityContractNonce returns bigint | undefined
-      // null/undefined if identity never interacted with the contract
-      // Note: On a fresh platform, nonce would be null/undefined. But after running tests
-      // that create documents, the nonce will be a bigint. We accept all three.
+      // undefined if identity never interacted with the contract
+      // Note: On a fresh platform, nonce would be undefined. But after running tests
+      // that create documents, the nonce will be a bigint. We accept both.
       const nonce = await client.getIdentityContractNonce(TEST_IDENTITY, DPNS_CONTRACT);
-      // Nonce is either null/undefined (never used) or a bigint (has been used)
-      expect(nonce == null || typeof nonce === 'bigint').to.be.true();
+      // Nonce is either undefined (never used) or a bigint (has been used)
+      expect(nonce === undefined || typeof nonce === 'bigint').to.be.true();
     });
   });
 
