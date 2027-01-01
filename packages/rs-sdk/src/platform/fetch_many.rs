@@ -10,7 +10,7 @@ use super::system_data_contract::UnreadAnswer;
 use super::{FetchUnproved, LimitQuery};
 use crate::platform::documents::document_query::DocumentQuery;
 use crate::sdk::ProofResponseMetadata;
-use crate::{error::Error, mock::MockResponse, platform::query::Query, sync::retry, Sdk};
+use crate::{error::Error, mock::MockResponse, platform::query::Query, Sdk};
 use dapi_grpc::platform::v0::get_contested_resource_identity_votes_request::Version as IdentityVotesRequestVersion;
 use dapi_grpc::platform::v0::get_vote_polls_by_end_date_request::Version as VotePollsRequestVersion;
 use dapi_grpc::platform::v0::{
@@ -48,7 +48,7 @@ use drive_proof_verifier::types::{
 use drive_proof_verifier::{types::Documents, FromProof};
 use rs_dapi_client::{
     transport::TransportRequest, DapiRequest, ExecutionError, ExecutionResponse, InnerInto,
-    IntoInner, RequestSettings,
+    RequestSettings,
 };
 
 /// Fetch multiple objects from Platform.
@@ -316,12 +316,8 @@ where
 
         // An answer verified with a data contract the context provider does not hold is verified
         // once the provider was given the contract.
-        sdk.with_data_contracts_held(request_settings, || async {
-            retry(sdk.address_list(), retry_settings, fut)
-                .await
-                .into_inner()
-        })
-        .await
+        sdk.retry_with_data_contracts_held(request_settings, retry_settings, fut)
+            .await
     }
 
     /// Fetch multiple objects from Platform by their identifiers.

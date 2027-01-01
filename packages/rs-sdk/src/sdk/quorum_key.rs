@@ -189,7 +189,7 @@ impl Sdk {
         // response are copied on every call so a second verification can
         // follow a fetch; the copy is small next to proof verification itself.
         let metadata = response.response_metadata()?.clone();
-        let version = verifier_version(self.version(), metadata.protocol_version);
+        let version = verifier_version(arrival.version, metadata.protocol_version);
         let network = self.network;
         let verify = move || {
             O::maybe_from_proof_with_metadata(
@@ -240,7 +240,7 @@ impl Sdk {
         arrival: MetadataArrival,
     ) -> Result<StateTransitionResultAroundBlock, Error> {
         let metadata = response.response_metadata()?.clone();
-        let version = verifier_version(self.version(), metadata.protocol_version);
+        let version = verifier_version(arrival.version, metadata.protocol_version);
         let verify = move || {
             verify_state_transition_result_around_verified_inclusion(
                 request.clone(),

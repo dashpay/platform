@@ -13,7 +13,6 @@
 
 use crate::mock::MockResponse;
 use crate::sdk::ProofResponseMetadata;
-use crate::sync::retry;
 use crate::{error::Error, platform::query::Query, Sdk};
 use dapi_grpc::mock::Mockable;
 use dapi_grpc::platform::v0::{self as platform_proto, Proof, ResponseMetadata};
@@ -27,7 +26,7 @@ use dpp::{
 use drive_proof_verifier::types::{IdentityKeysPage, IdentityWithKeys};
 use drive_proof_verifier::FromProof;
 use rs_dapi_client::{transport::TransportRequest, DapiRequest, RequestSettings};
-use rs_dapi_client::{ExecutionError, ExecutionResponse, InnerInto, IntoInner};
+use rs_dapi_client::{ExecutionError, ExecutionResponse, InnerInto};
 use std::fmt::Debug;
 
 use super::identities_contract_keys_query::asks_about_no_identity;
@@ -323,12 +322,8 @@ pub(super) async fn fetch_proved<T: Fetch + Send, Q: Query<<T as Fetch>::Query>>
 
     // An answer verified with a data contract the context provider does not hold is verified
     // once the provider was given the contract.
-    sdk.with_data_contracts_held(request_settings, || async {
-        retry(sdk.address_list(), retry_settings, fut)
-            .await
-            .into_inner()
-    })
-    .await
+    sdk.retry_with_data_contracts_held(request_settings, retry_settings, fut)
+        .await
 }
 
 /// Refuse, before anything is sent, a query that asks for no proof, which `O` is read from

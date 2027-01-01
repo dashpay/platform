@@ -172,6 +172,57 @@ async fn observed_table(
 
 struct NoKeys;
 
+/// An answer that waited for a data contract is verified with the rules in force when it
+/// arrived, although the answer that brought the contract showed the SDK a newer version.
+#[tokio::test]
+async fn should_verify_an_answer_that_waited_with_the_rules_it_arrived_under() {
+    for path in [ProofPath::Mock, ProofPath::Network] {
+        let builder = match path {
+            ProofPath::Mock => SdkBuilder::new_mock(),
+            ProofPath::Network => SdkBuilder::new(AddressList::new()),
+        };
+        let sdk = builder
+            .with_network(Network::Regtest)
+            .with_context_provider(NoKeys)
+            .with_time_tolerance(None)
+            .with_height_tolerance(Some(1))
+            .with_trusted_initial_height(2)
+            .with_initial_version(PlatformVersion::get(15).expect("protocol version 15"))
+            .build()
+            .expect("sdk");
+        let arrival = sdk.metadata_arrival();
+        sdk.learn_verified_protocol_version(16);
+        assert_eq!(sdk.protocol_version_number(), 16);
+
+        for (arrival, expected) in [(arrival, 15), (sdk.metadata_arrival(), 16)] {
+            let (request, response) = recorded_response(15);
+            let (observed, _, _) = match path {
+                ProofPath::Mock => {
+                    sdk.parse_proof_with_metadata_and_proof::<GetEpochsInfoRequest, ObservedTable>(
+                        request,
+                        response,
+                        "get_epochs_info",
+                        arrival,
+                    )
+                    .await
+                }
+                ProofPath::Network => {
+                    sdk.verify_fetching_quorum_key::<GetEpochsInfoRequest, ObservedTable>(
+                        request,
+                        response,
+                        &NoKeys,
+                        "get_epochs_info",
+                        arrival,
+                    )
+                    .await
+                }
+            }
+            .expect("verifier double");
+            assert_eq!(observed.expect("observed table").0, expected, "{path:?}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn should_start_an_unpinned_devnet_at_14_and_learn_15_from_a_response() {
     let sdk = SdkBuilder::new_mock()

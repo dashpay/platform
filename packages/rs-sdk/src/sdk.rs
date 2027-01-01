@@ -330,11 +330,16 @@ fn address_list_from_seeds(
     list
 }
 
-/// Independent local height and clock anchors when a response arrives.
+/// Independent local height and clock anchors when a response arrives, and the protocol
+/// version the SDK spoke then.
 #[derive(Clone, Copy)]
 pub(crate) struct MetadataArrival {
     height: u64,
     time_ms: u64,
+    /// A response that waits for a data contract is verified with the rules it would have been
+    /// verified with at once: the answer that brings the contract can show the SDK a newer
+    /// version, and a document query is verified only at the version that signed its answer.
+    pub(crate) version: &'static PlatformVersion,
 }
 
 /// Dash Platform SDK
@@ -893,6 +898,7 @@ impl Sdk {
         MetadataArrival {
             height: self.metadata_last_seen_height.load(Ordering::Acquire),
             time_ms: chrono::Utc::now().timestamp_millis() as u64,
+            version: self.version(),
         }
     }
 
@@ -1061,7 +1067,7 @@ impl Sdk {
                 let parsed = lock_mock(mock).await.parse_proof_with_metadata(
                     request,
                     response,
-                    self.version(),
+                    arrival.version,
                 );
                 let (verified, from_expectation) = match parsed {
                     Ok(parsed) => parsed,

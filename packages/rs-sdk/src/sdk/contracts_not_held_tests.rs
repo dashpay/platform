@@ -37,7 +37,7 @@ use dpp::version::PlatformVersion;
 use dpp::voting::contender_structs::ContenderWithSerializedDocument;
 use drive_proof_verifier::types::{ContestedResource, ResourceVoteWithCount, Voter};
 use rs_dapi_client::transport::TransportRequest;
-use rs_dapi_client::{Address, DumpData, ExecutionResponse, RequestSettings};
+use rs_dapi_client::{Address, DumpData, ExecutionError, ExecutionResponse, RequestSettings};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -524,4 +524,111 @@ async fn should_ban_a_node_that_names_a_contract_in_an_answer_no_quorum_signed()
     assert!(matches!(error, Error::Proof(_)), "{error:?}");
     assert_eq!(banned_nodes(&sdk), 1);
     assert_eq!(times_sent(&sdk, &contract_request).await, 0);
+}
+
+/// The outcome of one attempt of a request: the node asked, and what its answer came to.
+type Attempt = (u16, Result<(), Error>);
+
+/// Run `attempts` in order as one request with `retries` retries, on an SDK whose network has
+/// the contract. Returns the SDK, the result, and how many attempts ran.
+async fn run_attempts(
+    retries: usize,
+    before_attempt: impl Fn(&Sdk, usize),
+    attempts: Vec<Attempt>,
+) -> (Sdk, Result<(), Error>, usize) {
+    let (contract_request, contract) = recorded::<GetDataContractRequest>(VOTE_STATE, "");
+    let sdk = sdk_with(StartsWithoutContracts::new(VOTE_STATE, true));
+    answer(&sdk, &contract_request, contract).await;
+    let expected = attempts.len();
+    let attempts = Mutex::new(attempts.into_iter());
+    let result = sdk
+        .retry_with_data_contracts_held(
+            None,
+            RequestSettings {
+                retries: Some(retries),
+                ban_failed_address: Some(true),
+                ..Default::default()
+            },
+            |_| {
+                let mut attempts = attempts.lock().unwrap();
+                before_attempt(&sdk, expected - attempts.len());
+                let (from, outcome) = attempts.next().expect("no more attempts are allowed");
+                async move {
+                    match outcome {
+                        Ok(inner) => Ok(ExecutionResponse {
+                            inner,
+                            retries: 0,
+                            address: node(from),
+                        }),
+                        Err(inner) => Err(ExecutionError {
+                            possibly_accepted: false,
+                            inner,
+                            retries: 0,
+                            address: Some(node(from)),
+                        }),
+                    }
+                }
+            },
+        )
+        .await;
+    let ran = expected - attempts.lock().unwrap().len();
+    (sdk, result, ran)
+}
+
+fn not_held() -> Error {
+    ContextProviderError::DataContractsNotHeld {
+        contract_ids: vec![CONTRACT],
+    }
+    .into()
+}
+
+fn bad_proof() -> Error {
+    Error::Proof(drive_proof_verifier::Error::InvalidSignature {
+        error: "not the quorum's".to_string(),
+    })
+}
+
+/// A request goes on with the retries it had left when a contract was fetched for it: the
+/// answer kept is no new request, and the requests before it stay counted.
+#[tokio::test]
+async fn should_send_no_more_requests_than_allowed_after_a_contract_is_fetched() {
+    // Two requests, whose second answer waits for the contract and then fails. The contract
+    // comes from node 0, which would lift a ban of it.
+    let attempts = || {
+        vec![
+            (1, Err(bad_proof())),
+            (2, Err(not_held())),
+            (2, Err(bad_proof())),
+            (0, Ok(())),
+        ]
+    };
+    let (sdk, result, ran) = run_attempts(1, |_, _| {}, attempts()).await;
+    assert!(matches!(result, Err(Error::Proof(_))), "{result:?}");
+    assert_eq!(ran, 3, "one retry was allowed, and was used before");
+    assert_eq!(banned_nodes(&sdk), 2);
+
+    let (sdk, result, ran) = run_attempts(2, |_, _| {}, attempts()).await;
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(ran, 4);
+    assert_eq!(banned_nodes(&sdk), 2);
+}
+
+/// An answer that verifies once its contract is held was sent before the contract was fetched,
+/// so it does not lift a ban its node got meanwhile.
+#[tokio::test]
+async fn should_keep_a_ban_a_node_got_while_its_answer_waited_for_a_contract() {
+    let ban_before_the_second = |sdk: &Sdk, attempt: usize| {
+        if attempt == 1 {
+            sdk.address_list().ban(&node(1));
+        }
+    };
+    let (sdk, result, ran) = run_attempts(
+        2,
+        ban_before_the_second,
+        vec![(1, Err(not_held())), (1, Ok(()))],
+    )
+    .await;
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(ran, 2);
+    assert_eq!(banned_nodes(&sdk), 1);
 }

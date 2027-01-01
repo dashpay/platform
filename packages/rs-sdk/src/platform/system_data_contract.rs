@@ -3,11 +3,12 @@
 
 use crate::platform::{DataContract, Fetch, Identifier};
 use crate::sdk::MetadataArrival;
+use crate::sync::retry;
 use crate::{Error, Sdk};
 use dash_context_provider::{ContextProvider, ContextProviderError};
 use dpp::version::ProtocolVersion;
 use rs_dapi_client::{
-    Address, ExecutionError, ExecutionResponse, ExecutionResult, RequestSettings,
+    Address, ExecutionError, ExecutionResponse, ExecutionResult, IntoInner, RequestSettings,
 };
 use std::collections::BTreeSet;
 use std::future::Future;
@@ -85,47 +86,55 @@ impl Sdk {
         Ok(contract)
     }
 
-    /// Run `request`, a request whose answer is verified as a proof, and give the context
-    /// provider the data contracts the answer is verified with when it holds no copy of them.
+    /// Run `attempt`, an attempt of a request whose answer is verified as a proof, in the SDK's
+    /// retry loop ([`retry`]) under `retry_settings`, and give the context provider the data
+    /// contracts the answer is verified with when it holds no copy of them.
     ///
     /// An answer that needs such a contract fails as
     /// [`ContextProviderError::DataContractsNotHeld`], which bans no node and asks no other,
-    /// and `request` keeps it ([`UnreadAnswer`]). The contracts are then fetched and proved
-    /// under `request_settings`, registered with the provider
-    /// ([`Sdk::held_or_fetched_data_contract`]), and `request` runs again on the answer it
-    /// kept: no node is asked a second time. A contract fetched already for this request is
-    /// not fetched again: when the provider still does not hold it, as one that keeps no
-    /// contracts does not, the error is returned.
+    /// and `attempt` keeps it ([`UnreadAnswer`]). The contracts are then fetched and proved
+    /// under `request_settings` and registered with the provider
+    /// ([`Sdk::held_or_fetched_data_contract`]), and `attempt` verifies the answer it kept: no
+    /// node is asked a second time. A contract fetched already for this request is not fetched
+    /// again: when the provider still does not hold it, as one that keeps no contracts does
+    /// not, the error is returned.
     ///
-    /// `request` holds the request's own retries, so a failure to fetch a contract is not
-    /// counted against the node that answered the request. A contract the network proves
-    /// absent is [`Error::MissingDependency`].
-    pub(crate) async fn with_data_contracts_held<T, Fut>(
+    /// The contracts are fetched outside the loop, so a failure to fetch one is not counted
+    /// against the node that answered the request. A contract the network proves absent is
+    /// [`Error::MissingDependency`].
+    ///
+    /// The kept answer is verified outside the loop too. One that verifies says nothing new of
+    /// its node, so it does not lift a ban the node got since it answered. One that does not
+    /// goes back into the loop as the attempt it was: its node is banned, and the request goes
+    /// on with the retries it has left.
+    pub(crate) async fn retry_with_data_contracts_held<T, Fut>(
         &self,
         request_settings: Option<RequestSettings>,
-        request: impl Fn() -> Fut,
+        retry_settings: RequestSettings,
+        attempt: impl Fn(RequestSettings) -> Fut,
     ) -> Result<T, Error>
     where
-        Fut: Future<Output = Result<T, Error>>,
+        T: Send,
+        Fut: Future<Output = ExecutionResult<T, Error>>,
     {
         let mut fetched = BTreeSet::new();
+        let mut settings = retry_settings;
+        // Boxed, as is the fetch below: a wait is awaited deep inside the wallet's operations,
+        // whose stack is small.
+        let mut result = Box::pin(retry(self.address_list(), settings, &attempt)).await;
         loop {
-            // Boxed, as is the fetch below: a wait is awaited deep inside the wallet's
-            // operations, whose stack is small.
-            let error = match Box::pin(request()).await {
+            let error = match result {
+                Ok(response) => return Ok(response.into_inner()),
                 Err(error) => error,
-                answer => return answer,
             };
-            let Some(contract_ids) = contracts_not_held(&error) else {
-                return Err(error);
-            };
-            let missing: Vec<Identifier> = contract_ids
+            let missing: Vec<Identifier> = contracts_not_held(&error.inner)
+                .unwrap_or_default()
                 .iter()
                 .copied()
                 .filter(|contract_id| fetched.insert(*contract_id))
                 .collect();
             if missing.is_empty() {
-                return Err(error);
+                return Err(error.inner);
             }
             for contract_id in missing {
                 tracing::debug!(
@@ -141,6 +150,28 @@ impl Sdk {
                         )
                     })?;
             }
+            // The loop counted every request it sent, the one the kept answer is of included.
+            // That one is counted again when the answer goes back into the loop.
+            settings.retries = settings
+                .retries
+                .map(|retries| retries.saturating_sub(error.retries.saturating_sub(1)));
+            result = match Box::pin(attempt(settings)).await {
+                Ok(response) => return Ok(response.into_inner()),
+                Err(error) => {
+                    let mut refused = Some(error);
+                    let run = retry(self.address_list(), settings, |settings| {
+                        let refused = refused.take();
+                        let attempt = &attempt;
+                        async move {
+                            match refused {
+                                Some(error) => Err(error),
+                                None => attempt(settings).await,
+                            }
+                        }
+                    });
+                    Box::pin(run).await
+                }
+            };
         }
     }
 }
@@ -157,7 +188,7 @@ fn contracts_not_held(error: &Error) -> Option<&[Identifier]> {
 
 /// The answer a request could not verify for want of a data contract, kept so that the same
 /// answer is verified once the context provider holds the contract
-/// ([`Sdk::with_data_contracts_held`]).
+/// ([`Sdk::retry_with_data_contracts_held`]).
 ///
 /// Asking again would not do. Another node may answer, and the first one would never be judged
 /// for what it sent; and the answer of a wait can hold the state around the transition's block,

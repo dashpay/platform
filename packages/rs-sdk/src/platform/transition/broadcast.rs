@@ -70,7 +70,7 @@ use rs_dapi_client::CanRetry;
 use rs_dapi_client::ExecutionError;
 use rs_dapi_client::WrapToExecutionResult;
 use rs_dapi_client::{DapiClientError, TenderdashErrorCode};
-use rs_dapi_client::{DapiRequest, DapiRequestExecutor, InnerInto, IntoInner, RequestSettings};
+use rs_dapi_client::{DapiRequest, DapiRequestExecutor, InnerInto, RequestSettings};
 use rs_dapi_client::{ExecutionResponse, ExecutionResult};
 use std::future::Future;
 use std::mem;
@@ -1815,6 +1815,7 @@ impl TransitionSubmission<'_> {
         sdk: &Sdk,
         answer: &WaitForStateTransitionResultResponse,
         inclusion: Option<drive_proof_verifier::VerifiedTransactionReceipt>,
+        arrival: MetadataArrival,
     ) -> Result<Option<Box<RefusalStateAroundBlock>>, Error> {
         let Some(wait_for_state_transition_result_response::Version::V1(wait)) = &answer.version
         else {
@@ -1837,7 +1838,7 @@ impl TransitionSubmission<'_> {
                     .as_ref()
                     .and_then(|after| after.metadata.as_ref())
                     .map_or(0, |metadata| metadata.protocol_version);
-                let version = verifier_version(sdk.version(), signed);
+                let version = verifier_version(arrival.version, signed);
                 let provider = sdk.context_provider_arc();
                 // The block and the block before it can be signed by two quorums
                 verify_fetching_quorum_keys(provider.as_ref(), 2, || {
@@ -2025,7 +2026,7 @@ impl TransitionSubmission<'_> {
                 // A pair around the refusal's block that does not verify fails the answer as a
                 // whole, as a state before the block that does not verify fails a success's
                 let state_around_block = self
-                    .verified_refusal_state(sdk, grpc_response, receipt.clone())
+                    .verified_refusal_state(sdk, grpc_response, receipt.clone(), arrival)
                     .await
                     .inspect_err(keep_if_unread)
                     .wrap_to_execution_result(&response)?
@@ -2074,16 +2075,12 @@ impl TransitionSubmission<'_> {
             }))
         };
 
-        let factory = &factory;
         // An answer verified with a data contract the context provider does not hold is verified
         // once the provider was given the contract.
-        let future = sdk.with_data_contracts_held(
+        let future = sdk.retry_with_data_contracts_held(
             settings.map(|settings| settings.request_settings),
-            || async move {
-                retry(sdk.address_list(), retry_settings, factory)
-                    .await
-                    .into_inner()
-            },
+            retry_settings,
+            factory,
         );
         // run the future with or without timeout, depending on the settings
         let wait_timeout = settings.and_then(|s| s.wait_timeout);

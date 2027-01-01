@@ -500,6 +500,13 @@ fn sdk_error_code_and_message(sdk_err: &dash_sdk::Error) -> (DashSDKErrorCode, S
         (DashSDKErrorCode::NetworkError, error_str)
     } else if is_context_provider_misconfigured(sdk_err) {
         (DashSDKErrorCode::InvalidState, error_str)
+    } else if matches!(
+        sdk_err,
+        dash_sdk::Error::Proof(dash_sdk::ProofVerifierError::QuorumKeyUnavailable { .. })
+    ) {
+        // The answer could not be verified for want of a quorum's key. Its message may say
+        // that the quorum was not found, which is no proved absence of what was asked for.
+        (DashSDKErrorCode::InternalError, error_str)
     } else if matches!(sdk_err, dash_sdk::Error::TimeoutReached(_, _))
         || error_str.contains("timeout")
         || error_str.contains("Timeout")
@@ -1112,6 +1119,21 @@ mod tests {
         let code = error.code;
         unsafe { dash_sdk_error_free(Box::into_raw(Box::new(error))) };
         assert_eq!(code, DashSDKErrorCode::InvalidState);
+    }
+
+    /// An answer signed by a quorum the SDK has no key for was not verified, so it says nothing
+    /// of whether what was asked for exists, although the message says "not found".
+    #[test]
+    fn should_not_report_a_missing_quorum_key_as_not_found() {
+        let missing_key = dash_sdk::Error::Proof(ProofVerifierError::QuorumKeyUnavailable {
+            quorum_type: 106,
+            quorum_hash: [2; 32],
+            core_chain_locked_height: 1,
+            error: ContextProviderError::InvalidQuorum(
+                "Quorum not found in cache for hash: 0202".to_string(),
+            ),
+        });
+        assert_eq!(classify(missing_key), DashSDKErrorCode::InternalError);
     }
 
     /// A node behind the network answered a request with stale metadata: another node
