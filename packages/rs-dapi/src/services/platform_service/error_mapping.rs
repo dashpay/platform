@@ -23,11 +23,17 @@ pub const ABCI_RESPONSE_INFO_ITEM_INDEX_KEY: &str = "itemIndex";
 /// a multi-item batch on immediate CheckTx refusals.
 pub const GRPC_METADATA_BATCH_ITEM_INDEX_KEY: &str = "dash-batch-item-index";
 
+/// The bytes of headers a client is sure to accept. One that gets more than it accepts drops the
+/// whole answer, the code with it: Node.js and the HTTP/2 client of the native SDKs stop at
+/// 16 KiB, and gRPC's C core may refuse from 8 KiB.
+const CLIENT_HEADERS_SIZE: usize = 8 * 1024;
+
+/// The room left for the headers that an answer gets after DAPI built it: hyper's `date`, and
+/// what the gateway adds (`server`, its timing, CORS and rate limit headers), some 700 bytes.
+const LATER_HEADERS_SIZE: usize = 1024;
+
 /// The most bytes the headers of an error may take, counted as HTTP/2 does: see [`headers_size`].
-///
-/// A client that gets more than it accepts drops the whole answer, the code with it: Node.js and
-/// the HTTP/2 client of the native SDKs stop at 16 KiB, and gRPC's C core may refuse from 8 KiB.
-pub(super) const MAX_ERROR_HEADERS_SIZE: usize = 8 * 1024;
+pub(super) const MAX_ERROR_HEADERS_SIZE: usize = CLIENT_HEADERS_SIZE - LATER_HEADERS_SIZE;
 
 /// What is left of a message once the headers are over [`MAX_ERROR_HEADERS_SIZE`]. Escaped, each
 /// byte can take three.
