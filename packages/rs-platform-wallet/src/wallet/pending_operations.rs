@@ -227,7 +227,7 @@ impl PlatformWallet {
 
     /// The operations of this wallet that the asset lock at `out_point` pays for, open or closed,
     /// oldest first, each with its kind.
-    fn operations_of_lock(
+    pub(crate) fn operations_of_lock(
         &self,
         out_point: &OutPoint,
     ) -> Result<Vec<(OperationKind, OperationSummary)>, PlatformWalletError> {

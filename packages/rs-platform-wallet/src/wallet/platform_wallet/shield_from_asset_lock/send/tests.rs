@@ -707,6 +707,30 @@ async fn should_sign_a_stalled_shield_again_in_its_record_when_its_lock_is_resum
     assert_eq!(fixture.lock_status().await, AssetLockStatus::Consumed);
 }
 
+/// The store fails right after it took another attempt, and cannot be read then either. What it
+/// holds is sent later, so the row of that attempt is not failed.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_leave_the_row_of_a_recorded_attempt_pending_when_the_store_fails() {
+    let fixture = Fixture::new().await;
+    let mut bundles = Unproved::default();
+    let sent = fixture.sent(&mut bundles).await;
+    fixture.stall(sent.id);
+    let rows = Arc::clone(&fixture.rows);
+    fixture.wallet.outbox().on_stage(move |stage| {
+        if stage == Stage::BytesStored {
+            rows.fail_with(Some("the disk is full"));
+        }
+    });
+    let mut resumed = Unproved::default();
+
+    fixture.shield(&mut resumed).await.unwrap_err();
+
+    fixture.rows.fail_with(None);
+    assert_eq!(fixture.wallet.stored_operation(sent.id).attempts.len(), 2);
+    bundles.made.append(&mut resumed.made);
+    assert_eq!(fixture.row_statuses(&bundles).await, [Pending, Pending]);
+}
+
 /// The record does not say whom the shield pays. Where the row of the lock does not either, the
 /// resume could be for somebody else.
 #[tokio::test(flavor = "multi_thread")]
@@ -968,6 +992,29 @@ async fn should_sign_no_shield_from_a_lock_that_holds_only_a_rest() {
     assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
     assert!(bundles.made.is_empty());
     assert!(fixture.recorded().is_empty());
+}
+
+/// No read shows the rest of the lock here, but the wallet has the record of the shield that
+/// failed. The record of another one would hold the rest.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_sign_no_shield_after_a_paid_failure_when_the_lock_cannot_be_read() {
+    let fixture = Fixture::new().await;
+    fixture
+        .shield_from(
+            &ScriptedReads::in_block(40_000, EXECUTED_AT),
+            &mut Unproved::default(),
+        )
+        .await
+        .unwrap_err();
+    let mut resumed = Unproved::default();
+
+    let error = fixture.shield(&mut resumed).await.unwrap_err();
+
+    assert_matches!(error.dispatched_source(), PlatformWalletError::ShieldedBuildError(reason)
+        if reason.contains("failed shield"), "{error:?}");
+    assert!(resumed.made.is_empty());
+    assert_eq!(fixture.recorded().len(), 1);
+    assert!(fixture.wallet.open_operations().is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]

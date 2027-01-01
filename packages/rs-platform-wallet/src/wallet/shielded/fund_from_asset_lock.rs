@@ -271,8 +271,19 @@ impl PlatformWallet {
                 .await?
             {
                 EarlierLockShields::Executed => {
-                    // A call for another recipient is refused, not told that its shield is done.
-                    if recorded.is_some_and(|paid| paid != requested_recipient.to_raw_bytes()) {
+                    // Only a call for the recipient that was paid is told that its shield is done.
+                    // The record does not say whom that was. Where the row of the lock does not
+                    // either, as of one restored from the chain, this call may be for somebody
+                    // else. A drain is one payment under its own id, whatever its row says.
+                    let is_this_payment = match recorded {
+                        Some(paid) => paid == requested_recipient.to_raw_bytes(),
+                        None => self
+                            .asset_locks()
+                            .tracked_operation_id(out_point)
+                            .await
+                            .is_some(),
+                    };
+                    if !is_this_payment {
                         return Err(PlatformWalletError::AssetLockAlreadyConsumed(*out_point));
                     }
                     self.complete_executed_drain(out_point).await?;

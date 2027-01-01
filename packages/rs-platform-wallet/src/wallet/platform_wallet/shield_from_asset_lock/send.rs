@@ -462,9 +462,12 @@ impl PlatformWallet {
                 row_of = Some(nullifiers);
                 row
             };
-            let hand_to_host = {
+            let mut is_recorded = false;
+            let once_recorded = {
                 let (row, persister) = (row.clone(), self.persister().clone());
+                let is_recorded = &mut is_recorded;
                 move || {
+                    *is_recorded = true;
                     if let Some(row) = row {
                         row.hand_to_host(&persister);
                     }
@@ -476,7 +479,7 @@ impl PlatformWallet {
                     &signed.raw,
                     settings,
                     NOUN,
-                    hand_to_host,
+                    once_recorded,
                     signed.version,
                 )
                 .await
@@ -491,7 +494,7 @@ impl PlatformWallet {
                         "another attempt of a shield was not sent");
                     if let Some(row) = &row {
                         // Once it is recorded, the outcome of the record settles its row.
-                        if !self.holds_attempt(operation, &signed.raw) {
+                        if !is_recorded {
                             self.fail_lock_shield_row(coordinator, row).await;
                         }
                     }
@@ -599,7 +602,9 @@ impl PlatformWallet {
     ///
     /// A lock that holds only a rest pays for no shield: Platform charged it for a failed one, and
     /// the amount of a shield is worked out from the whole value of its lock. The rest can fund
-    /// Platform addresses.
+    /// Platform addresses. Where the lock cannot be read, the record of the failed shield tells the
+    /// same, for as long as the store keeps it: another shield would execute on no node, and its
+    /// own record would hold the rest.
     async fn settle_shield_content<B: LockShieldBundles>(
         &self,
         out_point: &OutPoint,
@@ -646,11 +651,31 @@ impl PlatformWallet {
                 ..
             }
             | OutpointRead::Failed
-            | OutpointRead::NotServed => Ok(SettledContent::Payable(ShieldContent {
-                proof,
-                version: self.sdk().version(),
-            })),
+            | OutpointRead::NotServed => {
+                if self.paid_for_a_failed_shield(out_point)? {
+                    return Err(PlatformWalletError::ShieldedBuildError(format!(
+                        "Platform charged asset lock {out_point} for a failed shield; what is left \
+                         of it can fund a Platform address, not another shield"
+                    )));
+                }
+                Ok(SettledContent::Payable(ShieldContent {
+                    proof,
+                    version: self.sdk().version(),
+                }))
+            }
         }
+    }
+
+    /// Whether a shield of this wallet is recorded to have failed and been paid for by the lock at
+    /// `out_point`.
+    fn paid_for_a_failed_shield(&self, out_point: &OutPoint) -> WalletResult<bool> {
+        Ok(self
+            .operations_of_lock(out_point)?
+            .iter()
+            .any(|(kind, summary)| {
+                matches!(kind, OperationKind::ShieldFromAssetLock(_))
+                    && matches!(summary.state, Some(OperationState::FailedPaid { .. }))
+            }))
     }
 
     /// Record `shield` as a pending operation, which holds its lock.
@@ -749,20 +774,6 @@ impl PlatformWallet {
             Err(error) => {
                 tracing::warn!(%operation, %error,
                     "the record of a shield could not be read to sign it again");
-                false
-            }
-        }
-    }
-
-    /// Whether `operation` holds `raw` among its attempts. One that cannot be read is taken not to.
-    fn holds_attempt(&self, operation: OperationId, raw: &RawStateTransition) -> bool {
-        let hash = raw.id();
-        match self.outbox().store().get(operation) {
-            Ok(record) => record
-                .is_some_and(|record| record.attempts.iter().any(|attempt| attempt.hash == hash)),
-            Err(error) => {
-                tracing::warn!(%operation, %error,
-                    "the record of a shield could not be read to find its latest attempt");
                 false
             }
         }

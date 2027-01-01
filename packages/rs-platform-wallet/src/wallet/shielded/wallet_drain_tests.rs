@@ -2757,6 +2757,19 @@ impl ResumableDrain {
         }
     }
 
+    /// The row of the lock names no recipient, and no drain when it `is_a_drain` no more.
+    async fn forget_the_recipient(&self, is_a_drain: bool) {
+        let mut info = self.wallet.core().write_info().await.unwrap();
+        let lock = info
+            .tracked_asset_locks
+            .get_mut(&self.lock.out_point)
+            .unwrap();
+        lock.shielded_recipient = None;
+        if !is_a_drain {
+            lock.operation_id = None;
+        }
+    }
+
     /// Record a shield from the lock as one that was sent and whose outcome is not known.
     fn record_a_sent_shield(&self) -> OperationId {
         /// The protocol version the outbox reads the bytes of a test at.
@@ -2956,6 +2969,25 @@ async fn should_settle_the_recorded_shield_of_a_resumed_lock_before_anything_els
         error.dispatched_source(),
         PlatformWalletError::AssetLockAlreadyConsumed(_)
     );
+
+    // Nor is it when nothing says whom the shield paid, as for a lock restored from the chain. A
+    // drain is known by its id.
+    for is_a_drain in [false, true] {
+        let drain = ResumableDrain::with_lock_state(None).await;
+        drain.forget_the_recipient(is_a_drain).await;
+        drain.record_a_sent_shield();
+        let resumed = drain
+            .resume_from(&executed(), drain.by_out_point(), drain.recipient)
+            .await;
+        if is_a_drain {
+            resumed.unwrap();
+        } else {
+            assert_matches!(
+                resumed.unwrap_err().dispatched_source(),
+                PlatformWalletError::AssetLockAlreadyConsumed(_)
+            );
+        }
+    }
 
     let drain = ResumableDrain::with_lock_state(None).await;
     let sent = drain.record_a_sent_shield();
