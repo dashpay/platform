@@ -11,8 +11,8 @@ import SwiftDashSDK
 /// the wallet's address it credits — that's the
 /// natural unit of work since a wallet can fund many addresses
 /// concurrently and "next unused" address allocation happens
-/// Rust-side per call — and a payment to someone else by the lock that
-/// recorded its payees. The single-flight invariant prevents a user
+/// Rust-side per call — a payment to someone else by its recipient, and the
+/// finishing of one by the lock that recorded its payees. The single-flight invariant prevents a user
 /// from double-tapping the same address-funding submission during
 /// the asset-lock broadcast window.
 @MainActor
@@ -155,8 +155,21 @@ final class AddressFundFromAssetLockCoordinator: ObservableObject {
         body: @escaping () async throws -> UInt64?
     ) -> AddressFundFromAssetLockController {
         let key = SlotKey(walletId: walletId, destination: destination)
+        // Finishing or taking back a payment settles the attempt that built its
+        // lock: that one's slot is then free for another payment.
+        let body: () async throws -> UInt64? = { [weak self] in
+            let newBalance = try await body()
+            if case .recordedPayees(let lock) = destination {
+                await self?.dropAttempt(thatBuilt: lock, walletId: walletId)
+            }
+            return newBalance
+        }
         if let existing = controllers[key] {
             switch existing.phase {
+            case .completed where destination.isSomeoneElse:
+                // Another payment to the same recipient: the result of the
+                // earlier one must not stand for it. Replaced below.
+                break
             case .inFlight, .completed:
                 // Active or just-completed — don't re-enter. Returning
                 // the existing controller lets the caller bind to its
@@ -200,6 +213,17 @@ final class AddressFundFromAssetLockCoordinator: ObservableObject {
             builtLock: builtLock, body: body)
         scheduleRetentionSweep(key: key, controller: controller)
         return controller
+    }
+
+    /// Drops the failed payment to someone else that built `lock`, once the lock
+    /// was used to its end from another slot.
+    private func dropAttempt(thatBuilt lock: AssetLockBuiltOutPoint, walletId: Data) {
+        for (key, controller) in controllers where key.walletId == walletId {
+            guard key.destination.isSomeoneElse, case .failed = controller.phase,
+                  controller.knownLockOutPoint == lock.outPointHex else { continue }
+            controllers.removeValue(forKey: key)
+            phaseObservers.removeValue(forKey: key)
+        }
     }
 
     /// Manually drop a controller from the map. Used by the UI's

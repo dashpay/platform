@@ -11,6 +11,10 @@
 //      proof to credit the destination platform address.
 //   4. Mark the asset lock `Consumed` on success.
 //
+// It can also pay someone else's Platform address from such a lock
+// (`fundFromAssetLockExternal(...)`): the recipient gets the typed amount and
+// the rest comes back to this wallet.
+//
 // In resume mode it finishes a tracked lock instead: a lock that recorded
 // who it pays is paid to exactly those recipients. Only when the network can
 // no longer credit them, and the user confirmed that they will not be paid, is
@@ -71,6 +75,16 @@ struct FundFromAssetLockPlatformAddressView: View {
     @State private var ownRecipient: OwnFundingRecipient<ManagedPlatformAddressWallet.P2pqkhAddress> = .asking
     @State private var isDerivingRecipient = false
     @State private var amountDash: String = "0.001"
+
+    // MARK: - Paying someone else
+
+    /// Whether the new lock pays someone else's address and not this wallet's.
+    @State private var paysOther = false
+    @State private var otherAddress = ""
+    /// What the recipient gets, in DASH of credits.
+    @State private var otherAmountDash = ""
+    /// The payment the user is asked to confirm: a wrong address cannot be undone.
+    @State private var confirmingPayment: ExternalAddressPayment?
 
     // MARK: - Submit state
 
@@ -167,7 +181,9 @@ struct FundFromAssetLockPlatformAddressView: View {
                 }
             } else {
                 walletSection
+                payeeSection
                 coreFundingSection
+                if paysOther { otherRecipientSection }
                 platformAccountSection
                 recipientSection
                 amountSection
@@ -176,7 +192,8 @@ struct FundFromAssetLockPlatformAddressView: View {
                 }
             }
         }
-        .navigationTitle(isPaymentToSomeoneElse ? "Payment to Someone Else" : "Top Up Platform Address")
+        .navigationTitle(
+            isPaymentToSomeoneElse || paysOther ? "Payment to Someone Else" : "Top Up Platform Address")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .navigationBarLeading) {
@@ -203,6 +220,7 @@ struct FundFromAssetLockPlatformAddressView: View {
     }
 
     private var alertTitle: String {
+        if paysOther { return "Could not start the payment" }
         guard isPaymentToSomeoneElse else { return "Could not top up address" }
         return payability == .unpayable ? "Could not take the money back" : "Could not finish the payment"
     }
@@ -222,6 +240,67 @@ struct FundFromAssetLockPlatformAddressView: View {
         } header: {
             Text("Source")
         }
+    }
+
+    private var payeeSection: some View {
+        Section {
+            Picker("Pay", selection: $paysOther) {
+                Text("My address").tag(false).accessibilityIdentifier("fundExternalAddress.mode.own")
+                Text("Someone else's").tag(true).accessibilityIdentifier("fundExternalAddress.mode.other")
+            }
+            .pickerStyle(.segmented)
+            .accessibilityIdentifier("fundExternalAddress.mode")
+        } header: {
+            Text("Pay")
+        }
+    }
+
+    private var payingNetwork: Network { wallet.network ?? platformState.currentNetwork }
+
+    private var otherRecipientSection: some View {
+        Section {
+            TextField("Platform address", text: $otherAddress, axis: .vertical)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .font(.system(.caption, design: .monospaced))
+                .accessibilityIdentifier("fundExternalAddress.address")
+            if !otherAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               PlatformRecipientInput.storageBytesOfFullAddress(from: otherAddress, network: payingNetwork) == nil {
+                Text("This is no Platform address on this network.")
+                    .font(.caption)
+                    .foregroundColor(.red)
+                    .accessibilityIdentifier("fundExternalAddress.addressProblem")
+            }
+            HStack {
+                TextField("The recipient gets", text: $otherAmountDash)
+                    .keyboardType(.decimalPad)
+                    .accessibilityIdentifier("fundExternalAddress.amount")
+                Text("DASH")
+                    .foregroundColor(.secondary)
+            }
+        } header: {
+            Text("Recipient")
+        } footer: {
+            Text("The recipient gets exactly this amount as Platform credits. Check the address: a payment "
+                + "cannot be taken back.")
+        }
+    }
+
+    /// The payment the form describes, nil while it is not complete.
+    private var otherPayment: ExternalAddressPayment? {
+        ExternalAddressPayment(
+            address: otherAddress, amount: otherAmountDash, lock: amountDash, network: payingNetwork)
+    }
+
+    /// The reserve Rust keeps for the fee of a payment with its two outputs.
+    private var otherFeeReserve: UInt64? {
+        try? walletManager.estimateAddressFundingFee(inputCount: 0, outputCount: 2)
+    }
+
+    private var otherAmountFooter: String {
+        let least = ExternalAddressPayment.leastLock(amount: otherAmountDash, feeReserve: otherFeeReserve)
+        return "This much is locked. What the payment and its fee leave comes back as credits to the address "
+            + "above." + (least.map { " Lock at least \($0), and some more in case the fee is higher." } ?? "")
     }
 
     @ViewBuilder
@@ -271,9 +350,11 @@ struct FundFromAssetLockPlatformAddressView: View {
                 }
             }
         } header: {
-            Text("Destination Account")
+            Text(paysOther ? "Change Account" : "Destination Account")
         } footer: {
-            Text("Platform Payment account that owns the destination address. Picker shows current credit balance.")
+            Text(paysOther
+                ? "Platform Payment account of this wallet that gets the rest."
+                : "Platform Payment account that owns the destination address. Picker shows current credit balance.")
         }
     }
 
@@ -331,7 +412,7 @@ struct FundFromAssetLockPlatformAddressView: View {
                 .accessibilityIdentifier("fundPlatformAddress.retryRecipient")
             }
         } header: {
-            Text("Destination Address")
+            Text(paysOther ? "Change Address (this wallet's)" : "Destination Address")
         } footer: {
             switch ownRecipient {
             case .postQuantum:
@@ -352,13 +433,17 @@ struct FundFromAssetLockPlatformAddressView: View {
                     .keyboardType(.decimalPad)
                     .textFieldStyle(.roundedBorder)
                     .disabled(activeController != nil)
+                    .accessibilityIdentifier(
+                        paysOther ? "fundExternalAddress.lock" : "fundPlatformAddress.amount")
                 Text("DASH")
                     .foregroundColor(.secondary)
             }
         } header: {
-            Text("Amount")
+            Text(paysOther ? "Lock in Total" : "Amount")
         } footer: {
-            if let amount = parsedDuffs {
+            if paysOther {
+                Text(otherAmountFooter)
+            } else if let amount = parsedDuffs {
                 Text("\(formatDuffs(amount)) duffs will be locked. Minimum: \(formatDuffs(Self.minDuffs)).")
             } else {
                 Text("Minimum: \(formatDuffs(Self.minDuffs)) duffs.")
@@ -369,7 +454,12 @@ struct FundFromAssetLockPlatformAddressView: View {
     private var submitSection: some View {
         Section {
             Button {
-                submit()
+                if paysOther {
+                    Keyboard.close()
+                    confirmingPayment = otherPayment
+                } else {
+                    submit()
+                }
             } label: {
                 HStack {
                     Text(submitTitle)
@@ -379,8 +469,25 @@ struct FundFromAssetLockPlatformAddressView: View {
             }
             .frame(maxWidth: .infinity)
             .listRowBackground(Color.accentColor)
-            .accessibilityIdentifier("fundPlatformAddress.submit")
+            .accessibilityIdentifier(paysOther ? "fundExternalAddress.submit" : "fundPlatformAddress.submit")
+            .confirmationDialog(
+                confirmingPayment.map(confirmationText) ?? "",
+                isPresented: Binding(
+                    get: { confirmingPayment != nil },
+                    set: { if !$0 { confirmingPayment = nil } }),
+                titleVisibility: .visible,
+                presenting: confirmingPayment
+            ) { payment in
+                Button("Pay") { pay(payment) }
+                    .accessibilityIdentifier("fundExternalAddress.confirm")
+            }
         }
+    }
+
+    private func confirmationText(_ payment: ExternalAddressPayment) -> String {
+        "Pay \(formatCreditsAsDash(payment.credits)) to "
+            + addressText(PlatformAddressDestination(storageBytes: payment.recipient))
+            + "? It cannot be taken back."
     }
 
     /// Read-only summary of the asset lock the user is resuming.
@@ -667,6 +774,7 @@ struct FundFromAssetLockPlatformAddressView: View {
     }
 
     private var submitTitle: String {
+        if paysOther { return "Pay" }
         if resumeFromLock == nil { return "Top Up" }
         switch resumeAction {
         case .takeBack: return "Take the Money Back"
@@ -678,6 +786,14 @@ struct FundFromAssetLockPlatformAddressView: View {
     private var canSubmit: Bool {
         if resumeFromLock != nil {
             return resumeAction != nil && activeController == nil
+        }
+        if paysOther {
+            guard let payment = otherPayment else { return false }
+            return fundingCoreAccountIndex != nil
+                && platformAccountIndex != nil
+                && resolvedRecipient != nil
+                && selectedCoreAccountBalanceDuffs >= payment.lockDuffs
+                && activeController == nil
         }
         let amount = parsedDuffs ?? 0
         return fundingCoreAccountIndex != nil
@@ -963,6 +1079,47 @@ struct FundFromAssetLockPlatformAddressView: View {
         // reachable via the "Pending Platform Top Ups" section on
         // the wallet detail screen.
         activeController = controller
+    }
+
+    /// Pay someone else from a new lock. The lock records whom it pays before it
+    /// is sent, so an interrupted payment is finished from Unfinished Payments
+    /// to Others and pays nobody else.
+    private func pay(_ payment: ExternalAddressPayment) {
+        if let refusal = AppState.fundingRefusal(isRebuildingSdk: platformState.isRebuildingSdk) {
+            submitError = SubmitError(message: refusal)
+            return
+        }
+        guard let fundingAccountIndex = fundingCoreAccountIndex, let platformAccountIndex,
+              let change = resolvedRecipient else {
+            submitError = SubmitError(
+                message: "The address for the change is no longer available. Pick another one and try again.")
+            return
+        }
+        let addressWallet: ManagedPlatformAddressWallet
+        do {
+            addressWallet = try ownAddressWallet()
+        } catch {
+            submitError = SubmitError(message: "Couldn't acquire platform-address wallet: \(error.localizedDescription)")
+            return
+        }
+        let signer = KeychainSigner(modelContainer: modelContext.container, network: payingNetwork)
+        let destinations = payment.destinations(change: change.destination)
+        let builtLock = BuiltOutPointRecorder()
+        activeController = walletManager.addressFundFromAssetLockCoordinator.startFunding(
+            walletId: wallet.walletId,
+            destination: .someoneElse(address: payment.recipient),
+            builtLock: builtLock
+        ) {
+            try await addressWallet.fundFromAssetLockExternal(
+                amountDuffs: payment.lockDuffs,
+                fundingAccountIndex: fundingAccountIndex,
+                platformAccountIndex: platformAccountIndex,
+                destinations: destinations,
+                signer: signer,
+                onAssetLockBuilt: { builtLock.record($0.outPointHex) })
+            // The result lists this wallet's change, not what the recipient got.
+            return nil
+        }
     }
 
     /// The lock as the coordinator names it, `nil` after telling the user that
