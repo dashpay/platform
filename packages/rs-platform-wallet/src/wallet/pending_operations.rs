@@ -238,8 +238,10 @@ impl PlatformWallet {
         Ok(listed
             .into_iter()
             .filter_map(|summary| {
-                let kind = summary.kind.clone()?;
-                (kind.asset_lock_out_point() == Some(*out_point)).then_some((kind, summary))
+                if summary.kind.as_ref()?.asset_lock_out_point() != Some(*out_point) {
+                    return None;
+                }
+                Some((summary.kind.clone()?, summary))
             })
             .collect())
     }
