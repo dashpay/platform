@@ -14,10 +14,12 @@
 //! ```
 //!
 //! A segment is a run of instructions that all run if the first does. Its whole cost is charged
-//! before it starts. A counter that falls below zero stops the call, and the host reads which
-//! one did.
+//! before it starts. What an access of the memory costs beside it depends on where it goes, and is
+//! charged right before it: see [`lines`](crate::lines). A counter that falls below zero stops the
+//! call, and the host reads which one did.
 
 use crate::error::ModuleError;
+use crate::lines::{Access, LineLocals, Lines};
 use crate::merges::{Meeting, Merges};
 use crate::operators::{
     computes_float, control_points as control_points_of, cost, ends_segment, size,
@@ -365,12 +367,18 @@ impl<'a> Preparation<'a> {
         let mut floats = 0u32;
         let mut operands = 0u32;
         let mut loading = 0u64;
+        let mut line_locals = LineLocals::default();
+        let lines = Lines::new(self.weights, self.counters().units);
         let mut merges = Merges::new(own_locals);
         while !reader.eof() {
             let (operator, offset) = reader.read_with_offset()?;
             let cost = cost(&operator, self.weights).ok_or(ModuleError::Operator(offset as u64))?;
             segment += u64::from(cost.running);
             loading += u64::from(cost.loading) + self.argument_units(&operator);
+            if let Some(access) = lines.and(Access::of(&operator)) {
+                line_locals.note(access);
+                loading += u64::from(access.lookups()) * u64::from(self.weights.loaded_line_lookup);
+            }
             validator.op(offset, &operator)?;
             operands = operands.max(validator.operand_stack_height());
             operators = operators.saturating_add(size(&operator));
@@ -422,14 +430,22 @@ impl<'a> Preparation<'a> {
             floats,
             control_points,
             merged_values,
+            line_locals.lookups(),
+            own_locals.saturating_add(operands),
         ));
 
         // Every value the machine code may keep in its frame is a local, an operand, the result
         // of an instruction or what ways bring that meet, and it may keep each of them in a place
         // of its own. So this bounds the stack of any engine.
+        let scratch = own_locals;
+        locals.push((1, ValType::I32));
+        let added = line_locals.declare(scratch + 1);
+        let added_locals: u32 = added.iter().map(|(count, _)| count).sum();
+        locals.extend(added);
         let frame = u64::from(self.weights.frame_bytes)
-            + 8 * (u64::from(own_locals) + u64::from(operands))
+            + 8 * (u64::from(own_locals) + u64::from(added_locals) + u64::from(operands))
             + u64::from(operators)
+            + u64::from(line_locals.lookups())
             + u64::from(control_points)
             + merges.values_once();
         let frame = i32::try_from(frame)
@@ -439,8 +455,6 @@ impl<'a> Preparation<'a> {
         let counters = self.counters();
         let maximum_pages = self.memory.and_then(|memory| memory.maximum);
         let maximum_pages = i64::try_from(maximum_pages.unwrap_or_default()).unwrap_or_default();
-        let scratch = own_locals;
-        locals.push((1, ValType::I32));
         let mut output = Function::new(locals);
         enter_frame(&mut output.instructions(), counters, frame);
         output.instructions().block(match result {
@@ -461,6 +475,9 @@ impl<'a> Preparation<'a> {
                     counters,
                     segments.next().unwrap_or_default(),
                 )?;
+            }
+            if let Some((lines, access)) = lines.zip(Access::of(&operator)) {
+                lines.charge(&mut output.instructions(), &line_locals, access);
             }
             match operator {
                 Operator::Block { .. } | Operator::Loop { .. } | Operator::If { .. } => depth += 1,
@@ -522,8 +539,11 @@ impl<'a> Preparation<'a> {
         floats: u32,
         control_points: u32,
         merged_values: u64,
+        line_lookups: u32,
+        kept_values: u32,
     ) -> u64 {
         let (operators, control_points) = (u64::from(operators), u64::from(control_points));
+        let line_lookups = u64::from(line_lookups);
         let units = self.compiling;
         let live_values = operators * control_points / units.live_values_divisor.max(1);
         [
@@ -532,6 +552,8 @@ impl<'a> Preparation<'a> {
             u64::from(floats).saturating_mul(units.per_computed_float),
             control_points.saturating_mul(units.per_control_point),
             merged_values.saturating_mul(units.per_merged_value),
+            line_lookups.saturating_mul(units.per_line_lookup),
+            line_lookups * u64::from(kept_values) / units.kept_values_divisor.max(1),
             live_values,
         ]
         .into_iter()
@@ -634,6 +656,17 @@ impl<'a> Preparation<'a> {
 
         let mut memories = MemorySection::new();
         memories.memory(memory);
+        if let Some(lines) = Lines::new(self.weights, counters.units) {
+            let pages = lines.pages().into();
+            let table = memories.len();
+            memories.memory(MemoryType {
+                minimum: pages,
+                maximum: Some(pages),
+                ..memory
+            });
+            self.exports
+                .export(imports::LINES_MEMORY, ExportKind::Memory, table);
+        }
         let mut module = wasm_encoder::Module::new();
         self.copy(&mut module, SectionId::Type);
         self.copy(&mut module, SectionId::Import);
@@ -726,7 +759,8 @@ fn charge(output: &mut InstructionSink, counters: Counters, units: u64) -> Resul
 }
 
 /// Charges for the unsigned operand on top of the stack, and leaves it there. The product fits:
-/// both factors are below 2^32, and the counter is not negative before.
+/// both factors are below 2^32, and the weight is below 2^31. The counter may be a little below zero
+/// before, by what the lines of the accesses since the last charge cost.
 fn charge_operand(output: &mut InstructionSink, counters: Counters, scratch: u32, weight: u32) {
     output
         .local_set(scratch)

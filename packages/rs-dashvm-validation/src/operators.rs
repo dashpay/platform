@@ -159,7 +159,8 @@ pub(crate) fn cost(operator: &Operator, weights: &FeeSmartContractUnits) -> Opti
         | I64Store8 { .. }
         | I64Store16 { .. }
         | I64Store32 { .. } => (weights.memory, medium),
-        MemoryCopy { .. } | MemoryFill { .. } => (weights.memory, large),
+        MemoryCopy { .. } => (weights.memory, large),
+        MemoryFill { .. } => (weights.fill, large),
         I32DivS | I32DivU | I32RemS | I32RemU | I64DivS | I64DivU | I64RemS | I64RemU
         | F32ConvertI32S | F32ConvertI32U | F32ConvertI64S | F64ConvertI32S | F64ConvertI32U
         | F64ConvertI64S => (weights.divide, medium),

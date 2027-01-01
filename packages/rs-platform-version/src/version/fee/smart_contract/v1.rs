@@ -17,6 +17,10 @@ pub const FEE_SMART_CONTRACT_VERSION1: FeeSmartContractVersion = FeeSmartContrac
         simple: 1,
         multiply: 2,
         memory: 12,
+        far_memory: 200,
+        near_lines: 2_048, // 128 KiB
+        line_bytes: 64,
+        fill: 100,
         divide: 8,
         slow: 16,
         call: 16,
@@ -40,6 +44,7 @@ pub const FEE_SMART_CONTRACT_VERSION1: FeeSmartContractVersion = FeeSmartContrac
         loaded_medium_operator: 12,
         loaded_large_operator: 40,
         loaded_merged_value: 6,
+        loaded_line_lookup: 20,
         loaded_item: 200,
         loaded_table_entry: 4,
         frame_bytes: 64,

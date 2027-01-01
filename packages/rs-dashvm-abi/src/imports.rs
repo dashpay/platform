@@ -41,3 +41,7 @@ pub const STACK_GLOBAL: &str = "__dashvm_stack";
 
 /// The exported counter of activation frames left, added by instrumentation.
 pub const FRAMES_GLOBAL: &str = "__dashvm_frames";
+
+/// The exported table of the lines of its memory the module used last, added by instrumentation. The
+/// host empties it whenever other code ran.
+pub const LINES_MEMORY: &str = "__dashvm_lines";

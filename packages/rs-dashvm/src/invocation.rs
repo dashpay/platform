@@ -51,6 +51,8 @@ struct Running {
 struct Handles {
     instance: Instance,
     memory: Memory,
+    /// The table of the lines used last.
+    lines: Option<Memory>,
     units: Global,
     stack: Global,
     frames: Global,
@@ -159,6 +161,7 @@ fn enter(
         handles,
         returned: Vec::new(),
     });
+    forget_lines(store, &handles);
     give_budget(store, &handles)?;
     let result = entry.call(&mut *store, length);
     // What stopped the call while the host ran said why, and left the budget with the host.
@@ -179,6 +182,10 @@ fn enter(
             }
             Some(_) => fail(store, Failure::Trapped),
         });
+    }
+    // The lines of its last segment may have cost more than there was.
+    if let Some(failure) = spent {
+        return Err(fail(store, failure));
     }
     let finished = store.data_mut().running.pop();
     Ok(finished.map(|running| running.returned).unwrap_or_default())
@@ -207,6 +214,7 @@ fn instance_of(store: &mut StoreContextMut<Invocation>, module: &str) -> wasmtim
         Some(left) => store.data_mut().budget.instances = left,
         None => return Err(fail(store, Failure::OutOfMemory)),
     }
+    store.data_mut().memory.pages += bound.code.table_pages;
     let instance = bound
         .code
         .instance
@@ -218,6 +226,7 @@ fn instance_of(store: &mut StoreContextMut<Invocation>, module: &str) -> wasmtim
             )
         })?;
     let memory = instance.get_memory(&mut *store, imports::MEMORY);
+    let lines = instance.get_memory(&mut *store, imports::LINES_MEMORY);
     let units = instance.get_global(&mut *store, imports::UNITS_GLOBAL);
     let stack = instance.get_global(&mut *store, imports::STACK_GLOBAL);
     let frames = instance.get_global(&mut *store, imports::FRAMES_GLOBAL);
@@ -229,6 +238,7 @@ fn instance_of(store: &mut StoreContextMut<Invocation>, module: &str) -> wasmtim
     let handles = Handles {
         instance,
         memory,
+        lines,
         units,
         stack,
         frames,
@@ -238,6 +248,17 @@ fn instance_of(store: &mut StoreContextMut<Invocation>, module: &str) -> wasmtim
         .instances
         .insert(module.to_string(), handles);
     Ok(handles)
+}
+
+/// Has a module go on as one that used no line yet. Code that ran in between leaves little of its memory
+/// in the caches, and what a run costs must not depend on what the module did before it.
+fn forget_lines(store: &mut StoreContextMut<Invocation>, handles: &Handles) {
+    let bytes = store.data().limits.line_table_bytes as usize;
+    if let Some(lines) = handles.lines {
+        let table = lines.data_mut(store);
+        let used = table.len().min(bytes);
+        table[..used].fill(0);
+    }
 }
 
 /// Hands the budget to the counters of a module that is about to run.
@@ -296,6 +317,10 @@ fn call(mut caller: Caller<'_, Invocation>, request: i32, length: i32) -> wasmti
     let charged = budget.charge(items.saturating_mul(item_units));
     charged.map_err(|failure| fail(&mut store, failure))?;
     let request = request.map_err(|_| fail(&mut store, Failure::BadRequest))?;
+    let runs_code = matches!(
+        request,
+        HostRequest::CallModule { .. } | HostRequest::CallContract(_)
+    );
     let response = match request {
         HostRequest::CallModule {
             module,
@@ -329,15 +354,19 @@ fn call(mut caller: Caller<'_, Invocation>, request: i32, length: i32) -> wasmti
     let length = i32::try_from(response.len())
         .map_err(|_| fail(&mut store, Failure::TooLong("an answer")))?;
     store.data_mut().pending = response;
+    if runs_code {
+        forget_lines(&mut store, &handles);
+    }
     give_budget(&mut store, &handles)?;
     Ok(length)
 }
 
-/// Copies what `call` announced, or the arguments. The bytes were charged when they arrived.
+/// Copies what `call` announced, or the arguments. Their bytes were charged when they arrived.
 fn read(mut caller: Caller<'_, Invocation>, target: i32) -> wasmtime::Result<()> {
     let mut store = caller.as_context_mut();
     let handles = begin(&mut store)?;
     let pending = std::mem::take(&mut store.data_mut().pending);
+    charge_copy(&mut store, pending.len())?;
     handles
         .memory
         .write(&mut store, target as u32 as usize, &pending)
@@ -389,6 +418,16 @@ fn begin(store: &mut StoreContextMut<Invocation>) -> wasmtime::Result<Handles> {
     Ok(handles)
 }
 
+/// Charges for where a copy between a guest and the host starts, which no cache may hold.
+fn charge_copy(store: &mut StoreContextMut<Invocation>, bytes: usize) -> wasmtime::Result<()> {
+    if bytes == 0 {
+        return Ok(());
+    }
+    let units = u64::from(store.data().limits.copy_units);
+    let charged = store.data_mut().budget.charge(units);
+    charged.map_err(|failure| fail(store, failure))
+}
+
 fn copy_in(
     store: &mut StoreContextMut<Invocation>,
     handles: &Handles,
@@ -404,6 +443,7 @@ fn copy_in(
     let units = u64::from(length) * u64::from(store.data().limits.byte_units);
     let charged = store.data_mut().budget.charge(units);
     charged.map_err(|failure| fail(store, failure))?;
+    charge_copy(store, length as usize)?;
     let bytes = start
         .checked_add(length as usize)
         .and_then(|end| handles.memory.data(&mut *store).get(start..end))
