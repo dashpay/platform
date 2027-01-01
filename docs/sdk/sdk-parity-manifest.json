@@ -3407,15 +3407,15 @@
           "sdk": "supported",
           "example_app": "unsupported",
           "restart": "not_applicable",
-          "caller": "React Native SDK: the quote and the agreement of each document write and batch item on iOS, in a follow-up change; nothing calls them yet.",
+          "caller": "React Native SDK: documentActionFeeQuote, and the actionFeeAgreement of each document write and batch item on iOS.",
           "reason": "SDK.documentActionFeeQuote (and PersistentDocumentType.actionFeeQuote over the stored contract) returns what a type charges for an action and the DocumentActionFeeAgreement to accept it. The seven ManagedPlatformWallet document writes, the six SDK document writes and the six document items of a batch take that agreement and pass it on; without it Platform refuses a write the type charges for (40132). Swift tests cover the quote through the FFI, the C struct and the batch JSON, and Rust tests that each wallet export signs the agreement it is given. SwiftExampleApp neither shows an action fee nor agrees to one, so it cannot write a document its type charges for. No run against a network is recorded. Nothing is stored."
         },
         "kotlin": {
           "sdk": "supported",
           "example_app": "unsupported",
           "restart": "not_applicable",
-          "caller": "React Native SDK: the quote and the agreement of each document write and batch item on Android, in a follow-up change; nothing calls them yet.",
-          "reason": "Sdk.contracts.documentActionFeeQuote returns what Swift's quote does, and DocumentTransactions' writes (the erase, which no type charges for, excepted) and the six document items of BatchItem take its DocumentActionFeeAgreement, which crosses JNI as the JSON a batch item's agreement has. JVM tests cover the JSON and that each write passes it on, Rust tests the descriptors, and DocumentDeleteByValuesFfiTest and DocumentActionFeeQuoteFfiTest the exports on a device, not yet run. KotlinExampleApp neither shows an action fee nor agrees to one, so it cannot write a document its type charges for. No run against a network is recorded. Nothing is stored."
+          "caller": "React Native SDK: documentActionFeeQuote, and the actionFeeAgreement of each document write and batch item on Android.",
+          "reason": "Sdk.contracts.documentActionFeeQuote returns what Swift's quote does, and DocumentTransactions' writes (the erase, which no type charges for, excepted) and the six document items of BatchItem take its DocumentActionFeeAgreement, which crosses JNI as the JSON a batch item's agreement has. JVM tests cover the JSON and that each write passes it on, Rust tests the descriptors, and DocumentDeleteByValuesFfiTest and DocumentActionFeeQuoteFfiTest the exports on an emulator, where they passed on 2027-01-01. KotlinExampleApp neither shows an action fee nor agrees to one, so it cannot write a document its type charges for. No run against a network is recorded. Nothing is stored."
         }
       },
       "verification": [

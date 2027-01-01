@@ -73,6 +73,26 @@ export type NativeDocumentPropertyConstraint = {
   readsReferenced: Array<NativePropertyConstraintReferencedRead>;
 };
 
+/** Plain shape of `AgreedFeeMultiplier`. */
+export type NativeAgreedFeeMultiplier = {
+  knownPermille: string;
+  increaseTolerancePercent: CodegenTypes.Double;
+};
+
+/** Plain shape of `DocumentActionFeeAgreement`. */
+export type NativeDocumentActionFeeAgreement = {
+  owner: string;
+  moderators: string;
+  feeMultiplier: NativeAgreedFeeMultiplier | null;
+};
+
+/** Plain shape of `DocumentActionFeeQuote`. */
+export type NativeDocumentActionFeeQuote = {
+  chargedOwner: string;
+  chargedModerators: string;
+  agreement: NativeDocumentActionFeeAgreement;
+};
+
 /** Plain shape of `PropertyConstraintViolation`. */
 export type NativePropertyConstraintViolation = {
   rule: string;
@@ -513,6 +533,10 @@ export interface Spec extends TurboModule {
     managerId: string,
     args: CodegenTypes.UnsafeObject,
   ): Promise<NativePropertyConstraintViolation | null>;
+  documentActionFeeQuote(
+    managerId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<NativeDocumentActionFeeQuote | null>;
   splitDataContractUpdateSource(text: string): Promise<NativeDataContractUpdateSource>;
   createDataContract(managerId: string, walletId: string, args: CodegenTypes.UnsafeObject): Promise<string>;
   createDataContractWithWaitResult(

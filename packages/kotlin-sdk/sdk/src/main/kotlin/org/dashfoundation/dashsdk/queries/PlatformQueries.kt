@@ -1091,7 +1091,7 @@ class Contracts internal constructor(private val sdk: Sdk) {
     /**
      * What [documentType] charges for [action] in action fees (protocol version 14), to show
      * before the user agrees to it, or `null` when it charges nothing. Port of Swift's
-     * `SDK.documentActionFeeQuote`.
+     * `SDK.documentActionFeeQuote` (`Core/Utils/DocumentActionFees.swift`).
      *
      * [serializedContract] is as for [propertyConstraints], and must be the contract the user
      * was shown, never one fetched behind their back when they sign: a fee changed since is then

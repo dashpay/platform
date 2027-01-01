@@ -1,6 +1,7 @@
 package org.dashfoundation.dashsdk.reactnative
 
 import java.util.Base64
+import org.dashfoundation.dashsdk.documents.DocumentActionFeeQuote
 import org.dashfoundation.dashsdk.documents.DocumentEraseNotSubmittedReason
 import org.dashfoundation.dashsdk.documents.DocumentEraseOutcome
 import org.dashfoundation.dashsdk.feeshares.ContractFeeShareHoldersPage
@@ -94,6 +95,24 @@ internal object ContractsResults {
             mapOf("reference" to it.reference, "path" to it.path, "kind" to it.kind.name)
         },
     )
+
+    /** `DocumentActionFeeQuote`, or `null` for an action that is not charged. */
+    fun actionFeeQuote(quote: DocumentActionFeeQuote?): Map<String, Any?>? = quote?.let {
+        mapOf(
+            "chargedOwner" to it.chargedOwner.toString(),
+            "chargedModerators" to it.chargedModerators.toString(),
+            "agreement" to mapOf(
+                "owner" to it.agreement.owner.toString(),
+                "moderators" to it.agreement.moderators.toString(),
+                "feeMultiplier" to it.agreement.feeMultiplier?.let { multiplier ->
+                    mapOf(
+                        "knownPermille" to multiplier.knownPermille.toString(),
+                        "increaseTolerancePercent" to multiplier.increaseTolerancePercent.toInt(),
+                    )
+                },
+            ),
+        )
+    }
 
     fun violation(violation: PropertyConstraintViolation?): Map<String, Any?>? = violation?.let {
         mapOf("rule" to it.rule, "violation" to it.violation.name, "message" to it.message)

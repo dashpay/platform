@@ -397,6 +397,7 @@ The document screens take ids in base58 or hex, and start their identity field f
 | RNDOC-07 | **Write a document and read the evidence of its wait** | Platform | Thorough | ✅ | ✅ |  | No native plan row. Create document (`contracts-document-create`) and Document transitions (`contracts-document-actions`), with the fields of `DOC-02` to `DOC-07`: press `createDocumentWithWaitResult`, `replaceDocumentWithWaitResult`, `deleteDocumentWithWaitResult`, `transferDocumentWithWaitResult`, `setDocumentPriceWithWaitResult` or `purchaseDocumentWithWaitResult` instead of the plain call; each is a write of its own. `deleteDocumentByValues` has no such form (the Kotlin SDK has none). Pass: the output's `value` is what the plain call returns (the confirmed document's JSON, or the deleted document's id), and `evidence` is `kind` `available` with one step `document_create`, `document_replace`, `document_delete`, `document_transfer`, `document_set_price` or `document_purchase`, whose `wait` is `waited`, with `guarantee` (`affectedState` or `executionProved`), `metadata` with the block's `height`, `receipt` with `code` 0 or `null` when the node sent none, and `stateBeforeBlock` (`notInResponse` before protocol version 16). The wallet gives these steps no `absent` reason today: an `absent` step is a fail. A `notWritten` or `unreadable` evidence still means the write succeeded: report it as a fail of the evidence, not of the write. |
 | RNDOC-08 | **Erase a document with observation and read the evidence of its wait** | Platform | Thorough | ✅ | ✅ |  | No native plan row. As `DOC-16`, pressing `eraseDocumentWithWaitResult` instead of `eraseDocument`; it is an erase of its own. Pass, for an erase it submitted (`value.kind` `submitted`): `evidence` is `kind` `available` with one step `document_erase`, waited as in `RNDOC-07`. For one it did not submit (`value.kind` `notSubmitted`, for example when the identity is not the newest owner): `evidence` is `{ kind: 'available', steps: [] }`, valid evidence with no step, never `notWritten` or `unreadable`; the value says why nothing was submitted and decides whether to erase again. |
 | RNDOC-09 | **Create a private document entry and read the evidence of the wait** | Shielded | Thorough | ✅ | ✅ |  | No native plan row. As `DOC-19`, pressing `createPrivateDocumentEntryWithWaitResult` instead of `createPrivateDocumentEntry` on Settings > Contracts > Create a private entry (`contracts-private-create`); it creates an entry of its own and pays for it from the shielded account. Pass: the output's `value` is what the plain call returns (`commitment` and `senderKeyId`), and `evidence` is `kind` `available` with one step `private_document_create`, `waited`, with `guarantee`, `metadata` with the block's `height`, `executionProved`, `receipt` with `code` 0 or `null` when the node sent none, and `stateBeforeBlock` (`notInResponse` before protocol version 16). An entry that resolves always paid and waited: no steps, another step or an `absent` step is a fail. A `maybeSent` rejection (`shieldedSpendUnconfirmed`, wallet code 18) may be on chain: start no other write for it, as a shielded sync that does not show it proves nothing; a later shielded sync may broadcast the same saved transition again, which is not a second payment. A `notWritten` or `unreadable` evidence still means the write succeeded: report it as a fail of the evidence, not of the write. |
+| RNDOC-10 | **Agree to a document action fee: see it, then write** | Platform | Thorough | ✅ | ✅ | negative, fees, devnet | No native plan row: neither native app shows an action fee. Not yet run on a simulator, emulator or network. Protocol version 14. Register (`DC-03`) a contract whose config declares `moderation` and whose type charges, for example `"actionFees":{"create":{"owner":10000000,"moderators":100000000}}` on a `post` type, from identity A, and load it with `fetchDataContractWithSerialization`. As another identity B, open Create document (`contracts-document-create`) from `document-type-create-button`, so that the serialization is filled. (1) Press `createDocument`. (2) Put the `fee_multiplier_permille` of `getCurrentEpoch` in `documentActionFeeQuote-knownPermille-input`, press `documentActionFeeQuote`, then `createDocument`. (3) Raise `owner` by 1 in `contracts-document-create-actionFeeAgreement-input` and press `createDocument`. (4) Put `delete` in `documentActionFeeQuote-action-input` and press `documentActionFeeQuote`. Pass: (1) rejects with consensus code `40132`; (2) the quote gives `chargedOwner` and `chargedModerators` (the declared amounts at a multiplier of 1000) and fills the agreement, and the create returns the document; `contractFeePots` (`DC-05`) then shows both pots higher by the two amounts; (3) rejects with `40133`; (4) typing the action empties the agreement, as changing any field of the quote does, and the quote gives `null`, since the type charges nothing for a delete. For a type that charges for another action, copy the agreement of that action into `contracts-document-actions-actionFeeAgreement-input`. |
 | ACL-19 | **Rules decide the owner's own writes, and the app shows a refusal (PV16)** | Platform | Common | ✅ | ✅ | testnet, permissions, negative | `contracts-document-create` (`DOC-02`) and `contracts-document-actions` (`replaceDocument`, `deleteDocument`) on the `ACL-18` `noticeboard` contract owned by C, acting as identity A (not C; rehearse on PV16 devnet first). Pass: (1) create `notice` with `status: open` succeeds; (2) create with `status: pinned` returns error JSON with `consensusCode` `40156` and `documentActionNotPermitted.reason` `NotPermitted`; (3) replace `text` succeeds; (4) replace `status` → `pinned` returns `40156` with `documentActionNotPermitted.reason` `NotPermitted` and leaves the document unchanged; (5) create `sealed` document returns `40156`; (6) delete own `notice` succeeds. Swift/Kotlin plan `ACL-19`. |
 
 ### 4.8 Tokens (`Domain=Token`)
@@ -650,7 +651,7 @@ The rows of each category, by section.
 - **DPNS**: `DPNS-01..13`, `RNDPNS-01..10`
 - **Voting**: `VOTE-01..06`, `VOTE-08..20`, `VOTE-22..23`, `RNVOTE-01..11`
 - **Contract**: `DC-01..10`, `DC-15..19`, `RNDC-01..13`, `ACL-18`, `ACL-20`, `ACL-26`
-- **Document**: `DOC-01..07`, `DOC-10..17`, `DOC-19`, `RNDOC-01..09`, `ACL-19`
+- **Document**: `DOC-01..07`, `DOC-10..17`, `DOC-19`, `RNDOC-01..10`, `ACL-19`
 - **Token**: `TOK-01..19`, `RNTOK-01..17`
 - **Shielded**: `SH-01..28`, `SH-39`, `SH-42`, `RNSH-01..17`
 - **DashPay**: `DP-01..38`, `DP-40..41`, `DP-43`, `DP-50`, `DP-48`, `DP-46`, `DP-60..65`, `DP-67..70`, `DP-72..73`, `RNDP-01..09`
@@ -665,7 +666,7 @@ Tags are cross-cutting. A row may appear under several.
 - **masternode**: `CORE-42`, `CORE-47`, `RNCORE-08`, `RNCORE-14`, `RNID-04..06`, `RNID-18`, `MNP2SH-11`, `MNP2SH-14`, `VOTE-01`, `VOTE-12..13`, `VOTE-19..20`, `VOTE-22`, `RNVOTE-02..09`, `RNVOTE-11`
 - **proposal**: `VOTE-08..20`, `RNVOTE-08..10`
 - **contested**: `DPNS-05`, `DPNS-08`, `DPNS-11`, `RNDPNS-01`, `RNDPNS-03`, `VOTE-01..06`, `RNVOTE-01`, `RNVOTE-06..07`, `RNVOTE-11`
-- **negative**: `ID-36`, `ID-48`, `RNID-08`, `RNID-10..11`, `RNADDR-07`, `ACL-20`, `RNDOC-05..06`, `ACL-19`, `RNTOK-14`, `DP-41`, `DP-46`, `DP-65`
+- **negative**: `ID-36`, `ID-48`, `RNID-08`, `RNID-10..11`, `RNADDR-07`, `ACL-20`, `RNDOC-05..06`, `RNDOC-10`, `ACL-19`, `RNTOK-14`, `DP-41`, `DP-46`, `DP-65`
 - **restart**: `RNCORE-02`, `ID-05`, `ID-48`, `RNID-19`, `ADDR-26`, `RNTOK-13`, `RNSH-02`, `SH-05`, `SH-19..20`, `SH-23`, `SH-28`, `SH-42`, `DP-20`, `DP-31`, `DP-35`, `DP-40`, `DP-50`, `DP-64`
 - **withdrawal**: `CORE-47`, `ID-10`, `ID-19..20`, `ID-36`, `ID-48`, `RNID-06`, `RNID-16`, `RNID-18`, `MNP2SH-11`, `MNP2SH-14`, `ADDR-04`, `RNADDR-02`, `SH-08`, `SH-16`, `RNSH-12`
 - **regression**: `ID-18`, `MNP2SH-11`, `MNP2SH-14`, `RNADDR-03`, `ACL-26`, `TOK-17`, `SH-39`, `SH-42`, `DP-10`, `DP-50`, `RNSYS-16`
@@ -675,7 +676,7 @@ Tags are cross-cutting. A row may appear under several.
 - **permissions**: `ACL-18`, `ACL-20`, `ACL-26`, `ACL-19`
 - **proof**: `ID-19..20`, `RNTOK-12..13`
 - **batch**: `RNTOK-12..13`
-- **fees**: `SH-19`, `SYS-02`
+- **fees**: `SH-19`, `SYS-02`, `RNDOC-10`
 - **p2sh**: `RNID-04`, `MNP2SH-11`
 - **post-quantum**: `ID-26`, `ID-28..29`, `ADDR-26`, `DP-43`, `DP-61..65`, `DP-67..69`, `RNDP-09`
 - **streaming**: `ID-43`, `DP-48`
@@ -683,7 +684,7 @@ Tags are cross-cutting. A row may appear under several.
 - **aggregation**: `RNDOC-03`
 - **distribution**: `RNTOK-14`
 - **signing**: `ID-28..29`, `DP-60`
-- **devnet**: `ID-29`, `ADDR-26`, `DP-43`, `DP-61..65`, `DP-67..69`, `RNDP-09`, `DC-15..19`, `RNDC-12`
+- **devnet**: `ID-29`, `ADDR-26`, `DP-43`, `DP-61..65`, `DP-67..69`, `RNDP-09`, `DC-15..19`, `RNDC-12`, `RNDOC-10`
 
 ---
 

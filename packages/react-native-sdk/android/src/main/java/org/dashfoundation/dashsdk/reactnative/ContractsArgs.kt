@@ -3,6 +3,7 @@ package org.dashfoundation.dashsdk.reactnative
 import com.facebook.react.bridge.ReadableArray
 import com.facebook.react.bridge.ReadableMap
 import com.facebook.react.bridge.ReadableType
+import org.dashfoundation.dashsdk.documents.DocumentFeeAction
 import org.dashfoundation.dashsdk.moderation.ContractFeePot
 import org.dashfoundation.dashsdk.moderation.ContractModerationList
 import org.dashfoundation.dashsdk.moderation.ContractModerationReasonInput
@@ -79,6 +80,9 @@ internal class ContractArgs(private val map: ReadableMap, private val path: Stri
 
     fun optDecimal(key: String): Long? = optString(key)?.let { Marshal.long(it, name(key)) }
 
+    /** The same object as the batch marshalling reads it: a document write's fee agreement is a batch item's. */
+    fun batchArgs(): TokensArgs = TokensArgs(map, path)
+
     fun obj(key: String): ContractArgs {
         if (!present(key)) throw BridgeException("${name(key)} is missing")
         return optObj(key) ?: throw BridgeException("${name(key)} is missing")
@@ -95,6 +99,19 @@ internal class ContractArgs(private val map: ReadableMap, private val path: Stri
     fun name(key: String): String = "$path.$key"
 
     companion object {
+        /** A `DocumentFeeAction`. */
+        fun feeAction(text: String, field: String): DocumentFeeAction = when (text) {
+            "create" -> DocumentFeeAction.Create
+            "replace" -> DocumentFeeAction.Replace
+            "delete" -> DocumentFeeAction.Delete
+            "transfer" -> DocumentFeeAction.Transfer
+            "update_price" -> DocumentFeeAction.UpdatePrice
+            "purchase" -> DocumentFeeAction.Purchase
+            else -> throw BridgeException(
+                "$field must be one of \"create\", \"replace\", \"delete\", \"transfer\", \"update_price\", \"purchase\"",
+            )
+        }
+
         /** The object argument [name]: JavaScript `null` or `undefined` arrives as `null`. */
         fun of(map: ReadableMap?, name: String): ContractArgs = ContractArgs(Marshal.present(map, name), name)
 

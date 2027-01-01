@@ -91,6 +91,11 @@ RCT_EXPORT_MODULE(DashSdkContracts)
   [_impl checkDocumentPropertyConstraints:managerId args:args resolve:resolve reject:reject];
 }
 
+- (void)documentActionFeeQuote:(NSString *)managerId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl documentActionFeeQuote:managerId args:args resolve:resolve reject:reject];
+}
+
 - (void)splitDataContractUpdateSource:(NSString *)text resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
 {
   [_impl splitDataContractUpdateSource:text resolve:resolve reject:reject];
