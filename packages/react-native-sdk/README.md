@@ -1578,13 +1578,14 @@ bytes again for a while, and goes on after a restart once `openManager` and
   and 102.
 - **While one is open** the same write, and any write that spends what it holds,
   rejects with wallet code 101 and `notSent`. Code 102, `notSent` too, says that
-  the earlier write turned out to have executed. A third refusal has the general
-  code 6, with `notSent` and `retryable` `false`: the earlier write **may** have
-  executed and the wallet cannot tell, as its `message` says; the earlier one is
-  then `unattributed`. In all three `notSent` is about the new write, not the
-  earlier one. Codes 102 and 6 are given once: the same call made again is a new
-  payment and goes ahead, so never repeat it without the user, who checks the
-  balance first. Code 103 says that the store of these records failed; a new write
+  the earlier write turned out to have executed. A third refusal has no code
+  of its own: it comes with the general code 99, `notSent` and `retryable`
+  `false`, and its `message` says that the earlier write **may** have executed
+  and that the wallet cannot tell. As other errors have code 99 too, read
+  `pendingOperations`: the earlier one is then `unattributed`. In all three
+  `notSent` is about the new write, not the earlier one. Code 102 and this third
+  refusal are given once: the same call made again is a new payment and goes
+  ahead, so never repeat it without the user, who checks the balance first. Code 103 says that the store of these records failed; a new write
   refused with it was not sent, and it says nothing of an earlier one.
 - **Where they are kept:** `pendingOperationStoreStatus(managerId)` is
   `database` on both platforms, so a restart finds them again.
