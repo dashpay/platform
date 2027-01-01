@@ -39,6 +39,15 @@ final class DocumentDeleteHolds: ObservableObject {
         return true
     }
 
+    /// What the form says while `failure` holds the document: Platform's
+    /// refusal where Rust marked it as one, else that it may have gone through.
+    static func text(_ failure: PaymentFailure) -> String {
+        let note = failure.platformRefusal
+            ? PlatformRefusalText.platformRefusalNote
+            : "The delete may have gone through. Search for the document before you delete it again."
+        return "\(note)\n\n\(failure.detail)"
+    }
+
     /// The person checked the document and confirmed it.
     func release(_ documentId: String) { failures[documentId] = nil }
 }

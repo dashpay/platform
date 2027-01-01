@@ -96,6 +96,17 @@ final class IdentityAndVotingScreensTests: XCTestCase {
         XCTAssertNil(holds.failures["a"])
     }
 
+    func testShouldTellARefusedDeleteFromAnUncertainOne() {
+        func text(isPlatformRefusal: Bool) -> String {
+            DocumentDeleteHolds.text(PaymentFailure(
+                payment: .init(delivery: .maybeSent, isRetryable: false, isPlatformRefusal: isPlatformRefusal),
+                detail: "why"))
+        }
+        XCTAssertTrue(text(isPlatformRefusal: true).hasPrefix(PlatformRefusalText.platformRefusalNote))
+        XCTAssertTrue(text(isPlatformRefusal: false).hasPrefix("The delete may have gone through."))
+        XCTAssertTrue(text(isPlatformRefusal: true).hasSuffix("why"))
+    }
+
     func testShouldTakeOnlyAnObjectAsValues() {
         XCTAssertTrue(DeleteDocumentByValues.isObject("{}"))
         XCTAssertFalse(DeleteDocumentByValues.isObject("[1]"))

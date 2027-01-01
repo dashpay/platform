@@ -276,6 +276,11 @@ final class AppTransitionModel: ObservableObject {
         guard work == nil, var current = kept else { return nil }
         current.mayHaveBeenSent = true
         keep(current)
+        // An earlier refusal says nothing about the copy that is out now.
+        if outcome != .confirmed {
+            outcome = .pending
+            errorText = nil
+        }
         return current.signedBytes
     }
 

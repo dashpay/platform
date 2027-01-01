@@ -780,7 +780,7 @@ struct DeleteDocumentView: View {
                     }
                     Section {
                         if let held {
-                            Text("The delete may have gone through. Search for the document before you delete it again. \(held.detail)")
+                            Text(DocumentDeleteHolds.text(held))
                                 .font(.caption)
                                 .foregroundColor(.orange)
                                 .accessibilityIdentifier("documentDeleteByValues.result")

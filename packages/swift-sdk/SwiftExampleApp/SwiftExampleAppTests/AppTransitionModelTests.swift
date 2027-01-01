@@ -152,6 +152,19 @@ final class AppTransitionModelTests: XCTestCase {
         XCTAssertEqual(sentBefore, true)
     }
 
+    func testShouldWarnOfADiscardAfterAnExportThatFollowsARefusal() async {
+        let model = await signedModel()
+        await model.submit(perform: { _, _ in .insufficientCredits })
+        XCTAssertFalse(model.discardNeedsWarning)
+        _ = model.export()
+        XCTAssertTrue(model.discardNeedsWarning)
+
+        await model.submit(perform: { _, _ in .confirmed })
+        _ = model.export()
+        XCTAssertEqual(model.outcome, .confirmed)
+        XCTAssertFalse(model.discardNeedsWarning)
+    }
+
     private func keyLines(
         bounds: ManagedPlatformWallet.ContractBounds? = nil, budget: UInt64? = nil, expiresAt: UInt64? = nil
     ) -> [String] {
