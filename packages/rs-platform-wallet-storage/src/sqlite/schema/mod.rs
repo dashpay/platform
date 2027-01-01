@@ -31,6 +31,7 @@ pub mod platform_addrs;
 pub mod shielded_viewing_keys;
 pub mod token_balances;
 pub mod tracked_masternodes;
+pub(crate) mod unconfirmed_sends;
 pub mod versions;
 pub mod wallets;
 

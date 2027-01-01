@@ -32,6 +32,7 @@ use crate::sqlite::reports::DeleteWalletReport;
 use crate::sqlite::schema;
 use crate::sqlite::schema::asset_locks::IdentityRecipientAssignment;
 use crate::sqlite::schema::core_pool::{StaleContact, StaleContactAddresses};
+use crate::sqlite::schema::unconfirmed_sends::UnconfirmedSends;
 use crate::sqlite::util::permissions::{
     apply_secure_permissions, create_owner_only_dirs, precreate_secure,
 };
@@ -1402,7 +1403,7 @@ fn load_wallet_snapshot(
 
     let account_manifest =
         schema::accounts::load_state(conn, &wallet_id, ctx).map_err(PersistenceError::from)?;
-    let (core_state, mut utxo_accounts) =
+    let (mut core_state, mut utxo_accounts) =
         schema::core_state::load_state(conn, &wallet_id, network, ctx)
             .map_err(PersistenceError::from)?;
     // Pre-keyed rehydration: each `ManagedIdentity` leaves the loader
@@ -1414,6 +1415,15 @@ fn load_wallet_snapshot(
         schema::identities::load_prekeyed(conn, &wallet_id, ctx).map_err(PersistenceError::from)?;
     let unused_asset_locks = schema::asset_locks::load_unconsumed(conn, &wallet_id, ctx)
         .map_err(PersistenceError::from)?;
+    let unconfirmed_sends = UnconfirmedSends::load(
+        conn,
+        &wallet_id,
+        network,
+        &mut core_state,
+        &mut utxo_accounts,
+        &unused_asset_locks,
+    )
+    .map_err(PersistenceError::from)?;
     // Used addresses drive the reuse guard: a used-then-emptied
     // address must never be handed back as a fresh receive address,
     // and must come back used on ITS OWN account so it is never
@@ -1565,21 +1575,19 @@ fn load_wallet_snapshot(
     .map_err(PersistenceError::from)?;
     let dashpay_backfill = schema::dashpay_backfill::load_for_wallet(conn, &wallet_id)
         .map_err(PersistenceError::from)?;
-    Ok(platform_wallet::changeset::ClientWalletStartState {
+    let mut state = platform_wallet::changeset::ClientWalletStartState {
         wallet,
         wallet_info,
         identity_manager,
         unused_asset_locks,
-        // This backend does not stage unconfirmed outgoing sends for replay
-        // yet; the FFI persister is the only producer today. Empty leaves the
-        // replay inert here, which is the behaviour this path had before the
-        // field existed.
         unconfirmed_outgoing_txs: Vec::new(),
         dashpay_backfill,
         // `core_pool::restore_pools` fails the wallet on unreachable used or
         // reserved one-time funding rows, so no issuance floor is needed.
         funding_issuance_floors: Default::default(),
-    })
+    };
+    unconfirmed_sends.hand_over(&mut state);
+    Ok(state)
 }
 
 /// Count one wallet's whole loss and attribute it, or return so the caller

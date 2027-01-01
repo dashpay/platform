@@ -1,8 +1,6 @@
 //! Writers + readers for the `core_*` tables.
 
-#[cfg(any(test, feature = "__test-helpers"))]
-use std::collections::BTreeMap;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
@@ -85,10 +83,12 @@ pub fn apply(
     cs: &CoreChangeSet,
 ) -> Result<(), WalletStorageError> {
     if !cs.records.is_empty() {
+        // An update leaves `first_seen` alone, also a missing one: the row is older than the column.
         let mut stmt = tx.prepare_cached(
             "INSERT INTO core_transactions \
-                (wallet_id, txid, height, block_hash, block_time, finalized, record_blob) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) \
+                (wallet_id, txid, height, block_hash, block_time, finalized, record_blob, \
+                 first_seen) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, unixepoch()) \
              ON CONFLICT(wallet_id, txid) DO UPDATE SET \
                 height = excluded.height, \
                 block_hash = excluded.block_hash, \
@@ -154,8 +154,9 @@ pub fn apply(
         // Placeholder confirmation is `height IS NOT NULL`; `finalized` stays 0.
         let mut height_only_stmt = tx.prepare_cached(
             "INSERT INTO core_transactions \
-                (wallet_id, txid, height, block_hash, block_time, finalized, record_blob) \
-             VALUES (?1, ?2, ?3, NULL, NULL, 0, NULL) \
+                (wallet_id, txid, height, block_hash, block_time, finalized, record_blob, \
+                 first_seen) \
+             VALUES (?1, ?2, ?3, NULL, NULL, 0, NULL, unixepoch()) \
              ON CONFLICT(wallet_id, txid) DO UPDATE SET height = \
                 CASE \
                     WHEN excluded.height IS NOT NULL \
@@ -1273,46 +1274,13 @@ pub fn load_state(
         )?;
         let mut rows = stmt.query(params![wallet_id.as_slice()])?;
         while let Some(row) = rows.next()? {
-            // col 0: length(outpoint) — gate before materializing
-            blob::check_size(row.get::<_, i64>(0)?)?;
-            let op_bytes: Vec<u8> = row.get(1)?;
-            let value: i64 = row.get(2)?;
-            // col 3: length(script) — gate before materializing
-            blob::check_size(row.get::<_, i64>(3)?)?;
-            let script_bytes: Vec<u8> = row.get(4)?;
-            let outpoint = blob::decode_outpoint(&op_bytes)?;
-            let value = crate::sqlite::util::safe_cast::i64_to_u64("core_utxos.value", value)?;
-            let height = transaction_heights.get(&outpoint.txid).copied().flatten();
-            let script = dashcore::ScriptBuf::from_bytes(script_bytes);
-            if let Some(owner) = owning_account_for_script(conn, wallet_id, script.as_bytes())? {
-                utxo_accounts.insert(outpoint, owner);
+            let (utxo, owner) =
+                coin_from_row(conn, wallet_id, network, row, &cs.outpoint_locks, |txid| {
+                    Ok(transaction_heights.get(txid).copied().flatten())
+                })?;
+            if let Some(owner) = owner {
+                utxo_accounts.insert(utxo.outpoint, owner);
             }
-            // TODO(unspent-script-recovery-tolerance): Recovery tolerance
-            // for an undecodable unspent script is deliberately deferred.
-            // This stays fail-hard because it is the balance source —
-            // tolerating a failed decode drops a UTXO and silently
-            // under-reports the balance. The cost of deferring is severe
-            // and measured: `load()` builds every healthy wallet in the
-            // file, then discards all of it when a later wallet hits this
-            // line, because the per-wallet loop returns `Ok(state)` only
-            // after it completes. Under Recovery — the mode whose purpose
-            // is to hand back whatever it can — one bad row still costs
-            // the user every wallet in the file.
-            let address = dashcore::Address::from_script(&script, network)?;
-            let utxo = Utxo {
-                outpoint,
-                txout: dashcore::TxOut {
-                    value,
-                    script_pubkey: script,
-                },
-                address,
-                height: height.unwrap_or(0),
-                is_coinbase: false,
-                is_confirmed: height.is_some(),
-                is_instantlocked: false,
-                is_locked: cs.outpoint_locks.get(&outpoint).copied().unwrap_or(false),
-                is_trusted: false,
-            };
             cs.new_utxos.push(utxo);
         }
     }
@@ -1369,6 +1337,86 @@ pub fn load_state(
     }
 
     Ok((cs, utxo_accounts))
+}
+
+/// A coin from a `length(outpoint), outpoint, value, length(script), script` row, with the account
+/// that owns its script. `height_of` gives the height of the transaction that made it.
+fn coin_from_row(
+    conn: &Connection,
+    wallet_id: &WalletId,
+    network: dashcore::Network,
+    row: &rusqlite::Row<'_>,
+    outpoint_locks: &BTreeMap<dashcore::OutPoint, bool>,
+    height_of: impl FnOnce(&dashcore::Txid) -> Result<Option<u32>, WalletStorageError>,
+) -> Result<(Utxo, Option<OwningAccount>), WalletStorageError> {
+    // col 0: length(outpoint) — gate before materializing
+    blob::check_size(row.get::<_, i64>(0)?)?;
+    let op_bytes: Vec<u8> = row.get(1)?;
+    let value: i64 = row.get(2)?;
+    // col 3: length(script) — gate before materializing
+    blob::check_size(row.get::<_, i64>(3)?)?;
+    let script_bytes: Vec<u8> = row.get(4)?;
+    let outpoint = blob::decode_outpoint(&op_bytes)?;
+    let value = crate::sqlite::util::safe_cast::i64_to_u64("core_utxos.value", value)?;
+    let height = height_of(&outpoint.txid)?;
+    let script = dashcore::ScriptBuf::from_bytes(script_bytes);
+    let owner = owning_account_for_script(conn, wallet_id, script.as_bytes())?;
+    // TODO(unspent-script-recovery-tolerance): Recovery tolerance
+    // for an undecodable unspent script is deliberately deferred.
+    // This stays fail-hard because it is the balance source —
+    // tolerating a failed decode drops a UTXO and silently
+    // under-reports the balance. The cost of deferring is severe
+    // and measured: `load()` builds every healthy wallet in the
+    // file, then discards all of it when a later wallet hits this
+    // line, because the per-wallet loop returns `Ok(state)` only
+    // after it completes. Under Recovery — the mode whose purpose
+    // is to hand back whatever it can — one bad row still costs
+    // the user every wallet in the file.
+    let address = dashcore::Address::from_script(&script, network)?;
+    let coin = Utxo {
+        outpoint,
+        txout: dashcore::TxOut {
+            value,
+            script_pubkey: script,
+        },
+        address,
+        height: height.unwrap_or(0),
+        is_coinbase: false,
+        is_confirmed: height.is_some(),
+        is_instantlocked: false,
+        is_locked: outpoint_locks.get(&outpoint).copied().unwrap_or(false),
+        is_trusted: false,
+    };
+    Ok((coin, owner))
+}
+
+/// A coin that the store has as spent, as [`load_state`] would return it unspent. `None` without a
+/// funded row, and while a sweep holds the coin for the transaction that took it.
+pub(super) fn spent_coin(
+    conn: &Connection,
+    wallet_id: &WalletId,
+    network: dashcore::Network,
+    outpoint: &dashcore::OutPoint,
+    outpoint_locks: &BTreeMap<dashcore::OutPoint, bool>,
+) -> Result<Option<(Utxo, Option<OwningAccount>)>, WalletStorageError> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT length(outpoint), outpoint, value, length(script), script, \
+                (SELECT height FROM core_transactions WHERE wallet_id = ?1 AND txid = ?3) \
+         FROM core_utxos WHERE wallet_id = ?1 AND outpoint = ?2 \
+            AND spent = 1 AND is_sweep_placeholder = 0 AND spent_in_txid IS NULL",
+    )?;
+    let mut rows = stmt.query(params![
+        wallet_id.as_slice(),
+        &blob::encode_outpoint(outpoint)?[..],
+        AsRef::<[u8]>::as_ref(&outpoint.txid),
+    ])?;
+    let Some(row) = rows.next()? else {
+        return Ok(None);
+    };
+    coin_from_row(conn, wallet_id, network, row, outpoint_locks, |_| {
+        height_column_u32("core_transactions.height", row.get(5)?)
+    })
+    .map(Some)
 }
 
 /// Every address that has ever held a `core_utxos` row for this wallet —

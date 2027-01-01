@@ -26,7 +26,7 @@ use dpp::identity::{Identity, IdentityV0};
 use dpp::prelude::Identifier;
 use key_wallet::{
     bip32::ChildIndex,
-    transaction_checking::TransactionContext,
+    transaction_checking::{wallet_checker::WalletTransactionChecker, TransactionContext},
     wallet::{
         initialization::WalletAccountCreationOptions,
         managed_wallet_info::asset_lock_builder::AssetLockFundingType, ManagedWalletInfo,
@@ -229,26 +229,33 @@ impl Store {
         assert!(!fault.load(Ordering::Relaxed), "the store rejected a round");
     }
 
-    /// Close the database and read it back the way a relaunching client does.
-    fn restart(&mut self, wallet_id: WalletId) -> ManagedWalletInfo {
+    /// Close the database and read it back the way a relaunching client does: the manager applies
+    /// the unconfirmed sends, whose inputs the store hands back unspent.
+    async fn restart(&mut self, wallet_id: WalletId) -> ManagedWalletInfo {
         // The open-path registry refuses a second live persister on one file.
         drop(self.persister.take());
         let reopened = SqlitePersister::open(SqlitePersisterConfig::new(&self.path)).unwrap();
-        let info = reopened
+        let mut state = reopened
             .load()
             .unwrap()
             .wallets
             .remove(&wallet_id)
-            .expect("the wallet is restored")
-            .wallet_info;
+            .expect("the wallet is restored");
+        for send in &state.unconfirmed_outgoing_txs {
+            let context = TransactionContext::Mempool;
+            state
+                .wallet_info
+                .check_core_transaction(send, context, &mut state.wallet, true, true)
+                .await;
+        }
         self.persister = Some(Arc::new(reopened));
-        info
+        state.wallet_info
     }
 
     /// What a relaunch restores, with the history read from the stored
     /// rows: `load()` does not replay transaction records into the wallet.
-    fn restored_view(&mut self, wallet_id: WalletId) -> WalletView {
-        let mut restored = view(&self.restart(wallet_id));
+    async fn restored_view(&mut self, wallet_id: WalletId) -> WalletView {
+        let mut restored = view(&self.restart(wallet_id).await);
         let conn = self.persister().lock_conn_for_test();
         let mut statement = conn
             .prepare("SELECT txid, height FROM core_transactions WHERE wallet_id = ?1")
@@ -513,7 +520,7 @@ impl Session {
     async fn assert_restart_matches_memory(&mut self) -> WalletView {
         self.step().await;
         self.flush().await;
-        let restored = self.store.restored_view(self.chain.wallet_id);
+        let restored = self.store.restored_view(self.chain.wallet_id).await;
         if let Err(difference) = restored.follows(&self.chain.memory().await) {
             panic!("{:?}: {difference}", self.rounds);
         }
@@ -870,7 +877,7 @@ async fn should_settle_payments_when_a_busy_database_takes_the_fork_after_the_ne
 
     assert!(wallets.shutdown().await.all_clean());
     drop(wallets);
-    let restored = store.restored_view(wallet_id);
+    let restored = store.restored_view(wallet_id).await;
     assert_eq!(
         restored.history,
         BTreeMap::from([
@@ -945,7 +952,7 @@ async fn should_follow_a_fork_that_names_no_transaction() {
     session.chain.sync().await;
     session.step().await;
     store_confirmed_payments(&session.store, wallet_id, &[kept.txid(), removed.txid()]);
-    session.store.restart(wallet_id);
+    session.store.restart(wallet_id).await;
 
     let truncation = ChainTruncation {
         height: BASE,
@@ -981,7 +988,7 @@ async fn should_follow_a_fork_that_names_no_transaction() {
             "{delivery}"
         );
 
-        let restored = session.store.restored_view(wallet_id);
+        let restored = session.store.restored_view(wallet_id).await;
         assert_eq!(
             restored.history,
             BTreeMap::from([(funding.txid, Some(BASE)), (kept.txid(), None)]),
@@ -1043,7 +1050,7 @@ async fn should_remove_a_named_transaction_with_its_lock() {
         .unwrap();
 
     assert_eq!(locks(&session), 0);
-    let restored = session.store.restored_view(wallet_id);
+    let restored = session.store.restored_view(wallet_id).await;
     assert_eq!(restored.coins.keys().collect::<Vec<_>>(), [&funding]);
 }
 
@@ -1210,7 +1217,7 @@ async fn should_follow_the_wallet_when_a_fork_drops_a_sweep_winner_and_its_fundi
             memory.coins.contains_key(&coin),
             "{rounds:?}: the wallet holds the coin again"
         );
-        let restored = session.store.restored_view(session.chain.wallet_id);
+        let restored = session.store.restored_view(session.chain.wallet_id).await;
         if let Err(difference) = restored.follows(&memory) {
             panic!("{rounds:?}: {difference}");
         }
@@ -1528,8 +1535,8 @@ async fn merged_and_stepwise_stores_agree(steps: Vec<Step>) -> Result<(), TestCa
         Some(memory.synced_height),
         "an adapter that keeps up loses no scan position"
     );
-    let stepwise = stepwise.restored_view(chain.wallet_id);
-    let merged = merged.restored_view(chain.wallet_id);
+    let stepwise = stepwise.restored_view(chain.wallet_id).await;
+    let merged = merged.restored_view(chain.wallet_id).await;
     for (rounds, restored) in [
         ("one round per step", stepwise),
         ("one merged round", merged),

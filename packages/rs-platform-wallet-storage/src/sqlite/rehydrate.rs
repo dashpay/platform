@@ -340,8 +340,10 @@ pub(crate) fn apply_persisted_core_state_with_stale_contacts(
     }
 
     // INTENTIONAL(tx-record-rehydration-gap): `core` also carries transaction
-    // records, but they are not replayed into the accounts here. History
-    // re-warms on the next scan and is not a balance input.
+    // records, but they are not replayed into the accounts here. Only the
+    // unconfirmed sends come back, when the wallet manager applies them
+    // (`schema::unconfirmed_sends`). Other history re-warms on the next scan
+    // and is not a balance input.
 
     // Restore the UTXO set into the funds accounts that derive each unspent
     // outpoint's address (`restore_utxos`, below). The `utxo_accounts` side
