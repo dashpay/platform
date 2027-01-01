@@ -90,6 +90,11 @@ export const EARLIER_UNSETTLED_MESSAGE =
 export const NOT_READ_YET_MESSAGE =
   'The wallet has not read all requests to this contact yet. Sync private requests first.';
 
+/** The same on the page of the contact's request, where Accept stays on and reads them itself. */
+export const REPLY_NOT_READ_YET_MESSAGE =
+  'The wallet has not read all requests to this contact yet, so it may not know of a reply that ' +
+  'you sent. Accept reads them first.';
+
 /** Said where nobody tapped anything yet. */
 export const HAS_OUR_REQUEST_MESSAGE =
   'This contact already has a request from you.';
