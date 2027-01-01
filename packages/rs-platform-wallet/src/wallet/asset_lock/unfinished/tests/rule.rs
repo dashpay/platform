@@ -314,6 +314,38 @@ async fn should_let_a_registration_pass_beside_a_used_lock_whose_identity_the_wa
     }
 }
 
+/// A wallet restored from its seed has a recovered lock for every top-up it ever made, and the
+/// user repeats none of them. Only a lock built here may be the payment that is made again.
+#[tokio::test]
+async fn should_tell_only_of_used_locks_that_were_not_recovered_from_the_chain() {
+    let recovered = other_out_point(0x80);
+    for (status, told) in [(RecoveredFromChain, None), (ChainLocked, Some(out_point()))] {
+        let tracking = Tracking::lock(
+            Platform::proving(StoredAssetLockInfo::FullyConsumed),
+            IdentityTopUp,
+            status,
+        )
+        .await;
+        tracking.hold(another_identity()).await;
+        tracking
+            .also_track(recovered, Some(StoredAssetLockInfo::FullyConsumed))
+            .await;
+        let mut row = tracking.row().await;
+        row.out_point = recovered;
+        row.status = RecoveredFromChain;
+        tracking.put_row(row).await;
+        let payment = top_up_of(&another_identity());
+
+        if let Some(used) = told {
+            tracking.assert_told_of_used_locks(payment, &[used]).await;
+        }
+        assert_eq!(tracking.refusal_of(payment).await, None);
+
+        assert_eq!(tracking.committed_statuses(), [Consumed]);
+        assert_eq!(tracking.listed().await, []);
+    }
+}
+
 /// Only this refusal can tell of the used lock. The unfinished one is named by the next.
 #[tokio::test]
 async fn should_tell_of_a_used_lock_before_it_names_an_unfinished_one() {
@@ -418,12 +450,9 @@ async fn should_settle_a_used_lock_whose_slot_is_not_known() {
             tracking.hold_at(other, slot).await;
         }
 
-        tracking
-            .assert_told_of_used_locks(Registration, &[out_point()])
-            .await;
+        assert_eq!(tracking.refusal_of(Registration).await, None);
         assert_eq!(tracking.row().await.status, Consumed);
         assert_eq!(tracking.held_at_the_slot().await, taken_in);
-        assert_eq!(tracking.refusal_of(Registration).await, None);
     }
 }
 

@@ -126,15 +126,15 @@ impl IdentityWallet {
     /// not block the payments after this one. This one is refused, once, with
     /// [`PlatformWalletError::EarlierAssetLocksUsed`]: the user may be repeating the payment that
     /// went through. For a top-up the balance of the identity is read again first, so that the user
-    /// sees it. A registration lock whose identity the wallet held already is no news, and the
-    /// payment passes.
+    /// sees it. Two used locks are no news, and the payment passes: a registration lock whose
+    /// identity the wallet held already, and one
+    /// [`RecoveredFromChain`](AssetLockStatus::RecoveredFromChain). A wallet restored from its seed
+    /// holds a recovered lock for every past payment, and the user repeats none of them.
     ///
     /// With `key_seed` the identity a used registration lock created is taken in; without it such a
     /// lock blocks, and its resume returns that identity. A lock that gave no answer blocks too,
-    /// with one exception: a
-    /// [`RecoveredFromChain`](AssetLockStatus::RecoveredFromChain) lock of a bound top-up on a
-    /// network that does not serve the read. A wallet restored from its seed holds one for every
-    /// past top-up of that kind, and nothing could settle any of them there. One sent from this
+    /// with one exception: a recovered lock of a bound top-up on a network that does not serve the
+    /// read. Nothing could settle the past top-ups of a restored wallet there. One sent from this
     /// device and interrupted before its proof looks the same, so until the network serves the read
     /// it does not block either.
     /// The other kinds need no exception: a used registration lock is settled by its identity,
@@ -158,14 +158,19 @@ impl IdentityWallet {
         let (candidates, mut outcome_not_shown) = {
             let info = self.core.ledger().read().await?;
             let candidates = self.locks_against(&info, payment, &admission.not_served)?;
-            let holds_its_identity = |out_point: &OutPoint| {
+            let holds_its_identity = |lock: &UnfinishedLock| {
                 info.identity_manager
-                    .is_done_with_its_lock(&self.core.wallet_id, &identity_id_of(out_point))
+                    .is_done_with_its_lock(&self.core.wallet_id, &identity_id_of(&lock.out_point))
             };
+            // A payment sent from this device had its lock's proof in the row first, and such a row
+            // does not take the recovered status. So a recovered lock that was used is a past
+            // payment of a restored wallet, or one of another device.
             let outcome_not_shown: Vec<_> = candidates
                 .iter()
+                .filter(|lock| {
+                    lock.status != AssetLockStatus::RecoveredFromChain && !holds_its_identity(lock)
+                })
                 .map(|lock| lock.out_point)
-                .filter(|out_point| !holds_its_identity(out_point))
                 .collect();
             (candidates, outcome_not_shown)
         };

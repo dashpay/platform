@@ -32,7 +32,8 @@ The contracts are on the types they bind. These rules span more than one type:
   A refused registration has given its slot back, so the new one provisions a
   slot first. When the check itself finds that an earlier lock was used, it
   refuses the payment once (`EarlierAssetLocksUsed`), because the user may be
-  repeating a payment that went through; the next one passes. Resumes,
+  repeating a payment that went through; the next one passes. A used lock that
+  was recovered from the chain after a restore refuses nothing. Resumes,
   invitations and the lock builds of `AssetLockManager` are not refused.
 - **A payment from Platform addresses counts from the first step of its call.**
   A transfer, a withdrawal to Core, a top-up of an identity and a shield from
