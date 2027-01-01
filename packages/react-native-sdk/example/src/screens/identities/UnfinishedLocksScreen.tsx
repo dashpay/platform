@@ -17,7 +17,7 @@ import { Action } from '../../components/Action';
 import { Section, TextField } from '../../components/fields';
 import { requiredNumberArg } from '../../inputs';
 import type { ScreenParams } from '../../navigation/types';
-import { useScoped } from '../../scoped';
+import { useScoped, useScopedRead } from '../../scoped';
 import { useSession } from '../../session';
 import { unfinishedLockLabel, unfinishedLockStep } from './format';
 import { Link, RowList } from './rows';
@@ -45,7 +45,7 @@ export function UnfinishedLocksScreen() {
   const { managerId, walletId } = useSession();
   // One wallet's locks say nothing about another's.
   const handles = `${managerId}\n${walletId}`;
-  const [locks, setLocks] = useScoped<readonly UnfinishedAssetLock[]>(handles);
+  const [locks, startRead] = useScopedRead<readonly UnfinishedAssetLock[]>(handles);
   const [chosen, setChosen] = useScoped<UnfinishedAssetLock>(handles);
   const [typedTxid, setTxid] = useScoped<string>(handles);
   const [typedVout, setVout] = useScoped<string>(handles);
@@ -60,7 +60,9 @@ export function UnfinishedLocksScreen() {
         note="Uses managerId and walletId. Asks Platform which locks were used. It clears the list below, which may show a used one: read it again. Sends nothing that costs."
         run={() =>
           refreshUnfinishedAssetLocks(managerId, walletId).then(refresh => {
-            setLocks(null);
+            // A read of its own, so one still running cannot bring back a lock
+            // that was used up.
+            startRead()(null);
             setChosen(null);
             return refresh;
           })
@@ -70,13 +72,14 @@ export function UnfinishedLocksScreen() {
       <Action
         call="unfinishedAssetLocks"
         note="Uses managerId and walletId. Tap a lock below to choose it."
-        run={() =>
-          unfinishedAssetLocks(managerId, walletId).then(rows => {
+        run={() => {
+          const setLocks = startRead();
+          setChosen(null);
+          return unfinishedAssetLocks(managerId, walletId).then(rows => {
             setLocks(Array.isArray(rows) ? rows : []);
-            setChosen(null);
             return rows;
-          })
-        }
+          });
+        }}
       />
       <RowList
         list="unfinishedLocks"

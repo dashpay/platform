@@ -465,6 +465,36 @@ test('an unfinished lock opens the screen its action asks for, and a lock nothin
   expect(inputValue('acknowledgeUnfinishedAssetLock-txid-input')).toBe('');
 });
 
+test('a list of unfinished locks read before a refresh ended does not come back after it', async () => {
+  let answer: (rows: object[]) => void = () => {};
+  nativeModule.unfinishedAssetLocks.mockImplementation(
+    () =>
+      new Promise(resolve => {
+        answer = resolve;
+      }),
+  );
+  nativeModule.refreshUnfinishedAssetLocks.mockResolvedValue({ readFailed: 0, notServed: 0 });
+  const used = {
+    outPointTxid: 'e1'.repeat(32),
+    outPointVout: 1,
+    fundingType: 0,
+    status: 1,
+    amountDuffs: '50000000',
+    action: { kind: 'registerIdentity', identityIndex: 6, identityId: null },
+    acknowledged: false,
+  };
+  await open('identity-unfinished-locks');
+  await press('unfinishedAssetLocks-button');
+  await press('refreshUnfinishedAssetLocks-button');
+  await settle(() => answer([used]));
+  expect(shownTestIds().has('unfinishedLocks-row-0')).toBe(false);
+
+  // A read started after the refresh counts.
+  await press('unfinishedAssetLocks-button');
+  await settle(() => answer([used]));
+  expect(shownTestIds().has('unfinishedLocks-row-0')).toBe(true);
+});
+
 test('should open a top-up lock that records no recipient with an empty recipient, under the manager and wallet it was listed under', async () => {
   const recorded = 'dd'.repeat(32);
   const topUpLock = (txidByte: string, identityRecipient: string | null) => ({
