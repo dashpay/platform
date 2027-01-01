@@ -89,6 +89,7 @@ use std::sync::{Arc, Mutex};
 
 #[cfg(feature = "shielded")]
 mod configured_store;
+mod refused_on_arrival;
 
 const OWNER: Identifier = Identifier::new([2; 32]);
 const CONTRACT: Identifier = Identifier::new([3; 32]);

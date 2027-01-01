@@ -6,8 +6,8 @@
 
 use dash_sdk::dapi_client::TenderdashErrorCode;
 use dash_sdk::platform::transition::batch::{
-    BatchBuilder, BatchBundleSigner, BatchError, BatchIntent, BatchItem, DocumentAction,
-    PersistedBatchNonceResolution, SplitBatchTransport, VerifiedTransactionReceipt,
+    BatchBuilder, BatchBundleSigner, BatchError, BatchIntent, BatchItem, BatchNonceResolution,
+    DocumentAction, SplitBatchTransport, VerifiedTransactionReceipt,
 };
 use dash_sdk::platform::transition::broadcast::StateTransitionWaitResult;
 use dash_sdk::platform::transition::broadcast_request::decode_submission;
@@ -336,11 +336,9 @@ impl IdentityWallet {
         // are pinned as a batch restored after a restart would be, so a record that cannot be
         // written stops the batch here, unsent, and returns it with its nonces held.
         let record = PendingBatch::of_intent(*self.wallet_id(), *identity_id, &intent)?;
-        self.core.sdk.pin_persisted_batch_nonces(
-            record.intent_id,
-            *identity_id,
-            &record.nonce_ranges(),
-        );
+        self.core
+            .sdk
+            .pin_persisted_batch_nonces(&record.persisted_nonces());
         let signed: Vec<_> = intent
             .attempts()
             .iter()
@@ -397,9 +395,11 @@ impl IdentityWallet {
 
     /// Pin, in the SDK, the nonces of every unresolved batch `identity_id` signed that
     /// `store` keeps, so neither allocator hands any of them out while the batch may still
-    /// execute: after a restart the SDK knows nothing of them otherwise. Pinning a batch
-    /// again changes nothing. [`Self::prepare_batch`] does this before it reserves nonces.
-    /// Returns the batches.
+    /// execute: after a restart the SDK knows nothing of them otherwise. Which of them no
+    /// node admitted goes with them ([`PendingBatch::refused_on_arrival`]), and what follows
+    /// from it is the SDK's rule, not the wallet's: the first nonce of such a batch is lent to
+    /// the identity's next transition on that contract. Pinning a batch again changes nothing.
+    /// [`Self::prepare_batch`] does this before it reserves nonces. Returns the batches.
     pub async fn restore_pending_batch_nonces(
         &self,
         identity_id: &Identifier,
@@ -409,11 +409,9 @@ impl IdentityWallet {
             .pending_batches(*self.wallet_id(), *identity_id)
             .await?;
         for batch in batches.iter().filter(|batch| !batch.is_resolved()) {
-            self.core.sdk.pin_persisted_batch_nonces(
-                batch.intent_id,
-                batch.identity_id,
-                &batch.nonce_ranges(),
-            );
+            self.core
+                .sdk
+                .pin_persisted_batch_nonces(&batch.persisted_nonces());
         }
         Ok(batches)
     }
@@ -449,7 +447,7 @@ impl IdentityWallet {
         intent_id: [u8; 32],
         store: &dyn PendingBatchStore,
     ) -> Result<PendingBatch, PlatformWalletError> {
-        let batch = self
+        let mut batch = self
             .restore_pending_batch_nonces(identity_id, store)
             .await?
             .into_iter()
@@ -492,7 +490,28 @@ impl IdentityWallet {
             .attached_batch_store
             .admit(store, &batch)
             .await?;
-        let result = sdk.broadcast_raw_in_version(&raw, None, version).await;
+        // A node may hold the batch from here on: the record says so before anything is sent,
+        // so that a restart in between does not have its first nonce lent.
+        if batch.refused_on_arrival {
+            batch.refused_on_arrival = false;
+            store.store_pending_batch(&batch).await?;
+        }
+        let mut nonces = batch.persisted_nonces();
+        let result = sdk
+            .resend_persisted_batch(&mut nonces, &raw, None, version)
+            .await;
+        // What the SDK made of the send. A record that cannot be written keeps saying that a
+        // node may hold the batch, which holds more after a restart, never less.
+        if nonces.refused_on_arrival {
+            let mut refused = batch.clone();
+            refused.refused_on_arrival = true;
+            match store.store_pending_batch(&refused).await {
+                Ok(()) => batch = refused,
+                Err(error) => {
+                    warn!(%error, "a refused batch could not be kept as refused on arrival")
+                }
+            }
+        }
         drop(admitted);
         drop(lifecycle);
         match result {
@@ -541,10 +560,8 @@ impl IdentityWallet {
         if batch.is_resolved() {
             return Ok(batch);
         }
-        let ranges = batch.nonce_ranges();
-        self.core
-            .sdk
-            .pin_persisted_batch_nonces(batch.intent_id, batch.identity_id, &ranges);
+        let nonces = batch.persisted_nonces();
+        self.core.sdk.pin_persisted_batch_nonces(&nonces);
         let mut lookup_failure = None;
         for attempt in &batch.attempts {
             let raw = attempt.raw();
@@ -575,24 +592,18 @@ impl IdentityWallet {
         let resolution = self
             .core
             .sdk
-            .reconcile_persisted_batch_nonces(
-                batch.intent_id,
-                batch.identity_id,
-                batch.first_contract,
-                &ranges,
-                inclusion,
-            )
+            .reconcile_persisted_batch_nonces(&nonces, batch.first_contract, inclusion)
             .await?;
         match resolution {
-            PersistedBatchNonceResolution::FirstNonceConsumed => {
+            BatchNonceResolution::FirstNonceConsumed => {
                 batch.record_first_nonce_consumed();
             }
-            PersistedBatchNonceResolution::StillPending => {
+            BatchNonceResolution::StillPending => {
                 if let Some(error) = lookup_failure {
                     return Err(error.into());
                 }
             }
-            PersistedBatchNonceResolution::Included => {}
+            BatchNonceResolution::Included => {}
         }
         // Settled: a resolved record leaves the store now, and never before.
         if batch.is_resolved() {
@@ -689,6 +700,21 @@ impl WalletBatch<'_> {
     {
         // An attempt a previous submit signed but could not keep is kept before it is sent.
         self.keep_unlinked_attempts().await?;
+        // A node may hold the batch from here on: the record says so before anything is sent
+        // again, so that a restart in between does not have its first nonce lent.
+        if self.record.refused_on_arrival {
+            let mut sending = self.record.clone();
+            sending.refused_on_arrival = false;
+            if let Err(error) = self.wallet.write_record(self.store, &sending, None).await {
+                return Err(WalletBatchError::Batch {
+                    error: BatchError::from(dash_sdk::Error::Generic(format!(
+                        "the batch was not sent again: its record could not be written: {error}"
+                    ))),
+                    intent: Some(Box::new(self.record.clone())),
+                });
+            }
+            self.record = sending;
+        }
         let mut not_stored = None;
         let Self {
             wallet,
@@ -870,7 +896,10 @@ impl WalletBatch<'_> {
         if let Some((attempt_id, receipt)) = self.intent.resolution() {
             self.record.record_inclusion(attempt_id, receipt);
         }
-        let reconciled = self.intent.reconcile_nonces().await;
+        // Whether no node admitted the batch is the SDK's to say. The record keeps it, so
+        // that the SDK knows it after a restart.
+        self.record.refused_on_arrival = self.intent.refused_on_arrival();
+        let reconciled = self.intent.reconcile_nonces().await.map(drop);
         if self.intent.is_resolved() && self.intent.resolution().is_none() {
             self.record.record_first_nonce_consumed();
         }

@@ -76,11 +76,19 @@ authenticates inclusion and the result code. Without one, retain the intent and 
 or use `resolve_by_hash`. It checks the retained transaction bytes against a proved block
 even when the split witness has been pruned. Local preflight takes the item index from the
 DPP error. Treat remote refusal messages and item indices as unverified node hints.
-Call `reconcile_nonces` after a paid refusal or an inconclusive wait.
+Call `reconcile_nonces` after a paid refusal or an inconclusive wait. It returns what is now
+proved: `StillPending` returned nothing, and the batch keeps every nonce.
 If a proved contract window shows the first nonce is permanently unavailable, neither attempt
 can land again. In that case `is_resolved()` is true even if `resolution()` has no receipt.
 Only proved usable holes at or after the refusal or nonce barrier return to the cache.
-An admission refusal or a spent nullifier alone releases nothing.
+An admission refusal or a spent nullifier alone releases nothing: a node saw the bytes, so
+the batch may still execute. When every send ended in a node's definite refusal on arrival
+(`refused_on_arrival()`), or the intent is dropped before any send a node may have admitted
+and no kept record holds the batch, the SDK lends the batch's first nonce on each contract to the identity's next transition
+there, a single one or the start of a batch. Platform takes one transition per nonce, so at
+most one of the two is ever included, and once either is, a proved read ends the refused
+batch and returns what is usable of its range. Refused batches therefore never use up the
+24 nonces Platform takes ahead. Sending the batch again ends the loan.
 
 ### Signed bytes, retries and activation
 

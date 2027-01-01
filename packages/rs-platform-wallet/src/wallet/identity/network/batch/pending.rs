@@ -13,7 +13,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use async_trait::async_trait;
 use dash_sdk::platform::transition::batch::{
-    BatchAttempt, BatchIntent, VerifiedTransactionReceipt,
+    BatchAttempt, BatchIntent, PersistedBatchNonces, VerifiedTransactionReceipt,
 };
 use dpp::prelude::Identifier;
 use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
@@ -147,6 +147,12 @@ pub struct PendingBatch {
     /// notes only: it rules out the batch's success, not a paid refusal, so it resolves
     /// nothing and releases no nonce.
     pub notes_spent_elsewhere: Vec<[u8; 32]>,
+    /// What the SDK said last of the batch's sends ([`BatchIntent::refused_on_arrival`]):
+    /// every one of them ended in a node's refusal on arrival, so no node admitted the batch.
+    /// Kept so that the SDK knows it after a restart, and never decided here. `false` from
+    /// before a send starts until it ends that way, and in a record kept before this was.
+    /// The batch may still execute all the same: only a proof ends it.
+    pub refused_on_arrival: bool,
     /// What proofs established about the batch.
     pub state: PendingBatchState,
 }
@@ -248,6 +254,7 @@ impl PendingBatch {
             first_contract,
             nonces,
             notes_spent_elsewhere: Vec::new(),
+            refused_on_arrival: false,
             state: PendingBatchState::Unresolved,
         };
         record.link_attempts(attempts)?;
@@ -311,6 +318,17 @@ impl PendingBatch {
             .iter()
             .map(|range| (range.contract_id, range.first..=range.last))
             .collect()
+    }
+
+    /// The batch as the SDK holds it: its reserved nonces, and what the SDK said last of its
+    /// sends.
+    pub fn persisted_nonces(&self) -> PersistedBatchNonces {
+        PersistedBatchNonces {
+            intent_id: self.intent_id,
+            identity_id: self.identity_id,
+            ranges: self.nonce_ranges(),
+            refused_on_arrival: self.refused_on_arrival,
+        }
     }
 
     /// Whether proofs established what became of the batch.

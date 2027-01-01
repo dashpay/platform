@@ -326,7 +326,11 @@ the same way (see [Fee shares](#fee-shares)). This binding supplies an
 identity signer and has no Orchard bundle signer or separate witness relay.
 The Rust SDK owns form selection, signing, nonce reservations and verification.
 Keep the intent for repeated waits, `submit()` retries with the same bytes,
-`resolveByHash()` and `reconcileNonces()`. Release it with `free()` when done.
+`resolveByHash()` and `reconcileNonces()`, which returns `'stillPending'`, `'included'`
+or `'firstNonceConsumed'`. Release it with `free()` when done. A batch every node refused
+on arrival does not use up the contract's nonces: the SDK lends its first nonce to the
+identity's next transition on that contract, and whichever is included first rules the
+other out.
 
 All four full-transition waits and `BatchIntent.wait()` return a
 `StateTransitionWaitResult`. Read the payload through `wait.result`, including

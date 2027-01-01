@@ -1,9 +1,13 @@
 //! Batches a caller keeps across restarts, read back before this SDK hands out an
 //! identity-contract nonce, so none of a batch that may still execute is handed out again.
 use super::NonceCache;
+use crate::platform::transition::broadcast::track_admission;
+use crate::platform::transition::put_settings::PutSettings;
 use crate::{Error, Sdk};
 use async_trait::async_trait;
 use dpp::prelude::Identifier;
+use dpp::state_transition::split_form::RawStateTransition;
+use dpp::version::PlatformVersion;
 use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -17,6 +21,12 @@ pub struct PersistedBatchNonces {
     pub identity_id: Identifier,
     /// The nonces the batch reserved, per contract.
     pub ranges: BTreeMap<Identifier, RangeInclusive<u64>>,
+    /// What the SDK said last of the batch's sends
+    /// ([`BatchIntent::refused_on_arrival`](crate::platform::transition::batch::BatchIntent::refused_on_arrival),
+    /// [`Sdk::resend_persisted_batch`]): every one ended in a node's refusal on arrival, so no
+    /// node admitted the batch, and its first nonce is lent ("Batches no node admitted" on
+    /// the nonce cache). `false` when a node may hold it, and when that is not known.
+    pub refused_on_arrival: bool,
 }
 
 /// Where a caller keeps the batches it signed until proofs resolve them, read by this SDK
@@ -122,8 +132,8 @@ impl NonceCache {
                         continue;
                     }
                 };
-                for batch in batches {
-                    self.pin_persisted_batch(batch.intent_id, batch.identity_id, &batch.ranges);
+                for batch in &batches {
+                    self.pin_persisted_batch(batch);
                 }
                 let mut sources = self.persisted_sources.lock();
                 if let Some(registered) = sources
@@ -155,6 +165,38 @@ impl Sdk {
     /// Read every registered source not read yet now, instead of at the next allocation.
     pub async fn restore_persisted_batch_nonces(&self) -> Result<(), Error> {
         self.nonce_cache.restore_persisted_batches().await
+    }
+
+    /// Send `raw` again, the exact bytes of an attempt of `batch`, a batch signed earlier and
+    /// kept by the caller ([`Sdk::broadcast_raw_in_version`]), and note what the send says of
+    /// the batch, in `batch` too: from its start a node may hold the batch, so
+    /// `batch.refused_on_arrival` is `false` and the first nonce of the batch is lent no more;
+    /// once the send ended in a refusal on arrival by every node it reached, both are as
+    /// before it. A caller that keeps `batch` across restarts writes `refused_on_arrival` down
+    /// as `false` before it calls this, and as it stands after.
+    pub async fn resend_persisted_batch(
+        &self,
+        batch: &mut PersistedBatchNonces,
+        raw: &RawStateTransition,
+        settings: Option<PutSettings>,
+        platform_version: &PlatformVersion,
+    ) -> Result<(), Error> {
+        self.nonce_cache.pin_persisted_batch(batch);
+        batch.refused_on_arrival = false;
+        self.nonce_cache
+            .set_persisted_batch_not_admitted(batch, false);
+        let mut possibly_admitted = false;
+        let sent = track_admission(
+            &mut possibly_admitted,
+            self.broadcast_raw_in_version(raw, settings, platform_version),
+        )
+        .await;
+        if !possibly_admitted {
+            batch.refused_on_arrival = true;
+            self.nonce_cache
+                .set_persisted_batch_not_admitted(batch, true);
+        }
+        sent
     }
 }
 
@@ -189,6 +231,7 @@ mod tests {
                     intent_id,
                     identity_id: IDENTITY,
                     ranges: BTreeMap::from([(CONTRACT, nonces)]),
+                    refused_on_arrival: false,
                 },
             }
         }

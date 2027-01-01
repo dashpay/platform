@@ -52,6 +52,7 @@ fn batch(intent: u8, witness: bool) -> PendingBatch {
             },
         ],
         notes_spent_elsewhere: vec![[9; 32], [8; 32]],
+        refused_on_arrival: false,
         state: PendingBatchState::Unresolved,
     }
 }
@@ -336,8 +337,11 @@ fn should_upgrade_unversioned_batch_rows_once_and_keep_them_readable() {
     let old = super::load_all(&conn).unwrap();
     assert_eq!(old.len(), 1);
     assert_eq!(old[0].protocol_version, None);
+    // A row kept before it said how its sends ended: a node may hold the batch.
+    assert!(!old[0].refused_on_arrival);
     let mut signed = batch(1, true);
     signed.protocol_version = Some(PlatformVersion::latest().protocol_version);
+    signed.refused_on_arrival = true;
     super::store(&mut conn, &signed).unwrap();
     assert_eq!(
         super::load_all(&conn).unwrap(),

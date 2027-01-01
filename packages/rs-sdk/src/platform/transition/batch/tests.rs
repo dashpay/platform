@@ -267,13 +267,13 @@ async fn should_release_only_proved_usable_holes_after_the_first_nonce() {
         .reserve_range(&sdk, pair(CONTRACT), 4)
         .await
         .unwrap();
-    a.expose();
+    a.expose([61; 32]);
     let mut b = sdk
         .nonce_cache
         .reserve_range(&sdk, pair(CONTRACT), 2)
         .await
         .unwrap();
-    b.expose();
+    b.expose([62; 32]);
     // Tip 26. The bitmap marks 2, 3 and 5 missing. 2 expired, 4 was spent,
     // and a concurrent intent still owns 5.
     let stored = 26 | (1 << 63) | (1 << 62) | (1 << 60);
@@ -1024,7 +1024,7 @@ async fn should_keep_the_newer_contract_window_when_proofs_arrive_out_of_order()
         .reserve_range(&sdk, pair(CONTRACT), 1)
         .await
         .unwrap();
-    first.expose();
+    first.expose([63; 32]);
     sdk.mock().set_response_height(41);
     assert!(
         sdk.mock()
@@ -3616,3 +3616,5 @@ async fn should_fail_a_batch_intents_wait_when_the_pair_of_its_refusal_does_not_
     );
     assert!(intent.resolution().is_none());
 }
+
+mod refused_batches;

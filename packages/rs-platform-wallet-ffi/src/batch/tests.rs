@@ -87,6 +87,7 @@ fn record(state: PendingBatchState) -> PendingBatch {
             last: 2,
         }],
         notes_spent_elsewhere: vec![[9; 32]],
+        refused_on_arrival: false,
         state,
     }
 }
