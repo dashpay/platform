@@ -25,7 +25,7 @@ import {
   useUntilRead,
   useWait,
 } from './ContactRequestParts';
-import { leftToSay, oursToSay } from './contactRequestNotices';
+import { leftToSay, oursToSay, replyNotRead } from './contactRequestNotices';
 import type { Said } from './contactRequestNotices';
 import { errorText, nothingSent } from './contactRequestOutcomes';
 import {
@@ -157,7 +157,8 @@ export function AcceptRequest({ pair }: { pair: ContactPair }) {
   const hasOurs = hasOurRequest(standing);
   const left = hasOurs
     ? oursToSay(ended, requestSync.failure, isSentShown)
-    : leftToSay(ended, standing, requestSync.failure);
+    : leftToSay(ended, standing, requestSync.failure) ??
+      (isSentShown ? null : replyNotRead(standing));
   // What the contact waits for says enough beside an accept that sent nothing.
   const answer = speaksForEarlierRequest(standing)
     ? left?.offersSync === true

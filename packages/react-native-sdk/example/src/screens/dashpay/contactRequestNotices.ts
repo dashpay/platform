@@ -17,6 +17,7 @@ import {
   NOT_READ_YET_MESSAGE,
   nothingNewSent,
   nothingSent,
+  REPLY_NOT_READ_YET_MESSAGE,
   REQUESTS_USED_UP_MESSAGE,
 } from './contactRequestOutcomes';
 import {
@@ -215,6 +216,15 @@ export function oursToSay(
         offersSync: syncFailure !== null,
       };
 }
+
+/**
+ * What the page of the contact's request says where nothing else is left to say and the wallet
+ * has not read everything: a reply of an earlier start of the app may be among it.
+ */
+export const replyNotRead = ({ kind }: ContactStanding): Notice | null =>
+  kind === 'notReadYet'
+    ? { text: REPLY_NOT_READ_YET_MESSAGE, tone: 'plain', offersSync: true }
+    : null;
 
 /** An answer to a tap that sent nothing. Beside a request that is not settled it says that nothing new was sent. */
 export const answerBeside = <T extends Said>(

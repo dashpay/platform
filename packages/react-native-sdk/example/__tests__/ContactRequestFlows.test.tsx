@@ -2713,7 +2713,10 @@ describe('a contact the wallet calls settled', () => {
     await openAddContact();
     canSend();
     await openRequest();
-    canAccept();
+    expect(isOff('dashpay.request.accept')).toBe(false);
+    await press('dashpay.request.accept');
+    await press('dashpay.request.keyExchange.accept');
+    expect(accepts()).toHaveLength(1);
   });
 
   test('should be no contact the wallet could not say anything of', async () => {
@@ -3804,6 +3807,29 @@ describe('after a restart', () => {
 });
 
 describe('the page of their request, where the wallet has one of ours', () => {
+  // A shielded sync can end the hold of a reply before the requests are read.
+  test('should not fall silent between the end of the hold and the read of our reply', async () => {
+    heldThroughKeyExchange();
+    requestWaits();
+    await openRequest();
+    expect(text('dashpay.request.message')).toContain('still settling');
+
+    latestRequest('none', 'notReadYet');
+    await settle(() => contactRequests.ask(PAIR));
+    expect(text('dashpay.request.message')).toBe(
+      'The wallet has not read all requests to this contact yet, so it may not know of a reply that you sent. Accept reads them first.',
+    );
+    // It reads them itself, and a reply of an older kind does not need every read.
+    expect(isOff('dashpay.request.accept')).toBe(false);
+
+    isContact();
+    latestRequest('keyExchange');
+    await press('dashpay.request.syncPrivate');
+    expect(text('dashpay.request.message')).toBe(HAS_OURS);
+    expect(isOff('dashpay.request.accept')).toBe(true);
+    expect(accepts()).toHaveLength(0);
+  });
+
   // The two are contacts then, whichever request came first, and an accept sends nothing.
   test.each([
     [
