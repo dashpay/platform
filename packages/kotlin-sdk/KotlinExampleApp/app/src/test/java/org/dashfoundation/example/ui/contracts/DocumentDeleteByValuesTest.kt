@@ -22,12 +22,13 @@ class DocumentDeleteByValuesTest {
     }
 
     @Test
-    fun `should read the properties from a nested data object`() {
+    fun `should carry every property, also one named like a wrapper or a system field`() {
+        val found = """{"${'$'}id":"d","${'$'}ownerId":"o","data":{"x":1},"postId":"p","id":"i","ownerId":"w"}"""
         assertEquals(
-            parse("""{"postId":"p"}"""),
-            indexOnlyDeleteValues(parse("""{"id":"d","ownerId":"o","data":{"postId":"p"}}""")),
+            parse("""{"data":{"x":1},"postId":"p","id":"i","ownerId":"w"}"""),
+            indexOnlyDeleteValues(parse(found)),
         )
-        assertEquals("o", documentOwner("""{"id":"d","ownerId":"o"}"""))
+        assertEquals("o", documentOwner(found))
     }
 
     @Test

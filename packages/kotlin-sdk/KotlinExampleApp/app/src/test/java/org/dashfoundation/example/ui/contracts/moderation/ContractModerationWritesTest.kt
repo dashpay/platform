@@ -9,6 +9,8 @@ import kotlinx.coroutines.test.setMain
 import org.dashfoundation.dashsdk.errors.PaymentDelivery
 import org.dashfoundation.dashsdk.moderation.ContractTeamActionSignature
 import org.dashfoundation.dashsdk.moderation.ContractTeamActionStatus
+import org.dashfoundation.example.services.holds.RequestHolds
+import org.dashfoundation.example.services.shielded.InMemoryPreferences
 import org.dashfoundation.example.testing.broadcastUnconfirmed
 import org.dashfoundation.example.testing.consensusRefusal
 import org.dashfoundation.example.util.Base58
@@ -27,7 +29,13 @@ import org.junit.Test
 @OptIn(ExperimentalCoroutinesApi::class)
 class ContractModerationWritesTest {
 
-    private val writes = ContractModerationWritesViewModel()
+    private val preferences = InMemoryPreferences()
+
+    // Lazy: a view model starts on the main dispatcher, which setUp sets.
+    private val writes by lazy { model() }
+
+    private fun model(scope: String = "contract") = ContractModerationWritesViewModel(RequestHolds(preferences, scope))
+
     private val approval = ModerationOutcome.Approval(
         ContractTeamActionSignature("contract", "action", ContractTeamActionStatus.ACTIVE),
     )
@@ -77,6 +85,31 @@ class ContractModerationWritesTest {
         writes.release("a")
         writes.send("a", "ban") { sent = true; approval }
         assertTrue(sent)
+    }
+
+    @Test
+    fun `should still hold a place after the screen was left, and only for its contract`() {
+        writes.send("a", "ban") { throw broadcastUnconfirmed("no answer") }
+        val reopened = model()
+        assertEquals(writes.hold("a"), reopened.hold("a"))
+        assertFalse(reopened.canSend("a"))
+        assertTrue(model("other contract").canSend("a"))
+
+        reopened.release("a")
+        assertTrue(model().canSend("a"))
+    }
+
+    @Test
+    fun `should hold a place whose write was cut off before its answer arrived, and none that was answered`() {
+        writes.send("a", "ban") { CompletableDeferred<ModerationOutcome>().await() }
+        assertEquals(RequestHolds.UNKNOWN_OUTCOME, model().hold("a"))
+
+        val answered = model("other contract")
+        answered.send("a", "ban") { approval }
+        answered.send("b", "ban") { throw consensusRefusal("no", 41103, PaymentDelivery.NOT_SENT) }
+        val reopened = model("other contract")
+        assertNull(reopened.hold("a"))
+        assertNull(reopened.hold("b"))
     }
 
     @Test

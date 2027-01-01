@@ -48,6 +48,7 @@ import org.dashfoundation.dashsdk.wallet.deleteContractDocument
 import org.dashfoundation.dashsdk.wallet.moderateContractUser
 import org.dashfoundation.dashsdk.wallet.proposeSettledContractDocumentDeletion
 import org.dashfoundation.example.di.LocalAppContainer
+import org.dashfoundation.example.services.holds.RequestHolds
 import org.dashfoundation.example.ui.components.AccessiblePicker
 import org.dashfoundation.example.ui.components.ConfirmedReleaseButton
 import org.dashfoundation.example.ui.components.FormSection
@@ -83,10 +84,11 @@ internal sealed interface ModerationOutcome {
  * sent from, which alone shows its outcome.
  *
  * A write that may have been sent holds its place: that place sends nothing
- * more until the user confirmed its release ([release]). It holds display data
- * only, no native handle, and nothing is sent again by itself.
+ * more until the user confirmed its release ([release]), also after the screen
+ * was left or the app ended ([holds]). It holds display data only, no native
+ * handle, and nothing is sent again by itself.
  */
-internal class ContractModerationWritesViewModel : ViewModel() {
+internal class ContractModerationWritesViewModel(private val holds: RequestHolds) : ViewModel() {
     /** The place of the write in flight. */
     var sendingFrom by mutableStateOf<String?>(null)
         private set
@@ -98,6 +100,17 @@ internal class ContractModerationWritesViewModel : ViewModel() {
     private var outcome by mutableStateOf<ModerationOutcome?>(null)
     private var error by mutableStateOf<String?>(null)
     private var held by mutableStateOf(emptyMap<String, String>())
+
+    /** Shows the holds of an earlier visit. One it cannot read is still found before a write is sent. */
+    private val loading = viewModelScope.launch {
+        try {
+            held = holds.all()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            held = emptyMap()
+        }
+    }
 
     /** Counts the writes that ended, so a screen reads its lists again after each. */
     var writesEnded by mutableIntStateOf(0)
@@ -122,20 +135,56 @@ internal class ContractModerationWritesViewModel : ViewModel() {
         error = null
         viewModelScope.launch {
             try {
-                outcome = perform()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                if (paymentMayHaveGoneThrough(e)) {
-                    held = held + (from to mayHaveGoneThroughMessage(e))
-                } else {
-                    error = errorMessageWithCode(e) ?: "The request failed."
+                loading.join()
+                if (!recordSend(from)) return@launch
+                try {
+                    outcome = perform()
+                    settle(from)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (paymentMayHaveGoneThrough(e)) {
+                        val why = mayHaveGoneThroughMessage(e)
+                        held = held + (from to why)
+                        // Should this fail, the place stays held with the text it was held with.
+                        ignoringFailure { holds.keep(from, why) }
+                    } else {
+                        error = errorMessageWithCode(e) ?: "The request failed."
+                        settle(from)
+                    }
                 }
             } finally {
                 sendingFrom = null
                 sendingOperation = null
                 writesEnded++
             }
+        }
+    }
+
+    /** Record that [at] is about to send. False when it must not: it is held, or that cannot be recorded. */
+    private suspend fun recordSend(at: String): Boolean {
+        val earlier = try {
+            holds.begin(at)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            error = "Not sent: the request could not be recorded on this device. ${e.message.orEmpty()}"
+            return false
+        }
+        if (earlier != null) held = held + (at to earlier)
+        return earlier == null
+    }
+
+    /** The outcome of [at] is known. Should the record stay, the next write finds it and offers its release. */
+    private suspend fun settle(at: String) = ignoringFailure { holds.end(at) }
+
+    private suspend fun ignoringFailure(block: suspend () -> Unit) {
+        try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return
         }
     }
 
@@ -148,7 +197,16 @@ internal class ContractModerationWritesViewModel : ViewModel() {
 
     /** The user confirmed that the write [at] holds for has been checked. */
     fun release(at: String) {
-        held = held - at
+        viewModelScope.launch {
+            try {
+                holds.end(at)
+                held = held - at
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                refuse(at, "The release could not be recorded on this device. ${e.message.orEmpty()}")
+            }
+        }
     }
 
     /** Another screen is shown: the last outcome and error belong to the one left. A hold stays. */

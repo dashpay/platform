@@ -1,5 +1,7 @@
 package org.dashfoundation.example.ui.transitions
 
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -87,6 +89,26 @@ class AppTransitionViewModelTest {
 
     @After
     fun tearDown() = Dispatchers.resetMain()
+
+    @Test
+    fun `should take nothing new while the stored transition cannot be read, until it is read or discarded`() = runTest {
+        val key = stringPreferencesKey("signed_app_transition.$NETWORK")
+        preferences.edit { it[key] = "not a record" }
+        val model = model()
+        assertTrue(model.loadFailed)
+        assertFalse(model.acceptsNew)
+        assertNotNull(model.error)
+
+        model.load()
+        assertTrue("still unreadable", model.loadFailed)
+        assertFalse(model.acceptsNew)
+
+        model.discardUnreadable()
+        assertFalse(model.loadFailed)
+        assertNull(model.error)
+        assertTrue(model.acceptsNew)
+        assertNull(store.load(NETWORK))
+    }
 
     @Test
     fun `should read hex and both base64 alphabets`() {

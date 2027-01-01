@@ -1,5 +1,6 @@
 package org.dashfoundation.example.ui.identity
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -18,6 +19,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -38,6 +40,7 @@ import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.di.LocalAppState
 import org.dashfoundation.example.services.IdentityKeyAdditionFlow
 import org.dashfoundation.example.ui.components.AccessiblePicker
+import org.dashfoundation.example.ui.components.ConfirmedReleaseButton
 import org.dashfoundation.example.ui.components.EmissionKey
 import org.dashfoundation.example.ui.components.ErrorAlertDialog
 import org.dashfoundation.example.ui.components.FormSection
@@ -107,8 +110,21 @@ fun AddIdentityKeyScreen(identityIdHex: String, navController: NavHostController
     var boundDocumentTypeName by remember { mutableStateOf("") }
     var isSubmitting by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    // Set after an update that may have been sent: the key may be on the identity.
-    var isHeld by remember { mutableStateOf(false) }
+    // Why no key is added: an earlier update may have been sent, so its key may be on the
+    // identity. Kept on the device, so it outlives this screen.
+    val holds = remember(network) { container.requestHolds("identityKeys.${network.ffiValue}") }
+    var heldFor by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(holds, identityIdHex) {
+        try {
+            heldFor = holds.all()[identityIdHex]
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            error = "The state of an earlier request could not be read: ${e.message}"
+        }
+    }
+    // Leaving would drop the answer of the update in flight.
+    BackHandler(enabled = isSubmitting) {}
 
     // Locked combinations (← AddIdentityKeyView.effectiveKeyType /
     // effectiveSecurityLevel): a key to encrypt to is a secp256k1 key (ECDH)
@@ -144,7 +160,7 @@ fun AddIdentityKeyScreen(identityIdHex: String, navController: NavHostController
     val contractBoundsMissing = boundsRequired &&
         (boundEntry == null || (documentTypeRequired && boundDocumentTypeName.isBlank()))
 
-    val canSubmit = !isSubmitting && !isHeld && wallet != null && manager != null &&
+    val canSubmit = !isSubmitting && heldFor == null && wallet != null && manager != null &&
         effectiveKeyType != KeyType.BLS12_381 && !contractBoundsMissing
 
     Scaffold(
@@ -176,7 +192,14 @@ fun AddIdentityKeyScreen(identityIdHex: String, navController: NavHostController
                     optionLabel = { it.displayName() },
                     testTag = "addIdentityKey.keyTypePicker",
                     optionTestTag = { "addIdentityKey.keyType.${it.name}" },
-                    onSelected = { if (boundsRequired) encryptionKeyType = it else keyType = it },
+                    onSelected = {
+                        if (boundsRequired) {
+                            encryptionKeyType = it
+                        } else {
+                            keyType = it
+                            authSecurityLevel = presetLevel(it, authSecurityLevel)
+                        }
+                    },
                 )
                 if (effectiveKeyType.ffiValue >= KeyType.ML_DSA_65.ffiValue) {
                     Text(
@@ -184,6 +207,15 @@ fun AddIdentityKeyScreen(identityIdHex: String, navController: NavHostController
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.testTag("addIdentityKey.newTypeNote"),
+                    )
+                }
+                if (effectiveKeyType == KeyType.ECDSA_P384) {
+                    Text(
+                        "Above Medium, and for Transfer, Platform refuses a lasting P-384 key. It takes one " +
+                            "with an expiry for Authentication, which this form cannot set.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.testTag("addIdentityKey.p384Note"),
                     )
                 }
                 AccessiblePicker(
@@ -307,6 +339,33 @@ fun AddIdentityKeyScreen(identityIdHex: String, navController: NavHostController
                 )
             }
 
+            heldFor?.takeIf { !isSubmitting }?.let { why ->
+                Text(
+                    why,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.testTag("addIdentityKey.hold"),
+                )
+                ConfirmedReleaseButton(
+                    testTag = "addIdentityKey.release",
+                    label = "Outcome checked: allow another key",
+                    dialogTitle = "Allow another key?",
+                    dialogText = "Release only after the identity's keys, read again from Platform, show whether " +
+                        "the key was added. Another update may otherwise be paid for twice.",
+                ) {
+                    scope.launch {
+                        try {
+                            holds.end(identityIdHex)
+                            heldFor = null
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            error = "The release could not be recorded on this device: ${e.message}"
+                        }
+                    }
+                }
+            }
+
             SubmitButton(
                 text = "Add Key",
                 isLoading = isSubmitting,
@@ -337,6 +396,7 @@ fun AddIdentityKeyScreen(identityIdHex: String, navController: NavHostController
                 )
                 isSubmitting = true
                 scope.launch {
+                    var wasRecorded = false
                     try {
                         val rows = IdentityKeyAdditionFlow.prepareKeys(
                             specs = listOf(spec),
@@ -361,21 +421,34 @@ fun AddIdentityKeyScreen(identityIdHex: String, navController: NavHostController
                                 )
                             },
                         )
+                        // Recorded before the update leaves: whatever ends this screen, the
+                        // device knows that it may have been sent.
+                        val earlier = holds.begin(identityIdHex)
+                        if (earlier != null) {
+                            heldFor = earlier
+                            return@launch
+                        }
+                        wasRecorded = true
                         mgr.identityUpdates.update(
                             walletHandle = w.handle,
                             identityId = idBytes,
                             addPublicKeys = rows,
                             signerHandle = mgr.signerHandle,
                         )
+                        // Should the record stay, the form offers its release.
+                        runCatching { holds.end(identityIdHex) }
                         navController.popBackStack()
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        if (paymentMayHaveGoneThrough(e)) {
-                            isHeld = true
-                            error = mayHaveGoneThroughMessage(e)
+                        if (wasRecorded && paymentMayHaveGoneThrough(e)) {
+                            val why = mayHaveGoneThroughMessage(e)
+                            heldFor = why
+                            error = why
+                            runCatching { holds.keep(identityIdHex, why) }
                         } else {
                             error = errorMessageWithCode(e) ?: "Add key failed"
+                            if (wasRecorded) runCatching { holds.end(identityIdHex) }
                         }
                     } finally {
                         isSubmitting = false
@@ -387,6 +460,15 @@ fun AddIdentityKeyScreen(identityIdHex: String, navController: NavHostController
 
     ErrorAlertDialog(message = error, onDismiss = { error = null })
 }
+
+/**
+ * The Authentication level the form presets when [keyType] is picked: Medium
+ * for P-384, the one level at which Platform takes a lasting key of it, and
+ * [current] for any other. The user can still change it, and the wallet checks
+ * the key before it signs.
+ */
+internal fun presetLevel(keyType: KeyType, current: SecurityLevel): SecurityLevel =
+    if (keyType == KeyType.ECDSA_P384) SecurityLevel.MEDIUM else current
 
 /** The types of key that sign which the form offers, as the wallet derives them; BLS is shown as not derivable. */
 internal val SIGNING_KEY_TYPES = listOf(

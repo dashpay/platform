@@ -1,6 +1,7 @@
 package org.dashfoundation.example.ui.identity
 
 import org.dashfoundation.dashsdk.identity.KeyType
+import org.dashfoundation.dashsdk.identity.SecurityLevel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -18,6 +19,12 @@ class AddIdentityKeyTypesTest {
         )
         assertEquals(setOf(KeyType.ECDSA_SECP256K1), SIGNING_KEY_TYPES.intersect(ENCRYPTION_KEY_TYPES.toSet()))
         assertEquals(KeyType.ECDSA_SECP256K1, SIGNING_KEY_TYPES.first())
+    }
+
+    @Test
+    fun `should preset the one level at which Platform takes a lasting P-384 key`() {
+        assertEquals(SecurityLevel.MEDIUM, presetLevel(KeyType.ECDSA_P384, SecurityLevel.HIGH))
+        assertEquals(SecurityLevel.HIGH, presetLevel(KeyType.ML_DSA_65, SecurityLevel.HIGH))
     }
 
     @Test

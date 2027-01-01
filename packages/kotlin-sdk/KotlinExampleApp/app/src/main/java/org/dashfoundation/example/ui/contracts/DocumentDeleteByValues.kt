@@ -29,13 +29,12 @@ private const val CREATED_AT = "\$createdAt"
 /**
  * The values that identify the entries of [document], as a search returned it:
  * its own properties and, when it has one, its `$createdAt`. Every other system
- * field is left out, as the wallet refuses them.
+ * field is left out, as the wallet refuses them. The result carries both side by
+ * side (`document_to_json` in rs-sdk-ffi), a system field by its `$`, so a
+ * property may have any other name, `data` and `id` included.
  */
 internal fun indexOnlyDeleteValues(document: JsonObject): JsonObject {
-    val own = document["data"] as? JsonObject
-        ?: JsonObject(document.filterKeys { !it.startsWith("$") && it != "id" && it != "ownerId" })
-    val createdAt = document[CREATED_AT] ?: return own
-    return JsonObject(own + (CREATED_AT to createdAt))
+    return JsonObject(document.filterKeys { !it.startsWith("$") || it == CREATED_AT })
 }
 
 /** [indexOnlyDeleteValues] of the document JSON a row passed on, ready to edit; empty object without one. */
@@ -48,7 +47,7 @@ internal fun indexOnlyDeleteValuesText(documentJson: String): String {
 /** The owner a search result names, base58; null without one. */
 internal fun documentOwner(documentJson: String): String? =
     runCatching { LenientJson.parseToJsonElement(documentJson) as? JsonObject }.getOrNull()
-        ?.let { it.stringField("\$ownerId") ?: it.stringField("ownerId") }
+        ?.stringField("\$ownerId")
 
 /**
  * The delete of an `indexOnly` document, in place of the delete by id, which

@@ -119,11 +119,18 @@ internal class AppTransitionViewModel(
     var isLoaded by mutableStateOf(false)
         private set
 
+    /** Whether the last read of the store failed: [load] reads it again, [discardUnreadable] gives it up. */
+    var loadFailed by mutableStateOf(false)
+        private set
+
     init {
         load()
     }
 
     fun load() {
+        if (isLoaded) return
+        loadFailed = false
+        error = null
         viewModelScope.launch {
             try {
                 stored = store.load(networkRaw)
@@ -131,6 +138,7 @@ internal class AppTransitionViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                loadFailed = true
                 error = "The stored transition could not be read: ${e.message}"
             }
         }
@@ -229,6 +237,16 @@ internal class AppTransitionViewModel(
         run(Step.SUBMIT) {
             forgetStored()
             result = null
+        }
+    }
+
+    /** The user gave up on a stored transition that cannot be read, confirmed in a dialog. Nothing is sent. */
+    fun discardUnreadable() {
+        if (!loadFailed) return
+        run(Step.SUBMIT) {
+            forgetStored()
+            loadFailed = false
+            isLoaded = true
         }
     }
 

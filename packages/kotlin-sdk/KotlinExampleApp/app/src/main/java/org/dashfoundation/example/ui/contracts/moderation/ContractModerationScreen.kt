@@ -31,6 +31,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.navigation.NavHostController
 import java.lang.ref.WeakReference
 import kotlinx.coroutines.flow.flowOf
@@ -175,7 +177,13 @@ fun ContractModerationScreen(
     // A fee share request in flight keeps the screen open: what became of it is shown here, and
     // the view model that holds it ends with this destination.
     val feeShareWrites = viewModel<ContractFeeSharesViewModel>()
-    val writes = viewModel<ContractModerationWritesViewModel>()
+    val holdScope = "moderation.${network.ffiValue}.$contractId"
+    val writes: ContractModerationWritesViewModel = viewModel(
+        key = holdScope,
+        factory = viewModelFactory {
+            initializer { ContractModerationWritesViewModel(container.requestHolds(holdScope)) }
+        },
+    )
     val isSending = feeShareWrites.sending != null || writes.sendingFrom != null
     // What a write came to belongs to the screen it was sent from.
     val push: (ModerationDestination) -> Unit = {

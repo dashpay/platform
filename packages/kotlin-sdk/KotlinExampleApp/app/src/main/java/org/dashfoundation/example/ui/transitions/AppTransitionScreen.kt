@@ -43,6 +43,7 @@ import org.dashfoundation.dashsdk.persistence.entities.WalletEntity
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
 import org.dashfoundation.dashsdk.wallet.PlatformWalletManager
 import org.dashfoundation.example.di.LocalAppContainer
+import org.dashfoundation.example.services.transitions.SignedAppTransitionStore
 import org.dashfoundation.example.ui.components.AccessiblePicker
 import org.dashfoundation.example.ui.components.ConfirmedReleaseButton
 import org.dashfoundation.example.ui.components.FormSection
@@ -82,13 +83,17 @@ fun AppTransitionScreen(navController: NavHostController) {
     val container = LocalAppContainer.current
     val manager by container.walletManagerStore.activeManager.collectAsStateWithLifecycle()
     val currentManager = manager
+    val viewModel = currentManager?.let { appTransitionViewModel(container.signedAppTransitionStore, it.network.ffiValue) }
+    // The signature and the broadcast answer to this entry: stay for them.
+    val isRunning = viewModel?.running != null
+    BackHandler(enabled = isRunning) {}
 
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text("App Transition") },
                 navigationIcon = {
-                    IconButton(onClick = { navController.popBackStack() }) {
+                    IconButton(onClick = { navController.popBackStack() }, enabled = !isRunning) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 },
@@ -104,28 +109,25 @@ fun AppTransitionScreen(navController: NavHostController) {
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            if (currentManager == null) {
+            if (currentManager == null || viewModel == null) {
                 Text("No wallet is loaded on this network.", modifier = Modifier.testTag("appTransition.noWallet"))
             } else {
-                AppTransitionContent(currentManager)
+                AppTransitionContent(currentManager, viewModel)
             }
         }
     }
 }
 
 @Composable
-private fun AppTransitionContent(manager: PlatformWalletManager) {
+private fun appTransitionViewModel(store: SignedAppTransitionStore, networkRaw: Int): AppTransitionViewModel = viewModel(
+    key = "appTransition.$networkRaw",
+    factory = viewModelFactory { initializer { AppTransitionViewModel(store, networkRaw) } },
+)
+
+@Composable
+private fun AppTransitionContent(manager: PlatformWalletManager, viewModel: AppTransitionViewModel) {
     val container = LocalAppContainer.current
     val networkRaw = manager.network.ffiValue
-    val viewModel: AppTransitionViewModel = viewModel(
-        key = "appTransition.$networkRaw",
-        factory = viewModelFactory {
-            initializer { AppTransitionViewModel(container.signedAppTransitionStore, networkRaw) }
-        },
-    )
-    // The signature and the broadcast answer to this entry: stay for them.
-    BackHandler(enabled = viewModel.running != null) {}
-
     val wallets by manager.wallets.collectAsStateWithLifecycle()
     val rows by remember(networkRaw) { container.database.walletDao().observeByNetwork(networkRaw) }
         .collectEachAsStateWithLifecycle(initialValue = emptyList<WalletEntity>())
@@ -230,6 +232,25 @@ private fun AppTransitionContent(manager: PlatformWalletManager) {
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.error,
             modifier = Modifier.testTag("appTransition.error"),
+        )
+    }
+    if (viewModel.loadFailed) {
+        SubmitButton(
+            text = "Read It Again",
+            isLoading = false,
+            enabled = viewModel.running == null,
+            modifier = Modifier.fillMaxWidth().testTag("appTransition.reload"),
+            onClick = viewModel::load,
+        )
+        ConfirmedReleaseButton(
+            testTag = "appTransition.discardUnreadable",
+            label = "Discard the stored transition",
+            dialogTitle = "Discard the stored transition?",
+            dialogText = "It cannot be read, so this app cannot say what it was or whether it was sent. It may have " +
+                "reached Platform and can still execute: signing another one for the same change could make the " +
+                "change twice.",
+            enabled = viewModel.running == null,
+            onRelease = viewModel::discardUnreadable,
         )
     }
 }
