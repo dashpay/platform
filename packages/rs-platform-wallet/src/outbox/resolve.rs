@@ -967,7 +967,12 @@ fn lookup_cannot_answer(error: &dash_sdk::Error) -> bool {
 /// may still come.
 ///
 /// Only the typed error counts. A trusted source reports a key it does not
-/// have without the height, so a wallet that verifies with one keeps asking.
+/// have without the height, so a wallet that verifies with one alone keeps
+/// asking. A wallet that verifies with the SPV client and falls back to the
+/// trusted service gets the typed error also when that service did not answer.
+/// Asking the service again would not help: it lists the active quorums and
+/// the set just before them, about one active window of the five this key is
+/// older than.
 async fn block_key_is_gone(
     wallet: &PlatformWallet,
     record: &PendingOperation,
