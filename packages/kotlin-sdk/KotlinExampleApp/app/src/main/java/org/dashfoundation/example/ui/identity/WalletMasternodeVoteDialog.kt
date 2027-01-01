@@ -130,7 +130,8 @@ internal fun WalletMasternodeVoteDialog(
         },
         confirmButton = {
             TextButton(
-                enabled = !isCasting && picked != null,
+                // Not while a failed read hides which masternode is picked.
+                enabled = !isCasting && error == null && picked != null,
                 onClick = { picked?.let { onSubmit(selection, it) } },
                 modifier = Modifier.testTag("walletMasternodeVote.submit"),
             ) { Text(if (isCasting) "Broadcasting…" else "Submit Vote") }
