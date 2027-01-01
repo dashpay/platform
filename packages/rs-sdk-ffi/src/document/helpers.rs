@@ -228,6 +228,7 @@ mod tests {
         let stated = unsafe { convert_state_transition_creation_options(&creation_options(7)) };
         assert_eq!(stated.and_then(|options| options.contest_fund), Some(7));
     }
+
     #[test]
     fn should_carry_the_action_fee_agreement_only_when_it_is_given() {
         let unset = unsafe { convert_state_transition_creation_options(&creation_options(0)) };
@@ -249,7 +250,7 @@ mod tests {
             assert_eq!(
                 given,
                 Some(StateTransitionCreationOptions {
-                    action_fee_agreement: Some(agreement.into()),
+                    action_fee_agreement: unsafe { convert_action_fee_agreement(&agreement) },
                     ..Default::default()
                 })
             );

@@ -11,7 +11,7 @@ use std::os::raw::c_char;
 
 use dash_sdk::dpp::data_contract::document_type::action_fees::agreement::v0::DocumentActionFeeAgreementV0;
 use dash_sdk::dpp::data_contract::document_type::action_fees::agreement::{
-    AgreedFeeMultiplier, DocumentActionFeeAgreement,
+    AgreedFeeMultiplier, DocumentActionFeeAgreement, DocumentActionFeeQuote,
 };
 use dash_sdk::dpp::data_contract::document_type::DocumentTypeRef;
 use dash_sdk::dpp::fee::Credits;
@@ -100,30 +100,39 @@ impl From<DocumentActionFeeAgreementJson> for DashSDKDocumentActionFeeAgreement 
     }
 }
 
-impl From<DashSDKDocumentActionFeeAgreement> for DocumentActionFeeAgreement {
-    fn from(agreement: DashSDKDocumentActionFeeAgreement) -> Self {
-        DocumentActionFeeAgreementV0 {
-            owner: agreement.owner,
-            moderators: agreement.moderators,
-            fee_multiplier: agreement.has_fee_multiplier.then_some(AgreedFeeMultiplier {
-                known_permille: agreement.known_fee_multiplier_permille,
-                increase_tolerance_percent: agreement.fee_multiplier_increase_tolerance_percent,
-            }),
-        }
-        .into()
-    }
-}
-
 /// Read the action fee agreement a document call was given; null agrees to nothing.
 ///
+/// The two multiplier fields are read only when `has_fee_multiplier` is set, and the struct is
+/// never read or referenced as a whole, so a C caller may leave them uninitialized for a fixed
+/// fee.
+///
 /// # Safety
-/// - `agreement` may be null; when non-null it must point to a readable
-///   `DashSDKDocumentActionFeeAgreement`.
+/// - `agreement` may be null; when non-null it must point to a
+///   `DashSDKDocumentActionFeeAgreement` whose `owner`, `moderators` and `has_fee_multiplier` are
+///   initialized, and whose other fields are when `has_fee_multiplier` is set.
 pub unsafe fn convert_action_fee_agreement(
     agreement: *const DashSDKDocumentActionFeeAgreement,
 ) -> Option<DocumentActionFeeAgreement> {
-    // SAFETY: the caller guarantees a non-null pointer is readable
-    agreement.as_ref().map(|agreement| (*agreement).into())
+    if agreement.is_null() {
+        return None;
+    }
+    // SAFETY: non-null, and the caller guarantees every field read here is initialized
+    let fee_multiplier = if (*agreement).has_fee_multiplier {
+        Some(AgreedFeeMultiplier {
+            known_permille: (*agreement).known_fee_multiplier_permille,
+            increase_tolerance_percent: (*agreement).fee_multiplier_increase_tolerance_percent,
+        })
+    } else {
+        None
+    };
+    Some(
+        DocumentActionFeeAgreementV0 {
+            owner: (*agreement).owner,
+            moderators: (*agreement).moderators,
+            fee_multiplier,
+        }
+        .into(),
+    )
 }
 
 /// Quote the action fee a document type charges for an action, with the agreement to pay it
@@ -224,20 +233,20 @@ fn action_fee_quote_json(
     action: DocumentTransitionActionType,
     fee_multiplier: AgreedFeeMultiplier,
 ) -> Result<serde_json::Value, DashSDKError> {
-    let Some(agreement) =
-        DocumentActionFeeAgreement::for_document_type_action(document_type, action, fee_multiplier)
-    else {
+    let quote = DocumentActionFeeAgreement::quote_for_document_type_action(
+        document_type,
+        action,
+        fee_multiplier,
+    )
+    .map_err(|e| {
+        DashSDKError::new(
+            DashSDKErrorCode::ProtocolError,
+            format!("Failed to price the action fee: {}", e),
+        )
+    })?;
+    let Some(DocumentActionFeeQuote { charged, agreement }) = quote else {
         return Ok(serde_json::Value::Null);
     };
-    let charged = agreement
-        .fee()
-        .charged(agreement.pricing(), fee_multiplier.known_permille)
-        .map_err(|e| {
-            DashSDKError::new(
-                DashSDKErrorCode::ProtocolError,
-                format!("Failed to price the action fee: {}", e),
-            )
-        })?;
     Ok(json!({
         "charged": { "owner": charged.owner, "moderators": charged.moderators },
         "agreement": DocumentActionFeeAgreementJson::from(agreement),
@@ -257,6 +266,7 @@ mod tests {
     use dash_sdk::dpp::serialization::PlatformSerializableWithPlatformVersion;
     use dash_sdk::dpp::version::PlatformVersion;
     use std::ffi::CString;
+    use std::mem::MaybeUninit;
     use std::ptr;
 
     const BY_MULTIPLIER: DashSDKDocumentActionFeeAgreement = DashSDKDocumentActionFeeAgreement {
@@ -267,10 +277,10 @@ mod tests {
         fee_multiplier_increase_tolerance_percent: 25,
     };
 
-    const FIXED: DashSDKDocumentActionFeeAgreement = DashSDKDocumentActionFeeAgreement {
-        has_fee_multiplier: false,
-        ..BY_MULTIPLIER
-    };
+    /// The agreement a document call reads from `agreement`.
+    fn read(agreement: *const DashSDKDocumentActionFeeAgreement) -> DocumentActionFeeAgreement {
+        unsafe { convert_action_fee_agreement(agreement) }.expect("an agreement")
+    }
 
     /// A `post` type charging by the fee multiplier and a `note` type charging a fixed fee.
     fn serialized_contract() -> Vec<u8> {
@@ -328,7 +338,7 @@ mod tests {
 
     #[test]
     fn should_name_the_fee_multiplier_only_when_the_struct_has_one() {
-        let agreed = DocumentActionFeeAgreement::from(BY_MULTIPLIER);
+        let agreed = read(&BY_MULTIPLIER);
         assert_eq!((agreed.owner(), agreed.moderators()), (10, 20));
         assert_eq!(
             agreed.fee_multiplier(),
@@ -338,8 +348,16 @@ mod tests {
             })
         );
 
-        // The two multiplier fields still hold values, which are not read.
-        let fixed = DocumentActionFeeAgreement::from(FIXED);
+        // A C caller sets three fields for a fixed fee; the multiplier's stay uninitialized.
+        let mut fixed = MaybeUninit::<DashSDKDocumentActionFeeAgreement>::uninit();
+        let agreement = fixed.as_mut_ptr();
+        // SAFETY: each write is to a field of a local, through its raw pointer
+        unsafe {
+            ptr::addr_of_mut!((*agreement).owner).write(10);
+            ptr::addr_of_mut!((*agreement).moderators).write(20);
+            ptr::addr_of_mut!((*agreement).has_fee_multiplier).write(false);
+        }
+        let fixed = read(agreement);
         assert_eq!((fixed.owner(), fixed.moderators()), (10, 20));
         assert_eq!(fixed.fee_multiplier(), None);
     }
@@ -347,10 +365,6 @@ mod tests {
     #[test]
     fn should_read_no_agreement_from_a_null_pointer() {
         assert_eq!(unsafe { convert_action_fee_agreement(ptr::null()) }, None);
-        assert_eq!(
-            unsafe { convert_action_fee_agreement(&BY_MULTIPLIER) },
-            Some(BY_MULTIPLIER.into())
-        );
     }
 
     #[test]
@@ -366,12 +380,12 @@ mod tests {
                 false,
             ),
         ] {
-            let read: DocumentActionFeeAgreementJson =
+            let from_json: DocumentActionFeeAgreementJson =
                 serde_json::from_value(json.clone()).expect("an agreement");
-            let agreement = DocumentActionFeeAgreement::from(read);
+            let agreement = DocumentActionFeeAgreement::from(from_json);
             assert_eq!(agreement.fee_multiplier().is_some(), multiplier);
             assert_eq!(
-                DocumentActionFeeAgreement::from(DashSDKDocumentActionFeeAgreement::from(read)),
+                read(&DashSDKDocumentActionFeeAgreement::from(from_json)),
                 agreement
             );
             assert_eq!(

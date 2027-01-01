@@ -513,16 +513,6 @@ pub(super) fn share_transition(item: &BatchItemRequest) -> Option<ShareTransitio
     }
 }
 
-/// The options of a document item whose signer agrees to `action_fee_agreement`.
-fn agreeing_to(
-    action_fee_agreement: Option<DocumentActionFeeAgreement>,
-) -> StateTransitionCreationOptions {
-    StateTransitionCreationOptions {
-        action_fee_agreement,
-        ..Default::default()
-    }
-}
-
 fn random_entropy() -> Result<[u8; 32], Error> {
     let mut rng =
         StdRng::try_from_os_rng().map_err(|e| Error::Generic(format!("document entropy: {e}")))?;
@@ -687,7 +677,9 @@ impl ResolvedBatch {
                         payment,
                         StateTransitionCreationOptions {
                             contest_fund,
-                            ..agreeing_to(action_fee_agreement)
+                            ..StateTransitionCreationOptions::agreeing_to_action_fee(
+                                action_fee_agreement,
+                            )
                         },
                     )
                 }
@@ -711,7 +703,9 @@ impl ResolvedBatch {
                         DocumentAction::Replace,
                         stored,
                         payment,
-                        agreeing_to(action_fee_agreement),
+                        StateTransitionCreationOptions::agreeing_to_action_fee(
+                            action_fee_agreement,
+                        ),
                     )
                 }
                 BatchItemRequest::DocumentDelete {
@@ -727,7 +721,9 @@ impl ResolvedBatch {
                         DocumentAction::Delete,
                         stored,
                         payment,
-                        agreeing_to(action_fee_agreement),
+                        StateTransitionCreationOptions::agreeing_to_action_fee(
+                            action_fee_agreement,
+                        ),
                     )
                 }
                 BatchItemRequest::DocumentTransfer {
@@ -746,7 +742,9 @@ impl ResolvedBatch {
                         },
                         stored,
                         payment,
-                        agreeing_to(action_fee_agreement),
+                        StateTransitionCreationOptions::agreeing_to_action_fee(
+                            action_fee_agreement,
+                        ),
                     )
                 }
                 BatchItemRequest::DocumentUpdatePrice {
@@ -763,7 +761,9 @@ impl ResolvedBatch {
                         DocumentAction::UpdatePrice { price },
                         stored,
                         payment,
-                        agreeing_to(action_fee_agreement),
+                        StateTransitionCreationOptions::agreeing_to_action_fee(
+                            action_fee_agreement,
+                        ),
                     )
                 }
                 BatchItemRequest::DocumentPurchase {
@@ -780,7 +780,9 @@ impl ResolvedBatch {
                         DocumentAction::Purchase { price },
                         stored,
                         payment,
-                        agreeing_to(action_fee_agreement),
+                        StateTransitionCreationOptions::agreeing_to_action_fee(
+                            action_fee_agreement,
+                        ),
                     )
                 }
                 other => match share_transition(&other) {

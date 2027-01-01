@@ -44,7 +44,9 @@ impl Signer<IdentityPublicKey> for SignedBytes {
         _: &IdentityPublicKey,
         _: &[u8],
     ) -> Result<AddressWitness, ProtocolError> {
-        unreachable!()
+        Err(ProtocolError::Generic(
+            "a document transition has no witness".to_string(),
+        ))
     }
 
     fn can_sign_with(&self, _: &IdentityPublicKey) -> bool {
@@ -204,7 +206,7 @@ fn should_sign_each_document_write_with_the_action_fee_agreement_it_is_given() {
         fee_multiplier_increase_tolerance_percent: 20,
     };
     let agreed = dpp::bincode::encode_to_vec(
-        DocumentActionFeeAgreement::from(agreement),
+        unsafe { convert_action_fee_agreement(&agreement) }.expect("an agreement"),
         dpp::bincode::config::standard().with_big_endian(),
     )
     .unwrap();
