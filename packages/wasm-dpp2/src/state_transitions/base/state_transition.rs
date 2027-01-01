@@ -62,6 +62,12 @@ impl From<StateTransition> for StateTransitionWasm {
     }
 }
 
+impl From<StateTransitionInForm> for StateTransitionWasm {
+    fn from(transition: StateTransitionInForm) -> Self {
+        StateTransitionWasm(transition)
+    }
+}
+
 impl From<StateTransitionWasm> for StateTransition {
     fn from(transition: StateTransitionWasm) -> Self {
         transition.0.into_transition()
@@ -77,7 +83,7 @@ impl From<&StateTransitionWasm> for StateTransition {
 impl StateTransitionWasm {
     /// `transition` as it was read from, or signed for, a transaction of this `form`.
     pub fn in_form(transition: StateTransition, form: StateTransitionForm) -> Self {
-        StateTransitionWasm(StateTransitionInForm::new(transition, form))
+        StateTransitionInForm::new(transition, form).into()
     }
 
     /// The transition, for a call that sends its bytes or takes their hash for its id. Refused

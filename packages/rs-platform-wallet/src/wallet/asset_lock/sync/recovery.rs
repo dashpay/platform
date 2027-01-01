@@ -677,7 +677,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// [`Self::resume_asset_lock`] does, except that
     ///
     /// - it does not send a lock whose payment Platform may refuse at the protocol version the
-    ///   network runs ([`Self::catch_up_send`]);
+    ///   network runs, or that is too small for its registration there ([`Self::catch_up_send`]);
     /// - without a connection to send over it sends nothing, and defers no retry of its own: the
     ///   loop that calls it comes back;
     /// - it does not send twice in one run of a transport that keeps announcing what it was given
@@ -720,6 +720,15 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                          it for a resume the user asks for"
                     );
                     return CatchUpAttempt::NotCredited;
+                }
+                Ok(CatchUpSend::BelowMinimum(refusal)) => {
+                    tracing::warn!(
+                        %out_point,
+                        %refusal,
+                        "catch-up: this asset lock is too small for its registration; leaving it \
+                         for the user to resume or to give up"
+                    );
+                    return CatchUpAttempt::BelowMinimum;
                 }
                 Err(error) => return CatchUpAttempt::Failed(error),
             }
@@ -773,13 +782,12 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     async fn remove_superseded_locks(&self, txid: &Txid) {
         let mut removal = AssetLockChangeSet::default();
         if let Ok(mut info) = self.core.write_info().await {
-            info.tracked_asset_locks.retain(|out_point, lock| {
-                let lost = out_point.txid == *txid && needs_a_proof(lock);
-                if lost {
-                    removal.removed.insert(*out_point);
-                }
-                !lost
-            });
+            let locks = info.tracked_asset_locks.values();
+            let lost = locks.filter(|lock| lock.out_point.txid == *txid && needs_a_proof(lock));
+            removal.removed = lost.map(|lock| lock.out_point).collect();
+            for out_point in &removal.removed {
+                info.untrack_lock(out_point);
+            }
         }
         self.queue_asset_lock_changeset(removal);
     }

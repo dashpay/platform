@@ -8,8 +8,6 @@ use serde::{Deserialize, Serialize};
 
 /// Boolean if GroveDB batching consistency verification is enabled by default
 pub const DEFAULT_GROVE_BATCHING_CONSISTENCY_VERIFICATION_ENABLED: bool = false;
-/// Boolean if GroveDB has_raw in enabled by default
-pub const DEFAULT_GROVE_HAS_RAW_ENABLED: bool = true;
 /// Boolean if verification of GroveDB should be run on startup
 pub const DEFAULT_VERIFY_GROVE_ON_STARTUP: bool = false;
 /// The default default query limit
@@ -36,10 +34,6 @@ pub struct DriveConfig {
         serde(default = "default_batching_consistency_verification")
     )]
     pub batching_consistency_verification: bool,
-
-    /// Boolean if has_raw is enabled
-    #[cfg_attr(feature = "serde", serde(default = "default_has_raw_enabled"))]
-    pub has_raw_enabled: bool,
 
     /// Boolean if GroveDB verification should happen on startup
     #[cfg_attr(
@@ -189,10 +183,6 @@ const fn default_batching_consistency_verification() -> bool {
     DEFAULT_GROVE_BATCHING_CONSISTENCY_VERIFICATION_ENABLED
 }
 
-const fn default_has_raw_enabled() -> bool {
-    DEFAULT_GROVE_HAS_RAW_ENABLED
-}
-
 const fn default_grove_verify_on_startup_enabled() -> bool {
     DEFAULT_VERIFY_GROVE_ON_STARTUP
 }
@@ -230,7 +220,6 @@ impl Default for DriveConfig {
     fn default() -> Self {
         DriveConfig {
             batching_consistency_verification: default_batching_consistency_verification(),
-            has_raw_enabled: default_has_raw_enabled(),
             grovedb_verify_on_startup: default_grove_verify_on_startup_enabled(),
             default_query_limit: default_default_query_limit(),
             epochs_per_era: default_epochs_per_era(),

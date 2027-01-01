@@ -35,6 +35,7 @@ class DocumentWritesWaitResultTest {
         val slots = mutableListOf<Array<String?>?>()
         val purchases = mutableListOf<Boolean>()
         val prices = mutableListOf<Long>()
+        val agreements = mutableListOf<String?>()
         var block: () -> Unit = {}
 
         private fun <T> slot(out: Array<String?>?, value: T): T {
@@ -46,8 +47,10 @@ class DocumentWritesWaitResultTest {
 
         override fun price(
             purchase: Boolean, walletHandle: Long, actorId: ByteArray, contractId: ByteArray, documentType: String,
-            documentId: ByteArray, price: Long, signerHandle: Long, waitResultOut: Array<String?>?,
+            documentId: ByteArray, price: Long, actionFeeAgreement: String?, signerHandle: Long,
+            waitResultOut: Array<String?>?,
         ): String {
+            agreements += actionFeeAgreement
             purchases += purchase
             prices += price
             return slot(waitResultOut, DOCUMENT)
@@ -55,18 +58,38 @@ class DocumentWritesWaitResultTest {
 
         override fun create(
             walletHandle: Long, ownerId: ByteArray, contractId: ByteArray, documentType: String, propertiesJson: String,
-            maxContestFund: Long, signerHandle: Long, waitResultOut: Array<String?>?,
-        ): String = slot(waitResultOut, DOCUMENT)
+            maxContestFund: Long, actionFeeAgreement: String?, signerHandle: Long,
+            waitResultOut: Array<String?>?,
+        ): String {
+            agreements += actionFeeAgreement
+            return slot(waitResultOut, DOCUMENT)
+        }
 
         override fun replace(
             walletHandle: Long, ownerId: ByteArray, contractId: ByteArray, documentType: String, documentId: ByteArray,
-            propertiesJson: String, signerHandle: Long, waitResultOut: Array<String?>?,
-        ): String = slot(waitResultOut, DOCUMENT)
+            propertiesJson: String, actionFeeAgreement: String?, signerHandle: Long,
+            waitResultOut: Array<String?>?,
+        ): String {
+            agreements += actionFeeAgreement
+            return slot(waitResultOut, DOCUMENT)
+        }
 
         override fun delete(
             walletHandle: Long, ownerId: ByteArray, contractId: ByteArray, documentType: String, documentId: ByteArray,
-            signerHandle: Long, waitResultOut: Array<String?>?,
-        ): ByteArray = slot(waitResultOut, documentId.copyOf())
+            actionFeeAgreement: String?, signerHandle: Long,
+            waitResultOut: Array<String?>?,
+        ): ByteArray {
+            agreements += actionFeeAgreement
+            return slot(waitResultOut, documentId.copyOf())
+        }
+
+        override fun deleteByValues(
+            walletHandle: Long, ownerId: ByteArray, contractId: ByteArray, documentType: String, documentId: ByteArray,
+            propertiesJson: String, actionFeeAgreement: String?, signerHandle: Long,
+        ): ByteArray {
+            agreements += actionFeeAgreement
+            return documentId.copyOf()
+        }
 
         override fun eraseAndObserve(
             walletHandle: Long, submittingIdentityId: ByteArray, contractId: ByteArray, documentType: String,
@@ -75,8 +98,12 @@ class DocumentWritesWaitResultTest {
 
         override fun transfer(
             walletHandle: Long, ownerId: ByteArray, contractId: ByteArray, documentType: String, documentId: ByteArray,
-            recipientId: ByteArray, signerHandle: Long, waitResultOut: Array<String?>?,
-        ): String = slot(waitResultOut, DOCUMENT)
+            recipientId: ByteArray, actionFeeAgreement: String?, signerHandle: Long,
+            waitResultOut: Array<String?>?,
+        ): String {
+            agreements += actionFeeAgreement
+            return slot(waitResultOut, DOCUMENT)
+        }
     }
 
     @Test
@@ -129,6 +156,37 @@ class DocumentWritesWaitResultTest {
             }
             assertEquals(listOf(true, true, false, false), native.purchases)
         }
+    }
+
+    /** What the user agreed to reaches Rust on every write a type may charge for, and only that. */
+    @Test
+    fun `should pass each write the action fee agreement it is given`() = runTest {
+        val native = FakeDocumentWrites(cases.first().text)
+        val docs = DocumentTransactions(native = native)
+        val fee = DocumentActionFeeAgreement(10u, 20u, AgreedFeeMultiplier(1500u, 25u))
+        val to = ByteArray(32) { 6 }
+
+        docs.purchase(1, owner, contract, "note", document, 10, 2, fee)
+        docs.purchaseWithWaitResult(1, owner, contract, "note", document, 10, 2, fee)
+        docs.setPrice(1, owner, contract, "note", document, 10, 2, fee)
+        docs.setPriceWithWaitResult(1, owner, contract, "note", document, 10, 2, fee)
+        docs.create(1, owner, contract, "note", "{}", 2, actionFeeAgreement = fee)
+        docs.createWithWaitResult(1, owner, contract, "note", "{}", 2, actionFeeAgreement = fee)
+        docs.replace(1, owner, contract, "note", document, "{}", 2, fee)
+        docs.replaceWithWaitResult(1, owner, contract, "note", document, "{}", 2, fee)
+        docs.delete(1, owner, contract, "note", document, 2, fee)
+        docs.deleteWithWaitResult(1, owner, contract, "note", document, 2, fee)
+        docs.deleteByValues(1, owner, contract, "note", document, "{}", 2, fee)
+        docs.transfer(1, owner, contract, "note", document, to, 2, fee)
+        docs.transferWithWaitResult(1, owner, contract, "note", document, to, 2, fee)
+        val json = """{"owner":10,"moderators":20,"fee_multiplier":{"known_permille":1500,"increase_tolerance_percent":25}}"""
+        assertEquals(List(13) { json }, native.agreements)
+
+        native.agreements.clear()
+        docs.create(1, owner, contract, "note", "{}", 2)
+        docs.delete(1, owner, contract, "note", document, 2)
+        docs.deleteByValues(1, owner, contract, "note", document, "{}", 2)
+        assertEquals(listOf(null, null, null), native.agreements)
     }
 
     /** A price of 0 is Platform's to judge: every purchase and price update passes it on. */

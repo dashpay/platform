@@ -17,7 +17,7 @@ extension ManagedPlatformWallet {
     /// Create + broadcast a decision proposal of `ownerIdentityId` asking what
     /// `params` says. Returns the proposal's 32-byte id and the confirmed
     /// document's canonical JSON (the shape
-    /// ``createDocument(ownerIdentityId:contractId:documentType:propertiesJSON:signer:maxContestFund:)``
+    /// ``createDocument(ownerIdentityId:contractId:documentType:propertiesJSON:signer:maxContestFund:actionFeeAgreement:)``
     /// returns) once Platform confirms the transition.
     ///
     /// rs-sdk builds the proposal; its create states the decision proposal

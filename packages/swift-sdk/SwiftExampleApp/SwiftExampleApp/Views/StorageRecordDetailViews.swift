@@ -1901,6 +1901,7 @@ struct CoreAddressDetailView: View {
     /// Label of the row whose value was just copied, for a transient
     /// "Copied" confirmation.
     @State private var copiedLabel: String?
+    @State private var showSignMessage = false
 
     var body: some View {
         Form {
@@ -1920,6 +1921,19 @@ struct CoreAddressDetailView: View {
                 )
             }
             privateKeySection
+            if let walletId = record.account?.wallet.walletId {
+                Section {
+                    Button { showSignMessage = true } label: {
+                        Label("Sign Message", systemImage: "signature")
+                    }
+                    .accessibilityIdentifier("coreAddress.signMessageButton")
+                    .sheet(isPresented: $showSignMessage) {
+                        SignMessageView(walletId: walletId, address: record.address)
+                    }
+                } footer: {
+                    Text("Proves that this wallet controls the address. Nothing is sent or spent.")
+                }
+            }
             Section("Activity") {
                 FieldRow(
                     label: "First Seen Height",

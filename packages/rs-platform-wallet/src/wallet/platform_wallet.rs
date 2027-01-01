@@ -74,6 +74,7 @@ use tokio::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 use super::asset_lock::manager::AssetLockManager;
 use super::asset_lock::sync::locate::{BlockHeaderSource, DapiSpvLocator};
 use super::asset_lock::tracked::TrackedAssetLock;
+use super::asset_lock::unsent_locks::UnsentLocks;
 use super::core::{CoreWallet, WalletBalance, WalletGeneration};
 #[cfg(feature = "shielded")]
 use super::identity::network::ConfiguredBatchStore;
@@ -542,6 +543,8 @@ pub struct PlatformWalletInfo {
     /// The wallet's own records of each asset lock transaction the load replayed. The store may not
     /// have them, and the wallet drops them with a ChainLock or a sweep.
     pub(crate) replayed_lock_spends: BTreeMap<Txid, Vec<TransactionRecord>>,
+    /// The registration locks the load found that may never be sent, and the coins kept for them.
+    pub(crate) unsent_locks: UnsentLocks,
     /// DPNS name states with sale price (username marketplace), one per
     /// wallet identity and domain document.
     pub dpns_name_states:
@@ -574,6 +577,7 @@ impl PlatformWalletInfo {
             observed_input_conflicts: Default::default(),
             finalized_spends: Default::default(),
             replayed_lock_spends: Default::default(),
+            unsent_locks: Default::default(),
             dpns_name_states: BTreeMap::new(),
             dashpay_backfill: Default::default(),
             rewind_barrier: Default::default(),

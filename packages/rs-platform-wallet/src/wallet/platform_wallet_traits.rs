@@ -36,6 +36,7 @@ impl WalletInfoInterface for PlatformWalletInfo {
             observed_input_conflicts: Default::default(),
             finalized_spends: Default::default(),
             replayed_lock_spends: Default::default(),
+            unsent_locks: Default::default(),
             dpns_name_states: std::collections::BTreeMap::new(),
             dashpay_backfill: Default::default(),
             rewind_barrier: Default::default(),
@@ -56,6 +57,7 @@ impl WalletInfoInterface for PlatformWalletInfo {
             observed_input_conflicts: Default::default(),
             finalized_spends: Default::default(),
             replayed_lock_spends: Default::default(),
+            unsent_locks: Default::default(),
             dpns_name_states: std::collections::BTreeMap::new(),
             dashpay_backfill: Default::default(),
             rewind_barrier: Default::default(),
@@ -316,6 +318,10 @@ impl WalletTransactionChecker for PlatformWalletInfo {
         update_balance: bool,
     ) -> TransactionCheckResult {
         let locked = matches!(context, TransactionContext::InstantSend(_));
+        let in_a_block = matches!(
+            context,
+            TransactionContext::InBlock(_) | TransactionContext::InChainLockedBlock(_)
+        );
         // TODO: some logic must here - restore
         let mut result = self
             .core_wallet
@@ -323,6 +329,9 @@ impl WalletTransactionChecker for PlatformWalletInfo {
             .await;
         if update_state {
             self.lock_arrived_tracked_collaterals(tx, &mut result);
+            if in_a_block {
+                self.lock_named_collateral(tx, &mut result);
+            }
             // A winner in a block sweeps as well, but that block can still be replaced.
             if locked {
                 let sends = self.generation.sends_in_flight();

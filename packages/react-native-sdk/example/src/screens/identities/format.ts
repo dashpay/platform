@@ -3,7 +3,7 @@
  * the identity queries (which take Base58 ids), and the reference apps' own
  * list filters. Presentation only: no SDK rule is decided here.
  */
-import type { TrackedAssetLock } from '@dashevo/react-native-sdk';
+import type { TrackedAssetLock, UnfinishedAssetLock } from '@dashevo/react-native-sdk';
 
 const KEY_TYPES = [
   'ECDSA_SECP256K1',
@@ -95,6 +95,25 @@ export function lockLabel(lock: TrackedAssetLock): string {
   const funding = FUNDING_TYPES[lock.fundingType] ?? `type ${lock.fundingType}`;
   const status = STATUSES[lock.status] ?? `status ${lock.status}`;
   return `${funding}, ${status}, slot ${lock.registrationIndex}, ${lock.outPointTxid.slice(0, 12)}…:${lock.outPointVout}`;
+}
+
+export function unfinishedLockLabel(lock: UnfinishedAssetLock): string {
+  const funding = FUNDING_TYPES[lock.fundingType] ?? `type ${lock.fundingType}`;
+  const status = STATUSES[lock.status] ?? `status ${lock.status}`;
+  return `${funding}, ${status}, ${lock.amountDuffs} duffs, ${lock.outPointTxid.slice(0, 12)}…:${lock.outPointVout}`;
+}
+
+/** What Rust says takes the lock further, in words. */
+export function unfinishedLockStep(lock: UnfinishedAssetLock): string {
+  const { kind, identityIndex, identityId } = lock.action;
+  const steps: Record<UnfinishedAssetLock['action']['kind'], string> = {
+    registerIdentity: `resume the registration at slot ${identityIndex}`,
+    registrationSlotTaken: `cannot be resumed: slot ${identityIndex} holds another identity`,
+    topUpIdentity: `resume the top-up of ${shortId(identityId ?? '')}`,
+    loadIdentity: `load the identity at slot ${identityIndex} first (discoverIdentities, startIndex ${identityIndex})`,
+    assignRecipient: 'assign the identity it tops up first',
+  };
+  return `${steps[kind] ?? kind}${lock.acknowledged ? ' · payment beside it agreed' : ''}`;
 }
 
 /**

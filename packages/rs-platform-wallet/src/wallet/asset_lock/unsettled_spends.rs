@@ -36,7 +36,8 @@ pub(crate) struct LockSpendReplay {
 }
 
 /// Applies the spend of every lock transaction in `locks` that Core has not settled and whose
-/// inputs are all still coins of the wallet.
+/// inputs are all still coins of the wallet. `locks` leaves out the ones that may never be sent
+/// ([`unsent_locks`](super::unsent_locks)).
 ///
 /// The state of the transaction decides, not the row's status: a `Built` row does not prove that
 /// nothing was sent, and a `Consumed` one can still wait for its block. A lock that lost an input
@@ -56,15 +57,15 @@ pub(crate) struct LockSpendReplay {
 /// [`catch_up_asset_lock`](super::manager::AssetLockManager::catch_up_asset_lock), which refuses
 /// some locks. A lock whose transaction never confirms therefore keeps its inputs for as long as
 /// its row exists, as it does in a running app.
-pub(crate) async fn replay_unsettled_lock_spends(
+pub(crate) async fn replay_unsettled_lock_spends<'a>(
     wallet: &mut Wallet,
     wallet_info: &mut ManagedWalletInfo,
-    locks: &BTreeMap<OutPoint, TrackedAssetLock>,
+    locks: impl IntoIterator<Item = &'a TrackedAssetLock>,
 ) -> LockSpendReplay {
     let mut outcome = LockSpendReplay::default();
     // One transaction can fund several rows, and only some of them may have the network's answer.
     let mut transactions: BTreeMap<Txid, &TrackedAssetLock> = BTreeMap::new();
-    for lock in locks.values() {
+    for lock in locks {
         let kept = transactions.entry(lock.transaction.txid()).or_insert(lock);
         if order(lock) < order(kept) {
             *kept = lock;
@@ -195,7 +196,7 @@ fn network_took(lock: &TrackedAssetLock) -> bool {
 }
 
 /// How many inputs of `transaction` are coins the wallet can still spend.
-fn held_inputs(wallet_info: &ManagedWalletInfo, transaction: &Transaction) -> usize {
+pub(super) fn held_inputs(wallet_info: &ManagedWalletInfo, transaction: &Transaction) -> usize {
     inputs(transaction)
         .filter(|coin| is_held(wallet_info, coin))
         .count()
@@ -225,7 +226,7 @@ fn is_held(wallet_info: &ManagedWalletInfo, coin: &OutPoint) -> bool {
         .any(|account| account.utxos.contains_key(coin))
 }
 
-fn inputs(transaction: &Transaction) -> impl Iterator<Item = OutPoint> + '_ {
+pub(super) fn inputs(transaction: &Transaction) -> impl Iterator<Item = OutPoint> + '_ {
     transaction.input.iter().map(|input| input.previous_output)
 }
 

@@ -106,14 +106,19 @@ internal object TransactionsNative {
      * selects for the document type. Bridges
      * `platform_wallet_document_purchase_with_wait_result`. Returns the confirmed document's
      * canonical JSON (the confirmed 32-byte id is its `$id` field).
+     *
+     * @param actionFeeAgreement what the signer agrees to pay in action fees (protocol version
+     *   14), as the `agreement` JSON of [QueriesNative.documentActionFeeQuote]; `null` agrees to
+     *   nothing. The same on every document write here but the erase, which no type charges for.
      */
-    external fun documentPurchase(
+    external fun documentPurchaseV2(
         walletHandle: Long,
         purchaserId: ByteArray,
         contractId: ByteArray,
         documentType: String,
         documentId: ByteArray,
         price: Long,
+        actionFeeAgreement: String?,
         signerHandle: Long,
         waitResultOut: Array<String?>?,
     ): String
@@ -126,13 +131,14 @@ internal object TransactionsNative {
      * Returns the confirmed document's canonical JSON (now carrying
      * `$price`).
      */
-    external fun documentSetPrice(
+    external fun documentSetPriceV2(
         walletHandle: Long,
         ownerId: ByteArray,
         contractId: ByteArray,
         documentType: String,
         documentId: ByteArray,
         price: Long,
+        actionFeeAgreement: String?,
         signerHandle: Long,
         waitResultOut: Array<String?>?,
     ): String
@@ -155,13 +161,14 @@ internal object TransactionsNative {
      * @return the confirmed document's canonical JSON (its 32-byte id is the
      *   base58 `$id` field).
      */
-    external fun documentCreate(
+    external fun documentCreateV2(
         walletHandle: Long,
         ownerId: ByteArray,
         contractId: ByteArray,
         documentType: String,
         propertiesJson: String,
         maxContestFund: Long,
+        actionFeeAgreement: String?,
         signerHandle: Long,
         waitResultOut: Array<String?>?,
     ): String
@@ -177,17 +184,18 @@ internal object TransactionsNative {
      *
      * @param propertiesJson the FULL replacement property object (byte-array
      *   fields as hex, identifier fields as base58), same encoding as
-     *   [documentCreate].
+     *   [documentCreateV2].
      * @return the confirmed document's canonical JSON (its 32-byte id is the
      *   base58 `$id` field).
      */
-    external fun documentReplace(
+    external fun documentReplaceV2(
         walletHandle: Long,
         ownerId: ByteArray,
         contractId: ByteArray,
         documentType: String,
         documentId: ByteArray,
         propertiesJson: String,
+        actionFeeAgreement: String?,
         signerHandle: Long,
         waitResultOut: Array<String?>?,
     ): String
@@ -201,12 +209,13 @@ internal object TransactionsNative {
      * body, so this returns the deleted document's 32-byte id for
      * confirmation.
      */
-    external fun documentDelete(
+    external fun documentDeleteV2(
         walletHandle: Long,
         ownerId: ByteArray,
         contractId: ByteArray,
         documentType: String,
         documentId: ByteArray,
+        actionFeeAgreement: String?,
         signerHandle: Long,
         waitResultOut: Array<String?>?,
     ): ByteArray
@@ -222,13 +231,14 @@ internal object TransactionsNative {
      * entries by their values and does not match it. Returns [documentId] as passed in, once
      * Platform's proof shows the entry absent; that proof would also hold had it never existed.
      */
-    external fun documentDeleteByValues(
+    external fun documentDeleteByValuesV2(
         walletHandle: Long,
         ownerId: ByteArray,
         contractId: ByteArray,
         documentType: String,
         documentId: ByteArray,
         propertiesJson: String,
+        actionFeeAgreement: String?,
         signerHandle: Long,
     ): ByteArray
 
@@ -254,13 +264,14 @@ internal object TransactionsNative {
      * @return the confirmed document's canonical JSON, now reflecting the
      *   new owner (its 32-byte id is the base58 `$id` field).
      */
-    external fun documentTransfer(
+    external fun documentTransferV2(
         walletHandle: Long,
         ownerId: ByteArray,
         contractId: ByteArray,
         documentType: String,
         documentId: ByteArray,
         recipientId: ByteArray,
+        actionFeeAgreement: String?,
         signerHandle: Long,
         waitResultOut: Array<String?>?,
     ): String

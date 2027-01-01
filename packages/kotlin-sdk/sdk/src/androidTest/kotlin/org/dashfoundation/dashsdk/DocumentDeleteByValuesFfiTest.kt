@@ -11,7 +11,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * Round trips of `TransactionsNative.documentDeleteByValues`
+ * Round trips of `TransactionsNative.documentDeleteByValuesV2`
  * (`rs-unified-sdk-jni/src/transactions.rs`) through platform-wallet-ffi's
  * `platform_wallet_document_delete_by_values` on a device: the symbol name, the method
  * descriptor, the argument marshalling and the error code Kotlin maps. Every call here is
@@ -51,16 +51,25 @@ class DocumentDeleteByValuesFfiTest {
         assertCode(1003) { delete(signerHandle = 0L) }
     }
 
+    /** Text that is not an agreement is refused (code 1): the write never goes out without it. */
+    @Test
+    fun shouldRefuseAnActionFeeAgreementItCannotRead() {
+        assertCode(1) { delete(actionFeeAgreement = """{"owner":1}""") }
+        // One it can read leaves the null signer handle to be refused.
+        assertCode(1003) { delete(actionFeeAgreement = """{"owner":1,"moderators":0,"fee_multiplier":null}""") }
+    }
+
     private fun delete(
         ownerId: ByteArray = id,
         contractId: ByteArray = id,
         documentType: String = "note",
         documentId: ByteArray = id,
         propertiesJson: String = properties,
+        actionFeeAgreement: String? = null,
         signerHandle: Long = 0L,
     ) {
-        TransactionsNative.documentDeleteByValues(
-            0L, ownerId, contractId, documentType, documentId, propertiesJson, signerHandle,
+        TransactionsNative.documentDeleteByValuesV2(
+            0L, ownerId, contractId, documentType, documentId, propertiesJson, actionFeeAgreement, signerHandle,
         )
     }
 

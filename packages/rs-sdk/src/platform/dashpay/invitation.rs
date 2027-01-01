@@ -88,7 +88,7 @@ use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProo
 use dpp::identity::state_transition::asset_lock_proof::InstantAssetLockProof;
 use dpp::identity::v0::IdentityV0;
 use dpp::identity::{Identity, IdentityPublicKey, KeyID, Purpose, SecurityLevel};
-use dpp::prelude::{AssetLockProof, Identifier, UserFeeIncrease};
+use dpp::prelude::{AssetLockProof, Identifier};
 use dpp::state_transition::identity_create_transition::v0::IdentityCreateTransitionV0;
 use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 use dpp::state_transition::StateTransition;
@@ -1434,7 +1434,7 @@ impl PreparedInvitationClaim {
         // Signs only a retry at a raised fee, scrubbed on every exit path by
         // the native secret-key owner.
         let voucher_priv = voucher_private_key(&invitation, sdk.network)?;
-        let prepared_fee = user_fee_increase(settings);
+        let prepared_fee = PutSettings::effective_user_fee_increase(settings.as_ref());
         let (fallback_proof, fallback_signed) = match chain_fallback {
             Some(attempt) => (Some(attempt.proof), Some(attempt.signed)),
             None => (None, None),
@@ -1464,7 +1464,8 @@ impl PreparedInvitationClaim {
                 submit_with_cl_height_retry(settings, move |s| {
                     let proof = proof.clone();
                     async move {
-                        let as_prepared = (user_fee_increase(s) == prepared_fee)
+                        let as_prepared = (PutSettings::effective_user_fee_increase(s.as_ref())
+                            == prepared_fee)
                             .then(|| take_prepared(prepared))
                             .flatten();
                         let (transition, request) = match as_prepared {
@@ -1507,13 +1508,6 @@ fn take_prepared(
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .take()
-}
-
-/// The fee increase a claim is signed with at `settings`.
-fn user_fee_increase(settings: Option<PutSettings>) -> UserFeeIncrease {
-    settings
-        .and_then(|settings| settings.user_fee_increase)
-        .unwrap_or_default()
 }
 
 /// The voucher key as the key that signs the asset lock's outer ST signature
@@ -5357,8 +5351,9 @@ mod tests {
                         witness: None,
                     };
                     let decoded = decode_submission(&raw, sdk.version()).expect("decode");
-                    assert_eq!(&decoded, transition);
-                    assert_eq!(bytes(&decoded), stored);
+                    let decoded = decoded.signed_inside().expect("its bytes are what is sent");
+                    assert_eq!(decoded, transition);
+                    assert_eq!(bytes(decoded), stored);
                     assert_eq!(
                         decoded.transaction_id().expect("id"),
                         transition.transaction_id().expect("id")

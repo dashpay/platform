@@ -1602,7 +1602,7 @@ async fn should_hand_back_the_funding_index_of_an_unbound_top_up_whose_pool_was_
 /// top-up through the public funded-proof entry too.
 #[tokio::test]
 async fn should_refuse_a_top_up_lock_below_the_minimum_at_the_builder() {
-    let below = super::min_top_up_duffs().unwrap() - 1;
+    let below = super::min_top_up_duffs(0).unwrap() - 1;
     let broadcaster = Arc::new(CountingOkBroadcaster::default());
     let persistence = Arc::new(CapturingPersistence {
         records_identity_recipients: true,
@@ -1634,7 +1634,7 @@ async fn should_refuse_a_top_up_lock_below_the_minimum_at_the_builder() {
 /// whatever ceiling the caller approved.
 #[tokio::test]
 async fn should_refuse_a_fee_capped_top_up_lock_below_the_minimum() {
-    let below = super::min_top_up_duffs().unwrap() - 1;
+    let below = super::min_top_up_duffs(0).unwrap() - 1;
     let broadcaster = Arc::new(CountingOkBroadcaster::default());
     let persistence = Arc::new(CapturingPersistence {
         records_identity_recipients: true,
@@ -1679,7 +1679,7 @@ async fn should_refuse_a_fee_capped_top_up_lock_below_the_minimum() {
 /// same coins still succeeds.
 #[tokio::test]
 async fn should_hold_the_build_only_api_to_the_top_up_minimum() {
-    let below = super::min_top_up_duffs().unwrap() - 1;
+    let below = super::min_top_up_duffs(0).unwrap() - 1;
     let broadcaster = Arc::new(CountingOkBroadcaster::default());
     let persistence = Arc::new(CapturingPersistence {
         records_identity_recipients: true,
@@ -1725,7 +1725,7 @@ async fn should_hold_the_build_only_api_to_the_top_up_minimum() {
     assert_eq!(broadcaster.calls(), 0);
     manager
         .build_asset_lock_transaction(
-            super::min_top_up_duffs().unwrap(),
+            super::min_top_up_duffs(0).unwrap(),
             0,
             AssetLockFundingType::IdentityTopUp,
             0,
@@ -7098,7 +7098,7 @@ async fn should_refuse_small_public_drain_below_protocol_redemption_floor() {
     let shielded_floor = drain_lock_floor(Some(1), shielded_lock_fee);
     let address_floor =
         minimum_address_funding_asset_lock_duffs(1, manager.core.sdk.version()).unwrap();
-    let top_up_floor = super::min_top_up_duffs().expect("identity top-up floor");
+    let top_up_floor = super::min_top_up_duffs(0).expect("identity top-up floor");
 
     let shielded_pooled = manager
         .create_funded_asset_lock_proof_with_sources(

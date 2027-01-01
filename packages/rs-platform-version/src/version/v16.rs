@@ -1070,6 +1070,9 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///     `getEpochsInfo` proofs keep the query of every earlier version, which released clients
 ///     verify them with. There a pool root key between two epochs takes a row of the limit, so
 ///     a proved page across one can be an epoch short.
+///     `getEpochsInfo` lists a descending request newest first, with and without a proof
+///     (`get_epochs_infos` 1 and `verify_epoch_infos` 1). Before, it listed every request
+///     oldest first.
 ///
 /// 34. **Batch content rules and contract nonce validation 1**. Batch `revision` 1 checks
 ///     the item count before reading any identity contract nonce. Each item must fit the

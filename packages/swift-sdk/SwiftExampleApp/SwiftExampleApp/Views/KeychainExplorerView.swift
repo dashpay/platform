@@ -215,6 +215,7 @@ enum Category: CaseIterable, Hashable {
     case legacyIdentityPrivateKey
     case specialKey
     case walletMnemonic
+    case walletPassphrase
     case walletMetadata
     case biometric
     case other
@@ -225,6 +226,7 @@ enum Category: CaseIterable, Hashable {
         case .legacyIdentityPrivateKey: return "Identity Private Keys (legacy)"
         case .specialKey: return "Special Keys (Voting / Owner / Payout)"
         case .walletMnemonic: return "Per-Wallet Mnemonics"
+        case .walletPassphrase: return "Per-Wallet Passphrases"
         case .walletMetadata: return "Per-Wallet Metadata"
         case .biometric: return "Biometric Material"
         case .other: return "Other"
@@ -237,6 +239,7 @@ enum Category: CaseIterable, Hashable {
         case .legacyIdentityPrivateKey: return "key"
         case .specialKey: return "key.icloud"
         case .walletMnemonic: return "doc.text"
+        case .walletPassphrase: return "lock.doc"
         case .walletMetadata: return "tag"
         case .biometric: return "faceid"
         case .other: return "questionmark.square.dashed"
@@ -258,6 +261,7 @@ enum Category: CaseIterable, Hashable {
         // segment to disambiguate.
         if account.hasPrefix("\(WalletStorage.metadataAccountPrefix).") { return .walletMetadata }
         if account.hasPrefix("wallet.mnemonic.") { return .walletMnemonic }
+        if account.hasPrefix("wallet.passphrase.") { return .walletPassphrase }
         if account == "wallet.biometric" { return .biometric }
         return .other
     }
@@ -296,6 +300,9 @@ enum Category: CaseIterable, Hashable {
         case .walletMnemonic:
             let hex = String(account.dropFirst("wallet.mnemonic.".count))
             return "Wallet \(shortHex(hex))"
+        case .walletPassphrase:
+            let hex = String(account.dropFirst("wallet.passphrase.".count))
+            return "Wallet \(shortHex(hex)) · passphrase"
         case .walletMetadata:
             let prefix = "\(WalletStorage.metadataAccountPrefix)."
             let hex = String(account.dropFirst(prefix.count))

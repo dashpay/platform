@@ -917,6 +917,11 @@ class IdentityCredits internal constructor(
      * manager's `MnemonicResolverHandle`. Returns the post-transition
      * balance. Port of the create-identity funding path applied to an
      * existing identity.
+     *
+     * Refused with
+     * [UnfinishedAssetLocks][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.UnfinishedAssetLocks]
+     * while an unfinished lock of the wallet pays the same identity: nothing
+     * was sent. That error says how the user goes on.
      */
     suspend fun topUpFromCore(
         walletHandle: Long,
@@ -978,7 +983,10 @@ class IdentityCredits internal constructor(
      * ([DashSdkError.NotFound][org.dashfoundation.dashsdk.errors.DashSdkError.NotFound]),
      * a lookup Platform could not answer
      * ([IdentityLookupFailed][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.IdentityLookupFailed]),
-     * and a store that does not keep identity recipients.
+     * and a store that does not keep identity recipients. Also, as for
+     * [topUpFromCore], a top-up beside an unfinished lock that pays the same
+     * identity
+     * ([UnfinishedAssetLocks][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.UnfinishedAssetLocks]).
      *
      * [onAssetLockBuilt] receives the outpoint of the lock this call built
      * as soon as it is built, before the lock's row is stored or it is

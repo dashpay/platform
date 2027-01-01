@@ -1,5 +1,6 @@
 package org.dashfoundation.example.ui.tokens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -16,10 +17,12 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -28,8 +31,11 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavHostController
+import kotlinx.coroutines.CancellationException
 import org.dashfoundation.dashsdk.tokens.GroupAction
 import org.dashfoundation.dashsdk.tokens.Groups
+import org.dashfoundation.dashsdk.tokens.TokenConfigUpdateOutcome
+import org.dashfoundation.dashsdk.tokens.updateConfig
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.navigation.CoSignProposal
 import org.dashfoundation.example.services.tokens.GroupActionProposal
@@ -60,18 +66,29 @@ fun CoSignProposalScreen(route: CoSignProposal, navController: NavHostController
     val viewModel: TokenActionViewModel = viewModel()
 
     var signers by remember { mutableStateOf<List<GroupActionSigner>>(emptyList()) }
-    var isLoadingSigners by remember { mutableStateOf(false) }
+    var signerList by remember { mutableStateOf(SignerListState.LOADING) }
+    var signersAttempt by remember { mutableIntStateOf(0) }
     var loadError by remember { mutableStateOf<String?>(null) }
 
     val wallet = context?.wallet
 
-    LaunchedEffect(wallet, proposal?.actionIdBase58) {
+    // Read again after a submission ends without closing the screen: Platform
+    // may have recorded the signature although the call failed here.
+    LaunchedEffect(wallet, proposal?.actionIdBase58, signersAttempt, viewModel.isSubmitting) {
+        if (viewModel.isSubmitting || viewModel.completed) return@LaunchedEffect
         val currentProposal = proposal ?: return@LaunchedEffect
         val currentContext = context ?: return@LaunchedEffect
-        if (wallet == null) return@LaunchedEffect
+        if (wallet == null) {
+            signerList = SignerListState.FAILED
+            loadError = "The wallet that owns this identity isn't loaded."
+            return@LaunchedEffect
+        }
         val actionId = Base58.decodeIdentifier(currentProposal.actionIdBase58)
-            ?: return@LaunchedEffect
-        isLoadingSigners = true
+        if (actionId == null) {
+            signerList = SignerListState.FAILED
+            return@LaunchedEffect
+        }
+        signerList = SignerListState.LOADING
         loadError = null
         try {
             val json = wallet.groups.actionSigners(
@@ -81,10 +98,13 @@ fun CoSignProposalScreen(route: CoSignProposal, navController: NavHostController
                 actionId = actionId,
             )
             signers = GroupActionSigner.parseList(json)
+                ?: throw IllegalStateException("Platform's list of signers could not be read.")
+            signerList = if (signers.isEmpty()) SignerListState.NOT_OPEN else SignerListState.LOADED
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             loadError = e.message ?: e.toString()
-        } finally {
-            isLoadingSigners = false
+            signerList = SignerListState.FAILED
         }
     }
 
@@ -92,12 +112,17 @@ fun CoSignProposalScreen(route: CoSignProposal, navController: NavHostController
         if (viewModel.completed) navController.popBackStack()
     }
 
+    // An applied configuration update hands back the contract to store, and its
+    // answer is this entry's: stay until the submission ends.
+    val backBlocked = proposal?.isConfigUpdate == true && viewModel.isSubmitting
+    BackHandler(enabled = backBlocked) {}
+
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text("Co-sign Proposal") },
                 navigationIcon = {
-                    IconButton(onClick = { navController.popBackStack() }) {
+                    IconButton(onClick = { navController.popBackStack() }, enabled = !backBlocked) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 },
@@ -130,20 +155,11 @@ fun CoSignProposalScreen(route: CoSignProposal, navController: NavHostController
         val hasUserSigned = signers.any { it.identityIdBase58 == identityBase58 }
         val isUserProposer = proposal.proposerBase58 == identityBase58
 
-        val canCoSign = wallet != null && isUserMember && !hasUserSigned &&
-            proposal.isCoSignSupported
-        val disabledReason = when {
-            !isUserMember -> "Only members of the gating group can sign."
-            hasUserSigned -> "You already signed this proposal."
-            !proposal.isCoSignSupported ->
-                "This proposal type isn't supported by the co-sign UI yet."
-            else -> null
-        }
-        val buttonLabel = when {
-            hasUserSigned -> "Already signed"
-            !isUserMember -> "Not a group member"
-            isUserProposer -> "Re-sign as proposer"
-            else -> "Co-sign"
+        val eligibility = coSignEligibility(proposal, isUserMember, hasUserSigned, isUserProposer, signerList)
+        val disabledReason = eligibility.disabledReason ?: if (viewModel.held) {
+            "The signature may have been sent. Do not sign again until you know its outcome."
+        } else {
+            null
         }
 
         Column(
@@ -167,7 +183,7 @@ fun CoSignProposalScreen(route: CoSignProposal, navController: NavHostController
             }
 
             FormSection(title = "Signatures") {
-                if (isLoadingSigners) {
+                if (signerList == SignerListState.LOADING) {
                     CircularProgressIndicator(modifier = Modifier.padding(8.dp))
                 } else {
                     LabeledContent("Total power", "$totalPower of $requiredPower")
@@ -216,9 +232,9 @@ fun CoSignProposalScreen(route: CoSignProposal, navController: NavHostController
             }
 
             SubmitButton(
-                text = buttonLabel,
+                text = eligibility.buttonLabel,
                 isLoading = viewModel.isSubmitting,
-                enabled = canCoSign,
+                enabled = wallet != null && eligibility.canSign && !viewModel.held,
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("coSign.submitButton"),
@@ -233,6 +249,26 @@ fun CoSignProposalScreen(route: CoSignProposal, navController: NavHostController
                     actionIsProposer = isUserProposer,
                 )
                 viewModel.submit {
+                    proposal.proposedConfigChange?.let { change ->
+                        // The change goes back as Rust returned it. Rust says
+                        // whether this signature applied it and hands back the
+                        // contract it produced, as for the proposer's form.
+                        val outcome = currentWallet.tokens.updateConfig(
+                            identityId = context.identity.identityId,
+                            tokenContractId = context.token.contractId,
+                            tokenPosition = proposal.tokenContractPosition,
+                            proposedChange = change,
+                            publicNote = proposal.paramString("publicNote"),
+                            groupPosition = route.groupPosition,
+                            actionId = actionId,
+                            signerHandle = signer,
+                        )
+                        val notStored = storeConfigUpdateOutcome(
+                            outcome, container.database, context.token.contractId, context.identity.networkRaw,
+                        )
+                        viewModel.showNoticeUntilDismissed(coSignedConfigNotice(outcome, notStored))
+                        return@submit
+                    }
                     dispatchCoSign(
                         proposal = proposal,
                         context = context,
@@ -256,16 +292,41 @@ fun CoSignProposalScreen(route: CoSignProposal, navController: NavHostController
                     it,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("coSign.disabledReason"),
                 )
+            }
+            if (proposal.isConfigUpdate && signerList == SignerListState.FAILED) {
+                TextButton(
+                    onClick = { signersAttempt++ },
+                    enabled = !viewModel.isSubmitting,
+                    modifier = Modifier.testTag("coSign.reloadSigners"),
+                ) { Text("Reload signers") }
             }
         }
     }
 
     ErrorAlertDialog(
         message = viewModel.error,
-        title = "Co-sign failed",
+        title = if (viewModel.held) "Co-sign not confirmed" else "Co-sign failed",
         onDismiss = { viewModel.error = null },
     )
+    TokenActionNoticeDialog(viewModel)
+}
+
+/**
+ * What a co-signed configuration update did: still waiting for signatures, or
+ * applied, and then why the stored contract still shows the old configuration
+ * when it could not be saved ([notStored]).
+ */
+internal fun coSignedConfigNotice(outcome: TokenConfigUpdateOutcome, notStored: String?): TokenActionNotice {
+    val result = when {
+        outcome == TokenConfigUpdateOutcome.Pending -> "The proposal still waits for more signatures."
+        notStored != null ->
+            "The change is applied, but the updated contract could not be saved on this device ($notStored). " +
+                "It keeps showing the old configuration until the contract is downloaded again."
+        else -> "The change is applied."
+    }
+    return TokenActionNotice("Signed", "Your signature was broadcast. $result", "coSign.outcome")
 }
 
 /** Read-only parameter rows per proposal type (← `paramsSection`). */
@@ -317,6 +378,18 @@ private fun ProposalParams(proposal: GroupActionProposal) {
         "directPurchase" -> {
             LabeledContent("Amount", proposal.paramString("amount") ?: "?")
             LabeledContent("Total cost", "${proposal.paramString("totalCost") ?: "?"} credits")
+        }
+        "configUpdate" -> {
+            Text(
+                proposal.summary,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.testTag("coSign.configUpdate.description"),
+            )
+            Text(
+                "Token amounts are in base units, the token's smallest unit, without its decimal places.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
         else -> Text(
             "This proposal type isn't supported by the co-sign UI yet.",

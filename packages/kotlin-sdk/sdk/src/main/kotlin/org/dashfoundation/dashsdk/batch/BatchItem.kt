@@ -6,6 +6,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonClassDiscriminator
 import kotlinx.serialization.json.JsonObject
+import org.dashfoundation.dashsdk.documents.DocumentActionFeeAgreement
 
 /** Collects a single ordered list. Rust builds and signs the whole batch. */
 class BatchBuilder {
@@ -19,7 +20,8 @@ class BatchBuilder {
 /**
  * Identifiers are base58, entropy is hex, and prices are credits.
  * Use the complete property object for a replacement. A null price schedule
- * stops direct purchases. The SDK assigns all contract nonces.
+ * stops direct purchases. The SDK assigns all contract nonces. A document item whose type
+ * charges an action fee for it must carry its `actionFeeAgreement` ([DocumentActionFeeAgreement]).
  */
 @Serializable
 @JsonClassDiscriminator("kind")
@@ -33,6 +35,7 @@ sealed interface BatchItem {
         val entropy: String? = null,
         val contestFund: ULong? = null,
         val payment: TokenPaymentInfo? = null,
+        val actionFeeAgreement: DocumentActionFeeAgreement? = null,
     ) : BatchItem
 
     @Serializable
@@ -43,6 +46,7 @@ sealed interface BatchItem {
         val documentId: String,
         val properties: JsonObject,
         val payment: TokenPaymentInfo? = null,
+        val actionFeeAgreement: DocumentActionFeeAgreement? = null,
     ) : BatchItem
 
     @Serializable
@@ -52,6 +56,7 @@ sealed interface BatchItem {
         val documentType: String,
         val documentId: String,
         val payment: TokenPaymentInfo? = null,
+        val actionFeeAgreement: DocumentActionFeeAgreement? = null,
     ) : BatchItem
 
     @Serializable
@@ -62,6 +67,7 @@ sealed interface BatchItem {
         val documentId: String,
         val recipientId: String,
         val payment: TokenPaymentInfo? = null,
+        val actionFeeAgreement: DocumentActionFeeAgreement? = null,
     ) : BatchItem
 
     @Serializable
@@ -72,6 +78,7 @@ sealed interface BatchItem {
         val documentId: String,
         val price: ULong,
         val payment: TokenPaymentInfo? = null,
+        val actionFeeAgreement: DocumentActionFeeAgreement? = null,
     ) : BatchItem
 
     @Serializable
@@ -82,6 +89,7 @@ sealed interface BatchItem {
         val documentId: String,
         val price: ULong,
         val payment: TokenPaymentInfo? = null,
+        val actionFeeAgreement: DocumentActionFeeAgreement? = null,
     ) : BatchItem
 
     @Serializable

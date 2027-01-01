@@ -13,7 +13,7 @@ use dpp::identity::{signer::Signer, IdentityPublicKey};
 use dpp::serialization::PlatformSerializable;
 use dpp::state_transition::split_form::{
     validate_broadcast_size, DeclaredWitnessBytes, DecodedStateTransition, RawStateTransition,
-    SplitStateTransition, StateTransitionForm,
+    SplitStateTransition, StateTransitionForm, StateTransitionInForm,
 };
 use dpp::state_transition::{
     validate_state_transition_bytes_size, GetDataContractSecurityLevelRequirementFn,
@@ -124,21 +124,23 @@ pub fn checked_raw_broadcast_request(
     Ok(request)
 }
 
-/// Decode the signed bytes for state proof verification and local delivery checks.
+/// Decode the signed bytes for state proof verification and local delivery checks, and keep the
+/// form they were signed for. What is sent, waited for and named by its id stays `raw`.
 /// A missing sidecar cannot be used to reconstruct a pending submission.
 pub fn decode_submission(
     raw: &RawStateTransition,
     platform_version: &PlatformVersion,
-) -> Result<StateTransition, Error> {
-    match raw.decode(None, platform_version)? {
-        DecodedStateTransition::Legacy(transition) => Ok(transition),
+) -> Result<StateTransitionInForm, Error> {
+    let transition = match raw.decode(None, platform_version)? {
+        DecodedStateTransition::Legacy(transition) => transition,
         DecodedStateTransition::Split(SplitStateTransition::V0(split)) if split.witness_present => {
-            Ok(split.transition)
+            split.transition
         }
         DecodedStateTransition::Split(_) => {
-            Err(Error::InvalidRequest("missing transition witness".into()))
+            return Err(Error::InvalidRequest("missing transition witness".into()))
         }
-    }
+    };
+    Ok(StateTransitionInForm::new(transition, raw.form()))
 }
 
 /// Maximum witness bytes for signing, or zero to select legacy. A verified

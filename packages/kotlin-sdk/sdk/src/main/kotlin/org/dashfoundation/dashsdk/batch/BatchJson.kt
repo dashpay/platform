@@ -10,6 +10,8 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import org.dashfoundation.dashsdk.documents.DocumentActionFeeAgreement
+import org.dashfoundation.dashsdk.documents.DocumentActionFeeQuote
 import org.dashfoundation.dashsdk.persistence.hexToByteArray
 
 /** The SDK returns an outcome directly. The wallet pairs it with its pending record. */
@@ -21,6 +23,19 @@ internal object BatchJson {
     }
 
     fun encode(items: List<BatchItem>): String = json.encodeToString(items)
+
+    fun encode(agreement: DocumentActionFeeAgreement): String = json.encodeToString(agreement)
+
+    /** The JSON `dash_sdk_document_action_fee_quote` returns; `null` for an action not charged. */
+    fun actionFeeQuote(text: String): DocumentActionFeeQuote? {
+        val quote = json.parseToJsonElement(text).takeUnless { it == JsonNull }?.jsonObject ?: return null
+        val charged = quote.field<JsonObject>("charged")
+        return DocumentActionFeeQuote(
+            chargedOwner = charged.field("owner"),
+            chargedModerators = charged.field("moderators"),
+            agreement = quote.field("agreement"),
+        )
+    }
 
     private inline fun <reified T> JsonObject.field(name: String): T =
         json.decodeFromJsonElement(getValue(name))
