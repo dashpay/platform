@@ -5,6 +5,7 @@ use crate::execution::validation::state_transition::authorization::TransitionFor
 use crate::execution::validation::state_transition::processor::traits::shielded_proof::check_batch_anchors;
 use crate::execution::check_tx::CheckTxLevel::{FirstTimeCheck, Recheck};
 use crate::execution::platform_events::state_transition_processing::process_batch::v0::tests::check_tx::{check, OMIT_POOL_READ_COST};
+use super::super::token_shielded_pool_tests::nullifier_is_spent;
 use super::super::pool_read_admission::{
     assert_pool_reads_are_metered, assert_stale_anchor_is_refused_unpaid, pool_reads_fee,
 };
@@ -390,6 +391,11 @@ async fn should_price_each_pool_read_once_and_refuse_a_stale_anchor_unpaid() {
             )
             .unwrap());
     }
+    let spent: Vec<[u8; 32]> = spend
+        .actions
+        .iter()
+        .map(|action| action.nullifier)
+        .collect();
     let nullifiers = operations.len();
     assert!(nullifiers > 0);
     assert!(platform
@@ -462,6 +468,28 @@ async fn should_price_each_pool_read_once_and_refuse_a_stale_anchor_unpaid() {
     for data in stale_results {
         assert!(data.fee_result.is_none());
         assert_eq!(data.gas_wanted, 0);
+    }
+
+    // A block reads the anchor before the nullifiers, so a spend failing both is refused for
+    // the anchor, here too.
+    let ops = Drive::insert_token_pool_nullifiers(id.to_buffer(), &spent, &v).unwrap();
+    stale
+        .drive
+        .apply_batch_low_level_drive_operations(None, None, ops, &mut vec![], &v.drive)
+        .unwrap();
+    for nullifier in &spent {
+        assert!(nullifier_is_spent(stale, id, nullifier));
+    }
+    for level in [FirstTimeCheck, Recheck] {
+        let rejected = submit(stale, level);
+        assert!(
+            matches!(
+                rejected.errors.as_slice(),
+                [ConsensusError::StateError(StateError::InvalidAnchorError(error))]
+                    if error.anchor() == anchor.to_bytes()
+            ),
+            "{level:?}: {rejected:?}"
+        );
     }
 }
 
