@@ -11,7 +11,17 @@
  */
 import NativeDashSdkWallet from './NativeDashSdkWallet';
 import { call } from './internal/call';
-import type { Hex, IdentityId, ManagerId, Network, PaymentDelivery, Txid, UInt64String, WalletId } from './types';
+import type {
+  Hex,
+  IdentityId,
+  ManagerId,
+  Network,
+  PaymentDelivery,
+  PendingOperation,
+  Txid,
+  UInt64String,
+  WalletId,
+} from './types';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -332,6 +342,25 @@ export type TestnetFaucetOutcome =
   | { kind: 'sent'; txid: Txid; amount: number }
   | { kind: 'rateLimited'; message: string }
   | { kind: 'failed'; reason: string };
+
+/**
+ * Where a manager keeps its pending operations.
+ *
+ * - `inMemory`: a restart forgets them.
+ * - `file`: in a file the wallet owns. No manager of this package asks for it.
+ * - `database`: in the SDK's store on the device (Swift `modelContainer`,
+ *   Kotlin `DATABASE`), so a restart finds them again. What `openManager` gives
+ *   on both platforms.
+ */
+export type PendingOperationStoreStatus = 'inMemory' | 'file' | 'database';
+
+/** The arguments of {@link abandonPendingOperation}. */
+export interface AbandonPendingOperationArgs {
+  /** `id` of the {@link PendingOperation}. */
+  operationId: Hex;
+  /** The user's acknowledgement that the operation may have executed, or may still; `false` is refused. */
+  acknowledgePossibleExecution: boolean;
+}
 
 /** The arguments of {@link deriveIdentityKeyAtSlot}. */
 export interface DeriveIdentityKeyAtSlotArgs {
@@ -723,6 +752,91 @@ export function validateCoreAddress(address: string, network: Network): Promise<
  */
 export function requestTestnetFaucet(address: string): Promise<TestnetFaucetOutcome> {
   return call(() => NativeDashSdkWallet.requestTestnetFaucet(address) as Promise<TestnetFaucetOutcome>);
+}
+
+// ---------------------------------------------------------------------------
+// Pending operations
+// ---------------------------------------------------------------------------
+
+/**
+ * The wallet's pending operations, oldest first: each write the wallet sent, or
+ * possibly sent, without seeing its outcome (`isOpen`), and the ones it closed
+ * in about the last 30 days, with their outcome.
+ *
+ * The wallet records these before it sends them: a transfer or a withdrawal of
+ * an identity's credits, a top-up of an identity from Platform addresses, a
+ * transfer, a withdrawal or a shield from Platform addresses, a shield from an
+ * identity, and the registration of an identity paid by an asset lock. It then
+ * looks for the outcome by itself, also after a restart, once the wallet is
+ * loaded again ({@link loadWallets}). A shield that did not execute is closed
+ * only while its shielded account is bound ({@link bindShielded}). While one is
+ * open, the same operation and
+ * any spend from what it holds reject with wallet code 101 and `delivery`
+ * `notSent`; code 102, `notSent` too, says that the earlier one turned out to
+ * have executed.
+ *
+ * So after such a write rejects with `delivery` `maybeSent`, read this instead
+ * of sending it again, and read it again on a `pendingOperationResolved` event.
+ * Other writes are not listed: spends from the shielded pool are in
+ * `shieldedActivity`, held shielded transfers in `shieldedTransferHold`, batches
+ * in `listPendingBatches`, and shields from an identity that a version of the
+ * app from before this list sent in `shieldedIdentityDebitRecoveryRecords`.
+ *
+ * An operation the SDK has no case for is listed too, with `unknown` for its
+ * `kind`, and keeps its other fields (see {@link PendingOperationKind} for how
+ * Android and iOS differ).
+ *
+ * iOS: `PlatformWalletManager.pendingOperations(walletId:)`. Android:
+ * `PlatformWalletManager.pendingOperations(walletId)`.
+ */
+export function pendingOperations(managerId: ManagerId, walletId: WalletId): Promise<PendingOperation[]> {
+  return call(() => NativeDashSdkWallet.pendingOperations(managerId, walletId) as Promise<PendingOperation[]>);
+}
+
+/**
+ * Where the manager keeps the pending operations of its wallets, which says
+ * whether a restart finds them again.
+ * iOS: `PlatformWalletManager.pendingOperationStoreStatus()`. Android:
+ * `PlatformWalletManager.pendingOperationStoreStatus()`.
+ */
+export function pendingOperationStoreStatus(managerId: ManagerId): Promise<PendingOperationStoreStatus> {
+  return call(
+    () => NativeDashSdkWallet.pendingOperationStoreStatus(managerId) as Promise<PendingOperationStoreStatus>,
+  );
+}
+
+/**
+ * Gives up on a pending operation whose outcome is not known, on the user's
+ * word: it is closed without an outcome, the wallet stops sending it and
+ * looking for its outcome, and what it held is free again.
+ *
+ * **This is not a cancel.** The operation may already have executed, and it may
+ * still execute later. Giving up does not make sending the same thing again
+ * safe: both can execute, and the user then pays twice. Say so to the user
+ * first, have them check the balance before they send again, and pass
+ * `acknowledgePossibleExecution: true` only once they accepted it. Never call
+ * this on the app's own account, to make a refused write go through.
+ *
+ * Wallet code 104 refuses it and leaves the operation as it was: without the
+ * acknowledgement, for an operation whose `canAbandon` is `false` (it is being
+ * signed, or it is closed), and when the wallet cannot write what giving up
+ * leaves. That last case is a busy wallet, or a shield whose shielded account
+ * is not bound: call {@link bindShielded} first, then give it up again. Given
+ * up, a shield's entry in `shieldedActivity` reads as unknown. The `delivery`
+ * of a rejection (`notSent`) is about this call: it does not say that the
+ * operation was not sent.
+ *
+ * Read {@link pendingOperations} again afterwards, whatever it came to.
+ *
+ * iOS: `PlatformWalletManager.abandonPendingOperation(walletId:operationId:acknowledgingPossibleExecution:)`.
+ * Android: `PlatformWalletManager.abandonPendingOperation(walletId, operationId, acknowledgingPossibleExecution)`.
+ */
+export function abandonPendingOperation(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: AbandonPendingOperationArgs,
+): Promise<void> {
+  return call(() => NativeDashSdkWallet.abandonPendingOperation(managerId, walletId, args));
 }
 
 // ---------------------------------------------------------------------------

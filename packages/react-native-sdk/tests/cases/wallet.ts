@@ -126,6 +126,22 @@ const accountBalance = {
   keysTotal: 30,
 };
 
+/** An open shield from an identity, as iOS sends it. */
+export const pendingOperation = {
+  id: '0a'.repeat(16),
+  walletId: W,
+  kind: { kind: 'shieldFromIdentity' as const, identityId: I },
+  status: { kind: 'dispatched' as const },
+  isOpen: true,
+  outcomeApplied: false,
+  isStalled: false,
+  canAbandon: true,
+  createdAtUnixSeconds: '1766200000',
+  lastAttemptAtUnixSeconds: '1766200060',
+  closedAtUnixSeconds: null,
+  rebroadcasts: 1,
+};
+
 const metadata = { name: 'Main', description: null, networks: ['testnet'], birthHeight: 1_200_000 };
 const sendArgs = {
   recipients: [
@@ -233,6 +249,30 @@ export const cases: ForwardCase[] = [
     { kind: 'rateLimited', message: 'try later' },
     'a refusal resolves',
   ),
+
+  // Pending operations
+  forward('pendingOperations', [M, W], 'pendingOperations', [M, W], [pendingOperation]),
+  forward(
+    'pendingOperations',
+    [M, W],
+    'pendingOperations',
+    [M, W],
+    [
+      { ...pendingOperation, kind: { kind: 'unknown', tag: 23 }, status: { kind: 'unknown', raw: 8 } },
+      { ...pendingOperation, kind: { kind: 'named by a newer SDK' }, status: { kind: 'named by a newer SDK' } },
+      pendingOperation,
+    ],
+    'kinds and statuses this version does not know leave the list whole',
+  ),
+  forward('pendingOperationStoreStatus', [M], 'pendingOperationStoreStatus', [M], 'database'),
+  ...[true, false].map((acknowledgePossibleExecution) => forward(
+      'abandonPendingOperation',
+      [M, W, { operationId: pendingOperation.id, acknowledgePossibleExecution }],
+      'abandonPendingOperation',
+      [M, W, { operationId: pendingOperation.id, acknowledgePossibleExecution }],
+      undefined,
+      `the acknowledgement ${acknowledgePossibleExecution} as given`,
+    )),
 
   // Key health
   forward(

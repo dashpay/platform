@@ -2319,10 +2319,9 @@ export type WalletWriteEvidenceResult =
  * form's, and by itself does not mean that nothing was sent: read its
  * `delivery` (`maybeSent`: never make the write again), `heldAssetLock`
  * (resume from that lock, listed by `trackedAssetLocks`, instead of paying
- * again) and `retryable` (see `DashSdkError`) first. Both SDKs keep a credit
- * transfer or withdrawal whose outcome is not known as a pending operation
- * (`PlatformWalletManager.pendingOperations`), which this package does not
- * bridge yet. On Android a panic in the native code of one of these writes,
+ * again) and `retryable` (see `DashSdkError`) first. The wallet keeps a credit
+ * transfer, a withdrawal or a credit shield whose outcome is not known as a
+ * pending operation: read `pendingOperations`. On Android a panic in the native code of one of these writes,
  * plain form and twin alike, rejects too, with `delivery: 'maybeSent'`; the
  * iOS library is built to abort on a panic, which ends the app.
  */
