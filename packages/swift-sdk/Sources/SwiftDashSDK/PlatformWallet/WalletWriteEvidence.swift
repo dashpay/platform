@@ -154,9 +154,9 @@ public enum WalletWriteAbsentWait: Sendable, Equatable {
     /// transfer or a withdrawal from Platform addresses are shown executed by
     /// that block alone, so this is the only reason they carry. An identity
     /// credit withdrawal, a shield from an identity or from Platform
-    /// addresses, and a registration paid by an asset lock carry it when that
-    /// block showed them, and ``effectProvedByLaterRead`` when only their
-    /// effect was read.
+    /// addresses, and a registration or a shield paid by an asset lock carry it
+    /// when that block showed them, and ``effectProvedByLaterRead`` when only
+    /// their effect was read.
     case provedByLaterRead
     /// This call sent the transition, and its wait returned no verified result.
     /// Proved reads made afterwards show the state the transition writes, and
@@ -171,11 +171,12 @@ public enum WalletWriteAbsentWait: Sendable, Equatable {
     ///   (``WalletWriteStep/identityCreateFromShieldedPool``), always this
     ///   reason: an identity at the id the spent notes derive, holding every
     ///   submitted key.
-    /// - A wallet drain, or a resume of a drain's lock
-    ///   (``WalletWriteStep/shieldFromAssetLock``), always this reason: a node
-    ///   refused the submission as spending a lock that is already consumed,
-    ///   and the read showed the lock consumed, by this call's submission or
-    ///   by an earlier attempt's.
+    /// - A shield paid by an asset lock
+    ///   (``WalletWriteStep/shieldFromAssetLock``): the lock is consumed and the
+    ///   pool records the nullifiers of its bundle as spent, or a proved block
+    ///   holds an attempt an earlier call may have sent. For a wallet drain, or
+    ///   a resume of a drain's lock, also the lock consumed alone, by this
+    ///   call's submission or by something else.
     /// - An invitation claim (``WalletWriteStep/identityCreate``), always this
     ///   reason: Platform refused the claim after a submission of this call
     ///   whose result is not known, and the read found an identity at the
