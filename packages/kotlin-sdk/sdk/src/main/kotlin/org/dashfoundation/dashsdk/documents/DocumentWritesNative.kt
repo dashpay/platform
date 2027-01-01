@@ -13,22 +13,26 @@ internal interface DocumentWritesNative {
     /** Purchase and set price: [purchase] picks the export. */
     fun price(
         purchase: Boolean, walletHandle: Long, actorId: ByteArray, contractId: ByteArray, documentType: String,
-        documentId: ByteArray, price: Long, signerHandle: Long, waitResultOut: Array<String?>?,
+        documentId: ByteArray, price: Long, actionFeeAgreement: String?, signerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): String
 
     fun create(
         walletHandle: Long, ownerId: ByteArray, contractId: ByteArray, documentType: String, propertiesJson: String,
-        maxContestFund: Long, signerHandle: Long, waitResultOut: Array<String?>?,
+        maxContestFund: Long, actionFeeAgreement: String?, signerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): String
 
     fun replace(
         walletHandle: Long, ownerId: ByteArray, contractId: ByteArray, documentType: String, documentId: ByteArray,
-        propertiesJson: String, signerHandle: Long, waitResultOut: Array<String?>?,
+        propertiesJson: String, actionFeeAgreement: String?, signerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): String
 
     fun delete(
         walletHandle: Long, ownerId: ByteArray, contractId: ByteArray, documentType: String, documentId: ByteArray,
-        signerHandle: Long, waitResultOut: Array<String?>?,
+        actionFeeAgreement: String?, signerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): ByteArray
 
     fun eraseAndObserve(
@@ -38,43 +42,53 @@ internal interface DocumentWritesNative {
 
     fun transfer(
         walletHandle: Long, ownerId: ByteArray, contractId: ByteArray, documentType: String, documentId: ByteArray,
-        recipientId: ByteArray, signerHandle: Long, waitResultOut: Array<String?>?,
+        recipientId: ByteArray, actionFeeAgreement: String?, signerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): String
 
     /** [TransactionsNative]'s exports. */
     object Jni : DocumentWritesNative {
         override fun price(
             purchase: Boolean, walletHandle: Long, actorId: ByteArray, contractId: ByteArray, documentType: String,
-            documentId: ByteArray, price: Long, signerHandle: Long, waitResultOut: Array<String?>?,
+            documentId: ByteArray, price: Long, actionFeeAgreement: String?, signerHandle: Long,
+            waitResultOut: Array<String?>?,
         ): String = if (purchase) {
-            TransactionsNative.documentPurchase(
-                walletHandle, actorId, contractId, documentType, documentId, price, signerHandle, waitResultOut,
+            TransactionsNative.documentPurchaseV2(
+                walletHandle, actorId, contractId, documentType, documentId, price, actionFeeAgreement,
+                signerHandle, waitResultOut,
             )
         } else {
-            TransactionsNative.documentSetPrice(
-                walletHandle, actorId, contractId, documentType, documentId, price, signerHandle, waitResultOut,
+            TransactionsNative.documentSetPriceV2(
+                walletHandle, actorId, contractId, documentType, documentId, price, actionFeeAgreement,
+                signerHandle, waitResultOut,
             )
         }
 
         override fun create(
             walletHandle: Long, ownerId: ByteArray, contractId: ByteArray, documentType: String, propertiesJson: String,
-            maxContestFund: Long, signerHandle: Long, waitResultOut: Array<String?>?,
-        ): String = TransactionsNative.documentCreate(
-            walletHandle, ownerId, contractId, documentType, propertiesJson, maxContestFund, signerHandle, waitResultOut,
+            maxContestFund: Long, actionFeeAgreement: String?, signerHandle: Long,
+            waitResultOut: Array<String?>?,
+        ): String = TransactionsNative.documentCreateV2(
+            walletHandle, ownerId, contractId, documentType, propertiesJson, maxContestFund, actionFeeAgreement,
+            signerHandle, waitResultOut,
         )
 
         override fun replace(
             walletHandle: Long, ownerId: ByteArray, contractId: ByteArray, documentType: String, documentId: ByteArray,
-            propertiesJson: String, signerHandle: Long, waitResultOut: Array<String?>?,
-        ): String = TransactionsNative.documentReplace(
-            walletHandle, ownerId, contractId, documentType, documentId, propertiesJson, signerHandle, waitResultOut,
+            propertiesJson: String, actionFeeAgreement: String?, signerHandle: Long,
+            waitResultOut: Array<String?>?,
+        ): String = TransactionsNative.documentReplaceV2(
+            walletHandle, ownerId, contractId, documentType, documentId, propertiesJson, actionFeeAgreement,
+            signerHandle, waitResultOut,
         )
 
         override fun delete(
             walletHandle: Long, ownerId: ByteArray, contractId: ByteArray, documentType: String, documentId: ByteArray,
-            signerHandle: Long, waitResultOut: Array<String?>?,
-        ): ByteArray = TransactionsNative.documentDelete(
-            walletHandle, ownerId, contractId, documentType, documentId, signerHandle, waitResultOut,
+            actionFeeAgreement: String?, signerHandle: Long,
+            waitResultOut: Array<String?>?,
+        ): ByteArray = TransactionsNative.documentDeleteV2(
+            walletHandle, ownerId, contractId, documentType, documentId, actionFeeAgreement,
+            signerHandle, waitResultOut,
         )
 
         override fun eraseAndObserve(
@@ -86,9 +100,11 @@ internal interface DocumentWritesNative {
 
         override fun transfer(
             walletHandle: Long, ownerId: ByteArray, contractId: ByteArray, documentType: String, documentId: ByteArray,
-            recipientId: ByteArray, signerHandle: Long, waitResultOut: Array<String?>?,
-        ): String = TransactionsNative.documentTransfer(
-            walletHandle, ownerId, contractId, documentType, documentId, recipientId, signerHandle, waitResultOut,
+            recipientId: ByteArray, actionFeeAgreement: String?, signerHandle: Long,
+            waitResultOut: Array<String?>?,
+        ): String = TransactionsNative.documentTransferV2(
+            walletHandle, ownerId, contractId, documentType, documentId, recipientId, actionFeeAgreement,
+            signerHandle, waitResultOut,
         )
     }
 }

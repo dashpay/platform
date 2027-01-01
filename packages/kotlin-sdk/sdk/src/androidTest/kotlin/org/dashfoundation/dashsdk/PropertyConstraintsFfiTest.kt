@@ -82,6 +82,19 @@ class PropertyConstraintsFfiTest {
         assertNull(PropertyConstraintViolation.fromJson(verdict!!))
     }
 
+    /** The action fee quote reads a contract the same way: this one charges nothing. */
+    @Test
+    fun shouldQuoteNoActionFeeForATypeThatChargesNone() {
+        fun quote(type: String = "note", action: String = "update_price", permille: Long = 1_000, tolerance: Int = 20) =
+            QueriesNative.documentActionFeeQuote(handle, noteContract, type, action, permille, tolerance)
+
+        assertEquals("null", quote())
+        assertCode(7) { quote(type = "letter") }
+        assertCode(1) { quote(action = "rename") }
+        assertCode(1) { quote(permille = -1) }
+        assertCode(1) { quote(tolerance = 65_536) }
+    }
+
     @Test
     fun shouldKeepTheNativeErrorCodes() {
         // DashSDKErrorCode: 1 InvalidParameter, 4 SerializationError, 7 NotFound

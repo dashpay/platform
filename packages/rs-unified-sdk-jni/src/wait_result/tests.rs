@@ -614,7 +614,7 @@ fn should_declare_the_document_and_contract_writes_as_the_exports_take_them() {
     for (kotlin, name, parameters, returns) in [
         (
             TRANSACTIONS_NATIVE_KT,
-            "documentPurchase",
+            "documentPurchaseV2",
             types(&[
                 "Long",
                 "ByteArray",
@@ -622,6 +622,7 @@ fn should_declare_the_document_and_contract_writes_as_the_exports_take_them() {
                 "String",
                 "ByteArray",
                 "Long",
+                "String?",
                 "Long",
                 "Array<String?>?",
             ]),
@@ -629,7 +630,7 @@ fn should_declare_the_document_and_contract_writes_as_the_exports_take_them() {
         ),
         (
             TRANSACTIONS_NATIVE_KT,
-            "documentSetPrice",
+            "documentSetPriceV2",
             types(&[
                 "Long",
                 "ByteArray",
@@ -637,6 +638,7 @@ fn should_declare_the_document_and_contract_writes_as_the_exports_take_them() {
                 "String",
                 "ByteArray",
                 "Long",
+                "String?",
                 "Long",
                 "Array<String?>?",
             ]),
@@ -644,7 +646,7 @@ fn should_declare_the_document_and_contract_writes_as_the_exports_take_them() {
         ),
         (
             TRANSACTIONS_NATIVE_KT,
-            "documentCreate",
+            "documentCreateV2",
             types(&[
                 "Long",
                 "ByteArray",
@@ -652,6 +654,7 @@ fn should_declare_the_document_and_contract_writes_as_the_exports_take_them() {
                 "String",
                 "String",
                 "Long",
+                "String?",
                 "Long",
                 "Array<String?>?",
             ]),
@@ -659,7 +662,7 @@ fn should_declare_the_document_and_contract_writes_as_the_exports_take_them() {
         ),
         (
             TRANSACTIONS_NATIVE_KT,
-            "documentReplace",
+            "documentReplaceV2",
             types(&[
                 "Long",
                 "ByteArray",
@@ -667,6 +670,7 @@ fn should_declare_the_document_and_contract_writes_as_the_exports_take_them() {
                 "String",
                 "ByteArray",
                 "String",
+                "String?",
                 "Long",
                 "Array<String?>?",
             ]),
@@ -674,13 +678,14 @@ fn should_declare_the_document_and_contract_writes_as_the_exports_take_them() {
         ),
         (
             TRANSACTIONS_NATIVE_KT,
-            "documentDelete",
+            "documentDeleteV2",
             types(&[
                 "Long",
                 "ByteArray",
                 "ByteArray",
                 "String",
                 "ByteArray",
+                "String?",
                 "Long",
                 "Array<String?>?",
             ]),
@@ -702,7 +707,7 @@ fn should_declare_the_document_and_contract_writes_as_the_exports_take_them() {
         ),
         (
             TRANSACTIONS_NATIVE_KT,
-            "documentTransfer",
+            "documentTransferV2",
             types(&[
                 "Long",
                 "ByteArray",
@@ -710,6 +715,7 @@ fn should_declare_the_document_and_contract_writes_as_the_exports_take_them() {
                 "String",
                 "ByteArray",
                 "ByteArray",
+                "String?",
                 "Long",
                 "Array<String?>?",
             ]),
@@ -780,7 +786,7 @@ fn should_leave_the_document_and_app_writes_that_wait_on_the_bridging_rule_as_th
     for (kotlin, name, parameters, returns) in [
         (
             TRANSACTIONS_NATIVE_KT,
-            "documentDeleteByValues",
+            "documentDeleteByValuesV2",
             types(&[
                 "Long",
                 "ByteArray",
@@ -788,6 +794,7 @@ fn should_leave_the_document_and_app_writes_that_wait_on_the_bridging_rule_as_th
                 "String",
                 "ByteArray",
                 "String",
+                "String?",
                 "Long",
             ]),
             "ByteArray",
