@@ -3,6 +3,7 @@
 
 use std::pin::pin;
 use std::sync::atomic::AtomicBool;
+use std::time::{Duration, Instant};
 
 use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
 use dash_sdk::query_types::ShieldedNullifierStatuses;
@@ -815,6 +816,49 @@ async fn should_settle_the_row_of_an_attempt_recorded_while_the_user_gives_up() 
     assert_eq!(
         sent.statuses_on_disk(),
         [Pending, Pending, Unknown, Unknown, Unknown]
+    );
+}
+
+/// The user stops the retries when the attempt of a resume is recorded and the host does not have
+/// its row yet. The host gets that row before what giving up writes for it, not after.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_settle_the_row_of_an_attempt_the_host_is_told_of_while_the_user_gives_up() {
+    let mut sent = Sent::plain().await;
+    let again = unproved_actions(SHIELDED_ACCOUNT, None, AMOUNT);
+    sent.bundles.push(again);
+    let row = sent.stage_row(SHIELDED_ACCOUNT, 1).await;
+    let mut giving_up = None;
+
+    sent.wallet
+        .outbox()
+        .send_further_attempt(
+            &sent.sdk,
+            &sent.wallet,
+            sent.operation,
+            &sent.signed(1, 1),
+            None,
+            || {
+                let (wallet, id) = (Arc::clone(&sent.wallet), sent.operation);
+                giving_up = Some(tokio::spawn(async move {
+                    wallet.outbox().give_up(&wallet, id).await
+                }));
+                // Long enough for it to write, were it not to wait for this hook.
+                let until = Instant::now() + Duration::from_millis(300);
+                while Instant::now() < until && !sent.statuses_on_disk().contains(&Unknown) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                row.hand_to_host(sent.wallet.persister());
+            },
+            sent.sdk.version(),
+        )
+        .await
+        .unwrap();
+    giving_up.unwrap().await.unwrap().unwrap();
+
+    assert_eq!(sent.record().state, OperationState::Abandoned);
+    assert_eq!(
+        sent.statuses_on_disk(),
+        [Pending, Pending, Unknown, Unknown]
     );
 }
 

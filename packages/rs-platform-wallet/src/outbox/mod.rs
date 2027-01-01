@@ -425,12 +425,14 @@ pub(crate) struct Outbox {
     turns: Turns,
     /// Held while a record is read and then changed on what was read, so
     /// of two callers that close the same operation one finds it closed and
-    /// tells nobody, and of two that find its bytes due one sends them. A
-    /// further attempt is recorded, and the host told of it, under it too, so
-    /// that giving up either finds both or comes first.
+    /// tells nobody, and of two that find its bytes due one sends them. An
+    /// attempt is claimed or recorded, and the host told of it, under it too,
+    /// so that giving up, which reads the record under it, either finds both
+    /// or comes first.
     ///
     /// Taken after an operation's resolving lock and the generation payment
-    /// guard, never before them ([`Self::send_further_attempt`]).
+    /// guard, and never held while one of them is taken
+    /// ([`Self::send_further_attempt`]).
     changing: Mutex<()>,
     /// Withdrawals the store failed, tried again before the engine next
     /// reserves, lists or checks gates.
@@ -1018,10 +1020,15 @@ impl Outbox {
                 if !*unclaimed {
                     return Ok(());
                 }
-                self.store.claim_dispatch(id, now())?;
-                *unclaimed = false;
-                if let Some(tell) = on_claimed.take() {
-                    tell();
+                {
+                    // One step with what the host is told, as for a further
+                    // attempt: giving up reads the record under this lock.
+                    let _changing = self.changing();
+                    self.store.claim_dispatch(id, now())?;
+                    *unclaimed = false;
+                    if let Some(tell) = on_claimed.take() {
+                        tell();
+                    }
                 }
                 self.reached(Stage::DispatchClaimed);
                 Ok::<(), OutboxStoreError>(())

@@ -398,10 +398,17 @@ impl Outbox {
         wallet: &PlatformWallet,
         id: OperationId,
     ) -> Result<Option<usize>, GiveUpError> {
-        let mut record = match self.store().get(id) {
-            Ok(Some(record)) if record.wallet_id == wallet.wallet_id() => record,
-            Ok(_) | Err(OutboxStoreError::Unreadable(_)) => return Ok(None),
-            Err(error) => return Err(error.into()),
+        let mut record = {
+            // A sender records an attempt and tells the host of it as one step
+            // under this lock. Read in between, the record would already show
+            // the attempt, and the host would be told of it only after what is
+            // written here, which would leave its activity row pending.
+            let _changing = self.changing();
+            match self.store().get(id) {
+                Ok(Some(record)) if record.wallet_id == wallet.wallet_id() => record,
+                Ok(_) | Err(OutboxStoreError::Unreadable(_)) => return Ok(None),
+                Err(error) => return Err(error.into()),
+            }
         };
         record
             .abandon(now())
