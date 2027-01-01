@@ -49,6 +49,10 @@ struct MasternodeDetailView: View {
     /// The wallet's record of this masternode, for what the stored row does
     /// not keep: the Platform HTTP port and the node's DAPI address.
     @State private var record: PlatformMasternode?
+    /// The index of the owner key in this wallet, as Rust found it by
+    /// deriving the key: what a key rotation signs with. Not the stored row's
+    /// index, which is a join on addresses and may be of another account.
+    @State private var ownerKeyIndex: UInt32?
 
     /// Core payout coinbase TXOs paid to this node's payout address, if
     /// that address belongs to this wallet. Sourced from persisted
@@ -240,7 +244,8 @@ struct MasternodeDetailView: View {
             // A masternode that left the list takes no further transactions.
             if masternode.status != .retired {
                 MasternodeOperationsSection(
-                    masternode: OperatedMasternode(masternode, httpPort: record?.platformHTTPPort))
+                    masternode: OperatedMasternode(
+                        masternode, httpPort: record?.platformHTTPPort, ownerKeyIndex: ownerKeyIndex))
             }
 
             if masternode.isEvonode {
@@ -327,6 +332,7 @@ struct MasternodeDetailView: View {
         .task {
             record = walletManager.masternodes(for: masternode.walletId)
                 .first { $0.proTxHash == masternode.proTxHash }
+            loadOwnerKeyIndex()
             if masternode.isEvonode {
                 loadWithdrawalKeys()
                 await fetchClaimableBalance()
@@ -377,6 +383,14 @@ struct MasternodeDetailView: View {
             withdrawalKeys = nil
             withdrawalKeysError = "Couldn't resolve withdrawal keys: \(error.localizedDescription)"
         }
+    }
+
+    private func loadOwnerKeyIndex() {
+        ownerKeyIndex = (try? walletManager.masternodeWithdrawalKeys(
+            walletId: masternode.walletId,
+            proTxHash: masternode.proTxHash,
+            ownerKeyIndexHint: masternode.ownerInWallet ? masternode.ownerKeyIndex : nil
+        ))?.ownerKeyIndex
     }
 
     private func prepareClaim() {

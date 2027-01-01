@@ -52,21 +52,61 @@ final class MasternodeOperationsTests: XCTestCase {
         XCTAssertFalse(MasternodeOperations.of(one) === MasternodeOperations.of(Data(repeating: 0xA2, count: 32)))
     }
 
-    /// A rotation clears the service values, so a second one before the
-    /// reactivation must not replace the ones kept first.
-    func testShouldKeepTheServiceValuesOfTheFirstRotation() throws {
+    private func withDefaults(_ body: @MainActor (UserDefaults) async throws -> Void) async throws {
         let name = "MasternodeOperationsTests"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defaults.removePersistentDomain(forName: name)
         defer { defaults.removePersistentDomain(forName: name) }
+        try await body(defaults)
+    }
 
-        MasternodeServiceValues.keep(of: masternode(3, service: "1.2.3.4:9999"), newOperatorKeyIndex: 1, in: defaults)
-        MasternodeServiceValues.keep(of: masternode(3, service: nil), newOperatorKeyIndex: 2, in: defaults)
+    private func key(_ index: UInt32, wallet: UInt8 = 1) -> MasternodeServiceValues.OperatorKey {
+        .init(walletId: Data(repeating: wallet, count: 32), index: index)
+    }
 
-        let kept = MasternodeServiceValues.stored(for: Data(repeating: 3, count: 32), in: defaults)
-        XCTAssertEqual(kept?.serviceAddress, "1.2.3.4:9999")
-        XCTAssertEqual(kept?.platformHTTPPort, 1443)
-        XCTAssertEqual(kept?.platformNodeId?.count, 20)
-        XCTAssertEqual(kept?.operatorKeyIndex, 2)
+    private let refusal = PlatformWalletError.invalidParameter(
+        "used", payment: .init(delivery: .notSent, isRetryable: false))
+
+    /// A rotation clears the service values, so a second one before the
+    /// reactivation must not replace the ones kept first.
+    func testShouldKeepTheServiceValuesOfTheFirstRotation() async throws {
+        try await withDefaults { defaults in
+            for (service, index) in [("1.2.3.4:9999" as String?, UInt32(1)), (nil, 2)] {
+                _ = try await MasternodeServiceValues.rotating(
+                    self.masternode(3, service: service), to: self.key(index), in: defaults) { Data() }
+            }
+            let kept = MasternodeServiceValues.stored(for: Data(repeating: 3, count: 32), in: defaults)
+            XCTAssertEqual(kept?.serviceAddress, "1.2.3.4:9999")
+            XCTAssertEqual(kept?.platformHTTPPort, 1443)
+            XCTAssertEqual(kept?.platformNodeId?.count, 20)
+            XCTAssertEqual(kept?.reactivationKey, self.key(2))
+        }
+    }
+
+    func testShouldKeepTheOperatorKeyOfTheLastSentRotationWhenOneIsRefused() async throws {
+        try await withDefaults { defaults in
+            let node = self.masternode(3, service: "1.2.3.4:9999")
+            _ = try await MasternodeServiceValues.rotating(node, to: self.key(1, wallet: 7), in: defaults) { Data() }
+            _ = try? await MasternodeServiceValues.rotating(node, to: self.key(2), in: defaults) { throw self.refusal }
+            XCTAssertEqual(
+                MasternodeServiceValues.stored(for: node.proTxHash, in: defaults)?.reactivationKey,
+                self.key(1, wallet: 7))
+        }
+    }
+
+    func testShouldTakeTheNewOperatorKeyWhenTheRotationMayHaveBeenSent() async throws {
+        try await withDefaults { defaults in
+            let node = self.masternode(3, service: "1.2.3.4:9999")
+            _ = try? await MasternodeServiceValues.rotating(node, to: self.key(4), in: defaults) {
+                // Kept before the send, for an app closed meanwhile.
+                let kept = MasternodeServiceValues.stored(for: node.proTxHash, in: defaults)
+                XCTAssertEqual(kept?.serviceAddress, "1.2.3.4:9999")
+                XCTAssertEqual(kept?.reactivationKey, self.key(4))
+                throw PlatformWalletError.transactionBroadcastUnconfirmed("no answer", payment: .maybeSent)
+            }
+            XCTAssertEqual(
+                MasternodeServiceValues.stored(for: node.proTxHash, in: defaults)?.operatorKey, self.key(4))
+        }
     }
 
     func testShouldOfferOnlyWhatTheWalletHoldsTheKeyFor() {
@@ -85,11 +125,15 @@ final class MasternodeOperationsTests: XCTestCase {
         XCTAssertEqual(OptionalEntry("70000") { UInt16($0) }, .invalid)
     }
 
-    func testShouldWarnOfTheBanOnlyWhenTheOperatorKeyIsRotated() {
+    func testShouldConfirmThePayoutAddressAndWarnOfTheBanOnlyForTheOperatorKey() {
         let warning = MasternodeRotationText.operatorWarning
-        XCTAssertTrue(
-            MasternodeRotationText.confirmation(rotatesOperator: true, rotatesVoting: false).contains(warning))
-        XCTAssertFalse(
-            MasternodeRotationText.confirmation(rotatesOperator: false, rotatesVoting: true).contains(warning))
+        let rotatesOperator = MasternodeRotationText.confirmation(
+            rotatesOperator: true, rotatesVoting: false, payoutAddress: "yPay")
+        let rotatesVoting = MasternodeRotationText.confirmation(
+            rotatesOperator: false, rotatesVoting: true, payoutAddress: "yPay")
+        XCTAssertTrue(rotatesOperator.contains(warning))
+        XCTAssertFalse(rotatesVoting.contains(warning))
+        XCTAssertTrue(rotatesOperator.contains("paid to yPay"))
+        XCTAssertTrue(rotatesVoting.contains("paid to yPay"))
     }
 }

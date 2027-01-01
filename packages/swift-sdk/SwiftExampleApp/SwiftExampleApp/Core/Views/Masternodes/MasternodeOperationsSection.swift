@@ -315,7 +315,8 @@ private struct MasternodeRotationSheet: View {
             identifier: "masternodeRotation",
             canSubmit: canSubmit,
             confirmation: MasternodeRotationText.confirmation(
-                rotatesOperator: newOperatorKey != nil, rotatesVoting: newVotingKey != nil),
+                rotatesOperator: newOperatorKey != nil, rotatesVoting: newVotingKey != nil,
+                payoutAddress: payout.trimmingCharacters(in: .whitespacesAndNewlines)),
             submit: submit
         ) {
             PayingWalletSection(masternode: masternode, walletId: $walletId)
@@ -334,7 +335,8 @@ private struct MasternodeRotationSheet: View {
                     .machineTextEntry()
                     .accessibilityIdentifier("masternodeRotation.payoutAddress")
             } footer: {
-                Text("The transaction replaces the payout address, so it always states one.")
+                Text("The transaction replaces the payout address, so it always states one. The address filled in is the last one this device knows and may be out of date: compare it with the masternode's current one before you send.")
+                    .accessibilityIdentifier("masternodeRotation.payoutNote")
             }
             if newOperatorKey != nil {
                 Section {
@@ -410,26 +412,28 @@ private struct MasternodeRotationSheet: View {
         let manager = walletManager
         let operations = MasternodeOperations.of(proTxHash)
         guard operations.canSend else { return }
-        // Before the send: once the rotation is mined the network has cleared
-        // them, and the app may have been closed by then.
-        if let operatorIndex {
-            MasternodeServiceValues.keep(of: masternode, newOperatorKeyIndex: operatorIndex)
-        }
+        let send: @MainActor () async throws -> Data
         switch masternode.keys {
         case .wallet(_, let ownerKeyIndex, _):
             guard let ownerKeyIndex else { return }
-            operations.send(.rotateKeys) {
+            send = {
                 try await manager.masternodeUpdateRegistrar(
                     walletId: walletId, proTxHash: proTxHash, ownerKeyIndex: ownerKeyIndex,
                     newOperatorKeyIndex: operatorIndex, newVotingKeyIndex: votingIndex, payoutAddress: payout)
             }
         case .typed:
             let key = ownerKey.trimmingCharacters(in: .whitespacesAndNewlines)
-            operations.send(.rotateKeys) {
+            send = {
                 try await manager.trackedMasternodeUpdateRegistrar(
                     walletId: walletId, proTxHash: proTxHash, ownerKey: key,
                     newOperatorKeyIndex: operatorIndex, newVotingKeyIndex: votingIndex, payoutAddress: payout)
             }
+        }
+        let masternode = masternode
+        operations.send(.rotateKeys) {
+            guard let operatorIndex else { return try await send() }
+            return try await MasternodeServiceValues.rotating(
+                masternode, to: .init(walletId: walletId, index: operatorIndex), send: send)
         }
     }
 }
@@ -439,10 +443,11 @@ enum MasternodeRotationText {
     static let operatorWarning =
         "Rotating the operator key bans the masternode at once. It earns nothing until you configure the node with the new key and send Reactivate After Rotation."
 
-    static func confirmation(rotatesOperator: Bool, rotatesVoting: Bool) -> String {
+    static func confirmation(rotatesOperator: Bool, rotatesVoting: Bool, payoutAddress: String) -> String {
         var parts: [String] = []
         if rotatesOperator { parts.append(operatorWarning) }
         if rotatesVoting { parts.append("The current voting key can no longer vote for this masternode.") }
+        parts.append("The masternode's rewards will be paid to \(payoutAddress).")
         parts.append("The wallet pays the network fee.")
         return parts.joined(separator: " ")
     }
@@ -500,7 +505,7 @@ private struct MasternodeReactivationSheet: View {
                     .keyboardType(.numberPad)
                     .accessibilityIdentifier("masternodeReactivation.operatorKeyIndex")
             } footer: {
-                Text("The wallet key the rotation moved the operator to.")
+                Text("The key of the paying wallet that the rotation moved the operator to.")
             }
             Section {
                 TextField("Service address (ip:port)", text: $service)
@@ -532,7 +537,12 @@ private struct MasternodeReactivationSheet: View {
         httpPort = (kept?.platformHTTPPort ?? masternode.platformHTTPPort).map(String.init) ?? ""
         var held: UInt32?
         if case .wallet(_, _, let index) = masternode.keys { held = index }
-        operatorKeyIndex = (kept?.operatorKeyIndex ?? held).map(String.init) ?? ""
+        operatorKeyIndex = (kept?.reactivationKey?.index ?? held).map(String.init) ?? ""
+        // The index is of that wallet's keys, so that wallet has to sign.
+        if masternode.ownWalletId == nil, let keyWallet = kept?.reactivationKey?.walletId,
+           walletManager.wallet(for: keyWallet) != nil {
+            walletId = keyWallet
+        }
     }
 
     private func submit() {

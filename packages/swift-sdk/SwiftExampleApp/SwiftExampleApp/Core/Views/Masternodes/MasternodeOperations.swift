@@ -39,7 +39,9 @@ struct OperatedMasternode: Equatable {
 }
 
 extension OperatedMasternode {
-    init(_ masternode: PersistentMasternode, httpPort: UInt16?) {
+    /// - Parameter ownerKeyIndex: the owner key's index as Rust resolved it
+    ///   (`masternodeWithdrawalKeys`), `nil` when this wallet does not hold it.
+    init(_ masternode: PersistentMasternode, httpPort: UInt16?, ownerKeyIndex: UInt32?) {
         self.init(
             proTxHash: masternode.proTxHash,
             isEvonode: masternode.isEvonode,
@@ -49,7 +51,7 @@ extension OperatedMasternode {
             platformHTTPPort: httpPort,
             keys: .wallet(
                 walletId: masternode.walletId,
-                ownerKeyIndex: masternode.ownerInWallet ? masternode.ownerKeyIndex : nil,
+                ownerKeyIndex: ownerKeyIndex,
                 operatorKeyIndex: masternode.operatorInWallet ? masternode.operatorKeyIndex : nil))
     }
 
@@ -69,21 +71,23 @@ extension OperatedMasternode {
 /// rotation clears these on the network, and the transaction that reactivates
 /// the masternode has to state them again, so they are kept on this device.
 struct MasternodeServiceValues: Codable, Equatable {
+    /// A wallet's operator key.
+    struct OperatorKey: Codable, Equatable {
+        let walletId: Data
+        let index: UInt32
+    }
+
     var serviceAddress: String?
     var platformNodeId: Data?
     var platformHTTPPort: UInt16?
-    /// The wallet key the rotation moved the operator to.
-    var operatorKeyIndex: UInt32?
+    /// The key the last rotation that was sent moved the operator to.
+    var operatorKey: OperatorKey?
+    /// The key of a rotation that has not returned. It is left behind only
+    /// when the app was closed meanwhile.
+    var attemptedOperatorKey: OperatorKey?
 
-    /// These values, with `earlier` ones where the network shows none: a
-    /// second rotation before a reactivation reads cleared values.
-    func filled(from earlier: MasternodeServiceValues?) -> MasternodeServiceValues {
-        MasternodeServiceValues(
-            serviceAddress: serviceAddress ?? earlier?.serviceAddress,
-            platformNodeId: platformNodeId ?? earlier?.platformNodeId,
-            platformHTTPPort: platformHTTPPort ?? earlier?.platformHTTPPort,
-            operatorKeyIndex: operatorKeyIndex ?? earlier?.operatorKeyIndex)
-    }
+    /// The key to reactivate with, as far as this device knows.
+    var reactivationKey: OperatorKey? { operatorKey ?? attemptedOperatorKey }
 
     private static func key(_ proTxHash: Data) -> String {
         "masternodeServiceValues.\(proTxHash.toHexString())"
@@ -93,18 +97,41 @@ struct MasternodeServiceValues: Codable, Equatable {
         defaults.data(forKey: key(proTxHash)).flatMap { try? JSONDecoder().decode(Self.self, from: $0) }
     }
 
-    /// Keep what `masternode` serves with now, before its operator key moves
-    /// to `newOperatorKeyIndex`.
-    static func keep(
-        of masternode: OperatedMasternode, newOperatorKeyIndex: UInt32, in defaults: UserDefaults = .standard
-    ) {
-        let values = MasternodeServiceValues(
-            serviceAddress: masternode.serviceAddress,
-            platformNodeId: masternode.platformNodeId,
-            platformHTTPPort: masternode.platformHTTPPort,
-            operatorKeyIndex: newOperatorKeyIndex
-        ).filled(from: stored(for: masternode.proTxHash, in: defaults))
-        defaults.set(try? JSONEncoder().encode(values), forKey: key(masternode.proTxHash))
+    private func store(for proTxHash: Data, in defaults: UserDefaults) {
+        defaults.set(try? JSONEncoder().encode(self), forKey: Self.key(proTxHash))
+    }
+
+    /// Rotate the operator of `masternode` to `newKey` with `send`.
+    ///
+    /// What the masternode serves with now is kept before the send: once the
+    /// rotation is mined the network has cleared it, and the app may have been
+    /// closed by then. A value the network shows none of keeps its earlier
+    /// one, for a second rotation before a reactivation. `newKey` becomes the
+    /// operator key only when the rotation was or may have been sent: a
+    /// refused one leaves the earlier key in place.
+    @MainActor
+    static func rotating(
+        _ masternode: OperatedMasternode, to newKey: OperatorKey, in defaults: UserDefaults = .standard,
+        send: @MainActor () async throws -> Data
+    ) async throws -> Data {
+        let proTxHash = masternode.proTxHash
+        var values = stored(for: proTxHash, in: defaults) ?? MasternodeServiceValues()
+        values.serviceAddress = masternode.serviceAddress ?? values.serviceAddress
+        values.platformNodeId = masternode.platformNodeId ?? values.platformNodeId
+        values.platformHTTPPort = masternode.platformHTTPPort ?? values.platformHTTPPort
+        values.attemptedOperatorKey = newKey
+        values.store(for: proTxHash, in: defaults)
+
+        values.attemptedOperatorKey = nil
+        defer { values.store(for: proTxHash, in: defaults) }
+        do {
+            let txid = try await send()
+            values.operatorKey = newKey
+            return txid
+        } catch {
+            if PaymentFailure.holdsSubmission(after: error) { values.operatorKey = newKey }
+            throw error
+        }
     }
 }
 
