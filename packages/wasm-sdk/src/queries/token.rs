@@ -652,7 +652,7 @@ impl WasmSdk {
 
         let data = supply_result
             .map(|supply| JsValue::from(TokenTotalSupplyWasm::new(supply.token_supply as u64)))
-            .unwrap_or(JsValue::NULL);
+            .unwrap_or(JsValue::UNDEFINED);
 
         Ok(ProofMetadataResponseWasm::from_sdk_parts(
             data, metadata, proof,

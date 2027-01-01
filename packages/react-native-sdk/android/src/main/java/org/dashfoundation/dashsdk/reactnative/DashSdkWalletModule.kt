@@ -9,7 +9,10 @@ import org.dashfoundation.dashsdk.faucet.TestnetFaucet
 import org.dashfoundation.dashsdk.keywallet.AccountExtendedPublicKey
 import org.dashfoundation.dashsdk.keywallet.Address
 import org.dashfoundation.dashsdk.keywallet.Mnemonic
+import org.dashfoundation.dashsdk.wallet.abandonPendingOperation
 import org.dashfoundation.dashsdk.wallet.deriveIdentityAuthKeyAtSlot
+import org.dashfoundation.dashsdk.wallet.pendingOperationStoreStatus
+import org.dashfoundation.dashsdk.wallet.pendingOperations
 import org.dashfoundation.dashsdk.wallet.providerKeyAtIndex
 
 /**
@@ -252,6 +255,34 @@ class DashSdkWalletModule(reactContext: ReactApplicationContext) : NativeDashSdk
     override fun requestTestnetFaucet(address: String?, promise: Promise) = calls.run(promise) {
         val text = Marshal.present(address, "address")
         map(WalletResults.faucetOutcome(TestnetFaucet().requestCoreDash(text)))
+    }
+
+    // ── Pending operations ─────────────────────────────────────────────
+
+    /** `PlatformWalletManager.pendingOperations(walletId)`. */
+    override fun pendingOperations(managerId: String?, walletId: String?, promise: Promise) = calls.run(promise) {
+        val id = walletIdBytes(walletId)
+        array(manager(managerId).pendingOperations(id).map(WalletResults::pendingOperation))
+    }
+
+    /** `PlatformWalletManager.pendingOperationStoreStatus()`. */
+    override fun pendingOperationStoreStatus(managerId: String?, promise: Promise) = calls.run(promise) {
+        WalletResults.pendingOperationStoreStatus(manager(managerId).pendingOperationStoreStatus())
+    }
+
+    /** `PlatformWalletManager.abandonPendingOperation(walletId, operationId, acknowledgingPossibleExecution)`. */
+    override fun abandonPendingOperation(
+        managerId: String?,
+        walletId: String?,
+        args: ReadableMap?,
+        promise: Promise,
+    ) = calls.run(promise) {
+        val id = walletIdBytes(walletId)
+        val given = WalletArgs.abandonPendingOperation(args)
+        manager(managerId).abandonPendingOperation(
+            id, given.operationId, acknowledgingPossibleExecution = given.acknowledged,
+        )
+        null
     }
 
     // ── Key health ─────────────────────────────────────────────────────

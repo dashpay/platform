@@ -2294,9 +2294,9 @@
         {
           "host": "shared",
           "kind": "unit",
-          "file": "packages/rs-platform-wallet-ffi/src/persistence.rs",
-          "id": "a_child_sharing_its_parents_second_is_replayed_after_it",
-          "command": "cargo test -p platform-wallet-ffi --lib a_child_sharing_its_parents_second_is_replayed_after_it",
+          "file": "packages/rs-platform-wallet/src/changeset/client_wallet_start_state.rs",
+          "id": "should_order_a_reversed_chain_parents_first",
+          "command": "cargo test -p platform-wallet --lib should_order_a_reversed_chain_parents_first",
           "covers_restart": false
         },
         {
@@ -5878,7 +5878,7 @@
       "hosts": {
         "swift": {
           "sdk": "supported",
-          "example_app": "not-applicable",
+          "example_app": "supported",
           "restart": "not_applicable",
           "reason": null
         },
@@ -5890,6 +5890,13 @@
         }
       },
       "verification": [
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "ID-46",
+          "covers_restart": false
+        },
         {
           "host": "shared",
           "kind": "unit",
@@ -7463,7 +7470,7 @@
           "sdk": "supported",
           "example_app": "partial",
           "restart": "required",
-          "reason": "PlatformWalletManager.shieldedShieldFromIdentity, shieldedIdentityDebitRecoveryRecords and abandonShieldedIdentityDebit bridge the FFI through JNI (FfiSmokeTest and ShieldedIdentityFlowsFfiTest bind them); code 58 maps to IdentityBalanceUnavailable. KotlinExampleApp's Send flow offers Send From > Identity for the wallet's own shielded address, runs the shield on an application-scoped coordinator so a rotation or tab switch can neither drop its outcome nor start a second one, reports a returned shield as submitted and one that may have gone through as not confirmed, and Shielded Activity lists In-Progress Identity Shields, read from Rust on open, on resume and after each shielded sync of the wallet, with Check Now and Stop Retrying after the warning (TEST_PLAN SH-21, SH-23; ShieldedIdentityFlowsTest). Unlike Swift the Send button does not compare amount plus fee with the identity's local balance; the wallet refuses a shortfall against the proved balance before saving anything. Partial because no emulator, network or process-death run is recorded; the records live only in Rust's store, whose reopen is covered by the shared test."
+          "reason": "PlatformWalletManager.shieldedShieldFromIdentity, shieldedIdentityDebitRecoveryRecords and abandonShieldedIdentityDebit bridge the FFI through JNI (FfiSmokeTest and ShieldedIdentityFlowsFfiTest bind them); code 58 maps to IdentityBalanceUnavailable. KotlinExampleApp's Send flow offers Send From > Identity for the wallet's own shielded address, runs the shield on an application-scoped coordinator so a rotation or tab switch can neither drop its outcome nor start a second one, reports a returned shield as submitted and one that may have gone through as not confirmed, and the shield is a pending operation (wallet.pending_operations) listed under Pending Operations until its outcome is proved. Shielded Activity still lists the records an older build left as In-Progress Identity Shields, read from Rust on open, on resume and after each shielded sync of the wallet, with Check Now and Stop Retrying after the warning (TEST_PLAN SH-21, SH-23; ShieldedIdentityFlowsTest). Unlike Swift the Send button does not compare amount plus fee with the identity's local balance; the wallet refuses a shortfall against the proved balance before saving anything. Partial because no emulator, network or process-death run is recorded; the records live only in Rust's store, whose reopen is covered by the shared test."
         }
       },
       "verification": [
@@ -10856,7 +10863,7 @@
           "sdk": "partial",
           "example_app": "partial",
           "restart": "not_applicable",
-          "reason": "SDK.emergencySwitches, emergencySwitchFlips and castEmergencySwitchVote (SDK+EmergencySwitches.swift) decode the FFI's JSON one to one and name a switch by the camelCase name Rust gives it. SDK.emergencySwitches returns an EmergencySwitchSnapshot: the height, time and protocol version of the block that answered, and the switches of that version (rs-sdk Sdk::emergency_switch_snapshot), each paused or off as rs-dpp's EmergencySwitchStatus::effect_at decides at that block's time. The decoding tests pass; no test reads the switches from a network or casts a vote. SwiftExampleApp's Emergency Switches screen (EmergencySwitchesView.swift, from Platform Queries, Voting & Contested Resources) lists every switch the SDK returns with its state, the share of evonodes that flipped it, the pause tiers spent and when the last pause ended, and names the block the list describes, also while a refresh runs; its wording is unit-tested (EmergencySwitchPresentationTests, TEST_PLAN VOTE-13) and it has not been run against a network at protocol version 16. The app neither lists a switch's flips nor casts a vote. The reads keep nothing and a vote is one broadcast, so there is nothing to resume after a restart."
+          "reason": "SDK.emergencySwitches, emergencySwitchFlips and castEmergencySwitchVote (SDK+EmergencySwitches.swift) decode the FFI's JSON one to one and name a switch by the camelCase name Rust gives it. SDK.emergencySwitches returns an EmergencySwitchSnapshot: the height, time and protocol version of the block that answered, and the switches of that version (rs-sdk Sdk::emergency_switch_snapshot), each paused or off as rs-dpp's EmergencySwitchStatus::effect_at decides at that block's time. The decoding tests pass; no test reads the switches from a network or casts a vote. SwiftExampleApp's Emergency Switches screen (EmergencySwitchesView.swift, from Platform Queries, Voting & Contested Resources) lists every switch the SDK returns with its state, the share of evonodes that flipped it, the pause tiers spent and when the last pause ended, and names the block the list describes, also while a refresh runs; its wording is unit-tested (EmergencySwitchPresentationTests, TEST_PLAN VOTE-13) and it has not been run against a network at protocol version 16. A row opens the switch's flips and an evonode's vote on it (EmergencySwitchVoteView, TEST_PLAN VOTE-27); no vote has been cast from it yet. The reads keep nothing and a vote is one broadcast, so there is nothing to resume after a restart."
         },
         "kotlin": {
           "sdk": "partial",
@@ -10866,6 +10873,13 @@
         }
       },
       "verification": [
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "VOTE-27",
+          "covers_restart": false
+        },
         {
           "host": "shared",
           "kind": "unit",
@@ -11536,7 +11550,7 @@
       "hosts": {
         "swift": {
           "sdk": "supported",
-          "example_app": "not-applicable",
+          "example_app": "supported",
           "restart": "not_applicable",
           "reason": null
         },
@@ -11548,6 +11562,13 @@
         }
       },
       "verification": [
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "ID-44",
+          "covers_restart": false
+        },
         {
           "host": "swift",
           "kind": "unit",
@@ -11621,7 +11642,7 @@
           "sdk": "supported",
           "example_app": "partial",
           "restart": "required",
-          "reason": "PlatformWalletManager hands Rust a Room row store (PendingOperationRowStore over PendingOperationEntity and PendingOperationGateEntity, per network, through NativePendingOperationStoreBridge and PendingOperationStoreCallbacksFFI); a saved row survives a killed process and an app crash, a sync of the write-ahead log is requested after each save, and power loss was not measured; pendingOperations(walletId), pendingOperationStoreStatus(), abandonPendingOperation and lastResolvedPendingOperation bridge the list, the store status, giving up and the resolved event through rs-unified-sdk-jni, and codes 101 to 104 are typed in DashSdkError. An identity credit transfer is recorded and listed as Unknown(16), one to Platform addresses as Unknown(17), a Platform address transfer as Unknown(19) and a Platform address withdrawal to Core as Unknown(20): they have no case or label of their own yet, and the recipient of the transfer to an identity (counterparty_id) is not in the row the JNI bridge encodes. KotlinExampleApp shows PendingOperationsScreen from WalletDetailScreen; the restart was run on an emulator on testnet with a kill at each of the six stages. It has no banner for an operation a relaunch settled (the Swift pendingOperations.resolved.banner). The resume itself is tested in Rust from the rows, and the Room store passes Rust's check of a host store (platform_wallet_pending_operation_store_check)."
+          "reason": "PlatformWalletManager hands Rust a Room row store (PendingOperationRowStore over PendingOperationEntity and PendingOperationGateEntity, per network, through NativePendingOperationStoreBridge and PendingOperationStoreCallbacksFFI); a saved row survives a killed process and an app crash, a sync of the write-ahead log is requested after each save, and power loss was not measured; pendingOperations(walletId), pendingOperationStoreStatus(), abandonPendingOperation and lastResolvedPendingOperation bridge the list, the store status, giving up and the resolved event through rs-unified-sdk-jni, and codes 101 to 104 are typed in DashSdkError. The kinds with a case and a label of their own are those of Swift, with the identities the row holds, the recipient of a credit transfer included (PendingOperationDecodingTest, PendingOperationTextTest). KotlinExampleApp shows PendingOperationsScreen from WalletDetailScreen; the restart was run on an emulator on testnet with a kill at each of the six stages. It has no banner for an operation a relaunch settled (the Swift pendingOperations.resolved.banner). The resume itself is tested in Rust from the rows, and the Room store passes Rust's check of a host store (platform_wallet_pending_operation_store_check)."
         }
       },
       "verification": [
