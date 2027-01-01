@@ -79,7 +79,7 @@ pub unsafe extern "C" fn platform_wallet_manager_identity_withdrawal_amounts(
     check_ptr!(out);
     *out = IdentityWithdrawalAmountsFFI::default();
     let option = PLATFORM_WALLET_MANAGER_STORAGE.with_item(manager_handle, |manager| {
-        manager.identity_withdrawal_amounts(balance_credits)
+        manager.identity_withdrawal_amounts(balance_credits, 0)
     });
     let Some(amounts) = option else {
         return invalid_manager_handle();

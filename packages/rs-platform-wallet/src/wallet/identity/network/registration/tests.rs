@@ -331,7 +331,7 @@ async fn should_refuse_a_top_up_below_the_minimum_on_both_routes() {
     let (wallet_manager, wallet_id, _generation, signer) =
         funded_wallet_manager(StandardAccountType::BIP44Account).await;
     let wallet = platform_wallet_in(wallet_manager, wallet_id).await;
-    let below = min_top_up_duffs().unwrap() - 1;
+    let below = min_top_up_duffs(0).unwrap() - 1;
     let funding = || AssetLockFunding::FromWalletBalance {
         amount_duffs: below,
         account_index: 0,
@@ -362,14 +362,14 @@ fn should_hold_every_new_top_up_funding_to_the_minimum() {
     use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingAccount;
     use key_wallet::ChildIndex;
 
-    let min = min_top_up_duffs().unwrap();
+    let min = min_top_up_duffs(0).unwrap();
     let drain = |minimum_lock_duffs| AssetLockFunding::DrainAccountBalance {
         account: AssetLockFundingAccount::Bip44 {
             account_index: ChildIndex::ZERO,
         },
         minimum_lock_duffs,
     };
-    let floor_of = |funding| match apply_top_up_minimum(funding) {
+    let floor_of = |funding| match apply_top_up_minimum(funding, None) {
         Ok(AssetLockFunding::DrainAccountBalance {
             minimum_lock_duffs, ..
         }) => minimum_lock_duffs,
@@ -385,10 +385,43 @@ fn should_hold_every_new_top_up_funding_to_the_minimum() {
                 account_index: 0,
                 max_fee_duffs: None,
             },
+            None,
         ),
         Ok(AssetLockFunding::FromWalletBalance { amount_duffs, .. })
             if amount_duffs == min
     ));
+}
+
+/// A chosen fee increase raises the minimum a new top-up lock is held to. An
+/// existing lock keeps its amount.
+#[test]
+fn should_hold_a_new_top_up_lock_to_the_minimum_its_fee_increase_raises() {
+    let settings = Some(PutSettings {
+        user_fee_increase: Some(100),
+        ..Default::default()
+    });
+    let from_wallet = |amount_duffs| AssetLockFunding::FromWalletBalance {
+        amount_duffs,
+        account_index: 0,
+        max_fee_duffs: None,
+    };
+    let raised = min_top_up_duffs(100).unwrap();
+    assert!(raised > min_top_up_duffs(0).unwrap());
+
+    assert_matches!(
+        apply_top_up_minimum(from_wallet(raised - 1), settings),
+        Err(PlatformWalletError::InvalidParameter(message))
+            if message.contains(&raised.to_string()));
+    assert!(apply_top_up_minimum(from_wallet(raised), settings).is_ok());
+    assert!(apply_top_up_minimum(from_wallet(raised - 1), None).is_ok());
+    assert!(apply_top_up_minimum(
+        AssetLockFunding::FromExistingAssetLock {
+            out_point: OutPoint::null(),
+            consume_invitation_voucher: false,
+        },
+        settings,
+    )
+    .is_ok());
 }
 
 /// A top-up's proved balance lands on the identity when this wallet holds
@@ -1011,8 +1044,11 @@ fn should_hold_a_lock_to_the_minimum_its_fee_increase_raises() {
         .div_ceil(CREDITS_PER_DUFF)
     };
     let default_minimum = minimum_at(0);
-    let raised_minimum = minimum_at(INCREASE);
-    assert!(raised_minimum > default_minimum);
+    // The estimate is the processing floor at such an increase, and a new lock also has room for
+    // the 14 percent the retries may add to it.
+    let resumed_minimum = minimum_at(INCREASE);
+    let raised_minimum = minimum_at(INCREASE + 14);
+    assert!(raised_minimum > resumed_minimum && resumed_minimum > default_minimum);
 
     let refused = refuse_funding_below_the_keys_minimum(
         AssetLockFunding::FromWalletBalance {
@@ -1058,7 +1094,7 @@ fn should_hold_a_lock_to_the_minimum_its_fee_increase_raises() {
             if raised == raised_minimum);
 
     let refused = refuse_a_lock_below_the_keys_minimum(
-        raised_minimum - 1,
+        resumed_minimum - 1,
         &public_keys,
         latest.protocol_version,
         INCREASE,
@@ -1067,14 +1103,41 @@ fn should_hold_a_lock_to_the_minimum_its_fee_increase_raises() {
     assert_matches!(
             refused.dispatched_source(),
             PlatformWalletError::IdentityFundingBelowMinimum { minimum_duffs, .. }
-                if *minimum_duffs == raised_minimum);
+                if *minimum_duffs == resumed_minimum);
     assert!(refuse_a_lock_below_the_keys_minimum(
-        raised_minimum,
+        resumed_minimum,
         &public_keys,
         latest.protocol_version,
         INCREASE,
     )
     .is_ok());
+}
+
+/// The processing floor of a create with secp256k1 keys is above its fee, so a lock of the
+/// smallest size has to leave room for what a ChainLock retry adds to the floor.
+#[test]
+fn should_leave_room_for_the_retries_in_a_new_lock_for_classical_keys() {
+    let keys = crate::classical_new_identity_keys(&[0x5A; 64], Network::Testnet, 0, 4).unwrap();
+    let keys: Vec<IdentityPublicKey> = keys.into_iter().map(|key| key.key).collect();
+    for (version, new_lock) in [(15, 228_000), (16, 259_920)] {
+        let from_wallet = |amount_duffs| AssetLockFunding::FromWalletBalance {
+            amount_duffs,
+            account_index: 0,
+            max_fee_duffs: None,
+        };
+        let refused =
+            refuse_funding_below_the_keys_minimum(from_wallet(new_lock - 1), &keys, version, 0)
+                .unwrap_err();
+        assert_matches!(
+            refused.dispatched_source(),
+            PlatformWalletError::IdentityFundingBelowMinimum { minimum_duffs, .. }
+                if *minimum_duffs == new_lock);
+        assert!(
+            refuse_funding_below_the_keys_minimum(from_wallet(new_lock), &keys, version, 0).is_ok()
+        );
+        // A lock that exists can still succeed without a retry.
+        assert!(refuse_a_lock_below_the_keys_minimum(228_000, &keys, version, 0).is_ok());
+    }
 }
 
 #[test]

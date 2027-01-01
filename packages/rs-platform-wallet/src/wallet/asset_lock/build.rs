@@ -163,7 +163,8 @@ pub enum AssetLockBuildAmount {
 /// reserved or broadcast: Core accepts a smaller lock, but Platform refuses to
 /// top up from it, stranding its funds. An exact amount below the minimum is
 /// refused, with or without a fee ceiling; a drain gets it as its floor, which the build enforces on the
-/// built lock's value. Other funding types pass through unchanged.
+/// built lock's value. Other funding types pass through unchanged. The builder is not told the fee
+/// increase of the top-up; the top-up itself asks for the larger minimum of a chosen one first.
 fn hold_top_up_to_minimum(
     funding_type: AssetLockFundingType,
     amount: AssetLockBuildAmount,
@@ -174,7 +175,7 @@ fn hold_top_up_to_minimum(
     ) {
         return Ok(amount);
     }
-    let min_duffs = min_top_up_duffs()?;
+    let min_duffs = min_top_up_duffs(0)?;
     match amount {
         AssetLockBuildAmount::Exact(duffs)
         | AssetLockBuildAmount::ExactWithFeeCeiling {
@@ -2553,7 +2554,7 @@ async fn resolve_public_drain_amount(
             caller_floor.max(network_floor).max(sdk_floor)
         }
         AssetLockFundingType::IdentityTopUp | AssetLockFundingType::IdentityTopUpNotBound => {
-            caller_floor.max(min_top_up_duffs()?)
+            caller_floor.max(min_top_up_duffs(0)?)
         }
         AssetLockFundingType::IdentityRegistration | AssetLockFundingType::IdentityInvitation => {
             return Err(PlatformWalletError::InvalidParameter(

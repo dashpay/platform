@@ -352,6 +352,13 @@ minimum for a caller that has no transition yet. The checks and clients both use
 them. Through protocol version 15 only a batch raised its minimum (from protocol
 version 14), and both functions return the minimum unraised.
 
+A client that builds an asset lock has to size it for the highest increase it may
+submit with. The SDK raises the increase by 1 each time it submits again because
+Platform has not seen the ChainLock of the proof yet, at most 14 times. The
+platform wallet therefore sizes a new lock for the chosen increase plus 14
+(`highest_cl_height_retry_fee_increase` in `rs-sdk`). What the lock holds above
+the fee is credited and not lost.
+
 The base amounts:
 
 ### Identity-Based Transitions (protocol versions 1--9)

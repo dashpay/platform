@@ -14,6 +14,7 @@ use dash_sdk::platform::key_exchange::{
     key_exchange_initiator_keys, key_exchange_recipient_keys, key_exchange_recipient_public_key,
     key_exchange_signing_public_key,
 };
+use dash_sdk::platform::transition::asset_lock_submission::highest_cl_height_retry_fee_increase;
 use dash_sdk::Sdk;
 use dashcore::OutPoint;
 use dpp::data_contracts::SystemDataContract;
@@ -24,8 +25,11 @@ use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV
 use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
 use dpp::identity::{Identity, IdentityPublicKey, KeyID, KeyType, Purpose, SecurityLevel};
 use dpp::prelude::{Identifier, UserFeeIncrease};
+use dpp::state_transition::identity_create_transition::v0::IdentityCreateTransitionV0;
 use dpp::state_transition::identity_create_transition::IdentityCreateTransition;
+use dpp::state_transition::StateTransitionEstimatedFeeValidation;
 use dpp::version::PlatformVersion;
+use dpp::ProtocolError;
 use key_wallet::bip32::{ChildIndex, DerivationPath, ExtendedPrivKey};
 use key_wallet::Network;
 use zeroize::Zeroizing;
@@ -44,6 +48,7 @@ use super::key_admission::{
     identity_create_keys_refusal, network_has_key_exchanges_at, refuse_keys_the_network_refuses,
     refuse_keys_the_sdk_cannot_build, DASHPAY_KEYS_DOCUMENT_TYPE,
 };
+use super::register_from_addresses::known_network_version;
 use super::update::refuse_added_keys_the_network_refuses;
 
 /// How many keys the classical set of a new identity holds ([`classical_new_identity_keys`]).
@@ -297,7 +302,7 @@ pub struct NewIdentityKeys {
     pub network_version: u32,
     /// The credits an asset lock funding an identity create with these keys must hold, by the
     /// estimate at `network_version` (`IdentityCreateTransition::estimated_funding_for_keys`):
-    /// the processing floor or the fee, whichever is larger.
+    /// the processing floor, with room for the SDK's retries, or the fee, whichever is larger.
     pub funding_minimum_credits: Credits,
 }
 
@@ -561,16 +566,39 @@ pub fn new_identity_keys(
     })
 }
 
-/// The estimate of the credits an asset lock funding an identity create with `keys` must hold at
-/// `network_version` (`IdentityCreateTransition::estimated_funding_for_keys`), at default
-/// pricing (no user fee increase), refused as made before anything was dispatched when it cannot
-/// be worked out. The figure a screen shows; a registration checks its amount against the fee
-/// increase it submits with ([`identity_funding_minimum`]).
+/// The credits a new asset lock funding an identity create with `keys` must hold at
+/// `network_version` ([`new_lock_funding_minimum`]), at default pricing (no user fee increase).
+/// The figure a screen shows; a registration checks its amount against the fee increase it submits
+/// with.
 pub(crate) fn funding_minimum_for(
     keys: &[NewIdentityKey],
     network_version: u32,
 ) -> WalletResult<Credits> {
-    identity_funding_minimum(keys.iter().map(|key| &key.key), network_version, 0)
+    new_lock_funding_minimum(keys.iter().map(|key| &key.key), network_version, 0)
+}
+
+/// The credits a new asset lock must hold to fund an identity create with `keys`, submitted with
+/// `user_fee_increase`, at `network_version`: [`identity_funding_minimum`], and never less than the
+/// processing floor of the last ChainLock retry. Each retry raises the fee increase by a percent
+/// ([`highest_cl_height_retry_fee_increase`]), and the floor with it from protocol version 16. The
+/// margin of the estimate covers what the retries add to the fee itself.
+pub(crate) fn new_lock_funding_minimum<'a>(
+    keys: impl IntoIterator<Item = &'a IdentityPublicKey>,
+    network_version: u32,
+    user_fee_increase: UserFeeIncrease,
+) -> WalletResult<Credits> {
+    let keys: Vec<&IdentityPublicKey> = keys.into_iter().collect();
+    let floor_of_the_last_retry = IdentityCreateTransition::from(IdentityCreateTransitionV0 {
+        public_keys: keys.iter().copied().map(Into::into).collect(),
+        user_fee_increase: highest_cl_height_retry_fee_increase(user_fee_increase),
+        ..Default::default()
+    })
+    .calculate_min_required_fee_with_user_fee_increase(known_network_version(network_version)?)
+    .map_err(funding_estimate_error)?;
+    Ok(
+        identity_funding_minimum(keys, network_version, user_fee_increase)?
+            .max(floor_of_the_last_retry),
+    )
 }
 
 /// The estimate of the credits an asset lock funding an identity create with `keys`, submitted
@@ -582,20 +610,19 @@ pub(crate) fn identity_funding_minimum<'a>(
     network_version: u32,
     user_fee_increase: UserFeeIncrease,
 ) -> WalletResult<Credits> {
-    let platform_version = PlatformVersion::get(network_version).map_err(|_| {
-        PlatformWalletError::NetworkProtocolVersionUnsupported {
-            network: network_version,
-            latest_supported: PlatformVersion::latest().protocol_version,
-        }
-        .before_dispatch()
-    })?;
-    IdentityCreateTransition::estimated_funding_for_keys(keys, user_fee_increase, platform_version)
-        .map_err(|e| {
-            PlatformWalletError::InvalidIdentityData(format!(
-                "could not estimate the credits the identity's keys need: {e}"
-            ))
-            .before_dispatch()
-        })
+    IdentityCreateTransition::estimated_funding_for_keys(
+        keys,
+        user_fee_increase,
+        known_network_version(network_version)?,
+    )
+    .map_err(funding_estimate_error)
+}
+
+fn funding_estimate_error(error: ProtocolError) -> PlatformWalletError {
+    PlatformWalletError::InvalidIdentityData(format!(
+        "could not estimate the credits the identity's keys need: {error}"
+    ))
+    .before_dispatch()
 }
 
 /// [`new_identity_keys`] at the protocol version the network runs as of this call

@@ -42,7 +42,7 @@ use crate::wallet::asset_lock::unfinished::{LockReconciliation, NewLockPayment};
 use crate::wallet::asset_lock::{min_top_up_duffs, AssetLockBuiltObserver, AssetLockFunding};
 use crate::wallet::identity::network::key_admission::refuse_keys_the_network_refuses_now;
 use crate::wallet::identity::network::new_identity_keys::{
-    identity_funding_minimum, IdentityKeySeedResolver,
+    identity_funding_minimum, new_lock_funding_minimum, IdentityKeySeedResolver,
 };
 use crate::write_evidence::{split_typed_wait, WriteEvidence, WriteStep, Written};
 use crate::BlockTime;
@@ -429,28 +429,17 @@ enum ResumedLock {
     Registered(RegisteredAtSlot),
 }
 
-/// The duffs a lock funding an identity create that registers `keys`, submitted with
-/// `user_fee_increase`, must hold at the network's protocol version `network_version`: the
-/// estimate of what the create needs (`IdentityCreateTransition::estimated_funding_for_keys`),
-/// rounded up to whole duffs.
-fn keys_minimum_duffs<'a>(
-    keys: impl IntoIterator<Item = &'a IdentityPublicKey>,
-    network_version: u32,
-    user_fee_increase: UserFeeIncrease,
-) -> WalletResult<u64> {
-    Ok(
-        identity_funding_minimum(keys, network_version, user_fee_increase)?
-            .div_ceil(CREDITS_PER_DUFF),
-    )
-}
-
+/// Holds a new lock funding an identity create that registers `keys`, submitted with
+/// `user_fee_increase`, to what it must hold at the network's protocol version `network_version`
+/// ([`new_lock_funding_minimum`]), rounded up to whole duffs.
 fn refuse_funding_below_the_keys_minimum<'a>(
     funding: AssetLockFunding,
     keys: impl IntoIterator<Item = &'a IdentityPublicKey>,
     network_version: u32,
     user_fee_increase: UserFeeIncrease,
 ) -> WalletResult<AssetLockFunding> {
-    let minimum_duffs = keys_minimum_duffs(keys, network_version, user_fee_increase)?;
+    let minimum_duffs = new_lock_funding_minimum(keys, network_version, user_fee_increase)?
+        .div_ceil(CREDITS_PER_DUFF);
     let raised = |floor: Option<u64>| Some(floor.unwrap_or(0).max(minimum_duffs));
     match funding {
         AssetLockFunding::FromWalletBalance { amount_duffs, .. }
@@ -484,13 +473,17 @@ fn refuse_funding_below_the_keys_minimum<'a>(
     }
 }
 
+/// Refuses a lock a resume would send that cannot pay for the first submission of the create
+/// ([`identity_funding_minimum`]). Its amount is fixed, so unlike a new one it is not asked for the
+/// room a ChainLock retry may need: it can still succeed without a retry.
 fn refuse_a_lock_below_the_keys_minimum<'a>(
     amount_duffs: u64,
     keys: impl IntoIterator<Item = &'a IdentityPublicKey>,
     network_version: u32,
     user_fee_increase: UserFeeIncrease,
 ) -> WalletResult<()> {
-    let minimum_duffs = keys_minimum_duffs(keys, network_version, user_fee_increase)?;
+    let minimum_duffs = identity_funding_minimum(keys, network_version, user_fee_increase)?
+        .div_ceil(CREDITS_PER_DUFF);
     if amount_duffs < minimum_duffs {
         return Err(PlatformWalletError::IdentityFundingBelowMinimum {
             funding_duffs: amount_duffs,
@@ -555,7 +548,7 @@ impl IdentityWallet {
     where
         AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
     {
-        let funding = apply_top_up_minimum(funding)?;
+        let funding = apply_top_up_minimum(funding, settings)?;
         let looked_up = {
             self.core
                 .ledger()
@@ -670,7 +663,7 @@ impl IdentityWallet {
     where
         AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
     {
-        let funding = apply_top_up_minimum(funding)?;
+        let funding = apply_top_up_minimum(funding, settings)?;
         // A failed lookup is classed by `pre_submit_top_up_error`.
         let identity = match self.fetch_identity_to_pay(identity_id).await {
             Ok(identity) => identity,
@@ -1124,15 +1117,22 @@ impl IdentityWallet {
     }
 }
 
-/// Hold a new top-up lock to [`min_top_up_duffs`] before anything is looked
-/// up, built or broadcast. An amount below it is refused; an account drain
+/// Hold a new top-up lock to [`min_top_up_duffs`] at the fee increase of
+/// `settings`, before anything is looked up, built or broadcast. An amount
+/// below it is refused; an account drain
 /// (`DrainAccountBalance`) gets it as its floor, which the builder enforces on
 /// the built lock before tracking or broadcasting it. A pooled wallet drain
 /// (`DrainWalletBalance`) gets the floor too, but the funding resolver refuses
 /// that form for every funding type but shielded funding, so a top-up never
 /// builds one. An existing lock's amount is already fixed.
-fn apply_top_up_minimum(funding: AssetLockFunding) -> WalletResult<AssetLockFunding> {
-    let min_duffs = min_top_up_duffs()?;
+fn apply_top_up_minimum(
+    funding: AssetLockFunding,
+    settings: Option<PutSettings>,
+) -> WalletResult<AssetLockFunding> {
+    let user_fee_increase = settings
+        .and_then(|settings| settings.user_fee_increase)
+        .unwrap_or_default();
+    let min_duffs = min_top_up_duffs(user_fee_increase)?;
     let floor = |minimum: Option<u64>| Some(minimum.unwrap_or(0).max(min_duffs));
     match funding {
         AssetLockFunding::FromWalletBalance { amount_duffs, .. } if amount_duffs < min_duffs => {

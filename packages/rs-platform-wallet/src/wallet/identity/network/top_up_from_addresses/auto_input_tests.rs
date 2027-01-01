@@ -111,6 +111,12 @@ fn should_keep_the_reserve_the_caller_names_and_no_less_than_the_version_require
         top_up_fee_for_inputs(one + 1, 0, platform_version)(1),
         one + 1
     );
+    // Before protocol version 16 no fee increase raises the version's rule.
+    let before = PlatformVersion::get(15).expect("version 15");
+    assert_eq!(
+        top_up_fee_for_inputs(0, 100, before)(1),
+        top_up_fee_for_inputs(0, 0, before)(1)
+    );
 
     let max_inputs = usize::from(platform_version.dpp.state_transitions.max_address_inputs);
     assert_eq!(floor(max_inputs + 1), floor(max_inputs));
