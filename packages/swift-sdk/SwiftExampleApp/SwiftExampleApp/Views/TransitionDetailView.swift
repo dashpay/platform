@@ -706,17 +706,11 @@ struct TransitionDetailView: View {
     ]
   }
 
-  /// Minimum Core-side funding for a managed top-up, in duffs. Mirrors the
-  /// Rust `MIN_TOP_UP_DUFFS` guard so the UI blocks a sub-floor amount
-  /// *before* any asset lock is broadcast — a lock below Platform's minimum
-  /// required fee (active v1 calc: 500-duff base cost + 50_000-duff asset-lock
-  /// floor = 50_500 duffs) is accepted by Core but rejected by Platform,
-  /// stranding the funds in a lock that can't complete the top-up.
-  private static let minTopUpDuffs: UInt64 = 50_500
-
   /// Top up the selected identity by building a new Core asset lock from
   /// the owning wallet's balance (managed path — the credit-output key
   /// stays behind the Keychain resolver and never crosses FFI as bytes).
+  /// The wallet refuses an amount below its top-up minimum, and names the
+  /// minimum, before any asset lock is built.
   /// Mirrors `executeIdentityUpdate`'s wallet resolution and
   /// `executeIdentityCreditTransfer`'s local balance update.
   @MainActor
@@ -734,11 +728,6 @@ struct TransitionDetailView: View {
     guard let amountString = formInputs["amount"],
           let amountDuffs = UInt64(amountString.trimmingCharacters(in: .whitespaces)) else {
       throw SDKError.invalidParameter("Invalid amount (duffs)")
-    }
-    guard amountDuffs >= Self.minTopUpDuffs else {
-      throw SDKError.invalidParameter(
-        "Amount must be at least \(Self.minTopUpDuffs) duffs; a smaller top-up would be rejected by Platform and strand the funds"
-      )
     }
     let accountIndex = UInt32(
       formInputs["accountIndex"]?.trimmingCharacters(in: .whitespaces) ?? "0"
