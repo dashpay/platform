@@ -82,6 +82,20 @@ final class IdentityAndVotingScreensTests: XCTestCase {
         XCTAssertEqual((object["$createdAt"] as? NSNumber)?.uint64Value, 1_700_000_000_123)
     }
 
+    func testShouldHoldADeleteThatMayHaveBeenSentUntilItIsReleased() {
+        let holds = DocumentDeleteHolds()
+        XCTAssertFalse(holds.hold("a", after: PlatformWalletError.invalidParameter(
+            "x", payment: .init(delivery: .notSent, isRetryable: false))))
+        XCTAssertNil(holds.failures["a"])
+
+        XCTAssertTrue(holds.hold("a", after: PlatformWalletError.transactionBroadcastUnconfirmed(
+            "no answer", payment: .maybeSent)))
+        XCTAssertNotNil(holds.failures["a"])
+        XCTAssertNil(holds.failures["b"])
+        holds.release("a")
+        XCTAssertNil(holds.failures["a"])
+    }
+
     func testShouldTakeOnlyAnObjectAsValues() {
         XCTAssertTrue(DeleteDocumentByValues.isObject("{}"))
         XCTAssertFalse(DeleteDocumentByValues.isObject("[1]"))

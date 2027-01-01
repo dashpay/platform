@@ -737,12 +737,14 @@ struct DeleteDocumentView: View {
     @State private var actionError: DocumentActionErrorBox?
     /// What the delete of an index-only document is sent with.
     @State private var valuesText = ""
-    /// A delete that may have been sent: none is offered again here.
-    @State private var unconfirmed: String?
+    @ObservedObject private var holds = DocumentDeleteHolds.shared
 
     /// Platform keeps no row for a document of such a type, so its delete
     /// carries the document's values and not only its id.
     private var deletesByValues: Bool { document.documentTypeRow?.indexOnly == true }
+
+    /// An earlier delete of this document that may have been sent.
+    private var held: PaymentFailure? { holds.failures[document.documentId] }
 
     var body: some View {
         NavigationStack {
@@ -777,11 +779,12 @@ struct DeleteDocumentView: View {
                         }
                     }
                     Section {
-                        if let unconfirmed {
-                            Text(unconfirmed)
+                        if let held {
+                            Text("The delete may have gone through. Search for the document before you delete it again. \(held.detail)")
                                 .font(.caption)
                                 .foregroundColor(.orange)
                                 .accessibilityIdentifier("documentDeleteByValues.result")
+                            ReleasePaymentHoldButton(failure: held) { holds.release(document.documentId) }
                         }
                         Button(role: .destructive) {
                             submit()
@@ -800,7 +803,7 @@ struct DeleteDocumentView: View {
                         .accessibilityIdentifier(
                             deletesByValues ? "documentDeleteByValues.submit" : "documentDelete.submitButton")
                         .disabled(
-                            isSubmitting || unconfirmed != nil
+                            isSubmitting || held != nil
                                 || (deletesByValues && !DeleteDocumentByValues.isObject(valuesText)))
                     }
                 }
@@ -852,6 +855,7 @@ struct DeleteDocumentView: View {
         let typeName = document.documentType
         let docId = document.id
         let values = deletesByValues ? valuesText : nil
+        let documentId = document.documentId
 
         Task {
             do {
@@ -886,11 +890,7 @@ struct DeleteDocumentView: View {
                 }
             } catch {
                 await MainActor.run {
-                    if values != nil, PaymentFailure.holdsSubmission(after: error) {
-                        unconfirmed = PlatformRefusalText.maybeSentMessage(
-                            "The delete may have gone through. Search for the document before you delete it again.",
-                            for: error)
-                    } else {
+                    if values == nil || !holds.hold(documentId, after: error) {
                         actionError = .init(message: PlatformRefusalText.ownDescription(of: error))
                     }
                     isSubmitting = false

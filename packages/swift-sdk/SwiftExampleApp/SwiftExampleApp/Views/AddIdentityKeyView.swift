@@ -581,6 +581,12 @@ struct AddIdentityKeyView: View {
                 TextField("Contract group id", text: $boundGroupId)
                     .machineTextEntry()
                     .accessibilityIdentifier("addIdentityKey.boundGroupId")
+                if !boundGroupId.isEmpty, authenticationBounds == nil {
+                    Text("Enter the group's id as base58 text of 32 bytes.")
+                        .font(.caption)
+                        .foregroundColor(.red)
+                        .accessibilityIdentifier("addIdentityKey.boundGroupIdError")
+                }
             }
         } header: {
             Text("Contract Bounds (optional)")

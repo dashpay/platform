@@ -19,3 +19,26 @@ enum DeleteDocumentByValues {
         (try? JSONSerialization.jsonObject(with: Data(text.utf8))) is [String: Any]
     }
 }
+
+/// The deletes by values that may have been sent, by document id. Kept outside
+/// the sheet, for as long as the app runs: the document is still listed after
+/// such a delete, and a reopened sheet must not send a second one until the
+/// person checked what became of the first.
+@MainActor
+final class DocumentDeleteHolds: ObservableObject {
+    static let shared = DocumentDeleteHolds()
+
+    @Published private(set) var failures: [String: PaymentFailure] = [:]
+
+    /// Hold `documentId` when `error` leaves open whether the delete was sent.
+    /// - Returns: whether it holds now.
+    func hold(_ documentId: String, after error: Error) -> Bool {
+        let failure = PaymentFailure(error)
+        guard failure.holdsSlot else { return false }
+        failures[documentId] = failure
+        return true
+    }
+
+    /// The person checked the document and confirmed it.
+    func release(_ documentId: String) { failures[documentId] = nil }
+}
