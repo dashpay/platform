@@ -274,9 +274,18 @@ public struct IdentityPublicKey: Codable, Equatable, Sendable {
 
 // MARK: - Contract Bounds
 
+/// What a key is limited to: the Swift model of `rs-dpp`'s `ContractBounds`,
+/// with the same three cases. The `Codable` form is this type's own: its tag
+/// for a document type bound is `singleContractDocumentType`, not Rust's
+/// `documentType`.
 public enum ContractBounds: Codable, Equatable, Sendable, CustomStringConvertible {
+    /// The key is limited to one contract.
     case singleContract(id: Identifier)
+    /// The key is limited to one document type of one contract.
     case singleContractDocumentType(id: Identifier, documentTypeName: String)
+    /// The key is limited to the members of a contract group (protocol
+    /// version 14). `id` is the id of the group, not of a contract.
+    case contractGroup(id: Identifier)
 
     private enum CodingKeys: String, CodingKey {
         case type
@@ -287,6 +296,7 @@ public enum ContractBounds: Codable, Equatable, Sendable, CustomStringConvertibl
     private enum BoundType: String, Codable {
         case singleContract
         case singleContractDocumentType
+        case contractGroup
     }
 
     public init(from decoder: Decoder) throws {
@@ -301,6 +311,9 @@ public enum ContractBounds: Codable, Equatable, Sendable, CustomStringConvertibl
             let id = try container.decode(Identifier.self, forKey: .id)
             let documentType = try container.decode(String.self, forKey: .documentType)
             self = .singleContractDocumentType(id: id, documentTypeName: documentType)
+        case .contractGroup:
+            let id = try container.decode(Identifier.self, forKey: .id)
+            self = .contractGroup(id: id)
         }
     }
 
@@ -315,6 +328,9 @@ public enum ContractBounds: Codable, Equatable, Sendable, CustomStringConvertibl
             try container.encode(BoundType.singleContractDocumentType, forKey: .type)
             try container.encode(id, forKey: .id)
             try container.encode(documentType, forKey: .documentType)
+        case .contractGroup(let id):
+            try container.encode(BoundType.contractGroup, forKey: .type)
+            try container.encode(id, forKey: .id)
         }
     }
 
@@ -324,15 +340,21 @@ public enum ContractBounds: Codable, Equatable, Sendable, CustomStringConvertibl
             return "Limited to contract: \(id.toBase58String())"
         case .singleContractDocumentType(let id, let docType):
             return "Limited to \(docType) in contract: \(id.toBase58String())"
+        case .contractGroup(let id):
+            return "Limited to contract group: \(id.toBase58String())"
         }
     }
 
-    public var contractId: Identifier {
+    /// The contract the key is limited to, or `nil` for a contract group
+    /// bound, which names a group and no single contract.
+    public var contractId: Identifier? {
         switch self {
         case .singleContract(let id):
             return id
         case .singleContractDocumentType(let id, _):
             return id
+        case .contractGroup:
+            return nil
         }
     }
 }
