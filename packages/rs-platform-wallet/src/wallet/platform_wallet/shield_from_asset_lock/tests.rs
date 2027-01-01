@@ -21,7 +21,7 @@ use crate::outbox::policy::ResumePolicy;
 use crate::outbox::record::{
     CannotLandReason, DispatchState, Gate, IntentKey, LandedBy, NewOperation, OperationId,
 };
-use crate::outbox::resolve::{Resolution, ATTRIBUTION_WINDOW};
+use crate::outbox::resolve::{OutcomeSource, Resolution, ATTRIBUTION_WINDOW};
 use crate::outbox::store::{InMemoryOutboxStore, InsertOutcome, OutboxStore};
 use crate::outbox::view::{PendingOperationInfo, PendingOperationKind};
 use crate::test_support::outbox::ScriptedReads;
@@ -657,6 +657,39 @@ async fn should_stay_open_while_the_lock_can_still_pay_or_cannot_be_read() {
         if let Some(lock) = lock {
             sent = sent.proving_lock(lock).await;
         }
+
+        assert_matches!(sent.resolve().await, Resolution::StillPossible);
+
+        assert_eq!(sent.record().state, OperationState::Dispatched);
+        assert_eq!(sent.lock_status().await, AssetLockStatus::ChainLocked);
+        assert_eq!(sent.row_statuses().await, [Pending]);
+    }
+}
+
+/// `CannotLand` and `Unattributed` store the lock as used without a read of their own, so neither
+/// may come of anything but a lock proved used up: the SDK gives no answer of its own for a shield a
+/// lock pays for, and no wait, however long, closes one whose lock may still hold value.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_never_close_a_shield_as_not_executed_or_unknown_while_its_lock_may_hold_value() {
+    for lock in [
+        Some(StoredAssetLockInfo::NotPresent),
+        Some(partly_used()),
+        None,
+    ] {
+        let mut sent = Sent::plain().await;
+        if let Some(lock) = lock {
+            sent = sent.proving_lock(lock).await;
+        }
+        assert_matches!(
+            sent.sdk
+                .outcome(&sent.attempt(0).transition().unwrap())
+                .await,
+            Err(dash_sdk::Error::InvalidRequest(_))
+        );
+        sent.operation = sent
+            .wallet
+            .recorded_ago(sent.record(), ATTRIBUTION_WINDOW.as_secs() + 1);
+        sent.wallet.pass_the_recheck_gap(sent.operation);
 
         assert_matches!(sent.resolve().await, Resolution::StillPossible);
 
