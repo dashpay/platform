@@ -35,6 +35,7 @@ use dpp::version::LATEST_VERSION;
 use crate::{
     broadcaster::{BroadcastError, SpvBroadcaster, SpvChannel},
     error::SIGNER_KEY_UNAVAILABLE_PREFIX,
+    outbox::policy::highest_attempt_fee_increase,
     seed_for_mnemonic,
     test_support::{
         fund_test_platform_wallet, test_platform_wallet_manager, test_platform_wallet_manager_on,
@@ -629,7 +630,7 @@ async fn should_refuse_a_new_lock_below_what_the_keys_need_at_the_settings_fee_i
     let public_keys: Vec<IdentityPublicKey> = keys.keys.iter().map(|key| key.key.clone()).collect();
     let raised_minimum = IdentityCreateTransition::estimated_funding_for_keys(
         &public_keys,
-        crate::outbox::policy::highest_attempt_fee_increase(2_000),
+        highest_attempt_fee_increase(2_000),
         PlatformVersion::latest(),
     )
     .unwrap()

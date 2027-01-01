@@ -44,6 +44,8 @@ pub unsafe extern "C" fn platform_wallet_address_funding_estimate_fee(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dash_sdk::platform::transition::asset_lock_submission::highest_cl_height_retry_fee_increase;
+    use dpp::fee::min_fee_with_user_fee_increase::min_fee_with_user_fee_increase;
 
     unsafe extern "C" fn begin_changeset(
         _context: *mut std::os::raw::c_void,
@@ -106,7 +108,13 @@ mod tests {
             let result = platform_wallet_address_funding_estimate_fee(handle, 0, 2, &mut fee);
 
             assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
-            assert!(fee > 62_000_000);
+            let minimum_of_the_last_retry = min_fee_with_user_fee_increase(
+                62_000_000,
+                highest_cl_height_retry_fee_increase(0),
+                dpp::version::LATEST_PLATFORM_VERSION,
+            )
+            .unwrap();
+            assert!(fee > minimum_of_the_last_retry, "no archive fee in {fee}");
 
             let destroy = crate::manager::platform_wallet_manager_destroy(handle);
             assert_eq!(destroy.code, PlatformWalletFFIResultCode::Success);
