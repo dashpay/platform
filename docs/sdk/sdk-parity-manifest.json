@@ -496,7 +496,7 @@
       "hosts": {
         "swift": {
           "sdk": "supported",
-          "example_app": "not-applicable",
+          "example_app": "supported",
           "restart": "not_applicable",
           "reason": null
         },
@@ -508,6 +508,13 @@
         }
       },
       "verification": [
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "CORE-40",
+          "covers_restart": false
+        },
         {
           "host": "swift",
           "kind": "unit",
@@ -588,7 +595,7 @@
       "hosts": {
         "swift": {
           "sdk": "supported",
-          "example_app": "not-applicable",
+          "example_app": "supported",
           "restart": "not_applicable",
           "reason": null
         },
@@ -600,6 +607,13 @@
         }
       },
       "verification": [
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "CORE-39",
+          "covers_restart": false
+        },
         {
           "host": "swift",
           "kind": "integration",
@@ -12209,9 +12223,9 @@
       "hosts": {
         "swift": {
           "sdk": "partial",
-          "example_app": "not-applicable",
+          "example_app": "partial",
           "restart": "required",
-          "reason": "PlatformWalletManager.createWallet(mnemonic:passphrase:) and unlockWallet(_:mnemonic:passphrase:), WalletStorage's passphrase item and the resolver's passphrase callback are wrapped, and MnemonicPassphraseTests pins the create call, the resolver and the Keychain item. No test loads a passphrase wallet again after a restart and derives its keys. The example app has no passphrase field."
+          "reason": "PlatformWalletManager.createWallet(mnemonic:passphrase:) and unlockWallet(_:mnemonic:passphrase:), WalletStorage's passphrase item and the resolver's passphrase callback are wrapped, and MnemonicPassphraseTests pins the create call, the resolver and the Keychain item. No test loads a passphrase wallet again after a restart and derives its keys. The example app creates and imports a wallet with one (CORE-28); nobody has restarted it with such a wallet yet."
         },
         "kotlin": {
           "sdk": "supported",
@@ -12221,6 +12235,13 @@
         }
       },
       "verification": [
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "CORE-28",
+          "covers_restart": false
+        },
         {
           "host": "swift",
           "kind": "unit",
