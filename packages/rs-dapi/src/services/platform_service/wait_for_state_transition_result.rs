@@ -364,7 +364,7 @@ impl PlatformServiceImpl {
                 };
                 let error = TenderdashStatus::with_item_index(
                     i64::from(code),
-                    data,
+                    data.or(abci_info.message),
                     abci_info.consensus_error,
                     abci_info.item_index,
                 );

@@ -22,6 +22,8 @@ The mapping lives in `packages/rs-drive-abci/src/query/service.rs`:
 
 A long status message retains at most a 1024-byte UTF-8 prefix, followed by `... (N bytes truncated)`. The complete message is therefore longer than 1024 bytes. Tonic percent-encodes it in the `grpc-message` HTTP/2 header; bounding the prefix prevents an echoed request field from exceeding the peer's header-list limit. Otherwise the client may see a retryable transport error instead of the original validation status.
 
+The refusal of a state transition is bounded in DAPI (`packages/rs-dapi/src/services/platform_service/error_mapping.rs`), because Drive's own text of it is the `info` of a transaction result. Its headers stay within 8 KiB: a client drops an answer whose headers are longer than it accepts, and then cannot tell a refusal from a lost answer. `code` and `dash-batch-item-index` are always sent. `dash-serialized-consensus-error-bin` holds the error as Drive wrote it when a client can decode it, which takes at most 2,000 bytes; a longer `JsonSchemaError`, which quotes the refused value, is sent shortened, and any other longer error is left out. When the headers would still be too long, the middle of the message is left out and its size named there.
+
 A handler checks the request before Drive sees it, and refuses what no node can answer with a validation error, never with `?`. Two rules decide what it refuses:
 
 - **Preserve usable answers.** Empty unproved selections and documented defaults remain supported. Some unusable proved selections and out-of-range inputs require refusal, even if an older node returned a response.

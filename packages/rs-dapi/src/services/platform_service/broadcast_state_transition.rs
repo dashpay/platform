@@ -154,20 +154,11 @@ impl PlatformServiceImpl {
                             "broadcast_state_transition: State transition broadcast failed - service error"
                         );
 
-                        // Prefer detailed error message if provided in `data`, otherwise fallback to `info`.
-                        let error_message = if broadcast_result.data.is_empty() {
-                            broadcast_result.info.clone()
-                        } else {
-                            broadcast_result.data.clone()
-                        };
-
-                        let info = if broadcast_result.info.is_empty() {
-                            None
-                        } else {
-                            Some(broadcast_result.info.as_str())
-                        };
-
-                        map_broadcast_error(broadcast_result.code, &error_message, info)
+                        map_broadcast_error(
+                            broadcast_result.code,
+                            &broadcast_result.data,
+                            &broadcast_result.info,
+                        )
                     }
                 }
                 // A JSON-RPC cache hit has no stored refusal. Return its code
@@ -438,24 +429,26 @@ fn proof_failure_budget_refusal(retry_after: Duration) -> DapiError {
 }
 
 /// Convert Tenderdash broadcast error details into a structured `DapiError`.
-fn map_broadcast_error(code: u32, error_message: &str, info: Option<&str>) -> DapiError {
+fn map_broadcast_error(code: u32, data: &str, info: &str) -> DapiError {
     // ABCI result codes are separate from the negative JSON-RPC error codes.
     tracing::trace!(
         "broadcast_state_transition: Classifying broadcast error {}: {}",
         code,
-        error_message
+        data
     );
 
-    if let Some(mapped_error) = map_tenderdash_message(error_message) {
+    if let Some(mapped_error) = map_tenderdash_message(if data.is_empty() { info } else { data }) {
         return mapped_error;
     }
 
-    let abci_info = info.map(decode_abci_error_info).unwrap_or_default();
-    let message = if error_message.is_empty() {
-        None
-    } else {
-        Some(error_message.to_string())
-    };
+    let abci_info = decode_abci_error_info(info);
+    // Prefer the message in `data`, then the text of the consensus error. Without either, `info`
+    // goes out as Drive encoded it: clients tell a failed CheckTx by that.
+    let message = [Some(data), abci_info.message.as_deref(), Some(info)]
+        .into_iter()
+        .flatten()
+        .find(|message| !message.is_empty())
+        .map(str::to_owned);
     DapiError::TenderdashClientError(TenderdashStatus::with_item_index(
         i64::from(code),
         message,
@@ -470,9 +463,18 @@ mod tests {
     use axum::extract::State;
     use axum::routing::post;
     use axum::{Json, Router};
-    use dapi_grpc::platform::v0::platform_server::Platform;
+    use dapi_grpc::platform::v0::platform_client::PlatformClient;
+    use dapi_grpc::platform::v0::platform_server::{Platform, PlatformServer};
+    use dpp::consensus::ConsensusError;
+    use dpp::consensus::basic::BasicError;
+    use dpp::consensus::basic::json_schema_error::JsonSchemaError;
+    use dpp::consensus::basic::value_error::ValueError;
+    use dpp::consensus::codes::ErrorWithCode;
     use dpp::platform_value::{BinaryData, Identifier, platform_value};
-    use dpp::serialization::PlatformSerializable;
+    use dpp::serialization::{
+        PlatformDeserializableUntrusted, PlatformSerializable,
+        PlatformSerializableWithPlatformVersion,
+    };
     use dpp::shielded::SerializedAction;
     use dpp::state_transition::shield_from_identity_transition::ShieldFromIdentityTransition;
     use dpp::state_transition::shield_from_identity_transition::v0::ShieldFromIdentityTransitionV0;
@@ -1512,5 +1514,196 @@ mod tests {
             assert_internal_with_code(&status, &code.to_string());
             assert!(possibly_accepted, "{status:?}");
         }
+    }
+
+    /// The refusal of a document whose text breaks the `pattern` of its schema. Its summary
+    /// quotes the whole text, as the schema check writes it.
+    fn pattern_refusal(text_len: usize) -> ConsensusError {
+        let text = "a".repeat(text_len - 1) + "C";
+        JsonSchemaError::new(
+            format!(r#""{text}" does not match "^[a-z]*$""#),
+            "pattern".to_string(),
+            "/label".to_string(),
+            "/properties/label/pattern".to_string(),
+            platform_value!({ "pattern": "^[a-z]*$" }),
+            String::new(),
+        )
+        .into()
+    }
+
+    fn serialized(error: &ConsensusError) -> Vec<u8> {
+        error
+            .serialize_to_bytes_with_platform_version(PlatformVersion::latest())
+            .expect("serialize consensus error")
+    }
+
+    /// Tenderdash's answer to a transition that Drive refuses with `error` at CheckTx.
+    fn refused_at_check_tx(error: &ConsensusError, item_index: Option<u32>) -> Value {
+        let mut data = platform_value!({ "serializedError": serialized(error) });
+        if let Some(index) = item_index {
+            data.insert("itemIndex".to_string(), index.into())
+                .expect("a map takes a key");
+        }
+        let info = platform_value!({ "data": data })
+            .to_cbor_buffer()
+            .expect("encode cbor");
+        json!({"result": {
+            "code": error.code(), "data": "", "info": BASE64_STANDARD.encode(info)
+        }})
+    }
+
+    /// The bytes of the names and values of the headers `status` is sent in.
+    fn header_bytes(status: &tonic::Status) -> usize {
+        status
+            .clone()
+            .into_http::<()>()
+            .headers()
+            .iter()
+            .map(|(name, value)| name.as_str().len() + value.len())
+            .sum()
+    }
+
+    /// The consensus error a client decodes out of `status`, under the budget it decodes with.
+    fn consensus_error_of(status: &tonic::Status) -> Option<ConsensusError> {
+        let bytes = status
+            .metadata()
+            .get_bin("dash-serialized-consensus-error-bin")?
+            .to_bytes()
+            .expect("binary header");
+        Some(ConsensusError::deserialize_from_bytes_untrusted(&bytes).expect("decodes"))
+    }
+
+    #[test_case::test_case(900, true)]
+    #[test_case::test_case(1_700, true)]
+    #[test_case::test_case(2_000, false)]
+    #[test_case::test_case(50_000, false)]
+    #[tokio::test]
+    async fn should_answer_a_refusal_in_readable_headers_whatever_text_it_quotes(
+        text_len: usize,
+        fits: bool,
+    ) {
+        let refusal = pattern_refusal(text_len);
+        let (status, possibly_accepted) =
+            classified_broadcast(vec![refused_at_check_tx(&refusal, Some(2))]).await;
+
+        assert!(
+            header_bytes(&status) <= 8 * 1024,
+            "{}",
+            header_bytes(&status)
+        );
+        assert!(!possibly_accepted);
+        assert_eq!(status.code(), Code::InvalidArgument);
+        assert_eq!(status.metadata().get("code").unwrap(), "10101");
+        assert_eq!(status.metadata().get("dash-batch-item-index").unwrap(), "2");
+        assert!(
+            status.message().starts_with(r#"JsonSchemaError: "aaa"#)
+                && status
+                    .message()
+                    .ends_with(r#"aaC" does not match "^[a-z]*$", path: /label"#),
+            "{}",
+            status.message()
+        );
+
+        let received = consensus_error_of(&status).expect("the consensus error");
+        assert_eq!(received.code(), 10101);
+        assert_eq!(received == refusal, fits);
+        let ConsensusError::BasicError(BasicError::JsonSchemaError(received)) = received else {
+            panic!("the refusal is a schema error");
+        };
+        assert_eq!(received.keyword(), "pattern");
+        assert_eq!(received.instance_path(), "/label");
+        assert_eq!(
+            received.params(),
+            &platform_value!({ "pattern": "^[a-z]*$" })
+        );
+    }
+
+    /// The HTTP/2 client under the native SDKs drops a response whose headers are over 16 KiB.
+    #[tokio::test]
+    async fn should_let_a_native_client_read_a_refusal_whatever_text_it_quotes() {
+        let lengths = [900, 1_700, 2_000, 50_000];
+        let stub = StubTenderdash::start(
+            lengths
+                .iter()
+                .map(|len| refused_at_check_tx(&pattern_refusal(*len), None))
+                .collect(),
+        )
+        .await;
+        let service = PlatformServiceImpl::with_test_tenderdash(&stub.url);
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind DAPI");
+        let address = listener.local_addr().expect("DAPI address");
+        let server = tokio::spawn(
+            tonic::transport::Server::builder()
+                .add_service(PlatformServer::new(service))
+                .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(listener)),
+        );
+        let mut client = PlatformClient::connect(format!("http://{address}"))
+            .await
+            .expect("connect to DAPI");
+
+        for len in lengths {
+            let status = client
+                .broadcast_state_transition(BroadcastStateTransitionRequest {
+                    witness: Vec::new(),
+                    state_transition: vec![1],
+                })
+                .await
+                .expect_err("the transition is refused");
+            assert_eq!(status.code(), Code::InvalidArgument, "{len}: {status:?}");
+            assert_eq!(
+                consensus_error_of(&status).map(|error| error.code()),
+                Some(10101),
+                "{len}"
+            );
+        }
+        server.abort();
+    }
+
+    /// An error DPP cannot shorten is left out, and the code and its text still arrive.
+    #[tokio::test]
+    async fn should_send_the_code_and_text_of_a_refusal_too_long_to_decode() {
+        let refusal = ConsensusError::from(ValueError::new_from_string(
+            "too_many_requests ".repeat(500),
+        ));
+        let (status, possibly_accepted) =
+            classified_broadcast(vec![refused_at_check_tx(&refusal, Some(1))]).await;
+
+        assert!(
+            header_bytes(&status) <= 8 * 1024,
+            "{}",
+            header_bytes(&status)
+        );
+        assert!(!possibly_accepted);
+        assert_eq!(status.code(), Code::InvalidArgument);
+        assert_eq!(
+            status.metadata().get("code").unwrap(),
+            &refusal.code().to_string()
+        );
+        assert_eq!(status.metadata().get("dash-batch-item-index").unwrap(), "1");
+        assert!(consensus_error_of(&status).is_none());
+        assert!(status.message().contains("too_many_requests"));
+    }
+
+    /// The client tells a failed CheckTx by Drive's text still being encoded, so a long one is
+    /// shortened inside the encoding.
+    #[tokio::test]
+    async fn should_keep_a_long_failed_check_tx_readable() {
+        let text = format!("storage: {}: the end", "x".repeat(20_000));
+        let (status, possibly_accepted) = classified_broadcast(vec![json!({
+            "result": {"code": 13, "data": "", "info": drive_error_info(&text)}
+        })])
+        .await;
+
+        assert!(
+            header_bytes(&status) <= 8 * 1024,
+            "{}",
+            header_bytes(&status)
+        );
+        assert_internal_with_code(&status, "13");
+        assert!(!possibly_accepted);
+        let received = TransportError::Grpc(status)
+            .check_tx_internal_error()
+            .expect("Drive's text");
+        assert!(received.starts_with("storage: xxx") && received.ends_with("x: the end"));
     }
 }
