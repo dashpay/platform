@@ -3,9 +3,12 @@ package org.dashfoundation.example.ui.shielded
 import kotlinx.coroutines.test.runTest
 import org.dashfoundation.dashsdk.Network
 import org.dashfoundation.dashsdk.errors.DashSdkError
+import org.dashfoundation.dashsdk.errors.PaymentDelivery
 import org.dashfoundation.dashsdk.wallet.ShieldedTokenPoolBalance
 import org.dashfoundation.dashsdk.wallet.ShieldedTokenPoolSpendKind
 import org.dashfoundation.example.util.Base58
+import org.dashfoundation.example.util.PLATFORM_REFUSAL_NOTE
+import org.dashfoundation.example.testing.consensusRefusal
 import org.dashfoundation.example.util.DashAddress
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -128,7 +131,7 @@ class ShieldedTokenPoolsTest {
     @Test
     fun `reports an accepted spend as submitted, never as complete`() = runTest {
         for (kind in ShieldedTokenPoolSpendKind.entries) {
-            val result = shieldedTokenSpendResult(kind) { }
+            val result = shieldedTokenSpendResult(kind.noun) { }
 
             assertFalse(result.mayHaveGoneThrough)
             assertSame(SHIELDED_TOKEN_SPEND_SUBMITTED, result.message)
@@ -140,10 +143,10 @@ class ShieldedTokenPoolsTest {
 
     @Test
     fun `reports a spend that may have reached a node without inviting a retry`() = runTest {
-        val transfer = shieldedTokenSpendResult(ShieldedTokenPoolSpendKind.ShieldedTransfer) {
+        val transfer = shieldedTokenSpendResult(ShieldedTokenPoolSpendKind.ShieldedTransfer.noun) {
             throw spendUnconfirmed("result not proved")
         }
-        val unshield = shieldedTokenSpendResult(ShieldedTokenPoolSpendKind.Unshield) {
+        val unshield = shieldedTokenSpendResult(ShieldedTokenPoolSpendKind.Unshield.noun) {
             throw broadcastUnconfirmed("no answer")
         }
 
@@ -158,11 +161,39 @@ class ShieldedTokenPoolsTest {
     fun `passes on an error that means nothing was sent`() = runTest {
         val refused = DashSdkError.PlatformWallet.WalletOperation("insufficient shielded token balance")
         try {
-            shieldedTokenSpendResult(ShieldedTokenPoolSpendKind.ShieldedTransfer) { throw refused }
+            shieldedTokenSpendResult(ShieldedTokenPoolSpendKind.ShieldedTransfer.noun) { throw refused }
             fail("an error that sent nothing must reach the form's error line")
         } catch (e: DashSdkError) {
             assertSame(refused, e)
         }
+    }
+
+    @Test
+    fun `should report a burn that may have gone through by its own name`() = runTest {
+        val burn = shieldedTokenSpendResult("burn") { throw spendUnconfirmed("result not proved") }
+        assertTrue(burn.mayHaveGoneThrough)
+        assertTrue(burn.message.startsWith("The burn may have gone through"))
+        assertTrue(burn.message.contains("result not proved"))
+    }
+
+    @Test
+    fun `should name Platform's refusal of a spend that was sent, and hold it the same way`() = runTest {
+        val refused = consensusRefusal("token is paused", 40711, PaymentDelivery.MAYBE_SENT, platformRefusal = true)
+        val result = shieldedTokenSpendResult("transfer") { throw refused }
+        assertTrue(result.mayHaveGoneThrough)
+        assertTrue(result.message.startsWith(PLATFORM_REFUSAL_NOTE))
+        assertTrue(result.message.contains("40711"))
+    }
+
+    @Test
+    fun `should need a choice only when the wallet has several identities`() {
+        val a = SpendingIdentity("a", "A")
+        val b = SpendingIdentity("b", "B")
+        assertEquals(a, spendingIdentity(listOf(a), null))
+        assertNull(spendingIdentity(listOf(a, b), null))
+        assertEquals(b, spendingIdentity(listOf(a, b), "b"))
+        assertNull("a chosen identity the wallet no longer has", spendingIdentity(listOf(a, b), "c"))
+        assertNull(spendingIdentity(emptyList(), "a"))
     }
 
     @Test
