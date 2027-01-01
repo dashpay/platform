@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import kotlinx.coroutines.launch
+import org.dashfoundation.dashsdk.wallet.withdrawalPayout
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.di.LocalAppState
 import org.dashfoundation.example.navigation.IdentityWithdrawals
@@ -83,7 +84,7 @@ fun WithdrawCreditsScreen(identityIdHex: String, navController: NavHostControlle
     var submitGeneration by remember { mutableStateOf(0) }
     var error by remember { mutableStateOf<String?>(null) }
     // What the submitted withdrawal comes to; null until one was submitted.
-    var submitted by remember { mutableStateOf<String?>(null) }
+    var submitted by remember(manager, identityIdHex) { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
     val amount = amountText.toLongOrNull()
@@ -93,7 +94,8 @@ fun WithdrawCreditsScreen(identityIdHex: String, navController: NavHostControlle
         DashAddress.parse(trimmedAddr, network) is DashAddressType.Core
     }
     val balance = identity?.balance ?: 0L
-    val payout = rememberWithdrawalPayout(amount, manager)
+    // Asked again after a withdrawal: it can learn a newer protocol version.
+    val payout = rememberWithdrawalPayout(amount, source = manager to submitted) { manager?.withdrawalPayout(it) }
     val canSubmit = wallet != null && addressLooksValid && amount != null && amount > 0 && amount <= balance
 
     Scaffold(

@@ -14,6 +14,7 @@ import type { IdentityWithdrawal, WithdrawCreditsArgs } from '@dashevo/react-nat
 import { Action } from '../../components/Action';
 import { Section, TextField } from '../../components/fields';
 import type { ScreenProps } from '../../navigation/types';
+import { useScoped } from '../../scoped';
 import { useSession } from '../../session';
 import { Field } from '../addresses/common';
 import { shortId } from './format';
@@ -28,10 +29,11 @@ export function WithdrawScreen({ params }: ScreenProps) {
   const [amount, setAmount] = useState('');
   const [toAddress, setToAddress] = useState('');
   const [rows, setRows] = useState<IdentityWithdrawal[]>([]);
-  const payout = useWithdrawalPayout(managerId, amount);
   // What the last withdrawal that went through comes to. It names its own
   // amount, so it reads right whichever press is still running.
-  const [submitted, setSubmitted] = useState<string | null>(null);
+  const [submitted, setSubmitted] = useScoped<string>(`${managerId}|${identityId}`);
+
+  const payout = useWithdrawalPayout(managerId, amount, submitted);
 
   const withdraw = async <T,>(send: (args: WithdrawCreditsArgs) => Promise<T>): Promise<T> => {
     const result = await send({ identityId, amount, toAddress });

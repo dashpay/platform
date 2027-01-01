@@ -34,10 +34,15 @@ async function payoutOf(managerId: string, amount: string | null): Promise<Withd
 
 /**
  * The payout of `amount` (credits, as typed), asked again when it or the
- * manager changes; `null` without an amount above zero, and until the SDK
- * answered for it.
+ * manager changes, and when `submitted`, the text of the last withdrawal, does:
+ * a withdrawal can learn a newer protocol version. `null` without an amount
+ * above zero, and until the SDK answered for it.
  */
-export function useWithdrawalPayout(managerId: string, amount: string | null): WithdrawalPayout | null {
+export function useWithdrawalPayout(
+  managerId: string,
+  amount: string | null,
+  submitted: string | null = null,
+): WithdrawalPayout | null {
   const [answer, setAnswer] = useState<{
     managerId: string;
     amount: string | null;
@@ -53,7 +58,7 @@ export function useWithdrawalPayout(managerId: string, amount: string | null): W
     return () => {
       current = false;
     };
-  }, [managerId, amount]);
+  }, [managerId, amount, submitted]);
   // Never the answer for another amount or another manager.
   return answer !== null && answer.managerId === managerId && answer.amount === amount ? answer.payout : null;
 }

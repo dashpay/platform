@@ -588,7 +588,7 @@ test('should show the value and the evidence of a credit write\'s wait, the evid
     topUpIdentityFromCoreWithWaitResult: [['m', W, I, { amountDuffs: '100000', accountIndex: 0 }]],
     transferCreditsWithWaitResult: [['m', W, { fromIdentityId: I, toIdentityId: 'cc'.repeat(32), amount: '1000' }]],
     withdrawCreditsWithWaitResult: [['m', W, { identityId: I, amount: '200000', toAddress: 'yAddress' }]],
-    withdrawalPayout: [['m', '200000', null], ['m', '200000', null]],
+    withdrawalPayout: [['m', '200000', null], ['m', '200000', null], ['m', '200000', null]],
   });
 });
 
@@ -622,10 +622,11 @@ test('should say under the amount what the Core fee is and what arrives, and nam
   expect(text('withdrawCredits-submitted')).toBe(
     'Withdrawal submitted. Withdrawn: 0.01 DASH. Core fee: 0.0002736 DASH. Arrives at the address: 0.0097264 DASH.',
   );
-  // Always at the SDK's default rate, which is the one it pays, and again after the withdrawal.
+  // Always at the SDK's default rate, which is the one it pays, and again after the withdrawal, for its result and for the form.
   expect(nativeCalls().withdrawalPayout).toStrictEqual([
     ['m', '28360000', null],
     ['m', '28000000', null],
+    ['m', '1000000000', null],
     ['m', '1000000000', null],
     ['m', '1000000000', null],
   ]);
@@ -634,6 +635,7 @@ test('should say under the amount what the Core fee is and what arrives, and nam
   nativeModule.withdrawalPayout.mockReturnValue(new Promise(() => {}));
   await type('session-managerId-input', 'other');
   expect(shownTestIds()).not.toContain('withdrawCredits-payout');
+  expect(shownTestIds()).not.toContain('withdrawCredits-submitted');
 });
 
 test('should name what arrives by the rules the withdrawal ran at', async () => {
@@ -649,6 +651,9 @@ test('should name what arrives by the rules the withdrawal ran at', async () => 
   expect(text('withdrawCredits-submitted')).toBe(
     'Withdrawal submitted. Withdrawn: 0.01 DASH. Core fee: 0.0002736 DASH. Arrives at the address: 0.0097264 DASH.',
   );
+  // The form is ready for the next withdrawal by the same rules.
+  expect(text('withdrawCredits-coreFee')).toBe('0.0002736 DASH');
+  expect(text('withdrawCredits-payout')).toBe('0.0097264 DASH');
 });
 
 test('should list a registration made with the evidence of its wait under the identity id of its value', async () => {
