@@ -14,13 +14,11 @@ use key_wallet::managed_account::managed_account_type::ManagedAccountType;
 use key_wallet::managed_account::transaction_record::TransactionRecord;
 use key_wallet::transaction_checking::transaction_context::TransactionContext;
 use key_wallet::transaction_checking::wallet_checker::WalletTransactionChecker;
-use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 use key_wallet::wallet::Wallet;
 
 use super::funding_account::funding_family;
 use super::tracked::{AssetLockStatus, TrackedAssetLock};
-use crate::changeset::core_bridge::spent_outpoints;
 
 /// What [`replay_unsettled_lock_spends`] did, counted in lock transactions.
 #[derive(Debug, Default)]
@@ -29,7 +27,8 @@ pub(crate) struct LockSpendReplay {
     pub(crate) replayed: BTreeMap<Txid, Vec<TransactionRecord>>,
     /// In a block or InstantSend-locked by the wallet's own record: nothing to apply.
     pub(crate) settled: usize,
-    /// None of the inputs is a coin of the wallet any more. The lock keeps its claim on them.
+    /// None of the inputs is a coin of the wallet any more. A lock the network took keeps its claim
+    /// on them.
     pub(crate) inputs_gone: usize,
     /// Another transaction has some of the inputs. The lock is not applied, so the others stay
     /// spendable.
@@ -49,11 +48,9 @@ pub(crate) struct LockSpendReplay {
 /// the coin (an unconfirmed send, or another lock applied here). Such a lock is applied with the
 /// inputs it has.
 ///
-/// A lock with no input left was applied before: the store has its coins as spent. The load does
-/// not restore its record, so its claims are restored from the row. Without them the block of a coin
-/// that arrives after the restart would credit the coin again. A coin that a transaction applied at
-/// this load has spent is left to it, unless the network took the lock: when that transaction is
-/// dropped, the coin must come back.
+/// A lock the network took that has no input left gets its claims on them back: the block of such a
+/// coin can still arrive and must not credit it. Any other lock gets none, because it can still
+/// lose to another transaction, and nothing would release its claims then.
 ///
 /// This is bookkeeping only. Sending the transaction again stays with
 /// [`catch_up_asset_lock`](super::manager::AssetLockManager::catch_up_asset_lock), which refuses
@@ -109,15 +106,13 @@ pub(crate) async fn replay_unsettled_lock_spends(
     }
     put_back(wallet_info, credit_accounts);
 
-    let spent = spent_by_records(wallet_info);
     for (txid, lock) in waiting {
         if held_inputs(wallet_info, &lock.transaction) == 0 {
             outcome.inputs_gone += 1;
-            let mut missing = missing_inputs(wallet_info, &txid, &lock.transaction);
-            if !accepted.contains(&txid) {
-                missing.retain(|(coin, _)| !spent.contains(coin));
+            if accepted.contains(&txid) {
+                let missing = missing_inputs(wallet_info, &txid, &lock.transaction);
+                wallet_info.restore_spent_outpoints(&missing);
             }
-            wallet_info.restore_spent_outpoints(&missing);
         } else {
             outcome.contested += 1;
         }
@@ -217,16 +212,6 @@ fn missing_inputs(
     inputs(transaction)
         .filter(|coin| !is_held(wallet_info, coin))
         .map(|coin| (coin, Some(*txid)))
-        .collect()
-}
-
-/// The coins that the transactions the wallet has recorded spent. A record the host put back names
-/// no input, so only those applied at this load count.
-fn spent_by_records(wallet_info: &ManagedWalletInfo) -> BTreeSet<OutPoint> {
-    wallet_info
-        .transaction_history()
-        .into_iter()
-        .flat_map(spent_outpoints)
         .collect()
 }
 

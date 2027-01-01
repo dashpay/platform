@@ -456,14 +456,14 @@ async fn should_leave_a_lock_alone_once_a_block_spent_its_inputs() {
     }
 }
 
-/// The host has the coin of a lock as spent, so the load restores neither the coin nor the lock.
+/// The host has the coin of an accepted lock as spent, so the load restores neither of them.
 /// The coin's own block can still arrive, before the lock's.
 #[tokio::test]
-async fn should_not_credit_the_coin_of_a_lock_when_its_block_arrives_after_the_load() {
+async fn should_not_credit_the_coin_of_an_accepted_lock_when_its_block_arrives_after_the_load() {
     for status in [
-        AssetLockStatus::Broadcast,
         AssetLockStatus::InstantSendLocked,
         AssetLockStatus::ChainLocked,
+        AssetLockStatus::RecoveredFromChain,
         AssetLockStatus::Consumed,
     ] {
         let (mut host, coins) = Host::holding(1).await;
@@ -477,6 +477,7 @@ async fn should_not_credit_the_coin_of_a_lock_when_its_block_arrives_after_the_l
         host.locks = vec![row(&lock, status.clone())];
 
         let loaded = host.load().await;
+        assert_eq!(loaded.total().await, CHANGE, "{status:?}");
         for (transaction, height) in [(&funding, 101), (&lock, 102)] {
             loaded.mine(transaction, height).await;
 
@@ -485,9 +486,48 @@ async fn should_not_credit_the_coin_of_a_lock_when_its_block_arrives_after_the_l
                 [change_of(&lock)],
                 "{status:?} {height}"
             );
-            assert_eq!(loaded.total().await, CHANGE, "{status:?} {height}");
         }
     }
+}
+
+/// `locks` locks that the network has not taken spend one shared coin and a coin of their own each,
+/// and the host has all of them as spent. After the load other transactions take the coins that are
+/// not shared, so no lock can confirm. Then the block of the shared coin arrives.
+async fn assert_the_shared_coin_of_lost_locks_is_free(locks: usize) {
+    for status in [AssetLockStatus::Built, AssetLockStatus::Broadcast] {
+        let (mut host, coins) = Host::holding(locks).await;
+        let own_address = [host.ctx.receive_address.clone()];
+        let change = host.change_address();
+        let source = OutPoint::new(Txid::from_byte_array([9; 32]), 0);
+        let payment = transaction_spending(source, &[change], COIN);
+        let shared = OutPoint::new(payment.txid(), 0);
+        for (nonce, coin) in (0..).zip(&coins) {
+            let lock = host.lock_spending(&[*coin, shared], 2 * COIN, nonce);
+            host.locks.push(row(&lock, status.clone()));
+        }
+        host.account().utxos.clear();
+        host.account().transactions_mut().clear();
+
+        let loaded = host.load().await;
+        for (height, coin) in (102..).zip(&coins) {
+            let winner = transaction_spending(*coin, &own_address, COIN - FEE);
+            loaded.mine(&winner, height).await;
+        }
+        assert!(!loaded.outpoints().await.contains(&shared), "{status:?}");
+        loaded.mine(&payment, 110).await;
+
+        assert!(loaded.outpoints().await.contains(&shared), "{status:?}");
+    }
+}
+
+#[tokio::test]
+async fn should_credit_the_coin_a_lock_did_not_lose_when_its_block_arrives() {
+    assert_the_shared_coin_of_lost_locks_is_free(1).await;
+}
+
+#[tokio::test]
+async fn should_credit_the_coin_two_lost_locks_shared_when_its_block_arrives() {
+    assert_the_shared_coin_of_lost_locks_is_free(2).await;
 }
 
 /// The load applies another transaction on the lock's coin, and that one loses its second coin to a
