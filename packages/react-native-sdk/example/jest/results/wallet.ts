@@ -17,6 +17,23 @@ const account = {
 };
 
 export const RESULTS: Readonly<Record<string, unknown>> = {
+  pendingOperations: [
+    {
+      id: '0a'.repeat(16),
+      walletId,
+      kind: { kind: 'shieldFromIdentity', identityId: 'bb'.repeat(32) },
+      status: { kind: 'dispatched' },
+      isOpen: true,
+      outcomeApplied: false,
+      isStalled: false,
+      canAbandon: true,
+      createdAtUnixSeconds: '1766200000',
+      lastAttemptAtUnixSeconds: '1766200060',
+      closedAtUnixSeconds: null,
+      rebroadcasts: 1,
+    },
+  ],
+  pendingOperationStoreStatus: 'database',
   generateMnemonic: 'abandon '.repeat(11).concat('about'),
   storedWallets: [
     {

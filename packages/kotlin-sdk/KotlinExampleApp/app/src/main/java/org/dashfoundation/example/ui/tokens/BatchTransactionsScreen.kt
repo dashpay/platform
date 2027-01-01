@@ -43,8 +43,9 @@ import org.dashfoundation.dashsdk.batch.BatchError
 import org.dashfoundation.dashsdk.batch.BatchException
 import org.dashfoundation.dashsdk.batch.BatchIntent
 import org.dashfoundation.dashsdk.batch.BatchItem
-import org.dashfoundation.dashsdk.batch.BatchResult
+import org.dashfoundation.dashsdk.batch.BatchOutcome
 import org.dashfoundation.dashsdk.batch.VerifiedTransactionReceipt
+import org.dashfoundation.dashsdk.batch.WalletWriteEvidenceResult
 import org.dashfoundation.dashsdk.batch.executeBatch
 import org.dashfoundation.dashsdk.batch.listPendingBatches
 import org.dashfoundation.dashsdk.batch.resolvePendingBatch
@@ -60,7 +61,8 @@ class BatchTransactionsViewModel : ViewModel() {
     val transfers = mutableStateListOf<BatchItem.TokenTransfer>()
     var busy by mutableStateOf(false)
         private set
-    var result by mutableStateOf<BatchResult?>(null)
+    /** What the last batch that went through handed back. */
+    var outcome by mutableStateOf<BatchOutcome?>(null)
         private set
     var failure by mutableStateOf<BatchException?>(null)
         private set
@@ -75,12 +77,12 @@ class BatchTransactionsViewModel : ViewModel() {
         private set
     val recovered = mutableStateListOf<BatchIntent>()
 
-    val editable get() = !busy && !resolving && result == null && failure?.error?.intent == null && unknown == null
+    val editable get() = !busy && !resolving && outcome == null && failure?.error?.intent == null && unknown == null
 
     /** Clear the last batch and its items. Offered only by [NewBatchButton]. */
     fun startNewBatch() {
         transfers.clear()
-        result = null
+        outcome = null
         failure = null
     }
 
@@ -117,7 +119,7 @@ class BatchTransactionsViewModel : ViewModel() {
         failure = null
         viewModelScope.launch {
             try {
-                result = manager.executeBatch(
+                outcome = manager.executeBatch(
                     route.walletIdHex.hexToBytes(), route.identityIdHex.hexToBytes(), batch.build(),
                 )
             } catch (e: CancellationException) {
@@ -168,10 +170,12 @@ fun BatchTransactionsScreen(route: BatchTransactions, navController: NavHostCont
             loadError = e.message ?: "Could not read pending batches."
         }
     }
-    val original = model.result?.intent ?: model.failure?.error?.intent
+    val result = (model.outcome as? BatchOutcome.Available)?.result
+    val original = result?.intent ?: model.failure?.error?.intent
     val intent = model.recovered.find { it.intentId == original?.intentId } ?: original
     val warning = when {
         model.unknown != null -> "Outcome unknown. ${model.unknown}"
+        model.outcome != null && result == null -> "The batch was sent, but its outcome could not be read."
         intent?.mayStillExecute == true -> "The signed batch may still execute."
         else -> null
     }
@@ -268,7 +272,12 @@ fun BatchTransactionsScreen(route: BatchTransactions, navController: NavHostCont
                 }
             }
             model.failure?.let { BatchFailure(it.error, it.message) }
-            model.result?.let { result ->
+            when (val outcome = model.outcome) {
+                WalletWriteEvidenceResult.NotWritten -> UnreadableOutcome("The call returned no outcome.")
+                is WalletWriteEvidenceResult.Unreadable -> UnreadableOutcome(outcome.reason)
+                is BatchOutcome.Available, null -> Unit
+            }
+            if (result != null) {
                 FormSection("Final state at height ${result.metadata.height}", Modifier.testTag("batch.result")) {
                     Text("Guarantee ${result.guarantee}")
                     Text("Owner balance ${result.ownerBalance ?: "unavailable"}")
@@ -369,6 +378,16 @@ private fun Receipt(receipt: VerifiedTransactionReceipt?) {
             ?: "No receipt. Execution is unproved.",
         Modifier.testTag("batch.receipt"),
     )
+}
+
+/** A batch that went out with no outcome to show: nothing refused it, so this is not an error. */
+@Composable
+internal fun UnreadableOutcome(reason: String) {
+    FormSection("Sent, outcome not readable", Modifier.testTag("batch.result.unreadable")) {
+        Text("The batch was sent and Platform did not refuse it. Only its outcome could not be read.")
+        Text(reason.preview())
+        Text("The pending batches show whether the wallet still holds it as unresolved.")
+    }
 }
 
 @Composable

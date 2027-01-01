@@ -27,7 +27,7 @@ use platform_wallet_ffi::{
 use std::ptr;
 
 /// Bytes one row takes at most in the BLOB.
-const ROW_MAX_LEN: usize = 16 + 32 + 4 + 2 + 32 + 4 + 8 + 4 + 4 + 8 + 1 + 8 + 1 + 8 + 4;
+const ROW_MAX_LEN: usize = 16 + 32 + 4 + 2 + 32 + 32 + 4 + 8 + 4 + 4 + 8 + 1 + 8 + 1 + 8 + 4;
 
 /// Every pending operation of the wallet `walletId` (32 bytes) the store
 /// holds, as a BLOB in Rust's order (oldest first). Null after throwing: an
@@ -166,10 +166,17 @@ fn read_id<const N: usize>(env: &mut JNIEnv, value: &JByteArray, name: &str) -> 
 
 /// Append one row, big-endian:
 /// `u8[16] id, u8[32] walletId, u32 kind, u16 kindTag, u8[32] identityId,
-/// u32 status, u64 height, u32 errorCode, u8 isOpen, u8 outcomeApplied,
-/// u8 isStalled, u8 canAbandon, u64 createdAt, u8 hasLastAttemptAt
-/// [u64 lastAttemptAt], u8 hasClosedAt [u64 closedAt], u32 rebroadcasts`.
-/// A bracketed value is present only when its flag is 1.
+/// u8[32] counterpartyId, u32 status, u64 height, u32 errorCode, u8 isOpen,
+/// u8 outcomeApplied, u8 isStalled, u8 canAbandon, u64 createdAt,
+/// u8 hasLastAttemptAt [u64 lastAttemptAt], u8 hasClosedAt [u64 closedAt],
+/// u32 rebroadcasts`.
+/// A bracketed value is present only when its flag is 1. `identityId` and
+/// `counterpartyId` are zeros for a kind that has none.
+///
+/// The layout carries no version: this library and the Kotlin decoder are
+/// built and shipped together. The shortest row is longer than the longest
+/// one without `counterpartyId` was, so a decoder of the other layout finds
+/// too few or too many bytes and refuses the list instead of misreading it.
 ///
 /// `kind` and `status` cross as the discriminants Rust gave them, without
 /// being matched here, so a kind or status a newer wallet adds reaches
@@ -180,6 +187,7 @@ pub(crate) fn encode_row(out: &mut Vec<u8>, row: &PendingOperationFFI) {
     out.extend_from_slice(&(row.kind as u32).to_be_bytes());
     out.extend_from_slice(&row.kind_tag.to_be_bytes());
     out.extend_from_slice(&row.identity_id);
+    out.extend_from_slice(&row.counterparty_id);
     out.extend_from_slice(&(row.status as u32).to_be_bytes());
     out.extend_from_slice(&row.height.to_be_bytes());
     out.extend_from_slice(&row.error_code.to_be_bytes());
@@ -221,20 +229,22 @@ mod tests {
     use super::*;
     use platform_wallet_ffi::{PendingOperationKindFFI, PendingOperationStatusFFI};
 
-    /// The three rows of the golden BLOB: an open, stalled top-up that was
-    /// sent; a closed one that failed and was paid for; and an unreadable
-    /// row of a kind this build does not know.
+    /// The four rows of the golden BLOB: an open, stalled top-up that was
+    /// sent; a closed one that failed and was paid for; an unreadable row of
+    /// a kind this build does not know; and a credit transfer that executed,
+    /// the one kind with a counterparty.
     ///
     /// Mirrored by `PendingOperationDecodingTest.GOLDEN_HEX` in the Kotlin
     /// SDK; change both together.
     const GOLDEN_HEX: &str = concat!(
-        "00000003",
+        "00000004",
         // row 0
         "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
         "0101010101010101010101010101010101010101010101010101010101010101",
         "00000001",
         "0000",
         "0202020202020202020202020202020202020202020202020202020202020202",
+        "0000000000000000000000000000000000000000000000000000000000000000",
         "00000001",
         "0000000000000000",
         "00000000",
@@ -253,6 +263,7 @@ mod tests {
         "00000001",
         "0000",
         "0202020202020202020202020202020202020202020202020202020202020202",
+        "0000000000000000000000000000000000000000000000000000000000000000",
         "00000003",
         "00000000000004d2",
         "00009c41",
@@ -271,6 +282,7 @@ mod tests {
         "00000000",
         "0009",
         "0000000000000000000000000000000000000000000000000000000000000000",
+        "0000000000000000000000000000000000000000000000000000000000000000",
         "00000007",
         "0000000000000000",
         "00000000",
@@ -281,6 +293,26 @@ mod tests {
         "0000000000000005",
         "00",
         "00",
+        "00000000",
+        // row 3
+        "0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d",
+        "0101010101010101010101010101010101010101010101010101010101010101",
+        "00000010",
+        "0000",
+        "0202020202020202020202020202020202020202020202020202020202020202",
+        "0303030303030303030303030303030303030303030303030303030303030303",
+        "00000002",
+        "000000000000004d",
+        "00000000",
+        "00",
+        "01",
+        "00",
+        "00",
+        "0000000000000006",
+        "01",
+        "0000000000000007",
+        "01",
+        "0000000000000008",
         "00000000",
     );
 
@@ -302,7 +334,7 @@ mod tests {
         }
     }
 
-    fn golden_rows() -> [PendingOperationFFI; 3] {
+    fn golden_rows() -> [PendingOperationFFI; 4] {
         [
             PendingOperationFFI {
                 is_stalled: true,
@@ -331,6 +363,20 @@ mod tests {
                 status: PendingOperationStatusFFI::Unreadable,
                 created_at: 5,
                 ..top_up(0x0c)
+            },
+            PendingOperationFFI {
+                kind: PendingOperationKindFFI::IdentityCreditTransfer,
+                counterparty_id: [3; 32],
+                status: PendingOperationStatusFFI::Landed,
+                height: 77,
+                is_open: false,
+                outcome_applied: true,
+                created_at: 6,
+                has_last_attempt_at: true,
+                last_attempt_at: 7,
+                has_closed_at: true,
+                closed_at: 8,
+                ..top_up(0x0d)
             },
         ]
     }
@@ -372,9 +418,32 @@ mod tests {
         assert_eq!(encode_single_row(&with_times).len(), ROW_MAX_LEN);
     }
 
+    /// `decodePendingOperations` branches on these numbers.
+    #[test]
+    fn should_send_every_kind_as_the_number_rust_gave_it() {
+        let kind_at = 16 + 32;
+        for (kind, number) in [
+            (PendingOperationKindFFI::Unknown, 0u8),
+            (PendingOperationKindFFI::IdentityTopUpFromAddresses, 1),
+            (PendingOperationKindFFI::IdentityCreditWithdrawal, 2),
+            (PendingOperationKindFFI::IdentityCreditTransfer, 16),
+            (
+                PendingOperationKindFFI::IdentityCreditTransferToAddresses,
+                17,
+            ),
+            (PendingOperationKindFFI::AddressFundsTransfer, 19),
+            (PendingOperationKindFFI::AddressCreditWithdrawal, 20),
+            (PendingOperationKindFFI::ShieldFromAddresses, 21),
+            (PendingOperationKindFFI::ShieldFromIdentity, 23),
+        ] {
+            let blob = encode_single_row(&PendingOperationFFI { kind, ..top_up(1) });
+            assert_eq!(blob[kind_at..kind_at + 4], [0, 0, 0, number]);
+        }
+    }
+
     #[test]
     fn should_send_every_status_as_the_number_rust_gave_it() {
-        let status_at = 16 + 32 + 4 + 2 + 32;
+        let status_at = 16 + 32 + 4 + 2 + 32 + 32;
         for (status, number) in [
             (PendingOperationStatusFFI::Recorded, 0u8),
             (PendingOperationStatusFFI::Dispatched, 1),

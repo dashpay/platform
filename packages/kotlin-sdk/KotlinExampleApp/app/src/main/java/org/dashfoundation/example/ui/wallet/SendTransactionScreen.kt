@@ -184,8 +184,8 @@ private const val PLATFORM_SHIELD_ACCOUNT = 0
  *   identity's TRANSFER key, into this wallet's own shielded address. Rust
  *   reads the identity's proved balance and refuses an amount plus fee it
  *   does not cover before anything is saved; a call that returns is only
- *   "submitted", and one that may have gone through is listed under
- *   In-Progress Identity Shields in Shielded Activity (SH-23).
+ *   "submitted", and one that may have gone through is listed on
+ *   [PendingOperationsScreen] (SH-23).
  *
  * The shielded flows settle in credits (1 DASH = 1e11) and block through a
  * ~30s Halo 2 proof; their consensus-pinned fee comes from
