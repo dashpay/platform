@@ -412,6 +412,17 @@ final class DashSdkRegistry {
                 ])
             })
 
+        // A `nil` is the SDK clearing the value as the manager shuts down.
+        subscriptions.append(
+            manager.$lastResolvedPendingOperation.dropFirst().sink { [weak self] operation in
+                guard let operation else { return }
+                self?.send([
+                    "type": "pendingOperationResolved",
+                    "managerId": managerId,
+                    "operation": DashSdkWalletMarshal.pendingOperation(operation),
+                ])
+            })
+
         return subscriptions
     }
 }

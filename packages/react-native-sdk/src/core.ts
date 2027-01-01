@@ -661,6 +661,19 @@ export function shieldFromPlatformAddress(managerId: ManagerId, args: ShieldFrom
 /**
  * Moves credits from an identity's balance into the shielded account
  * `shieldedAccount` and returns the identity's proven balance after the debit.
+ *
+ * The shield is one of the wallet's pending operations. A rejection with
+ * `delivery: 'maybeSent'` may still execute: never send it again. The wallet
+ * looks for its outcome by itself, also after a restart; read it in
+ * {@link pendingOperations} (kind `shieldFromIdentity`, on Android `unknown`
+ * with `tag` 23). Until it is known, a second shield from the identity rejects
+ * with wallet code 101 and `notSent`. Code 102, `notSent` too, says that the
+ * earlier one executed. A refusal with the general code 99 and `notSent` whose
+ * `message` says that an earlier request may have executed means that the wallet
+ * cannot tell. After either, one more call shields again, so the user checks the
+ * balance first. Code 55 (`shieldedIdentityDebitPending`) is about a
+ * shield an older version of the app sent: read
+ * {@link shieldedIdentityDebitRecoveryRecords} for those.
  * iOS: `shieldedShieldFromIdentity(walletId:shieldedAccount:identityId:amount:identitySigner:)`.
  * Android: `shieldedShieldFromIdentity(walletId, identityId, amount, shieldedAccount)`.
  */
@@ -676,10 +689,9 @@ export function shieldFromIdentity(managerId: ManagerId, args: ShieldFromIdentit
  * `provedByLaterRead` where a proved block holds this call's own shield, with
  * result code 0, and `effectProvedByLaterRead` where the nonce it signed is
  * used and the pool records the nullifiers of its bundle as spent, which shows
- * the effect and not which transition caused it. A shield spends no notes. A
- * rejection with `delivery: 'maybeSent'` may still execute and leaves the
- * identity's debit to reconcile, which a sync may not do: read
- * {@link shieldedIdentityDebitRecoveryRecords} before shielding again.
+ * the effect and not which transition caused it. It rejects with
+ * `delivery: 'maybeSent'` as the plain form does: never send it again, and
+ * follow it in {@link pendingOperations}.
  *
  * It signs, sends and fails exactly as the plain form does; only what it
  * resolves with differs. A broken or missing evidence never rejects a write

@@ -564,8 +564,8 @@ fn decode_row(
                 blob_status: blob_status.to_owned(),
             },
         )?;
-        // `load_unconsumed` pre-filters typed `consumed` rows, so the blob can
-        // only withdraw a lock there. Sticky consumption also keeps the
+        // `load_unconsumed` returns few typed `consumed` rows, all as used, so
+        // the blob can only withdraw a lock there. Sticky consumption also keeps the
         // unfiltered test/inspection reader conservative.
         if consumed && !entry.status.is_completion_receipt() {
             entry.status = AssetLockStatus::Consumed;
@@ -689,8 +689,8 @@ pub fn assign_identity_recipient(
 /// One asset lock's status by outpoint, **including** a terminal `Consumed`
 /// row, or `None` when `wallet_id` has no row for it. The point lookup a
 /// host uses to tell a lock this wallet spent from one it never stored:
-/// [`load_unconsumed`] drops a consumed lock without an operation ID, so
-/// absence there proves nothing.
+/// [`load_unconsumed`] drops a consumed lock without an operation ID once its
+/// transaction is in a block, so absence there proves nothing.
 /// Decoding and status drift follow [`load_state`].
 pub fn status_of(
     conn: &Connection,
@@ -725,9 +725,20 @@ pub fn status_of(
     Ok(Some(tracked.status))
 }
 
+/// Whether the store has the lock's transaction in a block. The transaction's record says so: a
+/// height alone also comes with a coin the lock left, in the very write that ends the lock.
+const IN_A_BLOCK: &str = "EXISTS (SELECT 1 FROM core_transactions \
+     WHERE core_transactions.wallet_id = asset_locks.wallet_id \
+     AND core_transactions.txid = substr(asset_locks.outpoint, 2, 32) \
+     AND core_transactions.record_blob IS NOT NULL \
+     AND core_transactions.height IS NOT NULL)";
+
 /// Status-filtered rehydration feed: every asset lock **except** terminal
-/// `Consumed` rows that carry neither an operation ID nor an identity
-/// recipient, bucketed by account index.
+/// `Consumed` rows whose transaction is in a block and that carry neither an
+/// operation ID nor an identity recipient, bucketed by account index.
+/// Until its transaction is in a block, a consumed row can be the only one that
+/// says which coins the lock took: the app can be killed before the store hears
+/// of the transaction, and a coin's own block can arrive after a restart.
 /// Consumed wallet-drain locks are non-actionable recovery tombstones: retaining
 /// their ID prevents a restart from mistaking a completed operation for a new one.
 /// Consumed unbound identity top-ups that record their recipient are kept for
@@ -737,18 +748,18 @@ pub fn status_of(
 /// unassigned, recoverable lock. Consumed external Platform-address fundings
 /// that record their recipients are kept too: rebuilt from the chain without
 /// them, the lock would be offered as the wallet's own.
-/// Legacy consumed locks remain excluded; full history is available via
-/// [`load_state`]. Malformed rows remain fatal. Recovery keeps consumption
+/// Legacy consumed locks stay excluded once mined; full history is available
+/// via [`load_state`]. Malformed rows remain fatal. Recovery keeps consumption
 /// sticky when the typed column and blob disagree.
 pub fn load_unconsumed(
     conn: &Connection,
     wallet_id: &WalletId,
     ctx: &LoadCtx,
 ) -> Result<AssetLocksByAccount, WalletStorageError> {
-    let mut stmt = conn.prepare(
-        "SELECT length(outpoint), outpoint, account_index, length(lifecycle_blob), lifecycle_blob, status, operation_id, shielded_recipient, identity_recipient, minimum_recipient_credits, platform_address_recipients \
-         FROM asset_locks WHERE wallet_id = ?1 AND (status != 'consumed' OR operation_id IS NOT NULL OR identity_recipient IS NOT NULL OR platform_address_recipients IS NOT NULL)",
-    )?;
+    let mut stmt = conn.prepare(&format!(
+        "SELECT length(outpoint), outpoint, account_index, length(lifecycle_blob), lifecycle_blob, status, operation_id, shielded_recipient, identity_recipient, minimum_recipient_credits, platform_address_recipients, {IN_A_BLOCK} \
+         FROM asset_locks WHERE wallet_id = ?1 AND (status != 'consumed' OR operation_id IS NOT NULL OR identity_recipient IS NOT NULL OR platform_address_recipients IS NOT NULL OR NOT {IN_A_BLOCK})",
+    ))?;
     let mut rows = stmt.query(params![wallet_id.as_slice()])?;
     let mut out: AssetLocksByAccount = BTreeMap::new();
     while let Some(row) = rows.next()? {
@@ -759,6 +770,7 @@ pub fn load_unconsumed(
         let blob_bytes: Vec<u8> = row.get(4)?;
         let status: String = row.get(5)?;
         let recovery = RecoveryColumns::from_row(row)?;
+        let in_a_block: bool = row.get(11)?;
         let (acct, outpoint, tracked) = decode_row(
             &op_bytes,
             account_index,
@@ -768,6 +780,7 @@ pub fn load_unconsumed(
             ctx,
         )?;
         if tracked.status.is_consumed()
+            && in_a_block
             && tracked.operation_id.is_none()
             && tracked.identity_recipient.is_none()
             && tracked.platform_address_recipients.is_none()

@@ -8,6 +8,9 @@
 import type {
   AssetLockRow,
   Network,
+  PendingOperation,
+  PendingOperationKind,
+  PendingOperationStatus,
   PlatformAddressRow,
   StoredAccountKey,
   StoredCoreAddress,
@@ -330,4 +333,81 @@ export function quizTap(
     return { confirmed: confirmed + 1, mistake: false };
   }
   return { confirmed: 0, mistake: true };
+}
+
+const shortId = (id: string) => `${id.slice(0, 8)}...`;
+
+/** What a pending operation does, in the reference apps' words (`PendingOperationsView.kindLabel`). */
+function pendingOperationKindLabel(kind: PendingOperationKind): string {
+  switch (kind.kind) {
+    case 'identityTopUpFromAddresses':
+      return `Identity top-up from addresses to ${shortId(kind.identityId)}`;
+    case 'identityCreditWithdrawal':
+      return `Identity credit withdrawal from ${shortId(kind.identityId)}`;
+    case 'identityCreditTransfer':
+      return `Identity credit transfer to ${shortId(
+        kind.recipientId,
+      )} from ${shortId(kind.identityId)}`;
+    case 'identityCreditTransferToAddresses':
+      return `Identity credit transfer to Platform addresses from ${shortId(
+        kind.identityId,
+      )}`;
+    case 'platformAddressTransfer':
+      return 'Platform address transfer';
+    case 'platformAddressWithdrawal':
+      return 'Platform address withdrawal to Core';
+    case 'shieldFromAddresses':
+      return 'Shield from Platform addresses';
+    case 'shieldFromIdentity':
+      return `Shield from identity ${shortId(kind.identityId)}`;
+    case 'unknown':
+      return `Unknown operation (kind ${kind.tag})`;
+    default:
+      // A package newer than this app.
+      return `Unknown operation (${(kind as { kind: string }).kind})`;
+  }
+}
+
+/** Where a pending operation stands, in the reference apps' words (`PendingOperationsView.statusLabel`). */
+function pendingOperationStatusLabel(
+  status: PendingOperationStatus,
+  isStalled: boolean,
+): string {
+  switch (status.kind) {
+    case 'recorded':
+      return 'Signing';
+    case 'dispatched':
+      return isStalled
+        ? 'Sent, outcome unknown (stalled)'
+        : 'Sent, outcome unknown';
+    case 'landed':
+      return `Executed by block ${status.height}`;
+    case 'failedPaid':
+      return `Failed (code ${status.code}) at block ${status.height}`;
+    case 'cannotLand':
+      return 'Did not execute';
+    case 'unattributed':
+      return `Inputs used by block ${status.height}`;
+    case 'abandoned':
+      return 'Stopped by you';
+    case 'unreadable':
+      return 'Unreadable by this version';
+    case 'unknown':
+      return `Unknown status (${status.raw})`;
+    default:
+      return `Unknown status (${(status as { kind: string }).kind})`;
+  }
+}
+
+/**
+ * A pending operation's line in the list. Whether it is open and can be given
+ * up is the wallet's answer, never worked out from its status.
+ */
+export function pendingOperationLabel(operation: PendingOperation): string {
+  return [
+    pendingOperationKindLabel(operation.kind),
+    pendingOperationStatusLabel(operation.status, operation.isStalled),
+    operation.isOpen ? 'open' : 'closed',
+    ...(operation.canAbandon ? ['can be given up'] : []),
+  ].join(', ');
 }

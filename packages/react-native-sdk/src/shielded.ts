@@ -802,10 +802,17 @@ export function shieldedIdentityCreateFromPoolWithWaitResult(
 // ---------------------------------------------------------------------------
 
 /**
- * The wallet's durable records of identity-funded shields
- * ({@link shieldFromIdentity}), active and archived: the ones the wallet
- * retries, parked ones, and abandoned ones whose outcome is unknown. No
- * private keys or signed bytes.
+ * The durable records of the shields from an identity that a version of the
+ * app from before the wallet's pending operations sent, active and archived:
+ * the ones the wallet retries, parked ones, and abandoned ones whose outcome is
+ * unknown. No private keys or signed bytes.
+ *
+ * A shield sent now ({@link shieldFromIdentity}) is never in this list: it is
+ * one of {@link pendingOperations}. An empty list therefore says nothing about
+ * it. An active record here still makes a new shield from its identity reject
+ * with wallet code 55 (`shieldedIdentityDebitPending`), and one that cannot be
+ * read does so for every identity of the wallet, until a shielded sync settles
+ * it or the user gives it up ({@link abandonShieldedIdentityDebit}).
  * `shieldedIdentityDebitRecoveryRecords(walletId)` in both SDKs.
  */
 export function shieldedIdentityDebitRecoveryRecords(
@@ -820,8 +827,9 @@ export function shieldedIdentityDebitRecoveryRecords(
 }
 
 /**
- * Stops the automatic retry of one identity-funded shield and archives its
- * record. It does not cancel a payment already relayed: a new shield may
+ * Stops the automatic retry of one shield
+ * {@link shieldedIdentityDebitRecoveryRecords} lists and archives its record (a
+ * shield sent now is given up with {@link abandonPendingOperation}). It does not cancel a payment already relayed: a new shield may
  * debit the identity again. Ask the user to acknowledge that first; Rust
  * refuses `acknowledgePossibleExecution: false`.
  * iOS: `abandonShieldedIdentityDebit(walletId:accountIndex:activityId:acknowledgePossibleExecution:)`.
@@ -1746,8 +1754,8 @@ export function shieldedTokenShieldFromIdentity(
  * make a second deposit to retry it: decide whether to pay again neither from
  * a balance read nor from a second call going through, as a second deposit
  * made after the first settled pays again.
- * (`shieldedIdentityDebitRecoveryRecords` lists the credit shields from an
- * identity, not these deposits.) On Android a panic in the native call comes
+ * (`pendingOperations` and `shieldedIdentityDebitRecoveryRecords` list the
+ * credit shields from an identity, not these deposits.) On Android a panic in the native call comes
  * back as `shieldedSpendUnconfirmed` (code 18), never as code 55.
  *
  * It signs, sends and fails exactly as the plain form does; only what it
@@ -1824,8 +1832,8 @@ export function shieldedTokenPurchaseToPoolFromIdentity(
  * make a second deposit to retry it: decide whether to pay again neither from
  * a balance read nor from a second call going through, as a second deposit
  * made after the first settled pays again.
- * (`shieldedIdentityDebitRecoveryRecords` lists the credit shields from an
- * identity, not these deposits.) On Android a panic in the native call comes
+ * (`pendingOperations` and `shieldedIdentityDebitRecoveryRecords` list the
+ * credit shields from an identity, not these deposits.) On Android a panic in the native call comes
  * back as `shieldedSpendUnconfirmed` (code 18), never as code 55.
  *
  * It signs, sends and fails exactly as the plain form does; only what it
@@ -1902,8 +1910,8 @@ export function shieldedTokenMintToPoolFromIdentity(
  * make a second deposit to retry it: decide whether to pay again neither from
  * a balance read nor from a second call going through, as a second deposit
  * made after the first settled pays again.
- * (`shieldedIdentityDebitRecoveryRecords` lists the credit shields from an
- * identity, not these deposits.) On Android a panic in the native call comes
+ * (`pendingOperations` and `shieldedIdentityDebitRecoveryRecords` list the
+ * credit shields from an identity, not these deposits.) On Android a panic in the native call comes
  * back as `shieldedSpendUnconfirmed` (code 18), never as code 55.
  *
  * It signs, sends and fails exactly as the plain form does; only what it

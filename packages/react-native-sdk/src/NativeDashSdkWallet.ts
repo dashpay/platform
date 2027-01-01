@@ -214,6 +214,44 @@ export type NativeIdentityKeyAtSlot = {
   publicKeyHash: string;
 };
 
+/**
+ * Plain shape of `PendingOperationKind`: `identityId`, `recipientId` and `tag`
+ * only for the kinds that have them.
+ */
+export type NativePendingOperationKind = {
+  kind: string;
+  identityId?: string;
+  recipientId?: string;
+  tag?: number;
+};
+
+/**
+ * Plain shape of `PendingOperationStatus`: `height`, `code` and `raw` only for
+ * the statuses that have them.
+ */
+export type NativePendingOperationStatus = {
+  kind: string;
+  height?: string;
+  code?: number;
+  raw?: number;
+};
+
+/** Plain shape of `PendingOperation`. */
+export type NativePendingOperation = {
+  id: string;
+  walletId: string;
+  kind: NativePendingOperationKind;
+  status: NativePendingOperationStatus;
+  isOpen: boolean;
+  outcomeApplied: boolean;
+  isStalled: boolean;
+  canAbandon: boolean;
+  createdAtUnixSeconds: string;
+  lastAttemptAtUnixSeconds: string | null;
+  closedAtUnixSeconds: string | null;
+  rebroadcasts: number;
+};
+
 export interface Spec extends TurboModule {
   // Mnemonics
   generateMnemonic(wordCount: number | null): Promise<string>;
@@ -266,6 +304,15 @@ export interface Spec extends TurboModule {
   ): Promise<NativeCoreSendOutcome>;
   validateCoreAddress(address: string, network: string): Promise<boolean>;
   requestTestnetFaucet(address: string): Promise<NativeTestnetFaucetOutcome>;
+
+  // Pending operations
+  pendingOperations(managerId: string, walletId: string): Promise<Array<NativePendingOperation>>;
+  pendingOperationStoreStatus(managerId: string): Promise<string>;
+  abandonPendingOperation(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<void>;
 
   // Key health
   deriveIdentityKeyAtSlot(

@@ -69,6 +69,12 @@ so far:
   screen have Jest tests, and the iOS module builds in the example's Debug
   build for the iOS Simulator. The Android module compiles against the Kotlin
   SDK and its JVM tests pass.
+- **Pending operations** (`pendingOperations`, `pendingOperationStoreStatus`,
+  `abandonPendingOperation` and the `pendingOperationResolved` event): not run
+  yet on either platform. The TypeScript layer and the example's screen have
+  Jest tests, and the Android module's JVM tests pass. The iOS module's Swift
+  code was compiled and its calls were run once on macOS, by hand: no test of
+  the package runs them.
 - **Packaging:** the release workflow publishes this package to npm with each
   Platform release
   ([#7193](https://github.com/dashpay/platform/pull/7193)); the 5.2
@@ -562,8 +568,8 @@ await unlockWalletWithMnemonic(manager, walletId, mnemonic); // the host reads i
 
 `addListener(listener)` receives one stream for every open manager; each event
 names its manager. The events are `shieldedBalance`, `shieldedSyncProgress`,
-`shieldedTreeProgress`, `shieldedSyncCompleted` and `dashPaySyncing` (see
-`DashSdkEvent` in `src/types.ts`). The stream fans in from every native module
+`shieldedTreeProgress`, `shieldedSyncCompleted`, `dashPaySyncing` and
+`pendingOperationResolved` (see `DashSdkEvent` in `src/types.ts`). The stream fans in from every native module
 that sends events (see [Package layout](#package-layout)): an area module's
 events arrive on the same listener, and `remove()` ends them all. Events emitted while no listener is attached
 are not kept: after attaching, read the current state with `shieldedBalance`.
@@ -578,6 +584,10 @@ once-a-second read starts with `startDashPaySync`, or with `loadWallets`
 when it restores at least one stored wallet, and with nothing else:
 `dashPaySyncNow` alone does not start it, so before either its passes send
 no `dashPaySyncing` event. `stopDashPaySync` does not stop the read.
+
+A `pendingOperationResolved` event says that the wallet closed a pending
+operation, and carries it as `pendingOperations` lists it. It is a signal to
+read that list again (see [Pending operations](#pending-operations)).
 
 ## Sync loops
 
@@ -1266,8 +1276,11 @@ What a rejection asks of you differs by write:
   execute: proved reads showed every note it spends already spent and the
   identity absent. Do not show an identity as pending for it.
 - **A shield from an identity** spends no notes. One that may have been sent
-  leaves the identity's debit to reconcile, which a sync may not do: read
-  `shieldedIdentityDebitRecoveryRecords` before shielding again.
+  stays a pending operation until the wallet knows its outcome: never send it
+  again, and read `pendingOperations` instead (see
+  [Pending operations](#pending-operations)).
+  `shieldedIdentityDebitRecoveryRecords` lists only the shields a version of the
+  app from before the pending operations sent.
 - **A token pool write paid from the credit pool** (the transfer, the
   unshield and the purchase from the pool) that rejects with `delivery:
   'maybeSent'` (`shieldedSpendUnconfirmed`, wallet code 18) may have
@@ -1302,8 +1315,8 @@ What a rejection asks of you differs by write:
   SDK exposes the record yet: show the first as possibly executed, and do not
   make a second deposit to retry it. Decide whether to pay again neither from
   a balance read nor from a second call going through
-  (`shieldedIdentityDebitRecoveryRecords` lists the credit shields from an
-  identity, not these deposits). On Android a panic in the native call comes
+  (`pendingOperations` and `shieldedIdentityDebitRecoveryRecords` list the
+  credit shields from an identity, not these deposits). On Android a panic in the native call comes
   back as code 18, never as code 55.
 - **A funding of the pool from an asset lock, or its resume,** holds a lock.
   One that rejects with `delivery: 'lockHeld'` names it in `heldAssetLock`:
@@ -1425,10 +1438,10 @@ How to read a wallet write's result:
   is the plain form's error: read `delivery` (`maybeSent`: show the write as
   pending and never make it again), `heldAssetLock` (resume the funding from
   that lock, which `trackedAssetLocks` lists, instead of paying again) and
-  `retryable` first (see [Errors](#errors)). Both SDKs keep a credit
-  transfer or withdrawal whose outcome is not known as a pending operation
-  (`PlatformWalletManager.pendingOperations`), which this package does not
-  bridge yet. On Android a panic in the native code of one of these writes,
+  `retryable` first (see [Errors](#errors)). The wallet keeps a credit
+  transfer, a withdrawal or a credit shield whose outcome is not known as a
+  pending operation: read `pendingOperations` (see
+  [Pending operations](#pending-operations)). On Android a panic in the native code of one of these writes,
   plain form and twin alike, rejects too, with `delivery: 'maybeSent'`; the
   iOS library is built to abort on a panic, which ends the app.
 - On Android a write whose native call is running when React Native tears
@@ -1534,6 +1547,96 @@ saved before sending, so an app shows it and keeps no record of its own.
   added again from its phrase is still held, so read the hold before a wallet
   is deleted and tell the user.
 
+## Pending operations
+
+Some writes can end with an outcome the wallet did not see: the network went
+away, or the app was killed after the write was signed. The wallet records each
+of these before it sends it, and keeps the record as a **pending operation**: a
+transfer or a withdrawal of an identity's credits, a top-up of an identity from
+Platform addresses, a transfer, a withdrawal or a shield from Platform
+addresses, a shield from an identity, and the registration of an identity paid
+by an asset lock. It looks for the outcome by itself, sends the same signed
+bytes again for a while, and goes on after a restart once `openManager` and
+`loadWallets` ran. So an app shows the record and sends nothing again.
+
+- **Read them** with `pendingOperations(managerId, walletId)`, oldest first: the
+  open ones (`isOpen`), and the closed ones of about the last 30 days. Read it
+  after a write rejected with `maybeSent`, after `loadWallets`, and on every
+  `pendingOperationResolved` event. That event says that the wallet closed an
+  operation, not that its outcome is known: read `operation.status`, as after
+  `abandoned` and `unattributed` the payment may have executed. It is a signal
+  and not a history:
+  an operation closed while no manager was open sends none, one the user gave up
+  on may send none, and Android can skip one of two that close at once.
+- **What each says:** `kind` names the write and the identity it is about,
+  `status` where it stands (`dispatched`: sent, or possibly sent, outcome not
+  known; `landed`: it executed; `failedPaid`: it failed in a block and paid its
+  fee; `cannotLand`: it did not execute and never will; `unattributed`: its
+  inputs are used and the wallet cannot tell by what; `abandoned`: the user gave
+  up on it). `isStalled` says that the wallet stopped sending it again and still
+  looks for its outcome. `id` is the operation id in the message of codes 101
+  and 102.
+- **While one is open** the same write, and any write that spends what it holds,
+  rejects with wallet code 101 and `notSent`. Code 102, `notSent` too, says that
+  the earlier write turned out to have executed. A third refusal has no code
+  of its own: it comes with the general code 99, `notSent` and `retryable`
+  `false`, and its `message` says that the earlier write **may** have executed
+  and that the wallet cannot tell. As other errors have code 99 too, read
+  `pendingOperations`: the earlier one is then `unattributed`. In all three
+  `notSent` is about the new write, not the earlier one. Code 102 and this third
+  refusal are given once: the same call made again is a new payment and goes
+  ahead, so never repeat it without the user, who checks the balance first. Code 103 says that the store of these records failed; a new write
+  refused with it was not sent, and it says nothing of an earlier one.
+- **Where they are kept:** `pendingOperationStoreStatus(managerId)` is
+  `database` on both platforms, so a restart finds them again.
+- **Giving one up** is the user's choice, for an operation whose `canAbandon` is
+  `true`: `abandonPendingOperation(managerId, walletId, { operationId,
+  acknowledgePossibleExecution })`. **It is not a cancel.** The write may already
+  have executed, and it may still execute later. The wallet only stops following
+  it and frees what it held, so the same write sent again can execute too, and
+  the user pays twice. Say so first and have the user check the balance.
+  `acknowledgePossibleExecution` is required, has no default, and Rust refuses
+  `false` (code 104). Code 104 also refuses an operation that is closed or being
+  signed, and one whose end the wallet cannot write now: a busy wallet, or a
+  shield whose shielded account is not bound (`bindShielded`, then again). A
+  refusal leaves the operation as it was, and its `delivery` (`notSent`) is about
+  this call, not about the operation.
+- **What is not listed here:** spends from the shielded pool (`shieldedActivity`,
+  and [the hold after a shielded transfer](#the-hold-after-a-shielded-transfer)),
+  batches (`listPendingBatches`), and the shields from an identity that a
+  version of the app from before this list sent
+  (`shieldedIdentityDebitRecoveryRecords`).
+
+**A `kind` can be `unknown`.** It is never left out of the list: where the wallet
+can read the record, it keeps its other fields, can be given up like any other,
+and `tag` holds the number the wallet keeps the kind under. Show such a row with plain words ("A payment whose
+outcome is not known"). The two SDKs differ here, and the package passes that on:
+
+| Operation | iOS `kind` | Android `kind` |
+|---|---|---|
+| Top-up of an identity from Platform addresses | `identityTopUpFromAddresses` | `identityTopUpFromAddresses` |
+| Withdrawal of an identity's credits | `identityCreditWithdrawal` | `identityCreditWithdrawal` |
+| Transfer of credits to an identity | `identityCreditTransfer` | `unknown`, `tag` 16 |
+| Transfer of credits to Platform addresses | `identityCreditTransferToAddresses` | `unknown`, `tag` 17 |
+| Transfer between Platform addresses | `platformAddressTransfer` | `unknown`, `tag` 19 |
+| Withdrawal from Platform addresses | `platformAddressWithdrawal` | `unknown`, `tag` 20 |
+| Shield from Platform addresses | `shieldFromAddresses` | `unknown`, `tag` 21 |
+| Shield from an identity | `shieldFromIdentity` | `unknown`, `tag` 23 |
+| Registration paid by an asset lock ([#7912](https://github.com/dashpay/platform/issues/7912)) | `unknown`, `tag` 3 | `unknown`, `tag` 3 |
+| A record the wallet cannot read at all | `unknown`, `tag` 0 | `unknown`, `tag` 0 |
+
+The Kotlin SDK has a case for the first two only ([#8348](https://github.com/dashpay/platform/issues/8348)), so the
+identities of the other rows are not known on Android. A `status` the Kotlin SDK
+has no case for is `unknown` with its number `raw`; iOS has no such status, and
+both platforms report one the wallet itself cannot read as `unreadable`.
+
+**A record the wallet cannot read at all**, for example one a newer version of
+the app wrote, is listed as open with the status `unreadable`, `tag` 0,
+`createdAtUnixSeconds` `"0"`, `lastAttemptAtUnixSeconds` `null` and
+`rebroadcasts` 0. Those are placeholders: show no time for it, and do not read
+them as "never sent". The wallet does not look for its outcome. Given up, it is
+removed, so it does not stay in the list as `abandoned`.
+
 ## Errors
 
 Every function rejects with a `DashSdkError` for an error the SDK reported:
@@ -1554,7 +1657,8 @@ Every function rejects with a `DashSdkError` for an error the SDK reported:
 | `batchMayStillExecute` | For a failed batch call: whether the batch may still execute, as the SDK error says (iOS `BatchError.mayStillExecute`, Android `BatchException.mayStillExecute`); `null` for every other error |
 
 A `maybeSent` payment may still execute: show it as pending and never send it
-again. One with `platformRefusal` `true` keeps that hold: nothing proves the
+again. The writes [Pending operations](#pending-operations) names are followed
+by the wallet: read `pendingOperations` for what became of one. One with `platformRefusal` `true` keeps that hold: nothing proves the
 signed transition never reached the network, so show it as Platform's refusal
 and ask the user to check before trying again. The codes are the SDKs' own;
 this package does not map them.
