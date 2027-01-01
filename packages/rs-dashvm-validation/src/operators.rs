@@ -169,9 +169,8 @@ pub(crate) fn cost(operator: &Operator, weights: &FeeSmartContractUnits) -> Opti
         | I32TruncSatF64U | I64TruncSatF32S | I64TruncSatF32U | I64TruncSatF64S
         | I64TruncSatF64U | F32ConvertI64U | F64ConvertI64U => (weights.divide, large),
         F32Mul | F64Mul | F32Div | F64Div => (weights.slow, medium),
-        F32Sqrt | F64Sqrt | F32DemoteF64 | F64PromoteF32 | MemoryGrow { .. } => {
-            (weights.slow, large)
-        }
+        F32Sqrt | F64Sqrt | F32DemoteF64 | F64PromoteF32 => (weights.slow, large),
+        MemoryGrow { .. } => (weights.grow, large),
         Call { .. } => (weights.call, medium),
         CallIndirect { .. } => (weights.call_indirect, large),
         _ => return None,

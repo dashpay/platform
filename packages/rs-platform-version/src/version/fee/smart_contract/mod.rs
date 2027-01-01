@@ -104,8 +104,9 @@ pub struct FeeSmartContractUnits {
     pub divide: u32,
     /// What a processor takes much longer for when a number is very close to zero: floating point
     /// multiplication, division, square roots and conversions between the two float types.
-    /// Growing a memory costs it too.
     pub slow: u32,
+    /// Growing a memory, beside its pages. Growing it by none asks the engine as well.
+    pub grow: u32,
     /// Calls, whose function may be in no cache of the processor either, and the counters that
     /// each keeps.
     pub call: u32,
@@ -115,11 +116,15 @@ pub struct FeeSmartContractUnits {
     pub local: u32,
     /// How many values a unit pays for that a way brings to a place where control flow meets.
     pub merged_values: u32,
-    /// How much code a jump passes over for a unit, in the units it costs to load. What it leads to
-    /// is in no cache of the processor if it is far away.
+    /// How much code a jump passes over for a unit, in the units it costs to load. Less than that costs
+    /// a unit as well. What it leads to is in no cache of the processor if it is far away.
     pub skipped_code: u32,
     /// The most units a jump costs for that.
     pub long_jump: u32,
+    /// How much code a jump passes over for a unit on top of that, in the same units.
+    pub far_code: u32,
+    /// The most units it costs on top.
+    pub far_jump: u32,
     /// Each byte that is copied or filled, in a module or between a module and the host.
     pub copied_byte: u32,
     /// Each entry of the table of an instance, which is filled when a call first goes through it.

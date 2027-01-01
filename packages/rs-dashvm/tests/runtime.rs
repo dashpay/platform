@@ -72,12 +72,15 @@ const PROFILE: Profile = Profile {
         fill: 100,
         divide: 8,
         slow: 16,
+        grow: 20,
         call: 16,
         call_indirect: 24,
         local: 1,
         merged_values: 8,
         skipped_code: 64,
         long_jump: 4,
+        far_code: 128,
+        far_jump: 6,
         copied_byte: 1,
         table_entry: 30,
         memory_page: 65_536,
@@ -512,6 +515,16 @@ fn should_charge_for_starting_a_fill_or_a_copy_of_nothing() {
     assert_eq!(used("memory.copy") - nothing_more, 4 + 3);
 }
 
+#[test]
+fn should_charge_for_growing_a_memory_by_nothing() {
+    let used = |instructions: &str| {
+        let body = format!(r#"(func (export "run") (param i32) {instructions})"#);
+        BUDGET.units - run(&body, b"").budget.units
+    };
+    let growth = used("(drop (memory.grow (i32.const 0)))");
+    assert_eq!(growth - used("(drop (i32.const 0))"), 20);
+}
+
 /// How many accesses of a program cost more because their line was not used lately.
 fn far_accesses(modules: &[(&str, String, &[&str])]) -> u64 {
     let runtime = Runtime::new().expect("a runtime");
@@ -773,9 +786,9 @@ fn should_charge_for_the_values_that_change_where_control_flow_meets() {
     let one_way = used(&format!("(block {set}) {leave}"));
     let after_a_block = used(&format!("(block {set} {leave})"));
     let around_a_loop = used(&format!("(loop {set} {leave})"));
-    assert_eq!(after_a_block - one_way, (64 + 1) / 8);
+    assert_eq!(after_a_block - one_way, (64 + 1) / 8 + 1);
     // The way back also passes over all of it.
-    assert_eq!(around_a_loop, after_a_block + 4);
+    assert_eq!(around_a_loop, after_a_block + 9);
 }
 
 #[test]
@@ -788,19 +801,22 @@ fn should_charge_for_jumps_over_much_code() {
     let stores = |count| "(i64.store offset=8 (local.get 0) (i64.const 1))".repeat(count);
     let skips = |count| used(&format!("(if (local.get 0) (then {}))", stores(count)));
     let near = skips(0);
-    assert_eq!(skips(3) - near, 2);
-    assert_eq!(skips(100) - near, 4, "the most a jump costs");
+    // What a jump passes over by itself costs one already. Three stores are over two parts of 64 units, which
+    // are a third one, and over 128, which cost one more.
+    assert_eq!(skips(1) - near, 1);
+    assert_eq!(skips(3) - near, 3);
+    assert_eq!(skips(100) - near, 9, "the most a jump costs");
     let otherwise = |count| {
         let then = stores(count);
         used(&format!("(if (local.get 0) (then {then}) (else (nop)))"))
     };
     // To where the other half starts, and from its end to where the whole ends.
-    assert_eq!(otherwise(100) - otherwise(0), 2 * 4);
+    assert_eq!(otherwise(100) - otherwise(0), 2 * 9);
     let out = |count| used(&format!("(block (br 0) {})", stores(count)));
-    assert_eq!(out(100) - out(0), 4);
+    assert_eq!(out(100) - out(0), 9);
     let once = used(&format!("(loop {} (br_if 0 (local.get 0)))", stores(100)));
     let straight = used(&format!("(block {}) (br_if 0 (local.get 0))", stores(100)));
-    assert_eq!(once - straight, 4);
+    assert_eq!(once - straight, 4 + 6);
 }
 
 #[test]
