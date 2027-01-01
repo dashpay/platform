@@ -13,7 +13,7 @@ use dash_sdk::dpp::fee::Credits;
 use dash_sdk::dpp::identity::core_script::CoreScript;
 use dash_sdk::dpp::withdrawal::Pooling;
 use dash_sdk::platform::transition::address_credit_withdrawal::WithdrawAddressFundsWithWaitResult;
-use dash_sdk::platform::transition::DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE;
+use dash_sdk::platform::transition::withdrawal_core_fee_per_byte_or_default;
 use std::collections::BTreeMap;
 use std::ffi::CStr;
 use std::os::raw::c_char;
@@ -491,11 +491,7 @@ unsafe fn dash_sdk_address_withdraw_funds_inner(
     )];
 
     // 0 means the SDK's default withdrawal rate
-    let core_fee = if core_fee_per_byte > 0 {
-        core_fee_per_byte
-    } else {
-        DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE
-    };
+    let core_fee = withdrawal_core_fee_per_byte_or_default(core_fee_per_byte);
 
     // Execute the withdrawal
     let result: Result<DashSDKAddressInfoMap, FFIError> = wrapper.runtime.block_on(async {

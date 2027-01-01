@@ -424,7 +424,10 @@ struct TrackedMasternodeDetailView: View {
         switch outcome {
         case .success(let newBalance):
             claimableCredits = newBalance
-            withdrawResult = "Withdrawal submitted. New balance: \(KeyLimitsFormatting.dash(newBalance))"
+            let submitted = WithdrawalPayoutText.submitted(
+                amount: amountCredits,
+                payout: try? walletManager.withdrawalPayout(ofAmount: amountCredits))
+            withdrawResult = "\(submitted) New balance: \(KeyLimitsFormatting.dash(newBalance))"
             showWithdrawSheet = false
         case .failure(let error) where PaymentFailure.holdsSubmission(after: error):
             outcomeUnconfirmed = true
@@ -510,12 +513,18 @@ private struct TrackedMasternodeWithdrawSheet: View {
                 .accessibilityIdentifier("trackedMasternode.withdraw.amountField")
             if let amountCredits {
                 MasternodeDetailRow(label: "Credits", value: "\(amountCredits)")
+                WithdrawalPayoutRows(
+                    amount: amountCredits, identifier: "trackedMasternode.withdraw")
             } else if let amounts {
                 Text(MasternodeCredits.amountNote(amounts))
                     .font(.caption)
                     .foregroundColor(.secondary)
                     .accessibilityIdentifier("trackedMasternode.withdraw.amountNote")
             }
+            Text(WithdrawalPayoutText.coreFeeNote(
+                coreFeePerByte: WithdrawalFees.defaultCoreFeePerByte))
+                .font(.caption)
+                .foregroundColor(.secondary)
         }
     }
 

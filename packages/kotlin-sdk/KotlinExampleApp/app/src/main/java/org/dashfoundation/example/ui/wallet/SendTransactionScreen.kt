@@ -60,7 +60,6 @@ import org.dashfoundation.example.services.shielded.ShieldedTransferCoordinator
 import org.dashfoundation.dashsdk.Sdk
 import org.dashfoundation.dashsdk.funding.ShieldedProver
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
-import org.dashfoundation.dashsdk.wallet.WithdrawalFees
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.di.LocalAppState
 import org.dashfoundation.example.navigation.QrScanner
@@ -69,6 +68,10 @@ import org.dashfoundation.example.ui.components.ErrorAlertDialog
 import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.components.LabeledContent
 import org.dashfoundation.example.ui.components.SubmitButton
+import org.dashfoundation.example.ui.components.WithdrawalCoreFeeNote
+import org.dashfoundation.example.ui.components.WithdrawalPayoutRows
+import org.dashfoundation.example.ui.components.WithdrawalPayoutText
+import org.dashfoundation.example.ui.components.rememberWithdrawalPayout
 import org.dashfoundation.example.ui.credits.rememberPlatformAccountFunds
 import org.dashfoundation.example.ui.dashpay.ContactRequestReads
 import org.dashfoundation.example.ui.dashpay.confirmedPrivateAddress
@@ -903,18 +906,14 @@ fun SendTransactionScreen(
                         if (proverReady) "Ready" else "Preparing…",
                     )
                     if (flow == SendFlow.SHIELDED_TO_CORE) {
-                        // ← SendTransactionView's shielded→Core "Core fee rate"
-                        // row: the SDK default Rust owns; from protocol
-                        // version 14 that Core fee comes out of the amount.
-                        LabeledContent(
-                            "Core fee rate",
-                            "${WithdrawalFees.defaultCoreFeePerByte} duffs/byte",
+                        // ← SendTransactionView's shielded→Core rows, at the
+                        // SDK default rate Rust owns.
+                        WithdrawalPayoutRows(
+                            amountCredits,
+                            rememberWithdrawalPayout(amountCredits, manager),
+                            testTagPrefix = "send",
                         )
-                        Text(
-                            "From protocol version 14 the Core fee comes out of the amount.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        WithdrawalCoreFeeNote()
                     }
                 } else {
                     // Static Core fee estimate (← SendFlow.coreToCore.estimatedFee).
@@ -1121,7 +1120,7 @@ fun SendTransactionScreen(
                                     amount = credits,
                                     account = SHIELDED_SEND_ACCOUNT,
                                 )
-                                successMessage = "Withdrawal submitted"
+                                successMessage = WithdrawalPayoutText.submitted(credits, activeManager)
                             }
 
                             SendFlow.IDENTITY_TO_SHIELDED -> {

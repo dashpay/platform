@@ -22,6 +22,7 @@ import org.dashfoundation.dashsdk.wallet.P2pqkhDiscovery
 import org.dashfoundation.dashsdk.wallet.P2pqkhDiscoveryEnd
 import org.dashfoundation.dashsdk.wallet.P2pqkhWithdrawalPreflight
 import org.dashfoundation.dashsdk.wallet.WithdrawalAmountPreflight
+import org.dashfoundation.dashsdk.wallet.WithdrawalPayout
 import org.dashfoundation.dashsdk.wallet.PlatformAddressBalanceHistory
 import org.json.JSONArray
 import org.json.JSONObject
@@ -67,6 +68,13 @@ internal object AddressesResults {
     fun minAmounts(amounts: ManagedPlatformWallet.MinAmounts): Map<String, Any?> = mapOf(
         "minInput" to Marshal.decimal(amounts.minInput),
         "minOutput" to Marshal.decimal(amounts.minOutput),
+    )
+
+    /** `WithdrawalPayout`. */
+    fun withdrawalPayout(payout: WithdrawalPayout): Map<String, Any?> = mapOf(
+        "coreFee" to Marshal.decimal(payout.coreFee),
+        "payout" to Marshal.decimal(payout.payout),
+        "minimum" to Marshal.decimal(payout.minimum),
     )
 
     /**

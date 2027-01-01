@@ -48,6 +48,7 @@ export const RESULTS: Readonly<Record<string, unknown>> = {
     provedHeight: '12',
   },
   defaultWithdrawalCoreFeePerByte: 144,
+  withdrawalPayout: { coreFee: '27360000', payout: '972640000', minimum: '28360000' },
   nextCoreReceiveAddress: 'yExampleCoreAddress',
   preflightPlatformWithdrawal: {
     canWithdraw: true,

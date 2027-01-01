@@ -63,4 +63,6 @@ pub mod vote;
 pub mod waitable;
 pub mod withdraw_from_identity;
 pub use txid::TxId;
-pub use withdraw_from_identity::DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE;
+pub use withdraw_from_identity::{
+    withdrawal_core_fee_per_byte_or_default, DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE,
+};

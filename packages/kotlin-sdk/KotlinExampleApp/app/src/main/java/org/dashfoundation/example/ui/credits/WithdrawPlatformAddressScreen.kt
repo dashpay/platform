@@ -49,6 +49,9 @@ import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.components.LabeledContent
 import org.dashfoundation.example.ui.components.PaymentHoldSection
 import org.dashfoundation.example.ui.components.SubmitButton
+import org.dashfoundation.example.ui.components.WithdrawalCoreFeeNote
+import org.dashfoundation.example.ui.components.WithdrawalPayoutRows
+import org.dashfoundation.example.ui.components.rememberWithdrawalPayout
 import org.dashfoundation.example.util.DashAddress
 import org.dashfoundation.example.util.DashAddressType
 import org.dashfoundation.example.util.formatCredits
@@ -210,12 +213,12 @@ fun WithdrawPlatformAddressScreen(walletIdHex: String, navController: NavHostCon
                     pf.canWithdraw -> {
                         LabeledContent("Reserved for Core", formatCredits(pf.netWithdrawable))
                         LabeledContent("Platform fee (estimated)", formatCredits(pf.estimatedFee))
-                        Text(
-                            "From protocol version 14 the Core fee at the rate above comes " +
-                                "out of the reserved amount, so the L1 payout is lower.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        WithdrawalPayoutRows(
+                            pf.netWithdrawable,
+                            rememberWithdrawalPayout(pf.netWithdrawable, manager, coreFeePerByte),
+                            testTagPrefix = "withdrawPlatform",
                         )
+                        WithdrawalCoreFeeNote(coreFeePerByte)
                     }
                     else -> {
                         LabeledContent("Status", "Cannot withdraw from this account right now")
