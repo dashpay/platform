@@ -31,29 +31,78 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.dashfoundation.dashsdk.Sdk
+import org.dashfoundation.dashsdk.moderation.ClaimedContractFees
+import org.dashfoundation.dashsdk.moderation.ContractFeeClaimEligibility
+import org.dashfoundation.dashsdk.moderation.ContractFeePot
 import org.dashfoundation.dashsdk.moderation.ContractFeePotState
 import org.dashfoundation.dashsdk.moderation.ContractFeePots
 import org.dashfoundation.dashsdk.moderation.ContractModerationActionCounts
 import org.dashfoundation.dashsdk.moderation.ContractModerationEntry
 import org.dashfoundation.dashsdk.moderation.ContractModerationList
 import org.dashfoundation.dashsdk.moderation.ContractModerationStatus
+import org.dashfoundation.dashsdk.wallet.claimContractFees
+import org.dashfoundation.dashsdk.wallet.contractFeeClaimEligibility
+import org.dashfoundation.example.di.LocalAppContainer
+import org.dashfoundation.example.ui.components.AccessiblePicker
 import org.dashfoundation.example.ui.components.FormSection
+import org.dashfoundation.example.ui.components.SubmitButton
+import org.dashfoundation.example.ui.contracts.feeshares.title
+import org.dashfoundation.example.util.Base58
+import org.dashfoundation.example.util.truncateMiddle
 
 /** Rows per page of every paged moderation read. */
 internal const val MODERATION_PAGE_SIZE: UInt = 20u
 
+/** The place the fee pot claims are sent from. */
+private const val FEE_POTS = "feePots"
+
 /**
- * The two fee pots of a contract: the balance of each and its last explicit claim. Port of
+ * The two fee pots of a contract: the balance of each and its last explicit claim, and, for an
+ * identity of a loaded wallet that may claim a pot, a button that pays it out (DC-12). Port of
  * `ContractFeePotsSection.swift`.
+ *
+ * Who may claim which pot is Rust's answer (`ManagedPlatformWallet.contractFeeClaimEligibility`),
+ * asked of each loaded wallet. Whether the pot was already paid out this epoch and how it is
+ * split are Platform's: a refusal is shown with its consensus code.
  */
 @Composable
-internal fun ContractFeePotsSection(sdk: Sdk, contractId: String, isCurrent: () -> Boolean) {
-    val scope = rememberCoroutineScope()
+@Suppress("LongMethod", "LongParameterList")
+internal fun ContractFeePotsSection(
+    sdk: Sdk,
+    contractId: String,
+    isCurrent: () -> Boolean,
+    walletIds: List<String>,
+    loadedWallets: Set<String>,
+    label: (String) -> String,
+    writes: ContractModerationWritesViewModel,
+) {
+    val container = LocalAppContainer.current
     val loader = remember(contractId) { ModerationSingleLoader<ContractFeePots?>() }
-    val reload: suspend () -> Unit = {
+    val eligibility = remember(contractId) { WalletAnswersLoader<ContractFeeClaimEligibility>() }
+    var reloads by remember { mutableIntStateOf(0) }
+    LaunchedEffect(contractId, reloads, writes.writesEnded) {
         loader.reload({ sdk.contractModeration.feePots(contractId) }, isCurrent)
     }
-    LaunchedEffect(contractId) { reload() }
+    LaunchedEffect(contractId, walletIds, loadedWallets, reloads, writes.writesEnded) {
+        val contractBytes = Base58.decodeIdentifier(contractId) ?: return@LaunchedEffect
+        eligibility.reload(walletIds, isCurrent) { walletId ->
+            moderationWallet(container, sdk, walletId)?.let { (wallet, _) ->
+                suspend { wallet.contractFeeClaimEligibility(contractBytes) }
+            }
+        }
+    }
+    val claim: (ContractFeePot, FeePotClaimant) -> Unit = claim@{ pot, claimant ->
+        val claimantBytes = Base58.decodeIdentifier(claimant.identityId)
+        val contractBytes = Base58.decodeIdentifier(contractId)
+        val wallet = moderationWallet(container, sdk, claimant.walletIdHex)
+        if (claimantBytes == null || contractBytes == null || wallet == null) {
+            writes.refuse(FEE_POTS, WALLET_NOT_LOADED)
+            return@claim
+        }
+        writes.send(FEE_POTS, pot.jsonName) {
+            ModerationOutcome.Claim(wallet.first.claimContractFees(claimantBytes, contractBytes, pot, wallet.second))
+        }
+    }
 
     FormSection(title = "Fee Pots") {
         when (val load = loader.load) {
@@ -76,21 +125,132 @@ internal fun ContractFeePotsSection(sdk: Sdk, contractId: String, isCurrent: () 
                         "contractModeration.feePots.empty",
                     )
                 } else {
+                    val controls: @Composable (ContractFeePot) -> Unit = { pot ->
+                        FeePotClaimControls(
+                            pot = pot,
+                            claimants = feePotClaimants(pot, eligibility.answers),
+                            label = label,
+                            canClaim = writes.canSend(FEE_POTS),
+                            isClaiming = writes.isSending(FEE_POTS, pot.jsonName),
+                            onClaim = { claim(pot, it) },
+                        )
+                    }
                     FeePotRow("Owner Pot", pots.owner, "contractModeration.feePots.owner")
+                    controls(ContractFeePot.OWNER)
                     FeePotRow("Moderators Pot", pots.moderators, "contractModeration.feePots.moderators")
+                    eligibility.answers?.answers?.firstOrNull()?.second?.let {
+                        ModerationFieldRow(
+                            "Moderators pot team",
+                            it.moderatorsPotTeam.title,
+                            modifier = Modifier.testTag("contractModeration.feePots.moderatorsTeam"),
+                        )
+                    }
+                    controls(ContractFeePot.MODERATORS)
                 }
             }
         }
+        eligibility.answers?.errorText?.let {
+            ModerationMessageRow(
+                ModerationMessageKind.ERROR,
+                "Could not ask who may claim: $it",
+                "contractModeration.feePots.eligibilityError",
+            )
+        }
+        ModerationWriteStatus(writes, FEE_POTS, "contractModeration.feePots.claimError")
+        (writes.outcome(FEE_POTS) as? ModerationOutcome.Claim)?.let { FeeClaimResult(it.claimed, label) }
         TextButton(
-            onClick = { scope.launch { reload() } },
-            enabled = !loader.isLoading,
+            onClick = { reloads++ },
+            enabled = !loader.isLoading && !eligibility.isLoading && writes.sendingFrom == null,
             modifier = Modifier.testTag("contractModeration.feePots.reload"),
         ) { Text("Reload") }
         HubFooter(
             "Each pot's balance from the contract's document action fees. The last claim is " +
                 "the last explicit claim, at most one per epoch; a membership change of an " +
-                "elected team can also pay out the moderators pot without changing it.",
+                "elected team can also pay out the moderators pot without changing it. A claim button " +
+                "shows for each identity of a loaded wallet that may claim the pot; Platform refuses a pot " +
+                "already paid out this epoch or too small to pay everyone a credit.",
         )
+    }
+}
+
+/** The claim of [pot]: nothing when no loaded wallet's identity may claim it, a picker when several may. */
+@Composable
+@Suppress("LongParameterList")
+internal fun FeePotClaimControls(
+    pot: ContractFeePot,
+    claimants: List<FeePotClaimant>,
+    label: (String) -> String,
+    canClaim: Boolean,
+    isClaiming: Boolean,
+    onClaim: (FeePotClaimant) -> Unit,
+) {
+    if (claimants.isEmpty()) return
+    var pickedId by rememberSaveable(pot) { mutableStateOf<String?>(null) }
+    val claimant = claimants.firstOrNull { it.id == pickedId } ?: claimants.first()
+    if (claimants.size > 1) {
+        AccessiblePicker(
+            label = "Claim as",
+            options = claimants,
+            selected = claimant,
+            optionLabel = { option ->
+                val heldTwice = claimants.count { it.identityId == option.identityId } > 1
+                label(option.identityId) + if (heldTwice) " (wallet ${option.walletIdHex.take(8)})" else ""
+            },
+            testTag = "contractModeration.feePots.claimant.${pot.jsonName}",
+            enabled = canClaim,
+            optionTestTag = { "contractModeration.feePots.claimant.${pot.jsonName}.${it.id}" },
+        ) { pickedId = it.id }
+    }
+    SubmitButton(
+        text = if (claimants.size == 1) {
+            "Claim ${pot.title} as ${truncateMiddle(label(claimant.identityId), 10, 6)}"
+        } else {
+            "Claim ${pot.title}"
+        },
+        isLoading = isClaiming,
+        enabled = canClaim,
+        modifier = Modifier.fillMaxWidth().testTag("contractModeration.feePots.claim.${pot.jsonName}"),
+    ) { onClaim(claimant) }
+    // A contract with fee shares: the claim pays the claimant's own holding,
+    // and Rust says how much that is now.
+    claimant.feeShareOwed?.let {
+        ModerationFieldRow(
+            "The claimant's holding is owed (credits)",
+            "$it",
+            modifier = Modifier.testTag("contractModeration.feePots.feeShareOwed"),
+        )
+    }
+}
+
+/** A claim as its proof showed it: the pot it left and the balances it paid. */
+@Composable
+private fun FeeClaimResult(claimed: ClaimedContractFees, label: (String) -> String) {
+    Column(
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .semantics(mergeDescendants = true) {}
+            .testTag("contractModeration.feePots.claimResult"),
+    ) {
+        // A shared owner pot: the proof shows the state, and the payout below
+        // says what the wait established about a payment.
+        Text(
+            if (claimed.sharedOwnerPot == null) "${claimed.pot.title} claimed" else "Claim proved",
+            style = MaterialTheme.typography.titleSmall,
+        )
+        ModerationFieldRow("Left in the pot (credits)", "${claimed.potAfterClaim.credits}")
+        claimed.potAfterClaim.lastClaimEpoch?.let { ModerationFieldRow("Last claim epoch", "$it") }
+        claimed.potAfterClaim.lastClaimantId?.let {
+            ModerationFieldRow("Last claimant", label(it), monospaced = true)
+        }
+        claimed.balances.forEach {
+            ModerationFieldRow("Balance of ${label(it.identityId)}", "${it.balance}", monospaced = true)
+        }
+        claimed.sharedOwnerPot?.let { shared ->
+            ModerationFieldRow("Payout", shared.payout.title)
+            ModerationFieldRow("Claimant's shares", shared.holding?.shares?.toString() ?: "no holding")
+            ModerationFieldRow("Owed now (credits)", "${shared.owed}")
+        }
     }
 }
 
@@ -133,6 +293,7 @@ internal fun ContractModerationEntriesContent(
     contractId: String,
     list: ContractModerationList,
     isCurrent: () -> Boolean,
+    onModerate: ((identityId: String) -> Unit)?,
 ) {
     val scope = rememberCoroutineScope()
     val loader = remember(list) { ModerationPagedLoader<ContractModerationEntry, String>() }
@@ -168,7 +329,16 @@ internal fun ContractModerationEntriesContent(
                 )
             }
         }
-        loader.items.forEach { entry -> ContractModerationEntryRow(entry) }
+        loader.items.forEach { entry ->
+            ContractModerationEntryRow(entry)
+            // Only when Rust named an identity of a loaded wallet a moderator of these lists.
+            onModerate?.let { moderate ->
+                TextButton(
+                    onClick = { moderate(entry.identityId) },
+                    modifier = Modifier.testTag("contractModeration.entries.moderate.${entry.identityId}"),
+                ) { Text("Moderate…") }
+            }
+        }
         if (loader.nextCursor != null && loader.items.isNotEmpty()) {
             ModerationLoadMoreButton(loader.isLoading, "contractModeration.entries.loadMore") {
                 scope.launch { loader.loadMore() }
@@ -221,7 +391,12 @@ private fun ContractModerationEntryRow(entry: ContractModerationEntry) {
  * up, drops the result shown and whatever a running read brings back.
  */
 @Composable
-internal fun ContractModerationStatusContent(sdk: Sdk, contractId: String, isCurrent: () -> Boolean) {
+internal fun ContractModerationStatusContent(
+    sdk: Sdk,
+    contractId: String,
+    isCurrent: () -> Boolean,
+    onModerate: ((identityId: String) -> Unit)?,
+) {
     val scope = rememberCoroutineScope()
     var identityId by rememberSaveable { mutableStateOf("") }
     var chosenLists by remember { mutableStateOf(emptySet<ContractModerationList>()) }
@@ -300,6 +475,13 @@ internal fun ContractModerationStatusContent(sdk: Sdk, contractId: String, isCur
             .fillMaxWidth()
             .testTag("contractModeration.status.lookup"),
     ) { Text("Look Up") }
+    onModerate?.let { moderate ->
+        TextButton(
+            onClick = { moderate(trimmed) },
+            enabled = trimmed.isNotEmpty(),
+            modifier = Modifier.testTag("contractModeration.status.moderate"),
+        ) { Text("Moderate This Identity…") }
+    }
 
     if (load !is ModerationLoad.Idle) {
         FormSection(title = "Status") {
@@ -342,7 +524,7 @@ internal fun ContractModerationStatusContent(sdk: Sdk, contractId: String, isCur
 
 /** The status read: each list read, and what it says. A list not read is not shown as clear. */
 @Composable
-private fun ContractModerationStatusResult(status: ContractModerationStatus) {
+internal fun ContractModerationStatusResult(status: ContractModerationStatus) {
     ModerationFieldRow(
         "Lists read",
         status.lists.joinToString(", ") { it.title },

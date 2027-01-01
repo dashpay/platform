@@ -87,6 +87,15 @@ struct KeysListView: View {
         }
       }
 
+      Section {
+        NavigationLink(destination: ProvedIdentityKeysView(identityId: identity.identityIdBase58)) {
+          Label("Keys on Platform", systemImage: "checkmark.shield")
+        }
+        .accessibilityIdentifier("identityKeys.provedKeysLink")
+      } footer: {
+        Text("The list above is this wallet's copy.")
+      }
+
       // Summary Section
       Section("Key Summary") {
         HStack {

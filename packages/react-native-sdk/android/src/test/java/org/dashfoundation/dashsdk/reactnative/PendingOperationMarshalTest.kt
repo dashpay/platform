@@ -75,12 +75,35 @@ class PendingOperationMarshalTest {
     }
 
     @Test
-    fun shouldPassOnAKindTheSdkHasNoCaseForWithItsTag() {
+    fun shouldPassOnEveryKindWithItsIdentities() {
+        val identity = "bb".repeat(32)
         assertEquals(
-            mapOf("kind" to "identityTopUpFromAddresses", "identityId" to "bb".repeat(32)),
+            mapOf("kind" to "identityTopUpFromAddresses", "identityId" to identity),
             kindOf(PendingOperationKind.IdentityTopUpFromAddresses(identityId)),
         )
-        assertEquals(mapOf("kind" to "unknown", "tag" to 23.0), kindOf(PendingOperationKind.Unknown(23)))
+        assertEquals(
+            mapOf("kind" to "identityCreditTransfer", "identityId" to identity, "recipientId" to "cc".repeat(32)),
+            kindOf(PendingOperationKind.IdentityCreditTransfer(identityId, ByteArray(32) { 0xCC.toByte() })),
+        )
+        assertEquals(
+            mapOf("kind" to "identityCreditTransferToAddresses", "identityId" to identity),
+            kindOf(PendingOperationKind.IdentityCreditTransferToAddresses(identityId)),
+        )
+        assertEquals(mapOf("kind" to "platformAddressTransfer"), kindOf(PendingOperationKind.PlatformAddressTransfer))
+        assertEquals(
+            mapOf("kind" to "platformAddressWithdrawal"),
+            kindOf(PendingOperationKind.PlatformAddressWithdrawal),
+        )
+        assertEquals(mapOf("kind" to "shieldFromAddresses"), kindOf(PendingOperationKind.ShieldFromAddresses))
+        assertEquals(
+            mapOf("kind" to "shieldFromIdentity", "identityId" to identity),
+            kindOf(PendingOperationKind.ShieldFromIdentity(identityId)),
+        )
+    }
+
+    @Test
+    fun shouldPassOnAKindTheSdkHasNoCaseForWithItsTag() {
+        assertEquals(mapOf("kind" to "unknown", "tag" to 3.0), kindOf(PendingOperationKind.Unknown(3)))
     }
 
     @Test

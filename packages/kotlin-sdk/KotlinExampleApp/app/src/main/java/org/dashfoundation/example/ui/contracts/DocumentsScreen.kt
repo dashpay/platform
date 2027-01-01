@@ -270,6 +270,7 @@ fun DocumentsScreen(
                                                         contractIdHex = contractIdHex,
                                                         typeName = typeName,
                                                         documentId = id,
+                                                        documentJson = document.toString(),
                                                     ),
                                                 )
                                             },

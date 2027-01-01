@@ -410,12 +410,17 @@ struct PendingPlatformFundFromAssetLockRow: View {
     private var titleLabel: String {
         switch controller.destination {
         case .ownAddress(let accountIndex, _, _): return "Platform Account #\(accountIndex)"
+        case .someoneElse: return "Payment from Core"
         case .recordedPayees(let lock): return "Asset Lock \(lock.outPointHex.prefix(8))…"
         }
     }
 
     private var recipientLabel: String {
-        guard case .ownAddress(_, let hash, _) = controller.destination else {
+        let hash: Data
+        switch controller.destination {
+        case .ownAddress(_, let own, _): hash = own
+        case .someoneElse(let address): hash = address.dropFirst()
+        case .recordedPayees:
             return controller.attempt == .refund ? "→ back to this wallet" : "→ the recipients it recorded"
         }
         let prefix = hash.prefix(6).map { String(format: "%02x", $0) }.joined()

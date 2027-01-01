@@ -292,6 +292,14 @@ the identity a registration from Platform addresses created
 (`createIdentityFromAddressesWithWaitResult`), so a missing evidence is no
 reason to send the write again.
 
+The atomic batch calls (`SDK.executeBatch`, `ManagedPlatformWallet.executeBatch`)
+return their outcome the same way: `.success` with the `BatchResult`, or
+`.failure` with one of the same two reasons when the batch was sent and nothing
+refused it, but its outcome could not be read. A `.failure` does not say whether
+the batch executed: never sign its items again, and read
+`listPendingBatches(identityId:)` for whether the wallet still holds it as
+unresolved.
+
 A returned result means the write succeeded, whether or not its evidence
 could be read. A thrown error does not by itself mean that nothing was sent,
 for a twin as for the plain call: read the error's payment class

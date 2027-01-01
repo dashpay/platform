@@ -26,6 +26,7 @@ struct IdentitiesContentView: View {
     @State private var showingLoadIdentity = false
     @State private var showingCreateIdentity = false
     @State private var showingSearchWallets = false
+    @State private var showingTopUpAnyIdentity = false
     /// Identity targeted by a pending Remove swipe. Non-nil presents
     /// the confirmation dialog below. Stored as a reference rather than
     /// an id so the dialog can show the display name / truncated id
@@ -231,9 +232,17 @@ struct IdentitiesContentView: View {
                     } label: {
                         Label("Re-scan for Identities", systemImage: "magnifyingglass")
                     }
+
+                    Button {
+                        showingTopUpAnyIdentity = true
+                    } label: {
+                        Label("Top Up Any Identity", systemImage: "arrow.up.circle")
+                    }
+                    .accessibilityIdentifier("identities.topUpAny")
                 } label: {
                     Image(systemName: "plus")
                 }
+                .accessibilityIdentifier("identities.add")
             }
         }
         .sheet(isPresented: $showingLoadIdentity) {
@@ -279,6 +288,10 @@ struct IdentitiesContentView: View {
             onDismiss: { Task { await reloadUnfinishedAssetLocks() } }
         ) {
             SearchWalletsForIdentitiesView()
+                .environmentObject(platformState)
+        }
+        .sheet(isPresented: $showingTopUpAnyIdentity) {
+            TopUpExternalIdentityView(network: network)
                 .environmentObject(platformState)
         }
         .refreshable {

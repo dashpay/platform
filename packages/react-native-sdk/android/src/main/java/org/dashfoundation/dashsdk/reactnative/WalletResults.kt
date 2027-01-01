@@ -241,6 +241,18 @@ internal object WalletResults {
             mapOf("kind" to "identityTopUpFromAddresses", "identityId" to Marshal.hex(kind.identityId))
         is PendingOperationKind.IdentityCreditWithdrawal ->
             mapOf("kind" to "identityCreditWithdrawal", "identityId" to Marshal.hex(kind.identityId))
+        is PendingOperationKind.IdentityCreditTransfer -> mapOf(
+            "kind" to "identityCreditTransfer",
+            "identityId" to Marshal.hex(kind.identityId),
+            "recipientId" to Marshal.hex(kind.recipientId),
+        )
+        is PendingOperationKind.IdentityCreditTransferToAddresses ->
+            mapOf("kind" to "identityCreditTransferToAddresses", "identityId" to Marshal.hex(kind.identityId))
+        PendingOperationKind.PlatformAddressTransfer -> mapOf("kind" to "platformAddressTransfer")
+        PendingOperationKind.PlatformAddressWithdrawal -> mapOf("kind" to "platformAddressWithdrawal")
+        PendingOperationKind.ShieldFromAddresses -> mapOf("kind" to "shieldFromAddresses")
+        is PendingOperationKind.ShieldFromIdentity ->
+            mapOf("kind" to "shieldFromIdentity", "identityId" to Marshal.hex(kind.identityId))
         is PendingOperationKind.Unknown -> mapOf("kind" to "unknown", "tag" to kind.tag.toDouble())
     }
 
