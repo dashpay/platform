@@ -191,7 +191,9 @@ public struct BatchRefusal: Sendable, Equatable {
 
 // MARK: - Error
 
-/// Why a batch call returned no outcome.
+/// Why a batch call failed. `executeBatch` throws one only for a native call
+/// that failed or an input refused before it: a call that succeeded without an
+/// outcome this SDK can read returns the reason (``WaitEvidenceError``).
 ///
 /// Whether the items may be signed again is `mayStillExecute`'s to say,
 /// never whether there is an `intent`. While it holds, the batch may have
@@ -240,8 +242,12 @@ public enum BatchError: Error, Sendable, Equatable {
     /// The call failed before the batch was sent (an input refused, Platform
     /// could not be read, no key could sign): no item can execute.
     case sdkError(String)
-    /// The native call returned output this SDK could not read. The batch may
-    /// have executed: do not sign its items again until its state is read.
+    /// A call that failed, and whose report this SDK could not read or Rust
+    /// could not hand back; or a stored batch's resolution or retry
+    /// (`resolvePendingBatch`, `retryPendingBatch`) that succeeded with a
+    /// record this SDK could not read. The batch may have executed: do not
+    /// sign its items again until its state is read. An `executeBatch` whose
+    /// native call succeeded never throws it.
     case unreadableOutcome(String)
     /// Resolving a stored batch
     /// (`ManagedPlatformWallet.resolvePendingBatch`) failed. The wallet's

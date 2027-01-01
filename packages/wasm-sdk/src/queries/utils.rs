@@ -29,7 +29,7 @@ pub(crate) fn documents_page_of(query: &JsValue) -> Result<DocumentsPage, WasmSd
 }
 
 /// `documents` of the type `document_type_name` of the contract `contract_id`, keyed by their
-/// base58 ids in the order the query returned them, a missing document as `null`.
+/// base58 ids in the order the query returned them, a missing document as `undefined`.
 pub(crate) fn documents_map(
     documents: Documents,
     contract_id: Identifier,
@@ -38,7 +38,7 @@ pub(crate) fn documents_map(
     let map = Map::new();
     for (id, document) in documents {
         let key: JsValue = IdentifierWasm::from(id).to_base58().into();
-        let value = document.map_or(JsValue::NULL, |document| {
+        let value = document.map_or(JsValue::UNDEFINED, |document| {
             JsValue::from(DocumentWasm::new(
                 document,
                 contract_id,

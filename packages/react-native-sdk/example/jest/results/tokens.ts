@@ -110,6 +110,9 @@ export const BATCH_RESULT = {
   intent: SETTLED_BATCH,
 };
 
+/** What `executeBatch` resolves with for it. */
+export const BATCH_OUTCOME = { kind: 'available', result: BATCH_RESULT };
+
 export const RESULTS: Readonly<Record<string, unknown>> = {
   storedTokens: [STORED_TOKEN],
   storedTokenBalances: [
@@ -142,7 +145,7 @@ export const RESULTS: Readonly<Record<string, unknown>> = {
   tokenSetPriceTiersWithWaitResult: written('token_set_price'),
   tokenPurchaseWithWaitResult: written('token_direct_purchase'),
   tokenPendingGroupActions: [GROUP_ACTION],
-  executeBatch: BATCH_RESULT,
+  executeBatch: BATCH_OUTCOME,
   listPendingBatches: [PENDING_BATCH],
   resolvePendingBatch: SETTLED_BATCH,
   tokenGroupActionSigners: [{ identityId, power: 1 }],

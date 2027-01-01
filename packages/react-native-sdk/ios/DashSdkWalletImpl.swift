@@ -447,6 +447,56 @@ public final class DashSdkWalletImpl: NSObject, Sendable {
         }
     }
 
+    // MARK: - Pending operations
+
+    @objc(pendingOperations:walletId:resolve:reject:)
+    public func pendingOperations(
+        _ managerId: Any?, walletId: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, { try DashSdkCalls.managerAndWallet(managerId, walletId) }) else {
+            return
+        }
+        DashSdkCalls.run(resolve, reject) {
+            let entry = try DashSdkCalls.entry(input.manager)
+            return try entry.manager.pendingOperations(walletId: input.wallet)
+                .map(DashSdkWalletMarshal.pendingOperation)
+        }
+    }
+
+    @objc(pendingOperationStoreStatus:resolve:reject:)
+    public func pendingOperationStoreStatus(
+        _ managerId: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let manager = DashSdkCalls.read(reject, { try DashSdkArguments.string(managerId, "managerId") }) else {
+            return
+        }
+        DashSdkCalls.run(resolve, reject) {
+            let entry = try DashSdkCalls.entry(manager)
+            return DashSdkWalletMarshal.pendingOperationStoreStatus(try entry.manager.pendingOperationStoreStatus())
+        }
+    }
+
+    @objc(abandonPendingOperation:walletId:args:resolve:reject:)
+    public func abandonPendingOperation(
+        _ managerId: Any?, walletId: Any?, args: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
+            let given = try DashSdkWalletMarshal.abandonPendingOperation(args)
+            return (
+                manager: ids.manager, wallet: ids.wallet,
+                operation: given.operationId, acknowledged: given.acknowledged)
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let entry = try DashSdkCalls.entry(input.manager)
+            try entry.manager.abandonPendingOperation(
+                walletId: input.wallet, operationId: input.operation,
+                acknowledgingPossibleExecution: input.acknowledged)
+            return nil
+        }
+    }
+
     // MARK: - Key health
 
     @objc(deriveIdentityKeyAtSlot:walletId:args:resolve:reject:)
