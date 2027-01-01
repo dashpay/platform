@@ -166,9 +166,12 @@ unsafe fn write_json(out: *mut *mut c_char, json: &Value) -> Result<(), Platform
 /// nonces stay reserved and the wallet keeps both attempts, the exact bytes sent, until a
 /// proof resolves it; never sign its items again, together or one by one. `never_sent` is true
 /// for a batch that was signed and never left the wallet: it cannot execute, although its
-/// state is `unresolved`. A failure without a record signed nothing and is `NotSent`, or is an
-/// argument this function refused, with no class. Free both strings with
-/// `platform_wallet_string_free`.
+/// state is `unresolved`. A missing record does not show that nothing was sent: read the
+/// result's payment class. `NotSent` signed nothing, and so did an argument this function
+/// refused, which has no class. `MaybeSent` is an outcome that could not be handed back: the
+/// batch may have executed, so do not sign its items again. That
+/// `platform_wallet_batch_list_pending` does not list it shows nothing either, since an
+/// executed batch leaves that list. Free both strings with `platform_wallet_string_free`.
 ///
 /// # Safety
 /// - `identity_id` must point to 32 readable bytes.

@@ -25,6 +25,12 @@ data class BatchIntent(
     val notesSpentElsewhere: List<String>? = null,
     val firstContract: String? = null,
     /**
+     * Whether Rust established that no attempt ever left the wallet, so that the
+     * batch cannot execute whatever [state] says. `false` whenever that is not
+     * established.
+     */
+    val neverSent: Boolean = false,
+    /**
      * Whether the batch may still execute, as Rust says: while `true`, never
      * sign its items again. Beside a failure it is the answer on that failure,
      * which can be `true` over a state that looks settled. It is never worked
@@ -32,12 +38,6 @@ data class BatchIntent(
      * [state].
      */
     val mayStillExecute: Boolean = true,
-    /**
-     * Whether Rust established that no attempt ever left the wallet, so that the
-     * batch cannot execute whatever [state] says. `false` whenever that is not
-     * established.
-     */
-    val neverSent: Boolean = false,
 ) {
     @Serializable
     data class Attempt @JvmOverloads constructor(

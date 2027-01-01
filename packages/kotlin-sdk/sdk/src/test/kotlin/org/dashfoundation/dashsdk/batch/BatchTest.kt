@@ -430,6 +430,16 @@ class BatchTest {
         }
     }
 
+    /** A call written before `mayStillExecute` was an argument must not turn into a "no". */
+    @Test
+    fun should_keep_the_meaning_of_a_record_built_by_position() {
+        val record = BatchIntent(
+            "aa", emptyList(), BatchIntent.State.Unresolved, null, null, null, null, null, null, false,
+        )
+        assertFalse(record.neverSent)
+        assertTrue(record.mayStillExecute)
+    }
+
     @Test
     fun should_read_a_record_without_rusts_answers_as_unreadable() = runTest {
         for (field in listOf("\"may_still_execute\":true", "\"never_sent\":false")) {
