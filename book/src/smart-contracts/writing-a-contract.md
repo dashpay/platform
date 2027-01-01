@@ -238,7 +238,7 @@ pub fn polite(ctx: &Context, write: &Write<Comment>) -> Result<()> {
 It reads and cannot write. The writer pays for it, and has to hold the price of `max_units` for
 the write to be admitted, so keep it small. What the predicate reads from Drive counts against
 the same amount, and so does [loading its module](execution.md#what-it-costs), 30,000 units and about
-four for each byte. Put predicates into a small module of their own. An error refuses the write with `DocumentRefusedByContractError` (41618); a
+seven for each byte. Put predicates into a small module of their own. An error refuses the write with `DocumentRefusedByContractError` (41618); a
 panic or an exhausted limit does with `ContractCallFailedError` (41605). While the contract cannot
 run, because it is frozen or the network has paused smart contracts, the writes it judges are
 refused.

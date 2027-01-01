@@ -91,6 +91,11 @@ pub struct SmartContractCompileUnits {
     pub per_control_point: u64,
     /// For each value merged by a function.
     pub per_merged_value: u64,
+    /// For each line an instruction looks up among those used last.
+    pub per_line_lookup: u64,
+    /// The product of these lines and the values a function may keep at once, its locals and operands,
+    /// that takes one unit. The compiler finds out for each of them what to keep.
+    pub kept_values_divisor: u64,
     /// The product of the operators and the control points of a function that takes one unit: a
     /// value may stay alive across all of its control flow.
     pub live_values_divisor: u64,

@@ -16,6 +16,7 @@
 mod bundle;
 mod error;
 mod instrument;
+mod lines;
 mod merges;
 mod operators;
 mod profile;
@@ -24,6 +25,7 @@ mod protocol;
 pub use bundle::{is_valid_name, prepare_bundle, validate_manifest, PreparedBundle};
 pub use error::{BundleError, ModuleError};
 pub use instrument::{prepare_module, PreparedModule};
+pub use lines::line_table_bytes;
 pub use profile::Profile;
 pub use protocol::AVAILABLE_CAPABILITIES;
 pub use sha2;

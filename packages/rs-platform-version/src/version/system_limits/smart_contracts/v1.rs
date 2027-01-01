@@ -43,6 +43,8 @@ pub const SMART_CONTRACT_LIMITS_V1: SmartContractLimits = SmartContractLimits {
             per_computed_float: 75,
             per_control_point: 100,
             per_merged_value: 10,
+            per_line_lookup: 150,
+            kept_values_divisor: 2,
             live_values_divisor: 4,
         },
         max_name_bytes: 64,

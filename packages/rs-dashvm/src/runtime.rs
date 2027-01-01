@@ -48,6 +48,10 @@ pub struct RuntimeLimits {
     pub module_entry_units: u32,
     /// Units every byte costs that is copied in or out of a guest.
     pub byte_units: u32,
+    /// Units each copy between a guest and the host costs beside that, unless it copies nothing.
+    pub copy_units: u32,
+    /// Bytes of the table of the lines a module used last, which is emptied when it is entered.
+    pub line_table_bytes: u32,
     /// Bytes of an encoded request.
     pub request_bytes: u32,
     /// Bytes an entry returns.
@@ -68,6 +72,8 @@ pub struct Runtime {
 pub struct CompiledModule {
     pub(crate) instance: InstancePre<Invocation>,
     pub(crate) initial_pages: u32,
+    /// Pages of the table of the lines used last, which count against no limit.
+    pub(crate) table_pages: u32,
     pub(crate) facts: ModuleFacts,
     memory_bytes: usize,
 }
@@ -174,12 +180,18 @@ impl Runtime {
             .linker
             .instantiate_pre(&module)
             .map_err(|error| NodeFault::new("a module does not link", error))?;
+        let table_pages = module
+            .get_export(dashvm_abi::imports::LINES_MEMORY)
+            .and_then(|export| export.memory().map(|memory| memory.minimum()))
+            .and_then(|pages| u32::try_from(pages).ok())
+            .unwrap_or_default();
         let image = module.image_range();
         let image_bytes = (image.end as usize).saturating_sub(image.start as usize);
         let held_bytes = facts.load_units.saturating_mul(BYTES_PER_LOAD_UNIT);
         Ok(Arc::new(CompiledModule {
             instance,
             initial_pages,
+            table_pages,
             facts,
             memory_bytes: image_bytes
                 .saturating_add(MODULE_BYTES)
@@ -273,6 +285,8 @@ impl Runtime {
 /// Fixes everything that could make two nodes disagree: which features exist, how a NaN looks,
 /// how much native stack there is. Metering is not here, since the modules meter themselves.
 ///
+/// Admission refuses a module with a second memory. The engine takes one, as metering adds it.
+///
 /// The optimizer is off, so that the machine code does what the module says, which is what the units
 /// were measured for.
 fn config() -> Config {
@@ -289,7 +303,7 @@ fn config() -> Config {
         .generate_address_map(false)
         .native_unwind_info(false)
         .wasm_multi_value(false)
-        .wasm_multi_memory(false)
+        .wasm_multi_memory(true)
         .wasm_memory64(false)
         .wasm_extended_const(false)
         .wasm_tail_call(false)

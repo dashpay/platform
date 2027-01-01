@@ -119,7 +119,7 @@ fn loops() -> Vec<(&'static str, String)> {
         "(i64.store offset=80000000 (local.get 0) (i64.const 1234567890123))".repeat(20)
     );
     let skipping = format!("(func (param i32) {})", skipped.repeat(250));
-    let skips = (4..28)
+    let skips = (4..14)
         .map(|index| format!("(call {index} (i32.const 0))"))
         .collect::<String>();
     let maps = {
@@ -232,10 +232,9 @@ fn loops() -> Vec<(&'static str, String)> {
         ("calls 450 deep over 2 MiB of code", descent(9_900)),
         (
             "jumps over code that never runs",
-            module(1, &skipping.repeat(24), "", "", &skips),
+            module(1, &skipping.repeat(10), "", "", &skips),
         ),
         ("a chain of links over 4 MiB", chase(64)),
-        ("a chain of links over 8 MiB", chase(128)),
         (
             "new pages",
             module(

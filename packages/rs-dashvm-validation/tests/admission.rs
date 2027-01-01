@@ -39,6 +39,8 @@ const PROFILE: Profile = Profile {
             per_computed_float: 75,
             per_control_point: 100,
             per_merged_value: 10,
+            per_line_lookup: 150,
+            kept_values_divisor: 2,
             live_values_divisor: 8,
         },
         max_name_bytes: 64,
@@ -51,6 +53,10 @@ const PROFILE: Profile = Profile {
         simple: 1,
         multiply: 2,
         memory: 4,
+        far_memory: 500,
+        near_lines: 16,
+        line_bytes: 64,
+        fill: 100,
         divide: 8,
         slow: 16,
         call: 16,
@@ -74,6 +80,7 @@ const PROFILE: Profile = Profile {
         loaded_medium_operator: 12,
         loaded_large_operator: 40,
         loaded_merged_value: 6,
+        loaded_line_lookup: 30,
         loaded_item: 200,
         loaded_table_entry: 4,
         frame_bytes: 64,
@@ -217,11 +224,39 @@ fn should_refuse_what_is_not_admitted() {
             "an imported memory",
             r#"(module (import "dash" "memory" (memory 1)))"#,
         ),
+        (
+            "an imported memory beside its own",
+            r#"(module (import "dash" "memory" (memory 1)) (memory (export "memory") 1))"#,
+        ),
+        (
+            "a load from another memory",
+            r#"(module (memory (export "memory") 1) (func (drop (i32.load 1 (i32.const 0)))))"#,
+        ),
+        (
+            "a store to another memory",
+            r#"(module (memory (export "memory") 1) (func (i32.store 1 (i32.const 0) (i32.const 0))))"#,
+        ),
+        (
+            "the size of another memory",
+            r#"(module (memory (export "memory") 1) (func (drop (memory.size 1))))"#,
+        ),
+        (
+            "a copy from another memory",
+            r#"(module (memory (export "memory") 1) (func (memory.copy 0 1 (i32.const 0) (i32.const 0) (i32.const 0))))"#,
+        ),
+        (
+            "a fill of another memory",
+            r#"(module (memory (export "memory") 1) (func (memory.fill 1 (i32.const 0) (i32.const 0) (i32.const 0))))"#,
+        ),
         ("a memory that is not exported", "(module (memory 1))"),
         ("no memory", "(module)"),
         (
             "a reserved name",
             r#"(module (memory (export "memory") 1) (func (export "__dashvm_units")))"#,
+        ),
+        (
+            "the name of the lines used last",
+            r#"(module (memory (export "memory") 1) (export "__dashvm_lines" (memory 0)))"#,
         ),
         (
             "two memories",

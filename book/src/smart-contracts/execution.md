@@ -66,6 +66,24 @@ code moves the locals that may have changed; the code that follows pays one unit
 And a jump over much code leads to where no cache of the processor reaches; it costs one unit for 64
 that the code between costs to load, and six at most.
 
+What an access of the memory takes depends on where it goes: data no cache holds comes a hundred times
+later. So metering adds a table of the lines of 64 bytes a module used last, and an access of any
+other line costs 200 units more. The table has 2,048 places, for 128 KiB. Line *n* belongs in place
+*n* mod 2,048 and replaces the one that was there. The rule:
+
+- An access counts for the line it starts in. One that reaches into the next line pays no more, as
+  both come together.
+- `memory.copy` counts for the line its source starts in and the one its target does, `memory.fill` for the
+  latter. The bytes pay for the lines after them, which do not enter the table.
+- A copy between the module and the host pays the 200 units once, unless it copies nothing. It leaves
+  the table as it is, and so do the data segments of a new instance.
+- The table is empty whenever a module is entered, and again when a call of another module or contract
+  returns to it. So what a call costs never depends on what ran before it.
+
+The units are taken right before the access. If they run out there, the call ends at the next charge or
+when it returns. The table is a second memory of the instrumented module. The module cannot name it, and it
+counts against none of its limits.
+
 The engine is an exact version of Wasmtime with Cranelift. NaNs are canonicalized, so floats are the
 same bits everywhere. Cranelift's optimizer is off, so that the machine code does what the module
 says, which is what the units were measured for. The Rust compiler has optimized the module before.
@@ -107,12 +125,13 @@ candidate block is given up.
 A call pays for:
 
 - **Computation**, in units. A simple instruction is one unit, a division eight, an access of the
-  memory twelve, a call 16 and one through the table 24, which is what they take when no cache holds
-  what they need.
+  memory twelve, and 200 more if it goes to a line the module did not use lately, filling memory 100
+  and one for each byte, a call 16 and one through the table 24. Code that keeps what it uses
+  together costs less.
   `FEE_SMART_CONTRACT_VERSION1` has all prices. A unit costs one credit. `cargo run --release -p
   dashvm --example measure` shows how long a unit takes in the worst code known.
 - **Loading** each module it enters, and those it reaches, once for each call: 30,000 units and what
-  the module holds, about four for each byte of a module Rust writes. An instance costs 15,000 more,
+  the module holds, about seven for each byte of a module Rust writes. An instance costs 15,000 more,
   its memory one unit for each byte and its table 30 for each entry.
 - **The data contract** it runs, and each other one it calls or reads from, once for each call: the
   read, 10,000 credits, 2,000 for each document type and 64 for each byte of their definitions with
@@ -157,12 +176,13 @@ byte and 5 for each operator, because it is checked again; for the storage of th
 stored yet; and 0.01 Dash for the poll.
 
 What loading costs follows the machine code a module becomes. Its length differs between processors,
-so admission does not measure it but counts what makes it long: 100 units for each function, 3, 12 or
-40 for each instruction, 3 for each argument of a call, and 6 for each value that control flow brings
-to a place where it meets. The last are the locals a block or loop sets, times the ways to its end or
-its start. Functions that are exported or in the table cost 200 more, and 14 for each parameter. The
-rest is 1,000 for each function type, 200 for each import, export, global and segment, four for each
-entry of a table, and one for each byte outside the code.
+so admission does not measure it but counts what makes it long: 100 units for each function, 3, 12
+or 40 for each instruction, 20 more for each line an access of the memory looks up, 3 for each
+argument of a call, and 6 for each value that control flow brings to a place where it meets. The
+last are the locals a block or loop sets, times the ways to its end or its start. Functions that are
+exported or in the table cost 200 more, and 14 for each parameter. The rest is 1,000 for each
+function type, 200 for each import, export, global and segment, four for each entry of a table, and
+one for each byte outside the code.
 
 ## Limits of a call
 

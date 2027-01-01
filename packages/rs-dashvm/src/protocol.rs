@@ -2,6 +2,7 @@
 
 use crate::budget::Budget;
 use crate::runtime::RuntimeLimits;
+use dashvm_validation::line_table_bytes;
 use platform_version::version::PlatformVersion;
 
 impl RuntimeLimits {
@@ -18,6 +19,8 @@ impl RuntimeLimits {
             request_item_units: fees.request_item_units,
             module_entry_units: fees.module_entry_units,
             byte_units: fees.units.copied_byte,
+            copy_units: fees.units.far_memory,
+            line_table_bytes: line_table_bytes(&fees.units),
             request_bytes: call.max_request_bytes,
             return_bytes: call.max_return_bytes,
             message_bytes: call.max_message_bytes,

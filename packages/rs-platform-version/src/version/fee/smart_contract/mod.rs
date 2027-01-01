@@ -22,7 +22,8 @@ pub struct FeeSmartContractVersion {
     /// Units each number, length, tag, text and array of bytes in a request costs, beside the bytes.
     /// A few bytes can stand for a map that takes hundreds.
     pub request_item_units: u32,
-    /// Units entering a module costs, beside creating its instance.
+    /// Units entering a module costs, beside creating its instance. The lines it used last are
+    /// forgotten then, and so are those of the module that called it once it returns.
     pub module_entry_units: u32,
     /// Credits the poll about a deployed version costs its deployer. The evonodes vote for free.
     pub version_poll_fee: u64,
@@ -85,8 +86,20 @@ pub struct FeeSmartContractUnits {
     pub simple: u32,
     /// Integer multiplication and floating point addition and rounding.
     pub multiply: u32,
-    /// Loads and stores.
+    /// Loads, stores and starting to copy, of what a cache of the processor holds.
     pub memory: u32,
+    /// What a load or a store costs beside that if it starts in a line that is none of those the
+    /// module used last, and so do the source and the target of a copy or a fill. The line comes from no
+    /// cache then. Copies between a module and the host always pay it once.
+    pub far_memory: u32,
+    /// How many lines count as used last: a power of two, small enough for the cache a core of any
+    /// evonode has to itself. If it is 0, all accesses cost the same.
+    pub near_lines: u32,
+    /// Bytes of a line, a power of two.
+    pub line_bytes: u32,
+    /// Starting to fill memory, beside its bytes. Some libraries of C take longer for it than for
+    /// starting to copy.
+    pub fill: u32,
     /// Integer division, remainders and conversions between floats and integers.
     pub divide: u32,
     /// What a processor takes much longer for when a number is very close to zero: floating point
@@ -136,6 +149,8 @@ pub struct FeeSmartContractUnits {
     pub loaded_large_operator: u32,
     /// Each value a function brings to a place where its control flow meets.
     pub loaded_merged_value: u32,
+    /// Each line an instruction of a loaded module looks up among those used last.
+    pub loaded_line_lookup: u32,
     /// Each import, export, global and segment of a loaded module.
     pub loaded_item: u32,
     /// Each entry of the table of a loaded module.
