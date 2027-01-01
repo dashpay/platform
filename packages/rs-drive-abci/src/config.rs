@@ -1227,6 +1227,31 @@ mod tests {
         }
     }
 
+    /// `HAS_RAW_ENABLED` used to choose how Drive checks that a key exists, which changed the fees
+    /// the node computed. A configuration that still names it, with any text, has to load as if
+    /// it did not.
+    #[test]
+    fn should_ignore_the_removed_has_raw_setting() {
+        let envfile = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".env.local");
+        let vars: Vec<(String, String)> = dotenvy::from_path_iter(envfile.as_path())
+            .expect("cannot open .env file")
+            .collect::<Result<_, _>>()
+            .expect("cannot parse .env file");
+        let config = envy::from_iter::<_, PlatformConfig>(vars.clone()).expect("expected a config");
+
+        for setting in ["false", "true", "not a bool"] {
+            let mut vars = vars.clone();
+            vars.push(("HAS_RAW_ENABLED".to_string(), setting.to_string()));
+            let with_setting = envy::from_iter::<_, PlatformConfig>(vars)
+                .unwrap_or_else(|e| panic!("HAS_RAW_ENABLED={setting} should be ignored: {e}"));
+            assert_eq!(
+                format!("{:?}", with_setting.drive),
+                format!("{:?}", config.drive),
+                "HAS_RAW_ENABLED={setting}"
+            );
+        }
+    }
+
     // --- Core RPC URL composition and defaults ---
 
     /// Exercises `ConsensusCoreRpcConfig::url` formatting.
