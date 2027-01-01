@@ -1362,12 +1362,15 @@ pub enum PlatformWalletError {
     /// held, an earlier send of it may still confirm, and the host registers keys it covers, or
     /// leaves it. A lock with its proof is never refused for its amount.
     ///
+    /// The catch-up of an interrupted lock withholds the relay too, and returns no error: a host
+    /// reads [`AssetLockStuckReason::BelowMinimum`](crate::AssetLockStuckReason::BelowMinimum).
+    ///
     /// A new DashPay invitation voucher below `IdentityWallet::invitation_minimum_duffs_now` is
     /// refused the same way, before it is funded (`IdentityWallet::create_invitation`): a claim
     /// pays the registration from the voucher alone.
     #[error(
         "An identity registering these keys needs a lock of at least {minimum_duffs} duffs; a \
-         lock of {funding_duffs} duffs was refused, and nothing was sent"
+         lock of {funding_duffs} duffs was refused, and this call did not relay it"
     )]
     IdentityFundingBelowMinimum {
         funding_duffs: u64,

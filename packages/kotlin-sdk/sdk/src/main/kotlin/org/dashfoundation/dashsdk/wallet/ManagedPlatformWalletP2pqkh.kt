@@ -206,9 +206,15 @@ internal object P2pqkhCodec {
         )
     }
 
-    /** The hashes of [addresses] end to end, as `P2pqkhNative.refresh` takes them. */
-    fun hashes(addresses: List<P2pqkhAddress>): ByteArray =
-        addresses.fold(ByteArray(0)) { packed, address -> packed + address.hash }
+    /** [hashes] end to end, as `P2pqkhNative.refresh` and `P2pqkhNative.addressForms` take them. */
+    fun pack(hashes: List<ByteArray>): ByteArray {
+        val packed = ByteArray(hashes.size * 32)
+        hashes.forEachIndexed { index, hash ->
+            require(hash.size == 32) { "a P2PQKH address hash is 32 bytes, got ${hash.size}" }
+            hash.copyInto(packed, index * 32)
+        }
+        return packed
+    }
 
     private fun String.hexBytes(): ByteArray {
         require(length % 2 == 0) { "odd-length hex" }
@@ -222,6 +228,21 @@ internal object P2pqkhCodec {
  */
 suspend fun ManagedPlatformWallet.p2pqkhAddresses(): List<P2pqkhAddressRecord> = gate.op {
     P2pqkhCodec.records(mapNativeErrors { P2pqkhNative.addresses(handle) })
+}
+
+/**
+ * The addresses with these 32-byte [hashes], in that order, written out by
+ * Rust on the wallet's network: for the rows of
+ * `PlatformP2pqkhAddressDao.observeByWallet`, which hold the hash alone. They
+ * include the addresses the wallet stores only to notice when they are paid,
+ * which [p2pqkhAddresses] leaves out until then. So use them to watch for
+ * payments, and offer the address of [p2pqkhReceiveAddress] to be paid at. Does
+ * not say whether the wallet holds an address. No network call and no mnemonic.
+ * Port of Swift's `p2pqkhAddressForms(hashes:)`.
+ */
+suspend fun ManagedPlatformWallet.p2pqkhAddressForms(hashes: List<ByteArray>): List<P2pqkhAddress> = gate.op {
+    val packed = P2pqkhCodec.pack(hashes)
+    P2pqkhCodec.addresses(mapNativeErrors { P2pqkhNative.addressForms(handle, packed) })
 }
 
 /** The credits of the wallet's P2PQKH addresses as far as proofs have spoken. Port of Swift's `p2pqkhBalance()`. */
@@ -298,7 +319,7 @@ suspend fun ManagedPlatformWallet.deriveP2pqkhAddresses(
 suspend fun ManagedPlatformWallet.refreshP2pqkhAddresses(
     addresses: List<P2pqkhAddress>,
 ): List<P2pqkhAddressRecord> = gate.op {
-    P2pqkhCodec.records(mapNativeErrors { P2pqkhNative.refresh(handle, P2pqkhCodec.hashes(addresses)) })
+    P2pqkhCodec.records(mapNativeErrors { P2pqkhNative.refresh(handle, P2pqkhCodec.pack(addresses.map { it.hash })) })
 }
 
 /**

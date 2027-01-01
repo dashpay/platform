@@ -43,10 +43,11 @@ final class SendViewModelSourceSelectionTests: XCTestCase {
     /// The privacy rule: an explicit Shielded choice for a Core recipient
     /// must never become a Core (transparent) payment. When it stops being
     /// offered it stays selected, Send is disabled, and the screen says so.
-    func testShouldKeepAnExplicitChoiceThatIsNoLongerOfferedAndDisableSend() {
+    func testShouldKeepAnExplicitChoiceThatIsNoLongerOfferedAndDisableSend() async {
         let vm = makeViewModel()
         vm.reconcileSource(available: [.core, .shielded])
         vm.selectSource(.shielded)
+        await vm.planSample()
         XCTAssertTrue(vm.canSend)
         vm.reconcileSource(available: [.core])
         XCTAssertEqual(vm.selectedSource, .shielded)
@@ -58,7 +59,7 @@ final class SendViewModelSourceSelectionTests: XCTestCase {
         XCTAssertNil(vm.flowToSend(tappedFlow: .coreToCore, tappedRecipient: coreAddress))
     }
 
-    func testShouldResumeAnExplicitChoiceWhenItIsOfferedAgain() {
+    func testShouldResumeAnExplicitChoiceWhenItIsOfferedAgain() async {
         let vm = makeViewModel()
         vm.reconcileSource(available: [.core, .shielded])
         vm.selectSource(.shielded)
@@ -67,6 +68,7 @@ final class SendViewModelSourceSelectionTests: XCTestCase {
         XCTAssertEqual(vm.selectedSource, .shielded)
         XCTAssertEqual(vm.detectedFlow, .shieldedToCore)
         XCTAssertFalse(vm.chosenSourceUnavailable)
+        await vm.planSample()
         XCTAssertTrue(vm.canSend)
     }
 

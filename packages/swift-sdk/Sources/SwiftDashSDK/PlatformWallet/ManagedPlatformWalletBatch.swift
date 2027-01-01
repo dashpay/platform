@@ -23,12 +23,20 @@ extension ManagedPlatformWallet {
     /// signs nothing and this throws with the wallet's
     /// `.pendingBatchStoreUnavailable` (code 110).
     ///
-    /// The result's `intent` is the wallet's record. On failure the error's
-    /// `intent` is that record whenever it could be read, and the error's
-    /// `mayStillExecute`, not whether it has an intent, says whether the
-    /// batch may still execute. While it holds, the wallet keeps every
-    /// attempt and its nonces reserved, and the items must not be signed
-    /// again, together or one by one.
+    /// A returned value means the batch was sent, its wait came back with a
+    /// verified outcome, and nothing refused it. The result's `intent` is the
+    /// wallet's record. `.failure` says only that the outcome, or the wallet's
+    /// record beside it, could not be read here (``WaitEvidenceError``), not
+    /// whether the batch executed: never sign its items again, together or one
+    /// by one. The record is not handed out with it, so read
+    /// `listPendingBatches(identityId:)` for whether the wallet still holds
+    /// the batch as unresolved, as it does after an outcome without a receipt.
+    ///
+    /// A thrown error's `intent` is the wallet's record whenever it could be
+    /// read, and the error's `mayStillExecute`, not whether it has an intent,
+    /// says whether the batch may still execute. While it holds, the wallet
+    /// keeps every attempt and its nonces reserved, and the items must not be
+    /// signed again either.
     ///
     /// Lifetime contract: the wallet and `signer` are pinned with
     /// `withExtendedLifetime` across the synchronous FFI call (Rust holds a
@@ -39,14 +47,18 @@ extension ManagedPlatformWallet {
     ///   - identityId: The signing identity's 32-byte id.
     ///   - userFeeIncrease: The fee increase for the whole batch; 0 for none.
     ///   - signer: Holds the identity's private keys.
-    /// - Returns: The outcome in its two parts, with the wallet's record.
-    /// - Throws: `BatchError`.
+    /// - Returns: The outcome in its two parts, with the wallet's record
+    ///   (`.success`), or the reason there is none: `.notWritten` when the
+    ///   call wrote none, `.unreadable` when this SDK could not read it, a
+    ///   missing or incomplete wallet record included.
+    /// - Throws: `BatchError`, only for a call that failed or an input refused
+    ///   before it.
     public func executeBatch(
         _ items: [BatchItem],
         identityId: Identifier,
         userFeeIncrease: UInt16 = 0,
         signer: KeychainSigner
-    ) async throws -> BatchResult {
+    ) async throws -> Result<BatchResult, WaitEvidenceError> {
         // The FFI reads exactly 32 bytes of the identity id.
         guard identityId.count == 32 else {
             throw BatchError.sdkError("identityId must be exactly 32 bytes")

@@ -12,6 +12,11 @@ of screens. The screens so far, by tab:
   `validateMnemonic`, `createWallet`, `deleteWallet`,
   `unlockWalletWithMnemonic`, `lockWallet`, `walletIdentityIds`,
   `discoverIdentities`.
+- **Wallets > Pending operations** (`walletPendingOperations`, also from Wallet
+  detail): `pendingOperationStoreStatus`, `pendingOperations` and
+  `abandonPendingOperation`: the writes whose outcome the wallet does not know,
+  and giving one up. A `pendingOperationResolved` event is counted there, and the
+  list is read again with its button.
 - **Identities > DPNS names** (`names`): `resolveName`, `searchNames`.
 - **DashPay > Profiles and DashPay sync** (`profiles`): `getOwnProfile`,
   `getContactProfile`, `fetchProfile`, `paymentAddressString`, and the DashPay

@@ -277,7 +277,15 @@ mod shielded {
     };
     use crate::wallet::shielded::store::{PendingRedrive, ShieldedNote};
     use crate::wallet::shielded::{FileBackedShieldedStore, OrchardKeySet};
-    use dashcore::Network;
+    use dashcore::{Network, OutPoint};
+    use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
+    use dpp::platform_value::BinaryData;
+    use dpp::prelude::AssetLockProof;
+    use dpp::shielded::SerializedAction;
+    use dpp::state_transition::shield_from_asset_lock_transition::v0::ShieldFromAssetLockTransitionV0;
+    use dpp::state_transition::shield_from_asset_lock_transition::v1::ShieldFromAssetLockTransitionV1;
+    use dpp::state_transition::shield_from_asset_lock_transition::ShieldFromAssetLockTransition;
+    use dpp::state_transition::StateTransition;
     use drive_proof_verifier::types::ShieldedEncryptedNote;
     use grovedb_commitment_tree::{
         DashMemo, Domain, ExtractedNoteCommitment, Note, NoteValue, Nullifier, OrchardDomain,
@@ -336,6 +344,47 @@ mod shielded {
             },
             note,
         )
+    }
+
+    /// A shield of `amount` paid by the asset lock at `out_point`, whose ChainLock proof is of
+    /// `proof_height`, in the form `protocol_version` signs. Its bundle carries `actions` and is not
+    /// proved.
+    pub(crate) fn asset_lock_shield(
+        out_point: OutPoint,
+        proof_height: u32,
+        actions: Vec<SerializedAction>,
+        amount: u64,
+        protocol_version: u32,
+    ) -> StateTransition {
+        let asset_lock_proof = AssetLockProof::Chain(ChainAssetLockProof {
+            core_chain_locked_height: proof_height,
+            out_point,
+        });
+        let (anchor, proof, binding_signature) = ([7; 32], vec![8; 100], [9; 64]);
+        let signature = BinaryData::new(vec![1; 65]);
+        StateTransition::ShieldFromAssetLock(if protocol_version < 14 {
+            ShieldFromAssetLockTransition::V0(ShieldFromAssetLockTransitionV0 {
+                asset_lock_proof,
+                actions,
+                value_balance: amount,
+                anchor,
+                proof,
+                binding_signature,
+                surplus_output: None,
+                signature,
+            })
+        } else {
+            ShieldFromAssetLockTransition::V1(ShieldFromAssetLockTransitionV1 {
+                asset_lock_proof,
+                actions,
+                value_balance: amount,
+                anchor,
+                proof,
+                binding_signature,
+                surplus_output: None,
+                signature,
+            })
+        })
     }
 
     /// A nullifier no note of a test has, also as the `rho` of the note its action creates.

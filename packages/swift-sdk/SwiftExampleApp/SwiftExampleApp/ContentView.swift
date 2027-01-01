@@ -475,11 +475,11 @@ struct ContentView: View {
     @MainActor
     private func recoverWallet(entry: OrphanWalletEntry) async -> WalletRecoveryFailure? {
         let storage = WalletStorage()
-        let mnemonic: String
+        let seed: StoredWalletSeed
         do {
-            mnemonic = try storage.retrieveMnemonic(for: entry.walletId)
+            seed = try StoredWalletSeed.read(for: entry.walletId, from: storage)
         } catch {
-            let message = "\"\(entry.displayName)\": failed to read stored mnemonic — "
+            let message = "\"\(entry.displayName)\": failed to read the stored recovery phrase: "
                 + error.localizedDescription
             SDKLogger.error("Recovery: \(message)")
             return WalletRecoveryFailure(message)
@@ -542,7 +542,8 @@ struct ContentView: View {
             // that metadata — never the current tip, which would skip the
             // history recovery exists to recover.
             let managed = try await recoveryManager.createWallet(
-                mnemonic: mnemonic,
+                mnemonic: seed.mnemonic,
+                passphrase: seed.passphrase,
                 network: restoredNetwork,
                 name: restoredName,
                 birthHeight: restoredBirthHeight ?? 0
@@ -613,6 +614,7 @@ struct ContentView: View {
         var failures: [String] = []
         for entry in orphanEntries {
             do {
+                try storage.deletePassphrase(for: entry.walletId)
                 try storage.deleteMnemonic(for: entry.walletId)
             } catch {
                 failures.append("\(entry.displayName): \(error.localizedDescription)")

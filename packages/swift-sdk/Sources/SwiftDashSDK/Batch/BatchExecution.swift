@@ -6,7 +6,7 @@ import DashSDKFFI
 struct BatchNativeOutput: Sendable {
     /// Whether the call succeeded.
     var succeeded: Bool
-    /// On success, the outcome's JSON.
+    /// On success, the outcome's JSON, `nil` when the call wrote none.
     var resultJSON: String?
     /// On failure, the native error's message.
     var errorMessage: String
@@ -21,7 +21,8 @@ struct BatchNativeOutput: Sendable {
 
 /// The one path both batch wrappers take: the items become one JSON list,
 /// that list goes to exactly one native call, and its output becomes a
-/// `BatchResult` or a `BatchError`.
+/// `BatchResult`, the reason a successful call handed out none
+/// (``WaitEvidenceError``), or the `BatchError` of a failed one.
 enum BatchExecution {
     /// The shape of a successful call's JSON.
     enum ResultShape {
@@ -31,11 +32,14 @@ enum BatchExecution {
         case walletEnvelope
     }
 
+    /// Throws only when the items could not be written or the call failed.
+    /// Once the call succeeded nothing throws: its outcome is read by the one
+    /// reader of a successful call's output.
     static func run(
         _ items: [BatchItem],
         shape: ResultShape,
         call: (String) -> BatchNativeOutput
-    ) throws -> BatchResult {
+    ) throws -> Result<BatchResult, WaitEvidenceError> {
         let itemsJSON: String
         do {
             itemsJSON = try BatchItem.wireJSON(items)
@@ -46,16 +50,11 @@ enum BatchExecution {
         guard output.succeeded else {
             throw BatchError(nativeMessage: output.errorMessage, envelopeJSON: output.errorJSON, payment: output.payment)
         }
-        guard let json = output.resultJSON else {
-            throw BatchError.unreadableOutcome("the batch call succeeded but returned no outcome")
-        }
-        do {
+        return WaitEvidenceError.read(text: output.resultJSON) { json in
             switch shape {
             case .outcome: return try BatchResult.decode(sdkJSON: json)
             case .walletEnvelope: return try BatchResult.decode(walletJSON: json)
             }
-        } catch {
-            throw BatchError.unreadableOutcome("the batch call succeeded but its outcome could not be read: \(error)")
         }
     }
 
@@ -77,10 +76,16 @@ extension SDK {
     /// outcome; it executes all or nothing. A batch takes at least two items:
     /// one item keeps the typed result of its own call.
     ///
-    /// The SDK keeps no record of a signed batch. When the call fails after
-    /// signing, the error's `intent` names the batch, and while
-    /// `mayStillExecute` holds the items must not be signed again, together
-    /// or one by one. `ManagedPlatformWallet.executeBatch` keeps that record.
+    /// A returned value means the batch was sent, its wait came back with a
+    /// verified outcome, and nothing refused it. `.failure` says only that the
+    /// outcome could not be read here (``WaitEvidenceError``), not whether the
+    /// batch executed: never sign its items again, together or one by one.
+    ///
+    /// The SDK keeps no record of a signed batch, and a `.failure` names none.
+    /// When the call fails after signing, the thrown error's `intent` names
+    /// the batch, and while `mayStillExecute` holds the items must not be
+    /// signed again either. `ManagedPlatformWallet.executeBatch` keeps that
+    /// record.
     ///
     /// - Parameters:
     ///   - items: The batch, in wire order.
@@ -94,15 +99,18 @@ extension SDK {
     ///     true asks the node for no state before the batch's block (the
     ///     result's `stateBeforeBlock` is then `.notInResponse`). A zeroed
     ///     `DashSDKPutSettings()` asks for it, as `nil` does.
-    /// - Returns: The outcome in its two parts, with the state before its block.
-    /// - Throws: `BatchError`.
+    /// - Returns: The outcome in its two parts, with the state before its
+    ///   block (`.success`), or the reason there is none: `.notWritten` when
+    ///   the call wrote none, `.unreadable` when this SDK could not read it.
+    /// - Throws: `BatchError`, only for a call that failed or an input refused
+    ///   before it.
     public func executeBatch(
         _ items: [BatchItem],
         ownerId: Identifier,
         signingKey: IdentityPublicKey,
         signer: KeychainSigner,
         putSettings: DashSDKPutSettings? = nil
-    ) async throws -> BatchResult {
+    ) async throws -> Result<BatchResult, WaitEvidenceError> {
         try await Task.detached(priority: .userInitiated) { [self] in
             guard let handle = self.handle else {
                 throw BatchError.sdkError("SDK not initialized")

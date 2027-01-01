@@ -35,7 +35,11 @@ val items = BatchBuilder()
     .add(BatchItem.DocumentCreate(contractId, "note", properties))
     .add(BatchItem.TokenTransfer(tokenContractId, 0u, amount, recipientId))
     .build()
-val outcome = manager.executeBatch(walletId, identityId, items)
+when (val outcome = manager.executeBatch(walletId, identityId, items)) {
+    is BatchOutcome.Available -> show(outcome.result)
+    WalletWriteEvidenceResult.NotWritten -> showSentWithoutResult("no outcome came back")
+    is WalletWriteEvidenceResult.Unreadable -> showSentWithoutResult(outcome.reason)
+}
 ```
 
 Identifiers inside items are base58 strings. The wallet chooses one signing
@@ -52,11 +56,17 @@ running reserve exceeds the balance, it returns `BatchError.Refused`.
 Its `refusal.hints` carries the consensus error code and message, `itemIndex`,
 `required` and `found`. The SDK never splits the batch.
 
-Read `outcome.items` in signing order and `outcome.batchEntries` as the final
-snapshot at `outcome.metadata.height`. Only the separate receipt proves
+A returned `BatchOutcome` means that the batch was sent and nothing refused it.
+`NotWritten` and `Unreadable` are the reasons a wallet write gives for missing
+evidence: the outcome could not be read, which only a fault in this SDK or in
+Rust causes. They do not say whether the batch executed. Never sign its items
+again, and read `listPendingBatches` for whether the wallet still holds it.
+
+Read `result.items` in signing order and `result.batchEntries` as the final
+snapshot at `result.metadata.height`. Only the separate receipt proves
 execution (code zero) or a paid refusal (nonzero). A missing receipt leaves
 execution unproved. The refusal's index and explanation are unverified node hints.
-`outcome.stateBeforeBlock` is what the same keys held at the block before
+`result.stateBeforeBlock` is what the same keys held at the block before
 (`StateBeforeBlockVerification.Verified`, from protocol version 16), or
 `NotInResponse` when the node did not prove it, which is an ordinary result.
 
@@ -458,10 +468,10 @@ to retry. A write whose outcome is not known stays a pending operation
 A panic in the native call is such an error too, classed as possibly sent
 (`MAYBE_SENT`), in the plain call and the twin alike. For a shielded write it is
 `ShieldedSpendUnconfirmed`, which must never be sent again. A spend from the
-pool keeps its notes reserved until a shielded sync resolves it. A shield spends
-no notes: a shield from addresses stays pending until the shielded scan sees
-its note, and a shield from an identity leaves its debit to reconcile, which a
-sync may not do (`shieldedIdentityDebitRecoveryRecords`). The token pool writes
+pool keeps its notes reserved until a shielded sync resolves it. A shield, from
+addresses or from an identity, spends no notes: once sent, it is one of the
+wallet's pending operations until its outcome is known, and its activity row
+stays pending until the shielded scan sees its note. The token pool writes
 paid from the credit pool keep their credit notes reserved, and the transfer
 and the unshield their token notes too; the transfer, the unshield and the burn
 an identity pays for keep their token notes reserved; the shield, the purchase
@@ -499,7 +509,9 @@ shielded support with `DashSdkError.InvalidState` before anything else runs.
 These writes cannot see a coroutine's cancellation while the native call runs,
 so one can complete after its caller was cancelled. Each of them, plain call and
 twin alike, then still returns its result to the immediate caller; the caller's
-coroutine stays cancelled, so record the result before suspending again.
+coroutine stays cancelled, so record the result before suspending again. The
+payments without a twin (such as `sendToAddresses`, `broadcastSigned`,
+`createInvitation` and `registerFromAddresses`) do the same.
 
 ## Prerequisites
 
@@ -702,12 +714,21 @@ not bridged.
 
 ## Identity-funded shield recovery
 
-An unresolved identity-funded shield blocks another debit from the same identity
-with `DashSdkError.PlatformWallet.ShieldedIdentityDebitPending`. Call
+The wallet records a shield from an identity as a pending operation
+(`PendingOperationKind.ShieldFromIdentity`) before it first sends it. Read it with
+`manager.pendingOperations(walletId)`: the wallet looks for its outcome by
+itself, also after a restart, and until it is known refuses another shield from
+the same identity with `DashSdkError.PlatformWallet.PendingOperationInProgress`.
+
+The rest of this section is only about shields that a build of the app from
+before the pending operations sent. An unresolved one blocks another shield from
+the same identity with
+`DashSdkError.PlatformWallet.ShieldedIdentityDebitPending`. Call
 `manager.shieldedIdentityDebitRecoveryRecords(walletId)` to inspect active and
-archived records. Each record is scoped by that wallet id plus `accountIndex`
-and `activityId`; unreadable identity, nonce and amount fields are null. The
-statuses are `RETRYING`, `PARKED`, and `UNKNOWN` (explicitly abandoned).
+archived records; a shield sent now is never among them. Each record is scoped by
+that wallet id plus `accountIndex` and `activityId`; unreadable identity, nonce
+and amount fields are null. The statuses are `RETRYING`, `PARKED`, and `UNKNOWN`
+(explicitly abandoned).
 
 After explaining the risk and obtaining the user's acknowledgement, call
 `manager.abandonShieldedIdentityDebit(walletId, accountIndex, activityId, acknowledgePossibleExecution)`

@@ -43,7 +43,7 @@ use dpp::platform_value::{platform_value, BinaryData};
 use dpp::state_transition::proof_result::{
     StateTransitionProofOutcome, StateTransitionProofResult,
 };
-use dpp::state_transition::split_form::RawStateTransition;
+use dpp::state_transition::split_form::{RawStateTransition, StateTransitionInForm};
 use dpp::version::PlatformVersion;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use platform_version::version::mocks::v8_test::TEST_PLATFORM_V8;
@@ -482,7 +482,7 @@ impl PendingBatchStore for DurableStore {
     async fn store_signed_batch(
         &self,
         batch: &PendingBatch,
-        transitions: &[&dpp::state_transition::StateTransition],
+        transitions: &[&StateTransitionInForm],
     ) -> Result<(), PlatformWalletError> {
         self.records.store_signed_batch(batch, transitions).await
     }

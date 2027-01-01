@@ -403,7 +403,7 @@ export interface Spec extends TurboModule {
   getContractGroupInfo(managerId: string, contractGroupId: string): Promise<NativeContractGroupInfo | null>;
 
   // Batch transactions: the results' tagged unions are not codegen shapes,
-  // so they cross as objects (`BatchResult`, `BatchIntent` of `tokens.ts`
+  // so they cross as objects (`BatchOutcome`, `BatchIntent` of `tokens.ts`
   // and `types.ts`).
   executeBatch(
     managerId: string,

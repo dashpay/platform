@@ -288,6 +288,19 @@ enum DashSdkBatchMarshal {
         ]
     }
 
+    /// `BatchOutcome` of `src/tokens.ts`: the result of a batch that
+    /// succeeded, or why the call handed out none, with the writes' two
+    /// reasons. Like `walletWriteEvidence(_:)` it cannot fail, so it can never
+    /// fail the batch it belongs to.
+    static func outcome(_ outcome: Result<BatchResult, WaitEvidenceError>) -> [String: Any] {
+        switch outcome {
+        case .success(let batch):
+            return ["kind": "available", "result": result(batch)]
+        case .failure(let reason):
+            return noEvidence(reason)
+        }
+    }
+
     /// `BatchStateBeforeBlock` of `src/tokens.ts`.
     private static func stateBeforeBlock(_ before: StateBeforeBlockVerification) -> [String: Any] {
         switch before {
@@ -402,8 +415,8 @@ enum DashSdkBatchMarshal {
         }
     }
 
-    /// Why a write that succeeded handed out no evidence, as both results
-    /// of `src/tokens.ts` give it.
+    /// Why a call that succeeded handed out no evidence of its write, or no
+    /// outcome of its batch, as the three results of `src/tokens.ts` give it.
     private static func noEvidence(_ reason: WaitEvidenceError) -> [String: Any] {
         switch reason {
         case .notWritten:

@@ -37,7 +37,10 @@ export interface EpochsQuery {
   count?: number;
 
   /**
-   * Sort order for returned epochs.
+   * Whether to read up from `startEpoch`, oldest first, or down from it, newest
+   * first. While the SDK verifies with a protocol version below 16, the epochs
+   * read down are listed oldest first too. That version follows the network's,
+   * unless the SDK was set to a higher one.
    * @default true
    */
   ascending?: boolean;

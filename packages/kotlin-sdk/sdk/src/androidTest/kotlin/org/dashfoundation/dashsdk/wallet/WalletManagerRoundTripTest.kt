@@ -149,6 +149,8 @@ class WalletManagerRoundTripTest {
             assertEquals(0L, wallet.p2pqkhAddressesToDerive())
             val stored = db.platformP2pqkhAddressDao().byWallet(walletId).map { it.addressHash.toList() }
             assertEquals(derived.map { it.hash.toList() }.toSet(), stored.toSet())
+            // A stored hash alone gives the same address, in the order asked.
+            assertEquals(derived.reversed(), wallet.p2pqkhAddressForms(derived.reversed().map { it.hash }))
         } finally {
             storing.closeAll()
         }

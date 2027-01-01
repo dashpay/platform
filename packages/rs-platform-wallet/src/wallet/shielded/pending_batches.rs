@@ -10,7 +10,7 @@
 //! of either attempt or a proved consumed first nonce.
 
 use dpp::prelude::Identifier;
-use dpp::state_transition::StateTransition;
+use dpp::state_transition::split_form::StateTransitionInForm;
 use rusqlite::{params, Connection};
 
 use super::token_pool::{from_sql_u64, to_sql_u64};
@@ -141,16 +141,16 @@ pub(super) fn set_refused_on_arrival(
 pub(super) fn store_signed(
     conn: &mut Connection,
     batch: &PendingBatch,
-    transitions: &[&StateTransition],
+    transitions: &[&StateTransitionInForm],
 ) -> Result<(), PlatformWalletError> {
     let tx = conn.transaction().map_err(storage("begin"))?;
     write(&tx, batch)?;
-    for transition in transitions {
+    for signed in transitions {
         super::token_pool_identity::record_batch_deposits(
             &tx,
             batch.wallet_id,
             batch.identity_id,
-            transition,
+            signed.transition(),
         )?;
     }
     tx.commit().map_err(storage("commit"))

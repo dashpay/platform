@@ -77,7 +77,9 @@ use dpp::state_transition::batch_transition::token_mint_transition::TokenMintTra
 use dpp::state_transition::batch_transition::token_transfer_transition::TokenTransferTransitionV0;
 use dpp::state_transition::batch_transition::token_unshield_transition::TokenUnshieldTransitionV0;
 use dpp::state_transition::batch_transition::BatchTransitionV1;
-use dpp::state_transition::split_form::{RawStateTransition, StateTransitionForm};
+use dpp::state_transition::split_form::{
+    RawStateTransition, StateTransitionForm, StateTransitionInForm,
+};
 use dpp::tokens::calculate_token_id;
 use dpp::tokens::token_payment_info::v0::TokenPaymentInfoV0;
 use dpp::version::PlatformVersion;
@@ -1345,7 +1347,7 @@ impl PendingBatchStore for ProbeStore {
     async fn store_signed_batch(
         &self,
         batch: &PendingBatch,
-        transitions: &[&dpp::state_transition::StateTransition],
+        transitions: &[&StateTransitionInForm],
     ) -> Result<(), PlatformWalletError> {
         let writes = self.signed_writes.fetch_add(1, Ordering::SeqCst);
         let watched = self.watched.lock().unwrap().clone();
@@ -1687,7 +1689,7 @@ impl PendingBatchStore for DurableStore {
     async fn store_signed_batch(
         &self,
         batch: &PendingBatch,
-        transitions: &[&dpp::state_transition::StateTransition],
+        transitions: &[&StateTransitionInForm],
     ) -> Result<(), PlatformWalletError> {
         self.held.store_signed_batch(batch, transitions).await
     }

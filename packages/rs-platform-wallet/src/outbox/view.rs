@@ -3,13 +3,15 @@
 //! Every field a host would otherwise work out (whether the wallet still
 //! sends the operation, whether the user may give up on it) is decided here.
 
+use dashcore::OutPoint;
 use dpp::prelude::Identifier;
 
 use super::kind::{
     OperationKind, KIND_ADDRESS_CREDIT_WITHDRAWAL, KIND_ADDRESS_FUNDS_TRANSFER,
     KIND_IDENTITY_CREATE_FROM_ASSET_LOCK, KIND_IDENTITY_CREDIT_TRANSFER,
     KIND_IDENTITY_CREDIT_TRANSFER_TO_ADDRESSES, KIND_IDENTITY_CREDIT_WITHDRAWAL,
-    KIND_IDENTITY_TOP_UP_FROM_ADDRESSES, KIND_SHIELD_FROM_ADDRESSES, KIND_SHIELD_FROM_IDENTITY,
+    KIND_IDENTITY_TOP_UP_FROM_ADDRESSES, KIND_SHIELD_FROM_ADDRESSES, KIND_SHIELD_FROM_ASSET_LOCK,
+    KIND_SHIELD_FROM_IDENTITY,
 };
 use super::policy::ResumePolicy;
 use super::record::{OperationState, OperationSummary};
@@ -80,6 +82,11 @@ pub enum PendingOperationKind {
         /// The Platform payment account the credits are taken from.
         account_index: u32,
     },
+    /// A shield into the shielded pool paid by an asset lock.
+    ShieldFromAssetLock {
+        /// The credit output of the asset lock that pays.
+        out_point: OutPoint,
+    },
     /// A kind this build does not know, stored under this tag.
     Unknown {
         /// The stored tag of the kind.
@@ -108,6 +115,7 @@ impl PendingOperationKind {
             PendingOperationKind::AddressCreditWithdrawal { .. } => KIND_ADDRESS_CREDIT_WITHDRAWAL,
             PendingOperationKind::ShieldFromIdentity { .. } => KIND_SHIELD_FROM_IDENTITY,
             PendingOperationKind::ShieldFromAddresses { .. } => KIND_SHIELD_FROM_ADDRESSES,
+            PendingOperationKind::ShieldFromAssetLock { .. } => KIND_SHIELD_FROM_ASSET_LOCK,
             PendingOperationKind::Unknown { tag } => *tag,
         }
     }
@@ -245,6 +253,12 @@ impl PendingOperationInfo {
             Some(OperationKind::ShieldFromAddresses(shield)) => {
                 PendingOperationKind::ShieldFromAddresses {
                     account_index: shield.account_index,
+                }
+            }
+            #[cfg(feature = "shielded")]
+            Some(OperationKind::ShieldFromAssetLock(shield)) => {
+                PendingOperationKind::ShieldFromAssetLock {
+                    out_point: shield.out_point,
                 }
             }
             #[cfg(any(test, feature = "test-utils"))]

@@ -9,6 +9,7 @@ use dpp::block::extended_epoch_info::v0::ExtendedEpochInfoV0;
 use dpp::block::extended_epoch_info::ExtendedEpochInfo;
 use grovedb::query_result_type::PathKeyOptionalElementTrio;
 use grovedb::Element;
+use indexmap::IndexMap;
 use std::collections::BTreeMap;
 
 fn field_bytes<const N: usize>(
@@ -25,11 +26,12 @@ fn field_bytes<const N: usize>(
     })
 }
 
+/// The epochs of `rows`, in the order the rows name them, which is the order the query walks.
 /// Started epochs have all five fields. Preallocated trees may have only a subset.
 pub(crate) fn decode_epoch_infos(
     rows: impl IntoIterator<Item = PathKeyOptionalElementTrio>,
 ) -> Result<Vec<ExtendedEpochInfo>, Error> {
-    let mut epochs = BTreeMap::new();
+    let mut epochs = IndexMap::new();
     for (path, key, element) in rows {
         let Some(epoch_key) = epoch_key_from_path(&path) else {
             continue;

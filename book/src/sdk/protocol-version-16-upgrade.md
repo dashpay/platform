@@ -225,6 +225,15 @@ version 16 is active.
   and a lookup that reads an index below a key another sub-query returns the documents or the
   count of.
 
+### Epochs
+
+**`getEpochsInfo` with `ascending: false` lists the newest epoch first.** It listed the epochs
+oldest first in both directions before. An app that takes the last entry of such a page for the
+newest epoch has to take the first one, or go by the epoch's index, which is right on both sides
+of the upgrade. A node's answer without a proof changes with the version the network runs. A
+proved answer, the usual one, changes with the version the SDK verifies with, which follows the
+network's unless the app set a higher one.
+
 ### Fee shares
 
 A contract may now divide its owner pot, where the `owner` parts of its

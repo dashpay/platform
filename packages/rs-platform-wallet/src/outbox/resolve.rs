@@ -947,7 +947,8 @@ fn looked_up_by_hash(attempt: &Attempt) -> Option<RawStateTransition> {
     (raw.id() == attempt.hash).then_some(raw)
 }
 
-/// The transition of the operation's latest attempt, from its stored bytes.
+/// The operation's latest attempt, from its stored bytes: the pair that is sent, the transition
+/// to read, and the version both were signed at.
 pub(crate) fn latest_transition(
     record: &PendingOperation,
 ) -> Result<
@@ -969,5 +970,5 @@ pub(crate) fn latest_transition(
     }
     let version = PlatformVersion::get(attempt.protocol_version).map_err(|_| invalid())?;
     let transition = decode_submission(&raw, version).map_err(|_| invalid())?;
-    Ok((raw, transition, version))
+    Ok((raw, transition.into_transition(), version))
 }

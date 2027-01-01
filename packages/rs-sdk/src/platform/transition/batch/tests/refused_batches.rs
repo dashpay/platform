@@ -150,7 +150,7 @@ async fn signed_batch<'s>(
 }
 
 fn nonces_of(intent: &BatchIntent<'_>) -> Vec<u64> {
-    let StateTransition::Batch(batch) = intent.attempts()[0].transition() else {
+    let StateTransition::Batch(batch) = intent.attempts()[0].transition().transition() else {
         panic!("a batch intent signs a batch")
     };
     batch

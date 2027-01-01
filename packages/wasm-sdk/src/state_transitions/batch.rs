@@ -382,13 +382,7 @@ impl WasmSdk {
                 let _ = ready.send(Err(BatchErrorWasm::from(missing_attempt()).into()));
                 return;
             };
-            if ready
-                .send(Ok(StateTransitionWasm::in_form(
-                    attempt.transition().clone(),
-                    attempt.raw().form(),
-                )))
-                .is_err()
-            {
+            if ready.send(Ok(attempt.transition().clone().into())).is_err() {
                 return;
             }
             while let Some(command) = requests.next().await {

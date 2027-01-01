@@ -22,8 +22,9 @@ use crate::version::drive_versions::drive_verify_method_versions::{
 /// on every document type compares the document any other create or replace describes with
 /// the proved one as the type stores each property.
 /// `system.verify_finalized_epoch_infos` is 1, which keeps the pool root keys out of the range
-/// it verifies. `system.verify_epoch_infos` stays 0, the query released clients verify
-/// `getEpochsInfo` proofs with.
+/// it verifies. `system.verify_epoch_infos` is 1, which verifies `getEpochsInfo` proofs with the
+/// query of generation 0, the one released clients use, and lists a descending request newest
+/// first.
 /// `state_transition.verify_state_transition_prior_state_with_proof` is `Some(0)`, where every
 /// earlier table has `None`: it reads the state before every kind whose proof names keys that
 /// can be listed. A credit transfer, a top-up and a credit withdrawal are read as their
@@ -52,6 +53,7 @@ use crate::version::drive_versions::drive_verify_method_versions::{
 /// Everything else matches `DRIVE_VERIFY_METHOD_VERSIONS_V4`.
 pub const DRIVE_VERIFY_METHOD_VERSIONS_V5: DriveVerifyMethodVersions = DriveVerifyMethodVersions {
     system: DriveVerifySystemMethodVersions {
+        verify_epoch_infos: 1,
         verify_finalized_epoch_infos: 1,
         ..DRIVE_VERIFY_METHOD_VERSIONS_V4.system
     },

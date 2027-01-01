@@ -9,8 +9,8 @@ import SwiftDashSDK
 /// flipped it, and when a pause ends; and the block the read describes.
 /// Rust decides everything shown: which switches exist (those of the
 /// answering block's protocol version), their names, and whether each is
-/// paused or off at the time of that block. Read-only: flipping a switch is
-/// an evonode's vote and is not offered here.
+/// paused or off at the time of that block. A row opens the switch's flips and
+/// an evonode's vote on it (`EmergencySwitchVoteView`).
 struct EmergencySwitchesView: View {
     @EnvironmentObject var appState: AppState
 
@@ -52,7 +52,11 @@ struct EmergencySwitchesView: View {
                 Section {
                     if let snapshot, !snapshot.switches.isEmpty {
                         ForEach(snapshot.switches) { status in
-                            EmergencySwitchRow(row: EmergencySwitchUI.row(for: status))
+                            NavigationLink(
+                                destination: EmergencySwitchVoteView(switchName: status.emergencySwitch)
+                            ) {
+                                EmergencySwitchRow(row: EmergencySwitchUI.row(for: status))
+                            }
                         }
                     } else {
                         if isLoading {
