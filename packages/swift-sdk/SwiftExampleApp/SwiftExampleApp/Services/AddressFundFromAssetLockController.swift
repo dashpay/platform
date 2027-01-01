@@ -35,9 +35,19 @@ final class AddressFundFromAssetLockController: ObservableObject {
         /// 2 = P2PQKH). The post-success back-fill records both on the
         /// lock's row, and the type drives the bech32m text shown for it.
         case ownAddress(platformAccountIndex: UInt32, hash: Data, type: UInt8)
+        /// Someone else's Platform address, as its storage bytes, paid from a
+        /// new lock. One payment at a time for a recipient: a second one while
+        /// the first may have left would pay twice.
+        case someoneElse(address: Data)
         /// The payees this lock recorded when it was built to pay someone
         /// else. Rust reads them from the lock; nothing is picked here.
         case recordedPayees(of: AssetLockBuiltOutPoint)
+
+        /// Whether it is a payment to someone else from a lock of its own.
+        var isSomeoneElse: Bool {
+            if case .someoneElse = self { return true }
+            return false
+        }
     }
 
     /// What an attempt does with its lock. Both kinds hold the slot of the
@@ -242,7 +252,7 @@ final class AddressFundFromAssetLockController: ObservableObject {
     var attempt: AddressFundingAttempt {
         switch (destination, operation) {
         case (_, .refund): return .refund
-        case (.recordedPayees, .funding): return .paymentToSomeoneElse
+        case (.recordedPayees, .funding), (.someoneElse, .funding): return .paymentToSomeoneElse
         case (.ownAddress, .funding): return .topUp
         }
     }
@@ -251,8 +261,10 @@ final class AddressFundFromAssetLockController: ObservableObject {
     /// shown as a top-up of this wallet's own address, whether it is being paid
     /// or taken back.
     var paysSomeoneElse: Bool {
-        if case .recordedPayees = destination { return true }
-        return false
+        switch destination {
+        case .recordedPayees, .someoneElse: return true
+        case .ownAddress: return false
+        }
     }
 
     /// Submit the funding. Defensively rejects any phase that

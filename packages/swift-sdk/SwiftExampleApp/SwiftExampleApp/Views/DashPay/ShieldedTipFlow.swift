@@ -299,6 +299,9 @@ struct ShieldedTipReviewed: Equatable {
     /// review so the wallet refuses a name that moved to another identity;
     /// nil for a typed username.
     var contactIdentityId: Data? = nil
+    /// The wallet's plan for the amount, with its exact fee: the tip is sent
+    /// against it. Nil where the wallet made none (`ShieldedTipFlow.planning`).
+    var plan: ShieldedSpendPlan? = nil
 }
 
 /// The tip sheet's state: amount, memo, review, send and its outcome. The
@@ -316,6 +319,18 @@ final class ShieldedTipFlow: ObservableObject {
         /// `PlatformWalletManager.sendShieldedTip` from the identity the
         /// user acts as, with the reviewed recipient.
         var send: @MainActor (ShieldedTipReviewed) async throws -> Void
+        /// `PlatformWalletManager.shieldedPlanSpend` for a transfer of the
+        /// amount from the paying identity's account.
+        var plan: (@MainActor (UInt64) async throws -> ShieldedSpendPlan)?
+    }
+
+    /// Where the plan of the reviewed tip stands.
+    enum Planning: Equatable {
+        case idle
+        case running
+        /// The wallet made no plan, for this reason. The tip can still be sent:
+        /// the wallet then chooses the notes and the fee.
+        case failed(String)
     }
 
     enum Phase: Equatable {
@@ -343,6 +358,7 @@ final class ShieldedTipFlow: ObservableObject {
     }
     @Published private(set) var amount: ShieldedTipAmount = .empty
     @Published private(set) var phase: Phase = .editing
+    @Published private(set) var planning: Planning = .idle
 
     /// The username came with the entry point (a contact) and is not edited.
     let usernameIsFixed: Bool
@@ -395,9 +411,10 @@ final class ShieldedTipFlow: ObservableObject {
         !inputsLocked && phase != .reviewing && !username.isEmpty && amount.credits != nil
     }
 
-    /// Send is offered only for a review the wallet did not mark unresolved.
+    /// Send is offered only for a review the wallet did not mark unresolved,
+    /// and not while the fee is being worked out.
     var canSend: Bool {
-        if case .reviewed(let tip) = phase { return !tip.review.unresolved }
+        if case .reviewed(let tip) = phase { return !tip.review.unresolved && planning != .running }
         return false
     }
 
@@ -430,6 +447,29 @@ final class ShieldedTipFlow: ObservableObject {
         } catch {
             guard current == generation else { return }
             phase = .reviewFailed(ShieldedTipPresentation.reviewFailureText(error))
+            return
+        }
+        await plan()
+    }
+
+    /// Have the wallet plan the reviewed tip, again when it has a plan. A tip it
+    /// would refuse for now gets none.
+    func plan() async {
+        guard let planTip = actions.plan, planning != .running,
+              case .reviewed(var tip) = phase, !tip.review.unresolved else { return }
+        let current = generation
+        tip.plan = nil
+        phase = .reviewed(tip)
+        planning = .running
+        do {
+            let plan = try await planTip(tip.amount)
+            guard current == generation else { return }
+            tip.plan = plan
+            phase = .reviewed(tip)
+            planning = .idle
+        } catch {
+            guard current == generation else { return }
+            planning = .failed(PlatformRefusalText.describe(error))
         }
     }
 
@@ -467,6 +507,7 @@ final class ShieldedTipFlow: ObservableObject {
     private func inputChanged() {
         guard !inputsLocked else { return }
         generation += 1
+        planning = .idle
         if phase != .editing {
             phase = .editing
         }

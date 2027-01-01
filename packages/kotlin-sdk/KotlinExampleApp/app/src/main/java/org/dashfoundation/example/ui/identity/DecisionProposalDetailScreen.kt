@@ -39,6 +39,7 @@ import androidx.navigation.NavHostController
 import java.util.Date
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import org.dashfoundation.dashsdk.batch.WaitEvidenceResult
 import org.dashfoundation.dashsdk.persistence.entities.IdentityEntity
 import org.dashfoundation.dashsdk.voting.DecisionProposal
 import org.dashfoundation.dashsdk.voting.DecisionProposalEdit
@@ -55,6 +56,7 @@ import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.components.HoldSecureWindow
 import org.dashfoundation.example.ui.components.LabeledContent
 import org.dashfoundation.example.ui.components.SubmitButton
+import org.dashfoundation.example.ui.components.WaitEvidenceSection
 import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
 import org.dashfoundation.example.ui.voting.answerTargetOf
 import org.dashfoundation.example.ui.voting.MasternodeVoteCall
@@ -101,6 +103,8 @@ fun DecisionProposalDetailScreen(
     var showVote by remember { mutableStateOf(false) }
     var showEdit by remember { mutableStateOf(false) }
     var actionMessage by remember { mutableStateOf<String?>(null) }
+    // What the wait of the last accepted vote established (SYS-19).
+    var voteEvidence by remember { mutableStateOf<WaitEvidenceResult?>(null) }
 
     LaunchedEffect(sdk, proposalId, refreshTick) {
         val currentSdk = sdk ?: run {
@@ -184,6 +188,8 @@ fun DecisionProposalDetailScreen(
                 error = pollError,
             )
 
+            voteEvidence?.let { WaitEvidenceSection(it) }
+
             FormSection(title = "Actions") {
                 actionMessage?.let { message ->
                     Text(
@@ -201,6 +207,7 @@ fun DecisionProposalDetailScreen(
                     modifier = Modifier.fillMaxWidth().testTag("decisionProposal.vote"),
                 ) {
                     actionMessage = null
+                    voteEvidence = null
                     showVote = true
                 }
                 Text(
@@ -237,9 +244,10 @@ fun DecisionProposalDetailScreen(
         DecisionProposalVoteDialog(
             proposal = shown,
             onDismiss = { showVote = false },
-            onVoted = { message ->
+            onVoted = { message, evidence ->
                 showVote = false
                 actionMessage = message
+                voteEvidence = evidence
                 refreshTick++ // pull fresh tallies after an accepted vote
             },
         )
@@ -389,8 +397,8 @@ private fun PollStateRows(state: YesNoVotePollState) {
  * Picks an answer and the masternode that votes: port of `DecisionProposalVoteSheet` in
  * `DecisionProposalDetailView.swift`. The voter is a masternode or evonode identity loaded
  * with its voting key, picked in the shared [MasternodeVoterSection]; the vote goes through
- * the signer form of `Sdk.decisionProposals.castVote`, signed with the stored key. Reads the
- * picked masternode's current answer through `Sdk.decisionProposals.masternodeVote`; in
+ * the signer form of `Sdk.decisionProposals.castVoteWithWaitResult`, signed with the stored
+ * key, whose evidence of its wait goes to [onVoted] with the result. Reads the picked masternode's current answer through `Sdk.decisionProposals.masternodeVote`; in
  * every build the answer of any masternode can also be read from a typed wire-order
  * pro_tx_hash, which cannot cast.
  *
@@ -402,7 +410,7 @@ private fun PollStateRows(state: YesNoVotePollState) {
 private fun DecisionProposalVoteDialog(
     proposal: DecisionProposal,
     onDismiss: () -> Unit,
-    onVoted: (String) -> Unit,
+    onVoted: (String, WaitEvidenceResult?) -> Unit,
 ) {
     val appState = LocalAppState.current
     val container = LocalAppContainer.current
@@ -511,8 +519,9 @@ private fun DecisionProposalVoteDialog(
                     val currentSdk = sdk ?: return@TextButton
                     val picked = voter ?: return@TextButton
                     val pickedChoice = choice
+                    var evidence: WaitEvidenceResult? = null
                     val call = MasternodeVoteCall { proTxHash, signer, _ ->
-                        currentSdk.decisionProposals.castVote(
+                        evidence = currentSdk.decisionProposals.castVoteWithWaitResult(
                             proposalId = proposal.id,
                             choice = pickedChoice,
                             proTxHash = proTxHash,
@@ -523,7 +532,7 @@ private fun DecisionProposalVoteDialog(
                         // build.
                         if (BuildConfig.DEBUG) {
                             call.allowingTypedKey { proTxHash, votingPrivateKey ->
-                                currentSdk.decisionProposals.castVote(
+                                evidence = currentSdk.decisionProposals.castVoteWithWaitResult(
                                     proposalId = proposal.id,
                                     choice = pickedChoice,
                                     proTxHash = proTxHash,
@@ -538,7 +547,7 @@ private fun DecisionProposalVoteDialog(
                     scope.launch {
                         try {
                             call.run(picked, container)
-                            onVoted("Vote accepted by Platform.")
+                            onVoted("Vote accepted by Platform.", evidence)
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {

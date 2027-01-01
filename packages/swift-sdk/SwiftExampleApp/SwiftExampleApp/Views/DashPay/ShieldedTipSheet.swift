@@ -64,16 +64,39 @@ struct ShieldedTipSheet: View {
                         contactIdentityId: contactId)
                 },
                 send: { tip in
+                    guard let plan = tip.plan else {
+                        return try await walletManager.sendShieldedTip(
+                            walletId: walletId,
+                            source: .identity(identityId),
+                            username: tip.username,
+                            expectedRecipient: tip.review.recipient,
+                            contactIdentityId: tip.contactIdentityId,
+                            amount: tip.amount,
+                            memo: tip.memo,
+                            resolver: MnemonicResolver()
+                        )
+                    }
                     try await walletManager.sendShieldedTip(
                         walletId: walletId,
                         source: .identity(identityId),
                         username: tip.username,
                         expectedRecipient: tip.review.recipient,
                         contactIdentityId: tip.contactIdentityId,
-                        amount: tip.amount,
+                        amount: plan.amount,
                         memo: tip.memo,
-                        resolver: MnemonicResolver()
+                        resolver: MnemonicResolver(),
+                        plan: plan
                     )
+                },
+                plan: { amount in
+                    guard case .available(let account, _) = try await walletManager.shieldedIdentityBalance(
+                        walletId: walletId, identityId: identityId)
+                    else {
+                        throw PlatformWalletError.walletOperation(
+                            "This identity's shielded balance is not known right now.")
+                    }
+                    return try await walletManager.shieldedPlanSpend(
+                        walletId: walletId, account: account, kind: .transfer, amount: .exact(amount))
                 }
             )
         )
@@ -208,6 +231,9 @@ private struct ShieldedTipSheetContent: View {
                 labeled("Memo", memo)
                     .accessibilityIdentifier("dashpay.tip.review.memo")
             }
+            if !review.unresolved {
+                planRows(tip)
+            }
 
             let warning = ShieldedTipPresentation.changeIsWarning(review.change)
             Label(
@@ -236,6 +262,24 @@ private struct ShieldedTipSheetContent: View {
         } header: {
             Text("Review")
         }
+    }
+
+    /// The exact fee the tip is sent at, or that the wallet chooses it.
+    @ViewBuilder
+    private func planRows(_ tip: ShieldedTipReviewed) -> some View {
+        if case .failed(let reason) = flow.planning {
+            Text("The exact fee could not be worked out: \(reason) You can still send the tip; the wallet then "
+                + "chooses the fee.")
+                .font(.caption)
+                .foregroundColor(.orange)
+                .accessibilityIdentifier("shieldedPlan.error")
+        }
+        ShieldedSpendPlanRows(
+            plan: tip.plan,
+            isPlanning: flow.planning == .running,
+            problem: nil,
+            onRefresh: { Task { await flow.plan() } })
+            .disabled(flow.inputsLocked)
     }
 
     @ViewBuilder

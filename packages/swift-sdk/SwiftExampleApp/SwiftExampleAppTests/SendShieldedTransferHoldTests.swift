@@ -24,18 +24,19 @@ final class SendShieldedTransferHoldTests: XCTestCase {
     private let nothing = ShieldedTransferHold(transfers: [], unreadable: false)
 
     /// A Send form opened now for `walletId`, filled in for a shielded recipient.
-    private func openForm(_ holds: ShieldedTransferHolds, of walletId: Data) -> SendViewModel {
+    private func openForm(_ holds: ShieldedTransferHolds, of walletId: Data) async -> SendViewModel {
         let form = SendViewModel(network: network, walletId: walletId, shieldedTransferHolds: holds)
         form.recipientAddress = DashAddress.encodeOrchard(rawBytes: recipient, network: network) ?? ""
         form.amountString = "0.001"
         form.reconcileSource(available: [.shielded, .platform])
+        await form.planSample()
         return form
     }
 
     func testShouldKeepSendOffForAShieldedTransferWhileTheWalletReportsAHold() async {
         for reported in [held, ShieldedTransferHold(transfers: [], unreadable: true)] {
             let holds = ShieldedTransferHolds()
-            let form = openForm(holds, of: walletId)
+            let form = await openForm(holds, of: walletId)
             XCTAssertTrue(form.canSend, "nothing was read yet, and the wallet refuses by itself")
             XCTAssertFalse(form.showsShieldedTransfer)
 
@@ -44,8 +45,10 @@ final class SendShieldedTransferHoldTests: XCTestCase {
             XCTAssertTrue(form.isShieldedTransferHeld)
             XCTAssertFalse(form.canSend)
             XCTAssertTrue(form.showsShieldedTransfer)
-            XCTAssertTrue(openForm(holds, of: walletId).isShieldedTransferHeld, "on a form opened later")
-            XCTAssertTrue(openForm(holds, of: otherWallet).canSend, "only the wallet that is held")
+            let opened1 = await openForm(holds, of: walletId)
+            XCTAssertTrue(opened1.isShieldedTransferHeld, "on a form opened later")
+            let opened2 = await openForm(holds, of: otherWallet)
+            XCTAssertTrue(opened2.canSend, "only the wallet that is held")
 
             // A sync settled it, or the user released it: the wallet reports nothing
             await holds.read(walletId) { self.nothing }
@@ -60,7 +63,7 @@ final class SendShieldedTransferHoldTests: XCTestCase {
     func testShouldLeaveAPaymentIntoThePoolToTheWallet() async {
         let holds = ShieldedTransferHolds()
         await holds.read(walletId) { self.held }
-        let form = openForm(holds, of: walletId)
+        let form = await openForm(holds, of: walletId)
         form.selectSource(.platform)
         XCTAssertEqual(form.detectedFlow, .platformToShielded)
         XCTAssertFalse(form.isShieldedTransferHeld)
@@ -76,13 +79,14 @@ final class SendShieldedTransferHoldTests: XCTestCase {
     func testShouldShowTheHoldOnEveryFormOfTheWallet() async {
         let holds = ShieldedTransferHolds()
         await holds.read(walletId) { self.held }
-        let form = openForm(holds, of: walletId)
+        let form = await openForm(holds, of: walletId)
         form.reconcileSource(available: [])
         XCTAssertNil(form.detectedFlow)
         XCTAssertTrue(form.showsShieldedTransfer)
         form.recipientAddress = ""
         XCTAssertTrue(form.showsShieldedTransfer)
-        XCTAssertFalse(openForm(holds, of: otherWallet).showsShieldedTransfer)
+        let opened3 = await openForm(holds, of: otherWallet)
+        XCTAssertFalse(opened3.showsShieldedTransfer)
     }
 
     /// A transfer this form sends is its own "Sending": the rows, with their release,
@@ -90,7 +94,7 @@ final class SendShieldedTransferHoldTests: XCTestCase {
     func testShouldNotShowTheHoldWhileTheFormItselfSends() async {
         let holds = ShieldedTransferHolds()
         await holds.read(walletId) { self.held }
-        let form = openForm(holds, of: walletId)
+        let form = await openForm(holds, of: walletId)
         form.isSending = true
         XCTAssertFalse(form.showsShieldedTransfer)
         XCTAssertFalse(form.canSend)
@@ -100,7 +104,7 @@ final class SendShieldedTransferHoldTests: XCTestCase {
     func testShouldLeaveSendOnWhereTheWalletCouldNotBeRead() async {
         let holds = ShieldedTransferHolds()
         await holds.read(walletId) { throw CocoaError(.fileReadUnknown) }
-        let form = openForm(holds, of: walletId)
+        let form = await openForm(holds, of: walletId)
         XCTAssertTrue(form.canSend)
         XCTAssertFalse(form.showsShieldedTransfer)
     }
@@ -116,11 +120,12 @@ final class SendShieldedTransferHoldTests: XCTestCase {
         try Data("{".utf8).write(to: folder.appending(path: walletId.toHexString()))
         let holds = ShieldedTransferHolds(earlier: EarlierShieldedTransferFiles(folder: folder))
 
-        let form = openForm(holds, of: walletId)
+        let form = await openForm(holds, of: walletId)
         XCTAssertTrue(form.isShieldedTransferHeld)
         XCTAssertFalse(form.canSend)
         XCTAssertTrue(form.showsShieldedTransfer)
-        XCTAssertTrue(openForm(holds, of: otherWallet).canSend)
+        let opened4 = await openForm(holds, of: otherWallet)
+        XCTAssertTrue(opened4.canSend)
         form.selectSource(.platform)
         XCTAssertFalse(form.isShieldedTransferHeld, "only a shielded transfer")
 
@@ -136,7 +141,7 @@ final class SendShieldedTransferHoldTests: XCTestCase {
 
     /// Code 133 is the wallet's refusal with nothing sent: never "may have gone through",
     /// and never a failure without a reason. The form stays open.
-    func testShouldSayThatAHeldPaymentWasNotSent() throws {
+    func testShouldSayThatAHeldPaymentWasNotSent() async throws {
         let refusal = PlatformWalletError.shieldedTransferUnresolved(
             "x", payment: PlatformPaymentClass(delivery: .notSent, isRetryable: false))
         let failure = try XCTUnwrap(PaymentFailure.ofPayment(refusal))
@@ -151,7 +156,7 @@ final class SendShieldedTransferHoldTests: XCTestCase {
             failure.message)
         XCTAssertFalse(failure.message.contains("may have gone through"), failure.message)
 
-        let form = openForm(ShieldedTransferHolds(), of: walletId)
+        let form = await openForm(ShieldedTransferHolds(), of: walletId)
         for flow in [SendFlow.shieldedToShielded, .coreToShielded, .platformToShielded, .identityToShielded] {
             form.applySendFailure(refusal, flow: flow)
             XCTAssertEqual(form.paymentFailure, failure)

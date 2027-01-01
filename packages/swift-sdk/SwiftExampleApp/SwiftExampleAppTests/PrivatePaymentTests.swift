@@ -147,7 +147,7 @@ final class PrivatePaymentTests: XCTestCase {
 
     // MARK: - The form
 
-    private func openForm() throws -> SendViewModel {
+    private func openForm() async throws -> SendViewModel {
         let recipient = FixedShieldedRecipient(name: "bob", address: try XCTUnwrap(latest()), latest: { try self.latest() })
         let form = SendViewModel(
             network: network, walletId: walletId, shieldedTransferHolds: ShieldedTransferHolds(),
@@ -155,6 +155,7 @@ final class PrivatePaymentTests: XCTestCase {
         form.reconcileSource(available: form.availableSources(SendSourceBalances(
             core: 1, shielded: 1, platformAddresses: 1, largestIdentity: 1)))
         form.amountString = "0.001"
+        await form.planSample()
         return form
     }
 
@@ -165,9 +166,9 @@ final class PrivatePaymentTests: XCTestCase {
             tappedAmountText: form.amountString, accountZeroShieldedBalance: 1)
     }
 
-    func testShouldPayTheContactFromTheShieldedBalanceAlone() throws {
+    func testShouldPayTheContactFromTheShieldedBalanceAlone() async throws {
         said = .success(address)
-        let form = try openForm()
+        let form = try await openForm()
         XCTAssertEqual(form.recipientAddress, try text(address))
         XCTAssertEqual(form.offeredSources, [.shielded])
         XCTAssertEqual(form.detectedFlow, .shieldedToShielded)
@@ -182,7 +183,7 @@ final class PrivatePaymentTests: XCTestCase {
 
     /// The contact rotated while the form was open: neither the old address nor,
     /// without the user knowing, the new one is paid. Nor is one that nobody confirms.
-    func testShouldPayNothingOnceTheContactGaveANewerAddress() throws {
+    func testShouldPayNothingOnceTheContactGaveANewerAddress() async throws {
         let notKnown = "This contact's private address is not known right now, so nothing was sent. Open the "
             + "contact and read it again."
         for (newer, state, refusal, name) in [
@@ -197,7 +198,7 @@ final class PrivatePaymentTests: XCTestCase {
             (.success(address), .incomplete("x"), notKnown, "addressNotKnown"),
         ] as [(Result<Data?, Error>, ContactRequestReads.State, String, String)] {
             (said, reads) = (.success(address), .complete)
-            let form = try openForm()
+            let form = try await openForm()
             (said, reads) = (newer, state)
             XCTAssertTrue(form.canSend, "nobody looked since")
             XCTAssertNil(tap(form), name)
@@ -209,7 +210,8 @@ final class PrivatePaymentTests: XCTestCase {
         }
 
         said = .success(newerAddress)
-        XCTAssertEqual(try openForm().recipientAddress, try text(newerAddress), "opened again")
+        let openedAgain = try await openForm()
+        XCTAssertEqual(openedAgain.recipientAddress, try text(newerAddress), "opened again")
     }
 
     /// After an uncertain payment the page was left and opened again. The wallet holds
@@ -236,14 +238,15 @@ final class PrivatePaymentTests: XCTestCase {
         // A sync settled it, or the user released it
         await holds.read(walletId) { ShieldedTransferHold(transfers: [], unreadable: false) }
         form.reconcileSource(available: [.shielded])
+        await form.planSample()
         XCTAssertTrue(form.canSend)
     }
 
     /// Spending what arrives costs the contact the same fee. It is a hint: the
     /// payment goes, and the fee is the one the form shows.
-    func testShouldSayWhenTheAmountIsLessThanTheFeeShown() throws {
+    func testShouldSayWhenTheAmountIsLessThanTheFeeShown() async throws {
         said = .success(address)
-        let form = try openForm()
+        let form = try await openForm()
         form.amountString = "0.00000000001"
         XCTAssertFalse(form.isBelowPrivatePaymentFee, "Rust gave no fee yet")
 
@@ -255,6 +258,7 @@ final class PrivatePaymentTests: XCTestCase {
             ("", false),
         ] {
             form.amountString = amount
+            await form.planSample()
             XCTAssertEqual(form.isBelowPrivatePaymentFee, isBelow, amount)
             XCTAssertEqual(form.canSend, !["0", ""].contains(amount), amount)
         }
