@@ -19,21 +19,30 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.navigation.NavHostController
 import java.lang.ref.WeakReference
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import org.dashfoundation.dashsdk.Sdk
 import org.dashfoundation.dashsdk.moderation.ContractModerationList
+import org.dashfoundation.dashsdk.moderation.ContractModerationOffer
 import org.dashfoundation.dashsdk.moderation.ContractTeamActionEntry
 import org.dashfoundation.dashsdk.moderation.ContractTeamActionStatus
+import org.dashfoundation.dashsdk.wallet.contractModerationOffer
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.di.LocalAppState
 import org.dashfoundation.example.ui.components.FormSection
@@ -43,6 +52,7 @@ import org.dashfoundation.example.ui.contracts.feeshares.ContractFeeSharesConten
 import org.dashfoundation.example.ui.contracts.feeshares.ContractFeeSharesViewModel
 import org.dashfoundation.example.util.Base58
 import org.dashfoundation.example.util.hexToBytes
+import org.dashfoundation.example.util.toHex
 
 /** Where the moderation hub drills down to (← `ContractModerationRoute`). */
 sealed class ModerationDestination(val title: String) {
@@ -57,6 +67,13 @@ sealed class ModerationDestination(val title: String) {
         val status: ContractTeamActionStatus,
     ) : ModerationDestination("Team Action")
     data object ActionCounts : ModerationDestination("Action Counts")
+
+    /** Ban, suspend or warn one identity, from a list row or the status screen. */
+    data class ModerateIdentity(val identityId: String) : ModerationDestination("Moderate Identity")
+
+    /** Delete or change a document of one type as a moderator. */
+    data class ModerateDocuments(val documentTypeName: String) :
+        ModerationDestination("Moderate $documentTypeName")
 
     /** The contract's fee shares: its holders, its offers and the actions on them. */
     data object FeeShares : ModerationDestination("Fee Shares")
@@ -108,8 +125,10 @@ class ContractModerationViewModel : ViewModel() {
  *
  * Every choice is offered whatever the contract declares: which lists it keeps, which types
  * keep removal records and whether it is elected are the node's to answer, and its refusal
- * is shown on the screen that asked. The drill-downs are pushed inside this destination
- * ([ContractModerationViewModel.stack]); system Back pops them first.
+ * is shown on the screen that asked. The moderations and the fee pot claims are offered only
+ * to the identities of the loaded wallets Rust names ([ModerationOffers]). The drill-downs are
+ * pushed inside this destination ([ContractModerationViewModel.stack]); system Back pops them
+ * first.
  *
  * @param documentTypeNames the contract's document types, offered for removal records.
  */
@@ -127,12 +146,56 @@ fun ContractModerationScreen(
     val isOpen = state.isOpen(sdk)
     val top = state.stack.lastOrNull()
 
+    val container = LocalAppContainer.current
+    val network by appState.currentNetwork.collectAsStateWithLifecycle()
+    val identities by remember(network.ffiValue) {
+        container.database.identityDao().observeWalletOwnedByNetwork(network.ffiValue)
+    }.collectEachAsStateWithLifecycle(initialValue = emptyList())
+    val walletIds = identities.mapNotNull { it.walletId?.toHex() }.distinct().sorted()
+    // Which of them are loaded, so that a hub opened before the wallets asks again once they are.
+    val manager by container.walletManagerStore.activeManager.collectAsStateWithLifecycle()
+    val loadedWallets by remember(manager) {
+        manager?.wallets?.map { it.keys.toSet() } ?: flowOf(emptySet())
+    }.collectAsStateWithLifecycle(initialValue = emptySet())
+    val label: (String) -> String = { base58 ->
+        identities.firstOrNull { Base58.encode(it.identityId) == base58 }?.let { it.alias ?: it.mainDpnsName }
+            ?: base58
+    }
+    val offerLoader = remember(contractId) { WalletAnswersLoader<ContractModerationOffer>() }
+    val offers = remember(offerLoader.answers) { ModerationOffers(offerLoader.answers) }
+    var offerReloads by remember { mutableIntStateOf(0) }
+    LaunchedEffect(contractId, sdk, isOpen, walletIds, loadedWallets, offerReloads) {
+        val current = sdk?.takeIf { isOpen } ?: return@LaunchedEffect
+        val contractBytes = Base58.decodeIdentifier(contractId) ?: return@LaunchedEffect
+        offerLoader.reload(walletIds, { state.isOpen(appState.sdk.value) }) { walletId ->
+            moderationWallet(container, current, walletId)?.let { (wallet, _) ->
+                suspend { wallet.contractModerationOffer(contractBytes) }
+            }
+        }
+    }
+
     // A fee share request in flight keeps the screen open: what became of it is shown here, and
     // the view model that holds it ends with this destination.
     val feeShareWrites = viewModel<ContractFeeSharesViewModel>()
-    val isSending = feeShareWrites.sending != null
+    val holdScope = "moderation.${network.ffiValue}.$contractId"
+    val writes: ContractModerationWritesViewModel = viewModel(
+        key = holdScope,
+        factory = viewModelFactory {
+            initializer { ContractModerationWritesViewModel(container.requestHolds(holdScope)) }
+        },
+    )
+    val isSending = feeShareWrites.sending != null || writes.sendingFrom != null
+    // What a write came to belongs to the screen it was sent from.
+    val push: (ModerationDestination) -> Unit = {
+        writes.forgetOutcome()
+        state.push(it)
+    }
+    val pop = {
+        writes.forgetOutcome()
+        state.pop()
+    }
 
-    BackHandler(enabled = isSending || state.stack.isNotEmpty()) { if (!isSending) state.pop() }
+    BackHandler(enabled = isSending || state.stack.isNotEmpty()) { if (!isSending) pop() }
 
     Scaffold(
         topBar = {
@@ -142,7 +205,7 @@ fun ContractModerationScreen(
                     IconButton(
                         enabled = !isSending,
                         onClick = {
-                            if (state.stack.isNotEmpty()) state.pop() else navController.popBackStack()
+                            if (state.stack.isNotEmpty()) pop() else navController.popBackStack()
                         },
                     ) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
@@ -185,17 +248,50 @@ fun ContractModerationScreen(
             }
             val isCurrent = { state.isOpen(appState.sdk.value) }
             when (top) {
-                null -> ModerationHub(current, contractId, documentTypeNames, isCurrent, state::push)
-                is ModerationDestination.Entries ->
-                    ContractModerationEntriesContent(current, contractId, top.list, isCurrent)
-                ModerationDestination.Status ->
-                    ContractModerationStatusContent(current, contractId, isCurrent)
-                is ModerationDestination.Removals ->
-                    ContractDocumentRemovalsContent(current, contractId, top.documentTypeName, isCurrent)
+                null -> ModerationHub(
+                    documentTypeNames = documentTypeNames,
+                    push = push,
+                    feePots = {
+                        ContractFeePotsSection(
+                            current, contractId, isCurrent, walletIds, loadedWallets, label, writes,
+                        )
+                    },
+                    moderate = {
+                        ModerateSection(
+                            answers = offerLoader.answers,
+                            offers = offers,
+                            isLoading = offerLoader.isLoading,
+                            label = label,
+                            onDocuments = { push(ModerationDestination.ModerateDocuments(it)) },
+                            onReload = { offerReloads++ },
+                        )
+                    },
+                )
+                is ModerationDestination.Entries -> ContractModerationEntriesContent(
+                    current, contractId, top.list, isCurrent,
+                    onModerate = { id: String -> push(ModerationDestination.ModerateIdentity(id)) }
+                        .takeIf { offers.userModerators.isNotEmpty() },
+                )
+                ModerationDestination.Status -> ContractModerationStatusContent(
+                    current, contractId, isCurrent,
+                    onModerate = { id: String -> push(ModerationDestination.ModerateIdentity(id)) }
+                        .takeIf { offers.userModerators.isNotEmpty() },
+                )
+                is ModerationDestination.ModerateIdentity ->
+                    ContractUserModerationContent(current, contractId, top.identityId, offers, label, writes)
+                is ModerationDestination.ModerateDocuments ->
+                    ContractDocumentModerationContent(
+                        current, contractId, top.documentTypeName, offers, label, writes,
+                    )
+                is ModerationDestination.Removals -> ContractDocumentRemovalsContent(
+                    current, contractId, top.documentTypeName, isCurrent,
+                    offers.restorers(top.documentTypeName), label, writes,
+                )
                 ModerationDestination.TeamActions ->
-                    ContractTeamActionsContent(current, contractId, isCurrent, state::push)
-                is ModerationDestination.TeamAction ->
-                    ContractTeamActionDetailContent(current, contractId, top.action, top.status, isCurrent)
+                    ContractTeamActionsContent(current, contractId, isCurrent, push)
+                is ModerationDestination.TeamAction -> ContractTeamActionDetailContent(
+                    current, contractId, top.action, top.status, isCurrent, offers.approvers, writes,
+                )
                 ModerationDestination.ActionCounts ->
                     ContractModerationActionCountsContent(current, contractId, isCurrent)
                 ModerationDestination.FeeShares ->
@@ -205,16 +301,15 @@ fun ContractModerationScreen(
     }
 }
 
-/** The hub itself: the fee pots and a link to every read. */
+/** The hub itself: the fee pots, who may moderate, and a link to every read. */
 @Composable
 private fun ModerationHub(
-    sdk: Sdk,
-    contractId: String,
     documentTypeNames: List<String>,
-    isCurrent: () -> Boolean,
     push: (ModerationDestination) -> Unit,
+    feePots: @Composable () -> Unit,
+    moderate: @Composable () -> Unit,
 ) {
-    ContractFeePotsSection(sdk, contractId, isCurrent)
+    feePots()
 
     FormSection {
         HubLink("Fee Shares", "contractFeeShares.link") { push(ModerationDestination.FeeShares) }
@@ -223,6 +318,8 @@ private fun ModerationHub(
                 "offers, and the transfer, sale and purchase of shares.",
         )
     }
+
+    moderate()
 
     FormSection(title = "Moderation Lists") {
         ContractModerationList.entries.forEach { list ->
@@ -271,7 +368,7 @@ private fun ModerationHub(
 }
 
 @Composable
-private fun HubLink(title: String, testTag: String, onClick: () -> Unit) {
+internal fun HubLink(title: String, testTag: String, onClick: () -> Unit) {
     ListItem(
         headlineContent = { Text(title) },
         modifier = Modifier

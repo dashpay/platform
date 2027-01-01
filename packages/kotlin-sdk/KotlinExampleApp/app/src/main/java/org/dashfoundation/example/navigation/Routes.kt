@@ -405,6 +405,8 @@ import kotlinx.serialization.Serializable
     val contractIdHex: String,
     val typeName: String,
     val documentId: String = "",
+    /** The document as the search returned it: an index-only type is deleted by its values. */
+    val documentJson: String = "",
 )
 
 /**
@@ -610,6 +612,9 @@ import kotlinx.serialization.Serializable
 
 /** Query test-runner + environment snapshot (← `DiagnosticsView.swift`). */
 @Serializable object Diagnostics
+
+/** Review, sign and submit a state transition an app built (ID-44). */
+@Serializable object AppTransition
 
 /** Live wallet-manager memory state (← `WalletMemoryExplorerView.swift`). */
 @Serializable object WalletMemoryExplorer
