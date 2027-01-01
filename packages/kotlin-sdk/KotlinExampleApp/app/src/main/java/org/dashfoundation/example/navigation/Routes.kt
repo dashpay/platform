@@ -473,6 +473,15 @@ import kotlinx.serialization.Serializable
 )
 
 /**
+/**
+ * A token's recorded events (← `TokenHistoryView.swift`). [identityIdHex] is
+ * the identity the token was opened as; null when there is none.
+ */
+@Serializable data class TokenHistory(
+    val tokenIdHex: String,
+    val identityIdHex: String? = null,
+)
+
  * Review-and-sign one proposal (← `CoSignProposalView.swift`). The
  * proposal element JSON travels in the route (same pattern as
  * [DocumentFields]); [groupPosition] is the group contract position the

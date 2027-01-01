@@ -41,6 +41,7 @@ import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.di.LocalAppState
 import org.dashfoundation.example.navigation.PendingGroupActions
 import org.dashfoundation.example.navigation.TokenAction
+import org.dashfoundation.example.navigation.TokenHistory
 import org.dashfoundation.example.services.tokens.GroupActionRuleEvaluator
 import org.dashfoundation.example.services.tokens.TokenActionKind
 import org.dashfoundation.example.services.tokens.TokenActionResolver
@@ -260,6 +261,21 @@ fun TokenActionPermissionsScreen(
                             .testTag("tokenActions.pendingGroupActions"),
                     )
                 }
+            }
+
+            // Recorded events. A public read, so it needs no identity.
+            FormSection {
+                ListItem(
+                    headlineContent = { Text("History") },
+                    supportingContent = { Text("Page through this token's recorded events") },
+                    modifier = Modifier
+                        .clickable {
+                            navController.navigate(
+                                TokenHistory(tokenIdHex, identity?.identityId?.toHex()),
+                            )
+                        }
+                        .testTag("tokenActions.history"),
+                )
             }
 
             FormSection(title = "Actions") {

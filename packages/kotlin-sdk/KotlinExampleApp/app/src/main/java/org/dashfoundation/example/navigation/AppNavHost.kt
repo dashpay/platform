@@ -105,6 +105,7 @@ import org.dashfoundation.example.ui.tokens.TokenActionPermissionsScreen
 import org.dashfoundation.example.ui.tokens.TokenActionScreen
 import org.dashfoundation.example.ui.tokens.TokenDetailsScreen
 import org.dashfoundation.example.ui.tokens.TokenSearchScreen
+import org.dashfoundation.example.ui.tokens.TokenHistoryScreen
 import org.dashfoundation.example.ui.tokens.TokensScreen
 import org.dashfoundation.example.ui.storage.StorageExplorerScreen
 import org.dashfoundation.example.ui.storage.StorageModelListScreen
@@ -497,6 +498,11 @@ fun AppNavHost(
                 tokenIdHex = route.tokenIdHex,
                 identityIdHex = route.identityIdHex,
                 navController = navController,
+        composable<TokenHistory> { entry ->
+            val route = entry.toRoute<TokenHistory>()
+            TokenHistoryScreen(route.tokenIdHex, route.identityIdHex, navController)
+        }
+
             )
         }
 
