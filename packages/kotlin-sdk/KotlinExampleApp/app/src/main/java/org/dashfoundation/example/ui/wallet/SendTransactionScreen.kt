@@ -506,6 +506,12 @@ fun SendTransactionScreen(
         ShieldRecipient.NOT_KNOWN, manager, trimmedRecipient, isShieldFlow, isShieldedBound, feeReadEpoch,
     ) {
         value = if (isShieldFlow) shieldRecipient(manager, walletId, recipientRaw) else ShieldRecipient.NOT_KNOWN
+        // A wallet whose shielded account is still being set up cannot say yet, and nothing tells
+        // the form when a wallet other than the first one can.
+        while (isShieldFlow && manager != null && value == ShieldRecipient.NOT_KNOWN) {
+            delay(2_000)
+            value = shieldRecipient(manager, walletId, recipientRaw)
+        }
     }
     val shieldsToSomeoneElse = isShieldFlow && shownShieldRecipient == ShieldRecipient.SOMEONE_ELSE
 

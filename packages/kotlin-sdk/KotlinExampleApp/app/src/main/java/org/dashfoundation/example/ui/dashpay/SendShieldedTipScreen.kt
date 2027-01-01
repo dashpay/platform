@@ -282,6 +282,10 @@ fun SendShieldedTipScreen(
         // The call and its outcome belong to the coordinator, not to this screen.
         val started = paymentCoordinator.start(key, tip.credits) {
             val error = try {
+                // The balance on screen can be from before the account was proved: ask now.
+                if (plan == null && m.shieldedIdentityBalance(wid, idBytes) != ShieldedIdentityBalance.Unverified) {
+                    return@start ShieldedPaymentOutcome.Failed(ShieldedTipMessages.ACCOUNT_READY)
+                }
                 if (plan != null) {
                     m.sendShieldedTip(
                         wid, source, tip.username, tip.review.recipient, plan.amount, memoText, contactIdentityId,

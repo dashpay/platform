@@ -3,6 +3,7 @@ package org.dashfoundation.example.ui.credits
 import org.dashfoundation.dashsdk.wallet.TrackedAssetLock
 import org.dashfoundation.example.util.Base58
 import org.dashfoundation.example.util.PaymentFailure
+import org.dashfoundation.example.util.formatDuffs
 import org.dashfoundation.example.util.toHex
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -44,7 +45,9 @@ class ExternalTopUpTest {
     fun `should name the whole payment before it is confirmed`() {
         val wallet = "ab".repeat(32)
         val core = externalTopUpConfirmation(ConfirmedTopUp(wallet, ExternalTopUp.FromCore(id.toHex(), 50_000_000L, 10_000L)))
-        assertTrue(core, core.contains(Base58.encode(id)) && core.contains("0.5 DASH") && core.contains("0.0001 DASH"))
+        assertTrue(core, core.contains(Base58.encode(id)))
+        // In the words of the formatter: its decimal separator is the machine's.
+        assertTrue(core, core.contains(formatDuffs(50_000_000L)) && core.contains(formatDuffs(10_000L)))
         assertTrue(core, core.contains("Core balance of wallet abababababab"))
         val addresses =
             externalTopUpConfirmation(ConfirmedTopUp(wallet, ExternalTopUp.FromAddresses(id.toHex(), 3, 50_000_000_000L)))

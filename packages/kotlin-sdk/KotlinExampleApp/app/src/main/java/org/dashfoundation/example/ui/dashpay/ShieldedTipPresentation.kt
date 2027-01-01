@@ -158,6 +158,10 @@ internal fun shieldedTipReviewStep(
 
 /** Wording for a shielded tip. */
 internal object ShieldedTipMessages {
+    const val ACCOUNT_READY =
+        "This identity's shielded account is ready now, so the exact fee can be shown. Nothing was sent. " +
+            "Review the tip again."
+
     const val SENDING =
         "Sending the tip. Building the proof takes tens of seconds; leaving this " +
             "screen does not stop it, and its outcome is shown when you come back."

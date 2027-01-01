@@ -331,7 +331,8 @@ fun TopUpExternalIdentityScreen(navController: NavHostController) {
                     SubmitButton(
                         text = "Resume This Lock",
                         isLoading = payment.isSubmitting,
-                        enabled = manager != null && walletIdHex != null,
+                        // Not before the form shows whom the lock pays and how much.
+                        enabled = manager != null && walletIdHex != null && heldLock != null,
                         modifier = Modifier.fillMaxWidth().testTag("topUpExternal.resume"),
                     ) {
                         val current = manager ?: return@SubmitButton
