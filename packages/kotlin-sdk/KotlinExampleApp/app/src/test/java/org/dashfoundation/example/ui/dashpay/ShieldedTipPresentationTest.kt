@@ -280,4 +280,14 @@ class ShieldedTipPresentationTest {
         coordinator.acknowledge(key)
         assertNull(coordinator.states.value[key])
     }
+
+    @Test
+    fun `should send a tip without a plan only when the account is not proved yet`() {
+        val identity = ShieldedTipSourceChoice.IDENTITY
+        assertEquals(ShieldedTipPayer.Known(5), ShieldedTipPayer.of(identity, ShieldedIdentityBalance.Available(5, 1)))
+        assertEquals(ShieldedTipPayer.Known(5), ShieldedTipPayer.of(identity, ShieldedIdentityBalance.Unavailable(5)))
+        assertEquals(ShieldedTipPayer.NotProved, ShieldedTipPayer.of(identity, ShieldedIdentityBalance.Unverified))
+        assertEquals("a failed read is not that", ShieldedTipPayer.NotKnown, ShieldedTipPayer.of(identity, null))
+        assertEquals(ShieldedTipPayer.Known(0), ShieldedTipPayer.of(ShieldedTipSourceChoice.MAIN_ACCOUNT, null))
+    }
 }
