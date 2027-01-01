@@ -1278,6 +1278,22 @@ final class WalletDrainRecoveryTests: XCTestCase {
         XCTAssertTrue(PaymentFailure(unclassified).holdsSlot)
     }
 
+    /// The shield of an unfinished Max was sent and its outcome is not known:
+    /// the wallet settles it, so the text does not ask for a resume.
+    func testShouldSayThatASentDrainFinishesByItself() throws {
+        let operationId = Data(repeating: 0xAB, count: 16)
+        let sent = try XCTUnwrap(WalletDrainCoordinator.attemptError(for: WalletDrainOutcome(
+            state: .pending, outpoint: outpoint,
+            error: .pendingOperationInProgress(operationId: operationId, payment: lockHeld(heldLock))
+        )))
+
+        XCTAssertTrue(sent.message.contains("finishes by itself"), sent.message)
+        XCTAssertFalse(sent.message.contains("resume it"), sent.message)
+        let failure = PaymentFailure(sent)
+        XCTAssertTrue(failure.message.hasPrefix(PaymentFailure.settlesByItselfNote), failure.message)
+        XCTAssertEqual(failure.heldLock, heldLock)
+    }
+
     func testShouldKeepRustsClassWhenAResumeFindsNoTrackedLock() throws {
         let mapped = WalletDrainCoordinator.resumeError(
             for: PlatformWalletError.assetLockNotTracked("deadbeef:0", payment: lockHeld(heldLock))

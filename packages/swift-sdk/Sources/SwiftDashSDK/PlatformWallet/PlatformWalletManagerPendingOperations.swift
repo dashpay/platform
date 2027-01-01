@@ -82,6 +82,9 @@ public enum PendingOperationKind: Sendable, Equatable {
     /// A shield from Platform addresses of the wallet into the shielded pool,
     /// for this wallet or for someone else.
     case shieldFromAddresses
+    /// A shield of what an asset lock of the wallet holds into the shielded
+    /// pool, for this wallet or for someone else.
+    case shieldFromAssetLock
     /// A shield of the credits of the identity `identityId` into the shielded
     /// pool, for this wallet or for someone else.
     case shieldFromIdentity(identityId: Data)
@@ -150,6 +153,8 @@ extension PendingOperation {
             kind = .platformAddressWithdrawal
         case PENDING_OPERATION_KIND_FFI_SHIELD_FROM_ADDRESSES:
             kind = .shieldFromAddresses
+        case PENDING_OPERATION_KIND_FFI_SHIELD_FROM_ASSET_LOCK:
+            kind = .shieldFromAssetLock
         case PENDING_OPERATION_KIND_FFI_SHIELD_FROM_IDENTITY:
             kind = .shieldFromIdentity(
                 identityId: withUnsafeBytes(of: ffi.identity_id) { Data($0) })

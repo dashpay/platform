@@ -95,6 +95,14 @@ final class PendingOperationsTests: XCTestCase {
         XCTAssertEqual(withdrawal.status, .dispatched)
     }
 
+    /// A kind without a case of its own would fail the whole list.
+    func testShouldReadAShieldPaidByAnAssetLock() throws {
+        let operation = try XCTUnwrap(PendingOperation.decode(
+            row(kind: PENDING_OPERATION_KIND_FFI_SHIELD_FROM_ASSET_LOCK)))
+
+        XCTAssertEqual(operation.kind, .shieldFromAssetLock)
+    }
+
     func testShouldCarryTheIdentityOfAShield() throws {
         let operation = try XCTUnwrap(PendingOperation.decode(
             row(kind: PENDING_OPERATION_KIND_FFI_SHIELD_FROM_IDENTITY)))

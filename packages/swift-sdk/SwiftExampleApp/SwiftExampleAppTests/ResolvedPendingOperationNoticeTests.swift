@@ -85,11 +85,12 @@ final class ResolvedPendingOperationNoticeTests: XCTestCase {
         XCTAssertTrue(notice.contains("can be sent again"), notice)
     }
 
-    func testShouldNameASpendFromPlatformAddressesInItsNotice() throws {
+    func testShouldNameASpendThatNamesNoIdentityInItsNotice() throws {
         let names: [(PendingOperationKind, String)] = [
             (.platformAddressTransfer, "Platform address transfer"),
             (.platformAddressWithdrawal, "Platform address withdrawal to Core"),
             (.shieldFromAddresses, "Shield from Platform addresses"),
+            (.shieldFromAssetLock, "Shield from Core balance"),
         ]
         for (kind, name) in names {
             let notice = try XCTUnwrap(PendingOperationsView.resolvedNotice(
@@ -120,7 +121,9 @@ final class ResolvedPendingOperationNoticeTests: XCTestCase {
     func testShouldWarnThatStoppingIsNotACancelWhateverTheOperationHolds() {
         let warning = PendingOperationsView.abandonWarning
         XCTAssertTrue(warning.contains("This is not a cancel"), warning)
-        XCTAssertTrue(warning.contains("the addresses or the identity it spends from"), warning)
+        XCTAssertTrue(
+            warning.contains("the addresses, the identity or the asset lock it spends from"),
+            warning)
         XCTAssertTrue(warning.contains("you would pay twice"), warning)
     }
 

@@ -62,6 +62,10 @@ pub enum PendingOperationKindFFI {
     /// for this wallet or for someone else. The row carries neither them nor
     /// whom it pays: `identity_id` is zeros.
     ShieldFromAddresses = 21,
+    /// A shield of what an asset lock of the wallet holds into the shielded
+    /// pool, for this wallet or for someone else. The row carries neither the
+    /// lock nor whom it pays: `identity_id` is zeros.
+    ShieldFromAssetLock = 22,
     /// A shield of the credits of the identity
     /// `PendingOperationFFI::identity_id` into the shielded pool, for this
     /// wallet or for someone else, which the row does not tell.
@@ -196,9 +200,11 @@ impl From<&PendingOperationInfo> for PendingOperationFFI {
                 0,
                 identity_id.to_buffer(),
             ),
-            // What an asset lock pays for has no value of its own here yet.
+            PendingOperationKind::ShieldFromAssetLock { .. } => {
+                (PendingOperationKindFFI::ShieldFromAssetLock, 0, [0; 32])
+            }
+            // A registration paid by an asset lock has no value of its own here yet.
             kind @ (PendingOperationKind::IdentityCreateFromAssetLock { .. }
-            | PendingOperationKind::ShieldFromAssetLock { .. }
             | PendingOperationKind::Unknown { .. }) => {
                 (PendingOperationKindFFI::Unknown, kind.stored_tag(), [0; 32])
             }
@@ -659,15 +665,17 @@ mod tests {
     }
 
     #[test]
-    fn should_carry_a_shield_paid_by_an_asset_lock_as_unknown_with_its_tag() {
+    fn should_carry_a_shield_paid_by_an_asset_lock_without_its_lock() {
         let shield = PendingOperationKind::ShieldFromAssetLock {
             out_point: OutPoint::null(),
         };
 
         let row = PendingOperationFFI::from(&info(shield, PendingOperationStatus::Dispatched));
 
-        assert_eq!(row.kind, PendingOperationKindFFI::Unknown);
-        assert_eq!(row.kind_tag, 22);
+        assert_eq!(row.kind, PendingOperationKindFFI::ShieldFromAssetLock);
+        // The stored tag and the C value are the same number.
+        assert_eq!(row.kind as u16, shield.stored_tag());
+        assert_eq!(row.kind_tag, 0);
         assert_eq!(row.identity_id, [0; 32]);
         assert!(row.can_abandon);
     }
