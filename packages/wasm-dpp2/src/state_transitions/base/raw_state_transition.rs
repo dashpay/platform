@@ -41,7 +41,8 @@ impl RawStateTransitionWasm {
         self.0.witness.clone()
     }
 
-    /// The SHA-256 transaction id computed by Rust.
+    /// The id the network knows the transition by, computed by Rust: the SHA-256 of
+    /// `transaction`, never of the witness. `waitForStateTransitionResult` takes it as hex.
     pub fn id(&self) -> Vec<u8> {
         self.0.id().to_vec()
     }

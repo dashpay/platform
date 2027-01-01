@@ -16,6 +16,7 @@ use dash_sdk::dash_platform_queries::subscriptions::{
 };
 use dash_sdk::dpp::address_funds::PlatformAddress;
 use dash_sdk::dpp::prelude::Identifier;
+use dash_sdk::dpp::state_transition::split_form::RawStateTransition;
 use dash_sdk::platform::subscriptions::{
     StateTransitionEvent, StateTransitionSubscription, SubscriptionConfig, SubscriptionEvent,
 };
@@ -166,7 +167,11 @@ export interface StateTransitionSubscriptionEvent {
   blockTimeMs: bigint;
   /** The protocol version the block executed under. */
   protocolVersion: number;
-  /** SHA-256 of `stateTransitionBytes` (the Tenderdash hash), computed by the SDK. */
+  /**
+   * SHA-256 of `stateTransitionBytes` (the Tenderdash hash), computed by the SDK: the id the
+   * network knows the transition by. From protocol version 16 a signature can travel beside the
+   * transition, and `stateTransition.hash(false)` then throws instead of giving another value.
+   */
   stateTransitionHash: Uint8Array;
   /** The transition, decoded under the block's protocol version. */
   stateTransition: StateTransition;
@@ -552,15 +557,19 @@ pub(crate) fn event_to_js(event: SubscriptionEvent) -> Result<JsValue, WasmSdkEr
                 "stateTransitionHash",
                 Uint8Array::from(state_transition_hash.as_slice()).into(),
             )?;
+            let committed = RawStateTransition {
+                transaction: state_transition_bytes,
+                witness: None,
+            };
             set(
                 &object,
                 "stateTransition",
-                StateTransitionWasm::from(state_transition).into(),
+                StateTransitionWasm::in_form(state_transition, committed.form()).into(),
             )?;
             set(
                 &object,
                 "stateTransitionBytes",
-                Uint8Array::from(state_transition_bytes.as_slice()).into(),
+                Uint8Array::from(committed.transaction.as_slice()).into(),
             )?;
             set(
                 &object,
@@ -1001,6 +1010,7 @@ mod wasm_tests {
     use dash_sdk::dpp::serialization::PlatformSerializable;
     use dash_sdk::dpp::state_transition::identity_credit_transfer_transition::v0::IdentityCreditTransferTransitionV0;
     use dash_sdk::dpp::state_transition::StateTransition;
+    use dash_sdk::dpp::version::PlatformVersion;
     use drive::query::WhereOperator;
     use js_sys::{global, Function, Reflect};
     use rs_dapi_client::{Address, AddressList, DapiClient, DapiRequestExecutor, RequestSettings};
@@ -1339,6 +1349,7 @@ mod wasm_tests {
             .to_wasm::<StateTransitionWasm>("StateTransition")
             .expect("a StateTransition");
         assert_eq!(wasm.to_bytes().expect("serializes"), bytes);
+        assert_eq!(wasm.get_hash(false).expect("the id"), hex::encode(hash));
         let matched: Vec<f64> = Array::from(&get(&event, "matchedFilters"))
             .iter()
             .filter_map(|index| index.as_f64())
@@ -1348,6 +1359,54 @@ mod wasm_tests {
             Array::from(&get(&event, "matchedBatchPositions")).length(),
             0
         );
+    }
+
+    /// The block holds a transition whose signature travelled beside it without that signature.
+    /// The event gives the id of what the block holds, and its transition gives no other one.
+    #[wasm_bindgen_test]
+    fn should_give_the_id_of_a_transition_signed_beside_only_as_the_hash_of_the_event() {
+        let version = PlatformVersion::get(16).expect("protocol version 16");
+        let transition: StateTransition = IdentityCreditTransferTransitionV0 {
+            identity_id: Identifier::new([2; 32]),
+            recipient_id: Identifier::new([4; 32]),
+            nonce: 1,
+            amount: 1_000_000,
+            signature: vec![1; 65].into(),
+            ..Default::default()
+        }
+        .into();
+        let raw = RawStateTransition::split(&transition, None, version).expect("splits");
+        let event = event_to_js(SubscriptionEvent::StateTransition(Box::new(
+            StateTransitionEvent {
+                block_height: 1,
+                block_time_ms: 1,
+                protocol_version: 16,
+                state_transition_hash: raw.id(),
+                state_transition: StateTransition::deserialize_committed_in_version(
+                    &raw.transaction,
+                    version,
+                )
+                .expect("decodes"),
+                state_transition_bytes: raw.transaction.clone(),
+                matched_filters: vec![0],
+                matched_batch_positions: vec![],
+            },
+        )))
+        .expect("converts");
+
+        assert_eq!(
+            Uint8Array::new(&get(&event, "stateTransitionHash")).to_vec(),
+            raw.id()
+        );
+        assert_eq!(
+            Uint8Array::new(&get(&event, "stateTransitionBytes")).to_vec(),
+            raw.transaction
+        );
+        let wasm = get(&event, "stateTransition")
+            .to_wasm::<StateTransitionWasm>("StateTransition")
+            .expect("a StateTransition");
+        let error = wasm.get_hash(false).expect_err("no id of its own");
+        assert!(error.message().contains("stateTransitionHash"), "{error}");
     }
 
     #[wasm_bindgen_test]

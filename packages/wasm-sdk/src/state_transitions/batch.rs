@@ -275,7 +275,9 @@ impl BatchIntentWasm {
 
 #[wasm_bindgen(js_class = BatchIntent)]
 impl BatchIntentWasm {
-    /// A copy for inspection. Changes to it cannot alter the retained submission.
+    /// A copy for inspection. Changes to it cannot alter the retained submission. From protocol
+    /// version 16 its signature travels beside it, and it does not give the id the network knows
+    /// the batch by: `id()` of the last of `attempts()` does.
     #[wasm_bindgen(getter)]
     pub fn transition(&self) -> StateTransitionWasm {
         self.transition.clone()
@@ -301,7 +303,8 @@ impl BatchIntentWasm {
         rx.await.map_err(|_| closed())?
     }
 
-    /// Copies of the signed pairs retained by Rust, in signing order.
+    /// Copies of the signed pairs retained by Rust, in signing order. The last one is the one
+    /// `submit` sends, and its `id()` is the id the network knows the batch by.
     pub async fn attempts(&self) -> Result<Vec<RawStateTransitionWasm>, BatchErrorWasm> {
         self.request(Command::Attempts).await
     }
@@ -362,7 +365,10 @@ impl WasmSdk {
                 return;
             };
             if ready
-                .send(Ok(StateTransitionWasm::from(attempt.transition().clone())))
+                .send(Ok(StateTransitionWasm::in_form(
+                    attempt.transition().clone(),
+                    attempt.raw().form(),
+                )))
                 .is_err()
             {
                 return;

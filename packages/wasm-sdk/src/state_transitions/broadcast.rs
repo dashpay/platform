@@ -147,7 +147,7 @@ impl WasmSdk {
         #[wasm_bindgen(js_name = "stateTransition")] state_transition: &StateTransitionWasm,
         settings: Option<PutSettingsJs>,
     ) -> Result<(), WasmSdkError> {
-        let st: StateTransition = state_transition.into();
+        let st = state_transition.with_signature_inside()?;
         let put_settings = parse_put_settings(settings)?;
 
         st.broadcast(self.as_ref(), put_settings)
@@ -194,9 +194,9 @@ impl WasmSdk {
         #[wasm_bindgen(js_name = "stateTransition")] state_transition: &StateTransitionWasm,
         settings: Option<PutSettingsJs>,
     ) -> Result<StateTransitionWaitResultWasm, WasmSdkError> {
-        let st: StateTransition = state_transition.into();
+        let st = state_transition.with_signature_inside()?;
         let put_settings = parse_put_settings(settings)?;
-        self.prepare_state_transition_context(&st).await?;
+        self.prepare_state_transition_context(st).await?;
         st.wait_for_outcome(
             self.as_ref(),
             StateTransitionProofGuarantee::ExecutionProved,
@@ -223,9 +223,9 @@ impl WasmSdk {
         #[wasm_bindgen(js_name = "stateTransition")] state_transition: &StateTransitionWasm,
         settings: Option<PutSettingsJs>,
     ) -> Result<StateTransitionWaitResultWasm, WasmSdkError> {
-        let st: StateTransition = state_transition.into();
+        let st = state_transition.with_signature_inside()?;
         let put_settings = parse_put_settings(settings)?;
-        self.prepare_state_transition_context(&st).await?;
+        self.prepare_state_transition_context(st).await?;
         st.broadcast_and_wait_for_outcome(
             self.as_ref(),
             StateTransitionProofGuarantee::ExecutionProved,
@@ -268,9 +268,9 @@ impl WasmSdk {
         #[wasm_bindgen(js_name = "stateTransition")] state_transition: &StateTransitionWasm,
         settings: Option<PutSettingsJs>,
     ) -> Result<StateTransitionWaitResultWasm, WasmSdkError> {
-        let st: StateTransition = state_transition.into();
+        let st = state_transition.with_signature_inside()?;
         let put_settings = parse_put_settings(settings)?;
-        self.prepare_state_transition_context(&st).await?;
+        self.prepare_state_transition_context(st).await?;
         st.wait_for_outcome(
             self.as_ref(),
             StateTransitionProofGuarantee::AffectedState,
@@ -294,9 +294,9 @@ impl WasmSdk {
         #[wasm_bindgen(js_name = "stateTransition")] state_transition: &StateTransitionWasm,
         settings: Option<PutSettingsJs>,
     ) -> Result<StateTransitionWaitResultWasm, WasmSdkError> {
-        let st: StateTransition = state_transition.into();
+        let st = state_transition.with_signature_inside()?;
         let put_settings = parse_put_settings(settings)?;
-        self.prepare_state_transition_context(&st).await?;
+        self.prepare_state_transition_context(st).await?;
         st.broadcast_and_wait_for_outcome(
             self.as_ref(),
             StateTransitionProofGuarantee::AffectedState,

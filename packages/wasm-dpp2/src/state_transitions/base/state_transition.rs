@@ -37,21 +37,29 @@ use dpp::state_transition::identity_update_transition::accessors::IdentityUpdate
 use dpp::state_transition::masternode_vote_transition::MasternodeVoteTransition;
 use dpp::state_transition::masternode_vote_transition::accessors::MasternodeVoteTransitionAccessorsV0;
 use dpp::state_transition::shield_from_identity_transition::accessors::ShieldFromIdentityTransitionAccessorsV0;
+use dpp::state_transition::split_form::StateTransitionForm;
 use dpp::state_transition::{
     StateTransition, StateTransitionIdentitySigned, StateTransitionSigningOptions,
 };
-use sha2::{Digest, Sha256};
+use dpp::util::hash::hash_single;
 use wasm_bindgen::JsValue;
 use wasm_bindgen::prelude::wasm_bindgen;
 use zeroize::Zeroizing;
 
+/// A state transition, with the form its signature was made for.
+///
+/// The transition does not show that form: joined with a signature that travelled beside it, it
+/// serializes like one that carries its signature inside, to bytes nobody sent. Whoever takes
+/// a transition out of a [`RawStateTransition`](dpp::state_transition::split_form::RawStateTransition)
+/// says so with [`Self::in_form`].
 #[derive(Clone)]
 #[wasm_bindgen(js_name = "StateTransition")]
-pub struct StateTransitionWasm(StateTransition);
+pub struct StateTransitionWasm(StateTransition, StateTransitionForm);
 
+/// A transition that carries its signature inside, or is not signed yet.
 impl From<StateTransition> for StateTransitionWasm {
     fn from(transition: StateTransition) -> Self {
-        StateTransitionWasm(transition)
+        Self::in_form(transition, StateTransitionForm::Legacy)
     }
 }
 
@@ -64,6 +72,28 @@ impl From<StateTransitionWasm> for StateTransition {
 impl From<&StateTransitionWasm> for StateTransition {
     fn from(transition: &StateTransitionWasm) -> Self {
         transition.0.clone()
+    }
+}
+
+impl StateTransitionWasm {
+    /// `transition` as it was read from, or signed for, a transaction of this `form`.
+    pub fn in_form(transition: StateTransition, form: StateTransitionForm) -> Self {
+        StateTransitionWasm(transition, form)
+    }
+
+    /// The transition, for a call that sends its bytes or takes their hash for its id. Refused
+    /// when its signature travels beside it: those bytes are then not the ones that are sent.
+    pub fn with_signature_inside(&self) -> WasmDppResult<&StateTransition> {
+        match self.1 {
+            StateTransitionForm::Legacy => Ok(&self.0),
+            StateTransitionForm::Split => Err(WasmDppError::invalid_argument(
+                "the signature of this state transition travels beside it, so its own bytes are \
+                 not the ones that are sent and their hash is not the id the network knows it \
+                 by. Of a batch, use the RawStateTransition that is sent, the last of `await \
+                 intent.attempts()`, and its id(). A subscription event gives the id as \
+                 stateTransitionHash",
+            )),
+        }
     }
 }
 
@@ -80,6 +110,7 @@ impl StateTransitionWasm {
             private_key.to_bytes().as_slice(),
             &MockBLS {},
         )?;
+        self.1 = StateTransitionForm::Legacy;
 
         let Some(signature) = self.0.signature() else {
             return Err(WasmDppError::generic(
@@ -118,6 +149,7 @@ impl StateTransitionWasm {
         let private_key = Zeroizing::new(private_key);
         self.0
             .sign(&public_key.clone().into(), &private_key, &MockBLS {})?;
+        self.1 = StateTransitionForm::Legacy;
         Ok(self.0.serialize_to_bytes()?)
     }
 
@@ -139,6 +171,7 @@ impl StateTransitionWasm {
             KeyType::from(key_type),
             &MockBLS {},
         )?;
+        self.1 = StateTransitionForm::Legacy;
 
         if let Some(key_id) = key_id {
             self.0.set_signature_public_key_id(key_id);
@@ -337,18 +370,33 @@ impl StateTransitionWasm {
         Ok(self.0.signable_bytes()?)
     }
 
+    /// The SHA-256 of the transition, as hex.
+    ///
+    /// `hash(false)` hashes `toBytes()`. For a signed transition sent as those bytes, by
+    /// `broadcastStateTransition` or `broadcastAndWait`, it is the id the network knows it by,
+    /// the one `waitForStateTransitionResult` looks up.
+    ///
+    /// From protocol version 16 `sdk.batch` and `signIdentityTransition` send the signature
+    /// beside the transition, so the network hashes other bytes. Take the id from
+    /// `RawStateTransition.id()` of the attempt that is sent, and for a subscription event from
+    /// `stateTransitionHash`. `hash(false)` throws an `InvalidArgument` error on such a
+    /// transition when the SDK handed it out (`BatchIntent.transition`, the `stateTransition` of
+    /// an event). Its bytes do not show it, so one read back with `fromBytes` gives a hash no
+    /// node knows.
+    ///
+    /// `hash(true)` hashes the signable bytes. It is never the id.
     #[wasm_bindgen(js_name = "hash")]
     pub fn get_hash(
         &self,
         #[wasm_bindgen(js_name = "skipSignature")] skip_signature: bool,
     ) -> WasmDppResult<String> {
-        let payload = if skip_signature {
-            self.0.signable_bytes()?
+        let hash = if skip_signature {
+            hash_single(self.0.signable_bytes()?)
         } else {
-            dpp::serialization::PlatformSerializable::serialize_to_bytes(&self.0)?
+            self.with_signature_inside()?.transaction_id()?
         };
 
-        Ok(hex::encode(Sha256::digest(payload)))
+        Ok(hex::encode(hash))
     }
 
     #[wasm_bindgen(getter = "actionType")]
@@ -522,6 +570,8 @@ impl StateTransitionWasm {
 
     #[wasm_bindgen(setter = "signature")]
     pub fn set_signature(&mut self, signature: Vec<u8>) -> bool {
+        // A signature the caller puts in is the caller's, made for the bytes it goes into.
+        self.1 = StateTransitionForm::Legacy;
         self.0.set_signature(BinaryData::from(signature))
     }
 
@@ -1036,6 +1086,130 @@ mod sign_with_private_key_bytes_tests {
             transition
                 .sign_with_private_key_bytes(vec![1; 32], &key.into())
                 .is_err()
+        );
+    }
+}
+
+#[cfg(test)]
+mod hash_tests {
+    use super::*;
+    use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
+    use dpp::identity::{IdentityPublicKey, Purpose, SecurityLevel};
+    use dpp::state_transition::GetDataContractSecurityLevelRequirementFn;
+    use dpp::state_transition::identity_credit_transfer_transition::v0::IdentityCreditTransferTransitionV0;
+    use dpp::state_transition::split_form::{
+        DecodedStateTransition, RawStateTransition, SplitStateTransition,
+    };
+    use dpp::version::PlatformVersion;
+
+    const PRIVATE_KEY: [u8; 32] = [7; 32];
+
+    fn transfer() -> StateTransition {
+        IdentityCreditTransferTransitionV0 {
+            identity_id: Identifier::from([3; 32]),
+            recipient_id: Identifier::from([4; 32]),
+            amount: 1_000,
+            nonce: 1,
+            ..Default::default()
+        }
+        .into()
+    }
+
+    fn transfer_key(key_type: KeyType) -> IdentityPublicKey {
+        IdentityPublicKeyV0 {
+            id: 4,
+            purpose: Purpose::TRANSFER,
+            security_level: SecurityLevel::CRITICAL,
+            contract_bounds: None,
+            key_type,
+            read_only: false,
+            data: key_type
+                .public_key_data_from_private_key_data(
+                    &PRIVATE_KEY,
+                    dpp::dashcore::Network::Testnet,
+                )
+                .expect("expected the public key")
+                .into(),
+            disabled_at: None,
+        }
+        .into()
+    }
+
+    /// The pair that is sent at protocol version 16, and its transition as a reader of the pair
+    /// gets it.
+    fn signed_beside(key_type: KeyType) -> (RawStateTransition, StateTransitionWasm) {
+        let version = PlatformVersion::get(16).expect("expected protocol version 16");
+        let mut transition = transfer();
+        transition
+            .sign_by_private_key_split(
+                &transfer_key(key_type),
+                &PRIVATE_KEY,
+                None::<GetDataContractSecurityLevelRequirementFn>,
+                StateTransitionSigningOptions::default(),
+                version,
+            )
+            .expect("expected the transition to be signed");
+        let raw = RawStateTransition::split(&transition, Some(key_type), version)
+            .expect("expected a pair");
+        let DecodedStateTransition::Split(SplitStateTransition::V0(joined)) = raw
+            .decode(Some(key_type), version)
+            .expect("expected the pair to decode")
+        else {
+            panic!("expected a split transition")
+        };
+        let transition = StateTransitionWasm::in_form(joined.transition, raw.form());
+        (raw, transition)
+    }
+
+    #[test]
+    fn should_give_the_id_of_the_sent_bytes_when_the_signature_is_inside() {
+        for key_type in [KeyType::ECDSA_SECP256K1, KeyType::ML_DSA_44] {
+            let mut transition = StateTransitionWasm::from(transfer());
+            let sent = transition
+                .sign_with_private_key_bytes(PRIVATE_KEY.to_vec(), &transfer_key(key_type).into())
+                .expect("expected the transition to be signed");
+            let sent = RawStateTransition {
+                transaction: sent,
+                witness: None,
+            };
+            assert_eq!(
+                transition.get_hash(false).expect("expected the id"),
+                hex::encode(sent.id()),
+                "{key_type}"
+            );
+        }
+    }
+
+    #[test]
+    fn should_refuse_to_give_an_id_when_the_signature_travels_beside() {
+        for key_type in [KeyType::ECDSA_SECP256K1, KeyType::ML_DSA_44] {
+            let (sent, transition) = signed_beside(key_type);
+            // What the hash used to be: not the id of the bytes that are sent.
+            let joined = StateTransition::from(&transition);
+            assert_ne!(joined.transaction_id().expect("expected a hash"), sent.id());
+
+            let error = transition
+                .get_hash(false)
+                .expect_err("expected no id from the transition alone");
+            assert_eq!(error.name(), "InvalidArgument", "{key_type}");
+            assert!(error.message().contains("RawStateTransition"), "{error}");
+            assert!(transition.clone().get_hash(false).is_err());
+            transition
+                .get_hash(true)
+                .expect("expected the hash of the signable bytes");
+        }
+    }
+
+    #[test]
+    fn should_give_the_id_again_once_the_signature_is_replaced_by_one_inside() {
+        let key = transfer_key(KeyType::ML_DSA_44);
+        let (_, mut transition) = signed_beside(KeyType::ML_DSA_44);
+        let sent = transition
+            .sign_with_private_key_bytes(PRIVATE_KEY.to_vec(), &key.into())
+            .expect("expected the transition to be signed");
+        assert_eq!(
+            transition.get_hash(false).expect("expected the id"),
+            hex::encode(hash_single(&sent))
         );
     }
 }
