@@ -8,6 +8,7 @@ use super::generation::WalletGeneration;
 
 use dashcore::Address as DashAddress;
 use tokio::sync::{RwLock, RwLockReadGuard};
+use tokio_util::sync::CancellationToken;
 
 use key_wallet::bip32::ChildIndex;
 use key_wallet::managed_account::address_pool::KeySource;
@@ -34,6 +35,9 @@ pub struct CoreWallet<B: TransactionBroadcaster + ?Sized> {
     /// The operations this wallet sent and does not know the outcome of. A store of its own
     /// until the manager hands the wallet its own ([`Self::with_outbox`]).
     pub(crate) outbox: Arc<Outbox>,
+    /// Cancelled once the manager that built this wallet is shut down. A token of its own, which
+    /// nothing cancels, until the manager hands the wallet its own ([`Self::with_closing`]).
+    closing: CancellationToken,
 }
 
 enum AddressBranch {
@@ -67,6 +71,7 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
             generation,
             ledger,
             outbox: Arc::new(Outbox::in_memory()),
+            closing: CancellationToken::new(),
         }
     }
 
@@ -80,6 +85,18 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
     pub(crate) fn with_outbox(mut self, outbox: Arc<Outbox>) -> Self {
         self.outbox = outbox;
         self
+    }
+
+    /// Shares the manager's `closing` token with this wallet.
+    pub(crate) fn with_closing(mut self, closing: CancellationToken) -> Self {
+        self.closing = closing;
+        self
+    }
+
+    /// Cancelled once the manager that built this wallet is shut down, see
+    /// [`PlatformWalletManager::end_asset_lock_waits_without_deadline`](crate::PlatformWalletManager::end_asset_lock_waits_without_deadline).
+    pub(crate) fn closing(&self) -> &CancellationToken {
+        &self.closing
     }
 
     /// Lock-free balance snapshot for UI reads.
@@ -338,6 +355,7 @@ impl<B: TransactionBroadcaster + ?Sized> Clone for CoreWallet<B> {
             generation: Arc::clone(&self.generation),
             ledger: Arc::clone(&self.ledger),
             outbox: Arc::clone(&self.outbox),
+            closing: self.closing.clone(),
         }
     }
 }

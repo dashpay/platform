@@ -2949,6 +2949,7 @@ impl PlatformWalletFFIResult {
             | PlatformWalletError::AssetLockProofWait(..)
             | PlatformWalletError::AssetLockExpired(..)
             | PlatformWalletError::FinalityTimeout(..)
+            | PlatformWalletError::FinalityWaitCancelled(..)
             | PlatformWalletError::SpvAlreadyRunning
             | PlatformWalletError::SpvError(..)
             | PlatformWalletError::QuorumHistoryNotCovered(_)
@@ -7172,6 +7173,7 @@ mod payment_delivery_tests {
             PlatformWalletError::AssetLockNotTracked(out_point()),
             PlatformWalletError::AssetLockAlreadyConsumed(out_point()),
             PlatformWalletError::FinalityTimeout(out_point()),
+            PlatformWalletError::FinalityWaitCancelled(out_point()),
             PlatformWalletError::AssetLockInputContested {
                 out_point: out_point(),
                 input: out_point(),

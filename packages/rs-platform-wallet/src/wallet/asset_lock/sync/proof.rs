@@ -10,6 +10,7 @@ use key_wallet::bip32::ChildIndex;
 use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 use key_wallet::managed_account::transaction_record::TransactionRecord;
 use key_wallet::transaction_checking::TransactionContext;
+use tokio_util::sync::CancellationToken;
 
 use crate::changeset::PersistenceError;
 use crate::error::PlatformWalletError;
@@ -329,10 +330,40 @@ pub(super) struct PollReadState {
     transient_misses: crate::wallet::persister::TransientMissTally,
 }
 
+/// Whether the manager of a proof wait is closing, as one pass of the wait sees it.
+struct Closing<'a> {
+    token: &'a CancellationToken,
+    /// Whether the manager was already closing when the pass began, so that the pass looked for
+    /// the proof after the close.
+    at_pass_start: bool,
+}
+
+impl<'a> Closing<'a> {
+    /// Read at the start of a pass, before it looks for the proof.
+    fn at_pass_start(token: &'a CancellationToken) -> Self {
+        Self {
+            token,
+            at_pass_start: token.is_cancelled(),
+        }
+    }
+}
+
+/// Parks one proof wait until a lock event, its retry tick or its deadline.
+///
+/// A wait with a deadline ends by it, also in a manager that is closing: every caller of such a
+/// wait already handles its [`PlatformWalletError::FinalityTimeout`]. A wait without a deadline has
+/// no such end, so `closing` is the only thing that can end it while no ChainLock comes:
+/// [`PlatformWalletError::FinalityWaitCancelled`]. Nothing is written and no reservation is
+/// released here, so the lock stays as the wait found it.
+///
+/// The close allows exactly one more pass, so that a ChainLock that came with it is still found.
+/// The wait ends after that pass whatever lock events arrive meanwhile: they are for any
+/// transaction, and a network that keeps sending them must not keep the wait.
 async fn wait_for_proof_event(
     notified: impl Future<Output = ()>,
     retry_lookup: bool,
     deadline: Option<tokio::time::Instant>,
+    closing: Closing<'_>,
     out_point: &OutPoint,
 ) -> WalletResult<()> {
     let event = async {
@@ -348,9 +379,16 @@ async fn wait_for_proof_event(
         tokio::time::timeout_at(limit, event)
             .await
             .map_err(|_| PlatformWalletError::FinalityTimeout(*out_point))
+    } else if closing.at_pass_start {
+        // The pass that just ended looked after the close and found no proof.
+        Err(PlatformWalletError::FinalityWaitCancelled(*out_point))
     } else {
-        event.await;
-        Ok(())
+        tokio::select! {
+            // The close first: a lock event that is already here must not hide it.
+            biased;
+            _ = closing.token.cancelled() => Ok(()),
+            _ = event => Ok(()),
+        }
     }
 }
 
@@ -505,6 +543,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         let mut record_header_log = RecordHeaderLog::default();
 
         loop {
+            let closing = Closing::at_pass_start(self.core.closing());
             let notified = self.lock_notify.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
@@ -569,7 +608,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 }
             }
 
-            wait_for_proof_event(notified, true, deadline, out_point).await?;
+            wait_for_proof_event(notified, true, deadline, closing, out_point).await?;
         }
     }
 
@@ -844,6 +883,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
 
         loop {
             iter += 1;
+            let closing = Closing::at_pass_start(self.core.closing());
             let notified = self.lock_notify.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
@@ -943,7 +983,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 }
             }
 
-            wait_for_proof_event(notified, look_up, deadline, out_point).await?;
+            wait_for_proof_event(notified, look_up, deadline, closing, out_point).await?;
         }
     }
 }

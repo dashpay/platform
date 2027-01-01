@@ -823,6 +823,41 @@ pub unsafe extern "C" fn platform_wallet_manager_sync_fault_detected(
     PlatformWalletFFIResult::ok()
 }
 
+/// End the asset-lock waits of this manager's wallets that have no deadline, now and from here
+/// on: see `PlatformWalletManager::end_asset_lock_waits_without_deadline`.
+///
+/// For a host that is closing the manager. [`platform_wallet_manager_destroy`] does the same, but
+/// a host waits for its running calls before it destroys, and a funding call parked on a ChainLock
+/// that never comes would keep it waiting for good. Call this after the host stopped admitting
+/// calls and before it waits for the running ones. It cannot be undone for this manager.
+///
+/// Ending a wait writes nothing and releases nothing: the lock stays tracked, and the next
+/// manager finishes it. How the call that was waiting fails is that call's own, so read its
+/// `payment_delivery`, not its code:
+///
+/// - `LockHeld` with the lock in `held_asset_lock`: resume that lock with the next manager.
+/// - `MaybeSent` with no lock named, when the call had already submitted to Platform with an
+///   InstantSend proof before it waited: find the lock in the tracked list before resuming.
+/// - The code is the one the same export gives for a finality timeout: `ErrorWalletOperation`
+///   from the funding exports that fold their errors, and `ErrorUnknown` from those that pass
+///   the wallet error's own code (the wallet drain and the CoinJoin drain).
+///
+/// Waits that have a deadline run to it.
+///
+/// Takes the registry shared, as a read does, so it runs beside the manager's running calls. It
+/// can still wait behind a registry writer that is queued, such as a manager being created or
+/// destroyed.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_manager_end_asset_lock_waits_without_deadline(
+    handle: Handle,
+) -> PlatformWalletFFIResult {
+    let option = PLATFORM_WALLET_MANAGER_STORAGE.with_item(handle, |manager| {
+        manager.end_asset_lock_waits_without_deadline()
+    });
+    unwrap_option_or_return!(option);
+    PlatformWalletFFIResult::ok()
+}
+
 /// Map the C `has_x: bool` + `x` companion-pair idiom to a Rust `Option<u32>`.
 ///
 /// `has == true` yields `Some(value)` — including `Some(0)`, kept distinct
@@ -1881,6 +1916,45 @@ mod tests {
         let result = unsafe { platform_wallet_manager_destroy(handle) };
         assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
         unsafe { rs_sdk_ffi::dash_sdk_destroy(sdk) };
+    }
+
+    #[test]
+    fn should_end_asset_lock_waits_without_deadline_through_a_live_handle_only() {
+        let sdk = dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk");
+        let callbacks = persistence_callbacks();
+        let event_callbacks = event_callbacks();
+        let mut handle = 0;
+        let result = unsafe {
+            platform_wallet_manager_create(
+                &sdk as *const Sdk as *const c_void,
+                &callbacks,
+                &event_callbacks,
+                &mut handle,
+            )
+        };
+        assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
+        let ended = || {
+            PLATFORM_WALLET_MANAGER_STORAGE
+                .with_item(handle, |manager| {
+                    manager.asset_lock_waits_without_deadline_ended()
+                })
+                .expect("the handle is live")
+        };
+        assert!(!ended());
+
+        // Twice: a host may call it again on the way to destroy.
+        for _ in 0..2 {
+            let result =
+                unsafe { platform_wallet_manager_end_asset_lock_waits_without_deadline(handle) };
+            assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
+            assert!(ended());
+        }
+
+        let result = unsafe { platform_wallet_manager_destroy(handle) };
+        assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
+        let result =
+            unsafe { platform_wallet_manager_end_asset_lock_waits_without_deadline(handle) };
+        assert_eq!(result.code, PlatformWalletFFIResultCode::NotFound);
     }
 
     fn query(handle: Handle) -> PersistenceCapabilitiesFFI {
