@@ -31,6 +31,9 @@ import org.dashfoundation.example.util.paymentMayHaveGoneThrough
 internal enum class PurchaseFundingSource(val label: String) {
     IdentityCredits("Identity credits"),
     ShieldedPool("Shielded pool"),
+
+    /** The identity pays in credits and the tokens go to the token's shielded pool (SH-40). */
+    IdentityCreditsToPool("Credits to pool"),
 }
 
 /**
@@ -78,7 +81,7 @@ internal fun shieldedUnavailableNote(state: ShieldedPurchaseAvailabilityState): 
         is ShieldedPurchaseAvailabilityState.Loaded -> when (state.availability) {
             ShieldedTokenPurchaseAvailability.Available -> null
             ShieldedTokenPurchaseAvailability.NoShieldedPool -> ShieldedUnavailableNote(
-                "This token has no shielded pool, so it can't be bought from the shielded pool.",
+                "This token has no shielded pool, so it can't be bought from or into the shielded pool.",
                 isError = false,
                 offersRetry = false,
             )
@@ -87,10 +90,15 @@ internal fun shieldedUnavailableNote(state: ShieldedPurchaseAvailabilityState): 
     }
 
 private val UNREADABLE_NOTE = ShieldedUnavailableNote(
-    "Couldn't read this token's configuration, so paying from the shielded pool isn't offered.",
+    "Couldn't read this token's configuration, so the shielded pool choices aren't offered.",
     isError = true,
     offersRetry = true,
 )
+
+/** Where tokens bought into the pool show up, whoever paid for them. */
+internal const val PURCHASED_TO_POOL_NOTE =
+    "The purchased tokens go to this wallet's shielded token pool. They appear in " +
+        "Wallet > Shielded Tokens after a shielded sync, not in the token list."
 
 /**
  * Shown after Platform accepted the purchase. Submitted, never complete:
@@ -149,7 +157,7 @@ internal fun priceWithFee(totalCost: ULong?, fee: Long?): ULong? {
 }
 
 /**
- * The "Pay with" section: a choice between the two funding sources when
+ * The "Pay with" section: a choice between the funding sources when
  * Rust offers the shielded payment, otherwise identity credits with the
  * reason the shielded payment is not offered.
  */
@@ -212,6 +220,10 @@ internal fun PurchaseFundingSection(
                     "The price and a pool fee are paid from this wallet's shielded balance; no " +
                         "identity is involved. The tokens are minted to this wallet's own " +
                         "address in the token's shielded pool."
+                PurchaseFundingSource.IdentityCreditsToPool ->
+                    "This identity pays the price and the fee in credits. The tokens are minted to " +
+                        "this wallet's own address in the token's shielded pool, not to the " +
+                        "identity's token balance."
             },
             style = MaterialTheme.typography.bodyMedium,
         )
@@ -243,8 +255,7 @@ internal fun ShieldedPoolSection(shieldedBalance: Long?, feeEstimate: Long?, tot
             )
         }
         Text(
-            "The purchased tokens go to this wallet's shielded token pool. They appear in " +
-                "Wallet > Shielded Tokens after a shielded sync, not in the token list.",
+            PURCHASED_TO_POOL_NOTE,
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.testTag("tokenPurchase.shieldedTokensNote"),

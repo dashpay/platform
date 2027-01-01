@@ -6,6 +6,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import org.dashfoundation.dashsdk.tokens.TokenProposedConfigChange
 import org.dashfoundation.example.util.LenientJson
 
 /**
@@ -18,7 +19,8 @@ import org.dashfoundation.example.util.LenientJson
  * {
  *   "actionId": "<base58 32-byte id>",
  *   "type": "mint" | "burn" | "freeze" | "unfreeze" | "destroyFrozenFunds"
- *         | "pause" | "resume" | "setPrice" | "directPurchase" | "<other>",
+ *         | "pause" | "resume" | "setPrice" | "directPurchase" | "configUpdate"
+ *         | "<other>",
  *   "proposer": "<base58 identity id>",
  *   "tokenContractPosition": <u16>,
  *   "closed": <bool>,
@@ -52,6 +54,7 @@ data class GroupActionProposal(
             "resume" -> "Resume"
             "setPrice" -> "Set Price"
             "directPurchase" -> "Direct Purchase"
+            "configUpdate" -> "Config Update"
             else -> type.replaceFirstChar { it.uppercase() }
         }
 
@@ -60,7 +63,23 @@ data class GroupActionProposal(
         get() = type in setOf(
             "mint", "burn", "freeze", "unfreeze", "destroyFrozenFunds",
             "pause", "resume", "setPrice",
-        )
+        ) || proposedConfigChange != null
+
+    /** Whether the proposal changes one item of the token's configuration. */
+    val isConfigUpdate: Boolean get() = type == "configUpdate"
+
+    /**
+     * The proposed configuration change as Rust returned it, to send back
+     * unchanged as a co-signature. Null for another proposal type, and for an
+     * item Rust cannot replay.
+     */
+    val proposedConfigChange: TokenProposedConfigChange?
+        get() {
+            if (!isConfigUpdate) return null
+            val tag = paramString("changeItemTag")?.toIntOrNull() ?: return null
+            val payload = paramString("changeItemPayloadJson") ?: return null
+            return TokenProposedConfigChange(tag, payload)
+        }
 
     fun paramString(key: String): String? =
         (params[key] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.content
@@ -85,6 +104,7 @@ data class GroupActionProposal(
                     ?: "Disable direct purchase"
                 "directPurchase" ->
                     "Purchase ${paramString("amount")} for ${paramString("totalCost")} credits"
+                "configUpdate" -> paramString("description") ?: displayLabel
                 else -> displayLabel
             }
         }
