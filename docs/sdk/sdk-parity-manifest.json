@@ -2291,9 +2291,9 @@
         {
           "host": "shared",
           "kind": "unit",
-          "file": "packages/rs-platform-wallet-ffi/src/persistence.rs",
-          "id": "a_child_sharing_its_parents_second_is_replayed_after_it",
-          "command": "cargo test -p platform-wallet-ffi --lib a_child_sharing_its_parents_second_is_replayed_after_it",
+          "file": "packages/rs-platform-wallet/src/changeset/client_wallet_start_state.rs",
+          "id": "should_order_a_reversed_chain_parents_first",
+          "command": "cargo test -p platform-wallet --lib should_order_a_reversed_chain_parents_first",
           "covers_restart": false
         },
         {
