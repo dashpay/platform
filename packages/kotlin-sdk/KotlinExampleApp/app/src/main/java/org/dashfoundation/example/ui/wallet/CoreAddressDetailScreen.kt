@@ -42,6 +42,7 @@ import kotlinx.coroutines.launch
 import org.dashfoundation.dashsdk.security.BiometricGate
 import org.dashfoundation.dashsdk.wallet.CoreAddressPrivateKey
 import org.dashfoundation.example.di.LocalAppContainer
+import org.dashfoundation.example.navigation.SignMessage
 import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.components.HoldSecureWindow
 import org.dashfoundation.example.ui.components.LabeledContent
@@ -208,6 +209,13 @@ fun CoreAddressDetailScreen(
                     LabeledContent("Index", "#${row.addressIndex}")
                     LabeledContent("Used", if (row.isUsed) "Yes" else "No")
                 }
+            }
+
+            FormSection(title = "Message") {
+                TextButton(
+                    onClick = { navController.navigate(SignMessage(walletIdHex, address)) },
+                    modifier = Modifier.fillMaxWidth().testTag("coreAddress.signMessage"),
+                ) { Text("Sign a Message") }
             }
 
             FormSection(title = "Private Key") {
