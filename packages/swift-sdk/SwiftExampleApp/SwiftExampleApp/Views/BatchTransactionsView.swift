@@ -9,8 +9,10 @@ import SwiftUI
 ///
 /// The screen shows the outcome in its two parts (the final state the proof
 /// shows, and the receipt that proves execution, or its absence), or the
-/// typed error with the signed batch. Once a batch was signed and may still
-/// execute, or executed, its items are not offered for sending again.
+/// typed error with the signed batch. A batch that went out and whose outcome
+/// could not be read is a state of its own, not an error. Once a batch was
+/// signed and may still execute, or executed, its items are not offered for
+/// sending again.
 ///
 /// For the chosen identity it lists the batches the wallet's store still
 /// holds unresolved (`ManagedPlatformWallet.listPendingBatches`), so a
@@ -26,6 +28,9 @@ struct BatchTransactionsView: View {
 
     private enum Outcome {
         case executed(BatchResult)
+        /// The batch went out and nothing refused it, with no outcome this SDK
+        /// can read, and why.
+        case unreadable(WaitEvidenceError)
         case failed(BatchError)
     }
 
@@ -106,6 +111,8 @@ struct BatchTransactionsView: View {
             switch outcome {
             case .executed(let result):
                 BatchResultSections(result: result, settled: settled(result.intent))
+            case .unreadable(let reason):
+                BatchUnreadableOutcomeSection(reason: reason)
             case .failed(let error):
                 BatchErrorSections(error: error, settled: settled(error.intent))
             case nil:
@@ -349,7 +356,10 @@ struct BatchTransactionsView: View {
                 userFeeIncrease: feeIncrease,
                 signer: signer
             )
-            outcome = .executed(result)
+            switch result {
+            case .success(let result): outcome = .executed(result)
+            case .failure(let reason): outcome = .unreadable(reason)
+            }
             itemsSent = true
         } catch let error as BatchError {
             outcome = .failed(error)
@@ -511,6 +521,30 @@ private struct BatchResultSections: View {
         if let intent = settled ?? result.intent {
             BatchIntentSection(intent: intent)
         }
+    }
+}
+
+/// A batch that went out and whose outcome could not be read here. The wallet's
+/// record is not handed out with it, so the pending list is where to look.
+private struct BatchUnreadableOutcomeSection: View {
+    let reason: WaitEvidenceError
+
+    var body: some View {
+        Section("Sent, outcome not readable") {
+            Text("The batch was sent and Platform did not refuse it. Only its outcome could not be read.")
+            Text(reason.displayText)
+                .font(.caption)
+                .foregroundColor(.secondary)
+            Label(
+                "Do not sign these items again, together or one by one.",
+                systemImage: "exclamationmark.triangle.fill"
+            )
+            .foregroundColor(.orange)
+            Text("The pending batches above show whether the wallet still holds it as unresolved.")
+                .font(.caption)
+                .foregroundColor(.secondary)
+        }
+        .accessibilityIdentifier("batch.result.unreadable")
     }
 }
 
@@ -730,6 +764,15 @@ private extension BatchItem {
 
 private extension BatchOtherValue {
     var displayText: String { "other (\(type), tag \(tag))" }
+}
+
+private extension WaitEvidenceError {
+    var displayText: String {
+        switch self {
+        case .notWritten: return "The call returned no outcome."
+        case .unreadable(let what): return "What did not read: \(what)"
+        }
+    }
 }
 
 private extension BatchItemKind {

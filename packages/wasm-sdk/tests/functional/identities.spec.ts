@@ -130,7 +130,7 @@ describe('Identities', function describeIdentities() {
 
   describe('getIdentityBalance()', () => {
     it('should get identity balance', async () => {
-      // getIdentityBalance returns bigint | null, but for existing identity it should be present
+      // getIdentityBalance returns bigint | undefined, but for existing identity it should be present
       const balance = await client.getIdentityBalance(TEST_IDENTITY);
       expect(typeof balance).to.equal('bigint');
       expect(String(balance)).to.match(/^\d+$/);
@@ -139,7 +139,7 @@ describe('Identities', function describeIdentities() {
 
   describe('getIdentityNonce()', () => {
     it('should get identity nonce', async () => {
-      // getIdentityNonce returns bigint | null, but for existing identity it should be present
+      // getIdentityNonce returns bigint | undefined, but for existing identity it should be present
       const nonce = await client.getIdentityNonce(TEST_IDENTITY);
       expect(typeof nonce).to.equal('bigint');
       expect(String(nonce)).to.match(/^\d+$/);
@@ -148,13 +148,13 @@ describe('Identities', function describeIdentities() {
 
   describe('getIdentityContractNonce()', () => {
     it('should get contract nonce', async () => {
-      // getIdentityContractNonce returns bigint | null | undefined
-      // null/undefined if identity never interacted with the contract
-      // Note: On a fresh platform, nonce would be null/undefined. But after running tests
-      // that create documents, the nonce will be a bigint. We accept all three.
+      // getIdentityContractNonce returns bigint | undefined
+      // undefined if identity never interacted with the contract
+      // Note: On a fresh platform, nonce would be undefined. But after running tests
+      // that create documents, the nonce will be a bigint. We accept both.
       const nonce = await client.getIdentityContractNonce(TEST_IDENTITY, DPNS_CONTRACT);
-      // Nonce is either null/undefined (never used) or a bigint (has been used)
-      expect(nonce == null || typeof nonce === 'bigint').to.be.true();
+      // Nonce is either undefined (never used) or a bigint (has been used)
+      expect(nonce === undefined || typeof nonce === 'bigint').to.be.true();
     });
   });
 
@@ -170,7 +170,7 @@ describe('Identities', function describeIdentities() {
 
   describe('getIdentitiesBalances()', () => {
     it('should get batch identity balances', async () => {
-      // getIdentitiesBalances returns Map<string, bigint | null> where keys are base58-encoded identifiers
+      // getIdentitiesBalances returns Map<string, bigint | undefined> where keys are base58-encoded identifiers
       const balances = await client.getIdentitiesBalances([TEST_IDENTITY]);
       expect(balances).to.be.instanceOf(Map);
       expect(balances.size).to.equal(1);
@@ -182,7 +182,7 @@ describe('Identities', function describeIdentities() {
 
   describe('getIdentityBalanceAndRevision()', () => {
     it('should get identity balance and revision', async () => {
-      // getIdentityBalanceAndRevision returns IdentityBalanceAndRevision | null
+      // getIdentityBalanceAndRevision returns IdentityBalanceAndRevision | undefined
       // For existing identity, it should be present
       const br = await client.getIdentityBalanceAndRevision(TEST_IDENTITY);
       expect(br).to.be.ok();

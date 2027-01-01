@@ -39,7 +39,6 @@ const KINDS: Record<PendingOperationKind['kind'], string[]> = {
   shieldFromIdentity: ['identityId'],
   unknown: ['tag'],
 };
-const ANDROID_KINDS = ['identityTopUpFromAddresses', 'identityCreditWithdrawal', 'unknown'];
 const STATUSES: Record<PendingOperationStatus['kind'], string[]> = {
   recorded: [],
   dispatched: [],
@@ -90,8 +89,6 @@ function variants(text: string): Record<string, string[]> {
 /** The keys of the one dictionary or map `text` builds. */
 const keys = (text: string) => [...text.matchAll(/^\s+"(\w+)"(?::| to) /gm)].map(([, key]) => key);
 
-const pick = (names: string[]) => Object.fromEntries(Object.entries(KINDS).filter(([name]) => names.includes(name)));
-
 describe('pending operations of the native modules', () => {
   it('should carry the same fields on both platforms', () => {
     const expected = Object.keys(FIELDS).sort();
@@ -100,9 +97,9 @@ describe('pending operations of the native modules', () => {
     expect(keys(body(ANDROID, 'fun pendingOperation(operation')).sort()).toStrictEqual(expected);
   });
 
-  it('should name every kind on iOS, and on Android the ones the Kotlin SDK has a case for', () => {
+  it('should name every kind alike on both platforms, with its identities', () => {
     expect(variants(body(IOS, 'func pendingOperationKind(_ kind'))).toStrictEqual(KINDS);
-    expect(variants(body(ANDROID, 'fun pendingOperationKind(kind'))).toStrictEqual(pick(ANDROID_KINDS));
+    expect(variants(body(ANDROID, 'fun pendingOperationKind(kind'))).toStrictEqual(KINDS);
   });
 
   it('should name every status alike, with the unknown one on Android only', () => {

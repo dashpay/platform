@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -27,15 +28,23 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.dashfoundation.dashsdk.Sdk
 import org.dashfoundation.dashsdk.moderation.ContractDocumentRemovalEntry
 import org.dashfoundation.dashsdk.moderation.ContractTeamActionEntry
 import org.dashfoundation.dashsdk.moderation.ContractTeamActionEvent
 import org.dashfoundation.dashsdk.moderation.ContractTeamActionSigners
 import org.dashfoundation.dashsdk.moderation.ContractTeamActionStatus
+import org.dashfoundation.dashsdk.wallet.approveContractTeamAction
+import org.dashfoundation.dashsdk.wallet.restoreContractDocument
+import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.ui.components.AccessiblePicker
 import org.dashfoundation.example.ui.components.FormSection
+import org.dashfoundation.example.ui.components.SubmitButton
+import org.dashfoundation.example.util.Base58
+import org.dashfoundation.example.util.truncateMiddle
 
 /**
  * The removal records filter (← `RemovalsLookupFilter`): the ids looked up (null while every
@@ -85,7 +94,14 @@ internal fun ContractDocumentRemovalsContent(
     contractId: String,
     documentTypeName: String,
     isCurrent: () -> Boolean,
+    restorers: List<Moderator>,
+    label: (String) -> String,
+    writes: ContractModerationWritesViewModel,
 ) {
+    val container = LocalAppContainer.current
+    val archive = rememberModeratedDocumentArchive()
+    val place = "removals.$documentTypeName"
+    var restoring by remember { mutableStateOf<ContractDocumentRemovalEntry?>(null) }
     val scope = rememberCoroutineScope()
     var documentIdsInput by rememberSaveable(documentTypeName) { mutableStateOf("") }
     val filter = remember(documentTypeName) { RemovalsLookupFilter() }
@@ -120,9 +136,38 @@ internal fun ContractDocumentRemovalsContent(
         }
     }
 
-    LaunchedEffect(documentTypeName) { submit(null) }
+    // Read on entry, and again after a restore ended: the records looked up, or every one.
+    LaunchedEffect(documentTypeName, writes.writesEnded) { submit(filter.ids) }
 
     val lookedUpIds = filter.ids
+
+    fun restore(removal: ContractDocumentRemovalEntry, moderator: Moderator) {
+        val moderatorId = Base58.decodeIdentifier(moderator.identityId)
+        val contractBytes = Base58.decodeIdentifier(contractId)
+        val wallet = moderationWallet(container, sdk, moderator.walletIdHex)
+        if (moderatorId == null || contractBytes == null || wallet == null) {
+            writes.refuse(place, WALLET_NOT_LOADED)
+            return
+        }
+        writes.send(place, removal.documentId) {
+            val bytes = withContext(Dispatchers.IO) {
+                archive.load(contractId, documentTypeName, removal.documentId)
+            } ?: throw IllegalStateException("This device no longer keeps the document, so it cannot restore it.")
+            val restored = wallet.first.restoreContractDocument(
+                moderatorId, contractBytes, documentTypeName, bytes, wallet.second,
+            )
+            withContext(Dispatchers.IO) { archive.remove(contractId, documentTypeName, restored.documentId) }
+            ModerationOutcome.Restore(restored)
+        }
+    }
+
+    ModerationWriteStatus(writes, place, "contractModeration.removals.restoreError")
+    (writes.outcome(place) as? ModerationOutcome.Restore)?.let {
+        FormSection(title = "Restored", modifier = Modifier.testTag("contractModeration.removals.restoreResult")) {
+            Text("Document restored", style = MaterialTheme.typography.titleSmall)
+            ContractDocumentRemovalRow(it.restored.removal)
+        }
+    }
 
     FormSection(title = "Look Up") {
         OutlinedTextField(
@@ -188,6 +233,20 @@ internal fun ContractDocumentRemovalsContent(
         loader.items.forEachIndexed { index, removal ->
             if (index > 0) HorizontalDivider()
             ContractDocumentRemovalRow(removal)
+            // For a record that stands, of a document this app kept, when Rust
+            // names an identity that may restore the type.
+            val isKept = remember(removal.documentId, writes.writesEnded) {
+                archive.contains(contractId, documentTypeName, removal.documentId)
+            }
+            if (removal.restoredBy == null && restorers.isNotEmpty() && isKept) {
+                TextButton(
+                    onClick = { restoring = removal },
+                    enabled = writes.canSend(place),
+                    modifier = Modifier.testTag("contractModeration.removals.restore.${removal.documentId}"),
+                ) {
+                    Text(if (writes.isSending(place, removal.documentId)) "Restoring…" else "Restore…")
+                }
+            }
         }
         if (loader.nextCursor != null && loader.items.isNotEmpty()) {
             ModerationLoadMoreButton(loader.isLoading, "contractModeration.removals.loadMore") {
@@ -200,11 +259,37 @@ internal fun ContractDocumentRemovalsContent(
             modifier = Modifier.testTag("contractModeration.removals.reload"),
         ) { Text("Reload") }
     }
+
+    restoring?.let { removal ->
+        AlertDialog(
+            onDismissRequest = { restoring = null },
+            title = { Text("Restore as") },
+            text = {
+                Column {
+                    restorers.forEach { moderator ->
+                        TextButton(
+                            onClick = {
+                                restoring = null
+                                restore(removal, moderator)
+                            },
+                            modifier = Modifier.testTag(
+                                "contractModeration.removals.restoreAs.${moderator.identityId}",
+                            ),
+                        ) {
+                            Text("${moderator.offer.role.title} ${truncateMiddle(label(moderator.identityId), 10, 6)}")
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { restoring = null }) { Text("Cancel") } },
+        )
+    }
 }
 
 /** One removal record: who removed what, why and when, whether restored, and the kept values. */
 @Composable
-private fun ContractDocumentRemovalRow(removal: ContractDocumentRemovalEntry) {
+internal fun ContractDocumentRemovalRow(removal: ContractDocumentRemovalEntry) {
     Column(
         verticalArrangement = Arrangement.spacedBy(4.dp),
         modifier = Modifier
@@ -420,7 +505,11 @@ internal fun ContractTeamActionDetailContent(
     action: ContractTeamActionEntry,
     status: ContractTeamActionStatus,
     isCurrent: () -> Boolean,
+    approvers: List<Moderator>,
+    writes: ContractModerationWritesViewModel,
 ) {
+    val container = LocalAppContainer.current
+    val place = "teamAction.${action.actionId}"
     val scope = rememberCoroutineScope()
     val loader = remember(action.actionId) { ModerationSingleLoader<ContractTeamActionSigners?>() }
     val reload: suspend () -> Unit = {
@@ -429,7 +518,7 @@ internal fun ContractTeamActionDetailContent(
             isCurrent,
         )
     }
-    LaunchedEffect(action.actionId) { reload() }
+    LaunchedEffect(action.actionId, writes.writesEnded) { reload() }
 
     FormSection(title = "Action") {
         ModerationFieldRow("Action ID", action.actionId, monospaced = true)
@@ -463,6 +552,50 @@ internal fun ContractTeamActionDetailContent(
                     ModerationReasonView(event.reason)
                 }
             }
+        }
+    }
+
+    if (status == ContractTeamActionStatus.ACTIVE && approvers.isNotEmpty()) {
+        FormSection(title = "Approve") {
+            approvers.forEach { approver ->
+                SubmitButton(
+                    text = "Approve as ${approver.offer.role.title} ${approver.identityId.take(8)}…",
+                    isLoading = writes.isSending(place, approver.id),
+                    enabled = writes.canSend(place),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("contractModeration.teamAction.approve.${approver.identityId}"),
+                ) {
+                    val moderatorId = Base58.decodeIdentifier(approver.identityId)
+                    val contractBytes = Base58.decodeIdentifier(contractId)
+                    val actionId = Base58.decodeIdentifier(action.actionId)
+                    val wallet = moderationWallet(container, sdk, approver.walletIdHex)
+                    if (moderatorId == null || contractBytes == null || actionId == null || wallet == null) {
+                        writes.refuse(place, WALLET_NOT_LOADED)
+                    } else {
+                        writes.send(place, approver.id) {
+                            ModerationOutcome.Approval(
+                                wallet.first.approveContractTeamAction(
+                                    moderatorId, contractBytes, actionId, wallet.second,
+                                ),
+                            )
+                        }
+                    }
+                }
+            }
+            ModerationWriteStatus(writes, place, "contractModeration.teamAction.approveError")
+            (writes.outcome(place) as? ModerationOutcome.Approval)?.let {
+                ModerationFieldRow(
+                    "Status after the approval",
+                    if (it.signature.status == ContractTeamActionStatus.CLOSED) {
+                        "Closed: the action ran"
+                    } else {
+                        "Active: more approvals are needed"
+                    },
+                    modifier = Modifier.testTag("contractModeration.teamAction.approveResult"),
+                )
+            }
+            HubFooter("Shown for each identity of a loaded wallet on the seated team.")
         }
     }
 
