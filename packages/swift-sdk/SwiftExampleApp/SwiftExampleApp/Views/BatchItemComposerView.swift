@@ -54,6 +54,12 @@ struct BatchItemComposerView: View {
                         TextField(label, text: $draft.price)
                             .keyboardType(.numberPad)
                             .accessibilityIdentifier("batch.composer.price")
+                        if draft.kind == .documentUpdatePrice, DocumentPriceOffer.isZero(draft.price) {
+                            Text(DocumentPriceOffer.zeroPriceWarning)
+                                .font(.caption)
+                                .foregroundColor(.red)
+                                .accessibilityIdentifier("batch.composer.zeroPriceWarning")
+                        }
                     }
                     if draft.kind.takesProperties {
                         TextField("Properties (JSON object)", text: $draft.propertiesJSON, axis: .vertical)

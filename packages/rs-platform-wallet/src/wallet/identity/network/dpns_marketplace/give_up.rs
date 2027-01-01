@@ -658,7 +658,9 @@ impl IdentityWallet {
                  keeping the label so the next marketplace sync removes the name: {error:?}"
             );
             managed.dpns_names = previous_names;
+            return;
         }
+        managed.note_snapshot_stored();
     }
 
     async fn select_give_up_signing_key(

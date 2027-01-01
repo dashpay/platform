@@ -34,6 +34,7 @@ class DocumentWritesWaitResultTest {
     ) : DocumentWritesNative {
         val slots = mutableListOf<Array<String?>?>()
         val purchases = mutableListOf<Boolean>()
+        val prices = mutableListOf<Long>()
         var block: () -> Unit = {}
 
         private fun <T> slot(out: Array<String?>?, value: T): T {
@@ -48,6 +49,7 @@ class DocumentWritesWaitResultTest {
             documentId: ByteArray, price: Long, signerHandle: Long, waitResultOut: Array<String?>?,
         ): String {
             purchases += purchase
+            prices += price
             return slot(waitResultOut, DOCUMENT)
         }
 
@@ -127,6 +129,21 @@ class DocumentWritesWaitResultTest {
             }
             assertEquals(listOf(true, true, false, false), native.purchases)
         }
+    }
+
+    /** A price of 0 is Platform's to judge: every purchase and price update passes it on. */
+    @Test
+    fun `should pass a price of 0 on to Rust`() = runTest {
+        val native = FakeDocumentWrites(cases.first().text)
+        val docs = DocumentTransactions(native = native)
+
+        docs.purchase(1, owner, contract, "note", document, 0, 2)
+        docs.purchaseWithWaitResult(1, owner, contract, "note", document, 0, 2)
+        docs.setPrice(1, owner, contract, "note", document, 0, 2)
+        docs.setPriceWithWaitResult(1, owner, contract, "note", document, 0, 2)
+
+        assertEquals(listOf(0L, 0L, 0L, 0L), native.prices)
+        assertEquals(listOf(true, true, false, false), native.purchases)
     }
 
     /**

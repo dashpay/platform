@@ -58,7 +58,10 @@ class DocumentTransactions internal constructor(
      * Rust side selects for the document type. Mirrors Swift
      * `ManagedPlatformWallet.purchaseDocument`'s parameter order. Consensus
      * rejects a purchase where the buyer is the current owner — the caller's
-     * UI gates against that self-buy case.
+     * UI gates against that self-buy case. [price] must be the document's own;
+     * 0 buys one priced at 0, for the fees alone, where
+     * [zeroPriceIsFree][org.dashfoundation.dashsdk.queries.ProtocolVersionInfo.zeroPriceIsFree]
+     * is true.
      *
      * @return the confirmed document's canonical JSON (now owned by the
      *   purchaser; its 32-byte id is the `$id` field).
@@ -110,7 +113,7 @@ class DocumentTransactions internal constructor(
         require(purchaserId.size == 32) { "purchaserId must be 32 bytes" }
         require(contractId.size == 32) { "contractId must be 32 bytes" }
         require(documentId.size == 32) { "documentId must be 32 bytes" }
-        require(price > 0) { "price must be positive, got $price" }
+        require(price >= 0) { "price must be non-negative, got $price" }
         return mapNativeErrors {
             native.price(true, walletHandle, purchaserId, contractId, documentType, documentId, price, signerHandle, waitResultOut)
         }

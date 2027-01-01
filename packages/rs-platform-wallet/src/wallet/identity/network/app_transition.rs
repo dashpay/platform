@@ -61,7 +61,6 @@ use dpp::ProtocolError;
 
 use super::key_disable::key_disable_refusal_now;
 use super::key_limits::{key_limits_refusal, require_key_limit_change};
-use super::key_selection::PLATFORM_SIGNING_KEY_TYPES;
 use super::state_transition_summary::{summarize, StateTransitionSummary};
 use super::update::{
     refuse_added_keys_the_network_refuses, refuse_keys_the_identity_already_holds,
@@ -704,7 +703,7 @@ where
                 && !disabled_here(key.id())
                 && key.contract_bounds().is_none()
                 && !key.has_limits()
-                && PLATFORM_SIGNING_KEY_TYPES.contains(&key.key_type())
+                && key.key_type().signs_state_transitions()
                 && purposes.contains(&key.purpose())
                 && level_allowed(key)
                 && pays_token_costs(key)

@@ -27,7 +27,8 @@ pub(crate) struct LockSpendReplay {
     pub(crate) replayed: BTreeMap<Txid, Vec<TransactionRecord>>,
     /// In a block or InstantSend-locked by the wallet's own record: nothing to apply.
     pub(crate) settled: usize,
-    /// None of the inputs is a coin of the wallet any more.
+    /// None of the inputs is a coin of the wallet any more. A lock the network took keeps its claim
+    /// on them.
     pub(crate) inputs_gone: usize,
     /// Another transaction has some of the inputs. The lock is not applied, so the others stay
     /// spendable.
@@ -46,6 +47,10 @@ pub(crate) struct LockSpendReplay {
 /// as spent by it. An input it still has came back at this load, with the transaction that made
 /// the coin (an unconfirmed send, or another lock applied here). Such a lock is applied with the
 /// inputs it has.
+///
+/// A lock the network took that has no input left gets its claims on them back: the block of such a
+/// coin can still arrive and must not credit it. Any other lock gets none, because it can still
+/// lose to another transaction, and nothing would release its claims then.
 ///
 /// This is bookkeeping only. Sending the transaction again stays with
 /// [`catch_up_asset_lock`](super::manager::AssetLockManager::catch_up_asset_lock), which refuses
@@ -101,9 +106,13 @@ pub(crate) async fn replay_unsettled_lock_spends(
     }
     put_back(wallet_info, credit_accounts);
 
-    for (_, lock) in waiting {
+    for (txid, lock) in waiting {
         if held_inputs(wallet_info, &lock.transaction) == 0 {
             outcome.inputs_gone += 1;
+            if accepted.contains(&txid) {
+                let missing = missing_inputs(wallet_info, &txid, &lock.transaction);
+                wallet_info.restore_spent_outpoints(&missing);
+            }
         } else {
             outcome.contested += 1;
         }

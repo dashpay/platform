@@ -10,7 +10,7 @@ struct DocumentWithPriceView: View {
     @EnvironmentObject var appState: AppState
     @EnvironmentObject var transitionState: TransitionState
     @State private var isLoading = false
-    @State private var documentPrice: UInt64?
+    @State private var offer: DocumentPriceOffer?
     @State private var documentExists = false
     @State private var errorMessage: String?
     @State private var fetchedDocument: [String: Any]?
@@ -69,24 +69,29 @@ struct DocumentWithPriceView: View {
                         .padding()
                         .background(Color.purple.opacity(0.1))
                         .cornerRadius(8)
-                    } else if let price = documentPrice {
+                    }
+
+                    if let offer {
                         HStack {
                             Label("Price", systemImage: "tag.fill")
                                 .font(.subheadline)
                                 .foregroundColor(.blue)
                             Spacer()
-                            Text(formatPrice(price))
+                            Text(offer.priceText)
                                 .font(.headline)
                                 .foregroundColor(.blue)
                         }
                         .padding()
                         .background(Color.blue.opacity(0.1))
                         .cornerRadius(8)
-                    } else {
+                    }
+
+                    // The price row already says "Not for sale".
+                    if !isOwnedByCurrentIdentity, let offer, offer != .notForSale, let refusal = offer.refusal {
                         HStack {
                             Image(systemName: "xmark.circle")
                                 .foregroundColor(.orange)
-                            Text("This document is not for sale")
+                            Text(refusal)
                                 .font(.caption)
                                 .foregroundColor(.orange)
                         }
@@ -141,14 +146,14 @@ struct DocumentWithPriceView: View {
 
         // Reset state
         documentExists = false
-        documentPrice = nil
+        offer = nil
         fetchedDocument = nil
         errorMessage = nil
         isOwnedByCurrentIdentity = false
 
         // Also reset the app state
         transitionState.canPurchaseDocument = false
-        transitionState.documentPrice = nil
+        transitionState.documentOffer = nil
         transitionState.documentPurchaseError = nil
 
         // Only proceed if we have all required fields
@@ -166,7 +171,7 @@ struct DocumentWithPriceView: View {
             errorMessage = "Invalid document ID format"
             // Make sure to reset purchase state for invalid IDs
             transitionState.canPurchaseDocument = false
-            transitionState.documentPrice = nil
+            transitionState.documentOffer = nil
             return
         }
 
@@ -255,40 +260,36 @@ struct DocumentWithPriceView: View {
                 priceValue = document["$price"]
             }
 
+            var price: UInt64?
             if let priceValue = priceValue {
                 print("DEBUG: Found price value: \(priceValue) (type: \(type(of: priceValue)))")
 
                 // A price is a protocol `u64`: a number up to 2^53 - 1 and a
                 // decimal string above that, which is what the reader handles.
-                if let price = UInt64(jsonValue: priceValue) {
-                    documentPrice = price
-                    print("DEBUG: Parsed price: \(price)")
-                } else {
-                    print("DEBUG: Could not convert price value to UInt64")
-                }
+                price = UInt64(jsonValue: priceValue)
+                print("DEBUG: Parsed price: \(String(describing: price))")
             } else {
                 // Document exists but has no price set
                 print("DEBUG: No price field found in document")
-                documentPrice = nil
             }
+            // Read after the fetch, whose proved answer shows the network's version.
+            let offer = DocumentPriceOffer(
+                price: price, zeroPriceIsFree: try sdk.protocolVersionInfo().zeroPriceIsFree)
+            self.offer = offer
 
             // Update transition state on main thread
             await MainActor.run {
-                transitionState.documentPrice = documentPrice
+                transitionState.documentOffer = offer
 
                 // Determine if document can be purchased
                 if isOwnedByCurrentIdentity {
                     transitionState.canPurchaseDocument = false
                     transitionState.documentPurchaseError = "You already own this document"
                     print("DEBUG: Cannot purchase - already owned")
-                } else if documentPrice == nil || documentPrice == 0 {
-                    transitionState.canPurchaseDocument = false
-                    transitionState.documentPurchaseError = "This document is not for sale"
-                    print("DEBUG: Cannot purchase - no price or price is 0. Price: \(String(describing: documentPrice))")
                 } else {
-                    transitionState.canPurchaseDocument = true
-                    transitionState.documentPurchaseError = nil
-                    print("DEBUG: Can purchase! Price: \(documentPrice!), canPurchase: \(transitionState.canPurchaseDocument)")
+                    transitionState.canPurchaseDocument = offer.purchasePrice != nil
+                    transitionState.documentPurchaseError = offer.refusal
+                    print("DEBUG: Offer: \(offer), canPurchase: \(transitionState.canPurchaseDocument)")
 
                     // Force the TransitionDetailView to update its button state
                     // by triggering an objectWillChange on the main app state
@@ -305,10 +306,10 @@ struct DocumentWithPriceView: View {
                 errorMessage = "Error: \(error.localizedDescription)"
             }
             documentExists = false
-            documentPrice = nil
+            offer = nil
 
             // Clear transition state when document fetch fails
-            transitionState.documentPrice = nil
+            transitionState.documentOffer = nil
             transitionState.canPurchaseDocument = false
             transitionState.documentPurchaseError = nil
         }
@@ -326,16 +327,6 @@ struct DocumentWithPriceView: View {
         }
 
         return id
-    }
-
-    private func formatPrice(_ credits: UInt64) -> String {
-        let dashAmount = Double(credits) / 100_000_000_000 // 1 DASH = 100B credits
-
-        if dashAmount < 0.00001 {
-            return "\(credits) credits"
-        } else {
-            return String(format: "%.8f DASH", dashAmount)
-        }
     }
 }
 

@@ -239,7 +239,11 @@ describe('tracked masternodes', () => {
       rejection({ code: 2, delivery: null, message: 'not a private key' }),
     );
     sync().locateMasternode.mockRejectedValueOnce(
-      rejection({ code: 46, delivery: null, message: 'the masternode list is not available yet' }),
+      rejection({
+        code: 46,
+        delivery: null,
+        message: 'the masternode list is not available yet: The client is not running',
+      }),
     );
 
     const withdrawal = await rejected(api.trackedMasternodeWithdraw(M, trackedWithdrawArgs));
@@ -250,6 +254,8 @@ describe('tracked masternodes', () => {
     expect(check.delivery).toBeNull();
     expect(check.code).toBe(2);
     expect(search.code).toBe(46);
+    expect(search.delivery).toBeNull();
+    expect(search.message).toBe('the masternode list is not available yet: The client is not running');
     // The message is native's, which never repeats the key or the search text.
     expect(withdrawal.message).toBe('not a private key');
   });

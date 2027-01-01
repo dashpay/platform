@@ -261,5 +261,5 @@ opt-level = 3
 
 [workspace.package]
 
-version = "5.2.0-dev.4"
+version = "5.2.0-dev.5"
 rust-version = "1.98"

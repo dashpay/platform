@@ -27,6 +27,7 @@ export type NativeProtocolVersionInfo = {
   effectiveVersion: number;
   maximumSupportedVersion: number;
   newerProtocolAvailable: boolean;
+  zeroPriceIsFree: boolean | null;
 };
 
 /** Plain shape of `PlatformBlockTransaction`. */

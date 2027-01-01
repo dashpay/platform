@@ -10,9 +10,7 @@ use crate::execution::types::state_transition_execution_context::{
     StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
 };
 use crate::execution::validation::state_transition::authorization::IdentitySignatureAuthorization;
-use crate::execution::validation::state_transition::common::validate_state_transition_identity_signed::v0::{
-    convert_to_consensus_signature_error, SUPPORTED_KEY_TYPES,
-};
+use crate::execution::validation::state_transition::common::validate_state_transition_identity_signed::v0::convert_to_consensus_signature_error;
 use dpp::consensus::signature::{
     ContractBoundedKeyNonBatchError, IdentityNotFoundError, InvalidIdentityPublicKeyTypeError,
     InvalidSignaturePublicKeyPurposeError, InvalidSignaturePublicKeySecurityLevelError,
@@ -165,7 +163,7 @@ impl ValidateStateTransitionIdentitySignatureV3 for StateTransition {
             ));
         };
 
-        if !SUPPORTED_KEY_TYPES.contains(&public_key.key_type()) {
+        if !public_key.key_type().signs_state_transitions() {
             return Ok(ConsensusValidationResult::new_with_error(
                 SignatureError::InvalidIdentityPublicKeyTypeError(
                     InvalidIdentityPublicKeyTypeError::new(public_key.key_type()),

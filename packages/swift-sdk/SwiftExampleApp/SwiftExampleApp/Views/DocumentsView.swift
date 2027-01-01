@@ -1371,7 +1371,14 @@ struct SetDocumentPriceView: View {
                     } header: {
                         Text("Price in credits")
                     } footer: {
-                        Text("Listing price for the document. 1 DASH = 100,000,000,000 credits.")
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Listing price for the document. 1 DASH = 100,000,000,000 credits. 0 does not take the document off sale: transfer it to its current owner for that.")
+                            if DocumentPriceOffer.isZero(priceText) {
+                                Text(DocumentPriceOffer.zeroPriceWarning)
+                                    .foregroundColor(.red)
+                                    .accessibilityIdentifier("documentSetPrice.zeroPriceWarning")
+                            }
+                        }
                     }
                     submitSection
                 }
@@ -1580,9 +1587,9 @@ struct PurchaseDocumentView: View {
                 // `DocumentWithPriceView` above republishes *this*
                 // document's price. submit() also re-reads it, so a stale
                 // price could otherwise be broadcast.
-                transitionState.documentPrice = nil
+                transitionState.documentOffer = nil
             }
-            .onDisappear { transitionState.documentPrice = nil }
+            .onDisappear { transitionState.documentOffer = nil }
         }
     }
 
@@ -1596,18 +1603,19 @@ struct PurchaseDocumentView: View {
                         ProgressView().controlSize(.small)
                         Text("Broadcasting…")
                     } else {
-                        Text("Purchase / Broadcast")
+                        Text(transitionState.documentOffer?.purchaseTitle ?? "Purchase")
                     }
                 }
                 .frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
             .accessibilityIdentifier("documentPurchase.submitButton")
-            .disabled(isSubmitting || selectedPurchaserId.isEmpty || (transitionState.documentPrice ?? 0) == 0)
+            .disabled(isSubmitting || selectedPurchaserId.isEmpty || transitionState.documentOffer?.purchasePrice == nil)
         } footer: {
-            if (transitionState.documentPrice ?? 0) == 0 {
-                Text("This document is not currently for sale.")
+            if let refusal = transitionState.documentOffer?.refusal {
+                Text(refusal)
                     .foregroundColor(.secondary)
+                    .accessibilityIdentifier("documentPurchase.refusal")
             }
         }
     }
@@ -1617,8 +1625,8 @@ struct PurchaseDocumentView: View {
             actionError = .init(message: "Select a purchaser identity held by a loaded wallet.")
             return
         }
-        guard let price = transitionState.documentPrice, price > 0 else {
-            actionError = .init(message: "This document is not for sale (no price found).")
+        guard let price = transitionState.documentOffer?.purchasePrice else {
+            actionError = .init(message: transitionState.documentOffer?.refusal ?? "The document's price is not known yet.")
             return
         }
         let wallet: ManagedPlatformWallet

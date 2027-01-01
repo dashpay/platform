@@ -456,6 +456,113 @@ async fn should_leave_a_lock_alone_once_a_block_spent_its_inputs() {
     }
 }
 
+/// The host has the coin of an accepted lock as spent, so the load restores neither of them.
+/// The coin's own block can still arrive, before the lock's.
+#[tokio::test]
+async fn should_not_credit_the_coin_of_an_accepted_lock_when_its_block_arrives_after_the_load() {
+    for status in [
+        AssetLockStatus::InstantSendLocked,
+        AssetLockStatus::ChainLocked,
+        AssetLockStatus::RecoveredFromChain,
+        AssetLockStatus::Consumed,
+    ] {
+        let (mut host, coins) = Host::holding(1).await;
+        let funding = host.account().transactions()[&coins[0].txid]
+            .transaction
+            .clone();
+        let lock = host.lock_spending(&coins, COIN, 0);
+        host.account().utxos.clear();
+        host.account().transactions_mut().clear();
+        host.store_change(&lock);
+        host.locks = vec![row(&lock, status.clone())];
+
+        let loaded = host.load().await;
+        assert_eq!(loaded.total().await, CHANGE, "{status:?}");
+        for (transaction, height) in [(&funding, 101), (&lock, 102)] {
+            loaded.mine(transaction, height).await;
+
+            assert_eq!(
+                loaded.outpoints().await,
+                [change_of(&lock)],
+                "{status:?} {height}"
+            );
+        }
+    }
+}
+
+/// `locks` locks that the network has not taken spend one shared coin and a coin of their own each,
+/// and the host has all of them as spent. After the load other transactions take the coins that are
+/// not shared, so no lock can confirm. Then the block of the shared coin arrives.
+async fn assert_the_shared_coin_of_lost_locks_is_free(locks: usize) {
+    for status in [AssetLockStatus::Built, AssetLockStatus::Broadcast] {
+        let (mut host, coins) = Host::holding(locks).await;
+        let own_address = [host.ctx.receive_address.clone()];
+        let change = host.change_address();
+        let source = OutPoint::new(Txid::from_byte_array([9; 32]), 0);
+        let payment = transaction_spending(source, &[change], COIN);
+        let shared = OutPoint::new(payment.txid(), 0);
+        for (nonce, coin) in (0..).zip(&coins) {
+            let lock = host.lock_spending(&[*coin, shared], 2 * COIN, nonce);
+            host.locks.push(row(&lock, status.clone()));
+        }
+        host.account().utxos.clear();
+        host.account().transactions_mut().clear();
+
+        let loaded = host.load().await;
+        for (height, coin) in (102..).zip(&coins) {
+            let winner = transaction_spending(*coin, &own_address, COIN - FEE);
+            loaded.mine(&winner, height).await;
+        }
+        assert!(!loaded.outpoints().await.contains(&shared), "{status:?}");
+        loaded.mine(&payment, 110).await;
+
+        assert!(loaded.outpoints().await.contains(&shared), "{status:?}");
+    }
+}
+
+#[tokio::test]
+async fn should_credit_the_coin_a_lock_did_not_lose_when_its_block_arrives() {
+    assert_the_shared_coin_of_lost_locks_is_free(1).await;
+}
+
+#[tokio::test]
+async fn should_credit_the_coin_two_lost_locks_shared_when_its_block_arrives() {
+    assert_the_shared_coin_of_lost_locks_is_free(2).await;
+}
+
+/// The load applies another transaction on the lock's coin, and that one loses its second coin to a
+/// final transaction. The first coin is free then, unless the network took the lock.
+#[tokio::test]
+async fn should_free_the_coin_of_a_lost_lock_when_the_transaction_that_took_it_is_dropped() {
+    for (status, taken_by_a_lock, freed) in [
+        (AssetLockStatus::Built, true, true),
+        (AssetLockStatus::Built, false, true),
+        (AssetLockStatus::Broadcast, false, true),
+        (AssetLockStatus::InstantSendLocked, false, false),
+    ] {
+        let case = format!("{status:?}, taken by a lock: {taken_by_a_lock}");
+        let (mut host, coins) = Host::holding(2).await;
+        let lost = host.lock_spending(&coins[..1], COIN, 0);
+        host.locks = vec![row(&lost, status)];
+        let mut taker = host.lock_spending(&coins, 2 * COIN, 1);
+        if taken_by_a_lock {
+            host.locks.push(row(&taker, AssetLockStatus::Broadcast));
+        } else {
+            taker.version = 1;
+            taker.special_transaction_payload = None;
+            host.sends = vec![taker.clone()];
+        }
+        let loaded = host.load().await;
+        assert_eq!(loaded.outpoints().await, [change_of(&taker)], "{case}");
+
+        let winner = transaction_spending(coins[1], &[fixtures::core_address()], COIN - FEE);
+        loaded.mine(&winner, 102).await;
+
+        let free = if freed { &coins[..1] } else { &[] };
+        assert_eq!(loaded.outpoints().await, free, "{case}");
+    }
+}
+
 /// The host has the block but has not marked the input spent: the mined record must not become a
 /// mempool one.
 #[tokio::test]
@@ -963,48 +1070,90 @@ async fn should_not_store_a_replayed_lock_before_the_network_reports_it() {
     }
 }
 
+/// A host that left `left_out` of the `coins` inputs of an accepted lock out of the load, with the
+/// transaction that made the coins and the lock.
+async fn host_that_left_inputs_out(
+    coins: usize,
+    left_out: usize,
+) -> (Host, Transaction, Transaction) {
+    let (mut host, inputs) = Host::holding(coins).await;
+    let funding = host.account().transactions()[&inputs[0].txid]
+        .transaction
+        .clone();
+    let own_key = owned_pubkey(&host.ctx.managed_wallet, &host.ctx.receive_address);
+    let unsigned = host.lock_spending(&inputs, COIN * coins as u64, 0);
+    let lock = (0..coins).fold(unsigned, |lock, index| signed_by(lock, index, &own_key));
+    for coin in &inputs[..left_out] {
+        host.account().utxos.remove(coin);
+    }
+    host.account().transactions_mut().clear();
+    host.store_change(&lock);
+    host.locks = vec![proven_row(&lock, AssetLockStatus::InstantSendLocked)];
+    (host, funding, lock)
+}
+
+/// The amounts `core` stores for `transaction`.
+fn amounts_of(core: &CoreChangeSet, transaction: &Transaction) -> Vec<i64> {
+    let rows = core
+        .accounting()
+        .filter(|row| row.txid == transaction.txid());
+    rows.map(|row| row.net_amount).collect()
+}
+
 /// The host leaves a spent coin out of the load, so the wallet counts only the change of the lock
 /// that spent it. The host has the right amount already and must keep it.
 #[tokio::test]
 async fn should_not_store_an_amount_for_a_lock_whose_input_the_load_left_out() {
     for (coins, left_out) in [(1, 1), (2, 2), (2, 1)] {
-        let (mut host, inputs) = Host::holding(coins).await;
-        let total = COIN * coins as u64;
-        let funding = host.account().transactions()[&inputs[0].txid]
-            .transaction
-            .clone();
-        let own_key = owned_pubkey(&host.ctx.managed_wallet, &host.ctx.receive_address);
-        let unsigned = host.lock_spending(&inputs, total, 0);
-        let lock = (0..coins).fold(unsigned, |lock, index| signed_by(lock, index, &own_key));
-        for coin in &inputs[..left_out] {
-            host.account().utxos.remove(coin);
-        }
-        host.account().transactions_mut().clear();
-        host.store_change(&lock);
-        host.locks = vec![proven_row(&lock, AssetLockStatus::InstantSendLocked)];
+        let (host, funding, lock) = host_that_left_inputs_out(coins, left_out).await;
 
         let loaded = host.load().await;
         loaded.mine(&lock, 101).await;
 
         let names_the_lock =
             |core: &CoreChangeSet| core.records.iter().any(|r| r.txid == lock.txid());
-        let amounts = |core: &CoreChangeSet| -> Vec<i64> {
-            let rows = core.accounting().filter(|row| row.txid == lock.txid());
-            rows.map(|row| row.net_amount).collect()
-        };
         let mined = loaded.stored(names_the_lock).await;
         assert!(
-            amounts(&mined).is_empty(),
+            amounts_of(&mined, &lock).is_empty(),
             "{left_out} of {coins} left out: {:?}",
-            amounts(&mined)
+            amounts_of(&mined, &lock)
         );
 
         // The wallet learns the value of the input once it sees the coin's transaction again.
         loaded.mine(&funding, 100).await;
-        let corrected = loaded.stored(|core| !amounts(core).is_empty()).await;
+        let corrected = loaded
+            .stored(|core| !amounts_of(core, &lock).is_empty())
+            .await;
         assert_eq!(
-            amounts(&corrected),
-            [(total - CREDIT - FEE) as i64 - total as i64],
+            amounts_of(&corrected, &lock),
+            [-((CREDIT + FEE) as i64)],
+            "{left_out} of {coins} left out"
+        );
+    }
+}
+
+/// A rescan sees the coin before the lock. The claim keeps the coin out of the balance, and the
+/// wallet still learns what the lock spent.
+#[tokio::test]
+async fn should_store_the_amount_of_a_lock_when_a_rescan_sees_its_coin_first() {
+    for (coins, left_out) in [(1, 1), (2, 2), (2, 1)] {
+        let (host, funding, lock) = host_that_left_inputs_out(coins, left_out).await;
+
+        let loaded = host.load().await;
+        loaded.mine(&funding, 100).await;
+        assert_eq!(
+            loaded.outpoints().await,
+            [change_of(&lock)],
+            "{left_out} of {coins} left out"
+        );
+        loaded.mine(&lock, 101).await;
+
+        let stored = loaded
+            .stored(|core| !amounts_of(core, &lock).is_empty())
+            .await;
+        assert_eq!(
+            amounts_of(&stored, &lock),
+            [-((CREDIT + FEE) as i64)],
             "{left_out} of {coins} left out"
         );
     }

@@ -269,8 +269,13 @@ class PlatformResultsTest {
                 "effectiveVersion" to 12.0,
                 "maximumSupportedVersion" to 12.0,
                 "newerProtocolAvailable" to false,
+                "zeroPriceIsFree" to null,
             ),
             PlatformResults.protocolVersionInfo(ProtocolVersionInfo(null, 12, 12, false)),
+        )
+        assertEquals(
+            true,
+            PlatformResults.protocolVersionInfo(ProtocolVersionInfo(16, 16, 16, false, true))["zeroPriceIsFree"],
         )
         assertEquals(
             mapOf("identities" to "1", "documents" to "2", "contracts" to "3", "tokenBalances" to "4"),
