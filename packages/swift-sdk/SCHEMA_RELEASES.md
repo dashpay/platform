@@ -51,6 +51,14 @@ stores the lowered `syncedHeight` and handed back when the wallet is loaded, so
 a relaunch does not scan the same blocks again. Migrated rows start with `nil`,
 which hands back no record: the first launch scans once more and stores one.
 
+V7 also adds the `PersistentPendingBroadcast` entity, unique by
+`(networkRaw, walletId, txid)`: a signed Core transaction Rust stores before it
+sends it (`on_persist_wallet_changeset_pending_broadcasts_fn`). Rust deletes the
+row in the round that stores the transaction's record, or once it knows that the
+transaction was not sent or lost to another one, and gets the rows that are left
+at the next load (`on_load_wallet_pending_broadcasts_fn`). Migrated stores start
+with no rows. Deleting a wallet deletes its rows.
+
 V7 also adds the identity to the uniqueness key of `PersistentDPNSName`:
 `(networkRaw, normalizedParentDomainName, normalizedLabel, identity)`. A name
 traded between two identities on the device has a row for each, the seller's

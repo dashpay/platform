@@ -3864,6 +3864,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                 | PlatformWalletPersistenceCapabilities.outpointLocks
                 | PlatformWalletPersistenceCapabilities.assetLockIdentityRecipients
                 | PlatformWalletPersistenceCapabilities.assetLockPlatformAddressRecipients
+                | PlatformWalletPersistenceCapabilities.pendingBroadcasts
                 | (storesP2pqkhAddresses
                     ? PlatformWalletPersistenceCapabilities.platformP2pqkhAddresses : 0)
         )
@@ -3969,6 +3970,13 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         // entry. It needs no capability bit: Rust counts it as durable from
         // this slot and the atomic rounds declared above.
         extensionCallbacks.on_persist_wallet_dashpay_backfill_fn = persistWalletDashPayBackfillCallback
+        // A signed transaction is stored before it is sent, and comes back at
+        // the next load if the app did not survive the send.
+        extensionCallbacks.on_persist_wallet_changeset_pending_broadcasts_fn =
+            persistWalletChangesetPendingBroadcastsCallback
+        extensionCallbacks.on_load_wallet_pending_broadcasts_fn = loadWalletPendingBroadcastsCallback
+        extensionCallbacks.on_load_wallet_pending_broadcasts_free_fn =
+            loadWalletPendingBroadcastsFreeCallback
         return extensionCallbacks
     }
 
@@ -6244,6 +6252,97 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         }
     }
 
+    // MARK: - Pending broadcasts (additive persistence extension)
+
+    /// A signed transaction Rust is about to send.
+    struct PendingBroadcast: Equatable {
+        /// 32 wire-order bytes.
+        let txid: Data
+        let transactionData: Data
+        let storedAtMs: UInt64
+    }
+
+    /// One entry of a round's changes to the stored transactions.
+    enum PendingBroadcastChange: Equatable {
+        case store(PendingBroadcast)
+        case delete(txid: Data)
+    }
+
+    /// Apply a round's changes to the transactions stored before they are
+    /// sent. Throws to fail the round: Rust does not send a transaction whose
+    /// row was refused.
+    ///
+    /// Gated on the wallet's row and filed under its network as the outpoint
+    /// locks are. A wallet with no row has nothing to delete, but a
+    /// transaction to store for it is refused, because it would be sent
+    /// without being kept.
+    func persistWalletChangesetPendingBroadcasts(
+        walletId: Data, changes: [PendingBroadcastChange]
+    ) throws {
+        try onQueue {
+            guard inChangeset else {
+                throw PlatformWalletError.walletOperation("Pending broadcasts require a changeset")
+            }
+            let wallet: PersistentWallet
+            switch roundWalletLookup(walletId: walletId, callback: "wallet_changeset_pending_broadcasts") {
+            case .failed:
+                throw PlatformWalletError.walletOperation("Could not read the wallet of the pending broadcasts")
+            case .absent:
+                let stores = changes.contains { if case .store = $0 { true } else { false } }
+                guard !stores else {
+                    throw PlatformWalletError.walletOperation("No wallet to store the pending broadcast for")
+                }
+                return
+            case .found(let row): wallet = row
+            }
+            guard let networkRaw = (self.network ?? wallet.network)?.rawValue else {
+                throw PlatformWalletError.walletOperation("No network to store the pending broadcasts under")
+            }
+            var stored: [Data: PersistentPendingBroadcast] = [:]
+            for row in try backgroundContext.fetch(FetchDescriptor<PersistentPendingBroadcast>(
+                predicate: #Predicate { $0.networkRaw == networkRaw && $0.walletId == walletId })) {
+                stored[row.txid] = row
+            }
+            for change in changes {
+                switch change {
+                case .delete(let txid):
+                    if let row = stored.removeValue(forKey: txid) {
+                        backgroundContext.delete(row)
+                    }
+                case .store(let pending):
+                    if let row = stored[pending.txid] {
+                        row.transactionData = pending.transactionData
+                        row.storedAtMs = pending.storedAtMs
+                    } else {
+                        let row = PersistentPendingBroadcast(
+                            networkRaw: networkRaw, walletId: walletId, txid: pending.txid,
+                            transactionData: pending.transactionData, storedAtMs: pending.storedAtMs)
+                        backgroundContext.insert(row)
+                        stored[pending.txid] = row
+                    }
+                }
+            }
+            // endChangeset performs the atomic save with the round's core rows.
+        }
+    }
+
+    /// Every transaction stored for `walletId` and not deleted since. Throws
+    /// when the store cannot be read, so the load fails rather than forgetting
+    /// a payment. With no network known there is none: none can be stored
+    /// then.
+    func loadWalletPendingBroadcasts(walletId: Data) throws -> [PendingBroadcast] {
+        try onQueue {
+            guard let networkRaw = (self.network ?? walletNetwork(walletId: walletId))?.rawValue else {
+                return []
+            }
+            let rows = try backgroundContext.fetch(FetchDescriptor<PersistentPendingBroadcast>(
+                predicate: #Predicate { $0.networkRaw == networkRaw && $0.walletId == walletId }))
+            return rows.map {
+                PendingBroadcast(txid: $0.txid, transactionData: $0.transactionData, storedAtMs: $0.storedAtMs)
+            }
+        }
+    }
+
     // MARK: - Account balances (additive persistence extension)
 
     /// One account's Core balance as Rust sent it, named by the account
@@ -8136,6 +8235,19 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                     locks = FetchDescriptor(predicate: #Predicate { $0.walletId == walletId })
                 }
                 for row in try backgroundContext.fetch(locks)
+                    where !claimedNetworks.contains(row.networkRaw) {
+                    backgroundContext.delete(row)
+                }
+                // So do the transactions stored before they are sent.
+                let pendingBroadcasts: FetchDescriptor<PersistentPendingBroadcast>
+                if let raw = metadataNetwork?.rawValue {
+                    pendingBroadcasts = FetchDescriptor(predicate: #Predicate {
+                        $0.walletId == walletId && $0.networkRaw == raw
+                    })
+                } else {
+                    pendingBroadcasts = FetchDescriptor(predicate: #Predicate { $0.walletId == walletId })
+                }
+                for row in try backgroundContext.fetch(pendingBroadcasts)
                     where !claimedNetworks.contains(row.networkRaw) {
                     backgroundContext.delete(row)
                 }
@@ -15013,6 +15125,82 @@ private func loadWalletLockedOutpointsFreeCallback(
 ) {
     guard let outpoints else { return }
     let buffer = UnsafeMutablePointer(mutating: outpoints)
+    buffer.deinitialize(count: Int(count))
+    buffer.deallocate()
+}
+
+/// C shim for `on_persist_wallet_changeset_pending_broadcasts_fn`. Copies
+/// every entry and its bytes before calling the handler, so Rust can drop them
+/// on return. An entry with no bytes deletes its row. A non-zero return fails
+/// the round, and Rust then does not send the transaction.
+private func persistWalletChangesetPendingBroadcastsCallback(
+    context: UnsafeMutableRawPointer?, walletId: UnsafePointer<UInt8>?,
+    rows: UnsafePointer<PendingBroadcastFFI>?, rowsCount: UInt
+) -> Int32 {
+    guard let context, let walletId else { return -1 }
+    guard rowsCount == 0 || rows != nil else { return -1 }
+    let handler = Unmanaged<PlatformWalletPersistenceHandler>.fromOpaque(context).takeUnretainedValue()
+    let changes = UnsafeBufferPointer(start: rows, count: Int(rowsCount)).map {
+        row -> PlatformWalletPersistenceHandler.PendingBroadcastChange in
+        let txid = hashData(row.txid)
+        guard let bytes = row.tx_bytes else { return .delete(txid: txid) }
+        return .store(.init(
+            txid: txid, transactionData: Data(bytes: bytes, count: Int(row.tx_bytes_len)),
+            storedAtMs: row.stored_at_ms))
+    }
+    do {
+        try handler.persistWalletChangesetPendingBroadcasts(
+            walletId: Data(bytes: walletId, count: 32), changes: changes)
+        return 0
+    } catch { return -1 }
+}
+
+/// C shim for `on_load_wallet_pending_broadcasts_fn`. Hands Rust one array
+/// whose entries point to bytes of their own, all released by the free shim
+/// below; no row crosses as a null array with a zero count. Whether the bytes
+/// are a transaction is for Rust to see. A stored txid that is not 32 bytes
+/// names no row Rust could delete, and fails the load as an unreadable store
+/// does.
+private func loadWalletPendingBroadcastsCallback(
+    context: UnsafeMutableRawPointer?, walletId: UnsafePointer<UInt8>?,
+    outRows: UnsafeMutablePointer<UnsafePointer<PendingBroadcastFFI>?>?,
+    outCount: UnsafeMutablePointer<UInt>?
+) -> Int32 {
+    guard let context, let walletId, let outRows, let outCount else { return -1 }
+    outRows.pointee = nil
+    outCount.pointee = 0
+    let handler = Unmanaged<PlatformWalletPersistenceHandler>.fromOpaque(context).takeUnretainedValue()
+    let pending: [PlatformWalletPersistenceHandler.PendingBroadcast]
+    do {
+        pending = try handler.loadWalletPendingBroadcasts(walletId: Data(bytes: walletId, count: 32))
+    } catch { return -1 }
+    guard pending.allSatisfy({ $0.txid.count == 32 }) else { return -1 }
+    guard !pending.isEmpty else { return 0 }
+    let buffer = UnsafeMutablePointer<PendingBroadcastFFI>.allocate(capacity: pending.count)
+    for (index, row) in pending.enumerated() {
+        var entry = PendingBroadcastFFI()
+        Swift.withUnsafeMutableBytes(of: &entry.txid) { _ = row.txid.copyBytes(to: $0) }
+        entry.stored_at_ms = row.storedAtMs
+        let bytes = UnsafeMutablePointer<UInt8>.allocate(capacity: row.transactionData.count)
+        row.transactionData.copyBytes(to: bytes, count: row.transactionData.count)
+        entry.tx_bytes = UnsafePointer(bytes)
+        entry.tx_bytes_len = UInt(row.transactionData.count)
+        (buffer + index).initialize(to: entry)
+    }
+    outRows.pointee = UnsafePointer(buffer)
+    outCount.pointee = UInt(pending.count)
+    return 0
+}
+
+/// C shim for `on_load_wallet_pending_broadcasts_free_fn`.
+private func loadWalletPendingBroadcastsFreeCallback(
+    context: UnsafeMutableRawPointer?, rows: UnsafePointer<PendingBroadcastFFI>?, count: UInt
+) {
+    guard let rows else { return }
+    let buffer = UnsafeMutablePointer(mutating: rows)
+    for row in UnsafeBufferPointer(start: rows, count: Int(count)) {
+        row.tx_bytes?.deallocate()
+    }
     buffer.deinitialize(count: Int(count))
     buffer.deallocate()
 }

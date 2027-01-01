@@ -98,6 +98,7 @@ public enum DashModelContainer {
             PersistentPrivateContactRequestsPosition.self,
             PersistentPrivateShieldedAddress.self,
             PersistentLockedOutpoint.self,
+            PersistentPendingBroadcast.self,
             PersistentDashpayPaymentAddresses.self,
             PersistentPlatformP2pqkhAddress.self,
             PersistentPendingOperation.self,
@@ -442,7 +443,9 @@ public enum DashSchemaV6: VersionedSchema {
 /// (`identityRecipient`) and the optional Platform addresses its external
 /// funding pays (`platformAddressRecipients`). The wallet's pending operations are two entities
 /// of their own (`PersistentPendingOperation`,
-/// `PersistentPendingOperationGate`), and a wallet keeps Rust's DashPay
+/// `PersistentPendingOperationGate`), a signed Core transaction has a row from
+/// before it is sent until it is recorded (`PersistentPendingBroadcast`), and a
+/// wallet keeps Rust's DashPay
 /// backfill record (`dashpayBackfillFloor`, `dashpayBackfillRewoundFrom`,
 /// `dashpayBackfillCovered`). The columns are optional and the
 /// tables start empty, so a lightweight migration preserves every existing

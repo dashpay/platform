@@ -1,0 +1,236 @@
+import XCTest
+import SwiftData
+import DashSDKFFI
+@testable import SwiftDashSDK
+
+/// The signed transactions Rust stores before it sends them round-trip
+/// through SwiftData and the persistence extension's C shims.
+final class PendingBroadcastPersistenceTests: XCTestCase {
+    private let walletId = Data(repeating: 42, count: 32)
+    private let otherWalletId = Data(repeating: 43, count: 32)
+
+    private typealias Pending = PlatformWalletPersistenceHandler.PendingBroadcast
+    private typealias Change = PlatformWalletPersistenceHandler.PendingBroadcastChange
+
+    private func pending(_ byte: UInt8, data: Data? = nil, at ms: UInt64 = 1_700_000_000_123) -> Pending {
+        Pending(
+            txid: Data(repeating: byte, count: 32),
+            transactionData: data ?? Data([byte, 0, 255, byte]), storedAtMs: ms)
+    }
+
+    private func makeHandler() throws -> (ModelContainer, PlatformWalletPersistenceHandler) {
+        let container = try DashModelContainer.createInMemory()
+        let context = ModelContext(container)
+        context.insert(PersistentWallet(walletId: walletId, network: .testnet))
+        context.insert(PersistentWallet(walletId: otherWalletId, network: .testnet))
+        try context.save()
+        return (container, PlatformWalletPersistenceHandler(modelContainer: container, network: .testnet))
+    }
+
+    private func round(
+        _ handler: PlatformWalletPersistenceHandler,
+        _ changes: [Change],
+        wallet: Data? = nil,
+        success: Bool = true
+    ) throws {
+        let wallet = wallet ?? walletId
+        handler.beginChangeset(walletId: wallet)
+        try handler.persistWalletChangesetPendingBroadcasts(walletId: wallet, changes: changes)
+        XCTAssertEqual(handler.endChangeset(walletId: wallet, success: success), success)
+    }
+
+    private func storedRows(_ container: ModelContainer) throws -> [PersistentPendingBroadcast] {
+        try ModelContext(container).fetch(FetchDescriptor<PersistentPendingBroadcast>())
+    }
+
+    private func loaded(_ handler: PlatformWalletPersistenceHandler, _ wallet: Data? = nil) throws -> [Pending] {
+        try handler.loadWalletPendingBroadcasts(walletId: wallet ?? walletId)
+            .sorted { $0.txid.lexicographicallyPrecedes($1.txid) }
+    }
+
+    func testShouldStoreAndDeleteARowWithItsRound() throws {
+        let (container, handler) = try makeHandler()
+        try round(handler, [.store(pending(0x11)), .store(pending(0x22))])
+        XCTAssertEqual(try loaded(handler), [pending(0x11), pending(0x22)])
+        XCTAssertEqual(Set(try storedRows(container).map(\.networkRaw)), [Network.testnet.rawValue])
+
+        // Storing a transaction again keeps its one row.
+        try round(handler, [.store(pending(0x11, at: 9))])
+        XCTAssertEqual(try loaded(handler), [pending(0x11, at: 9), pending(0x22)])
+
+        // A rolled-back round leaves the rows as they were.
+        try round(handler, [.store(pending(0x33)), .delete(txid: pending(0x22).txid)], success: false)
+        XCTAssertEqual(try loaded(handler), [pending(0x11, at: 9), pending(0x22)])
+
+        // Deleting a row that is not there changes nothing.
+        try round(handler, [.delete(txid: pending(0x11).txid), .delete(txid: pending(0x44).txid)])
+        XCTAssertEqual(try loaded(handler), [pending(0x22)])
+    }
+
+    func testShouldHandBackTheRowsOfTheAskedWalletAndNetworkOnly() throws {
+        let (container, handler) = try makeHandler()
+        // A payment from one wallet of the device to another is one
+        // transaction, and each wallet decides about its own row.
+        try round(handler, [.store(pending(0x11))])
+        try round(handler, [.store(pending(0x11)), .store(pending(0x66))], wallet: otherWalletId)
+        try round(handler, [.delete(txid: pending(0x11).txid)], wallet: otherWalletId)
+
+        XCTAssertEqual(try loaded(handler), [pending(0x11)])
+        XCTAssertEqual(try loaded(handler, otherWalletId), [pending(0x66)])
+        XCTAssertEqual(try loaded(handler, Data(repeating: 44, count: 32)), [])
+        let mainnet = PlatformWalletPersistenceHandler(modelContainer: container, network: .mainnet)
+        XCTAssertEqual(try loaded(mainnet), [])
+    }
+
+    func testShouldDeleteAWalletsRowsWithItsData() throws {
+        let (container, handler) = try makeHandler()
+        try round(handler, [.store(pending(0x11))])
+        try round(handler, [.store(pending(0x66))], wallet: otherWalletId)
+
+        try handler.deleteWalletData(walletId: walletId)
+
+        XCTAssertEqual(try storedRows(container).map(\.walletId), [otherWalletId])
+    }
+
+    /// Rust sends a transaction only after its row is stored, so a row with
+    /// nowhere to go has to be refused, not skipped.
+    func testShouldRefuseARowItCannotKeep() throws {
+        let (container, handler) = try makeHandler()
+        let store = [Change.store(pending(0x11))]
+        XCTAssertThrowsError(
+            try handler.persistWalletChangesetPendingBroadcasts(walletId: walletId, changes: store),
+            "outside a changeset")
+
+        let gone = Data(repeating: 44, count: 32)
+        handler.beginChangeset(walletId: gone)
+        XCTAssertThrowsError(
+            try handler.persistWalletChangesetPendingBroadcasts(walletId: gone, changes: store),
+            "a wallet with no row")
+        _ = handler.endChangeset(walletId: gone, success: false)
+        // There is nothing to delete for it, which is no failure.
+        try round(handler, [.delete(txid: pending(0x11).txid)], wallet: gone)
+        XCTAssertTrue(try storedRows(container).isEmpty)
+
+        let unknown = try DashModelContainer.createInMemory()
+        let context = ModelContext(unknown)
+        context.insert(PersistentWallet(walletId: walletId))
+        try context.save()
+        let noNetwork = PlatformWalletPersistenceHandler(modelContainer: unknown)
+        noNetwork.beginChangeset(walletId: walletId)
+        XCTAssertThrowsError(
+            try noNetwork.persistWalletChangesetPendingBroadcasts(walletId: walletId, changes: store),
+            "no network known")
+        _ = noNetwork.endChangeset(walletId: walletId, success: false)
+        XCTAssertEqual(try loaded(noNetwork), [])
+    }
+
+    /// A row is what a killed app leaves, so it has to be in the file, not
+    /// only in the context that wrote it.
+    func testShouldFindTheRowsAfterAReopen() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("pending.store")
+        try autoreleasepool {
+            let container = try DashModelContainer.create(url: url)
+            let context = ModelContext(container)
+            context.insert(PersistentWallet(walletId: walletId, network: .testnet))
+            try context.save()
+            let handler = PlatformWalletPersistenceHandler(modelContainer: container, network: .testnet)
+            try round(handler, [.store(pending(0x11))])
+        }
+        let handler = PlatformWalletPersistenceHandler(
+            modelContainer: try DashModelContainer.create(url: url), network: .testnet)
+        XCTAssertEqual(try loaded(handler), [pending(0x11)])
+    }
+
+    /// The C shims Rust calls, with the capability declared alongside them.
+    func testShouldDeclareTheCapabilityAndRoundTripThroughTheCallbackShims() throws {
+        let (container, handler) = try makeHandler()
+        XCTAssertNotEqual(
+            handler.makePersistenceCapabilities().bits & PlatformWalletPersistenceCapabilities.pendingBroadcasts, 0)
+        XCTAssertEqual(
+            PlatformWalletPersistenceCapabilities.pendingBroadcasts,
+            UInt64(PLATFORM_WALLET_PERSISTENCE_CAPABILITY_PENDING_BROADCASTS))
+        let ext = handler.makePersistenceCallbacksExtension()
+        let persist = try XCTUnwrap(ext.on_persist_wallet_changeset_pending_broadcasts_fn)
+        let load = try XCTUnwrap(ext.on_load_wallet_pending_broadcasts_fn)
+        let free = try XCTUnwrap(ext.on_load_wallet_pending_broadcasts_free_fn)
+        let context = Unmanaged.passUnretained(handler).toOpaque()
+
+        func persistRound(_ txid: Data, _ bytes: Data?, at ms: UInt64) -> Int32 {
+            var entry = PendingBroadcastFFI()
+            Swift.withUnsafeMutableBytes(of: &entry.txid) { _ = txid.copyBytes(to: $0) }
+            entry.stored_at_ms = ms
+            handler.beginChangeset(walletId: walletId)
+            let rc = walletId.withUnsafeBytes { id in
+                (bytes ?? Data()).withUnsafeBytes { buffer in
+                    if let bytes {
+                        entry.tx_bytes = buffer.bindMemory(to: UInt8.self).baseAddress
+                        entry.tx_bytes_len = UInt(bytes.count)
+                    }
+                    return persist(context, id.bindMemory(to: UInt8.self).baseAddress, &entry, 1)
+                }
+            }
+            XCTAssertTrue(handler.endChangeset(walletId: walletId, success: rc == 0))
+            return rc
+        }
+        func loadRows() throws -> [Pending] {
+            // Stale values: the shim resets both before it reads the store.
+            var rows: UnsafePointer<PendingBroadcastFFI>? = UnsafePointer(bitPattern: 8)
+            var count: UInt = 7
+            let rc = walletId.withUnsafeBytes { id in
+                load(context, id.bindMemory(to: UInt8.self).baseAddress, &rows, &count)
+            }
+            XCTAssertEqual(rc, 0)
+            guard count > 0 else {
+                XCTAssertNil(rows)
+                return []
+            }
+            let copied = try UnsafeBufferPointer(start: XCTUnwrap(rows), count: Int(count)).map {
+                Pending(
+                    txid: hashData($0.txid),
+                    transactionData: Data(bytes: try XCTUnwrap($0.tx_bytes), count: Int($0.tx_bytes_len)),
+                    storedAtMs: $0.stored_at_ms)
+            }
+            free(context, rows, count)
+            return copied
+        }
+
+        // A txid with distinct bytes: its byte order survives the trip.
+        let txid = Data((0..<32).map { UInt8($0) })
+        let bytes = Data((0..<250).map { UInt8($0) })
+        XCTAssertEqual(persistRound(txid, bytes, at: 1_700_000_000_123), 0)
+        XCTAssertEqual(
+            try loadRows(), [Pending(txid: txid, transactionData: bytes, storedAtMs: 1_700_000_000_123)])
+        XCTAssertEqual(
+            try storedRows(container).first?.txidHex,
+            txid.reversed().map { String(format: "%02x", $0) }.joined())
+
+        XCTAssertEqual(persistRound(txid, nil, at: 0), 0)
+        XCTAssertEqual(try loadRows(), [])
+    }
+
+    /// Rust deletes a row by its txid. One it cannot name would stay for
+    /// good, so the load fails like one of an unreadable store.
+    func testShouldFailTheLoadOnAStoredTxidOfAnotherLength() throws {
+        let (container, handler) = try makeHandler()
+        let context = ModelContext(container)
+        context.insert(PersistentPendingBroadcast(
+            networkRaw: Network.testnet.rawValue, walletId: walletId,
+            txid: Data(repeating: 9, count: 31), transactionData: Data([1]), storedAtMs: 1))
+        try context.save()
+
+        let load = try XCTUnwrap(handler.makePersistenceCallbacksExtension().on_load_wallet_pending_broadcasts_fn)
+        var rows: UnsafePointer<PendingBroadcastFFI>?
+        var count: UInt = 0
+        let rc = walletId.withUnsafeBytes { wallet in
+            load(
+                Unmanaged.passUnretained(handler).toOpaque(),
+                wallet.bindMemory(to: UInt8.self).baseAddress, &rows, &count)
+        }
+        XCTAssertNotEqual(rc, 0)
+        XCTAssertNil(rows)
+        XCTAssertEqual(count, 0)
+    }
+}
