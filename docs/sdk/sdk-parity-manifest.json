@@ -1471,7 +1471,8 @@
           "sdk": "partial",
           "example_app": "partial",
           "restart": "required",
-          "reason": "Kotlin wrappers and screens now reach compiled JNI registration-resume, top-up-resume, and tracked-lock list/free bridges; JNI rejects generic invitation authority and frees list/managed handles on failure paths. Shared tests cover exact Built-transaction rebroadcast, typed consumed/untracked failures, top-up path rederivation after restart, and voucher rejection. Rust refuses a registration resume at another slot than the tracked lock's (code 114) or with keys not derived at that slot (code 115) before the lock is relayed, for both hosts; Kotlin types both and no longer checks the slot itself. The app still picks the locks to show with its own filter over the tracked-lock list, not the shared unfinished list. Rust sends a lock left Built or Broadcast by an earlier run by itself after the wallet is loaded, here too; the reason a lock is stuck (platform_wallet_asset_lock_stuck_reason) is not bridged. A new Core-funded registration or top-up refused beside unfinished locks (code 132) reaches Kotlin as an untyped error, and nothing calls platform_wallet_acknowledge_unfinished_asset_lock, so the app offers no way to pay anyway; it needs both before a release that contains the refusal. Remaining release gates are Android external-function/device execution across process death plus resolver teardown and foreign-wallet error mapping."
+          "caller": "KotlinExampleApp: TopUpIdentityFromCoreScreen and RegistrationProgressScreen list and acknowledge unfinished locks. React Native SDK: unfinishedAssetLocks, refreshUnfinishedAssetLocks and acknowledgeUnfinishedAssetLock on Android.",
+          "reason": "Kotlin wrappers and screens now reach compiled JNI registration-resume, top-up-resume, and tracked-lock list/free bridges; JNI rejects generic invitation authority and frees list/managed handles on failure paths. Shared tests cover exact Built-transaction rebroadcast, typed consumed/untracked failures, top-up path rederivation after restart, and voucher rejection. Rust refuses a registration resume at another slot than the tracked lock's (code 114) or with keys not derived at that slot (code 115) before the lock is relayed, for both hosts; Kotlin types both and no longer checks the slot itself. A new Core-funded registration or top-up that Rust refuses beside unfinished locks (code 132) is a typed error that names them (PlatformWallet.UnfinishedAssetLocks); the app shows them from the shared unfinished list (platform_wallet_unfinished_asset_locks) in a warning with a way to pay anyway (platform_wallet_acknowledge_unfinished_asset_lock). platform_wallet_refresh_unfinished_asset_locks is bridged for the React Native SDK. The app's pickers of a lock to resume still use its own filter over the tracked-lock list, not the shared unfinished list. Rust sends a lock left Built or Broadcast by an earlier run by itself after the wallet is loaded, here too; the reason a lock is stuck (platform_wallet_asset_lock_stuck_reason) is not bridged. Remaining release gates are the interrupted runs across process death of ID-57 and ID-58, and Android external-function/device execution across process death plus resolver teardown and foreign-wallet error mapping."
         }
       },
       "verification": [
@@ -1560,9 +1561,39 @@
         },
         {
           "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/wallet/UnfinishedAssetLockDecodingTest.kt",
+          "id": "should map every action number Rust sends",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/services/assetlock/UnfinishedLockRefusalTest.kt",
+          "id": "should stop at a lock used since the warning and pass over one shown as finished",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
           "kind": "manual",
           "file": "packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md",
           "id": "ID-16",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "manual",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md",
+          "id": "ID-57",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "manual",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md",
+          "id": "ID-58",
           "covers_restart": false
         },
         {
