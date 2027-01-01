@@ -1,5 +1,6 @@
 package org.dashfoundation.example.ui.credits
 
+import org.dashfoundation.dashsdk.wallet.ShieldedSpendKind
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -66,6 +67,9 @@ import org.dashfoundation.example.ui.components.LabeledContent
 import org.dashfoundation.example.ui.components.SubmitButton
 import org.dashfoundation.example.ui.shielded.CheckNowStatus
 import org.dashfoundation.example.ui.shielded.CheckNowStatusLine
+import org.dashfoundation.example.ui.shielded.ShieldedPlanRequest
+import org.dashfoundation.example.ui.shielded.ShieldedPlanRows
+import org.dashfoundation.example.ui.shielded.rememberShieldedPlan
 import org.dashfoundation.example.ui.shielded.ShieldedTopUpMessages
 import org.dashfoundation.example.ui.shielded.ShieldedPaymentOutcome
 import org.dashfoundation.example.ui.wallet.formatCreditsExact
@@ -215,12 +219,21 @@ fun TopUpIdentityScreen(identityIdHex: String, navController: NavHostController)
 
     val amount = amountText.toLongOrNull()
     val shieldedAmount = parseDashToCredits(shieldedAmountText)
+    // The exact fee and notes of the shielded top-up, which runs that plan only.
+    val planRequest = if (funding == TopUpFunding.SHIELDED && !isBusy && offersShielded && walletIdKey != null) {
+        shieldedAmount?.let {
+            ShieldedPlanRequest(walletIdKey, ShieldedSpendKind.IdentityTopUp, it, SHIELDED_TOP_UP_ACCOUNT)
+        }
+    } else {
+        null
+    }
+    val shieldedPlan = rememberShieldedPlan(planRequest, manager, shieldedSpendable, protocolVersion)
     val canSubmit = topUpPermittedAfter(failure) && when (funding) {
         TopUpFunding.PLATFORM_ADDRESSES ->
             wallet != null && manager != null && platformAccount != null && amount != null && amount > 0
         TopUpFunding.SHIELDED ->
             identityWalletId != null && manager != null && offersShielded &&
-                shieldedAmount != null && shieldedTopUpFee != null
+                shieldedPlan.planFor(planRequest) != null
     }
 
     // The proof takes tens of seconds; leaving would drop its outcome and
@@ -419,6 +432,7 @@ fun TopUpIdentityScreen(identityIdHex: String, navController: NavHostController)
                             shieldedTopUpFee?.let { "at least " + formatCreditsExact(it) } ?: "Not available",
                             modifier = Modifier.testTag("topup.shielded.fee"),
                         )
+                        ShieldedPlanRows(shieldedPlan, planRequest)
                         Text(
                             ShieldedTopUpMessages.FEE_NOTE,
                             style = MaterialTheme.typography.bodySmall,
@@ -489,7 +503,8 @@ fun TopUpIdentityScreen(identityIdHex: String, navController: NavHostController)
                         // what is sent (← ShieldedTopUpRequest.capture).
                         val walletId = identityWalletId ?: return@SubmitButton
                         val key = paymentKey ?: return@SubmitButton
-                        val credits = shieldedAmount ?: return@SubmitButton
+                        val plan = shieldedPlan.planFor(planRequest) ?: return@SubmitButton
+                        val credits = plan.amount
                         // Set before the async call so a second tap cannot
                         // start another top-up.
                         isSubmitting = true
@@ -514,6 +529,7 @@ fun TopUpIdentityScreen(identityIdHex: String, navController: NavHostController)
                                             identityId = idBytes,
                                             amount = credits,
                                             account = SHIELDED_TOP_UP_ACCOUNT,
+                                            plan = plan,
                                         )
                                         ShieldedTopUpMessages.outcome(null)
                                     } catch (e: Exception) {

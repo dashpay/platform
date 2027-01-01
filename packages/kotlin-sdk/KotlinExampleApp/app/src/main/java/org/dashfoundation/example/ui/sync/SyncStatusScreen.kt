@@ -382,6 +382,7 @@ fun SyncStatusScreen() {
             LabeledContent("Active Addresses", activeAddresses.toString())
 
             StateTransitionWatchRows(manager)
+            PlatformAddressPassRow(manager)
 
             Row(
                 modifier = Modifier
@@ -432,6 +433,67 @@ fun SyncStatusScreen() {
     }
 
     ErrorAlertDialog(message = error, onDismiss = { error = null })
+}
+
+/**
+ * One Platform address sync pass across every wallet
+ * (`PlatformWalletManager.syncPlatformAddressNow`), beside Sync Now, which
+ * starts the background loop and does nothing while it runs. The pass neither
+ * starts nor stops that loop; its results show in the rows above.
+ */
+@Composable
+private fun PlatformAddressPassRow(manager: org.dashfoundation.dashsdk.wallet.PlatformWalletManager?) {
+    val scope = rememberCoroutineScope()
+    var isRunning by remember(manager) { mutableStateOf(false) }
+    var result by remember(manager) { mutableStateOf<String?>(null) }
+    OutlinedButton(
+        onClick = {
+            val current = manager ?: return@OutlinedButton
+            isRunning = true
+            result = null
+            scope.launch {
+                result = try {
+                    val passId = current.syncPlatformAddressNow()
+                    platformAddressPassText(
+                        passId = passId,
+                        isSyncing = current.isPlatformAddressSyncing(),
+                        lastSync = current.lastPlatformAddressSyncUnixSeconds().takeIf { it > 0 }
+                            ?.let { formatRelative(Date(it * 1000)) },
+                    )
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    "The pass failed: ${e.message ?: e.javaClass.simpleName}"
+                } finally {
+                    isRunning = false
+                }
+            }
+        },
+        enabled = manager != null && !isRunning,
+        modifier = Modifier.fillMaxWidth().testTag("sync.platform.runOnePass"),
+    ) { Text(if (isRunning) "Running a Pass…" else "Run One Pass") }
+    result?.let {
+        Text(
+            it,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.testTag("sync.platform.runOnePass.result"),
+        )
+    }
+}
+
+/**
+ * What a pass answered: its id, or 0 when none ran because one was in flight
+ * ([isSyncing] then, unless it ended meanwhile). [lastSync] is when the last
+ * pass completed, null for never.
+ */
+internal fun platformAddressPassText(passId: Long, isSyncing: Boolean, lastSync: String?): String {
+    val last = lastSync?.let { " Last completed pass: $it." } ?: " No pass has completed yet."
+    return when {
+        passId != 0L -> "Pass $passId ended.$last"
+        isSyncing -> "No new pass: one is already running.$last"
+        else -> "No new pass: one was already running or the sync was being reset.$last"
+    }
 }
 
 /**

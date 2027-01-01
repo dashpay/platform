@@ -1,5 +1,6 @@
 package org.dashfoundation.example.navigation
 
+import org.dashfoundation.example.ui.credits.TopUpExternalIdentityScreen
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.navigation.NavHostController
@@ -291,6 +292,8 @@ fun AppNavHost(
                 navController,
             )
         }
+
+        composable<TopUpExternalIdentity> { TopUpExternalIdentityScreen(navController) }
 
         composable<TransferCredits> { entry ->
             TransferCreditsScreen(entry.toRoute<TransferCredits>().identityIdHex, navController)

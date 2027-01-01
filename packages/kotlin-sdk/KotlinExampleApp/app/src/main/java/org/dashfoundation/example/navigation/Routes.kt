@@ -175,6 +175,9 @@ import kotlinx.serialization.Serializable
 /** Top up an identity from a new Core asset lock (ID-05). */
 @Serializable data class TopUpIdentityFromCore(val identityIdHex: String)
 
+/** Top up an identity no wallet here manages, from Core or from Platform addresses. */
+@Serializable object TopUpExternalIdentity
+
 /** Transfer credits identity → identity (← `TransferCreditsView.swift`). */
 @Serializable data class TransferCredits(val identityIdHex: String)
 
