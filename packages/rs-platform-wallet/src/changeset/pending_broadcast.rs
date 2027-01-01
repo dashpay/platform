@@ -18,6 +18,14 @@ pub struct PendingBroadcast {
     pub stored_at_ms: u64,
 }
 
+impl PendingBroadcast {
+    /// [`Self::stored_at_ms`] as the time the store first had the transaction, in the unit of
+    /// [`CoreChangeSet::first_seen`](crate::changeset::CoreChangeSet::first_seen).
+    pub(crate) fn first_seen(&self) -> u64 {
+        self.stored_at_ms / 1000
+    }
+}
+
 /// The rows a backend holds for one wallet, as
 /// [`PlatformWalletPersistence::load_pending_broadcasts`](crate::changeset::PlatformWalletPersistence::load_pending_broadcasts)
 /// hands them back.

@@ -5,7 +5,8 @@
 //! the send. The load applies such a transaction to the wallet, which takes its coins again, and
 //! has it sent. One stored too long ago is given up instead, like a recorded send of that age
 //! ([`is_past_replay_limit`]): its coins are free, and the user may have paid in another way since.
-//! No row outlives the load: each is replaced by the record of its transaction, or deleted.
+//! No row outlives the load: each is replaced by the record of its transaction, or deleted. The
+//! record takes the time of the row, so the age of the payment goes on from there.
 //!
 //! The store is not asked whether it has a record of the transaction. The record would have taken
 //! the row with it, and a host keeps one record for all its wallets: the one it has can be that of
@@ -46,8 +47,8 @@ pub(super) struct StoredSends {
 pub(super) struct FoundRows {
     /// Every row, for the store to delete.
     pub(super) all: BTreeSet<Txid>,
-    /// Those applied to the wallet, for the store to record.
-    applied: BTreeSet<Txid>,
+    /// Those applied to the wallet, for the store to record, with the time of the row.
+    applied: BTreeMap<Txid, u64>,
 }
 
 /// What [`StoredSends::replay`] did.
@@ -96,7 +97,7 @@ impl StoredSends {
         let (too_old, to_send): (Vec<_>, Vec<_>) = stored
             .rows
             .into_iter()
-            .partition(|row| is_past_replay_limit(row.stored_at_ms / 1000, now));
+            .partition(|row| is_past_replay_limit(row.first_seen(), now));
         for row in &too_old {
             tracing::warn!(
                 wallet_id = %hex::encode(wallet_id),
@@ -114,9 +115,10 @@ impl StoredSends {
     /// Apply every transaction whose inputs are all still coins of the wallet, a parent before its
     /// child.
     ///
-    /// A payment spends only coins of the wallet, so one that misses an input is recorded already,
-    /// lost the coin to another transaction, or spends the change of a payment that was given up.
-    /// It is not applied: its other coins stay spendable.
+    /// A payment spends only coins the wallet had. One that misses an input is recorded already,
+    /// lost the coin to another transaction, spends the change of a payment that was given up, or
+    /// spends a coin whose own record had not reached the store when the process ended. The wallet
+    /// cannot tell these apart, so it does not apply the payment: its other coins stay spendable.
     pub(super) async fn replay(
         mut self,
         wallet: &mut Wallet,
@@ -131,7 +133,9 @@ impl StoredSends {
             .iter()
             .position(|row| holds_all_inputs(wallet_info, &row.transaction))
         {
-            let transaction = self.to_send.remove(next).transaction;
+            let row = self.to_send.remove(next);
+            let first_seen = row.first_seen();
+            let transaction = row.transaction;
             let result = wallet_info
                 .check_core_transaction(
                     &transaction,
@@ -142,14 +146,15 @@ impl StoredSends {
                 )
                 .await;
             replayed.locked_outpoints.extend(result.locked_outpoints);
-            replayed.rows.applied.insert(transaction.txid());
+            replayed.rows.applied.insert(transaction.txid(), first_seen);
             replayed.transactions.push(transaction);
         }
         for row in self.to_send {
             tracing::warn!(
                 txid = %row.transaction.txid(),
-                "load: a stored payment misses a coin, which is spent or came from a payment \
-                 that was given up; its row is deleted"
+                "load: a stored payment spends a coin the wallet does not have now, so its row is \
+                 deleted and not sent: the payment is recorded already, the coin went to another \
+                 transaction, or the store never got the coin"
             );
         }
         replayed
@@ -172,10 +177,11 @@ pub(super) fn replace_rows_with_records(
             continue;
         };
         for txid in all {
-            let record = applied
-                .contains(&txid)
-                .then(|| recorded_send_changeset(info, &txid))
-                .flatten();
+            let record = applied.get(&txid).and_then(|first_seen| {
+                let mut record = recorded_send_changeset(info, &txid)?;
+                record.first_seen.insert(txid, *first_seen);
+                Some(record)
+            });
             let mut core = record.unwrap_or_default();
             core.pending_broadcasts.insert(txid, None);
             let changeset = PlatformWalletChangeSet {

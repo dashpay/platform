@@ -3155,10 +3155,11 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
             return Data(bytes: dataPtr, count: Int(tx.tx_data_len))
         }()
 
-        // The FFI only carries a real `first_seen` once the tx is in a
-        // block (it surfaces the block timestamp); mempool / instant-send
-        // sightings arrive with 0 and delegate the observation stamp to
-        // this side. Stamp the wall clock for those so a fresh send
+        // The FFI carries a real `first_seen` once the tx is in a block
+        // (it surfaces the block timestamp), and for a payment a load
+        // records from its `PersistentPendingBroadcast` row. Other mempool /
+        // instant-send sightings arrive with 0 and delegate the observation
+        // stamp to this side. Stamp the wall clock for those so a fresh send
         // doesn't sit at the epoch until it's mined.
         let firstSeen: UInt64 =
             tx.first_seen != 0 ? tx.first_seen : UInt64(Date().timeIntervalSince1970)
@@ -3228,7 +3229,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
             record.label = String(cString: labelPtr)
         }
         // Once mined, `tx.first_seen` carries the block timestamp —
-        // adopt it. While still unconfirmed it stays 0; keep whatever
+        // adopt it. While still unconfirmed it is mostly 0; keep whatever
         // stamp the row already has rather than zeroing it, and stamp
         // rows that never got one (placeholder rows from `upsertUtxo`,
         // rows persisted before insert-time stamping existed).

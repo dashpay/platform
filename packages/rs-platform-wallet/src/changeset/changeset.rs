@@ -84,6 +84,12 @@ pub struct CoreChangeSet {
     #[cfg_attr(feature = "serde", serde(default))]
     pub records_lacking_inputs: BTreeSet<Txid>,
 
+    /// When the wallet first had a transaction of [`Self::records`] that it records only now, in
+    /// Unix seconds, `0` for no time: a load records a payment an earlier process stored. Without
+    /// an entry the host takes the time of the write for a transaction that is not in a block.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub first_seen: BTreeMap<Txid, u64>,
+
     /// UTXOs to remove — outpoints that records in this batch spent.
     pub spent_utxos: Vec<Utxo>,
 
@@ -621,6 +627,8 @@ impl Merge for CoreChangeSet {
 
         self.pending_broadcasts.extend(other.pending_broadcasts);
 
+        self.first_seen.extend(other.first_seen);
+
         self.account_balances.extend(other.account_balances);
     }
 
@@ -628,6 +636,7 @@ impl Merge for CoreChangeSet {
         self.records.is_empty()
             && self.account_records.is_empty()
             && self.records_lacking_inputs.is_empty()
+            && self.first_seen.is_empty()
             && self.sweeps.is_empty()
             && self.spent_utxos.is_empty()
             && self.new_utxos.is_empty()

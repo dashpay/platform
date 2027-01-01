@@ -211,6 +211,40 @@ final class PendingBroadcastPersistenceTests: XCTestCase {
         XCTAssertEqual(try loadRows(), [])
     }
 
+    /// A launch replaces the row of an unfinished payment with its record. The
+    /// age of the payment goes on from the row's time, not from the launch.
+    func testShouldRecordAStoredPaymentWithTheTimeRustGives() throws {
+        let (container, handler) = try makeHandler()
+        let txid = pending(0x11).txid
+        try round(handler, [.store(pending(0x11))])
+        let name = strdup("Standard { index: 0 }")
+        defer { free(name) }
+        var record = TransactionRecordFFI()
+        Swift.withUnsafeMutableBytes(of: &record.txid) { _ = txid.copyBytes(to: $0) }
+        record.first_seen = 1_700_000_000
+
+        handler.beginChangeset(walletId: walletId)
+        withUnsafeMutablePointer(to: &record) { recordPointer in
+            var account = AccountChangeSetFFI()
+            account.account_type_name = name
+            account.transactions = recordPointer
+            account.transactions_count = 1
+            withUnsafeMutablePointer(to: &account) { accountPointer in
+                var changes = WalletChangeSetFFI()
+                changes.accounts = accountPointer
+                changes.accounts_count = 1
+                XCTAssertTrue(handler.persistWalletChangeset(walletId: walletId, changeset: &changes))
+            }
+        }
+        try handler.persistWalletChangesetPendingBroadcasts(walletId: walletId, changes: [.delete(txid: txid)])
+        XCTAssertTrue(handler.endChangeset(walletId: walletId, success: true))
+
+        XCTAssertEqual(try loaded(handler), [])
+        let records = try ModelContext(container).fetch(FetchDescriptor<PersistentTransaction>())
+        XCTAssertEqual(records.map(\.txid), [txid])
+        XCTAssertEqual(records.map(\.firstSeen), [1_700_000_000])
+    }
+
     /// Rust deletes a row by its txid. One it cannot name would stay for
     /// good, so the load fails like one of an unreadable store.
     func testShouldFailTheLoadOnAStoredTxidOfAnotherLength() throws {

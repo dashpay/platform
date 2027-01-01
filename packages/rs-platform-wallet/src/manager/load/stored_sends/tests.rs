@@ -105,9 +105,10 @@ async fn should_send_the_older_of_two_payments_with_one_coin() {
     process.end().await;
 }
 
-/// One of its coins went to another transaction while the app did not run. The other is free.
+/// The record of an incoming coin had not reached the store when the process ended. The other coin
+/// is free.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn should_drop_a_payment_that_lost_a_coin() {
+async fn should_drop_a_payment_that_spends_a_coin_the_store_never_got() {
     let phone = Phone::with_coins(&[COIN]).await;
     let coins = phone.coins();
     let lost = payment(&phone, &[coins[0], outside(9)], 8_000_000);
@@ -120,6 +121,30 @@ async fn should_drop_a_payment_that_lost_a_coin() {
     assert!(process.rows().is_empty());
     assert_eq!(process.manager.pending_resends_manager.waiting(), 0);
     assert!(process.network.handed().is_empty());
+    process.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_drop_a_payment_whose_coin_a_recorded_one_has() {
+    let phone = Phone::with_coins(&[COIN, COIN]).await;
+    let first = phone.launch([Answer::Unanswered]).await;
+    let winner = first.sign(PAYMENT).await.unwrap();
+    first.send(&winner).await.unwrap_err();
+    eventually("the record is stored", async || first.rows().is_empty()).await;
+    first.end().await;
+    let lost = payment(&phone, &phone.coins(), 18_000_000);
+    phone.left_unfinished(&[(&lost, now_ms())]);
+
+    let process = phone.launch([]).await;
+
+    let taken = winner.transaction().input[0].previous_output;
+    let coins = process.coins().await;
+    for coin in phone.coins() {
+        assert_eq!(coins.contains(&coin), coin != taken);
+    }
+    assert!(!process.has_recorded(&lost.txid()).await);
+    assert!(process.rows().is_empty());
+    handed(&process, &[winner.transaction().txid()]).await;
     process.end().await;
 }
 
@@ -156,6 +181,16 @@ async fn should_send_a_payment_that_is_not_known_to_be_too_old() {
         let process = phone.launch([]).await;
 
         assert!(process.has_recorded(&stored.txid()).await, "{case}");
+        let changes = process.core_changes();
+        let replaced = changes
+            .iter()
+            .find(|core| core.pending_broadcasts.get(&stored.txid()) == Some(&None))
+            .unwrap();
+        assert_eq!(
+            replaced.first_seen,
+            BTreeMap::from([(stored.txid(), stored_at_ms / 1000)]),
+            "{case}: the record is as old as the row"
+        );
         handed(&process, &[stored.txid()]).await;
         process.end().await;
     }
