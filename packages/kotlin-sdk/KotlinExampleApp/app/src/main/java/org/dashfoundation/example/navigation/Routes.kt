@@ -46,6 +46,9 @@ import kotlinx.serialization.Serializable
 /** One core address and its gated private-key reveal (← `CoreAddressDetailView`, `StorageRecordDetailViews.swift`). */
 @Serializable data class CoreAddressDetail(val walletIdHex: String, val address: String)
 
+/** Sign a message with the key of an address of this wallet; [address] prefills the form. */
+@Serializable data class SignMessage(val walletIdHex: String, val address: String)
+
 /**
  * Send form (← `SendTransactionView.swift` + `SendViewModel.swift`). From a
  * contact's page, [contactIdHex] is the contact of this wallet's identity
@@ -105,6 +108,15 @@ import kotlinx.serialization.Serializable
 
 /** Re-scan a wallet's identity tree (← `SearchWalletsForIdentitiesView.swift`). */
 @Serializable object SearchWalletsForIdentities
+
+/** The masternodes the loaded wallets own (← the Masternodes segment of `IdentitiesContentView.swift`). */
+@Serializable object WalletMasternodes
+
+/**
+ * One masternode of one loaded wallet (← `MasternodeDetailView.swift`).
+ * [proTxHashHex] is the proTxHash in wire order, as the SDK's records carry it.
+ */
+@Serializable data class WalletMasternodeDetail(val walletIdHex: String, val proTxHashHex: String)
 
 /** The masternodes followed without owning them (← `TrackedMasternodesView.swift`, dashpay/platform#7743). */
 @Serializable object TrackedMasternodes
@@ -572,6 +584,9 @@ import kotlinx.serialization.Serializable
  */
 @Serializable object EmergencySwitchesList
 
+/** An evonode's vote on an emergency switch, and who flipped it. Reached from [EmergencySwitchesList]. */
+@Serializable object EmergencySwitchVote
+
 /**
  * Multiple choice proposal listings: a local identity's and the newest
  * (← `MultipleChoiceProposalsView.swift`). Reached from the Platform Queries list, beside
@@ -634,6 +649,9 @@ import kotlinx.serialization.Serializable
 
 /** Review, sign and submit a state transition an app built (ID-44). */
 @Serializable object AppTransition
+
+/** Sign a Core payment now and broadcast or release it later: a developer screen, reached from Settings. */
+@Serializable object SignedCorePayment
 
 /** Live wallet-manager memory state (← `WalletMemoryExplorerView.swift`). */
 @Serializable object WalletMemoryExplorer

@@ -187,10 +187,12 @@ pub struct Attempt {
 }
 
 impl Attempt {
-    /// The signed transition, or `None` when the stored bytes do not decode.
+    /// The signed transition to read, or `None` when the stored bytes do not decode. What a node
+    /// is handed is [`Self::raw`], and what it knows it by is [`Self::hash`].
     pub(crate) fn transition(&self) -> Option<StateTransition> {
         let version = PlatformVersion::get(self.protocol_version).ok()?;
-        decode_submission(&self.raw(), version).ok()
+        let transition = decode_submission(&self.raw(), version).ok()?;
+        Some(transition.into_transition())
     }
 
     /// The transition as it was handed to a node.

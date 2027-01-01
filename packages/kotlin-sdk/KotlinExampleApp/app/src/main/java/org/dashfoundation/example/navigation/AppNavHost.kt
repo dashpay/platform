@@ -72,6 +72,8 @@ import org.dashfoundation.example.ui.identity.UpdateKeyLimitsScreen
 import org.dashfoundation.example.ui.identity.LoadIdentityScreen
 import org.dashfoundation.example.ui.masternodes.TrackedMasternodeDetailScreen
 import org.dashfoundation.example.ui.masternodes.TrackedMasternodesScreen
+import org.dashfoundation.example.ui.masternodes.WalletMasternodeDetailScreen
+import org.dashfoundation.example.ui.masternodes.WalletMasternodesScreen
 import org.dashfoundation.example.ui.identity.RegisterNameScreen
 import org.dashfoundation.example.ui.identity.RegistrationProgressScreen
 import org.dashfoundation.example.ui.identity.SearchWalletsForIdentitiesScreen
@@ -115,6 +117,7 @@ import org.dashfoundation.example.ui.storage.StorageModelListScreen
 import org.dashfoundation.example.ui.storage.StorageRecordDetailScreen
 import org.dashfoundation.example.ui.scanner.QrScannerScreen
 import org.dashfoundation.example.ui.sync.SyncStatusScreen
+import org.dashfoundation.example.ui.voting.EmergencySwitchVoteScreen
 import org.dashfoundation.example.ui.voting.EmergencySwitchesScreen
 import org.dashfoundation.example.ui.wallet.AccountDetailScreen
 import org.dashfoundation.example.ui.wallet.CoreAddressDetailScreen
@@ -123,6 +126,8 @@ import org.dashfoundation.example.ui.wallet.PendingOperationsScreen
 import org.dashfoundation.example.ui.wallet.SeedBackupScreen
 import org.dashfoundation.example.ui.wallet.PaidContact
 import org.dashfoundation.example.ui.wallet.SendTransactionScreen
+import org.dashfoundation.example.ui.wallet.SignMessageScreen
+import org.dashfoundation.example.ui.wallet.SignedCorePaymentScreen
 import org.dashfoundation.example.ui.wallet.TransactionDetailScreen
 import org.dashfoundation.example.ui.wallet.TransactionListScreen
 import org.dashfoundation.example.ui.wallet.WalletDetailScreen
@@ -170,6 +175,11 @@ fun AppNavHost(
             CoreAddressDetailScreen(route.walletIdHex, route.address, navController)
         }
 
+        composable<SignMessage> { entry ->
+            val route = entry.toRoute<SignMessage>()
+            SignMessageScreen(route.walletIdHex, route.address, navController)
+        }
+
         composable<SendTransaction> { entry ->
             val route = entry.toRoute<SendTransaction>()
             SendTransactionScreen(route.walletIdHex, navController, PaidContact.of(route))
@@ -207,6 +217,13 @@ fun AppNavHost(
         composable<LoadIdentity> { LoadIdentityScreen(navController) }
 
         composable<SearchWalletsForIdentities> { SearchWalletsForIdentitiesScreen(navController) }
+
+        composable<WalletMasternodes> { WalletMasternodesScreen(navController) }
+
+        composable<WalletMasternodeDetail> { entry ->
+            val route = entry.toRoute<WalletMasternodeDetail>()
+            WalletMasternodeDetailScreen(route.walletIdHex, route.proTxHashHex, navController)
+        }
 
         composable<TrackedMasternodes> { TrackedMasternodesScreen(navController) }
 
@@ -608,6 +625,8 @@ fun AppNavHost(
 
         composable<EmergencySwitchesList> { EmergencySwitchesScreen(navController) }
 
+        composable<EmergencySwitchVote> { EmergencySwitchVoteScreen(navController) }
+
         composable<MultipleChoiceProposalsList> { MultipleChoiceProposalsScreen(navController) }
 
         composable<CreateMultipleChoiceProposal> {
@@ -645,6 +664,8 @@ fun AppNavHost(
         composable<Diagnostics> { DiagnosticsScreen(navController) }
 
         composable<AppTransition> { AppTransitionScreen(navController) }
+
+        composable<SignedCorePayment> { SignedCorePaymentScreen(navController) }
 
         composable<WalletMemoryExplorer> { WalletMemoryExplorerScreen(navController) }
 

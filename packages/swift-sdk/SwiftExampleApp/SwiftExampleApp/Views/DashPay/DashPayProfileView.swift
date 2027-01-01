@@ -95,6 +95,17 @@ struct DashPayProfileView: View {
                     Text("Tips are paid from this identity's own shielded account, to the shielded address a username's DashPay profile publishes.")
                 }
 
+                Section {
+                    NavigationLink {
+                        PrivateKeyExchangesView(identity: identity)
+                    } label: {
+                        Label("Private key exchanges", systemImage: "key.horizontal")
+                    }
+                    .accessibilityIdentifier("dashpay.profile.keyExchanges")
+                } footer: {
+                    Text("For private documents between two identities. Not a contact request.")
+                }
+
                 Section("Add me (DIP-15 QR)") {
                     if let qrImage, let shownCode {
                         VStack(spacing: 8) {

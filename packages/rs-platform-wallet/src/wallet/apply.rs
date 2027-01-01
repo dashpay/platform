@@ -302,7 +302,7 @@ impl PlatformWalletInfo {
                 {
                     continue;
                 }
-                self.tracked_asset_locks.remove(&out_point);
+                self.untrack_lock(&out_point);
             }
         }
 

@@ -429,7 +429,11 @@ struct IdentitiesContentView: View {
             topUps: walletManager.identityTopUpCoordinator,
             walletLabel: walletLabel,
             identityLabel: identityLabel,
-            onContinue: continueUnfinished
+            onContinue: continueUnfinished,
+            onGiveUp: { row in
+                try await walletManager.unfinishedAssetLocks.giveUp(
+                    row, from: walletManager.walletsInFixedOrder)
+            }
         )
     }
 

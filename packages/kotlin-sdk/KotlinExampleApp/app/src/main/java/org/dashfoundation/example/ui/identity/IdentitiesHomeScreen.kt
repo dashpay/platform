@@ -13,6 +13,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.DropdownMenu
@@ -49,6 +50,7 @@ import org.dashfoundation.example.navigation.SearchWalletsForIdentities
 import org.dashfoundation.example.navigation.StateTransitions
 import org.dashfoundation.example.navigation.TopUpExternalIdentity
 import org.dashfoundation.example.navigation.TrackedMasternodes
+import org.dashfoundation.example.navigation.WalletMasternodes
 import org.dashfoundation.example.ui.components.BackArrowUnlessTab
 import org.dashfoundation.example.ui.components.EntityRow
 import org.dashfoundation.example.ui.components.ErrorAlertDialog
@@ -273,6 +275,17 @@ fun IdentitiesHomeScreen(navController: NavHostController) {
                         )
                     }
                 }
+            }
+
+            // The way in to the masternodes the loaded wallets own. iOS lists them in a
+            // segment of this tab (`masternodesSection` in IdentitiesContentView.swift).
+            item {
+                EntityRow(
+                    icon = Icons.Filled.Dns,
+                    title = "Masternodes",
+                    onClick = { navController.navigate(WalletMasternodes) },
+                    modifier = Modifier.testTag("identities.masternodes"),
+                )
             }
 
             // The way in to the masternodes followed without owning them. Always

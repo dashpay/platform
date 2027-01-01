@@ -163,6 +163,10 @@ class ManagedPlatformWallet internal constructor(
      * handle through broadcast. Rust atomically selects and reserves inputs
      * before signing; Kotlin only marshals outputs and owns the handle lifetime.
      *
+     * Cancellation: a payment that was broadcast after its caller was cancelled
+     * still returns its txid ([opReturningCompletedResult]). Handle the result
+     * before the next suspension point.
+     *
      * @param network the wallet network — output/change addresses are
      *   validated against it Rust-side (Swift's `SendViewModel` likewise hands
      *   the app network to the builder). The atomic finalizer re-checks it
@@ -177,7 +181,7 @@ class ManagedPlatformWallet internal constructor(
         coreSignerHandle: Long,
         accountType: AccountType = AccountType.ALL_SPENDABLE,
         accountIndex: Int = 0,
-    ): String = gate.op {
+    ): String = gate.opReturningCompletedResult {
         require(accountIndex >= 0) { "accountIndex must be non-negative, got $accountIndex" }
         require(recipients.isNotEmpty()) { "recipients must not be empty" }
         require(recipients.all { it.second > 0 }) {
@@ -599,11 +603,15 @@ class ManagedPlatformWallet internal constructor(
      * overload: with the bare token, the source object must stay strongly
      * reachable until this call returns, or its GC backstop can release the
      * reservation mid-broadcast.
+     *
+     * Cancellation: as for [sendToAddresses].
      */
-    suspend fun broadcastSigned(token: Long): String = withContext(Dispatchers.IO) {
-        mapNativeErrors {
-            coreWallet().use { core -> core.broadcastSignedPayment(token) }
-        }
+    suspend fun broadcastSigned(token: Long): String = gate.opReturningCompletedResult {
+        broadcastReserved(token)
+    }
+
+    private fun broadcastReserved(token: Long): String = mapNativeErrors {
+        coreWallet().use { core -> core.broadcastSignedPayment(token) }
     }
 
     /**
@@ -615,14 +623,16 @@ class ManagedPlatformWallet internal constructor(
      * `Long` and drops the object races GC and can find the reservation gone.
      * This overload keeps the object reachable for the whole native call and
      * disarms the backstop once the token is consumed.
+     *
+     * Cancellation: as for [sendToAddresses].
      */
-    suspend fun broadcastSigned(payment: SignedCoreTransaction): String {
+    suspend fun broadcastSigned(payment: SignedCoreTransaction): String = gate.opReturningCompletedResult {
         try {
-            val txid = broadcastSigned(payment.reservationToken)
+            val txid = broadcastReserved(payment.reservationToken)
             // Token consumed: close() disarms the GC backstop (the underlying
             // native release is an idempotent no-op on a consumed token).
             payment.close()
-            return txid
+            txid
         } finally {
             // The object must stay reachable across the suspend/native call —
             // without this, GC could run the backstop mid-broadcast and release
@@ -805,6 +815,10 @@ class ManagedPlatformWallet internal constructor(
      * Returns the resulting per-address updated balances (the funding
      * changeset). Exactly one [recipients] entry must have `credits = null`.
      *
+     * Cancellation: a funding that completed after its caller was cancelled
+     * still returns its balances ([opReturningCompletedResult]). Handle the
+     * result before the next suspension point.
+     *
      * @param signerHandle the platform-address per-input `SignerHandle`
      *   (`PlatformWalletManager.signerHandle`).
      * @param coreSignerHandle the manager's `MnemonicResolverHandle`
@@ -825,7 +839,7 @@ class ManagedPlatformWallet internal constructor(
         signerHandle: Long,
         coreSignerHandle: Long,
         maxFeeDuffs: Long? = null,
-    ): List<UpdatedBalance> = gate.op {
+    ): List<UpdatedBalance> = gate.opReturningCompletedResult {
         require(amountDuffs > 0) { "amountDuffs must be positive, got $amountDuffs" }
         require(fundingAccountIndex >= 0) {
             "fundingAccountIndex must be non-negative, got $fundingAccountIndex"
@@ -861,6 +875,10 @@ class ManagedPlatformWallet internal constructor(
      * funding: a payment to someone else tracked before recipients were
      * recorded, or rebuilt from the chain, records none either.
      *
+     * Cancellation: a funding that completed after its caller was cancelled
+     * still returns its balances ([opReturningCompletedResult]). Handle the
+     * result before the next suspension point.
+     *
      * @param outPointTxid 32-byte raw txid (little-endian wire order).
      */
     suspend fun resumeFundFromAssetLock(
@@ -870,7 +888,7 @@ class ManagedPlatformWallet internal constructor(
         recipients: List<FundRecipient>,
         signerHandle: Long,
         coreSignerHandle: Long,
-    ): List<UpdatedBalance> = gate.op {
+    ): List<UpdatedBalance> = gate.opReturningCompletedResult {
         require(outPointTxid.size == 32) {
             "outPointTxid must be exactly 32 bytes, got ${outPointTxid.size}"
         }
@@ -931,6 +949,10 @@ class ManagedPlatformWallet internal constructor(
      * keeps the older rule: resume it to the list the host saved for it,
      * through [resumeFundFromAssetLockExternal].
      *
+     * Cancellation: a funding that completed after its caller was cancelled
+     * still returns its balances ([opReturningCompletedResult]). Handle the
+     * result before the next suspension point.
+     *
      * @param amountDuffs amount to lock, in Core duffs.
      * @param fundingAccountIndex standard-family source index — see
      *   [fundFromAssetLock].
@@ -967,7 +989,7 @@ class ManagedPlatformWallet internal constructor(
         coreSignerHandle: Long,
         maxFeeDuffs: Long? = null,
         onAssetLockBuilt: (AssetLockBuiltOutPoint) -> Unit,
-    ): List<UpdatedBalance> = gate.op {
+    ): List<UpdatedBalance> = gate.opReturningCompletedResult {
         require(amountDuffs > 0) { "amountDuffs must be positive, got $amountDuffs" }
         require(fundingAccountIndex >= 0) {
             "fundingAccountIndex must be non-negative, got $fundingAccountIndex"
@@ -1014,6 +1036,10 @@ class ManagedPlatformWallet internal constructor(
      * the wallet cannot tell apart. Resume the latter with exactly the list
      * saved for it before the original call.
      *
+     * Cancellation: a funding that completed after its caller was cancelled
+     * still returns its balances ([opReturningCompletedResult]). Handle the
+     * result before the next suspension point.
+     *
      * @param outPointTxid 32-byte raw txid (little-endian wire order).
      * @param outPointVout funding output index.
      * @param recipients the recorded or saved list; `platform-wallet`
@@ -1029,7 +1055,7 @@ class ManagedPlatformWallet internal constructor(
         recipients: List<FundRecipient>,
         signerHandle: Long,
         coreSignerHandle: Long,
-    ): List<UpdatedBalance> = gate.op {
+    ): List<UpdatedBalance> = gate.opReturningCompletedResult {
         require(outPointTxid.size == 32) {
             "outPointTxid must be exactly 32 bytes, got ${outPointTxid.size}"
         }

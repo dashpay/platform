@@ -23,7 +23,12 @@ struct LiveEventsView: View {
     /// Every stored Platform address, of all wallets: the active wallet can change.
     @Query(sort: \PersistentPlatformAddress.addressIndex)
     private var storedClassical: [PersistentPlatformAddress]
-    @Query private var storedPostQuantum: [PersistentPlatformP2pqkhAddress]
+    @Query(sort: [
+        SortDescriptor(\PersistentPlatformP2pqkhAddress.accountIndex),
+        SortDescriptor(\PersistentPlatformP2pqkhAddress.keyType),
+        SortDescriptor(\PersistentPlatformP2pqkhAddress.addressIndex),
+    ])
+    private var storedPostQuantum: [PersistentPlatformP2pqkhAddress]
 
     @StateObject private var model = LiveEventsViewModel()
     @State private var filterKind: FilterKind = .contract
@@ -43,7 +48,7 @@ struct LiveEventsView: View {
         .navigationTitle("Live Events")
         .navigationBarTitleDisplayMode(.inline)
         // Read again when a stored one is added or removed; a balance write changes nothing here.
-        .task(id: postQuantumRequest) { await readPostQuantumAddresses() }
+        .task(id: postQuantumRequest) { readPostQuantumAddresses() }
         // A subscription runs on the SDK it was opened on: stop it when the app replaces that
         // SDK (another network) or leaves the screen.
         .onChange(of: appState.sdkGeneration) { _, _ in model.stop() }
@@ -91,7 +96,7 @@ struct LiveEventsView: View {
             Text("Filter")
         } footer: {
             Text(filterKind == .walletAddresses
-                 ? "Names every listed address to the nodes streamed from, so they learn the addresses belong together. A saved height counts for this very list of addresses only."
+                 ? "Names every address counted here to the nodes streamed from, so they learn the addresses belong together. The post-quantum ones include any the wallet keeps only to notice when they are paid, which its own list leaves out. A saved height counts for this very list of addresses only."
                  : "Every document transition on the contract, or on one document type of it.")
         }
     }
@@ -252,17 +257,23 @@ struct LiveEventsView: View {
         let networkRaw: UInt32
         let walletId: Data?
         let stored: Set<Data>
+        /// Why the stored rows could not be read, `nil` when they were.
+        let fetchError: String?
+    }
+
+    /// The active wallet's stored rows.
+    private var storedOfActiveWallet: [PersistentPlatformP2pqkhAddress] {
+        let walletId = walletManager.firstWallet?.walletId
+        let networkRaw = appState.currentNetwork.rawValue
+        return storedPostQuantum.filter { $0.walletId == walletId && $0.networkRaw == networkRaw }
     }
 
     private var postQuantumRequest: PostQuantumRequest {
-        let walletId = walletManager.firstWallet?.walletId
-        let networkRaw = appState.currentNetwork.rawValue
-        return PostQuantumRequest(
-            networkRaw: networkRaw,
-            walletId: walletId,
-            stored: Set(storedPostQuantum
-                .filter { $0.walletId == walletId && $0.networkRaw == networkRaw }
-                .map(\.addressHash)))
+        PostQuantumRequest(
+            networkRaw: appState.currentNetwork.rawValue,
+            walletId: walletManager.firstWallet?.walletId,
+            stored: Set(storedOfActiveWallet.map(\.addressHash)),
+            fetchError: _storedPostQuantum.fetchError?.localizedDescription)
     }
 
     /// The active wallet's list. One read for another wallet or network, or before an address was
@@ -307,14 +318,13 @@ struct LiveEventsView: View {
         return postQuantum.notes(watched: watchedAddresses, earlierListSize: earlierListSize)
     }
 
-    private func readPostQuantumAddresses() async {
-        let request = postQuantumRequest
+    private func readPostQuantumAddresses() {
         guard let wallet = walletManager.firstWallet else { return }
-        let list = await PostQuantumAddressList.readUntilComplete(stored: request.stored) {
-            try wallet.platformAddressWallet().p2pqkhAddresses().map {
-                (hash: $0.address.hash, bech32m: $0.address.bech32m, isUsed: $0.isUsed)
-            }
+        let list = PostQuantumAddressList.toWatch(
+            stored: storedOfActiveWallet, fetchError: _storedPostQuantum.fetchError
+        ) { hashes in
+            try wallet.platformAddressWallet().p2pqkhAddressForms(hashes: hashes).map(\.bech32m)
         }
-        if let list, !Task.isCancelled { postQuantumRead = (request, list) }
+        postQuantumRead = (postQuantumRequest, list)
     }
 }

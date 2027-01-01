@@ -393,6 +393,24 @@ describe('ConfigFileJsonRepository', () => {
       });
     });
 
+    ['5.1.1', '5.2.0-dev.10'].forEach((version) => {
+      it(`should stop a node configured by ${version} from keeping refused transactions cached`, () => {
+        const data = JSON.parse(seedConfigFile());
+        data.configFormatVersion = version;
+        fs.writeFileSync(configFilePath, JSON.stringify(data));
+
+        const render = renderServiceTemplatesFactory(renderTemplateFactory());
+        let rendered;
+        // No stored option holds the setting, so only a migration entry newer than
+        // the config makes dashmate write the service configs again.
+        createMigratingRepository().readAndMigrate({}, ([config]) => {
+          rendered = render(config)['platform/drive/tenderdash/config.toml'];
+        });
+
+        expect(rendered?.split('\n')).to.include('keep-invalid-txs-in-cache = false');
+      });
+    });
+
     it('should render a migrated config without seeds on a forced hard reset', () => {
       const data = JSON.parse(seedConfigFile());
       data.configFormatVersion = '5.1.0-rc.2';

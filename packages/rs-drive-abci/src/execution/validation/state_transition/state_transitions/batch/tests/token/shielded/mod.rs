@@ -9,6 +9,7 @@ mod gas_sponsored_bundle;
 mod minimum_pool_notes;
 mod nullifier_batch_guard;
 mod pool_nullifier_admission;
+mod pool_read_admission;
 mod split_batch;
 mod token_pool_paid_fee_binding;
 

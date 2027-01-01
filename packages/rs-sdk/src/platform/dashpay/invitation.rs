@@ -5357,8 +5357,9 @@ mod tests {
                         witness: None,
                     };
                     let decoded = decode_submission(&raw, sdk.version()).expect("decode");
-                    assert_eq!(&decoded, transition);
-                    assert_eq!(bytes(&decoded), stored);
+                    let decoded = decoded.signed_inside().expect("its bytes are what is sent");
+                    assert_eq!(decoded, transition);
+                    assert_eq!(bytes(decoded), stored);
                     assert_eq!(
                         decoded.transaction_id().expect("id"),
                         transition.transaction_id().expect("id")
