@@ -282,13 +282,16 @@ fn should_read_complete_epoch_rows_across_pool_keys() {
                 .grove_apply_batch(batch, false, None, &version.drive)
                 .unwrap();
         }
-        for (start, ascending) in [(last - 1, true), (last, false)] {
+        for (start, ascending, expected) in [
+            (last - 1, true, [last - 1, last]),
+            (last, false, [last, last - 1]),
+        ] {
             let infos = drive
                 .get_epochs_infos(start, 2, ascending, None, version)
                 .unwrap();
             assert_eq!(
                 infos.iter().map(|info| info.index()).collect::<Vec<_>>(),
-                [last - 1, last]
+                expected
             );
             let versions = drive
                 .get_epochs_protocol_versions(start, Some(2), ascending, None, version)

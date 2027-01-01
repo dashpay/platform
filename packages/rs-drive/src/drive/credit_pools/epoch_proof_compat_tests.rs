@@ -129,8 +129,9 @@ fn indices(infos: &[ExtendedEpochInfo]) -> Vec<EpochIndex> {
     infos.iter().map(|info| info.index()).collect()
 }
 
-/// What `prover` proves, verified by every version in `verifiers` against the root of `drive`.
-/// They all have to return the same epochs.
+/// What `prover` proves, verified by every version in `verifiers` against the root of `drive`,
+/// in the order the request asks for. They all have to return the same epochs: the versions
+/// before 16 list them oldest first in both directions.
 fn proved_epochs<'a>(
     drive: &Drive,
     (start, count, ascending): (EpochIndex, u16, bool),
@@ -147,10 +148,13 @@ fn proved_epochs<'a>(
             "from {start}, count {count}, ascending {ascending}, proved at {}, verified at {}",
             prover.protocol_version, verifier.protocol_version
         );
-        let (verified_root, infos) =
+        let (verified_root, mut infos) =
             Drive::verify_epoch_infos(&proof, 0, Some(start), count, ascending, verifier)
                 .unwrap_or_else(|error| panic!("{context}: {error}"));
         assert_eq!(verified_root, root, "{context}");
+        if !ascending && verifier.protocol_version < 16 {
+            infos.reverse();
+        }
         assert_eq!(
             answer.get_or_insert_with(|| infos.clone()),
             &infos,
@@ -274,7 +278,10 @@ fn should_prove_one_epoch_less_for_a_page_across_a_pool_key() {
         let drive = setup_drive_with_initial_state_structure(Some(latest));
         create_epoch_trees(&drive, [lower, upper]);
         start_epochs(&drive, [lower, upper]);
-        for (start, ascending) in [(lower, true), (upper, false)] {
+        for (start, ascending, read) in [
+            (lower, true, [lower, upper]),
+            (upper, false, [upper, lower]),
+        ] {
             for prover in [previous(), latest] {
                 assert_eq!(
                     indices(&proved_epochs(
@@ -292,7 +299,7 @@ fn should_prove_one_epoch_less_for_a_page_across_a_pool_key() {
                         .get_epochs_infos(start, 2, ascending, None, latest)
                         .unwrap()
                 ),
-                [lower, upper]
+                read
             );
         }
     }

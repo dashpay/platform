@@ -72,10 +72,10 @@ export interface EpochsInfoArgs {
   /** How many epochs. Omitted: the SDK's default page, 100 epochs on both platforms. */
   count?: number;
   /**
-   * Whether to read up from `startEpoch`, or down from it. Reading down,
-   * {@link getFinalizedEpochInfos} lists the newest first, while
-   * {@link getEpochsInfo} still lists the epochs in rising order. Required:
-   * the Swift SDK takes no default.
+   * Whether to read up from `startEpoch`, oldest first, or down from it,
+   * newest first. On a network below protocol version 16,
+   * {@link getEpochsInfo} lists what it reads down in rising order too.
+   * Required: the Swift SDK takes no default.
    */
   ascending: boolean;
 }
