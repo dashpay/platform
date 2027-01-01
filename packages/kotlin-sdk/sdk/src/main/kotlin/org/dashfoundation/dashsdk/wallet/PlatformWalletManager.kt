@@ -2801,6 +2801,9 @@ class PlatformWalletManager(
      * Blocks for the ~30s Halo 2 proof; the shielded note itself arrives on the
      * next shielded sync pass, so nothing is returned.
      *
+     * Cancellation: a shield that completed after its caller was cancelled
+     * still returns normally ([opReturningCompletedResult]): do not run it again.
+     *
      * @param walletId the 32-byte wallet id.
      * @param recipientRaw43 the 43-byte raw Orchard payment address
      *   (11-byte diversifier + 32-byte pk_d).
@@ -2811,7 +2814,7 @@ class PlatformWalletManager(
         walletId: ByteArray,
         recipientRaw43: ByteArray,
         coinJoinAccountIndex: Int = 0,
-    ): Unit = teardownGate.op {
+    ): Unit = teardownGate.opReturningCompletedResult {
         requireShieldedLibrary("the shielded pool cannot be funded from an asset lock")
         require(coinJoinAccountIndex >= 0) {
             "coinJoinAccountIndex must be non-negative, got $coinJoinAccountIndex"
@@ -2838,6 +2841,9 @@ class PlatformWalletManager(
      * Blocks for the ~30s Halo 2 proof; the note arrives on the next
      * shielded sync pass.
      *
+     * Cancellation: a shield that completed after its caller was cancelled
+     * still returns normally ([opReturningCompletedResult]): do not run it again.
+     *
      * @param walletId the 32-byte wallet id.
      * @param amount credits to shield (1 DASH = 1e11).
      */
@@ -2846,7 +2852,7 @@ class PlatformWalletManager(
         amount: Long,
         shieldedAccount: Int = 0,
         paymentAccount: Int = 0,
-    ): Unit = teardownGate.op {
+    ): Unit = teardownGate.opReturningCompletedResult {
         requireShieldedLibrary("a shield cannot be made")
         require(amount > 0) { "amount must be positive, got $amount" }
         require(shieldedAccount >= 0) {
