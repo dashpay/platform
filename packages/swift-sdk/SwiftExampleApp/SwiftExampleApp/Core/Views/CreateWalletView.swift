@@ -15,6 +15,9 @@ struct CreateWalletView: View {
     @State private var importBirthHeight: String = ""
     @State private var walletPin: String = ""
     @State private var confirmPin: String = ""
+    /// The optional BIP-39 passphrase, as typed.
+    @State private var passphrase: String = ""
+    @State private var confirmPassphrase: String = ""
     @State private var isCreating: Bool = false
     @State private var error: Error? = nil
     @FocusState private var focusedField: Field?
@@ -165,6 +168,8 @@ struct CreateWalletView: View {
                 Text("Options")
             }
 
+            passphraseSection
+
             if !showImportOption {
                 Section {
                     Picker("Word Count", selection: $selectedWordCount) {
@@ -241,6 +246,7 @@ struct CreateWalletView: View {
         .navigationDestination(isPresented: $showBackupScreen) {
             SeedBackupView(
                 mnemonic: generatedMnemonic,
+                hasPassphrase: !passphrase.isEmpty,
                 onConfirm: {
                     createWallet(using: generatedMnemonic)
                 }
@@ -248,10 +254,35 @@ struct CreateWalletView: View {
         }
     }
 
+    /// Import asks for it too: the phrase alone restores another wallet.
+    private var passphraseSection: some View {
+        Section {
+            SecureField("Passphrase (optional)", text: $passphrase)
+                .secretTextEntry()
+                .accessibilityIdentifier("createWallet.passphraseField")
+            if !passphrase.isEmpty || !confirmPassphrase.isEmpty {
+                SecureField("Repeat passphrase", text: $confirmPassphrase)
+                    .secretTextEntry()
+                    .accessibilityIdentifier("createWallet.confirmPassphraseField")
+                if passphrase != confirmPassphrase {
+                    Text("The passphrases do not match.")
+                        .font(.caption)
+                        .foregroundColor(.red)
+                        .accessibilityIdentifier("createWallet.passphraseMismatch")
+                }
+            }
+        } header: {
+            Text("BIP-39 Passphrase")
+        } footer: {
+            Text("Leave empty for a wallet without one. The same recovery phrase with another passphrase is another wallet. Restoring needs both, exactly as typed here, and a wrong passphrase gives an empty wallet, not an error.")
+        }
+    }
+
     private var canCreateWallet: Bool {
         !walletLabel.isEmpty &&
         !walletPin.isEmpty &&
         walletPin == confirmPin &&
+        passphrase == confirmPassphrase &&
         !isCreating &&
         hasNetworkSelected
     }
@@ -316,6 +347,7 @@ struct CreateWalletView: View {
                 print("=== STARTING WALLET CREATION ===")
 
                 let mnemonicPhrase = (showImportOption ? importMnemonic : mnemonic)
+                let seed = StoredWalletSeed(mnemonic: mnemonicPhrase, passphrase: passphrase)
                 print("PIN length: \(walletPin.count)")
                 print("Import option enabled: \(showImportOption)")
 
@@ -385,7 +417,8 @@ struct CreateWalletView: View {
                         do {
                             let mgr = try await walletManagerStore.backgroundManager(for: net)
                             let managed = try await mgr.createWallet(
-                                mnemonic: mnemonicPhrase,
+                                mnemonic: seed.mnemonic,
+                                passphrase: seed.passphrase,
                                 network: net,
                                 name: walletLabel,
                                 birthHeight: showImportOption ? importBirth : nil
@@ -457,11 +490,21 @@ struct CreateWalletView: View {
                         let walletId = created.walletId
 
                         do {
-                            try storage.storeMnemonic(mnemonicPhrase, for: walletId)
+                            try seed.store(for: walletId, in: storage)
                         } catch {
                             SDKLogger.error(
                                 "Failed to persist mnemonic to keychain for \(created.network.displayName): \(error.localizedDescription)"
                             )
+                            // The phrase alone does not restore this wallet,
+                            // so the person has to know it was not stored.
+                            if seed.passphrase != nil {
+                                failures.append((
+                                    created.network,
+                                    "created, but its recovery phrase and passphrase could not be stored, "
+                                        + "so it cannot sign. Delete it and create it again. "
+                                        + error.localizedDescription
+                                ))
+                            }
                         }
 
                         // Stamp `isImported` on the per-network row for
@@ -515,7 +558,7 @@ struct CreateWalletView: View {
                         struct PartialCreate: LocalizedError {
                             let detail: String
                             var errorDescription: String? {
-                                "Wallet created, but not on every selected network:\n\(detail)"
+                                "Wallet created, but not completely on every selected network:\n\(detail)"
                             }
                         }
                         let detail = failures

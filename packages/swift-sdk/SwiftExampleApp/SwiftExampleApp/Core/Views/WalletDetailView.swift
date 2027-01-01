@@ -519,7 +519,7 @@ struct WalletInfoView: View {
 
     // "View Seed Phrase" flow.
     @State private var isAuthorizingSeedPhrase = false
-    @State private var revealedMnemonic: String?
+    @State private var revealedSeed: StoredWalletSeed?
 
     // "Verify Identity Keys" diagnostic sheet — runs the per-key
     // health check + offers re-derive / delete-orphan repair actions.
@@ -847,12 +847,12 @@ struct WalletInfoView: View {
             }
             .sheet(
                 isPresented: Binding(
-                    get: { revealedMnemonic != nil },
-                    set: { if !$0 { revealedMnemonic = nil } }
+                    get: { revealedSeed != nil },
+                    set: { if !$0 { revealedSeed = nil } }
                 )
             ) {
-                if let phrase = revealedMnemonic {
-                    SeedPhraseRevealSheet(mnemonic: phrase)
+                if let seed = revealedSeed {
+                    SeedPhraseRevealSheet(mnemonic: seed.mnemonic, passphrase: seed.passphrase)
                 }
             }
             .sheet(isPresented: $showKeyHealthSheet) {
@@ -935,7 +935,7 @@ struct WalletInfoView: View {
         }
 
         do {
-            revealedMnemonic = try WalletStorage().retrieveMnemonic(for: wallet.walletId)
+            revealedSeed = try StoredWalletSeed.read(for: wallet.walletId)
         } catch {
             errorMessage = "This wallet's recovery phrase isn't stored on this device."
             showError = true
@@ -1052,9 +1052,9 @@ struct WalletInfoView: View {
         // `createWallet(mnemonic:)` keeps all derivation on the Rust side
         // (no Swift orchestration); the keychain write below is the
         // sanctioned Swift-owned persist step.
-        let mnemonic: String
+        let seed: StoredWalletSeed
         do {
-            mnemonic = try WalletStorage().retrieveMnemonic(for: wallet.walletId)
+            seed = try StoredWalletSeed.read(for: wallet.walletId)
         } catch {
             errorMessage = "This wallet's recovery phrase isn't stored on this device, so it can't be added to another network."
             showError = true
@@ -1067,7 +1067,8 @@ struct WalletInfoView: View {
             // pre-existing and may already have on-chain history there — scan
             // from genesis (birthHeight 0) so prior funds/payments are seen.
             let created = try await mgr.createWallet(
-                mnemonic: mnemonic,
+                mnemonic: seed.mnemonic,
+                passphrase: seed.passphrase,
                 network: network,
                 name: wallet.name ?? wallet.label,
                 birthHeight: 0
@@ -1085,7 +1086,7 @@ struct WalletInfoView: View {
             // failure here doesn't undo the successful create.
             let storage = WalletStorage()
             do {
-                try storage.storeMnemonic(mnemonic, for: created.walletId)
+                try seed.store(for: created.walletId, in: storage)
             } catch {
                 SDKLogger.error(
                     "Failed to persist mnemonic to keychain for \(network.displayName): \(error.localizedDescription)"
@@ -1726,6 +1727,8 @@ private struct WalletBalanceRow: View {
 /// copy-to-clipboard convenience and a warning banner.
 private struct SeedPhraseRevealSheet: View {
     let mnemonic: String
+    /// The wallet's BIP-39 passphrase: the phrase alone does not restore it.
+    let passphrase: String?
     @Environment(\.dismiss) private var dismiss
     @State private var copied = false
 
@@ -1763,6 +1766,18 @@ private struct SeedPhraseRevealSheet: View {
                             .padding(8)
                             .background(Color(.secondarySystemBackground))
                             .cornerRadius(8)
+                        }
+                    }
+
+                    if let passphrase {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Passphrase, needed with the phrase to restore this wallet")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                            Text(passphrase)
+                                .font(.system(.body, design: .monospaced))
+                                .privacySensitive()
+                                .accessibilityIdentifier("seedReveal.passphrase")
                         }
                     }
 

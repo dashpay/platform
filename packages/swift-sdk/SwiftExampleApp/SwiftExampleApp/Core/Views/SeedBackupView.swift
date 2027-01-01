@@ -2,6 +2,8 @@ import SwiftUI
 
 struct SeedBackupView: View {
     let mnemonic: String
+    /// The wallet gets a BIP-39 passphrase, which these words do not hold.
+    var hasPassphrase = false
     let onConfirm: () -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -26,6 +28,16 @@ struct SeedBackupView: View {
                     Text(instruction)
                         .font(.subheadline)
                         .foregroundColor(.secondary)
+
+                    if hasPassphrase {
+                        Label(
+                            "Write down your passphrase too. These words without it restore a different wallet.",
+                            systemImage: "exclamationmark.triangle.fill"
+                        )
+                        .font(.subheadline)
+                        .foregroundColor(.orange)
+                        .accessibilityIdentifier("seedBackup.passphraseNote")
+                    }
 
                     // Display words in a grid with indices
                     let columns = [GridItem(.flexible()), GridItem(.flexible())]
