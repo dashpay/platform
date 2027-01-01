@@ -196,6 +196,23 @@ final class SendViewModelShieldRecipientTests: XCTestCase {
         }
     }
 
+    /// The shield into this wallet takes no address, so a fresh one that is typed
+    /// is not the one credited, and the form says so.
+    func testShouldSayThatAFreshOwnAddressIsNotTheOneCredited() {
+        for source in [FundSource.platform, .identity] {
+            let form = makeForm(from: source)
+            form.applyShieldRecipient(raw43, isOwn: true, isDefault: true)
+            XCTAssertFalse(form.shieldsToDefaultInstead)
+            form.applyShieldRecipient(raw43, isOwn: true, isDefault: false)
+            XCTAssertTrue(form.shieldsToDefaultInstead)
+            form.applyShieldRecipient(raw43, isOwn: false)
+            XCTAssertFalse(form.shieldsToDefaultInstead)
+        }
+        let transfer = makeForm(from: .shielded)
+        transfer.applyShieldRecipient(raw43, isOwn: true, isDefault: false)
+        XCTAssertFalse(transfer.shieldsToDefaultInstead, "a transfer pays the typed address")
+    }
+
     func testShouldLeaveOtherRoutesToAShieldedAddressAsTheyAre() {
         for source in [FundSource.shielded, .core] {
             let form = makeForm(from: source)

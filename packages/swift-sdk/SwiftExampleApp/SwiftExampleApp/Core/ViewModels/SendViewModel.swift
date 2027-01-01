@@ -477,10 +477,22 @@ class SendViewModel: ObservableObject {
 
     /// Whether `raw43`, the shielded recipient, is this wallet's own, as Rust
     /// says it (`isOwnShieldedAddress`), pushed in by the view.
-    @Published private var shieldRecipientOwnership: (raw43: Data, isOwn: Bool)?
+    @Published private var shieldRecipientOwnership: (raw43: Data, isOwn: Bool, isDefault: Bool)?
 
-    func applyShieldRecipient(_ raw43: Data, isOwn: Bool?) {
-        shieldRecipientOwnership = isOwn.map { (raw43: raw43, isOwn: $0) }
+    /// `isDefault`: whether it is the wallet's default address, which every shield
+    /// into the wallet goes to.
+    func applyShieldRecipient(_ raw43: Data, isOwn: Bool?, isDefault: Bool = false) {
+        shieldRecipientOwnership = isOwn.map { (raw43: raw43, isOwn: $0, isDefault: isDefault) }
+    }
+
+    /// Whether the form shields into this wallet and the typed address is another
+    /// one of its own than the one that is credited.
+    var shieldsToDefaultInstead: Bool {
+        guard detectedFlow == .platformToShielded || detectedFlow == .identityToShielded,
+              case .orchard(let raw43) = detectedAddressType,
+              let ownership = shieldRecipientOwnership, ownership.raw43 == raw43
+        else { return false }
+        return ownership.isOwn && !ownership.isDefault
     }
 
     /// Whether the form shields Platform or identity credits straight to

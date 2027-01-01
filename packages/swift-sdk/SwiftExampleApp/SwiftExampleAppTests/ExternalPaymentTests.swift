@@ -58,6 +58,40 @@ final class ExternalPaymentTests: XCTestCase {
         XCTAssertNil(ExternalAddressPayment.leastLock(amount: "0.01", feeReserve: .max))
     }
 
+    func testShouldTellALockThatIsPlainlyTooSmall() throws {
+        // 0.011 DASH is locked, the recipient gets 0.01
+        let payment = try XCTUnwrap(payment())
+        XCTAssertFalse(payment.isLockTooSmall(feeReserve: 100_000_000))
+        XCTAssertTrue(payment.isLockTooSmall(feeReserve: 100_000_001))
+        XCTAssertTrue(payment.isLockTooSmall(feeReserve: .max))
+        XCTAssertFalse(payment.isLockTooSmall(feeReserve: nil), "then only Rust can say")
+    }
+
+    /// After a restart no slot of the app knows the payment that was interrupted.
+    /// Its lock does, and the form asks before it pays the address again.
+    func testShouldFindAnUnfinishedPaymentToTheSameAddressWithoutAnySlot() {
+        XCTAssertNil(AddressFundFromAssetLockCoordinator().controller(
+            walletId: walletId, destination: .someoneElse(address: storageBytes)))
+        func output(_ bytes: Data, _ credits: UInt64?) -> PlatformAddressDestinationFunding {
+            PlatformAddressDestinationFunding(
+                destination: PlatformAddressDestination(storageBytes: bytes), credits: credits)
+        }
+        let other = Data([0]) + Data(repeating: 3, count: 20)
+        let recorded: [String: [PlatformAddressDestinationFunding]] = [
+            "same": [output(storageBytes, 5), output(other, nil)],
+            "other": [output(other, 5), output(storageBytes, nil)],
+        ]
+        func found(_ locks: [String]) -> [String] {
+            UnfinishedExternalPayments.paying(storageBytes, among: locks) { lock in
+                if lock == "fails" { throw PlatformWalletError.walletOperation("busy") }
+                return recorded[lock]
+            }
+        }
+        XCTAssertEqual(found(["other", "same"]), ["same"], "the change is no payment")
+        XCTAssertEqual(found(["fails", "notRecorded"]), ["fails", "notRecorded"], "they may pay it too")
+        XCTAssertEqual(found([]), [])
+    }
+
     func testShouldListANewPaymentAsOneToSomeoneElse() {
         let controller = AddressFundFromAssetLockController(
             walletId: walletId, destination: .someoneElse(address: storageBytes))

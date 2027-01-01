@@ -85,6 +85,10 @@ struct FundFromAssetLockPlatformAddressView: View {
     @State private var otherAmountDash = ""
     /// The payment the user is asked to confirm: a wrong address cannot be undone.
     @State private var confirmingPayment: ExternalAddressPayment?
+    /// A payment that waits for the user because earlier ones to the same address
+    /// are unfinished, and the locks of those.
+    @State private var paymentBesideEarlier: (payment: ExternalAddressPayment, locks: [String])?
+    @State private var isCheckingEarlier = false
 
     // MARK: - Submit state
 
@@ -187,6 +191,7 @@ struct FundFromAssetLockPlatformAddressView: View {
                 platformAccountSection
                 recipientSection
                 amountSection
+                earlierPaymentSection
                 if canSubmit {
                     submitSection
                 }
@@ -283,6 +288,34 @@ struct FundFromAssetLockPlatformAddressView: View {
         } footer: {
             Text("The recipient gets exactly this amount as Platform credits. Check the address: a payment "
                 + "cannot be taken back.")
+        }
+    }
+
+    /// Shown in place of a payment the wallet may have made already.
+    @ViewBuilder
+    private var earlierPaymentSection: some View {
+        if paysOther, let waiting = paymentBesideEarlier, waiting.payment == otherPayment {
+            Section {
+                Label("An earlier payment to this address is unfinished", systemImage: FailureMark.unsettled.icon)
+                    .foregroundColor(FailureMark.unsettled.tint)
+                    .font(.headline)
+                    .accessibilityIdentifier("fundExternalAddress.earlier")
+                ForEach(waiting.locks, id: \.self) { lock in
+                    Text(lock)
+                        .font(.system(.caption2, design: .monospaced))
+                        .foregroundColor(.secondary)
+                        .textSelection(.enabled)
+                }
+                Button("Pay a second time", role: .destructive) {
+                    pay(waiting.payment, besideEarlier: waiting.locks)
+                }
+                .disabled(isCheckingEarlier)
+                .accessibilityIdentifier("fundExternalAddress.payAgain")
+            } footer: {
+                Text("Nothing was sent now. The earlier payment pays this address, or its recipients cannot be read, "
+                    + "and it may still go through. Close this form and finish it under Unfinished Payments to "
+                    + "Others. Pay a second time only if the recipient is to get both.")
+            }
         }
     }
 
@@ -478,7 +511,7 @@ struct FundFromAssetLockPlatformAddressView: View {
                 titleVisibility: .visible,
                 presenting: confirmingPayment
             ) { payment in
-                Button("Pay") { pay(payment) }
+                Button("Pay") { pay(payment, besideEarlier: []) }
                     .accessibilityIdentifier("fundExternalAddress.confirm")
             }
         }
@@ -788,7 +821,8 @@ struct FundFromAssetLockPlatformAddressView: View {
             return resumeAction != nil && activeController == nil
         }
         if paysOther {
-            guard let payment = otherPayment else { return false }
+            guard let payment = otherPayment, !isCheckingEarlier,
+                  !payment.isLockTooSmall(feeReserve: otherFeeReserve) else { return false }
             return fundingCoreAccountIndex != nil
                 && platformAccountIndex != nil
                 && resolvedRecipient != nil
@@ -1083,8 +1117,54 @@ struct FundFromAssetLockPlatformAddressView: View {
 
     /// Pay someone else from a new lock. The lock records whom it pays before it
     /// is sent, so an interrupted payment is finished from Unfinished Payments
-    /// to Others and pays nobody else.
-    private func pay(_ payment: ExternalAddressPayment) {
+    /// to Others and pays nobody else. `besideEarlier` are the unfinished payments
+    /// to the address that the user was shown and pays beside.
+    private func pay(_ payment: ExternalAddressPayment, besideEarlier shown: [String]) {
+        guard !isCheckingEarlier, activeController == nil else { return }
+        isCheckingEarlier = true
+        Task {
+            defer { isCheckingEarlier = false }
+            let earlier: [String]
+            do {
+                earlier = try await unfinishedPayments(to: payment.recipient)
+            } catch {
+                submitError = SubmitError(
+                    message: "Nothing was sent. Whether an earlier payment to this address is unfinished could not "
+                        + "be checked: \(error.localizedDescription)")
+                return
+            }
+            guard Set(earlier).isSubset(of: shown) else {
+                paymentBesideEarlier = (payment, earlier)
+                return
+            }
+            paymentBesideEarlier = nil
+            startPayment(payment)
+        }
+    }
+
+    /// The wallet's unfinished locks that pay `recipient`, from the stored rows,
+    /// which outlive the app, and the payees the wallet recorded for each.
+    private func unfinishedPayments(to recipient: Data) async throws -> [String] {
+        let walletId = wallet.walletId
+        let rows = try modelContext.fetch(FetchDescriptor<PersistentAssetLock>(
+            predicate: #Predicate { $0.walletId == walletId && $0.fundingTypeRaw == 4 }))
+        let locks = rows
+            .filter { $0.paysSomeoneElse && PendingPlatformFundFromAssetLocksList.isResumableTopUp($0) }
+            .map(\.outPointHex)
+        guard !locks.isEmpty else { return [] }
+        guard let managed = walletManager.wallet(for: walletId) else {
+            throw PlatformWalletError.walletOperation("The wallet is not loaded.")
+        }
+        // The read waits for the wallet's state, so it runs off the main actor.
+        return await Task.detached(priority: .userInitiated) {
+            UnfinishedExternalPayments.paying(recipient, among: locks) { lock in
+                guard let outPoint = AssetLockBuiltOutPoint(outPointHex: lock) else { return nil }
+                return try managed.assetLockPlatformAddressRecipients(txid: outPoint.txid, vout: outPoint.vout)
+            }
+        }.value
+    }
+
+    private func startPayment(_ payment: ExternalAddressPayment) {
         if let refusal = AppState.fundingRefusal(isRebuildingSdk: platformState.isRebuildingSdk) {
             submitError = SubmitError(message: refusal)
             return

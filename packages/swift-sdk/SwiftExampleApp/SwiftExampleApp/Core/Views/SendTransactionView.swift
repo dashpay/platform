@@ -437,6 +437,12 @@ struct SendTransactionView: View {
                     .font(.caption)
                     .foregroundColor(.secondary)
                     .accessibilityIdentifier("shieldToRecipient.notice")
+            } else if viewModel.shieldsToDefaultInstead {
+                Text("This is one of this wallet's own fresh addresses. A shield into this wallet goes to its "
+                    + "default shielded address, not to this one. To pay this address, send from the Shielded balance.")
+                    .font(.caption)
+                    .foregroundColor(.orange)
+                    .accessibilityIdentifier("shieldToRecipient.ownNotice")
             }
 
             if flow == .platformToPlatform {
@@ -1036,7 +1042,8 @@ struct SendTransactionView: View {
         guard case .orchard(let raw43) = viewModel.detectedAddressType else { return }
         viewModel.applyShieldRecipient(
             raw43,
-            isOwn: (try? walletManager.isOwnShieldedAddress(walletId: wallet.walletId, raw43: raw43)) ?? nil)
+            isOwn: (try? walletManager.isOwnShieldedAddress(walletId: wallet.walletId, raw43: raw43)) ?? nil,
+            isDefault: (try? walletManager.shieldedDefaultAddress(walletId: wallet.walletId)) == raw43)
     }
 
     /// When the shield preflight is read again: the flow is shown, or the
