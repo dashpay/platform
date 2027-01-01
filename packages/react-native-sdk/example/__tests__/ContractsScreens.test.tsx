@@ -243,6 +243,45 @@ describe('contract screens', () => {
     expect(sent[1].actionFeeAgreement).toStrictEqual(agreement);
   });
 
+  test('should agree to nothing once the quoted terms change, a late quote included', async () => {
+    const quote = {
+      chargedOwner: '1',
+      chargedModerators: '0',
+      agreement: { owner: '1', moderators: '0', feeMultiplier: null },
+    };
+    const agreement = 'contracts-document-create-actionFeeAgreement-input';
+    await open('contracts-document-create');
+    for (const field of [
+      'contracts-document-create-contractId-input',
+      'contracts-document-create-documentType-input',
+      'checkDocumentPropertyConstraints-serializedContract-input',
+      'documentActionFeeQuote-action-input',
+      'documentActionFeeQuote-knownPermille-input',
+      'documentActionFeeQuote-tolerance-input',
+    ]) {
+      nativeModule.documentActionFeeQuote.mockResolvedValueOnce(quote);
+      await press('documentActionFeeQuote-button');
+      expect(inputValue(agreement)).toBe(JSON.stringify(quote.agreement));
+      await type(field, '7');
+      expect(inputValue(agreement)).toBe('');
+    }
+
+    let answer: (value: typeof quote) => void = () => {};
+    nativeModule.documentActionFeeQuote.mockReturnValueOnce(
+      new Promise(resolve => {
+        answer = resolve;
+      }),
+    );
+    await press('documentActionFeeQuote-button');
+    await type('documentActionFeeQuote-tolerance-input', '0');
+    answer(quote);
+    await press('createDocument-button');
+    expect(inputValue(agreement)).toBe('');
+    expect(nativeCalls().createDocument[0]).not.toHaveProperty(
+      '2.actionFeeAgreement',
+    );
+  });
+
   test('should hand the document writes the agreement as typed', async () => {
     await open('contracts-document-actions');
     await type(

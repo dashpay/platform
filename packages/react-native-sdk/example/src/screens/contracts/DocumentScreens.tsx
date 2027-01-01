@@ -228,9 +228,20 @@ export function CreateDocumentScreen({ params }: ScreenProps) {
   const [knownPermille, setKnownPermille] = useState('1000');
   const [tolerance, setTolerance] = useState('20');
   const [agreement, setAgreement] = useState('');
+  const [termChanges, setTermChanges] = useState(0);
   const [serialization, setSerialization] = useState(
     loadedContract(params.contractId)?.serialization ?? '',
   );
+
+  /**
+   * Sets a field the fee quote reads. The agreement in the form was for the
+   * terms before, so it is emptied, and a quote still on its way is dropped.
+   */
+  const setTerm = (set: (text: string) => void) => (text: string) => {
+    set(text);
+    setAgreement('');
+    setTermChanges(count => count + 1);
+  };
 
   return (
     <>
@@ -245,13 +256,13 @@ export function CreateDocumentScreen({ params }: ScreenProps) {
           testID="contracts-document-create-contractId-input"
           label="contract id (base58, or hex)"
           value={contractId}
-          onChangeText={setContractId}
+          onChangeText={setTerm(setContractId)}
         />
         <TextField
           testID="contracts-document-create-documentType-input"
           label="document type"
           value={documentType}
-          onChangeText={setDocumentType}
+          onChangeText={setTerm(setDocumentType)}
         />
         <TextField
           testID="contracts-document-create-properties-input"
@@ -277,13 +288,14 @@ export function CreateDocumentScreen({ params }: ScreenProps) {
           testID="checkDocumentPropertyConstraints-serializedContract-input"
           label="serialized contract (hex)"
           value={serialization}
-          onChangeText={setSerialization}
+          onChangeText={setTerm(setSerialization)}
         />
       </Action>
 
       <Action
         call="documentActionFeeQuote"
-        note="What the type charges for an action, for the user to see before agreeing to it. Uses the serialized contract above. null: not charged. The quote fills the agreement below; the create then agrees to pay it. For another action, copy the agreement to the document transitions screen."
+        clearKey={termChanges}
+        note="What the type charges for an action, for the user to see before agreeing to it. Uses the serialized contract above. null: not charged. The quote fills the agreement below; the create then agrees to pay it. Changing what was quoted empties it. For another action, copy the agreement to the document transitions screen."
         run={() =>
           documentActionFeeQuote(managerId, {
             serializedContract: serialization,
@@ -303,19 +315,19 @@ export function CreateDocumentScreen({ params }: ScreenProps) {
           testID="documentActionFeeQuote-action-input"
           label="action (create, replace, delete, transfer, update_price, purchase)"
           value={feeAction}
-          onChangeText={setFeeAction}
+          onChangeText={setTerm(setFeeAction)}
         />
         <TextField
           testID="documentActionFeeQuote-knownPermille-input"
           label="fee multiplier, permille (fee_multiplier_permille of getCurrentEpoch)"
           value={knownPermille}
-          onChangeText={setKnownPermille}
+          onChangeText={setTerm(setKnownPermille)}
         />
         <TextField
           testID="documentActionFeeQuote-tolerance-input"
           label="accepted increase of the multiplier, percent"
           value={tolerance}
-          onChangeText={setTolerance}
+          onChangeText={setTerm(setTolerance)}
         />
         <TextField
           testID="contracts-document-create-actionFeeAgreement-input"
