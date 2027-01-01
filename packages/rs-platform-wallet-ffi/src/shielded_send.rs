@@ -2092,6 +2092,12 @@ fn catch_plan_panic(
 ///   build and the resume entry point. A host that was handed the lock's
 ///   outpoint by `on_asset_lock_built` tells from these whether the lock is
 ///   gone (definite rejection) or kept and resumable.
+/// - `PendingOperationInProgress` -> `ErrorPendingOperationInProgress` (101):
+///   a shield this lock paid for was sent and its outcome is not known yet.
+///   `EarlierOperationUnattributed` -> 99, once, when that one is closed with
+///   nothing to show whether it executed; `EarlierOperationExecuted` -> 102
+///   and `PendingOperationStore` -> 103, as the other recorded calls report
+///   them.
 ///
 /// Each arm reads the error's
 /// [`dispatched_source`](PlatformWalletError::dispatched_source): a typed
@@ -2131,6 +2137,12 @@ pub(crate) fn map_asset_lock_funding_result(
         // Refused while a shielded transfer of unknown outcome pays the same
         // recipient: code 133, as the transfer calls report it.
         PlatformWalletError::ShieldedTransferUnresolved => e.into(),
+        // The shield is a pending operation: codes 101, 102, 103 and 99, as
+        // every other call that records one reports them.
+        PlatformWalletError::PendingOperationInProgress { .. }
+        | PlatformWalletError::EarlierOperationExecuted { .. }
+        | PlatformWalletError::PendingOperationStore(_)
+        | PlatformWalletError::EarlierOperationUnattributed { .. } => e.into(),
         // The fold keeps the error's own payment-delivery class: a
         // `FinalityTimeout` here holds its asset lock (`LockHeld`), a
         // pre-dispatch failure never sent anything (`NotSent`).
@@ -10091,6 +10103,48 @@ mod tests {
             detail,
             serde_json::json!({"feeDuffs": 37_400, "maxFeeDuffs": 22_600})
         );
+
+        // A shield is a pending operation. While the one the lock paid for may
+        // still execute, the host keeps the lock and waits; the other answers of
+        // a recorded operation keep their codes as well.
+        let operation = || "0123".to_string();
+        for (source, code) in [
+            (
+                PlatformWalletError::PendingOperationInProgress {
+                    operation: operation(),
+                },
+                PlatformWalletFFIResultCode::ErrorPendingOperationInProgress,
+            ),
+            (
+                PlatformWalletError::EarlierOperationExecuted {
+                    operation: operation(),
+                },
+                PlatformWalletFFIResultCode::ErrorEarlierOperationExecuted,
+            ),
+            (
+                PlatformWalletError::PendingOperationStore("disk full".to_string()),
+                PlatformWalletFFIResultCode::ErrorPendingOperationStore,
+            ),
+            (
+                PlatformWalletError::EarlierOperationUnattributed {
+                    operation: operation(),
+                },
+                PlatformWalletFFIResultCode::ErrorUnknown,
+            ),
+        ] {
+            let held = map_asset_lock_funding_result(
+                Err(PlatformWalletError::PaymentAlreadyDispatched {
+                    held_lock: Some(out_point),
+                    source: Box::new(source),
+                }),
+                "shielded resume fund-from-asset-lock",
+            );
+            assert_eq!(held.code, code, "{}", message_of(&held));
+            assert_eq!(
+                held.payment_delivery,
+                PlatformWalletFFIPaymentDelivery::LockHeld
+            );
+        }
 
         // A lock removed before send keeps its own code, not the generic
         // wallet-operation fold, as the CoinJoin drain export reports it.

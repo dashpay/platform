@@ -40,6 +40,10 @@ pub use shield_from_addresses::BegunAddressShield;
 #[cfg(feature = "shielded")]
 mod shield_from_asset_lock;
 #[cfg(feature = "shielded")]
+pub(in crate::wallet) use shield_from_asset_lock::{
+    EarlierLockShields, FundedLockShield, LockShieldBundles, LockShieldRecord, SignedLockShield,
+};
+#[cfg(feature = "shielded")]
 mod shield_from_identity;
 #[cfg(feature = "shielded")]
 mod shield_from_p2pqkh;

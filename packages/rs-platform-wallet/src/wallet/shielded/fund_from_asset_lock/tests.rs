@@ -1,5 +1,6 @@
 use dashcore::OutPoint;
 use dpp::{
+    asset_lock::StoredAssetLockInfo,
     consensus::basic::identity::IdentityAssetLockTransactionOutPointAlreadyConsumedError,
     identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof,
 };
@@ -46,7 +47,6 @@ async fn should_reprove_after_activation_and_a_change_of_lock_proof() {
     let value = 5_000_000_000;
     let closed = PlatformVersion::get(15).unwrap();
     let open = PlatformVersion::latest();
-    let quote = PlatformWallet::solve_lock(value, 2, &instant, None, closed).unwrap();
     let calls = AtomicUsize::new(0);
     let prove = |point, amount, pv: &'static PlatformVersion| {
         calls.fetch_add(1, Ordering::SeqCst);
@@ -63,27 +63,37 @@ async fn should_reprove_after_activation_and_a_change_of_lock_proof() {
             )
         }))
     };
-    let mut state = ShieldBundleState {
-        bundle: join_proof(prove(out_point, quote.amount, closed))
-            .await
-            .unwrap(),
-        platform_version: closed,
-        quote,
+    let mut bundles = PricedBundles {
+        lock_value: value,
+        dummy_outputs: 0,
+        wallet_drain: false,
+        surplus_output: None,
+        fresh_lock: false,
+        prove,
+        begun: None,
+        ready: None,
+        path: DerivationPath::master(),
+        signer: &(),
     };
-    for (proof, expected_calls) in [(&instant, 2), (&chain, 3), (&chain, 3)] {
-        state
-            .reprice(value, 2, proof, None, prove, open)
-            .await
-            .unwrap();
+    for (proof, version, expected_calls) in [
+        (&instant, closed, 1),
+        (&instant, closed, 1),
+        (&instant, open, 2),
+        (&chain, open, 3),
+        (&chain, open, 3),
+    ] {
+        let ReadyBundle { bundle, quote } = bundles.ready_for(proof, version).await.unwrap();
         assert_eq!(calls.load(Ordering::SeqCst), expected_calls);
-        assert_eq!(state.quote.amount + state.quote.fee, value);
-        assert_eq!(
-            state.quote.fee,
-            lock_quote(164_140_000, proof, 2, state.quote.amount, None, open)
-                .unwrap()
-                .fee
-        );
-        assert!(state.bundle.is_bound_to(proof, open).unwrap());
+        assert_eq!(quote.amount + quote.fee, value);
+        assert!(bundle.is_bound_to(proof, version).unwrap());
+        if version.protocol_version == open.protocol_version {
+            assert_eq!(
+                quote.fee,
+                lock_quote(164_140_000, proof, 2, quote.amount, None, open)
+                    .unwrap()
+                    .fee
+            );
+        }
     }
 }
 
@@ -252,43 +262,6 @@ fn should_keep_the_requested_batch_and_move_an_instant_proof_that_cannot_carry_i
         15,
         &instant(100),
         PlatformVersion::latest()
-    ));
-}
-
-#[test]
-fn drain_completion_requires_a_fully_consumed_lock_in_the_proof_result() {
-    use dpp::asset_lock::reduced_asset_lock_value::AssetLockValue;
-    use dpp::platform_value::Bytes32;
-    use std::collections::BTreeMap;
-
-    let partial = AssetLockValue::new(
-        1_000_000,
-        vec![0xaa, 0xbb],
-        500_000,
-        vec![Bytes32::new([0x42; 32])],
-        PlatformVersion::latest(),
-    )
-    .unwrap();
-
-    assert!(proof_attests_full_consumption(
-        &StateTransitionProofResult::VerifiedAssetLockConsumed(StoredAssetLockInfo::FullyConsumed)
-    ));
-    assert!(proof_attests_full_consumption(
-        &StateTransitionProofResult::VerifiedAssetLockConsumedWithAddressInfos(
-            StoredAssetLockInfo::FullyConsumed,
-            BTreeMap::new()
-        )
-    ));
-    assert!(!proof_attests_full_consumption(
-        &StateTransitionProofResult::VerifiedAssetLockConsumed(
-            StoredAssetLockInfo::PartiallyConsumed(partial)
-        )
-    ));
-    assert!(!proof_attests_full_consumption(
-        &StateTransitionProofResult::VerifiedAssetLockConsumed(StoredAssetLockInfo::NotPresent)
-    ));
-    assert!(!proof_attests_full_consumption(
-        &StateTransitionProofResult::VerifiedShieldedNullifiers(Vec::new())
     ));
 }
 
@@ -604,7 +577,7 @@ async fn should_complete_a_drain_on_an_already_consumed_report_only_when_platfor
     let (ctx, operation, _registration) = drain_report_context().await;
     prove_lock_state(&ctx, StoredAssetLockInfo::FullyConsumed).await;
 
-    assert!(settle_already_consumed(&ctx).await.unwrap().is_none());
+    settle_already_consumed(&ctx).await.unwrap();
 
     let lock = live_lock(&ctx).await;
     assert_eq!(lock.status, AssetLockStatus::DrainCompleted);
@@ -644,84 +617,9 @@ async fn should_keep_a_drain_pending_on_an_unproved_already_consumed_report() {
     }
 }
 
-#[tokio::test]
-async fn settle_defers_to_generic_reconciliation_without_operation_id() {
-    let ctx = consumption_report_context().await;
-    let error = ctx
-        .manager
-        .settle_asset_lock_submit_result::<()>(
-            Err(already_consumed_error(ctx.out_point)),
-            &ctx.out_point,
-            &ctx.proof,
-            None,
-            None,
-        )
-        .await
-        .unwrap_err();
-    assert_matches!(
-        error,
-        PlatformWalletError::AssetLockAlreadyConsumed(actual) if actual == ctx.out_point);
-    let lock = live_lock(&ctx).await;
-    assert_eq!(lock.status, AssetLockStatus::RecoveredFromChain);
-    assert_matches!(lock.proof, Some(AssetLockProof::Chain(_)));
-}
-
-#[tokio::test]
-async fn settle_leaves_drain_pending_on_foreign_outpoint_or_unrelated_error() {
-    let (ctx, operation, _registration) = drain_report_context().await;
-    let foreign = OutPoint::new(ctx.out_point.txid, ctx.out_point.vout + 1);
-    for error in [
-        already_consumed_error(foreign),
-        dash_sdk::Error::Generic("unrelated".into()),
-    ] {
-        let result = ctx
-            .manager
-            .settle_asset_lock_submit_result::<()>(
-                Err(error),
-                &ctx.out_point,
-                &ctx.proof,
-                None,
-                Some(DRAIN_OPERATION_ID),
-            )
-            .await;
-        assert_matches!(result, Err(PlatformWalletError::Sdk(_)));
-        let lock = live_lock(&ctx).await;
-        assert_eq!(lock.status, AssetLockStatus::ChainLocked);
-        assert_eq!(lock.proof, Some(ctx.proof.clone()));
-        assert!(persisted_statuses(&ctx).is_empty());
-        assert_eq!(operation.snapshot().state, AssetLockOperationState::Pending);
-    }
-}
-
-#[tokio::test]
-async fn settle_passes_a_landed_result_through_for_a_drain() {
-    let (ctx, operation, _registration) = drain_report_context().await;
-    let landed = ctx
-        .manager
-        .settle_asset_lock_submit_result(
-            Ok::<_, dash_sdk::Error>(42u64),
-            &ctx.out_point,
-            &ctx.proof,
-            None,
-            Some(DRAIN_OPERATION_ID),
-        )
-        .await
-        .unwrap();
-    assert_eq!(landed, Some(42));
-    assert_eq!(live_lock(&ctx).await.status, AssetLockStatus::ChainLocked);
-    assert!(persisted_statuses(&ctx).is_empty());
-    assert_eq!(operation.snapshot().state, AssetLockOperationState::Pending);
-}
-
-async fn settle_already_consumed(ctx: &ConsumptionReportContext) -> WalletResult<Option<()>> {
+async fn settle_already_consumed(ctx: &ConsumptionReportContext) -> WalletResult<()> {
     ctx.manager
-        .settle_asset_lock_submit_result::<()>(
-            Err(already_consumed_error(ctx.out_point)),
-            &ctx.out_point,
-            &ctx.proof,
-            None,
-            Some(DRAIN_OPERATION_ID),
-        )
+        .settle_reported_drain_consumption(&ctx.out_point, DRAIN_OPERATION_ID)
         .await
 }
 
@@ -739,7 +637,7 @@ async fn should_keep_a_drain_pending_when_its_proved_completion_is_not_stored() 
     assert!(persisted_statuses(&ctx).is_empty());
     assert_eq!(operation.snapshot().state, AssetLockOperationState::Pending);
 
-    assert!(settle(&ctx).await.unwrap().is_none());
+    settle(&ctx).await.unwrap();
     assert_eq!(
         live_lock(&ctx).await.status,
         AssetLockStatus::DrainCompleted
@@ -1196,6 +1094,7 @@ mod paid_shield_activity {
     use crate::test_support::persisters::RecordingPersister;
     use crate::wallet::shielded::{
         activity::{ShieldedActivityKind, ShieldedActivityStatus, ShieldedDirection},
+        operations::stage_paid_shield_row,
         store::{ShieldedStore, SubwalletId},
         tip_payment_tests::output_with_memo,
         viewing_key_bind_tests::{coordinator_at, platform_wallet_with, temp_dir, BIND_SEED},
@@ -1204,12 +1103,11 @@ mod paid_shield_activity {
 
     const SHIELDED: u64 = 9_835_860_000;
 
-    /// Bind `accounts` of one wallet, record a funding of `recipient` whose output is encrypted to
-    /// account `payer`'s outgoing viewing key, and return each account's activity.
-    async fn recorded_after_funding(
+    /// Bind `accounts` of one wallet, stage the row of a funding of `recipient` in the list of the
+    /// account the funding is of, and return each account's activity.
+    async fn staged_for_a_funding(
         tag: &str,
         accounts: &[u32],
-        payer: u32,
         recipient: grovedb_commitment_tree::PaymentAddress,
     ) -> BTreeMap<u32, Vec<ShieldedActivityEntry>> {
         let persister =
@@ -1220,18 +1118,35 @@ mod paid_shield_activity {
             .bind_shielded(&BIND_SEED, accounts, &coordinator)
             .await
             .unwrap();
+        let (payer, keys) = wallet
+            .account_shielding_to(&OrchardAddress::from(recipient))
+            .await
+            .unwrap();
         // The funding builder encrypts the output to the payer's outgoing viewing key whatever
         // address it pays, so the payer can always recover it.
-        let payer = fixtures::orchard_keys(&BIND_SEED, payer);
         let action = output_with_memo(
             recipient,
-            Some(payer.outgoing_viewing_key.clone()),
+            Some(keys.outgoing_viewing_key.clone()),
             SHIELDED,
             [0; 36],
         );
-        wallet
-            .record_shield_from_asset_lock_activity(&coordinator, &[action], SHIELDED)
-            .await;
+        let id = SubwalletId::new(wallet.wallet_id(), payer);
+        stage_paid_shield_row(
+            coordinator.store(),
+            id,
+            &keys,
+            SHIELDED,
+            &fixtures::asset_lock_shield(
+                OutPoint::null(),
+                42,
+                vec![action],
+                SHIELDED,
+                PlatformVersion::latest().protocol_version,
+            ),
+        )
+        .await
+        .unwrap()
+        .expect("a row");
         let store = coordinator.store().read().await;
         accounts
             .iter()
@@ -1245,8 +1160,9 @@ mod paid_shield_activity {
     #[tokio::test]
     async fn should_record_a_funding_paid_to_another_wallet_as_the_payers_send() {
         let other_wallet = fixtures::orchard_keys(&[0x99; 64], 0).default_address;
-        let rows =
-            &recorded_after_funding("funding_to_another_wallet", &[0], 0, other_wallet).await[&0];
+        let rows = staged_for_a_funding("funding_to_another_wallet", &[0, 1], other_wallet).await;
+        assert_eq!(rows[&1], vec![], "the lowest account pays");
+        let rows = &rows[&0];
 
         assert_eq!(rows.len(), 1, "one row, and no receipt: {rows:?}");
         let row = &rows[0];
@@ -1257,13 +1173,14 @@ mod paid_shield_activity {
             Some(&other_wallet.to_raw_address_bytes()[..])
         );
         assert_eq!(row.amount, SHIELDED);
-        assert_eq!(row.status, ShieldedActivityStatus::Confirmed);
+        assert_eq!(row.fee, None);
+        assert_eq!(row.status, ShieldedActivityStatus::Pending);
     }
 
     #[tokio::test]
     async fn should_record_a_funding_of_the_wallets_own_address_as_coming_in() {
         let own = fixtures::orchard_keys(&BIND_SEED, 0).default_address;
-        let rows = &recorded_after_funding("funding_to_own_address", &[0], 0, own).await[&0];
+        let rows = &staged_for_a_funding("funding_to_own_address", &[0], own).await[&0];
 
         assert_eq!(rows.len(), 1, "{rows:?}");
         let row = &rows[0];
@@ -1273,12 +1190,11 @@ mod paid_shield_activity {
         assert_eq!(row.amount, SHIELDED);
     }
 
-    /// An account whose incoming viewing key sees the output owns the funding, even when another
-    /// account's outgoing viewing key recovers it and comes first.
+    /// The account that is paid owns the funding, even when another one comes first.
     #[tokio::test]
     async fn should_record_a_funding_of_another_own_account_on_that_account_alone() {
         let second = fixtures::orchard_keys(&BIND_SEED, 1).default_address;
-        let rows = recorded_after_funding("funding_to_second_account", &[0, 1], 0, second).await;
+        let rows = staged_for_a_funding("funding_to_second_account", &[0, 1], second).await;
 
         assert_eq!(rows[&0], vec![], "no send from the first account");
         assert_eq!(rows[&1].len(), 1, "{:?}", rows[&1]);

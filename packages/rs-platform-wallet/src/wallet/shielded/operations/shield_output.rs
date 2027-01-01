@@ -1,6 +1,7 @@
 //! The note a shield of public credits pays into the pool, and the activity row of that shield:
-//! what a shield from Platform addresses and one from an identity share. Sending them and settling
-//! their outcome belong to the wallet's pending operations.
+//! what a shield from Platform addresses and one from an identity share, and the row of one an
+//! asset lock pays for. Sending them and settling their outcome belong to the wallet's pending
+//! operations.
 
 use std::sync::Arc;
 
@@ -19,7 +20,7 @@ use super::{resolve_shield_recipient, ShieldRecipient};
 use crate::error::PlatformWalletError;
 use crate::wallet::persister::WalletPersister;
 use crate::wallet::shielded::activity_recorder::{
-    non_zero_memo, visible_output_cmxs, with_status, LiveEntryParams,
+    classify_paid_shield, non_zero_memo, visible_output_cmxs, with_status, LiveEntryParams,
 };
 use crate::wallet::shielded::keys::AccountViewingKeys;
 use crate::wallet::shielded::{
@@ -90,6 +91,46 @@ impl ShieldOutput {
         }
         Ok(StagedShieldRow { id: self.id, entry })
     }
+}
+
+/// Save the Pending activity row of `signed` in memory ([`stage_pending_activity`]), in the list of
+/// the account `id`, whose `keys` its bundle was made with. `signed` is a shield of `amount` paid by
+/// an asset lock.
+///
+/// `None` when the account sees no output of it: there is no row then, and the shield goes on, as
+/// its lock is paid for already.
+pub(in crate::wallet) async fn stage_paid_shield_row<S: ShieldedStore>(
+    store: &Arc<RwLock<S>>,
+    id: SubwalletId,
+    keys: &AccountViewingKeys,
+    amount: Credits,
+    signed: &StateTransition,
+) -> WalletResult<Option<StagedShieldRow>> {
+    let actions = shielded_actions(signed);
+    // One paid to another wallet's address is this wallet's send, not a receipt.
+    let Some(row) = classify_paid_shield(keys, actions, ShieldedActivityKind::ShieldFromAssetLock)
+    else {
+        warn!("a shield from an asset lock has no activity row: its account sees no output of it");
+        return Ok(None);
+    };
+    let entry = stage_pending_activity(
+        store,
+        id,
+        keys,
+        LiveEntryParams {
+            kind: row.kind,
+            direction: row.direction,
+            amount,
+            // What the shield costs is the rest of its lock.
+            fee: None,
+            counterparty: row.counterparty,
+            memo: None,
+            actions,
+            spent_notes: &[],
+        },
+    )
+    .await?;
+    Ok(entry.is_some().then_some(StagedShieldRow { id, entry }))
 }
 
 /// The Pending activity row of a shield that is not sent yet, in memory only.

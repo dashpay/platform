@@ -1,17 +1,17 @@
 //! Wallet-level drain lifecycle tests: registration, resume, completion and
-//! status over a recording persistence backend. The Type18 network path is
-//! covered at the manager level in `fund_from_asset_lock.rs`.
+//! status over a recording persistence backend. Sending the shield of a drain,
+//! or of any other lock, is covered in
+//! `platform_wallet/shield_from_asset_lock/send/tests.rs`.
 
 use crate::test_support::prelude::*;
-use crate::write_evidence::test_waits::full_wait;
-use crate::write_evidence::{split_typed_wait, AbsentWait, WriteEvidence, WriteStep, Written};
+use crate::write_evidence::{AbsentWait, WriteEvidence, WriteStep, Written};
 use dash_sdk::platform::fetch_current_no_parameters::FetchCurrent;
 use dash_sdk::query_types::{NoParamQuery, ShieldedAnchors};
 use dpp::address_funds::OrchardAddress;
 use dpp::asset_lock::StoredAssetLockInfo;
 use dpp::balances::credits::CREDITS_PER_DUFF;
 use dpp::identity::state_transition::asset_lock_proof::InstantAssetLockProof;
-use dpp::state_transition::proof_result::StateTransitionProofResult;
+use dpp::serialization::PlatformSerializable;
 use dpp::state_transition::shield_from_asset_lock_transition::accessors::ShieldFromAssetLockTransitionAccessorsV0;
 use dpp::state_transition::StateTransition;
 use dpp::tests::fixtures::{
@@ -49,7 +49,13 @@ use crate::{
     changeset::{AssetLockEntry, AssetLockRecipient, ClientWalletStartState},
     error::PaymentDelivery,
     events::PlatformEventManager,
+    outbox::{
+        crash_point::Stage,
+        kind::{AssetLockShield, OperationKind},
+        record::{Gate, IntentKey, OperationId},
+    },
     spv::SpvRuntime,
+    test_support::outbox::ScriptedReads,
     test_support::{
         cold_mock_sdk_on_network_at, fund_test_platform_wallet, orchard_address_fixture,
         pinned_mock_sdk_on_network_at, test_platform_wallet_manager_with, WalletSigner,
@@ -62,16 +68,14 @@ use crate::{
 };
 
 use super::{
-    fund_from_asset_lock::{MOCK_SHIELD_BROADCAST, MOCK_SHIELD_REFUSED_AS_CONSUMED},
-    keys::AccountViewingKeys,
-    prover::CachedOrchardProver,
-    store::ShieldedStore,
-    tip_payment_tests::transfer_paying,
-    viewing_key_bind_tests::CapturingPersistence,
+    keys::AccountViewingKeys, prover::CachedOrchardProver, store::ShieldedStore,
+    tip_payment_tests::transfer_paying, viewing_key_bind_tests::CapturingPersistence,
     NetworkShieldedCoordinator, SubwalletId,
 };
 
 const OPERATION_ID: [u8; 16] = [0x33; 16];
+/// The Core height of the ChainLock proof of every tracked lock.
+const PROOF_HEIGHT: u32 = 42;
 
 fn drain_lock_fixture() -> (TrackedAssetLock, BTreeMap<u32, AccountViewingKeys>) {
     drain_lock_worth(10_000)
@@ -98,7 +102,7 @@ fn drain_lock_worth(amount: u64) -> (TrackedAssetLock, BTreeMap<u32, AccountView
     };
     let out_point = OutPoint::new(transaction.txid(), 0);
     let proof = AssetLockProof::Chain(ChainAssetLockProof {
-        core_chain_locked_height: 42,
+        core_chain_locked_height: PROOF_HEIGHT,
         out_point,
     });
     (
@@ -2401,7 +2405,7 @@ async fn should_check_the_shield_floor_on_generic_asset_lock_resume() {
                 payload.credit_outputs[0].script_pubkey = address.script_pubkey();
                 lock.out_point = OutPoint::new(lock.transaction.txid(), 0);
                 lock.proof = finalized.then_some(AssetLockProof::Chain(ChainAssetLockProof {
-                    core_chain_locked_height: 42,
+                    core_chain_locked_height: PROOF_HEIGHT,
                     out_point: lock.out_point,
                 }));
                 info.tracked_asset_locks
@@ -2464,7 +2468,7 @@ async fn track_shield(
         lock.out_point = OutPoint::new(lock.transaction.txid(), 0);
         lock.proof = (status == AssetLockStatus::ChainLocked).then_some(AssetLockProof::Chain(
             ChainAssetLockProof {
-                core_chain_locked_height: 42,
+                core_chain_locked_height: PROOF_HEIGHT,
                 out_point: lock.out_point,
             },
         ));
@@ -2616,7 +2620,9 @@ async fn check_repriced_drain_resume(restart: bool) {
                 PaymentDelivery::LockHeld(lock.out_point)
             );
         }
-        let resume = wallet.shielded_fund_from_asset_lock(
+        let reads = ScriptedReads::in_block(0, 100);
+        let result = Box::pin(wallet.shielded_fund_from_asset_lock_from(
+            &reads,
             &coordinator,
             funding,
             vec![(recipient, None)],
@@ -2627,19 +2633,16 @@ async fn check_repriced_drain_resume(restart: bool) {
             None,
             Some(Duration::from_secs(1)),
             None,
-        );
-        let result = MOCK_SHIELD_BROADCAST
-            .scope(
-                |st| {
-                    assert_matches!(st, StateTransition::ShieldFromAssetLock(shield)
-                        if (1..CONFIRMED).contains(&shield.value_balance()));
-                    StateTransitionProofResult::VerifiedAssetLockConsumed(
-                        StoredAssetLockInfo::FullyConsumed,
-                    )
-                },
-                Box::pin(resume),
-            )
-            .await;
+        ))
+        .await;
+        let sent: Vec<_> = wallet
+            .outbox()
+            .summaries(wallet.wallet_id())
+            .unwrap()
+            .iter()
+            .flat_map(|summary| wallet.stored_operation(summary.id).attempts)
+            .map(|attempt| attempt.transition().unwrap())
+            .collect();
         // The accepting SPV channel records every Core relay as an instant lock.
         assert!(
             persistence.instant_locked.lock().unwrap().is_empty(),
@@ -2649,12 +2652,14 @@ async fn check_repriced_drain_resume(restart: bool) {
             assert_eq!(operation.snapshot().out_point, Some(lock.out_point));
         }
         if status == AssetLockStatus::ChainLocked {
-            // The drain hands back what the wait of its landed submission established, whole.
+            assert_matches!(sent.as_slice(), [StateTransition::ShieldFromAssetLock(shield)]
+                if (1..CONFIRMED).contains(&shield.value_balance()));
+            // No wait of this call returned a result: a proved block holds the shield.
             assert_eq!(
                 result.unwrap().evidence,
-                WriteEvidence::waited(
+                WriteEvidence::absent(
                     WriteStep::ShieldFromAssetLock,
-                    split_typed_wait(full_wait(())).1
+                    AbsentWait::ProvedByLaterRead
                 )
             );
             if !restart {
@@ -2668,6 +2673,7 @@ async fn check_repriced_drain_resume(restart: bool) {
                 AssetLockStatus::DrainCompleted
             );
         } else {
+            assert!(sent.is_empty());
             let error = result.unwrap_err();
             assert_matches!(error.dispatched_source(), PlatformWalletError::AssetLockInsufficientFunds {
                 available, required
@@ -2716,10 +2722,12 @@ impl ResumableDrain {
         .await;
         if let Some(state) = state {
             let mut sdk = wallet.sdk().clone();
-            sdk.mock()
-                .expect_fetch(lock.out_point, Some(state))
+            let mut mock = sdk.mock();
+            mock.expect_fetch(lock.out_point, Some(state))
                 .await
                 .unwrap();
+            // Platform knows the block the lock's proof is anchored to.
+            mock.set_response_core_chain_locked_height(PROOF_HEIGHT);
         }
         wallet.shielded().fail_proof.store(true, Ordering::SeqCst);
         Self {
@@ -2749,12 +2757,47 @@ impl ResumableDrain {
         }
     }
 
+    /// Record a shield from the lock as one that was sent and whose outcome is not known.
+    fn record_a_sent_shield(&self) -> OperationId {
+        /// The protocol version the outbox reads the bytes of a test at.
+        const RECORDED_AT: u32 = 12;
+
+        let out_point = self.lock.out_point;
+        self.wallet.outbox().dispatched_for_test(
+            self.wallet.wallet_id(),
+            OperationKind::ShieldFromAssetLock(AssetLockShield {
+                out_point,
+                shielded_account: Some(0),
+            }),
+            IntentKey::new(format!("shield-from-asset-lock:{out_point}")),
+            vec![Gate::AssetLockOutPoint(out_point)],
+            fixtures::asset_lock_shield(out_point, PROOF_HEIGHT, vec![], 1, RECORDED_AT)
+                .serialize_to_bytes()
+                .unwrap(),
+        )
+    }
+
     async fn resume(
         &self,
         funding: AssetLockFunding,
         recipient: OrchardAddress,
     ) -> WalletResult<Written<()>> {
-        let resume = self.wallet.shielded_fund_from_asset_lock(
+        self.resume_from(&ScriptedReads::left_to_the_handler(), funding, recipient)
+            .await
+    }
+
+    /// Resume the lock of the drain, which must send nothing.
+    async fn resume_from(
+        &self,
+        source: &ScriptedReads,
+        funding: AssetLockFunding,
+        recipient: OrchardAddress,
+    ) -> WalletResult<Written<()>> {
+        self.wallet.outbox().on_stage(|stage| {
+            assert_ne!(stage, Stage::BytesStored, "the drain submitted a Type 18");
+        });
+        Box::pin(self.wallet.shielded_fund_from_asset_lock_from(
+            source,
             &self.coordinator,
             funding,
             vec![(recipient, None)],
@@ -2765,13 +2808,8 @@ impl ResumableDrain {
             None,
             Some(Duration::from_secs(1)),
             None,
-        );
-        MOCK_SHIELD_BROADCAST
-            .scope(
-                |_| panic!("the drain submitted a Type 18"),
-                Box::pin(resume),
-            )
-            .await
+        ))
+        .await
     }
 
     async fn assert_is(&self, status: AssetLockStatus, state: AssetLockOperationState) {
@@ -2821,52 +2859,6 @@ async fn should_complete_a_resumed_drain_from_the_proved_outpoint_without_submit
     }
 }
 
-/// A resumed drain whose submission a node refuses as spending a lock that is already consumed
-/// completes once Platform proves the lock consumed, and its evidence says how: this call sent
-/// the transition, no wait of it returned a result, and a read made afterwards proved the lock
-/// consumed. That is the effect, proved, and not which submission consumed the lock, so the
-/// step carries the weaker reason. Before the submission the read of the lock had no answer.
-#[tokio::test]
-async fn should_say_a_later_read_proved_the_effect_of_a_drain_refused_as_consumed() {
-    let drain = ResumableDrain::with_lock_state(None).await;
-    drain
-        .wallet
-        .shielded()
-        .fail_proof
-        .store(false, Ordering::SeqCst);
-    let resume = drain.wallet.shielded_fund_from_asset_lock(
-        &drain.coordinator,
-        drain.by_operation_id(),
-        vec![(drain.recipient, None)],
-        &drain.signer,
-        &CachedOrchardProver,
-        None,
-        0,
-        None,
-        Some(Duration::from_secs(1)),
-        None,
-    );
-
-    let completed = MOCK_SHIELD_REFUSED_AS_CONSUMED
-        .scope(StoredAssetLockInfo::FullyConsumed, Box::pin(resume))
-        .await
-        .unwrap();
-
-    assert_eq!(
-        completed.evidence,
-        WriteEvidence::absent(
-            WriteStep::ShieldFromAssetLock,
-            AbsentWait::EffectProvedByLaterRead
-        )
-    );
-    drain
-        .assert_is(
-            AssetLockStatus::DrainCompleted,
-            AssetLockOperationState::Completed,
-        )
-        .await;
-}
-
 #[tokio::test]
 async fn should_keep_a_resumed_drain_pending_when_its_proved_completion_is_not_stored() {
     let drain = ResumableDrain::with_lock_state(Some(StoredAssetLockInfo::FullyConsumed)).await;
@@ -2913,6 +2905,72 @@ async fn should_refuse_another_recipient_of_a_drain_whose_lock_is_proved_used() 
     assert_matches!(
         error.dispatched_source(),
         PlatformWalletError::AssetLockRecipientMismatch { .. }
+    );
+    drain
+        .assert_is(
+            AssetLockStatus::ChainLocked,
+            AssetLockOperationState::Pending,
+        )
+        .await;
+}
+
+/// The shield of an earlier run is a pending operation. A resume asks for its outcome before it asks
+/// anything of the lock, which the outcome marks used, and proves and sends nothing itself: not when
+/// the shield executed, and not while it may still do so.
+#[tokio::test]
+async fn should_settle_the_recorded_shield_of_a_resumed_lock_before_anything_else() {
+    let executed = || ScriptedReads::in_block(0, 100);
+
+    let drain = ResumableDrain::with_lock_state(None).await;
+    drain.record_a_sent_shield();
+    let completed = drain
+        .resume_from(&executed(), drain.by_out_point(), drain.recipient)
+        .await
+        .unwrap();
+    assert_eq!(
+        completed.evidence,
+        WriteEvidence::absent(
+            WriteStep::ShieldFromAssetLock,
+            AbsentWait::EarlierResultAdopted
+        )
+    );
+    drain
+        .assert_is(
+            AssetLockStatus::DrainCompleted,
+            AssetLockOperationState::Completed,
+        )
+        .await;
+
+    // Asked for another recipient, the same outcome is no success.
+    let drain = ResumableDrain::with_lock_state(None).await;
+    drain.record_a_sent_shield();
+    let error = drain
+        .resume_from(
+            &executed(),
+            drain.by_out_point(),
+            orchard_address_fixture(0x56),
+        )
+        .await
+        .unwrap_err();
+    assert_matches!(
+        error.dispatched_source(),
+        PlatformWalletError::AssetLockAlreadyConsumed(_)
+    );
+
+    let drain = ResumableDrain::with_lock_state(None).await;
+    let sent = drain.record_a_sent_shield();
+    let error = drain
+        .resume(drain.by_operation_id(), drain.recipient)
+        .await
+        .unwrap_err();
+    assert_matches!(
+        error.dispatched_source(),
+        PlatformWalletError::PendingOperationInProgress { operation }
+            if *operation == sent.to_string()
+    );
+    assert_eq!(
+        error.payment_delivery(),
+        PaymentDelivery::LockHeld(drain.lock.out_point)
     );
     drain
         .assert_is(

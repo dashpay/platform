@@ -132,8 +132,8 @@ mod payout;
 mod redrive;
 mod shield_output;
 
-pub(in crate::wallet) use activity_log::record_charged_fee;
 pub(super) use activity_log::*;
+pub(in crate::wallet) use activity_log::{record_charged_fee, shielded_actions};
 pub(in crate::wallet) use address_shield::*;
 #[cfg(test)]
 use documents::test_document_context;

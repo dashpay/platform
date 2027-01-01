@@ -1,6 +1,7 @@
 //! Orchestrated platform-address funding from a Core asset lock.
 
 use crate::changeset::{AssetLockRecipient, PlatformAddressRecipients};
+use crate::outbox::record::Gate;
 use crate::wallet::asset_lock::orchestration::{
     credits_a_deprecated_address, out_point_from_proof, verified_network_version, AssetLockFunding,
     ExistingLockAuthority, FundingResolution, ResolvedFunding,
@@ -521,6 +522,11 @@ impl PlatformAddressWallet {
     /// any explicit outputs. On success the tracked lock is consumed exactly as on the generic
     /// path.
     ///
+    /// While a shield paid by the lock is a pending operation of unknown outcome it may still
+    /// execute, and the lock is not spent here beside it
+    /// ([`PlatformWalletError::PendingOperationInProgress`]). One that failed and paid for it is
+    /// closed, and leaves the rest of the lock to this.
+    ///
     /// The recipient rules are those of [`PlatformAddressWallet::fund_from_asset_lock`], the check
     /// of what Platform may credit included. Every refusal is classed as that method's resume of a
     /// tracked lock is: a lock this wallet does not track, or tracks for another role, is refused
@@ -731,6 +737,18 @@ impl PlatformAddressWallet {
                 } else {
                     proof
                 };
+                // Only a lock built for a shield can be held by one. Asked last, as this funding
+                // is no pending operation and a shield does not see it.
+                if authority == ExistingLockAuthority::ShieldedRemainderToAddresses {
+                    self.asset_locks
+                        .core
+                        .outbox
+                        .ensure_gates_free(
+                            self.wallet_id,
+                            &[Gate::AssetLockOutPoint(proof_out_point)],
+                        )
+                        .map_err(|held| PlatformWalletError::from(held).before_dispatch())?;
+                }
                 let (submit_result, effective_proof) = self
                     .asset_locks
                     .submit_with_chain_lock_fallback(
