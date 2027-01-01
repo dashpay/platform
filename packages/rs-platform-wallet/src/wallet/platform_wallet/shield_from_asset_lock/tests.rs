@@ -821,6 +821,34 @@ async fn should_wait_for_the_account_of_a_row_only_when_the_row_has_to_be_settle
     }
 }
 
+/// Both outcomes were told from a lock proved used up, so no node has to answer for it once more.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_store_a_lock_proved_used_up_when_it_cannot_be_read_again() {
+    for (outcome, status) in [
+        (CANNOT_LAND, Failed),
+        (
+            OperationState::Unattributed {
+                consumed_by_height: USED_AT,
+            },
+            Unknown,
+        ),
+    ] {
+        let sent = Sent::plain().await;
+        let record = sent.record();
+        let OperationKind::ShieldFromAssetLock(shield) = &record.kind else {
+            panic!("{:?}", record.kind);
+        };
+
+        sent.wallet
+            .apply_shield_from_asset_lock_outcome(shield, &record, &outcome)
+            .await
+            .unwrap();
+
+        assert_eq!(sent.lock_status().await, AssetLockStatus::Consumed);
+        assert_eq!(sent.row_statuses().await, [status]);
+    }
+}
+
 /// Each step of the outcome may run again: a stop between two of them repeats the first.
 #[tokio::test(flavor = "multi_thread")]
 async fn should_write_an_outcome_again_without_changing_it() {

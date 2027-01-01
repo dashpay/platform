@@ -1,7 +1,7 @@
 //! Sending a recorded operation: what is on disk before the first dispatch,
 //! and what a send that failed leaves behind.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use dpp::serialization::PlatformSerializable;
@@ -604,7 +604,7 @@ async fn should_run_the_hook_of_a_further_attempt_between_its_record_and_its_dis
             &asset_lock_transition(1, 1),
             None,
             || {
-                assert_eq!(store.calls()[before..], ["record_attempt", "note_delivery"]);
+                assert_eq!(store.calls()[before..], ["record_attempt"]);
                 seen.lock().unwrap().push("the hook".to_string());
             },
             sdk.version(),
@@ -628,13 +628,8 @@ async fn should_not_run_the_hook_of_a_further_attempt_that_is_refused() {
     let (sdk, _port) = sdk_refusing_connections();
     let id = dispatched_asset_lock_operation(&store, wallet.wallet_id());
 
-    // The attempt spends another outpoint than the operation holds, or the store does not keep it
-    // or its dispatch.
-    for (n, failing) in [
-        (2, None),
-        (1, Some("record_attempt")),
-        (1, Some("note_delivery")),
-    ] {
+    // The attempt spends another outpoint than the operation holds, or the store does not keep it.
+    for (n, failing) in [(2, None), (1, Some("record_attempt"))] {
         if let Some(call) = failing {
             store.fail(call);
         }
@@ -655,6 +650,42 @@ async fn should_not_run_the_hook_of_a_further_attempt_that_is_refused() {
         );
         store.heal();
     }
+}
+
+/// The attempt is recorded, so the resume loop sends it later: the host has to know of it.
+#[tokio::test]
+async fn should_run_the_hook_of_a_recorded_attempt_whose_dispatch_is_not_noted() {
+    let (outbox, store) = engine();
+    let Registered {
+        manager: _manager,
+        wallet,
+    } = registered().await;
+    let (sdk, _port) = sdk_refusing_connections();
+    let id = dispatched_asset_lock_operation(&store, wallet.wallet_id());
+    store.fail("note_delivery");
+    let ran = AtomicBool::new(false);
+
+    let refused = outbox
+        .send_further_attempt(
+            &sdk,
+            &wallet,
+            id,
+            &asset_lock_transition(1, 1),
+            None,
+            || ran.store(true, Ordering::SeqCst),
+            sdk.version(),
+        )
+        .await;
+
+    assert!(
+        matches!(refused, Err(FurtherAttemptError::Store(_))),
+        "{refused:?}"
+    );
+    assert!(ran.load(Ordering::SeqCst));
+    store.heal();
+    let attempts = store.get(id).unwrap().expect("kept").attempts;
+    assert_eq!(attempts.len(), 2);
+    assert_eq!(attempts[1].dispatch, DispatchState::NotYet);
 }
 
 #[tokio::test]

@@ -1134,7 +1134,9 @@ impl Outbox {
     /// the first one. The record outlives a stop, and its outcome settles what
     /// the host was told. Nor can the hook stop the send: the attempt is
     /// recorded, so it goes out also when the host did not take what it was
-    /// told. It is not run for an attempt that is refused. It runs under the
+    /// told. For the same reason nothing that can fail comes before it: an
+    /// attempt whose dispatch is then not noted is sent later. It is not run
+    /// for an attempt that is not recorded. It runs under the
     /// record's resolving lock and the generation payment guard, so it must
     /// wait for neither, and must not call the outbox.
     ///
@@ -1194,13 +1196,13 @@ impl Outbox {
             self.sending_further.of(id).try_lock_owned().ok()
         };
         self.reached(Stage::BytesStored);
+        once_recorded();
         // From here the bytes may be on the network. The record is already
         // dispatched, which is what a restart needs; this says the same of
         // the attempt.
         self.store
             .note_delivery(id, DispatchState::MaybeSent)
             .map_err(FurtherAttemptError::Store)?;
-        once_recorded();
         self.reached(Stage::DispatchClaimed);
         drop(recording);
 

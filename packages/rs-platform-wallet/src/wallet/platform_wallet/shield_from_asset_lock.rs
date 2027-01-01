@@ -77,9 +77,10 @@ impl PlatformWallet {
     /// its activity rows. Each step may run again. One that fails is an error, and the record stays
     /// open to be applied again.
     ///
-    /// The lock of a shield that did not execute is used only when a proved read made now shows
-    /// that. It can be resumed otherwise: one that failed and paid for it leaves the lock the rest
-    /// of its value.
+    /// A shield that failed and paid for it leaves its lock the rest of its value, to be resumed.
+    /// Platform uses a lock up with the last charge it takes, though, whatever is left of it: that
+    /// one is recorded as used when a proved read made now shows it. The other outcomes were told
+    /// from a lock proved used up.
     ///
     /// The row of the bundle that executed is left to the shielded scan, which confirms it with the
     /// height and the position of its note. That also holds for a shield paid to another wallet,
@@ -97,9 +98,10 @@ impl PlatformWallet {
                 self.settle_rows_of_other_bundles(rows, *height).await?;
                 return Ok(applied);
             }
-            OperationState::FailedPaid { .. }
-            | OperationState::CannotLand { .. }
-            | OperationState::Unattributed { .. } => {
+            OperationState::CannotLand { .. } | OperationState::Unattributed { .. } => {
+                self.store_used_lock(&shield.out_point).await?
+            }
+            OperationState::FailedPaid { .. } => {
                 match self.asset_locks().read_outpoint(&shield.out_point).await {
                     OutpointRead::Proved {
                         state: StoredAssetLockInfo::FullyConsumed,
