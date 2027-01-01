@@ -190,8 +190,10 @@ call `resolveByHash()` to look for a verified receipt. Call `reconcileNonces()` 
 settle reservations against proved state: it returns `'stillPending'` while no proof
 ends the batch, and `'included'` (executed, or refused with a fee) or
 `'firstNonceConsumed'` once one does. The last does not say that the batch never executed:
-call `resolveByHash()` before signing its items again. Call `free()` when finished with the
-intent.
+call `resolveByHash()`. A missing receipt proves nothing, since the node asked may not have
+it: keep the intent, and sign the items again only once you know that the batch did not
+execute. Call `free()` when finished with the intent, also after a refusal: a batch every
+node refused on arrival holds its nonces until then.
 
 All four full-transition waits and `BatchIntent.wait()` return a
 `StateTransitionWaitResult`. Read the payload through `wait.result`, including

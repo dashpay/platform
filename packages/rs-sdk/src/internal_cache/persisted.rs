@@ -24,8 +24,8 @@ pub struct PersistedBatchNonces {
     /// What the SDK said last of the batch's sends
     /// ([`BatchIntent::refused_on_arrival`](crate::platform::transition::batch::BatchIntent::refused_on_arrival),
     /// [`Sdk::resend_persisted_batch`]): every one ended in a node's refusal on arrival, so no
-    /// node admitted the batch, and its first nonce is lent ("Batches no node admitted" on
-    /// the nonce cache). `false` when a node may hold it, and when that is not known.
+    /// node admitted the batch, and its first nonce is lent while no intent of it is held
+    /// ("Batches no node admitted" on the nonce cache). `false` when a node may hold it, and when that is not known.
     pub refused_on_arrival: bool,
 }
 

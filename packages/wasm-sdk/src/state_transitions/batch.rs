@@ -331,7 +331,8 @@ impl BatchIntentWasm {
     /// executed or was refused with a fee: the receipt of `wait()` or `resolveByHash()` says
     /// which. `'firstNonceConsumed'`: a first nonce of the batch is proved used, so it can not
     /// be included from now on. That does not say that it never was: the batch may itself have
-    /// used the nonce, so call `resolveByHash()` before signing its items again. In the last
+    /// used the nonce, so call `resolveByHash()`. A missing receipt proves nothing: sign its
+    /// items again only once it is known that the batch did not execute. In the last
     /// two the nonces proved usable went back to the SDK.
     #[wasm_bindgen(
         js_name = reconcileNonces,

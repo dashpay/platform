@@ -228,13 +228,16 @@ pub(crate) struct IdentityContractPair {
 /// client whose batches were refused on arrival would run out of the 24 nonces
 /// Platform takes, with nothing it could send to bring the proof about.
 ///
-/// For a batch no node admitted, the cache makes that proof possible: it lends
-/// the batch's first nonce on each contract. No node admitted a batch when every
-/// send of it ended in a node's definite refusal on arrival, or when its intent
-/// was dropped before any send that a node may have admitted and no record a
-/// caller keeps holds the batch (one that does may still be sent from that
-/// record, and says itself how its sends ended). A send that starts ends the
-/// loan, and one that is refused on arrival starts it again.
+/// For a batch no node admitted, the cache makes that proof possible: once the
+/// batch's intent is dropped, it lends the batch's first nonce on each
+/// contract. No node admitted a batch when every send of it ended in a node's
+/// definite refusal on arrival, or when it was never sent and no record a
+/// caller keeps holds it (one that does may still be sent from that record, and
+/// says itself how its sends ended). A send from a kept record ends the loan,
+/// and one that is refused on arrival starts it again. While its intent is held
+/// nothing of a batch is lent: its holder may send it again at any time, and no
+/// second intent of the same bytes comes to be.
+///
 /// While no proof ends it the batch still counts as one that may execute: a
 /// node saw its bytes.
 ///

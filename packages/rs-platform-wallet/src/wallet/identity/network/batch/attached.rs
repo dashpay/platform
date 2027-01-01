@@ -165,7 +165,7 @@ impl AttachedBatchStore {
             .is_some_and(|attached| !std::ptr::addr_eq(Arc::as_ptr(attached), store))
     }
 
-    /// The one lock of the batch `intent_id` in this wallet, over its live handles and its kept
+    /// The one lock of the batch `intent_id` in this wallet, over its live handle and its kept
     /// record. The record in the store is the batch's only one: a handle, or a caller, holds a
     /// copy that may be old. So every step that writes the record takes this lock, reads the
     /// record from the store, changes that and writes it, and one that finds no record left,

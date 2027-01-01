@@ -31,9 +31,9 @@ struct ProvedWindow {
 /// neither holds it, a proved window that shows its first nonce here taken.
 struct Signed {
     range: RangeInclusive<u64>,
-    /// How many live [`NonceRange`]s hold the range: one for the batch's intent, and one
-    /// more for each intent that signed the same bytes again.
-    leases: usize,
+    /// The batch's intent is held, so its holder may send it at any time. Nothing of it is
+    /// lent meanwhile, so no second intent of the same bytes can exist.
+    leased: bool,
     /// A record the caller keeps holds the range ([`NonceCache::pin_persisted_batch`]).
     pinned: bool,
     /// The sends of the batch, through any handle or record of it, that started and did not
@@ -42,17 +42,16 @@ struct Signed {
     /// undoes an earlier send a node may have admitted. A batch restored from a record that
     /// does not say that every send was refused counts one.
     open_sends: usize,
-    /// A send of the batch ended in a definite refusal on arrival, and its bytes were not
-    /// signed again since.
+    /// A send of the batch ended in a definite refusal on arrival.
     refused: bool,
 }
 
 impl Signed {
     /// Whether the batch's first nonce here is lent ("Batches no node admitted" on
-    /// [`NonceCache`]): no node may hold the batch, and it was refused or nothing is left that
-    /// could send it.
+    /// [`NonceCache`]): nobody holds its intent, no node may hold the batch, and it was
+    /// refused or no record is left that could send it.
     fn lends(&self) -> bool {
-        self.open_sends == 0 && (self.refused || (self.leases == 0 && !self.pinned))
+        !self.leased && self.open_sends == 0 && (self.refused || !self.pinned)
     }
 }
 
@@ -227,7 +226,7 @@ impl Window {
             .signed
             .iter()
             .filter(|(_, signed)| {
-                signed.leases == 0 && !signed.pinned && self.taken(key, *signed.range.start())
+                !signed.leased && !signed.pinned && self.taken(key, *signed.range.start())
             })
             .map(|(intent_id, _)| *intent_id)
             .collect();
@@ -336,7 +335,7 @@ impl Drop for NonceRange {
             // the window does it from the proofs it reads.
             Some(intent_id) => {
                 if let Some(signed) = window.signed.get_mut(&intent_id) {
-                    signed.leases = signed.leases.saturating_sub(1);
+                    signed.leased = false;
                 }
                 window.settle_unheld(self.key);
             }
@@ -358,15 +357,14 @@ impl NonceRange {
         window.end_unsigned_loans(self.key, &self.nonces, taken_over);
         let signed = window.signed.entry(intent_id).or_insert(Signed {
             range: self.nonces.clone(),
-            leases: 0,
+            leased: true,
             pinned: false,
             open_sends: 0,
             refused: false,
         });
         // The same bytes signed again, over the nonces a batch no node admitted lent, are that
-        // batch, and about to be sent.
-        signed.leases += 1;
-        signed.refused = false;
+        // batch: what is known of its sends stands.
+        signed.leased = true;
     }
 
     /// A send of the batch starts: a node may hold it from here on, and its first nonce is
@@ -393,8 +391,8 @@ impl NonceRange {
     }
 
     /// The batch is over and this window no longer holds the range for it. Returns no nonce,
-    /// and whether this call ended it: another handle of the same bytes, or the settlement of
-    /// its record, may have done so and returned its nonces, which may be handed out since.
+    /// and whether this call ended it: the settlement of its record may have done so and
+    /// returned its nonces, which may be handed out since.
     fn end(&mut self, window: &mut Window) -> bool {
         self.reconciled = true;
         let Some(intent_id) = self.intent_id else {
@@ -542,7 +540,8 @@ pub enum BatchNonceResolution {
     /// The batch's first nonce on one of its contracts is proved consumed, so no attempt can
     /// be included any more; the proved usable rest returned to the allocators. By whom it
     /// was consumed is not proved: the batch may itself have executed, or have been refused
-    /// with a fee, so look for its receipt before signing its items again.
+    /// with a fee. A lookup that finds no receipt does not rule that out, so sign its items
+    /// again only once it is known that it did not execute.
     FirstNonceConsumed,
 }
 
@@ -582,7 +581,7 @@ impl NonceCache {
                 .entry(batch.intent_id)
                 .or_insert(Signed {
                     range: range.clone(),
-                    leases: 0,
+                    leased: false,
                     pinned: false,
                     open_sends: usize::from(!batch.refused_on_arrival),
                     refused: batch.refused_on_arrival,
@@ -661,7 +660,7 @@ impl NonceCache {
                 // A live intent that has not settled its range yet keeps it.
                 if let Some(signed) = window.signed.get_mut(&intent_id) {
                     signed.pinned = false;
-                    if signed.leases == 0 {
+                    if !signed.leased {
                         window.signed.remove(&intent_id);
                     }
                 }
@@ -1003,7 +1002,8 @@ impl NonceCache {
             } else {
                 format!(
                     "no contiguous contract nonces in the proved window: {held} signed \
-                     batches that may still execute hold nonces of it, until a proof ends them"
+                     batches that may still execute hold nonces of it, until a proof ends \
+                     them, or until their intents are dropped if nodes refused them"
                 )
             }));
         };
@@ -1016,7 +1016,10 @@ impl NonceCache {
                 taken_over.push((nonce, loan));
             }
         }
-        window.highest = high.max(*range.end());
+        // A range from below `high` raises nothing: the counter of the single nonces stays in
+        // their own entry, which starts again from Platform's nonce ("Accepted window" on
+        // [`NonceCache`]), where a floor taken from it here never would.
+        window.highest = window.highest.max(*range.end());
         window.active_leases += 1;
         Ok(NonceRange {
             cache: self.clone(),
@@ -1372,10 +1375,11 @@ mod tests {
         assert_eq!(single(&sdk, key).await.nonce, 5);
     }
 
-    /// The same bytes signed twice are one batch: what one handle learns of its own send does
-    /// not undo what the other's may have done.
+    /// Nothing of a batch is lent while its intent is held, so no second handle of the same
+    /// bytes comes to be. Signed again after the first was dropped, they are the same batch,
+    /// and what is known of its sends stands.
     #[tokio::test]
-    async fn should_not_lend_a_batch_another_handle_of_which_may_have_sent_it() {
+    async fn should_lend_nothing_of_a_batch_whose_handle_is_held() {
         let sdk = SdkBuilder::new_mock().build().unwrap();
         let key = IdentityContractPair {
             identity_id: Identifier::new([52; 32]),
@@ -1387,23 +1391,28 @@ mod tests {
         first.expose([54; 32]);
         first.send_started();
         first.send_refused();
-        let mut second = cache.reserve_range(&sdk, key, 2).await.unwrap();
-        assert_eq!(second.nonces, first.nonces);
-        second.expose([54; 32]);
-        // The first handle sends it again and a node takes it.
-        first.send_started();
-        second.send_started();
-        second.send_refused();
-        assert!(!first.refused_on_arrival() && !second.refused_on_arrival());
+        assert!(first.refused_on_arrival());
+        assert_eq!(
+            cache.reserve_range(&sdk, key, 2).await.unwrap().nonces,
+            4..=5
+        );
         drop(first);
-        drop(second);
+
+        let mut again = cache.reserve_range(&sdk, key, 2).await.unwrap();
+        assert_eq!(again.nonces, 2..=3);
+        again.expose([54; 32]);
+        assert!(again.refused_on_arrival(), "the earlier send was refused");
         assert_eq!(single(&sdk, key).await.nonce, 4);
+        // Sent again, and a node takes it: nothing of it is lent any more.
+        again.send_started();
+        drop(again);
+        assert_eq!(single(&sdk, key).await.nonce, 5);
     }
 
-    /// Two handles of the same bytes settle one batch: the first returns its nonces, and the
-    /// second finds them gone, whoever has them by then.
+    /// A batch is settled through its intent or its kept record, once: the first returns its
+    /// nonces, and the other finds them gone, whoever has them by then.
     #[tokio::test]
-    async fn should_return_the_nonces_of_a_batch_with_two_handles_once() {
+    async fn should_return_the_nonces_of_a_batch_and_its_record_once() {
         let sdk = SdkBuilder::new_mock().build().unwrap();
         let key = IdentityContractPair {
             identity_id: Identifier::new([60; 32]),
@@ -1413,11 +1422,7 @@ mod tests {
         let cache = &sdk.nonce_cache;
         let mut first = cache.reserve_range(&sdk, key, 1).await.unwrap();
         first.expose([62; 32]);
-        first.send_started();
-        first.send_refused();
-        let mut second = cache.reserve_range(&sdk, key, 1).await.unwrap();
-        second.expose([62; 32]);
-        assert_eq!(second.nonces, 2..=2);
+        assert_eq!(first.nonces, 2..=2);
 
         let settled = || cache.reservations.1.lock().unwrap().len();
         // The batch is over by its nonce on another contract; nonce 2 was never used here.
@@ -1425,8 +1430,7 @@ mod tests {
         let single = single(&sdk, key).await;
         assert_eq!(single.nonce, 2);
         assert_eq!(single.kind, ReservationKind::Counted);
-        second.reconcile_after(&sdk, 42, false).await.unwrap();
-        // Nor does a record of the batch return it again.
+        // A record of the batch does not return it again.
         sdk.reconcile_persisted_batch_nonces(
             &refused([62; 32], key, 2..=2),
             key.contract_id,
@@ -1443,6 +1447,41 @@ mod tests {
         next.used();
         drop(next);
         assert_eq!(settled(), 1);
+    }
+
+    /// Single nonces counted past the window do not become a floor for good when a range is
+    /// taken from below them: their counter starts again from Platform's nonce, as it does
+    /// without a batch.
+    #[tokio::test]
+    async fn should_not_keep_the_single_counter_as_a_floor_after_a_borrowed_range() {
+        let sdk = SdkBuilder::new_mock().build().unwrap();
+        let key = IdentityContractPair {
+            identity_id: Identifier::new([67; 32]),
+            contract_id: Identifier::new([68; 32]),
+        };
+        tip_at(&sdk, key, 1, 42).await;
+        sdk.pin_persisted_batch_nonces(&refused([69; 32], key, 2..=3));
+        assert_eq!(single(&sdk, key).await.nonce, 2);
+        for expected in 4..=30 {
+            assert_eq!(single(&sdk, key).await.nonce, expected);
+        }
+        let_loans_settle(&sdk, key);
+        let cache = &sdk.nonce_cache;
+        let range = cache.reserve_range(&sdk, key, 2).await.unwrap();
+        assert_eq!(range.nonces, 2..=3);
+        drop(range);
+
+        assert_eq!(
+            single(&sdk, key).await.nonce,
+            2,
+            "its borrower had its time"
+        );
+        {
+            let mut entries = cache.contract_nonces.lock().await;
+            let entry = entries.get_mut(&key).unwrap();
+            entry.last_reservation = Instant::now().checked_sub(RESERVATION_SETTLE_TIME);
+        }
+        assert_eq!(single(&sdk, key).await.nonce, 4);
     }
 
     /// A range that fits nowhere else takes a nonce whose borrower had its time. Dropped

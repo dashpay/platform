@@ -232,6 +232,9 @@ async fn should_lend_only_the_first_nonce_of_a_refused_batch() {
     assert!(intent.refused_on_arrival() && intent.may_still_execute());
     assert_eq!(nonces_of(&intent), (2..=9).collect::<Vec<_>>());
 
+    // Held, it may be sent again: nothing of it is lent.
+    assert_eq!(reserve_singleton(&sdk).await, 10);
+    drop(intent);
     let lent = reserve_singleton(&sdk).await;
     assert_eq!(lent, 2);
     assert!(
@@ -240,8 +243,6 @@ async fn should_lend_only_the_first_nonce_of_a_refused_batch() {
             .await
     );
     // The transition that took it may be on its way: the next one counts on above the batch.
-    assert_eq!(reserve_singleton(&sdk).await, 10);
-    drop(intent);
     assert_eq!(reserve_singleton(&sdk).await, 11);
 }
 
@@ -253,13 +254,13 @@ async fn should_end_a_refused_batch_once_its_lent_nonce_is_used() {
     assert!(node.executes(&[1]));
     let sdk = sdk_reading(&mut node).await;
     let version = eight_item_version();
-    let (_, signer) = signer();
     let mut intent = refused_batch(&sdk, &version, &node, 8).await;
     let batch = nonces_of(&intent);
     assert_eq!(
         intent.reconcile_nonces().await.unwrap(),
         BatchNonceResolution::StillPending
     );
+    drop(intent);
 
     let lent = reserve_singleton(&sdk).await;
     assert!(node.executes(&[lent]));
@@ -269,12 +270,6 @@ async fn should_end_a_refused_batch_once_its_lent_nonce_is_used() {
     );
     node.serve(&sdk).await;
 
-    assert_eq!(
-        intent.reconcile_nonces().await.unwrap(),
-        BatchNonceResolution::FirstNonceConsumed
-    );
-    assert!(!intent.may_still_execute());
-    assert!(intent.submit(&signer, None, None).await.is_err());
     // The seven nonces the batch never used are handed out again.
     let next = signed_batch(&sdk, &version, 7).await.unwrap();
     assert_eq!(nonces_of(&next), (3..=9).collect::<Vec<_>>());
@@ -290,8 +285,9 @@ async fn should_refuse_the_lent_nonce_once_the_refused_batch_is_included_after_a
     assert!(node.executes(&[1]));
     let sdk = sdk_reading(&mut node).await;
     let version = eight_item_version();
-    let mut intent = refused_batch(&sdk, &version, &node, 8).await;
+    let intent = refused_batch(&sdk, &version, &node, 8).await;
     let batch = nonces_of(&intent);
+    drop(intent);
     let lent = reserve_singleton(&sdk).await;
     assert_eq!(lent, batch[0]);
 
@@ -299,10 +295,6 @@ async fn should_refuse_the_lent_nonce_once_the_refused_batch_is_included_after_a
     assert!(!node.accepts(&[lent]));
     node.serve(&sdk).await;
 
-    assert_eq!(
-        intent.reconcile_nonces().await.unwrap(),
-        BatchNonceResolution::FirstNonceConsumed
-    );
     let next = reserve_singleton(&sdk).await;
     assert_eq!(next, 10, "every nonce of the batch is used");
     assert!(node.executes(&[next]));
@@ -384,11 +376,11 @@ async fn should_lend_the_first_nonce_of_a_batch_dropped_unsent() {
     assert_eq!(reserve_singleton(&sdk).await, 10);
 }
 
-/// A batch on two contracts, refused on arrival. A write that borrowed its first nonce on the
-/// second contract is included: the node refuses the batch for that nonce, so it is over,
-/// though its first nonce on the first contract is unused, and both ranges return.
+/// A batch on two contracts, refused on arrival. Another client's write uses its first nonce
+/// on the second contract: the node refuses the batch for that nonce, so it is over, though
+/// its first nonce on the first contract is unused, and both ranges return.
 #[tokio::test]
-async fn should_end_a_refused_batch_by_its_lent_nonce_on_a_later_contract() {
+async fn should_end_a_refused_batch_by_its_first_nonce_on_a_later_contract() {
     let mut node = NodeNonce::storing(Some(1));
     let sdk = sdk_reading(&mut node).await;
     let version = eight_item_version();
@@ -419,8 +411,7 @@ async fn should_end_a_refused_batch_by_its_lent_nonce_on_a_later_contract() {
         BatchNonceResolution::StillPending
     );
 
-    let lent = reserve_singleton(&sdk).await;
-    assert!(node.executes(&[lent]));
+    assert!(node.executes(&[2]));
     node.serve(&sdk).await;
     assert_eq!(
         intent.reconcile_nonces().await.unwrap(),
@@ -432,4 +423,78 @@ async fn should_end_a_refused_batch_by_its_lent_nonce_on_a_later_contract() {
         .await
         .unwrap();
     assert_eq!(next.nonces, 1..=1);
+}
+
+/// The same items signed again after the refused batch was dropped are the same bytes. The new
+/// intent takes over the attempts kept of the earlier one, sends the fallback among them, and
+/// takes none of another batch.
+#[tokio::test]
+async fn should_take_over_the_attempts_of_the_same_batch_only() {
+    let mut node = NodeNonce::storing(Some(1));
+    let sdk = sdk_reading(&mut node).await;
+    let version = eight_item_version();
+    let (key, signer) = signer();
+    let earlier = refused_batch(&sdk, &version, &node, 2).await;
+    let id = earlier.attempts()[0].id();
+    drop(earlier);
+    // The legacy form of the same batch, as a fallback signs it.
+    let twin = sdk_reading(&mut NodeNonce::storing(Some(1))).await;
+    let legacy = |count: usize| {
+        let mut builder = BatchBuilder::new(OWNER, u64::MAX);
+        for _ in 0..count {
+            builder = builder.with_item(mint(0, Some(OWNER)));
+        }
+        builder.build_at(&twin, &key, &signer, None, &version)
+    };
+    let fallback = legacy(2).await.unwrap().attempts()[0].raw().clone();
+
+    let mut again = signed_batch(&sdk, &version, 2).await.unwrap();
+    assert_eq!(again.attempts()[0].id(), id);
+    let kept = [again.attempts()[0].raw().clone(), fallback.clone()];
+    let other = legacy(3).await.unwrap().attempts()[0].raw().clone();
+    assert!(again.adopt_attempts(&[other]).is_err());
+    assert_eq!(again.attempts().len(), 1);
+    again.adopt_attempts(&kept).unwrap();
+    again.adopt_attempts(&kept).unwrap();
+    let ids: Vec<_> = again.attempts().iter().map(|a| a.id()).collect();
+    assert_eq!(ids, [id, fallback.id()]);
+}
+
+/// The split attempt is refused for its witness, and the submit is cancelled while the caller
+/// keeps the fallback: nothing of that call is with a node. The batch is lent like any other
+/// refused one, after the next refusal and after a drop alone.
+#[tokio::test]
+async fn should_not_count_a_submit_cancelled_before_the_fallback_was_sent() {
+    for refused_again in [true, false] {
+        let sdk = sdk_reading(&mut NodeNonce::storing(Some(1))).await;
+        let version = eight_item_version();
+        let (_, signer) = signer();
+        let mut intent = signed_batch(&sdk, &version, 2).await.unwrap();
+        let TransportError::Grpc(status) = match witness_refusal(false).inner {
+            DapiClientError::Transport(error) => error,
+            error => panic!("{error:?}"),
+        };
+        let relay = StatusRelay(status);
+        let keep = |_: &BatchAttempt| std::future::pending::<Result<(), BatchError>>();
+        let submit = intent.submit_with_before_fallback_send(&signer, None, Some(&relay), keep);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(20), submit)
+                .await
+                .is_err(),
+            "cancelled while the fallback is kept"
+        );
+        assert_eq!(intent.attempts().len(), 2);
+        if refused_again {
+            let refuse = |_: &BatchAttempt| {
+                std::future::ready(Err(BatchError::from(Error::Generic("not kept".into()))))
+            };
+            intent
+                .submit_with_before_fallback_send(&signer, None, Some(&relay), refuse)
+                .await
+                .unwrap_err();
+            assert!(intent.refused_on_arrival());
+        }
+        drop(intent);
+        assert_eq!(reserve_singleton(&sdk).await, 2);
+    }
 }

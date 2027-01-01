@@ -168,8 +168,7 @@ async fn should_keep_with_the_record_whether_every_send_was_refused_on_arrival()
         vec![batch.record().clone()]
     );
 
-    // The next batch starts at the first nonce of the refused one, which rules it out, and
-    // is refused too.
+    // While the handle is held, the next batch is signed over new nonces. It is refused too.
     let error = identity
         .submit_batch(
             &OWNER,
@@ -181,7 +180,7 @@ async fn should_keep_with_the_record_whether_every_send_was_refused_on_arrival()
         .await
         .unwrap_err();
     let second = error.signed_intent().unwrap().clone();
-    assert_eq!(second.held_nonces(), reserved(1, 2).as_slice());
+    assert_eq!(second.held_nonces(), reserved(3, 4).as_slice());
     assert!(second.refused_on_arrival && error.may_still_execute());
 
     // The first is sent again and a node takes it: from then on nothing of it is lent.
@@ -195,7 +194,10 @@ async fn should_keep_with_the_record_whether_every_send_was_refused_on_arrival()
         store.pending_batches(wallet_id, OWNER).await.unwrap(),
         vec![batch.record().clone(), second]
     );
+    // The handle of the second is gone: its first nonce is lent, and nothing of the first.
+    drop(batch);
     assert_eq!(next_singleton_nonce(&sdk).await, 3);
+    assert_eq!(next_singleton_nonce(&sdk).await, 5);
 }
 
 /// A kept batch sent again after a restart, without its signer: the record says that a node
@@ -391,11 +393,19 @@ async fn should_not_undo_what_a_resend_of_the_record_taught_through_the_live_han
     assert_eq!(next_singleton_nonce(&sdk).await, 3);
 }
 
-/// The same items signed again over the nonces their refused batch lent are the same bytes, so
-/// the same batch and the same record. The record keeps what it held, and whatever it says,
-/// it says that a node may hold the batch before either handle sends it.
+/// The unresolved record of `intent_id`.
+async fn kept_as(store: &InMemoryPendingBatchStore, intent_id: [u8; 32]) -> PendingBatch {
+    let kept = store.unresolved_batches().await.unwrap();
+    kept.into_iter()
+        .find(|batch| batch.intent_id == intent_id)
+        .unwrap()
+}
+
+/// The same items signed again, once the handle of their refused batch is gone, are the same
+/// bytes, so the same batch and the same record. The new handle knows every attempt the
+/// record holds: it sends the fallback, waits on it and finds its receipt.
 #[tokio::test]
-async fn should_keep_one_record_of_a_refused_batch_signed_again() {
+async fn should_go_on_with_the_record_of_a_refused_batch_signed_again() {
     let store = InMemoryPendingBatchStore::default();
     let sdk = batch_sdk(0).await;
     let wallet = wallet_on(&sdk).await;
@@ -410,93 +420,106 @@ async fn should_keep_one_record_of_a_refused_batch_signed_again() {
         .submit(&TestSigner, None, through(&relay).split)
         .await
         .unwrap_err();
-    let intent_id = first.record().intent_id;
-    // The record holds more than the first attempt, as after a fallback.
-    let mut kept = first.record().clone();
+    // While it is held, the same items are another batch over other nonces.
+    let other = prepare().await.unwrap();
+    assert_eq!(other.record().held_nonces(), reserved(3, 4).as_slice());
+    drop(other);
+
+    // Its record holds a legacy fallback too, refused as the first attempt was.
+    let [legacy] = attempts_of(two_mints(), 0, None).await.try_into().unwrap();
+    let mut kept = first.into_record();
     kept.attempts.push(PendingBatchAttempt {
-        id: [7; 32],
-        transaction: vec![7],
+        id: legacy.id(),
+        transaction: legacy.transaction.clone(),
         witness: None,
     });
     store.store_pending_batch(&kept).await.unwrap();
+    let mut again = prepare().await.unwrap();
+    assert_eq!(again.record(), &kept);
+    again.record_note_spent_elsewhere([9; 32]).await.unwrap();
+    assert_eq!(
+        kept_as(&store, kept.intent_id).await.attempts,
+        kept.attempts
+    );
 
-    let mut second = prepare().await.unwrap();
-    assert_eq!(second.record().intent_id, intent_id);
-    assert_eq!(second.record().attempts, kept.attempts);
-    assert!(!second.record().refused_on_arrival);
-    // Signed again and about to be sent: the first handle does not say otherwise.
-    // Nor does it write its own older copy over the record.
-    first.reconcile().await.unwrap();
-    first.record_note_spent_elsewhere([9; 32]).await.unwrap();
-    let record = store.unresolved_batches().await.unwrap().remove(0);
-    assert!(!record.refused_on_arrival);
-    assert_eq!(record.attempts, kept.attempts);
-    assert_eq!(record.notes_spent_elsewhere, [[9; 32]]);
-
-    // Even a row that wrongly says so is corrected before the send a node takes.
-    store.set_refused_on_arrival(intent_id, true).await.unwrap();
-    relay.refusing.store(false, Ordering::SeqCst);
-    second
+    // Sent again, in the form the network took last, and a node takes it. The record says so
+    // before the send, whatever it said.
+    Answers::new()
+        .accept(&legacy)
+        .wait(&legacy, refusal(&legacy, false))
+        .included(&legacy, 43, 0)
+        .load(&sdk);
+    again
         .submit(&TestSigner, None, through(&relay).split)
         .await
         .unwrap();
-    let records = store.unresolved_batches().await.unwrap();
-    assert_eq!(records.len(), 1);
-    assert!(!records[0].refused_on_arrival);
-    assert_eq!(records[0].attempts, kept.attempts);
+    assert!(!kept_as(&store, kept.intent_id).await.refused_on_arrival);
+    // The second attempt of the record is one the handle can wait on and look up.
+    assert!(matches!(
+        again.wait_for_attempt(1).await,
+        Err(BatchError::Refused(_))
+    ));
+    set_stored_nonce(&sdk, 2, 44).await;
+    let receipt = again.resolve_by_hash().await.unwrap().unwrap();
+    assert_eq!((receipt.block_height, receipt.code), (43, 0));
+    assert!(matches!(
+        again.record().state,
+        PendingBatchState::Included { attempt_id, .. } if attempt_id == legacy.id()
+    ));
+    let left = store.unresolved_batches().await.unwrap();
+    assert!(left.iter().all(|batch| batch.intent_id != kept.intent_id));
 }
 
-/// Two handles of one refused batch: the second signs the legacy fallback, and a block holds
-/// it. The first handle, which knows only its own attempt, finds the nonce used, and the
-/// record it settles names the attempt that executed.
+/// A batch a proof settled through its record is neither sent nor written again by its handle.
 #[tokio::test]
-async fn should_find_the_fallback_another_handle_of_the_batch_sent() {
+async fn should_not_send_a_batch_whose_record_was_settled() {
     let store = InMemoryPendingBatchStore::default();
     let sdk = batch_sdk(0).await;
     let wallet = wallet_on(&sdk).await;
     let identity = wallet.identity();
-    let refusing = Arrival {
-        refusing: AtomicBool::new(true),
+    let relay = Arrival {
+        refusing: AtomicBool::new(false),
     };
-    let prepare =
-        || identity.prepare_batch(&OWNER, two_mints(), &TestSigner, through(&refusing), &store);
-    let mut first = prepare().await.unwrap();
-    first
-        .submit(&TestSigner, None, through(&refusing).split)
-        .await
-        .unwrap_err();
-    let mut second = prepare().await.unwrap();
-    let [legacy] = attempts_of(two_mints(), 0, None).await.try_into().unwrap();
-    Answers::new().accept(&legacy).load(&sdk);
-    let forbidden = Forbidden(AtomicUsize::new(0));
-    second
-        .submit(&TestSigner, None, split(&forbidden).split)
+    let mut batch = identity
+        .prepare_batch(&OWNER, two_mints(), &TestSigner, through(&relay), &store)
         .await
         .unwrap();
-    assert_eq!(second.record().attempts.len(), 2);
-
-    first.reconcile().await.unwrap();
-    assert_eq!(
-        store.unresolved_batches().await.unwrap(),
-        vec![second.record().clone()],
-        "the first handle keeps the fallback"
-    );
-
-    expect_inclusion(&sdk, &legacy, 43, 0);
-    set_stored_nonce(&sdk, 2, 44).await;
-    let state = first.reconcile().await.unwrap();
-    assert!(
-        matches!(state, PendingBatchState::Included { attempt_id, .. } if attempt_id == legacy.id()),
-        "{state:?}"
-    );
-    assert!(store.unresolved_batches().await.unwrap().is_empty());
-    // The record is gone for the second handle too, which neither sends nor writes it again.
-    assert!(second
-        .submit(&TestSigner, None, split(&forbidden).split)
+    let mut settled = batch.record().clone();
+    settled.record_first_nonce_consumed();
+    store.store_pending_batch(&settled).await.unwrap();
+    assert!(batch
+        .submit(&TestSigner, None, through(&relay).split)
         .await
         .is_err());
-    second.record_note_spent_elsewhere([9; 32]).await.unwrap();
+    batch.record_note_spent_elsewhere([9; 32]).await.unwrap();
     assert!(store.unresolved_batches().await.unwrap().is_empty());
+}
+
+/// A wait that proved the batch included says so in the record it returns, also when the store
+/// cannot be read to settle it there.
+#[tokio::test]
+async fn should_keep_a_proved_inclusion_when_the_store_cannot_be_read() {
+    let store = DurableStore::default();
+    let sdk = batch_sdk(0).await;
+    let wallet = wallet_on(&sdk).await;
+    let [legacy] = attempts_of(two_mints(), 0, None).await.try_into().unwrap();
+    Answers::new()
+        .accept(&legacy)
+        .wait(&legacy, refusal(&legacy, true))
+        .load(&sdk);
+    let mut batch = wallet
+        .identity()
+        .prepare_batch(&OWNER, two_mints(), &TestSigner, Default::default(), &store)
+        .await
+        .unwrap();
+    batch.submit(&TestSigner, None, None).await.unwrap();
+    store.unreadable.store(true, Ordering::SeqCst);
+    assert!(matches!(batch.wait().await, Err(BatchError::Refused(_))));
+    assert!(matches!(
+        batch.record().state,
+        PendingBatchState::Included { attempt_id, .. } if attempt_id == legacy.id()
+    ));
+    assert!(!batch.record().may_still_execute());
 }
 
 /// A copy of a record read earlier is settled from what the store keeps now.

@@ -7,7 +7,8 @@ use crate::platform::transition::broadcast::{
     transition_protocol_requirement, StateTransitionWaitResult, WaitPolicy,
 };
 use crate::platform::transition::broadcast_request::{
-    checked_raw_broadcast_request, BroadcastRequestForStateTransition, TransitionSubmission,
+    checked_raw_broadcast_request, decode_submission, BroadcastRequestForStateTransition,
+    TransitionSubmission,
 };
 use crate::platform::transition::node_status::NodeTransitionStatus;
 use crate::platform::transition::put_settings::PutSettings;
@@ -15,8 +16,9 @@ use crate::{Error, Sdk};
 use async_trait::async_trait;
 use dpp::identity::{signer::Signer, IdentityPublicKey};
 use dpp::prelude::Identifier;
+use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
 use dpp::state_transition::split_form::{RawStateTransition, StateTransitionForm};
-use dpp::state_transition::StateTransition;
+use dpp::state_transition::{StateTransition, StateTransitionOwned};
 use dpp::version::PlatformVersion;
 use rs_dapi_client::transport::TransportError;
 use rs_dapi_client::{
@@ -147,10 +149,12 @@ enum Resolution {
 /// Keep this handle across a timeout, node refusal or lost connection. It owns
 /// both signed attempts and the shared nonce ranges. Dropping a signed intent
 /// never returns its nonces to the cache: the batch keeps them until a proof
-/// ends it. When no node admitted it ([`Self::refused_on_arrival`], or an
-/// intent dropped before any send a node may have admitted, of a batch no
-/// caller keeps a record of), the SDK lends its first nonce on each contract to
-/// the identity's next transition there. At most one of the two executes: once
+/// ends it. Drop an intent whose batch nodes refused and that will not be sent
+/// again: once it is dropped, and no node admitted the batch
+/// ([`Self::refused_on_arrival`], or it was never sent and no caller keeps a
+/// record of it), the SDK lends its first nonce on each contract to the
+/// identity's next transition there. While the intent is held, nothing of it
+/// is lent. At most one of the two executes: once
 /// either used the nonce they share, the other can no longer be included.
 #[must_use]
 pub struct BatchIntent<'a> {
@@ -165,7 +169,17 @@ pub struct BatchIntent<'a> {
     fallback_persisted: bool,
     possibly_admitted: bool,
     legacy_possibly_admitted: bool,
+    /// A submit counted its send ([`NonceRange::send_started`]) and did not close it: it is
+    /// under way, or was cancelled.
+    sending: bool,
     resolution: Option<Resolution>,
+}
+
+impl Drop for BatchIntent<'_> {
+    fn drop(&mut self) {
+        // Before the ranges go, which lend what no node may hold.
+        self.close_send();
+    }
 }
 
 impl<'a> BatchIntent<'a> {
@@ -189,6 +203,7 @@ impl<'a> BatchIntent<'a> {
             fallback_persisted: false,
             possibly_admitted: false,
             legacy_possibly_admitted: false,
+            sending: false,
             resolution: None,
         }
     }
@@ -235,14 +250,59 @@ impl<'a> BatchIntent<'a> {
     /// the first send, while one is under way, for good once a send may have been admitted,
     /// and once the batch is settled.
     ///
-    /// While it holds, the SDK lends the batch's first nonce on each contract to the
-    /// identity's next transition there, so that a client is not left without nonces by the
-    /// batches nodes refused. The batch [may still execute](Self::may_still_execute) all the
+    /// When it holds as the intent is dropped, the SDK lends the batch's first nonce on each
+    /// contract to the identity's next transition there, so that a client is not left without
+    /// nonces by the batches nodes refused. The batch [may still execute](Self::may_still_execute) all the
     /// same: a node saw its bytes. At most one of the two executes: once either used the
-    /// nonce they share, the other can no longer be included, and [`Self::reconcile_nonces`]
-    /// then proves this batch over. Sending it again ends the loan.
+    /// nonce they share, the other can no longer be included.
     pub fn refused_on_arrival(&self) -> bool {
         !self.is_resolved() && self.ranges.values().all(NonceRange::refused_on_arrival)
+    }
+
+    /// Take over `earlier`, the attempts an earlier intent of this batch signed and its caller
+    /// kept: the same items signed again over the same nonces can be the same bytes, and so
+    /// the same batch. Waits and lookups then know every attempt, and a legacy fallback among
+    /// them is the one sent next, in place of a second one. Attempts held already are skipped.
+    /// Refused, changing nothing, for bytes that are not a batch of this signer over the
+    /// nonces of this one.
+    pub fn adopt_attempts(&mut self, earlier: &[RawStateTransition]) -> Result<(), BatchError> {
+        let nonces = |transition: &StateTransition| match transition {
+            StateTransition::Batch(batch) => Some((
+                batch.owner_id(),
+                batch
+                    .transitions_iter()
+                    .map(|item| (item.data_contract_id(), item.identity_contract_nonce()))
+                    .collect::<Vec<_>>(),
+            )),
+            _ => None,
+        };
+        let own = nonces(&Self::current_attempt(&self.attempts)?.transition);
+        let mut adopted = Vec::new();
+        for raw in earlier {
+            if self.attempts.iter().any(|held| held.id() == raw.id()) {
+                continue;
+            }
+            let transition = decode_submission(raw, self.plan.platform_version)?;
+            if own.is_none() || nonces(&transition) != own {
+                return Err(Error::InvalidRequest(
+                    "the earlier attempt is not one of this batch".into(),
+                )
+                .into());
+            }
+            adopted.push(BatchAttempt {
+                transition,
+                raw: raw.clone(),
+            });
+        }
+        if adopted
+            .iter()
+            .any(|attempt| attempt.raw.form() == StateTransitionForm::Legacy)
+        {
+            self.fallback_signed = true;
+            self.fallback_persisted = true;
+        }
+        self.attempts.extend(adopted);
+        Ok(())
     }
 
     fn fallback_needs_persistence(&self) -> bool {
@@ -300,20 +360,32 @@ impl<'a> BatchIntent<'a> {
                 Some(self.settings.request_settings),
             )
             .await?;
+        // One cancelled before.
+        self.close_send();
         // From here on a node may hold the batch, also when this call is cancelled.
+        self.sending = true;
         for range in self.ranges.values() {
             range.send_started();
         }
         let sent = self
             .send_latest_attempt(signer, bundle, relay, before_fallback_send)
             .await;
-        // Every send of either attempt ended in a definite refusal on arrival.
-        if !self.possibly_admitted && !self.legacy_possibly_admitted {
+        self.close_send();
+        sent
+    }
+
+    /// Close the send a submit counted, if it did not itself: one that ended, or one cancelled
+    /// since. It stays counted once a dispatch of either attempt may have been admitted, which
+    /// a cancelled dispatch may have been ([`track_admission`]). Otherwise every dispatch ended
+    /// in a definite refusal on arrival, or there was none, as when the submit was cancelled
+    /// while the fallback was signed or kept.
+    fn close_send(&mut self) {
+        let counted = std::mem::take(&mut self.sending);
+        if counted && !self.possibly_admitted && !self.legacy_possibly_admitted {
             for range in self.ranges.values() {
                 range.send_refused();
             }
         }
-        sent
     }
 
     async fn send_latest_attempt<S, F, Fut>(
@@ -473,8 +545,8 @@ impl<'a> BatchIntent<'a> {
     ///
     /// Returns what is now proved. [`BatchNonceResolution::StillPending`] returned
     /// nothing: no proof ends the batch, which keeps every nonce, whatever a node
-    /// answered. When no node admitted it, its first nonce is lent meanwhile
-    /// ([`Self::refused_on_arrival`]).
+    /// answered. When no node admitted it, drop the intent to have its first nonce
+    /// lent ([`Self::refused_on_arrival`]).
     pub async fn reconcile_nonces(&mut self) -> Result<BatchNonceResolution, BatchError> {
         let (height, resolution) = match self.resolution {
             Some(Resolution::Included(_, receipt)) if receipt.code == 0 => {
