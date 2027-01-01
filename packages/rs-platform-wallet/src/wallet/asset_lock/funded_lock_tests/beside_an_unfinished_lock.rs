@@ -522,8 +522,10 @@ async fn should_send_a_top_up_beside_a_recovered_one_the_network_cannot_settle()
     payer.assert_sent(&sent, 1);
 }
 
+/// The user may be repeating the registration that went through: nothing is paid until they have
+/// seen its identity and ask again.
 #[tokio::test]
-async fn should_take_in_the_identity_of_a_used_lock_before_registering_another() {
+async fn should_register_another_identity_only_once_the_user_was_told_of_a_used_lock() {
     let payer = Payer::new().await;
     let used = payer
         .left_unfinished(Payment::Registration { slot: 0 }, 0x71, ChainLocked)
@@ -541,17 +543,52 @@ async fn should_take_in_the_identity_of_a_used_lock_before_registering_another()
         .await
         .unwrap();
 
-    let sent = payer
-        .pay(Payment::Registration { slot: 0 }, exact_amount())
-        .await;
+    let payment = Payment::Registration { slot: 0 };
 
-    payer.assert_sent(&sent, 1);
-    let wallets = payer.wallet.wallet_manager().read().await;
+    let told = payer.pay(payment, exact_amount()).await;
+
+    assert_matches!(&told, PlatformWalletError::EarlierAssetLocksUsed { out_points }
+        if *out_points == [used]);
+    assert_eq!(told.payment_delivery(), PaymentDelivery::NotSent);
+    assert_eq!(payer.sends(), 0);
+    assert_eq!(payer.tracked().await.len(), 1);
     assert_eq!(
-        wallets
-            .info(&payer.wallet.wallet_id())
-            .identity_manager
-            .identity_id_at_index(&payer.wallet.wallet_id(), EARLIER_SLOT),
-        Some(earlier.id())
+        payer.relaying.identity().held_identity_slots(),
+        Vec::<u32>::new()
     );
+    {
+        let wallets = payer.wallet.wallet_manager().read().await;
+        assert_eq!(
+            wallets
+                .info(&payer.wallet.wallet_id())
+                .identity_manager
+                .identity_id_at_index(&payer.wallet.wallet_id(), EARLIER_SLOT),
+            Some(earlier.id())
+        );
+    }
+
+    let sent = payer.pay(payment, exact_amount()).await;
+    payer.assert_sent(&sent, 1);
+}
+
+#[tokio::test]
+async fn should_top_up_again_only_once_the_user_was_told_of_a_used_lock() {
+    for payment in [Payment::TopUpOfHeld, Payment::TopUpOfForeign] {
+        let payer = Payer::new().await;
+        let used = payer.left_unfinished(payment, 0x71, ChainLocked).await;
+        let mut sdk = payer.wallet.sdk().clone();
+        sdk.mock()
+            .expect_fetch(used, Some(StoredAssetLockInfo::FullyConsumed))
+            .await
+            .unwrap();
+
+        let told = payer.pay(payment, exact_amount()).await;
+
+        assert_matches!(&told, PlatformWalletError::EarlierAssetLocksUsed { out_points }
+            if *out_points == [used], "{payment:?}");
+        assert_eq!(payer.sends(), 0);
+
+        let sent = payer.pay(payment, exact_amount()).await;
+        payer.assert_sent(&sent, 1);
+    }
 }

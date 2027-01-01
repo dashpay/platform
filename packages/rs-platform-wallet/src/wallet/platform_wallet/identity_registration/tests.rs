@@ -1543,7 +1543,6 @@ async fn should_take_no_invitation_back_at_a_slot_of_an_identity_or_of_a_registr
 #[tokio::test(flavor = "multi_thread")]
 async fn should_pay_for_no_lock_at_the_slot_of_an_identity_of_the_wallet() {
     let refused_at_the_slot = async |fixture: &Fixture, taken: &str| {
-        fixture.fund().await;
         let locks = fixture.tracked_locks().await;
 
         let refused = fixture.register_from_a_new_lock_at(SLOT).await.unwrap_err();
@@ -1566,19 +1565,28 @@ async fn should_pay_for_no_lock_at_the_slot_of_an_identity_of_the_wallet() {
             .add_identity_unstored(identity, SLOT, held.wallet.wallet_id())
             .unwrap();
     }
+    held.fund().await;
     refused_at_the_slot(&held, "held").await;
 
-    // Only the look at the earlier lock takes its identity in, during the call itself.
+    // Only the look at the earlier lock takes its identity in, during the first call, which tells
+    // of it.
     let taken_in = Fixture::new().await;
+    taken_in.fund().await;
     taken_in
         .platform
         .executes_registration(taken_in.out_point, taken_in.keys.clone())
         .await;
-    refused_at_the_slot(&taken_in, "taken in by the call").await;
+    let told = taken_in
+        .register_from_a_new_lock_at(SLOT)
+        .await
+        .unwrap_err();
+    assert_matches!(told, PlatformWalletError::EarlierAssetLocksUsed { out_points }
+        if out_points == [taken_in.out_point]);
     assert_eq!(
         taken_in.identity_at_the_slot().await,
         Some(taken_in.identity_id())
     );
+    refused_at_the_slot(&taken_in, "taken in by the call before").await;
 }
 
 /// The earlier lock may never pay, its rest being too small for one, and a host may register at one

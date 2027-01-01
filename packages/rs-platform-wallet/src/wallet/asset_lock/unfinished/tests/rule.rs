@@ -41,15 +41,7 @@ impl Tracking {
         payment: NewLockPayment,
         key_seed: Option<IdentityKeySeedResolver<'_>>,
     ) -> Option<Refusal> {
-        let answer = self
-            .wallet
-            .identity()
-            .refuse_beside_an_unfinished_lock(payment, key_seed)
-            .await;
-        let error = match answer {
-            Ok(_) => return None,
-            Err(error) => error,
-        };
+        let error = self.error_of(payment, key_seed).await?;
         let delivery = error.payment_delivery();
         assert!(!error.is_retryable());
         let PlatformWalletError::UnfinishedAssetLocks { out_points, .. } = error else {
@@ -73,6 +65,47 @@ impl Tracking {
 
     async fn refusal_of(&self, payment: NewLockPayment) -> Option<Refusal> {
         self.refusal(payment, Some(&wallet_seed)).await
+    }
+
+    async fn error_of(
+        &self,
+        payment: NewLockPayment,
+        key_seed: Option<IdentityKeySeedResolver<'_>>,
+    ) -> Option<PlatformWalletError> {
+        self.wallet
+            .identity()
+            .refuse_beside_an_unfinished_lock(payment, key_seed)
+            .await
+            .err()
+    }
+
+    /// Assert that the rule refuses `payment` because it found `used` used on Platform.
+    async fn assert_told_of_used_locks(&self, payment: NewLockPayment, used: &[OutPoint]) {
+        let error = self.error_of(payment, Some(&wallet_seed)).await;
+        let Some(PlatformWalletError::EarlierAssetLocksUsed { out_points }) = &error else {
+            panic!("the rule answered {payment:?} with {error:?}");
+        };
+        assert_eq!(out_points, used);
+    }
+
+    /// Platform proves `balance` for `identity`.
+    async fn answer_balance(&self, identity: &Identity, balance: u64) {
+        let mut sdk = self.wallet.sdk().clone();
+        sdk.mock()
+            .expect_fetch::<IdentityBalance, Identifier>(identity.id(), Some(balance))
+            .await
+            .unwrap();
+    }
+
+    async fn held_balance(&self, identity: &Identity) -> u64 {
+        let wallets = self.wallet.wallet_manager().read().await;
+        wallets
+            .info(&self.wallet.wallet_id())
+            .identity_manager
+            .wallet_identity(&self.wallet.wallet_id(), &identity.id())
+            .unwrap()
+            .identity
+            .balance()
     }
 
     /// Acknowledge the lock at [`out_point`], which a refusal of `payment` names.
@@ -191,35 +224,120 @@ async fn should_not_count_a_top_up_lock_whose_identity_is_not_known() {
     }
 }
 
+/// The user may be repeating the top-up that went through, so its effect is shown first.
 #[tokio::test]
-async fn should_let_a_payment_pass_once_its_lock_is_proved_used() {
-    let top_up = Tracking::lock(
+async fn should_refuse_a_top_up_once_when_its_lock_is_proved_used() {
+    let tracking = Tracking::lock(
         Platform::proving(StoredAssetLockInfo::FullyConsumed),
         IdentityTopUp,
         ChainLocked,
     )
     .await;
-    top_up.hold(another_identity()).await;
-    assert_eq!(
-        top_up.refusal_of(top_up_of(&another_identity())).await,
-        None
-    );
-    assert_eq!(top_up.committed_statuses(), [Consumed]);
+    tracking.hold(another_identity()).await;
+    let topped_up = another_identity().balance() + 7_000;
+    tracking
+        .answer_balance(&another_identity(), topped_up)
+        .await;
+    let payment = top_up_of(&another_identity());
 
-    // The identity it created is taken in first, so the user sees it before paying for another.
-    let registration = Tracking::lock(
+    tracking
+        .assert_told_of_used_locks(payment, &[out_point()])
+        .await;
+
+    assert_eq!(tracking.held_balance(&another_identity()).await, topped_up);
+    assert_eq!(tracking.committed_statuses(), [Consumed]);
+    assert_eq!(tracking.refusal_of(payment).await, None);
+}
+
+/// The balance of an identity the wallet does not hold is nowhere to be shown, and a read that
+/// fails must not let the payment through.
+#[tokio::test(start_paused = true)]
+async fn should_refuse_a_top_up_beside_a_used_lock_whose_balance_cannot_be_refreshed() {
+    for held in [true, false] {
+        let tracking = Tracking::lock(
+            Platform::proving(StoredAssetLockInfo::FullyConsumed),
+            IdentityTopUpNotBound,
+            ChainLocked,
+        )
+        .await;
+        tracking.record_recipient(another_identity().id()).await;
+        if held {
+            tracking.hold(another_identity()).await;
+        }
+        let payment = top_up_of(&another_identity());
+
+        tracking
+            .assert_told_of_used_locks(payment, &[out_point()])
+            .await;
+        assert_eq!(tracking.refusal_of(payment).await, None);
+    }
+}
+
+#[tokio::test]
+async fn should_refuse_a_registration_once_when_it_takes_in_the_identity_of_an_earlier_one() {
+    let tracking = Tracking::lock(
         Platform::proving(StoredAssetLockInfo::FullyConsumed)
             .with_identity(Some(registered_identity())),
         IdentityRegistration,
         ChainLocked,
     )
     .await;
-    assert_eq!(registration.refusal_of(Registration).await, None);
-    assert_eq!(registration.committed_statuses(), [Consumed]);
+
+    tracking
+        .assert_told_of_used_locks(Registration, &[out_point()])
+        .await;
+
     assert_eq!(
-        registration.held_at_the_slot().await,
+        tracking.held_at_the_slot().await,
         Some(registered_identity().id())
     );
+    assert_eq!(tracking.committed_statuses(), [Consumed]);
+    assert_eq!(tracking.refusal_of(Registration).await, None);
+}
+
+/// A wallet restored from its seed has a lock for every registration it ever made. Once a scan
+/// found their identities, the user sees them, and a new registration repeats none.
+#[tokio::test]
+async fn should_let_a_registration_pass_beside_a_used_lock_whose_identity_the_wallet_holds() {
+    for status in [ChainLocked, RecoveredFromChain] {
+        let tracking = Tracking::lock(
+            Platform::proving(StoredAssetLockInfo::FullyConsumed)
+                .with_identity(Some(registered_identity())),
+            IdentityRegistration,
+            status,
+        )
+        .await;
+        tracking.hold(registered_identity()).await;
+
+        assert_eq!(tracking.refusal_of(Registration).await, None);
+        assert_eq!(tracking.committed_statuses(), [Consumed]);
+    }
+}
+
+/// Only this refusal can tell of the used lock. The unfinished one is named by the next.
+#[tokio::test]
+async fn should_tell_of_a_used_lock_before_it_names_an_unfinished_one() {
+    let tracking = Tracking::lock(
+        Platform::proving(StoredAssetLockInfo::FullyConsumed),
+        IdentityTopUpNotBound,
+        ChainLocked,
+    )
+    .await;
+    tracking.record_recipient(another_identity().id()).await;
+    let (unfinished, also_used) = (other_out_point(0x80), other_out_point(0x90));
+    for (lock, state) in [
+        (unfinished, StoredAssetLockInfo::NotPresent),
+        (also_used, StoredAssetLockInfo::FullyConsumed),
+    ] {
+        tracking.also_track(lock, Some(state)).await;
+    }
+    let payment = top_up_of(&another_identity());
+
+    tracking
+        .assert_told_of_used_locks(payment, &[out_point(), also_used])
+        .await;
+
+    assert_eq!(tracking.refusal_of(payment).await, held_on(unfinished));
 }
 
 #[tokio::test]
@@ -288,7 +406,7 @@ async fn should_refuse_beside_a_recovered_lock_proved_to_hold_value() {
 /// The identity is taken in when the slot the list names is the one the lock paid for. When it is
 /// not, a discovery scan finds the identity, and the lock is settled all the same.
 #[tokio::test]
-async fn should_let_a_registration_pass_beside_a_used_lock_whose_slot_is_not_known() {
+async fn should_settle_a_used_lock_whose_slot_is_not_known() {
     for (slots_in_use, taken_in) in [(0, None), (SLOT, Some(registered_identity().id()))] {
         let tracking = rebuilt_from_the_chain(
             Platform::proving(StoredAssetLockInfo::FullyConsumed)
@@ -300,9 +418,12 @@ async fn should_let_a_registration_pass_beside_a_used_lock_whose_slot_is_not_kno
             tracking.hold_at(other, slot).await;
         }
 
-        assert_eq!(tracking.refusal_of(Registration).await, None);
+        tracking
+            .assert_told_of_used_locks(Registration, &[out_point()])
+            .await;
         assert_eq!(tracking.row().await.status, Consumed);
         assert_eq!(tracking.held_at_the_slot().await, taken_in);
+        assert_eq!(tracking.refusal_of(Registration).await, None);
     }
 }
 

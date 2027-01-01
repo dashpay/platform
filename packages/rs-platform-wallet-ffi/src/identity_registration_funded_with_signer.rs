@@ -141,6 +141,12 @@ fn existing_asset_lock_funding(
 /// [`crate::platform_wallet_acknowledge_unfinished_asset_lock`], provision a slot and its
 /// keys again, and call with those: a new payment.
 ///
+/// Refused once with `ErrorAssetLockAlreadyConsumed` (24, `NotSent`) when that
+/// check finds that Platform has used an earlier registration lock: the user
+/// may be repeating a registration that went through. Its identity is in the
+/// wallet by then where it could be read. Show the message; to go on, provision
+/// a slot and its keys again and call with those.
+///
 /// The module documentation says how it is recorded and what else it answers.
 ///
 /// # Safety

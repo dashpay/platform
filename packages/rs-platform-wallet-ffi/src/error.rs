@@ -284,6 +284,14 @@ pub enum PlatformWalletFFIResultCode {
     /// returns this code with `NotSent` when the wallet does not record the
     /// identity. The message names it and suggests a rescan. An already-used
     /// lock alone leaves completion unconfirmed (`MaybeSent`).
+    ///
+    /// A new identity registration or top-up returns it with `NotSent`, once,
+    /// when the check for unfinished locks (132) finds that Platform has used
+    /// an earlier lock for the same purpose: that payment has most likely gone
+    /// through, and the user may be repeating it. The message names the locks.
+    /// The identity or the balance it changed is in the wallet by then, unless
+    /// it could not be read. Show the message; the same call made again is a
+    /// new payment and goes ahead.
     ErrorAssetLockAlreadyConsumed = 24,
     /// Existing-lock recovery attempted to use a lock for the wrong funding
     /// family or bound identity index. A registration lock resumed for
@@ -1537,7 +1545,8 @@ pub enum PlatformWalletFFIResultCode {
     /// `platform_wallet_acknowledge_unfinished_asset_lock` and calls again,
     /// unless a lock turns out to be used (24): see there. That call is a new
     /// payment. It is refused again for a lock that became unfinished
-    /// meanwhile.
+    /// meanwhile. An earlier lock the check finds used refuses the call once
+    /// with [`Self::ErrorAssetLockAlreadyConsumed`] (24) instead.
     ///
     /// Returned by `platform_wallet_register_identity_with_funding_signer`,
     /// `platform_wallet_top_up_identity_with_funding_signer` and
@@ -2583,6 +2592,8 @@ impl PlatformWalletFFIResult {
             // Also an assignment refused because Platform already used the
             // lock: this lock cannot be used here either.
             PlatformWalletError::AssetLockAlreadyConsumed(..)
+            // A new payment refused once beside locks found to be used.
+            | PlatformWalletError::EarlierAssetLocksUsed { .. }
             | PlatformWalletError::InvitationAlreadyClaimed { .. } => {
                 PlatformWalletFFIResultCode::ErrorAssetLockAlreadyConsumed
             }
@@ -3955,6 +3966,12 @@ mod tests {
             ),
             (
                 PlatformWalletError::AssetLockAlreadyConsumed(out_point),
+                PlatformWalletFFIResultCode::ErrorAssetLockAlreadyConsumed,
+            ),
+            (
+                PlatformWalletError::EarlierAssetLocksUsed {
+                    out_points: vec![out_point],
+                },
                 PlatformWalletFFIResultCode::ErrorAssetLockAlreadyConsumed,
             ),
             (

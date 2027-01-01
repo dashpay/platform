@@ -210,9 +210,11 @@ impl PlatformWallet {
     ///    its slot ([`PlatformWalletError::UnfinishedAssetLocks`]): the earlier registration may
     ///    still execute, and then both pay. Platform is asked about those locks first, and
     ///    `key_seed` is read for each it proves used, to take the identity it registered into the
-    ///    wallet. The locks are looked at once more where the new one is built. A new lock is paid
-    ///    only when Platform proves that none of `keys` is registered: one that is refuses the call
-    ///    with [`PlatformWalletError::InvalidParameter`], and one Platform gives no answer for
+    ///    wallet. One proved used here whose identity the wallet did not hold refuses the call once
+    ///    ([`PlatformWalletError::EarlierAssetLocksUsed`]): the user may be repeating that
+    ///    registration. The locks are looked at once more where the new one is built. A new lock is
+    ///    paid only when Platform proves that none of `keys` is registered: one that is refuses the
+    ///    call with [`PlatformWalletError::InvalidParameter`], and one Platform gives no answer for
     ///    refuses it as well. So does a slot the wallet has an identity at.
     /// 6. For a new lock `key_seed` is read when a key needs the wallet's seed to be known as its
     ///    own (`ML_DSA_65` among them), and only then. A seed that cannot be read, or is another
