@@ -46,7 +46,7 @@ final class ContractPreviewStoreTests: XCTestCase {
         ]
         return DataContractWithSerialization(
             json: String(decoding: try JSONSerialization.data(withJSONObject: json), as: UTF8.self),
-            binarySerialization: Data([0x01])
+            binarySerialization: Data([UInt8(version)])
         )
     }
 
@@ -158,8 +158,12 @@ final class ContractPreviewStoreTests: XCTestCase {
         XCTAssertNil(try storeUpdate(toVersion: 2, of: XCTUnwrap(previewed.tokens?.first)))
         let saved = try save(in: app.mainContext, version: 1)
 
-        try ContractDownloader.bringUpToDate(saved, with: previewed, in: app.mainContext)
+        var registered: [String: Data] = [:]
+        try ContractDownloader.bringUpToDate(saved, with: previewed, in: app.mainContext) {
+            registered[$0] = $1
+        }
 
+        XCTAssertEqual(registered, [contractId.toBase58String(): Data([2])])
         XCTAssertEqual(saved.version, 2)
         XCTAssertEqual(saved.tokens?.first?.maxSupply, "10000")
     }
@@ -167,7 +171,9 @@ final class ContractPreviewStoreTests: XCTestCase {
     func testShouldKeepASavedCopyNewerThanThePreview() throws {
         let saved = try save(in: app.mainContext, version: 3)
 
-        try ContractDownloader.bringUpToDate(saved, with: try preview(), in: app.mainContext)
+        try ContractDownloader.bringUpToDate(saved, with: try preview(), in: app.mainContext) { _, _ in
+            XCTFail("the SDK already has the newer version")
+        }
 
         XCTAssertEqual(saved.version, 3)
     }

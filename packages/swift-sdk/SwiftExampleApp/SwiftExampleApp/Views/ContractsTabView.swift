@@ -814,7 +814,9 @@ struct ContractsTabView: View {
         previewSaveError = nil
         do {
             let saved = try await sdk.saveDataContract(id: preview.contractIdBase58, in: modelContext)
-            try ContractDownloader.bringUpToDate(saved.contract, with: preview.contract, in: modelContext)
+            try ContractDownloader.bringUpToDate(
+                saved.contract, with: preview.contract, in: modelContext
+            ) { try sdk.loadKnownContracts([(id: $0, data: $1)]) }
             isSavingPreview = false
             pendingPreview = nil
         } catch {

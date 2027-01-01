@@ -106,12 +106,18 @@ public enum ContractDownloader {
     /// Store the version `preview` shows over `saved`, the copy just saved from
     /// it, when that is older: the node may not have an update made from the
     /// preview yet, or the update was confirmed while the save was fetching.
+    /// `register` puts a contract in the SDK's context
+    /// (`SDK.loadKnownContracts`), which got the older version from the save.
     static func bringUpToDate(
         _ saved: PersistentDataContract,
         with preview: PersistentDataContract,
-        in modelContext: ModelContext
+        in modelContext: ModelContext,
+        register: (_ contractIdBase58: String, _ serialization: Data) throws -> Void
     ) throws {
         guard (preview.version ?? 0) > (saved.version ?? 0) else { return }
+        if let serialization = preview.binarySerialization {
+            try register(preview.idBase58, serialization)
+        }
         _ = try DataContractStore.save(
             DataContractWithSerialization(
                 json: String(decoding: preview.serializedContract, as: UTF8.self),
