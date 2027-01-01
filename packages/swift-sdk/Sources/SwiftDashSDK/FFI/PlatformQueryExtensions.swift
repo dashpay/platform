@@ -2639,16 +2639,21 @@ extension SDK {
     // MARK: - Token Queries
 
     /// Get identity token balances - get balances for multiple tokens for a single identity
-    public func getIdentityTokenBalances(identityId: String, tokenIds: [String]) async throws -> [String: UInt64] {
-        guard let handle = handle else {
-            throw SDKError.invalidState("SDK not initialized")
-        }
-
+    ///
+    /// `nonisolated`: the fetch blocks on the network inside Rust, so it runs
+    /// on the shared Platform query queue (see ``performBlockingQuery(_:)``)
+    /// instead of on the caller's actor.
+    public nonisolated func getIdentityTokenBalances(
+        identityId: String, tokenIds: [String]
+    ) async throws -> [String: UInt64] {
         // Join token IDs with commas
         let tokenIdsStr = tokenIds.joined(separator: ",")
 
-        let result = dash_sdk_token_get_identity_balances(handle, identityId, tokenIdsStr)
-        let json = try processJSONResult(result)
+        let text = try await performBlockingQuery { handle in
+            try Self.consumeStringResult(
+                dash_sdk_token_get_identity_balances(handle, identityId, tokenIdsStr))
+        }
+        let json = try Self.parseJSONObject(text)
 
         // Convert JSON object to [String: UInt64]
         var balances: [String: UInt64] = [:]

@@ -1689,6 +1689,59 @@ struct PurchaseDocumentView: View {
 /// regardless), or nil on success.
 @MainActor
 enum DocumentPersistence {
+    /// Create: insert the confirmed document so it shows up in the Documents
+    /// list (DOC-01).
+    ///
+    /// `canonicalJSON` is the confirmed document's query-side JSON (system
+    /// fields + DPP-normalized properties as returned by the Rust side), not
+    /// the user's raw form input, so the local cache matches what a DOC-01
+    /// query would return.
+    ///
+    /// The contract is looked up by id in `modelContext`: the form may hold
+    /// the row of a contract preview, which is in another store. A document
+    /// of a contract that is not saved has no link until the contract is
+    /// (`DataContractStore.save`).
+    static func insertCreated(
+        documentId: Identifier,
+        documentType: String,
+        contractId: Data,
+        ownerId: Identifier,
+        canonicalJSON: String,
+        network: Network,
+        modelContext: ModelContext
+    ) throws {
+        let networkRaw = network.rawValue
+        let contract = try modelContext.fetch(
+            FetchDescriptor<PersistentDataContract>(
+                predicate: #Predicate { $0.id == contractId && $0.networkRaw == networkRaw }
+            )
+        ).first
+        let document = PersistentDocument(
+            documentId: documentId.toBase58String(),
+            documentType: documentType,
+            revision: 1,
+            data: canonicalJSON.data(using: .utf8) ?? Data(),
+            contractId: contractId.toBase58String(),
+            ownerId: ownerId.toBase58String(),
+            network: network
+        )
+        // Link to the parent contract so cascading cleanup works and the
+        // contract-scoped document list picks it up, and to its type's row.
+        document.dataContract = contract
+        document.documentType_relation = document.documentTypeRow
+        modelContext.insert(document)
+        document.linkToLocalIdentityIfNeeded(in: modelContext)
+        do {
+            try modelContext.save()
+        } catch {
+            // Save failed — detach the row we just inserted so a later
+            // save from elsewhere can't silently flush it, which would
+            // contradict the "not saved locally" warning we surface.
+            modelContext.delete(document)
+            throw error
+        }
+    }
+
     /// Replace / set-price: refresh `data` from the confirmed canonical
     /// JSON and bump the revision.
     static func applyUpdate(
@@ -1816,7 +1869,9 @@ enum DocumentPersistence {
 ///     contract + document type first).
 struct CreateDocumentView: View {
     /// When set, the contract + document type are fixed to this row and
-    /// the pickers are hidden. When nil, the user selects them.
+    /// the pickers are hidden. When nil, the user selects them. It can be a
+    /// row of a contract preview (`ContractPreviewState`): read it, and never
+    /// link it to the document that is stored.
     let presetDocumentType: PersistentDocumentType?
 
     @EnvironmentObject var appState: AppState
@@ -1893,12 +1948,6 @@ struct CreateDocumentView: View {
                     message: Text(err.message),
                     dismissButton: .default(Text("OK"))
                 )
-            }
-            .onAppear {
-                if let preset = presetDocumentType {
-                    selectedContract = preset.dataContract
-                    selectedDocumentTypeName = preset.name
-                }
             }
         }
     }
@@ -2065,9 +2114,13 @@ struct CreateDocumentView: View {
     }
 
     /// Owner identities limited to the active network and to wallets the
-    /// app actually holds (so a `KeychainSigner` exists for signing).
+    /// app actually holds (so a `KeychainSigner` exists for signing). None
+    /// when the network changed under a preset type of another one.
     private var ownerIdentities: [PersistentIdentity] {
-        identities.filter { $0.network == appState.currentNetwork && $0.wallet != nil }
+        if let preset = presetDocumentType?.dataContract, preset.network != appState.currentNetwork {
+            return []
+        }
+        return identities.filter { $0.network == appState.currentNetwork && $0.wallet != nil }
     }
 
     /// Contracts limited to the active network — pairing a current-network
@@ -2148,7 +2201,6 @@ struct CreateDocumentView: View {
         let ownerId = ownerIdentity.identityId
         let contractId = docType.contractId
         let typeName = docType.name
-        let parentContract = docType.dataContract
 
         Task {
             do {
@@ -2167,14 +2219,14 @@ struct CreateDocumentView: View {
                     // is queryable) but flag the local-save failure rather
                     // than swallowing it.
                     do {
-                        try persistConfirmedDocument(
+                        try DocumentPersistence.insertCreated(
                             documentId: documentId,
                             documentType: typeName,
                             contractId: contractId,
                             ownerId: ownerId,
                             canonicalJSON: canonicalJSON,
                             network: network,
-                            parentContract: parentContract
+                            modelContext: modelContext
                         )
                     } catch {
                         self.persistWarning = "Broadcast confirmed, but saving the local copy failed: \(error.localizedDescription). The document is on-chain and queryable."
@@ -2214,49 +2266,6 @@ struct CreateDocumentView: View {
         } catch {
             print("⚠️ propertyConstraints pre-check could not run: \(error.localizedDescription)")
             return nil
-        }
-    }
-
-    /// Persist the confirmed document so it shows up in the Documents
-    /// list (DOC-01). Persistence stays in Swift per
-    /// `swift-sdk/CLAUDE.md`; the broadcast itself happened in Rust.
-    private func persistConfirmedDocument(
-        documentId: Identifier,
-        documentType: String,
-        contractId: Data,
-        ownerId: Identifier,
-        canonicalJSON: String,
-        network: Network,
-        parentContract: PersistentDataContract?
-    ) throws {
-        // Persist the confirmed document's canonical query-side JSON
-        // (system fields + DPP-normalized properties as returned by the
-        // Rust side), not the user's raw form input, so the local cache
-        // matches what a DOC-01 query would return.
-        let dataBlob = canonicalJSON.data(using: .utf8) ?? Data()
-        let document = PersistentDocument(
-            documentId: documentId.toBase58String(),
-            documentType: documentType,
-            revision: 1,
-            data: dataBlob,
-            contractId: contractId.toBase58String(),
-            ownerId: ownerId.toBase58String(),
-            network: network
-        )
-        // Link to the parent contract so cascading cleanup works and the
-        // contract-scoped document list picks it up, and to its type's row.
-        document.dataContract = parentContract
-        document.documentType_relation = document.documentTypeRow
-        modelContext.insert(document)
-        document.linkToLocalIdentityIfNeeded(in: modelContext)
-        do {
-            try modelContext.save()
-        } catch {
-            // Save failed — detach the row we just inserted so a later
-            // save from elsewhere can't silently flush it, which would
-            // contradict the "not saved locally" warning we surface.
-            modelContext.delete(document)
-            throw error
         }
     }
 
