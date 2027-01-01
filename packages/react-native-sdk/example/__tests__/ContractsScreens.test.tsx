@@ -198,6 +198,68 @@ describe('contract screens', () => {
     expect(shownTestIds().has('document-type-properties-row-1')).toBe(true);
   });
 
+  test('should create a document agreeing to the fee it was quoted, and to none before', async () => {
+    const agreement = {
+      owner: '10000000',
+      moderators: '100000000',
+      feeMultiplier: { knownPermille: '1500', increaseTolerancePercent: 20 },
+    };
+    nativeModule.documentActionFeeQuote.mockResolvedValueOnce({
+      chargedOwner: '15000000',
+      chargedModerators: '150000000',
+      agreement,
+    });
+    await open('contracts-document-create');
+    await type('contracts-document-create-contractId-input', 'cc'.repeat(32));
+    await type('contracts-document-create-documentType-input', 'post');
+    await type(
+      'checkDocumentPropertyConstraints-serializedContract-input',
+      '00ff',
+    );
+    await press('createDocument-button');
+    await type('documentActionFeeQuote-knownPermille-input', '1500');
+    await press('documentActionFeeQuote-button');
+    await press('createDocument-button');
+
+    const { documentActionFeeQuote, createDocument } = nativeCalls();
+    expect(documentActionFeeQuote).toStrictEqual([
+      [
+        'm',
+        {
+          serializedContract: '00ff',
+          documentType: 'post',
+          action: 'create',
+          feeMultiplier: {
+            knownPermille: '1500',
+            increaseTolerancePercent: 20,
+          },
+        },
+      ],
+    ]);
+    const sent = createDocument.map(
+      args => (args as unknown[])[2] as Record<string, unknown>,
+    );
+    expect(sent[0]).not.toHaveProperty('actionFeeAgreement');
+    expect(sent[1].actionFeeAgreement).toStrictEqual(agreement);
+  });
+
+  test('should hand the document writes the agreement as typed', async () => {
+    await open('contracts-document-actions');
+    await type(
+      'contracts-document-actions-actionFeeAgreement-input',
+      '{"owner":"1","moderators":"0","feeMultiplier":null}',
+    );
+    await press('deleteDocument-button');
+    await press('eraseDocument-button');
+    const { deleteDocument, eraseDocument } = nativeCalls();
+    expect(deleteDocument[0]).toHaveProperty('2.actionFeeAgreement', {
+      owner: '1',
+      moderators: '0',
+      feeMultiplier: null,
+    });
+    expect(eraseDocument[0]).not.toHaveProperty('2.actionFeeAgreement');
+  });
+
   test('should create a private entry with its evidence from the same fields', async () => {
     const written = {
       value: { commitment: 'ab'.repeat(32), senderKeyId: 2 },
