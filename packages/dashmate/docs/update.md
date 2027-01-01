@@ -12,6 +12,8 @@ Use `dashmate update --upgrade` to authorize a final release within the current 
 
 Use the terminal offer to approve a new major version. To request a particular beta or release candidate, enable the [testing suite](installation.md#prereleases) and run, for example, `dashmate update --upgrade --prerelease 5.3.0-rc.2`. Manual installs honor package holds and can proceed with the timer disabled, as soon as any active tick finishes. On npm, manual upgrades require a terminal and trust the configured npm registry.
 
+A successful update keeps the current and the previous Docker image of each service and removes older ones. See [Old Docker images](commands/update.md#old-docker-images).
+
 ### Install and apply while the node is running
 
 For 5.1 → 5.2 and later upgrades within the same major version, install the new release using the same channel as your current installation. On a Debian package installation with the Dash apt repository configured, use apt.
