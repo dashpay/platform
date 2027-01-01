@@ -37,7 +37,7 @@ use dpp::state_transition::identity_update_transition::accessors::IdentityUpdate
 use dpp::state_transition::masternode_vote_transition::MasternodeVoteTransition;
 use dpp::state_transition::masternode_vote_transition::accessors::MasternodeVoteTransitionAccessorsV0;
 use dpp::state_transition::shield_from_identity_transition::accessors::ShieldFromIdentityTransitionAccessorsV0;
-use dpp::state_transition::split_form::StateTransitionForm;
+use dpp::state_transition::split_form::{StateTransitionForm, StateTransitionInForm};
 use dpp::state_transition::{
     StateTransition, StateTransitionIdentitySigned, StateTransitionSigningOptions,
 };
@@ -46,15 +46,13 @@ use wasm_bindgen::JsValue;
 use wasm_bindgen::prelude::wasm_bindgen;
 use zeroize::Zeroizing;
 
-/// A state transition, with the form its signature was made for.
-///
-/// The transition does not show that form: joined with a signature that travelled beside it, it
-/// serializes like one that carries its signature inside, to bytes nobody sent. Whoever takes
-/// a transition out of a [`RawStateTransition`](dpp::state_transition::split_form::RawStateTransition)
-/// says so with [`Self::in_form`].
+/// A state transition, with the form its signature was made for (see [`StateTransitionInForm`]).
+/// Whoever takes a transition out of a
+/// [`RawStateTransition`](dpp::state_transition::split_form::RawStateTransition) says its form
+/// with [`Self::in_form`].
 #[derive(Clone)]
 #[wasm_bindgen(js_name = "StateTransition")]
-pub struct StateTransitionWasm(StateTransition, StateTransitionForm);
+pub struct StateTransitionWasm(StateTransitionInForm);
 
 /// A transition that carries its signature inside, or is not signed yet.
 impl From<StateTransition> for StateTransitionWasm {
@@ -65,35 +63,38 @@ impl From<StateTransition> for StateTransitionWasm {
 
 impl From<StateTransitionWasm> for StateTransition {
     fn from(transition: StateTransitionWasm) -> Self {
-        transition.0
+        transition.0.into_transition()
     }
 }
 
 impl From<&StateTransitionWasm> for StateTransition {
     fn from(transition: &StateTransitionWasm) -> Self {
-        transition.0.clone()
+        transition.0.transition().clone()
     }
 }
 
 impl StateTransitionWasm {
     /// `transition` as it was read from, or signed for, a transaction of this `form`.
     pub fn in_form(transition: StateTransition, form: StateTransitionForm) -> Self {
-        StateTransitionWasm(transition, form)
+        StateTransitionWasm(StateTransitionInForm::new(transition, form))
     }
 
     /// The transition, for a call that sends its bytes or takes their hash for its id. Refused
     /// when its signature travels beside it: those bytes are then not the ones that are sent.
     pub fn with_signature_inside(&self) -> WasmDppResult<&StateTransition> {
-        match self.1 {
-            StateTransitionForm::Legacy => Ok(&self.0),
-            StateTransitionForm::Split => Err(WasmDppError::invalid_argument(
+        self.0.signed_inside().ok_or_else(|| {
+            WasmDppError::invalid_argument(
                 "the signature of this state transition travels beside it, so its own bytes are \
                  not the ones that are sent and their hash is not the id the network knows it \
                  by. Of a batch, use the RawStateTransition that is sent, the last of `await \
                  intent.attempts()`, and its id(). A subscription event gives the id as \
                  stateTransitionHash",
-            )),
-        }
+            )
+        })
+    }
+
+    fn replace(&mut self, transition: StateTransition) {
+        self.0.update(|current| *current = transition)
     }
 }
 
@@ -105,29 +106,29 @@ impl StateTransitionWasm {
         #[wasm_bindgen(js_name = "privateKey")] private_key: &PrivateKeyWasm,
         #[wasm_bindgen(js_name = "publicKey")] public_key: &IdentityPublicKeyWasm,
     ) -> WasmDppResult<Vec<u8>> {
-        self.0.sign(
-            &public_key.clone().into(),
-            private_key.to_bytes().as_slice(),
-            &MockBLS {},
-        )?;
-        self.1 = StateTransitionForm::Legacy;
+        self.0.update(|transition| {
+            transition
+                .sign(
+                    &public_key.clone().into(),
+                    private_key.to_bytes().as_slice(),
+                    &MockBLS {},
+                )
+                .map_err(WasmDppError::from)
+        })?;
 
-        let Some(signature) = self.0.signature() else {
+        if self.0.transition().signature().is_none() {
             return Err(WasmDppError::generic(
                 "Signature was not set after signing the state transition; this is a bug",
             ));
-        };
+        }
 
-        let Some(signature_public_key) = self.0.signature_public_key_id() else {
+        if self.0.transition().signature_public_key_id().is_none() {
             return Err(WasmDppError::generic(
                 "Signature public key ID was not set after signing the state transition; this is a bug",
             ));
-        };
+        }
 
-        self.0.set_signature(signature.clone());
-        self.0.set_signature_public_key_id(signature_public_key);
-
-        Ok(self.0.serialize_to_bytes()?)
+        Ok(self.0.transition().serialize_to_bytes()?)
     }
 
     /// Signs the transition for `publicKey` with the private key's bytes, for every key type a
@@ -147,10 +148,12 @@ impl StateTransitionWasm {
         #[wasm_bindgen(js_name = "publicKey")] public_key: &IdentityPublicKeyWasm,
     ) -> WasmDppResult<Vec<u8>> {
         let private_key = Zeroizing::new(private_key);
-        self.0
-            .sign(&public_key.clone().into(), &private_key, &MockBLS {})?;
-        self.1 = StateTransitionForm::Legacy;
-        Ok(self.0.serialize_to_bytes()?)
+        self.0.update(|transition| {
+            transition
+                .sign(&public_key.clone().into(), &private_key, &MockBLS {})
+                .map_err(WasmDppError::from)
+        })?;
+        Ok(self.0.transition().serialize_to_bytes()?)
     }
 
     #[wasm_bindgen(js_name = "signByPrivateKey")]
@@ -166,18 +169,22 @@ impl StateTransitionWasm {
             KeyTypeWasm::try_from(key_type)?
         };
 
-        self.0.sign_by_private_key(
-            private_key.to_bytes().as_slice(),
-            KeyType::from(key_type),
-            &MockBLS {},
-        )?;
-        self.1 = StateTransitionForm::Legacy;
+        self.0.update(|transition| {
+            transition
+                .sign_by_private_key(
+                    private_key.to_bytes().as_slice(),
+                    KeyType::from(key_type),
+                    &MockBLS {},
+                )
+                .map_err(WasmDppError::from)
+        })?;
 
         if let Some(key_id) = key_id {
-            self.0.set_signature_public_key_id(key_id);
+            self.0
+                .update(|transition| transition.set_signature_public_key_id(key_id));
         }
 
-        Ok(self.0.serialize_to_bytes()?)
+        Ok(self.0.transition().serialize_to_bytes()?)
     }
 
     #[wasm_bindgen(js_name = "verifyPublicKey")]
@@ -193,7 +200,7 @@ impl StateTransitionWasm {
             allow_signing_with_any_security_level.unwrap_or(false);
         let allow_signing_with_any_purpose = allow_signing_with_any_purpose.unwrap_or(false);
 
-        match &self.0 {
+        match self.0.transition() {
             DataContractCreate(st) => {
                 st.verify_public_key_level_and_purpose(
                     &public_key.clone().into(),
@@ -323,18 +330,18 @@ impl StateTransitionWasm {
 
     #[wasm_bindgen(js_name = "toBytes")]
     pub fn to_bytes(&self) -> WasmDppResult<Vec<u8>> {
-        Ok(self.0.serialize_to_bytes()?)
+        Ok(self.0.transition().serialize_to_bytes()?)
     }
 
     #[wasm_bindgen(js_name = "toHex")]
     pub fn to_hex(&self) -> WasmDppResult<String> {
-        let bytes = self.0.serialize_to_bytes()?;
+        let bytes = self.0.transition().serialize_to_bytes()?;
         Ok(encode(bytes.as_slice(), Encoding::Hex))
     }
 
     #[wasm_bindgen(js_name = "toBase64")]
     pub fn to_base64(&self) -> WasmDppResult<String> {
-        let bytes = self.0.serialize_to_bytes()?;
+        let bytes = self.0.transition().serialize_to_bytes()?;
         Ok(encode(bytes.as_slice(), Encoding::Base64))
     }
 
@@ -367,7 +374,7 @@ impl StateTransitionWasm {
 
     #[wasm_bindgen(js_name = "getSignableBytes")]
     pub fn get_signable_bytes(&self) -> WasmDppResult<Vec<u8>> {
-        Ok(self.0.signable_bytes()?)
+        Ok(self.0.transition().signable_bytes()?)
     }
 
     /// The SHA-256 of the transition, as hex.
@@ -391,7 +398,7 @@ impl StateTransitionWasm {
         #[wasm_bindgen(js_name = "skipSignature")] skip_signature: bool,
     ) -> WasmDppResult<String> {
         let hash = if skip_signature {
-            hash_single(self.0.signable_bytes()?)
+            hash_single(self.0.transition().signable_bytes()?)
         } else {
             self.with_signature_inside()?.transaction_id()?
         };
@@ -401,13 +408,13 @@ impl StateTransitionWasm {
 
     #[wasm_bindgen(getter = "actionType")]
     pub fn action_type(&self) -> String {
-        self.0.name()
+        self.0.transition().name()
     }
 
     #[wasm_bindgen(getter = "actionTypeNumber")]
     pub fn action_type_number(&self) -> u8 {
         use StateTransition::*;
-        match self.0 {
+        match self.0.transition() {
             DataContractCreate(_) => 0,
             Batch(_) => 1,
             IdentityCreate(_) => 2,
@@ -443,27 +450,27 @@ impl StateTransitionWasm {
 
     #[wasm_bindgen(getter = "ownerId")]
     pub fn owner_id(&self) -> Option<IdentifierWasm> {
-        self.0.owner_id().map(Into::into)
+        self.0.transition().owner_id().map(Into::into)
     }
 
     #[wasm_bindgen(getter = "signature")]
     pub fn signature(&self) -> Option<Vec<u8>> {
-        self.0.signature().map(BinaryData::to_vec)
+        self.0.transition().signature().map(BinaryData::to_vec)
     }
 
     #[wasm_bindgen(getter = "signaturePublicKeyId")]
     pub fn signature_public_key_id(&self) -> Option<KeyID> {
-        self.0.signature_public_key_id()
+        self.0.transition().signature_public_key_id()
     }
 
     #[wasm_bindgen(getter = "userFeeIncrease")]
     pub fn user_fee_increase(&self) -> UserFeeIncrease {
-        self.0.user_fee_increase()
+        self.0.transition().user_fee_increase()
     }
 
     #[wasm_bindgen(getter = "purposeRequirement")]
     pub fn purpose_requirement(&self) -> Option<Vec<String>> {
-        let requirements = self.0.purpose_requirement();
+        let requirements = self.0.transition().purpose_requirement();
 
         requirements.map(|req| {
             req.iter()
@@ -480,7 +487,10 @@ impl StateTransitionWasm {
     ) -> WasmDppResult<Option<Vec<String>>> {
         let purpose = PurposeWasm::try_from(purpose.clone())?;
 
-        let requirements = self.0.security_level_requirement(purpose.into());
+        let requirements = self
+            .0
+            .transition()
+            .security_level_requirement(purpose.into());
 
         match requirements {
             None => Ok(None),
@@ -497,7 +507,7 @@ impl StateTransitionWasm {
     #[wasm_bindgen(getter = "identityContractNonce")]
     pub fn identity_contract_nonce(&self) -> Option<IdentityNonce> {
         use StateTransition::*;
-        match &self.0 {
+        match self.0.transition() {
             DataContractCreate(_) => None,
             DataContractUpdate(contract_update) => Some(contract_update.identity_contract_nonce()),
             ContractUserModeration(st) => Some(st.identity_contract_nonce()),
@@ -534,7 +544,7 @@ impl StateTransitionWasm {
     #[wasm_bindgen(getter = "identityNonce")]
     pub fn identity_nonce(&self) -> Option<IdentityNonce> {
         use StateTransition::*;
-        match &self.0 {
+        match self.0.transition() {
             DataContractCreate(contract_create) => Some(contract_create.identity_nonce()),
             DataContractUpdate(_) => None,
             Batch(_) => None,
@@ -570,13 +580,8 @@ impl StateTransitionWasm {
 
     #[wasm_bindgen(setter = "signature")]
     pub fn set_signature(&mut self, signature: Vec<u8>) -> bool {
-        let replaced = self.0.set_signature(BinaryData::from(signature));
-        // A signature the caller puts in is the caller's, made for the bytes it goes into. A
-        // kind that has no signature field keeps what it had.
-        if replaced {
-            self.1 = StateTransitionForm::Legacy;
-        }
-        replaced
+        self.0
+            .update(|transition| transition.set_signature(BinaryData::from(signature)))
     }
 
     #[wasm_bindgen(setter = "signaturePublicKeyId")]
@@ -584,7 +589,8 @@ impl StateTransitionWasm {
         &mut self,
         #[wasm_bindgen(js_name = "keyId")] key_id: KeyID,
     ) {
-        self.0.set_signature_public_key_id(key_id)
+        self.0
+            .update(|transition| transition.set_signature_public_key_id(key_id))
     }
 
     #[wasm_bindgen(setter = "userFeeIncrease")]
@@ -592,7 +598,8 @@ impl StateTransitionWasm {
         &mut self,
         #[wasm_bindgen(js_name = "userFeeIncrease")] user_fee_increase: UserFeeIncrease,
     ) {
-        self.0.set_user_fee_increase(user_fee_increase)
+        self.0
+            .update(|transition| transition.set_user_fee_increase(user_fee_increase))
     }
 
     #[wasm_bindgen(js_name = "setOwnerId")]
@@ -603,7 +610,7 @@ impl StateTransitionWasm {
         use dpp::state_transition::StateTransition::*;
         let owner_id: Identifier = owner_id.try_into()?;
 
-        match self.0.clone() {
+        match self.0.transition().clone() {
             DataContractCreate(mut contract_create) => {
                 let new_contract = match contract_create.data_contract().clone() {
                     DataContractInSerializationFormat::V0(mut v0) => {
@@ -630,7 +637,7 @@ impl StateTransitionWasm {
 
                 contract_create.set_data_contract(new_contract);
 
-                self.0 = DataContractCreate(contract_create);
+                self.replace(DataContractCreate(contract_create));
             }
             DataContractUpdate(mut contract_update) => {
                 let new_contract = match contract_update.data_contract().clone() {
@@ -658,7 +665,7 @@ impl StateTransitionWasm {
 
                 contract_update.set_data_contract(new_contract);
 
-                self.0 = DataContractUpdate(contract_update);
+                self.replace(DataContractUpdate(contract_update));
             }
             Batch(mut batch) => {
                 batch = match batch {
@@ -674,7 +681,7 @@ impl StateTransitionWasm {
                     }
                 };
 
-                self.0 = Batch(batch);
+                self.replace(Batch(batch));
             }
             StateTransition::IdentityCreate(_) => {
                 return Err(WasmDppError::invalid_argument(
@@ -684,51 +691,51 @@ impl StateTransitionWasm {
             IdentityTopUp(mut top_up) => {
                 top_up.set_identity_id(owner_id);
 
-                self.0 = IdentityTopUp(top_up);
+                self.replace(IdentityTopUp(top_up));
             }
             IdentityCreditWithdrawal(mut withdrawal) => {
                 withdrawal.set_identity_id(owner_id);
 
-                self.0 = IdentityCreditWithdrawal(withdrawal);
+                self.replace(IdentityCreditWithdrawal(withdrawal));
             }
             IdentityUpdate(mut identity_update) => {
                 identity_update.set_identity_id(owner_id);
 
-                self.0 = IdentityUpdate(identity_update);
+                self.replace(IdentityUpdate(identity_update));
             }
             IdentityKeyLimitsUpdate(mut st) => {
                 st.set_identity_id(owner_id);
 
-                self.0 = IdentityKeyLimitsUpdate(st);
+                self.replace(IdentityKeyLimitsUpdate(st));
             }
             ContractUserModeration(mut st) => {
                 st.set_owner_id(owner_id);
 
-                self.0 = ContractUserModeration(st);
+                self.replace(ContractUserModeration(st));
             }
             ContractFeeClaim(mut st) => {
                 st.set_owner_id(owner_id);
 
-                self.0 = ContractFeeClaim(st);
+                self.replace(ContractFeeClaim(st));
             }
             IdentityCreditTransfer(mut credit_transfer) => {
                 credit_transfer.set_identity_id(owner_id);
 
-                self.0 = IdentityCreditTransfer(credit_transfer);
+                self.replace(IdentityCreditTransfer(credit_transfer));
             }
             MasternodeVote(mut mn_vote) => {
                 mn_vote.set_voter_identity_id(owner_id);
 
-                self.0 = MasternodeVote(mn_vote);
+                self.replace(MasternodeVote(mn_vote));
             }
 
             IdentityCreditTransferToAddresses(mut ct) => {
                 ct.set_identity_id(owner_id);
-                self.0 = IdentityCreditTransferToAddresses(ct);
+                self.replace(IdentityCreditTransferToAddresses(ct));
             }
             ShieldFromIdentity(mut st) => {
                 st.set_identity_id(owner_id);
-                self.0 = ShieldFromIdentity(st);
+                self.replace(ShieldFromIdentity(st));
             }
             IdentityCreateFromAddresses(_) => {
                 return Err(WasmDppError::invalid_argument(
@@ -737,7 +744,7 @@ impl StateTransitionWasm {
             }
             IdentityTopUpFromAddresses(mut top_up) => {
                 top_up.set_identity_id(owner_id);
-                self.0 = IdentityTopUpFromAddresses(top_up);
+                self.replace(IdentityTopUpFromAddresses(top_up));
             }
             AddressFundsTransfer(_)
             | AddressFundingFromAssetLock(_)
@@ -772,7 +779,7 @@ impl StateTransitionWasm {
         use crate::utils::try_to_u64;
         let nonce: IdentityNonce = try_to_u64(nonce, "identityContractNonce")?;
         use StateTransition::*;
-        self.0 = match self.0.clone() {
+        let transition = match self.0.transition().clone() {
             DataContractCreate(_) => {
                 return Err(WasmDppError::invalid_argument(
                     "Cannot set identity contract nonce for Data Contract Create",
@@ -862,6 +869,7 @@ impl StateTransitionWasm {
                 ));
             }
         };
+        self.replace(transition);
 
         Ok(())
     }
@@ -871,7 +879,7 @@ impl StateTransitionWasm {
         use crate::utils::try_to_u64;
         let nonce: IdentityNonce = try_to_u64(nonce, "identityNonce")?;
         use StateTransition::*;
-        self.0 = match self.0.clone() {
+        let transition = match self.0.transition().clone() {
             DataContractCreate(mut contract_create) => {
                 contract_create = match contract_create {
                     DataContractCreateTransition::V0(mut v0) => {
@@ -988,6 +996,7 @@ impl StateTransitionWasm {
                 ));
             }
         };
+        self.replace(transition);
 
         Ok(())
     }
@@ -1245,6 +1254,11 @@ mod hash_tests {
         transition
             .sign_with_private_key_bytes(vec![8; 32], &transfer_key(KeyType::ML_DSA_44).into())
             .expect_err("expected another key's private key to be refused");
+        assert!(transition.get_hash(false).is_err());
+
+        // Writing back the signature it has.
+        let signature = transition.signature().expect("expected a signature");
+        assert!(transition.set_signature(signature));
         assert!(transition.get_hash(false).is_err());
 
         // A kind authorized by its inputs has no signature field to set.

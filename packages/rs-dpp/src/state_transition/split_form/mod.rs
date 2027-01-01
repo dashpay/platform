@@ -5,6 +5,7 @@ mod asset_lock_usage_tag;
 mod batch_bundle;
 mod bundle;
 mod codec;
+mod in_form;
 mod sighash;
 #[cfg(feature = "state-transition-signing")]
 pub mod sign;
@@ -23,6 +24,7 @@ pub use codec::{
     decode_for_metering, slot_message, split_signed_part, split_transaction_len,
     validate_broadcast_size, SlotMessageBuffer,
 };
+pub use in_form::StateTransitionInForm;
 pub use sighash::split_bundle_sighashes;
 pub use slots::SlotDeclaration;
 pub use types::{
