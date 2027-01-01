@@ -297,6 +297,44 @@ final class UnconfirmedOutgoingSendRestoreTests: XCTestCase {
         )
     }
 
+    /// All wallets share the row of a transaction. A fork can take its block
+    /// from this wallet while the row keeps it for another, and then it is no
+    /// proof here that the send lost a coin.
+    func testShouldNotHandOverABlockThatCountsForAnotherWalletOnly() throws {
+        let (handler, container) = try makeHandler()
+        try seed(in: container)
+        let context = ModelContext(container)
+        let coin = try XCTUnwrap(context.fetch(FetchDescriptor<PersistentTxo>()).first)
+        let funding = try XCTUnwrap(coin.transaction)
+        let send = try XCTUnwrap(coin.spendingTransaction)
+        send.transactionData = serializedSpend(
+            of: (txid: fundingTxid, vout: 0), (txid: fundingTxid, vout: 1))
+        let otherWallet = PersistentWallet(walletId: Data(repeating: 0x08, count: 32), network: .testnet)
+        context.insert(otherWallet)
+        let otherAccount = PersistentAccount(
+            wallet: otherWallet, accountType: 0, accountIndex: 0, accountTypeName: "Standard")
+        context.insert(otherAccount)
+        let rival = PersistentTransaction(
+            txid: rivalTxid, transactionData: Data(repeating: 0x02, count: 10), context: 2, blockHeight: 101)
+        context.insert(rival)
+        rival.involvedAccounts = [otherAccount]
+        let taken = PersistentTxo(
+            transaction: funding, vout: 1, amount: 10_000, address: "yFundAddr", height: 100)
+        taken.account = coin.account
+        taken.walletId = walletId
+        taken.spendingTransaction = rival
+        context.insert(taken)
+        try context.save()
+
+        XCTAssertEqual(
+            try handedOver(handler).coins,
+            [
+                Coin(outpoint: outpoint(0), spender: sendTxid, context: 0, height: 0),
+                Coin(outpoint: outpoint(1), spender: rivalTxid, context: 0, height: 0),
+            ]
+        )
+    }
+
     /// Rust gives a send up for its age, and only this time tells it. Without
     /// one the send counts as recent and is broadcast at every launch.
     func testShouldHandOverWhenTheStoreFirstHadASend() throws {

@@ -9745,7 +9745,8 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     }
 
     /// The wallet's coins that `transactions` spend and that have a linked
-    /// spender, each with that spender's row as it is. The inputs come from the
+    /// spender, each with what that spender's row says to this wallet: its
+    /// block can count for another wallet only. The inputs come from the
     /// bytes, not from `inputs`: a coin that another transaction took is linked
     /// to that one. Bytes that cannot be decoded name no coin; Rust drops them.
     private func spentCoins(
@@ -9760,6 +9761,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                 .map { PersistentTxo.makeOutpoint(txid: $0.prevTxid, vout: $0.prevVout) }
         }
         var rows: [UnconfirmedInputCoinFFI] = []
+        var contexts: [Data: SharedTransactionContextFFI] = [:]
         for chunk in Self.chunked(Self.uniqueInOrder(outpoints)) {
             var descriptor = FetchDescriptor<PersistentTxo>(
                 predicate: #Predicate { chunk.contains($0.outpoint) }
@@ -9771,8 +9773,10 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                 var row = UnconfirmedInputCoinFFI()
                 copyBytes(coin.outpoint, into: &row.outpoint)
                 copyBytes(spender.txid, into: &row.spending_txid)
-                row.spender_context = spender.context
-                row.spender_block_height = spender.blockHeight
+                let judged = try contexts[spender.txid] ?? context(of: spender, for: walletId)
+                contexts[spender.txid] = judged
+                row.spender_context = judged.context
+                row.spender_block_height = judged.in_block ? spender.blockHeight : 0
                 rows.append(row)
             }
         }
