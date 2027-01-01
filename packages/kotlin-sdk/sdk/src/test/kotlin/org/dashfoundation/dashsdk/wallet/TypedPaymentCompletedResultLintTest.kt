@@ -14,7 +14,9 @@ import org.junit.Test
  * and the shielded writes that hold an asset lock, the DashPay writes that
  * publish a document or claim an invitation, the DashPay writes paid from the shielded pool)
  * and its `...WithWaitResult` twin,
- * every send and accept of a contact request of DashPay's older types, and
+ * every send and accept of a contact request of DashPay's older types, the
+ * payments without a twin (the Core sends, the older fixed-row address fundings
+ * and transfers, an invitation, the shields without P2PQKH inputs) and
  * `Dashpay.sendPayment`, runs its blocking
  * JNI call through
  * `opReturningCompletedResult`, so a transfer, funding or payment that
@@ -32,7 +34,8 @@ import org.junit.Test
  * `IdentityCredits.transferToDestinations`,
  * `IdentityRegistration.registerFromAddressesAuto` and `Dashpay.sendPayment`
  * also have behavioural tests (`IdentityTransferToDestinationsTest`,
- * `NewIdentityKeysTest`, `DashpaySendPaymentCancellationTest`).
+ * `NewIdentityKeysTest`, `DashpaySendPaymentCancellationTest`), and so do four
+ * of the payments without a twin (`PaymentsWithoutTwinCancellationTest`).
  */
 class TypedPaymentCompletedResultLintTest {
 
@@ -129,6 +132,7 @@ class TypedPaymentCompletedResultLintTest {
         val TYPED_PAYMENTS = mapOf(
             "tokens/Dashpay.kt" to listOf(
                 "sendPayment",
+                "createInvitation",
                 "sendContactRequest",
                 "sendContactRequestWithWaitResult",
                 "sendContactRequestFromQr",
@@ -172,6 +176,8 @@ class TypedPaymentCompletedResultLintTest {
                 "shieldedFundFromAssetLockWithWaitResult",
                 "shieldedResumeFundFromAssetLock",
                 "shieldedResumeFundFromAssetLockWithWaitResult",
+                "shieldedFundFromCoinJoinDrain",
+                "shieldedShield",
                 "seedShieldedPoolNotes",
                 "seedShieldedPoolNotesWithWaitResult",
             ),
@@ -207,6 +213,7 @@ class TypedPaymentCompletedResultLintTest {
             "credits/IdentityCredits.kt" to listOf(
                 "transfer",
                 "transferWithWaitResult",
+                "transferToAddresses",
                 "transferToDestinations",
                 "transferToDestinationsWithWaitResult",
                 "withdraw",
@@ -225,6 +232,7 @@ class TypedPaymentCompletedResultLintTest {
                 "resumeTopUpToRecordedRecipientWithWaitResult",
             ),
             "identity/IdentityRegistration.kt" to listOf(
+                "registerFromAddresses",
                 "registerFromAddressesAuto",
                 "registerFromAccountAddresses",
                 "registerFromAccountAddressesWithWaitResult",
@@ -346,6 +354,7 @@ class TypedPaymentCompletedResultLintTest {
             "identity/IdentityUpdates.kt" to listOf(
                 "update",
                 "updateWithWaitResult",
+                "updateKeyLimits",
                 "updateKeyLimitsAsReviewed",
                 "updateKeyLimitsAsReviewedWithWaitResult",
             ),
@@ -371,6 +380,12 @@ class TypedPaymentCompletedResultLintTest {
                 "trackedMasternodeWithdrawWithWaitResult",
             ),
             "wallet/ManagedPlatformWallet.kt" to listOf(
+                "sendToAddresses",
+                "broadcastSigned",
+                "fundFromAssetLock",
+                "resumeFundFromAssetLock",
+                "fundFromAssetLockExternal",
+                "resumeFundFromAssetLockExternal",
                 "fundFromAssetLockToDestinations",
                 "fundFromAssetLockToDestinationsWithWaitResult",
                 "resumeFundFromAssetLockToDestinations",

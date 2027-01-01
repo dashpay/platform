@@ -508,7 +508,9 @@ shielded support with `DashSdkError.InvalidState` before anything else runs.
 These writes cannot see a coroutine's cancellation while the native call runs,
 so one can complete after its caller was cancelled. Each of them, plain call and
 twin alike, then still returns its result to the immediate caller; the caller's
-coroutine stays cancelled, so record the result before suspending again.
+coroutine stays cancelled, so record the result before suspending again. The
+payments without a twin (such as `sendToAddresses`, `broadcastSigned`,
+`createInvitation` and `registerFromAddresses`) do the same.
 
 ## Prerequisites
 
