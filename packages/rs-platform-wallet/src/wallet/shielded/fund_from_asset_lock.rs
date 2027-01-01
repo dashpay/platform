@@ -102,8 +102,9 @@ impl PlatformWallet {
     /// There is no separate address fee strategy. The ChainLock-height retry bumps
     /// `settings.user_fee_increase` on consensus error 10506.
     ///
-    /// `cl_wait = None` waits indefinitely for ChainLock fallback. A bounded wait can return
-    /// `FinalityTimeout`; the broadcast lock is pending, not a failed payment.
+    /// `cl_wait = None` waits for the ChainLock fallback until the manager closes, which ends it
+    /// with `FinalityWaitCancelled`. A bounded wait can return `FinalityTimeout`. Either way the
+    /// broadcast lock is pending, not a failed payment.
     ///
     /// For any supplied surplus address the wallet checks address types at the SDK version. When a
     /// new lock or a `Built` or `Broadcast` resume could send on Core, it also obtains a proved

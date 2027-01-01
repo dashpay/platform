@@ -10,6 +10,7 @@ use key_wallet::bip32::ChildIndex;
 use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 use key_wallet::managed_account::transaction_record::TransactionRecord;
 use key_wallet::transaction_checking::TransactionContext;
+use tokio_util::sync::CancellationToken;
 
 use crate::changeset::PersistenceError;
 use crate::error::PlatformWalletError;
@@ -329,10 +330,18 @@ pub(super) struct PollReadState {
     transient_misses: crate::wallet::persister::TransientMissTally,
 }
 
+/// Parks one proof wait until a lock event, its retry tick or its deadline.
+///
+/// A wait with a deadline ends by it, also in a manager that is closing: every caller of such a
+/// wait already handles its [`PlatformWalletError::FinalityTimeout`]. A wait without a deadline has
+/// no such end, so `closing` is the only thing that can end it while no ChainLock comes:
+/// [`PlatformWalletError::FinalityWaitCancelled`]. Nothing is written and no reservation is
+/// released here, so the lock stays as the wait found it.
 async fn wait_for_proof_event(
     notified: impl Future<Output = ()>,
     retry_lookup: bool,
     deadline: Option<tokio::time::Instant>,
+    closing: &CancellationToken,
     out_point: &OutPoint,
 ) -> WalletResult<()> {
     let event = async {
@@ -349,8 +358,12 @@ async fn wait_for_proof_event(
             .await
             .map_err(|_| PlatformWalletError::FinalityTimeout(*out_point))
     } else {
-        event.await;
-        Ok(())
+        tokio::select! {
+            // A lock event first: the pass it starts can still find the proof.
+            biased;
+            _ = event => Ok(()),
+            _ = closing.cancelled() => Err(PlatformWalletError::FinalityWaitCancelled(*out_point)),
+        }
     }
 }
 
@@ -569,7 +582,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 }
             }
 
-            wait_for_proof_event(notified, true, deadline, out_point).await?;
+            wait_for_proof_event(notified, true, deadline, self.core.closing(), out_point).await?;
         }
     }
 
@@ -943,7 +956,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 }
             }
 
-            wait_for_proof_event(notified, look_up, deadline, out_point).await?;
+            wait_for_proof_event(notified, look_up, deadline, self.core.closing(), out_point)
+                .await?;
         }
     }
 }

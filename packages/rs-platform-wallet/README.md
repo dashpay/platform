@@ -244,6 +244,13 @@ The contracts are on the types they bind. These rules span more than one type:
   `PlatformWalletManager::shutdown` and check `all_clean()`. Dropping the
   manager requests cancellation and does not wait. After a timeout, call it
   again on the same manager.
+- **Closing ends the one asset-lock wait that has no deadline.** After its
+  InstantSend window a funding call waits for the lock's ChainLock for as long
+  as that takes. `shutdown` ends that wait first, and
+  `end_asset_lock_waits_without_deadline` ends it alone for a host that waits
+  for its running calls before it shuts down. The call fails with
+  `FinalityWaitCancelled`, the lock stays tracked as it was, and a manager
+  built afterwards finishes it. Waits that have a deadline run to it.
 
 Run the tests with `RUST_MIN_STACK=4194304`, as CI does; the default test
 thread stack overflows.

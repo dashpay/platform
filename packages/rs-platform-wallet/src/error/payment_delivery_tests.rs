@@ -21,7 +21,7 @@ fn sdk_generic() -> dash_sdk::Error {
     dash_sdk::Error::Generic("transport".into())
 }
 
-const VARIANT_COUNT: usize = 199;
+const VARIANT_COUNT: usize = 200;
 
 fn ordinal(error: &PlatformWalletError) -> usize {
     use PlatformWalletError as E;
@@ -225,6 +225,7 @@ fn ordinal(error: &PlatformWalletError) -> usize {
         E::UnfinishedAssetLockNotNamed(_) => 196,
         E::TransactionSuperseded { .. } => 197,
         E::ShieldedTransferUnresolved => 198,
+        E::FinalityWaitCancelled(_) => 199,
     }
 }
 
@@ -746,6 +747,7 @@ pub(crate) fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
             NotSent,
         ),
         (E::FinalityTimeout(out_point()), LockHeld(out_point())),
+        (E::FinalityWaitCancelled(out_point()), LockHeld(out_point())),
         (E::AssetLockExpired(s()), MaybeSent),
         (
             E::AssetLockNotChainLocked {
@@ -1219,7 +1221,7 @@ fn should_not_allow_a_retry_for_a_held_asset_lock() {
         .into_iter()
         .filter(|(_, delivery)| matches!(delivery, PaymentDelivery::LockHeld(_)))
         .collect();
-    assert_eq!(held.len(), 8);
+    assert_eq!(held.len(), 9);
     for (error, _) in held {
         assert!(!error.is_retryable(), "{error:?}");
         assert_eq!(error.held_asset_lock(), Some(out_point()));

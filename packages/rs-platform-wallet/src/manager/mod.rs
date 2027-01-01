@@ -321,6 +321,10 @@ pub struct PlatformWalletManager<P: PlatformWalletPersistence + 'static> {
     pub(crate) tracked_masternodes:
         std::sync::Arc<crate::masternode::tracked::TrackedMasternodeRegistry>,
     pub(super) event_adapter_cancel: CancellationToken,
+    /// Cancelled when this manager is shut down. Every wallet it builds holds it, and an
+    /// asset-lock wait without a deadline ends on it, see
+    /// [`Self::end_asset_lock_waits_without_deadline`].
+    pub(super) closing: CancellationToken,
     pub(super) event_adapter_join: tokio::sync::Mutex<Option<JoinHandle<()>>>,
     pub(super) registry: Arc<ThreadRegistry<WalletWorker>>,
     /// Host-visible hard sync-fault latch. Set (and never cleared for this manager instance's
@@ -384,7 +388,8 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             broadcaster,
             generation,
         )
-        .with_outbox(Arc::clone(&self.outbox));
+        .with_outbox(Arc::clone(&self.outbox))
+        .with_closing(self.closing.clone());
         PlatformWallet::from_core(
             core,
             Arc::clone(&self.lock_notify),
@@ -569,6 +574,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             outbox: Arc::new(outbox),
             tracked_masternodes: std::sync::Arc::new(Default::default()),
             event_adapter_cancel,
+            closing: CancellationToken::new(),
             event_adapter_join: tokio::sync::Mutex::new(Some(event_adapter_join)),
             registry,
             sync_fault,
@@ -1144,6 +1150,38 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         Ok(())
     }
 
+    /// End every asset-lock wait of this manager's wallets that has no deadline, now and from here
+    /// on. For closing only: it cannot be undone for this manager. [`Self::shutdown`] calls it
+    /// first. Dropping the manager without a shutdown does not: SPV may still run then, and a
+    /// wallet handle that outlives the manager can still get its ChainLock.
+    ///
+    /// The one wait without a deadline is the ChainLock fallback of a funding call (an identity
+    /// registration or top-up, a Platform-address or shielded funding): after the InstantSend
+    /// window it waits for the lock's ChainLock for as long as that takes, so that a slow lock is
+    /// never reported as failed. A lock whose ChainLock never comes would keep that call, and a
+    /// host waiting for it, for good.
+    ///
+    /// - The call ends with [`PlatformWalletError::FinalityWaitCancelled`]: at once when it is
+    ///   parked, and otherwise once the lookups it is in return, which are bounded (about half a
+    ///   minute at most). A wallet read that waits for a writer is not ended either, it takes as
+    ///   long as that writer. The error is classed as the timeout of that wait is: the lock is
+    ///   held, and the payment goes on by resuming it.
+    /// - Ending the wait writes nothing, releases no reservation and removes no lock. A manager
+    ///   built afterwards finishes the lock, by itself or when the host resumes it.
+    /// - A wait that has a deadline is not ended: it runs to it, as before. That is the
+    ///   InstantSend window of a funding call (300 s) and every wait of a resume (180 s unless
+    ///   the caller chose another). Closing during one of those still takes up to that long.
+    /// - A lock event that arrives at the same moment wins: the call looks once more, and a
+    ///   ChainLock it then finds completes it.
+    pub fn end_asset_lock_waits_without_deadline(&self) {
+        self.closing.cancel();
+    }
+
+    /// Whether [`Self::end_asset_lock_waits_without_deadline`] has run for this manager.
+    pub fn asset_lock_waits_without_deadline_ended(&self) -> bool {
+        self.closing.is_cancelled()
+    }
+
     /// Stop the manager's workers and report each outcome by [`WalletWorker`]. Idempotent. Check
     /// [`ShutdownReport::all_clean`] before releasing any host callback context. Drop the manager
     /// as well to release its persister before reopening the store.
@@ -1165,6 +1203,10 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// unfinished joins available for the next shutdown. Treat any non-clean report as potentially
     /// live work.
     pub async fn shutdown(&self) -> ShutdownReport<WalletWorker> {
+        // First, so a funding call parked on a ChainLock that may never come returns while the
+        // rest of the teardown runs.
+        self.end_asset_lock_waits_without_deadline();
+
         // Stop serving SPV quorum keys before SPV stops, whether or not the
         // stop is clean: a stopping client must not answer proof lookups.
         #[cfg(feature = "spv-context")]

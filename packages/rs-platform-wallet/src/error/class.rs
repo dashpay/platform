@@ -364,6 +364,8 @@ impl PlatformWalletError {
             }
             // The payment holds this tracked asset lock and goes on by resuming it.
             Self::FinalityTimeout(out_point)
+            // As the timeout of the same wait: the lock is tracked and no proof came yet.
+            | Self::FinalityWaitCancelled(out_point)
             | Self::AssetLockRecipientMismatch { out_point, .. }
             | Self::AssetLockIdentityRecipientMismatch { out_point, .. }
             | Self::AssetLockPlatformAddressRecipientMismatch { out_point, .. }
