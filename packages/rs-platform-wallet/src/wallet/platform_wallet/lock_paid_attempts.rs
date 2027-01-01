@@ -16,7 +16,10 @@ use dpp::prelude::AssetLockProof;
 use super::PlatformWallet;
 use crate::error::PlatformWalletError;
 use crate::outbox::policy::ResumePolicy;
-use crate::outbox::record::{Attempt, DispatchState, OperationId, PendingOperation};
+use crate::outbox::record::{
+    Attempt, DispatchState, LandedBy, OperationId, OperationState, PendingOperation,
+};
+use crate::outbox::resolve::{OutcomeSource, Resolution, WaitProof};
 use crate::outbox::store::OutboxStoreError;
 use crate::outbox::FurtherAttemptError;
 use crate::wallet::asset_lock::unfinished::OutpointRead;
@@ -42,10 +45,98 @@ pub(super) enum NeedsToPass {
     CoreHeight { known: u32, needed: u32 },
 }
 
+/// What proved reads show of an operation that was sent.
+pub(super) enum Judged {
+    /// How it ended.
+    Known(LockPaidOutcome),
+    /// Nothing yet.
+    NotKnown {
+        /// Whether another attempt may be sent: it may still execute, and no attempt of it is known
+        /// to have been paid for.
+        takes_another_attempt: bool,
+    },
+}
+
+/// How an operation that an asset lock pays for ended.
+pub(super) enum LockPaidOutcome {
+    Executed {
+        height: u64,
+        /// What showed it.
+        by: LandedBy,
+    },
+    /// It failed in a block, and its lock was charged.
+    FailedPaid { height: u64, code: u32 },
+    /// It can no longer execute: something else used its lock.
+    LockUsed,
+}
+
 impl PlatformWallet {
     /// The refusal of a call whose wallet is gone.
     pub(super) fn removed(&self) -> PlatformWalletError {
         PlatformWalletError::WalletRemovedBeforeSend(hex::encode(self.wallet_id()))
+    }
+
+    /// What proved reads, and `wait`, the proof of the result wait when it gave one, show of the
+    /// open `operation`. `noun` is what the log calls it.
+    pub(super) async fn judge_attempts(
+        &self,
+        source: &impl OutcomeSource,
+        operation: OperationId,
+        wait: Option<WaitProof<'_>>,
+        noun: &str,
+    ) -> Judged {
+        match self.outbox().resolve(source, self, operation, wait).await {
+            // Proved executed. One the wallet's state does not hold yet is executed all the same:
+            // its record stays open and stores the outcome later.
+            Ok(
+                Resolution::Closed(OperationState::Landed { height, by })
+                | Resolution::NotApplied {
+                    outcome: OperationState::Landed { height, by },
+                    ..
+                },
+            ) => Judged::Known(LockPaidOutcome::Executed { height, by }),
+            Ok(
+                Resolution::Closed(OperationState::FailedPaid { height, code })
+                | Resolution::NotApplied {
+                    outcome: OperationState::FailedPaid { height, code },
+                    ..
+                },
+            ) => Judged::Known(LockPaidOutcome::FailedPaid { height, code }),
+            Ok(
+                Resolution::Closed(OperationState::CannotLand { .. })
+                | Resolution::NotApplied {
+                    outcome: OperationState::CannotLand { .. },
+                    ..
+                },
+            ) => Judged::Known(LockPaidOutcome::LockUsed),
+            Ok(Resolution::StillPossible) => Judged::NotKnown {
+                takes_another_attempt: true,
+            },
+            Ok(
+                still_open @ (Resolution::Closed(
+                    OperationState::Recorded
+                    | OperationState::Dispatched
+                    | OperationState::AttemptFailedPaid { .. }
+                    | OperationState::Unattributed { .. }
+                    | OperationState::Abandoned,
+                )
+                | Resolution::AttemptFailedPaid { .. }
+                | Resolution::NotYetAttributed { .. }
+                | Resolution::NotApplied { .. }),
+            ) => {
+                tracing::debug!(%operation, ?still_open,
+                    "a {noun}'s outcome is not proved and stored yet");
+                Judged::NotKnown {
+                    takes_another_attempt: false,
+                }
+            }
+            Err(error) => {
+                tracing::warn!(%operation, %error, "a {noun} could not be resolved yet");
+                Judged::NotKnown {
+                    takes_another_attempt: false,
+                }
+            }
+        }
     }
 
     /// What an operation sent with `proof` and answered with `answer` needs to pass once it is

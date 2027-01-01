@@ -35,7 +35,8 @@ use tokio::sync::OwnedMutexGuard;
 
 use super::identity_asset_lock::{holds_a_signed_key, signed_keys, signed_keys_unreadable};
 use super::lock_paid_attempts::{
-    in_progress, is_left_to_the_user, outcome_not_known, CORE_HEIGHT_CHECKS,
+    in_progress, is_left_to_the_user, outcome_not_known, Judged, LockPaidOutcome,
+    CORE_HEIGHT_CHECKS,
 };
 use super::*;
 use crate::broadcast_outcome::carries_consensus_rejection;
@@ -46,7 +47,7 @@ use crate::outbox::record::{
     DispatchState, IntentKey, LandedBy, OperationId, OperationState, OperationSummary,
     PendingOperation, PAID_FAILURE_CODE_NOT_KNOWN,
 };
-use crate::outbox::resolve::{OutcomeSource, Resolution, WaitProof};
+use crate::outbox::resolve::{OutcomeSource, WaitProof};
 use crate::outbox::store::OutboxStoreError;
 use crate::outbox::Reservation;
 use crate::wallet::asset_lock::fee_increase::unused_fee_increase;
@@ -95,31 +96,6 @@ enum EarlierRegistrations {
     Executed(RegisteredAtSlot),
     /// To register, in this record.
     LeaveIt(RegistrationRecord),
-}
-
-/// What proved reads show of a registration that was sent.
-enum Judged {
-    /// How it ended.
-    Known(RegistrationOutcome),
-    /// Nothing yet.
-    NotKnown {
-        /// Whether another attempt may be sent: it may still execute, and no attempt of it is known
-        /// to have been paid for.
-        takes_another_attempt: bool,
-    },
-}
-
-/// How a registration ended.
-enum RegistrationOutcome {
-    Executed {
-        height: u64,
-        /// What showed it.
-        by: LandedBy,
-    },
-    /// It failed in a block, and its lock was charged.
-    FailedPaid { height: u64, code: u32 },
-    /// It can no longer execute: something else used its lock.
-    LockUsed,
 }
 
 impl PlatformWallet {
@@ -692,7 +668,10 @@ impl PlatformWallet {
                     }),
                     SpendAnswer::Waited(Err(_)) | SpendAnswer::RefusedOnArrival(_) => None,
                 };
-                match self.judge_registration(source, operation, wait_proof).await {
+                match self
+                    .judge_attempts(source, operation, wait_proof, "registration")
+                    .await
+                {
                     Judged::Known(outcome) => {
                         return self
                             .ended_registration(
@@ -724,7 +703,10 @@ impl PlatformWallet {
                 .await;
             // An earlier attempt may have executed while that waited, or have been charged to the
             // lock: another one could be charged too.
-            match self.judge_registration(source, operation, None).await {
+            match self
+                .judge_attempts(source, operation, None, "registration")
+                .await
+            {
                 Judged::Known(outcome) => {
                     return self
                         .ended_registration(outcome, &create, signed, answer, sent_every_attempt)
@@ -773,8 +755,9 @@ impl PlatformWallet {
                     tracing::warn!(%operation, %error,
                         "another attempt of a registration was not sent");
                     // The record refuses an attempt once it is closed.
-                    if let Judged::Known(outcome) =
-                        self.judge_registration(source, operation, None).await
+                    if let Judged::Known(outcome) = self
+                        .judge_attempts(source, operation, None, "registration")
+                        .await
                     {
                         return self
                             .ended_registration(
@@ -799,81 +782,19 @@ impl PlatformWallet {
         })
     }
 
-    /// What proved reads, and `wait`, the proof of the result wait when it gave one, show of the
-    /// registration `operation`.
-    async fn judge_registration(
-        &self,
-        source: &impl OutcomeSource,
-        operation: OperationId,
-        wait: Option<WaitProof<'_>>,
-    ) -> Judged {
-        match self.outbox().resolve(source, self, operation, wait).await {
-            // Proved executed. One the wallet's state does not hold yet is executed all the same:
-            // its record stays open and stores the identity later.
-            Ok(
-                Resolution::Closed(OperationState::Landed { height, by })
-                | Resolution::NotApplied {
-                    outcome: OperationState::Landed { height, by },
-                    ..
-                },
-            ) => Judged::Known(RegistrationOutcome::Executed { height, by }),
-            Ok(
-                Resolution::Closed(OperationState::FailedPaid { height, code })
-                | Resolution::NotApplied {
-                    outcome: OperationState::FailedPaid { height, code },
-                    ..
-                },
-            ) => Judged::Known(RegistrationOutcome::FailedPaid { height, code }),
-            Ok(
-                Resolution::Closed(OperationState::CannotLand { .. })
-                | Resolution::NotApplied {
-                    outcome: OperationState::CannotLand { .. },
-                    ..
-                },
-            ) => Judged::Known(RegistrationOutcome::LockUsed),
-            Ok(Resolution::StillPossible) => Judged::NotKnown {
-                takes_another_attempt: true,
-            },
-            Ok(
-                still_open @ (Resolution::Closed(
-                    OperationState::Recorded
-                    | OperationState::Dispatched
-                    | OperationState::AttemptFailedPaid { .. }
-                    | OperationState::Unattributed { .. }
-                    | OperationState::Abandoned,
-                )
-                | Resolution::AttemptFailedPaid { .. }
-                | Resolution::NotYetAttributed { .. }
-                | Resolution::NotApplied { .. }),
-            ) => {
-                tracing::debug!(%operation, ?still_open,
-                    "a registration's outcome is not proved and stored yet");
-                Judged::NotKnown {
-                    takes_another_attempt: false,
-                }
-            }
-            Err(error) => {
-                tracing::warn!(%operation, %error, "a registration could not be resolved yet");
-                Judged::NotKnown {
-                    takes_another_attempt: false,
-                }
-            }
-        }
-    }
-
     /// What the call tells of the registration `create`, signed with the keys `signed`, that ended
     /// with `outcome`. `answer` is what the network said of the last attempt this call sent, if it
     /// sent one, and `sent_every_attempt` whether no earlier call sent one.
     async fn ended_registration(
         &self,
-        outcome: RegistrationOutcome,
+        outcome: LockPaidOutcome,
         create: &AssetLockIdentityCreate,
         signed: Vec<IdentityPublicKeyInCreation>,
         answer: Option<SpendAnswer>,
         sent_every_attempt: bool,
     ) -> WalletResult<Written<RegisteredAtSlot>> {
         match outcome {
-            RegistrationOutcome::Executed { height, by } => {
+            LockPaidOutcome::Executed { height, by } => {
                 // A proved block holds one of the attempts, and the record does not say which. Only
                 // when this call sent them all is it one of its own.
                 let by = if sent_every_attempt {
@@ -890,11 +811,11 @@ impl PlatformWallet {
                     .await?;
                 Ok(Written { value, evidence })
             }
-            RegistrationOutcome::FailedPaid { height, code } => {
+            LockPaidOutcome::FailedPaid { height, code } => {
                 let answered = answer.and_then(SpendAnswer::into_error);
                 Err(paid_failure(&create.out_point, height, code, answered))
             }
-            RegistrationOutcome::LockUsed => Err(PlatformWalletError::AssetLockAlreadyConsumed(
+            LockPaidOutcome::LockUsed => Err(PlatformWalletError::AssetLockAlreadyConsumed(
                 create.out_point,
             )),
         }
