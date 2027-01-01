@@ -101,6 +101,12 @@ fun FundFromAssetLockScreen(
     navController: NavHostController,
     resumeOutPointHex: String? = null,
 ) {
+    // A new lock can also pay someone else's address, which has a form of its own.
+    var paysOther by rememberSaveable { mutableStateOf(false) }
+    if (paysOther && resumeOutPointHex == null) {
+        FundExternalAddressScreen(walletIdHex, navController, onPayOwn = { paysOther = false })
+        return
+    }
     val walletId = remember(walletIdHex) { walletIdHex.hexToBytes() }
     val container = LocalAppContainer.current
     val manager by container.walletManagerStore.activeManager.collectAsStateWithLifecycle()
@@ -232,6 +238,8 @@ fun FundFromAssetLockScreen(
                     style = MaterialTheme.typography.bodyMedium,
                 )
             }
+
+            if (!isResume) FundingModeSection(paysOther = false, enabled = true) { paysOther = it }
 
             if (isResume) {
                 // Read-only summary of the lock being resumed — replaces the
