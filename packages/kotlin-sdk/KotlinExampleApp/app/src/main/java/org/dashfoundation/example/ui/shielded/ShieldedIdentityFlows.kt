@@ -77,8 +77,8 @@ internal object IdentityShieldMessages {
 
     const val FOOTER =
         "The identity's transfer key signs. It must hold the amount plus the " +
-            "estimated fee. The note goes to this wallet's own shielded address, " +
-            "so enter that as the recipient."
+            "estimated fee. The note goes to the recipient: this wallet's own " +
+            "shielded balance, or someone else's shielded address."
 
     /**
      * The wallet's refusals made before anything is saved, built or sent,
