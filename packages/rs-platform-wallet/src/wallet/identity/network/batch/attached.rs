@@ -165,11 +165,16 @@ impl AttachedBatchStore {
             .is_some_and(|attached| !std::ptr::addr_eq(Arc::as_ptr(attached), store))
     }
 
-    /// The one lock of the batch `intent_id` in this wallet, over its live handle and its kept
-    /// record. Every write of an unresolved record happens under it, and what the record says
-    /// of the batch's sends ([`PendingBatch::refused_on_arrival`]) follows two rules, so that
-    /// it never says that every send was refused while one is under way or after one a node may
-    /// have admitted:
+    /// The one lock of the batch `intent_id` in this wallet, over its live handles and its kept
+    /// record. The record in the store is the batch's only one: a handle, or a caller, holds a
+    /// copy that may be old. So every step that writes the record takes this lock, reads the
+    /// record from the store, changes that and writes it, and one that finds no record left,
+    /// because a proof settled the batch, does not write it again. Only signing a batch for
+    /// the first time adds one.
+    ///
+    /// What the record says of the batch's sends ([`PendingBatch::refused_on_arrival`])
+    /// follows two more rules, so that it never says that every send was refused while one is
+    /// under way or after one a node may have admitted:
     ///
     /// - before anything is sent the record is written as one a node may hold, always: no
     ///   answer held in memory, in the record or in the SDK, makes that write unneeded;

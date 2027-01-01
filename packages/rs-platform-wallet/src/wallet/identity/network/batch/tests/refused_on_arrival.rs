@@ -425,8 +425,13 @@ async fn should_keep_one_record_of_a_refused_batch_signed_again() {
     assert_eq!(second.record().attempts, kept.attempts);
     assert!(!second.record().refused_on_arrival);
     // Signed again and about to be sent: the first handle does not say otherwise.
+    // Nor does it write its own older copy over the record.
     first.reconcile().await.unwrap();
-    assert!(!store.unresolved_batches().await.unwrap()[0].refused_on_arrival);
+    first.record_note_spent_elsewhere([9; 32]).await.unwrap();
+    let record = store.unresolved_batches().await.unwrap().remove(0);
+    assert!(!record.refused_on_arrival);
+    assert_eq!(record.attempts, kept.attempts);
+    assert_eq!(record.notes_spent_elsewhere, [[9; 32]]);
 
     // Even a row that wrongly says so is corrected before the send a node takes.
     store.set_refused_on_arrival(intent_id, true).await.unwrap();
@@ -438,4 +443,91 @@ async fn should_keep_one_record_of_a_refused_batch_signed_again() {
     let records = store.unresolved_batches().await.unwrap();
     assert_eq!(records.len(), 1);
     assert!(!records[0].refused_on_arrival);
+    assert_eq!(records[0].attempts, kept.attempts);
+}
+
+/// Two handles of one refused batch: the second signs the legacy fallback, and a block holds
+/// it. The first handle, which knows only its own attempt, finds the nonce used, and the
+/// record it settles names the attempt that executed.
+#[tokio::test]
+async fn should_find_the_fallback_another_handle_of_the_batch_sent() {
+    let store = InMemoryPendingBatchStore::default();
+    let sdk = batch_sdk(0).await;
+    let wallet = wallet_on(&sdk).await;
+    let identity = wallet.identity();
+    let refusing = Arrival {
+        refusing: AtomicBool::new(true),
+    };
+    let prepare =
+        || identity.prepare_batch(&OWNER, two_mints(), &TestSigner, through(&refusing), &store);
+    let mut first = prepare().await.unwrap();
+    first
+        .submit(&TestSigner, None, through(&refusing).split)
+        .await
+        .unwrap_err();
+    let mut second = prepare().await.unwrap();
+    let [legacy] = attempts_of(two_mints(), 0, None).await.try_into().unwrap();
+    Answers::new().accept(&legacy).load(&sdk);
+    let forbidden = Forbidden(AtomicUsize::new(0));
+    second
+        .submit(&TestSigner, None, split(&forbidden).split)
+        .await
+        .unwrap();
+    assert_eq!(second.record().attempts.len(), 2);
+
+    first.reconcile().await.unwrap();
+    assert_eq!(
+        store.unresolved_batches().await.unwrap(),
+        vec![second.record().clone()],
+        "the first handle keeps the fallback"
+    );
+
+    expect_inclusion(&sdk, &legacy, 43, 0);
+    set_stored_nonce(&sdk, 2, 44).await;
+    let state = first.reconcile().await.unwrap();
+    assert!(
+        matches!(state, PendingBatchState::Included { attempt_id, .. } if attempt_id == legacy.id()),
+        "{state:?}"
+    );
+    assert!(store.unresolved_batches().await.unwrap().is_empty());
+    // The record is gone for the second handle too, which neither sends nor writes it again.
+    assert!(second
+        .submit(&TestSigner, None, split(&forbidden).split)
+        .await
+        .is_err());
+    second.record_note_spent_elsewhere([9; 32]).await.unwrap();
+    assert!(store.unresolved_batches().await.unwrap().is_empty());
+}
+
+/// A copy of a record read earlier is settled from what the store keeps now.
+#[tokio::test]
+async fn should_resolve_an_old_copy_of_a_record_from_the_store() {
+    let store = InMemoryPendingBatchStore::default();
+    let sdk = batch_sdk(0).await;
+    let wallet = wallet_on(&sdk).await;
+    let identity = wallet.identity();
+    let old = stored_split_batch(&store).await;
+    let [legacy] = attempts_of(two_mints(), 0, None).await.try_into().unwrap();
+    let mut newer = store.unresolved_batches().await.unwrap().remove(0);
+    newer.attempts.push(PendingBatchAttempt {
+        id: legacy.id(),
+        transaction: legacy.transaction.clone(),
+        witness: None,
+    });
+    store.store_pending_batch(&newer).await.unwrap();
+    assert_eq!(old.attempts.len(), 1);
+    // The record is of another handle of the same wallet.
+    let old = PendingBatch {
+        wallet_id: *identity.wallet_id(),
+        ..old
+    };
+    assert_eq!(newer.wallet_id, old.wallet_id);
+
+    expect_inclusion(&sdk, &legacy, 43, 0);
+    set_stored_nonce(&sdk, 2, 44).await;
+    let resolved = identity.resolve_pending_batch(old, &store).await.unwrap();
+    assert!(
+        matches!(resolved.state, PendingBatchState::Included { attempt_id, .. } if attempt_id == legacy.id())
+    );
+    assert!(store.unresolved_batches().await.unwrap().is_empty());
 }
