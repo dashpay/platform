@@ -352,7 +352,9 @@ impl PlatformWallet {
     ///
     /// A top-up whose outcome nothing proved may not have executed, and its lock then still holds
     /// the value: the lock is recorded as used only when a proved read made now shows it. Otherwise
-    /// its row stays as it is, and the user can resume it.
+    /// its row stays as it is, and the user can resume it. A node behind the block the outcome was
+    /// read at may not know yet that the lock is used, so its word that it is not is asked for
+    /// again later.
     pub(crate) async fn apply_asset_lock_identity_top_up_outcome(
         &self,
         top_up: &AssetLockIdentityTopUp,
@@ -367,6 +369,13 @@ impl PlatformWallet {
             // The lock is read first: the balance stored beside a used one must come from a block
             // no older than the one that proves it used.
             OperationState::Unattributed { consumed_by_height } => {
+                let not_read = |why: &str| {
+                    let error = dash_sdk::Error::Generic(format!(
+                        "whether asset lock {} is used up could not be read{why}",
+                        top_up.out_point
+                    ));
+                    ApplyError::Handler(Box::new(error.into()))
+                };
                 let used_by = match self.asset_locks().read_outpoint(&top_up.out_point).await {
                     OutpointRead::Proved {
                         state: StoredAssetLockInfo::FullyConsumed,
@@ -376,16 +385,13 @@ impl PlatformWallet {
                     OutpointRead::Proved {
                         state:
                             StoredAssetLockInfo::NotPresent | StoredAssetLockInfo::PartiallyConsumed(_),
+                        height,
                         ..
+                    } if height < *consumed_by_height => {
+                        return Err(not_read(": the node asked is behind the outcome"))
                     }
-                    | OutpointRead::NotServed => None,
-                    OutpointRead::Failed => {
-                        let not_read = dash_sdk::Error::Generic(format!(
-                            "whether asset lock {} is used up could not be read",
-                            top_up.out_point
-                        ));
-                        return Err(ApplyError::Handler(Box::new(not_read.into())));
-                    }
+                    OutpointRead::Proved { .. } | OutpointRead::NotServed => None,
+                    OutpointRead::Failed => return Err(not_read("")),
                 };
                 let no_older_than = OperationState::Unattributed {
                     consumed_by_height: used_by

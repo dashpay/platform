@@ -73,7 +73,9 @@ final class ResolvedPendingOperationNoticeTests: XCTestCase {
             operation(.unattributed(height: 9), kind: topUp)))
         XCTAssertTrue(unclear.hasPrefix(label), unclear)
         XCTAssertTrue(unclear.contains("could not be confirmed"), unclear)
-        XCTAssertTrue(unclear.contains("the asset lock waits among the unfinished ones"), unclear)
+        XCTAssertTrue(unclear.contains("Check the identity's balance"), unclear)
+        XCTAssertTrue(
+            unclear.contains("the asset lock is still listed among the unfinished ones"), unclear)
         XCTAssertFalse(unclear.contains("block 9"), unclear)
         let status = PendingOperationsView.statusLabel(
             operation(.unattributed(height: 9), kind: topUp))

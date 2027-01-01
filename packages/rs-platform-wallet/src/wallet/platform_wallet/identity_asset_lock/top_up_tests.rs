@@ -649,6 +649,29 @@ async fn should_not_close_an_unproved_top_up_while_its_lock_cannot_be_read() {
     assert!(sent.committed().is_empty());
 }
 
+/// The lock was proved used when the outcome was found, and the node asked when it is stored is a
+/// block behind: it does not know that yet.
+#[tokio::test]
+async fn should_not_take_the_word_of_a_node_behind_the_outcome_that_the_lock_is_not_used() {
+    for state in [StoredAssetLockInfo::NotPresent, partly_used()] {
+        let sent = Sent::new(top_up())
+            .await
+            .proving_lock(state)
+            .await
+            .proving_balance(READ_AT + 1)
+            .await;
+
+        assert_matches!(
+            sent.apply(unattributed(READ_AT + 1)).await,
+            Err(ApplyError::Handler(_))
+        );
+
+        assert!(sent.committed().is_empty());
+        sent.apply(unattributed(READ_AT)).await.unwrap();
+        assert_eq!(sent.lock_status().await, AssetLockStatus::ChainLocked);
+    }
+}
+
 /// The top-up can execute between the look that could not tell and the write of what it found.
 #[tokio::test]
 async fn should_store_a_balance_no_older_than_the_proof_that_the_lock_is_used() {

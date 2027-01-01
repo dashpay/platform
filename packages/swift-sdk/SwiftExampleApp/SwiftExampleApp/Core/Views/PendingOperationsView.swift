@@ -209,10 +209,11 @@ struct PendingOperationsView: View {
         // Something else used the lock, so the same top-up cannot be made again from it.
         case (.cannotLand, .identityTopUpFromAssetLock):
             return "\(what) did not execute and never will: its asset lock was used by something else."
-        // The height alone does not say whether the lock was used.
+        // The height alone does not say whether the lock was used, by this top-up or by
+        // something else.
         case (.unattributed, .identityTopUpFromAssetLock):
-            return "\(what) could not be confirmed. The identity's balance is up to date: if the "
-                + "credits are missing, the asset lock waits among the unfinished ones to be resumed."
+            return "\(what) could not be confirmed. Check the identity's balance. If the credits are "
+                + "missing and the asset lock is still listed among the unfinished ones, resume it there."
         default:
             break
         }
