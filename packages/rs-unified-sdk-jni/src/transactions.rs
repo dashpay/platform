@@ -476,6 +476,7 @@ fn document_price_op<'l>(
                 doc_type.as_ptr(),
                 doc_id.as_ptr(),
                 price as u64,
+                ptr::null(), // action_fee_agreement
                 signer_handle as *mut SignerHandle,
                 out_id.as_mut_ptr(),
                 &mut out_json as *mut *mut c_char,
@@ -489,6 +490,7 @@ fn document_price_op<'l>(
                 doc_type.as_ptr(),
                 doc_id.as_ptr(),
                 price as u64,
+                ptr::null(), // action_fee_agreement
                 signer_handle as *mut SignerHandle,
                 out_id.as_mut_ptr(),
                 &mut out_json as *mut *mut c_char,
@@ -656,6 +658,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
                 doc_type.as_ptr(),
                 props.as_ptr(),
                 max_contest_fund as u64,
+                ptr::null(), // action_fee_agreement
                 signer_handle as *mut SignerHandle,
                 out_id.as_mut_ptr(),
                 &mut out_json as *mut *mut c_char,
@@ -746,6 +749,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
                 doc_type.as_ptr(),
                 doc_id.as_ptr(),
                 props.as_ptr(),
+                ptr::null(), // action_fee_agreement
                 signer_handle as *mut SignerHandle,
                 out_id.as_mut_ptr(),
                 &mut out_json as *mut *mut c_char,
@@ -824,6 +828,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
                 contract.as_ptr(),
                 doc_type.as_ptr(),
                 doc_id.as_ptr(),
+                ptr::null(), // action_fee_agreement
                 signer_handle as *mut SignerHandle,
                 out_id.as_mut_ptr(),
                 evidence.slot(wanted),
@@ -896,6 +901,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
                 doc_type.as_ptr(),
                 doc_id.as_ptr(),
                 properties.as_ptr(),
+                ptr::null(), // action_fee_agreement
                 signer_handle as *mut SignerHandle,
                 out_id.as_mut_ptr(),
             )
@@ -1091,6 +1097,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
                 doc_type.as_ptr(),
                 doc_id.as_ptr(),
                 recipient.as_ptr(),
+                ptr::null(), // action_fee_agreement
                 signer_handle as *mut SignerHandle,
                 out_id.as_mut_ptr(),
                 &mut out_json as *mut *mut c_char,

@@ -28,6 +28,7 @@ use dash_sdk::dpp::tokens::token_pricing_schedule::TokenPricingSchedule;
 use dash_sdk::platform::transition::batch::{BatchItemRequest, TokenGroupRequest};
 use serde::{de::Error as _, Deserialize, Deserializer};
 
+use crate::document::DocumentActionFeeAgreementJson;
 use crate::FFIError;
 
 /// The fewest items a batch call takes. One item keeps the typed result of its single-item
@@ -160,6 +161,10 @@ pub enum BatchItemJson {
         entropy: Option<[u8; 32]>,
         #[serde(default)]
         payment: Option<TokenPaymentJson>,
+        /// What the signer agrees to pay in action fees; required when the document type charges
+        /// for the action.
+        #[serde(default)]
+        action_fee_agreement: Option<DocumentActionFeeAgreementJson>,
         /// The most a contested document pays into the contest it joins.
         #[serde(default)]
         contest_fund: Option<Credits>,
@@ -174,6 +179,8 @@ pub enum BatchItemJson {
         properties: serde_json::Value,
         #[serde(default)]
         payment: Option<TokenPaymentJson>,
+        #[serde(default)]
+        action_fee_agreement: Option<DocumentActionFeeAgreementJson>,
     },
     DocumentDelete {
         #[serde(deserialize_with = "base58")]
@@ -183,6 +190,8 @@ pub enum BatchItemJson {
         document_id: Identifier,
         #[serde(default)]
         payment: Option<TokenPaymentJson>,
+        #[serde(default)]
+        action_fee_agreement: Option<DocumentActionFeeAgreementJson>,
     },
     DocumentTransfer {
         #[serde(deserialize_with = "base58")]
@@ -194,6 +203,8 @@ pub enum BatchItemJson {
         recipient_id: Identifier,
         #[serde(default)]
         payment: Option<TokenPaymentJson>,
+        #[serde(default)]
+        action_fee_agreement: Option<DocumentActionFeeAgreementJson>,
     },
     DocumentUpdatePrice {
         #[serde(deserialize_with = "base58")]
@@ -204,6 +215,8 @@ pub enum BatchItemJson {
         price: Credits,
         #[serde(default)]
         payment: Option<TokenPaymentJson>,
+        #[serde(default)]
+        action_fee_agreement: Option<DocumentActionFeeAgreementJson>,
     },
     DocumentPurchase {
         #[serde(deserialize_with = "base58")]
@@ -214,6 +227,8 @@ pub enum BatchItemJson {
         price: Credits,
         #[serde(default)]
         payment: Option<TokenPaymentJson>,
+        #[serde(default)]
+        action_fee_agreement: Option<DocumentActionFeeAgreementJson>,
     },
     TokenMint {
         #[serde(deserialize_with = "base58")]
@@ -373,6 +388,7 @@ impl BatchItemJson {
                 properties: values,
                 entropy,
                 payment: paid,
+                action_fee_agreement,
                 contest_fund,
             } => BatchItemRequest::DocumentCreate {
                 contract_id,
@@ -380,6 +396,7 @@ impl BatchItemJson {
                 properties: properties(index, values)?,
                 entropy,
                 payment: payment(paid),
+                action_fee_agreement: action_fee_agreement.map(Into::into),
                 contest_fund,
             },
             Self::DocumentReplace {
@@ -388,23 +405,27 @@ impl BatchItemJson {
                 document_id,
                 properties: values,
                 payment: paid,
+                action_fee_agreement,
             } => BatchItemRequest::DocumentReplace {
                 contract_id,
                 document_type,
                 document_id,
                 properties: properties(index, values)?,
                 payment: payment(paid),
+                action_fee_agreement: action_fee_agreement.map(Into::into),
             },
             Self::DocumentDelete {
                 contract_id,
                 document_type,
                 document_id,
                 payment: paid,
+                action_fee_agreement,
             } => BatchItemRequest::DocumentDelete {
                 contract_id,
                 document_type,
                 document_id,
                 payment: payment(paid),
+                action_fee_agreement: action_fee_agreement.map(Into::into),
             },
             Self::DocumentTransfer {
                 contract_id,
@@ -412,12 +433,14 @@ impl BatchItemJson {
                 document_id,
                 recipient_id,
                 payment: paid,
+                action_fee_agreement,
             } => BatchItemRequest::DocumentTransfer {
                 contract_id,
                 document_type,
                 document_id,
                 recipient_id,
                 payment: payment(paid),
+                action_fee_agreement: action_fee_agreement.map(Into::into),
             },
             Self::DocumentUpdatePrice {
                 contract_id,
@@ -425,12 +448,14 @@ impl BatchItemJson {
                 document_id,
                 price,
                 payment: paid,
+                action_fee_agreement,
             } => BatchItemRequest::DocumentUpdatePrice {
                 contract_id,
                 document_type,
                 document_id,
                 price,
                 payment: payment(paid),
+                action_fee_agreement: action_fee_agreement.map(Into::into),
             },
             Self::DocumentPurchase {
                 contract_id,
@@ -438,12 +463,14 @@ impl BatchItemJson {
                 document_id,
                 price,
                 payment: paid,
+                action_fee_agreement,
             } => BatchItemRequest::DocumentPurchase {
                 contract_id,
                 document_type,
                 document_id,
                 price,
                 payment: payment(paid),
+                action_fee_agreement: action_fee_agreement.map(Into::into),
             },
             Self::TokenMint {
                 contract_id,

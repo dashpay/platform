@@ -13,7 +13,9 @@ use platform_wallet::wallet::identity::network::{
     DocumentEraseNotSubmittedReason, DocumentEraseOutcome, DocumentLifecycleObservation,
 };
 use platform_wallet::{PlatformWalletError, Written};
-use rs_sdk_ffi::{SignerHandle, VTableSigner};
+use rs_sdk_ffi::{
+    convert_action_fee_agreement, DashSDKDocumentActionFeeAgreement, SignerHandle, VTableSigner,
+};
 
 use crate::check_ptr;
 use crate::error::*;
@@ -65,6 +67,15 @@ use rs_sdk_ffi::wait_result::WaitEvidence;
 /// holds 250 contenders and again for every 50 more). `0` states the
 /// fund to join read just before the document is submitted. A document
 /// that joins no contest ignores it.
+///
+/// `action_fee_agreement` is what the owner agrees to pay in action fees
+/// (protocol version 14). Null agrees to nothing, and Platform then refuses
+/// the write where the document type charges for the action; one on an
+/// action that is not charged is ignored. When non-null it must be readable
+/// for the duration of the call. Take it from
+/// `dash_sdk_document_action_fee_quote` over the contract the user was
+/// shown: this call fetches the contract again and builds no agreement from
+/// it, so a fee that is not the one shown is refused instead of paid.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn platform_wallet_create_document_with_signer(
@@ -74,6 +85,7 @@ pub unsafe extern "C" fn platform_wallet_create_document_with_signer(
     document_type_name: *const c_char,
     properties_json: *const c_char,
     contest_fund: u64,
+    action_fee_agreement: *const DashSDKDocumentActionFeeAgreement,
     signer_handle: *mut SignerHandle,
     out_document_id: *mut u8,
     out_document_json: *mut *mut c_char,
@@ -90,6 +102,7 @@ pub unsafe extern "C" fn platform_wallet_create_document_with_signer(
                 document_type_name,
                 properties_json,
                 contest_fund,
+                action_fee_agreement,
                 signer_handle,
                 out_document_id,
                 out_document_json,
@@ -117,6 +130,7 @@ pub unsafe extern "C" fn platform_wallet_create_document_with_signer_with_wait_r
     document_type_name: *const c_char,
     properties_json: *const c_char,
     contest_fund: u64,
+    action_fee_agreement: *const DashSDKDocumentActionFeeAgreement,
     signer_handle: *mut SignerHandle,
     out_document_id: *mut u8,
     out_document_json: *mut *mut c_char,
@@ -134,6 +148,7 @@ pub unsafe extern "C" fn platform_wallet_create_document_with_signer_with_wait_r
                 document_type_name,
                 properties_json,
                 contest_fund,
+                action_fee_agreement,
                 signer_handle,
                 out_document_id,
                 out_document_json,
@@ -157,6 +172,7 @@ unsafe fn create_document(
     document_type_name: *const c_char,
     properties_json: *const c_char,
     contest_fund: u64,
+    action_fee_agreement: *const DashSDKDocumentActionFeeAgreement,
     signer_handle: *mut SignerHandle,
     out_document_id: *mut u8,
     out_document_json: *mut *mut c_char,
@@ -184,6 +200,7 @@ unsafe fn create_document(
         Some(contest_fund)
     };
 
+    let action_fee_agreement = convert_action_fee_agreement(action_fee_agreement);
     let signer_addr = signer_handle as usize;
     let owner_id_for_async = owner_id;
     let contract_id_for_async = contract_id_value;
@@ -199,6 +216,7 @@ unsafe fn create_document(
                     &document_type_str,
                     properties_str,
                     contest_fund,
+                    action_fee_agreement,
                     signer,
                 )
                 .await?;
@@ -285,6 +303,9 @@ pub(crate) fn confirmed_document_to_json(
 /// `platform_wallet_string_free`). On any error `*out_document_json`
 /// is left null. `properties_json` is the full replacement property
 /// object, same hex/base58 encoding rules as the create path.
+///
+/// `action_fee_agreement` is what the signing identity agrees to pay for the replace, as
+/// [`platform_wallet_create_document_with_signer`] takes it.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn platform_wallet_document_replace(
@@ -294,6 +315,7 @@ pub unsafe extern "C" fn platform_wallet_document_replace(
     document_type_name: *const c_char,
     document_id: *const u8,
     properties_json: *const c_char,
+    action_fee_agreement: *const DashSDKDocumentActionFeeAgreement,
     signer_handle: *mut SignerHandle,
     out_document_id: *mut u8,
     out_document_json: *mut *mut c_char,
@@ -310,6 +332,7 @@ pub unsafe extern "C" fn platform_wallet_document_replace(
                 document_type_name,
                 document_id,
                 properties_json,
+                action_fee_agreement,
                 signer_handle,
                 out_document_id,
                 out_document_json,
@@ -337,6 +360,7 @@ pub unsafe extern "C" fn platform_wallet_document_replace_with_wait_result(
     document_type_name: *const c_char,
     document_id: *const u8,
     properties_json: *const c_char,
+    action_fee_agreement: *const DashSDKDocumentActionFeeAgreement,
     signer_handle: *mut SignerHandle,
     out_document_id: *mut u8,
     out_document_json: *mut *mut c_char,
@@ -354,6 +378,7 @@ pub unsafe extern "C" fn platform_wallet_document_replace_with_wait_result(
                 document_type_name,
                 document_id,
                 properties_json,
+                action_fee_agreement,
                 signer_handle,
                 out_document_id,
                 out_document_json,
@@ -377,6 +402,7 @@ unsafe fn replace_document(
     document_type_name: *const c_char,
     document_id: *const u8,
     properties_json: *const c_char,
+    action_fee_agreement: *const DashSDKDocumentActionFeeAgreement,
     signer_handle: *mut SignerHandle,
     out_document_id: *mut u8,
     out_document_json: *mut *mut c_char,
@@ -397,6 +423,7 @@ unsafe fn replace_document(
         unwrap_result_or_return!(CStr::from_ptr(document_type_name).to_str()).to_string();
     let properties_str = unwrap_result_or_return!(CStr::from_ptr(properties_json).to_str());
 
+    let action_fee_agreement = convert_action_fee_agreement(action_fee_agreement);
     let signer_addr = signer_handle as usize;
 
     let option = PLATFORM_WALLET_STORAGE.with_item(wallet_handle, |wallet| {
@@ -410,6 +437,7 @@ unsafe fn replace_document(
                     &document_type_str,
                     &document_id_value,
                     properties_str,
+                    action_fee_agreement,
                     signer,
                 )
                 .await?;
@@ -445,13 +473,18 @@ unsafe fn replace_document(
 /// success the deleted document's 32-byte id is written to
 /// `out_document_id`. Delete returns no document body, so there is no
 /// JSON out-param — Swift removes the local row by id.
+///
+/// `action_fee_agreement` is what the owner agrees to pay for the delete, as
+/// [`platform_wallet_create_document_with_signer`] takes it.
 #[no_mangle]
+#[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn platform_wallet_document_delete(
     wallet_handle: Handle,
     owner_identity_id: *const u8,
     contract_id: *const u8,
     document_type_name: *const c_char,
     document_id: *const u8,
+    action_fee_agreement: *const DashSDKDocumentActionFeeAgreement,
     signer_handle: *mut SignerHandle,
     out_document_id: *mut u8,
 ) -> PlatformWalletFFIResult {
@@ -466,6 +499,7 @@ pub unsafe extern "C" fn platform_wallet_document_delete(
                 contract_id,
                 document_type_name,
                 document_id,
+                action_fee_agreement,
                 signer_handle,
                 out_document_id,
                 evidence,
@@ -491,6 +525,7 @@ pub unsafe extern "C" fn platform_wallet_document_delete_with_wait_result(
     contract_id: *const u8,
     document_type_name: *const c_char,
     document_id: *const u8,
+    action_fee_agreement: *const DashSDKDocumentActionFeeAgreement,
     signer_handle: *mut SignerHandle,
     out_document_id: *mut u8,
     wait_result_json_out: *mut *mut c_char,
@@ -506,6 +541,7 @@ pub unsafe extern "C" fn platform_wallet_document_delete_with_wait_result(
                 contract_id,
                 document_type_name,
                 document_id,
+                action_fee_agreement,
                 signer_handle,
                 out_document_id,
                 evidence,
@@ -527,6 +563,7 @@ unsafe fn delete_document(
     contract_id: *const u8,
     document_type_name: *const c_char,
     document_id: *const u8,
+    action_fee_agreement: *const DashSDKDocumentActionFeeAgreement,
     signer_handle: *mut SignerHandle,
     out_document_id: *mut u8,
     evidence: &mut WaitEvidence,
@@ -542,6 +579,7 @@ unsafe fn delete_document(
     let document_type_str =
         unwrap_result_or_return!(CStr::from_ptr(document_type_name).to_str()).to_string();
 
+    let action_fee_agreement = convert_action_fee_agreement(action_fee_agreement);
     let signer_addr = signer_handle as usize;
 
     let option = PLATFORM_WALLET_STORAGE.with_item(wallet_handle, |wallet| {
@@ -555,6 +593,7 @@ unsafe fn delete_document(
                         &contract_id_value,
                         &document_type_str,
                         &document_id_value,
+                        action_fee_agreement,
                         signer,
                     )
                     .await
@@ -586,11 +625,15 @@ unsafe fn delete_document(
 /// type's security level allows and the signer can sign with. On success
 /// the deleted document's 32-byte id is written to `out_document_id`.
 ///
+/// `action_fee_agreement` is what the owner agrees to pay for the delete, as
+/// [`platform_wallet_create_document_with_signer`] takes it.
+///
 /// # Safety
 /// `owner_identity_id`, `contract_id` and `document_id` must each point to
 /// 32 readable bytes; `document_type_name` and `properties_json` must be
-/// valid NUL-terminated strings; `signer_handle` must be a live signer;
-/// `out_document_id` must point to 32 writable bytes.
+/// valid NUL-terminated strings; `action_fee_agreement` must be null or
+/// readable; `signer_handle` must be a live signer; `out_document_id` must
+/// point to 32 writable bytes.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn platform_wallet_document_delete_by_values(
@@ -600,6 +643,7 @@ pub unsafe extern "C" fn platform_wallet_document_delete_by_values(
     document_type_name: *const c_char,
     document_id: *const u8,
     properties_json: *const c_char,
+    action_fee_agreement: *const DashSDKDocumentActionFeeAgreement,
     signer_handle: *mut SignerHandle,
     out_document_id: *mut u8,
 ) -> PlatformWalletFFIResult {
@@ -615,6 +659,7 @@ pub unsafe extern "C" fn platform_wallet_document_delete_by_values(
                 document_type_name,
                 document_id,
                 properties_json,
+                action_fee_agreement,
                 signer_handle,
                 out_document_id,
                 evidence,
@@ -641,6 +686,7 @@ pub unsafe extern "C" fn platform_wallet_document_delete_by_values_with_wait_res
     document_type_name: *const c_char,
     document_id: *const u8,
     properties_json: *const c_char,
+    action_fee_agreement: *const DashSDKDocumentActionFeeAgreement,
     signer_handle: *mut SignerHandle,
     out_document_id: *mut u8,
     wait_result_json_out: *mut *mut c_char,
@@ -657,6 +703,7 @@ pub unsafe extern "C" fn platform_wallet_document_delete_by_values_with_wait_res
                 document_type_name,
                 document_id,
                 properties_json,
+                action_fee_agreement,
                 signer_handle,
                 out_document_id,
                 evidence,
@@ -679,6 +726,7 @@ unsafe fn delete_document_by_values(
     document_type_name: *const c_char,
     document_id: *const u8,
     properties_json: *const c_char,
+    action_fee_agreement: *const DashSDKDocumentActionFeeAgreement,
     signer_handle: *mut SignerHandle,
     out_document_id: *mut u8,
     evidence: &mut WaitEvidence,
@@ -697,6 +745,7 @@ unsafe fn delete_document_by_values(
     let properties_str =
         unwrap_result_or_return!(CStr::from_ptr(properties_json).to_str()).to_string();
 
+    let action_fee_agreement = convert_action_fee_agreement(action_fee_agreement);
     let signer_addr = signer_handle as usize;
 
     let option = PLATFORM_WALLET_STORAGE.with_item(wallet_handle, |wallet| {
@@ -711,6 +760,7 @@ unsafe fn delete_document_by_values(
                         &document_type_str,
                         &document_id_value,
                         &properties_str,
+                        action_fee_agreement,
                         signer,
                     )
                     .await
@@ -987,6 +1037,9 @@ unsafe fn erase_document_and_observe(
 /// owner) to `*out_document_json` (release with
 /// `platform_wallet_string_free`). On any error `*out_document_json`
 /// is left null.
+///
+/// `action_fee_agreement` is what the signing identity agrees to pay for the transfer, as
+/// [`platform_wallet_create_document_with_signer`] takes it.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn platform_wallet_document_transfer(
@@ -996,6 +1049,7 @@ pub unsafe extern "C" fn platform_wallet_document_transfer(
     document_type_name: *const c_char,
     document_id: *const u8,
     recipient_id: *const u8,
+    action_fee_agreement: *const DashSDKDocumentActionFeeAgreement,
     signer_handle: *mut SignerHandle,
     out_document_id: *mut u8,
     out_document_json: *mut *mut c_char,
@@ -1012,6 +1066,7 @@ pub unsafe extern "C" fn platform_wallet_document_transfer(
                 document_type_name,
                 document_id,
                 recipient_id,
+                action_fee_agreement,
                 signer_handle,
                 out_document_id,
                 out_document_json,
@@ -1039,6 +1094,7 @@ pub unsafe extern "C" fn platform_wallet_document_transfer_with_wait_result(
     document_type_name: *const c_char,
     document_id: *const u8,
     recipient_id: *const u8,
+    action_fee_agreement: *const DashSDKDocumentActionFeeAgreement,
     signer_handle: *mut SignerHandle,
     out_document_id: *mut u8,
     out_document_json: *mut *mut c_char,
@@ -1056,6 +1112,7 @@ pub unsafe extern "C" fn platform_wallet_document_transfer_with_wait_result(
                 document_type_name,
                 document_id,
                 recipient_id,
+                action_fee_agreement,
                 signer_handle,
                 out_document_id,
                 out_document_json,
@@ -1079,6 +1136,7 @@ unsafe fn transfer_document(
     document_type_name: *const c_char,
     document_id: *const u8,
     recipient_id: *const u8,
+    action_fee_agreement: *const DashSDKDocumentActionFeeAgreement,
     signer_handle: *mut SignerHandle,
     out_document_id: *mut u8,
     out_document_json: *mut *mut c_char,
@@ -1098,6 +1156,7 @@ unsafe fn transfer_document(
     let document_type_str =
         unwrap_result_or_return!(CStr::from_ptr(document_type_name).to_str()).to_string();
 
+    let action_fee_agreement = convert_action_fee_agreement(action_fee_agreement);
     let signer_addr = signer_handle as usize;
 
     let option = PLATFORM_WALLET_STORAGE.with_item(wallet_handle, |wallet| {
@@ -1111,6 +1170,7 @@ unsafe fn transfer_document(
                     &document_type_str,
                     &document_id_value,
                     &recipient_id_value,
+                    action_fee_agreement,
                     signer,
                 )
                 .await?;
@@ -1154,6 +1214,9 @@ unsafe fn transfer_document(
 /// `out_document_id` and its canonical JSON (now carrying `$price`) to
 /// `*out_document_json` (release with `platform_wallet_string_free`).
 /// On any error `*out_document_json` is left null.
+///
+/// `action_fee_agreement` is what the signing identity agrees to pay for the price update, as
+/// [`platform_wallet_create_document_with_signer`] takes it.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn platform_wallet_document_set_price(
@@ -1163,6 +1226,7 @@ pub unsafe extern "C" fn platform_wallet_document_set_price(
     document_type_name: *const c_char,
     document_id: *const u8,
     price: u64,
+    action_fee_agreement: *const DashSDKDocumentActionFeeAgreement,
     signer_handle: *mut SignerHandle,
     out_document_id: *mut u8,
     out_document_json: *mut *mut c_char,
@@ -1179,6 +1243,7 @@ pub unsafe extern "C" fn platform_wallet_document_set_price(
                 document_type_name,
                 document_id,
                 price,
+                action_fee_agreement,
                 signer_handle,
                 out_document_id,
                 out_document_json,
@@ -1206,6 +1271,7 @@ pub unsafe extern "C" fn platform_wallet_document_set_price_with_wait_result(
     document_type_name: *const c_char,
     document_id: *const u8,
     price: u64,
+    action_fee_agreement: *const DashSDKDocumentActionFeeAgreement,
     signer_handle: *mut SignerHandle,
     out_document_id: *mut u8,
     out_document_json: *mut *mut c_char,
@@ -1223,6 +1289,7 @@ pub unsafe extern "C" fn platform_wallet_document_set_price_with_wait_result(
                 document_type_name,
                 document_id,
                 price,
+                action_fee_agreement,
                 signer_handle,
                 out_document_id,
                 out_document_json,
@@ -1246,6 +1313,7 @@ unsafe fn set_document_price(
     document_type_name: *const c_char,
     document_id: *const u8,
     price: u64,
+    action_fee_agreement: *const DashSDKDocumentActionFeeAgreement,
     signer_handle: *mut SignerHandle,
     out_document_id: *mut u8,
     out_document_json: *mut *mut c_char,
@@ -1264,6 +1332,7 @@ unsafe fn set_document_price(
     let document_type_str =
         unwrap_result_or_return!(CStr::from_ptr(document_type_name).to_str()).to_string();
 
+    let action_fee_agreement = convert_action_fee_agreement(action_fee_agreement);
     let signer_addr = signer_handle as usize;
 
     let option = PLATFORM_WALLET_STORAGE.with_item(wallet_handle, |wallet| {
@@ -1277,6 +1346,7 @@ unsafe fn set_document_price(
                     &document_type_str,
                     &document_id_value,
                     price,
+                    action_fee_agreement,
                     signer,
                 )
                 .await?;
@@ -1316,6 +1386,9 @@ unsafe fn set_document_price(
 /// `platform_wallet_string_free`). On any error `*out_document_json`
 /// is left null. The buyer must differ from the current owner — the
 /// caller gates against the self-buy consensus rejection.
+///
+/// `action_fee_agreement` is what the purchaser agrees to pay for the purchase, as
+/// [`platform_wallet_create_document_with_signer`] takes it.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn platform_wallet_document_purchase(
@@ -1325,6 +1398,7 @@ pub unsafe extern "C" fn platform_wallet_document_purchase(
     document_type_name: *const c_char,
     document_id: *const u8,
     price: u64,
+    action_fee_agreement: *const DashSDKDocumentActionFeeAgreement,
     signer_handle: *mut SignerHandle,
     out_document_id: *mut u8,
     out_document_json: *mut *mut c_char,
@@ -1341,6 +1415,7 @@ pub unsafe extern "C" fn platform_wallet_document_purchase(
                 document_type_name,
                 document_id,
                 price,
+                action_fee_agreement,
                 signer_handle,
                 out_document_id,
                 out_document_json,
@@ -1368,6 +1443,7 @@ pub unsafe extern "C" fn platform_wallet_document_purchase_with_wait_result(
     document_type_name: *const c_char,
     document_id: *const u8,
     price: u64,
+    action_fee_agreement: *const DashSDKDocumentActionFeeAgreement,
     signer_handle: *mut SignerHandle,
     out_document_id: *mut u8,
     out_document_json: *mut *mut c_char,
@@ -1385,6 +1461,7 @@ pub unsafe extern "C" fn platform_wallet_document_purchase_with_wait_result(
                 document_type_name,
                 document_id,
                 price,
+                action_fee_agreement,
                 signer_handle,
                 out_document_id,
                 out_document_json,
@@ -1408,6 +1485,7 @@ unsafe fn purchase_document(
     document_type_name: *const c_char,
     document_id: *const u8,
     price: u64,
+    action_fee_agreement: *const DashSDKDocumentActionFeeAgreement,
     signer_handle: *mut SignerHandle,
     out_document_id: *mut u8,
     out_document_json: *mut *mut c_char,
@@ -1426,6 +1504,7 @@ unsafe fn purchase_document(
     let document_type_str =
         unwrap_result_or_return!(CStr::from_ptr(document_type_name).to_str()).to_string();
 
+    let action_fee_agreement = convert_action_fee_agreement(action_fee_agreement);
     let signer_addr = signer_handle as usize;
 
     let option = PLATFORM_WALLET_STORAGE.with_item(wallet_handle, |wallet| {
@@ -1439,6 +1518,7 @@ unsafe fn purchase_document(
                     &document_type_str,
                     &document_id_value,
                     price,
+                    action_fee_agreement,
                     signer,
                 )
                 .await?;
@@ -1570,6 +1650,7 @@ mod tests {
                 type_name,
                 id.as_ptr(),
                 properties_json,
+                ptr::null(),
                 signer_handle,
                 out_document_id,
             )
@@ -1760,6 +1841,9 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod action_fee_tests;
 
 #[cfg(test)]
 mod erase_tests;

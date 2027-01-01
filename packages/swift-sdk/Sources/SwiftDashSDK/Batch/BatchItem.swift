@@ -8,6 +8,10 @@ import Foundation
 /// `ManagedPlatformWallet.executeBatch`). The contract nonce is never an
 /// input: Rust reserves the nonces of a batch as one range. Rust and Platform
 /// judge every input; nothing here checks one.
+///
+/// A document item whose type charges a fee for the action carries the
+/// signer's `actionFeeAgreement`, as the single write does
+/// (``DocumentActionFeeAgreement``).
 public enum BatchItem: Sendable, Equatable {
     /// Create a document of `documentType` with `properties`. `entropy` (32
     /// bytes) fixes the document id; Rust draws it at random when it is `nil`.
@@ -19,7 +23,8 @@ public enum BatchItem: Sendable, Equatable {
         properties: [String: BatchJSONValue],
         entropy: Data? = nil,
         payment: TokenPaymentInfo? = nil,
-        contestFund: UInt64? = nil
+        contestFund: UInt64? = nil,
+        actionFeeAgreement: DocumentActionFeeAgreement? = nil
     )
     /// Replace every property of the document `documentId`.
     case documentReplace(
@@ -27,20 +32,23 @@ public enum BatchItem: Sendable, Equatable {
         documentType: String,
         documentId: Identifier,
         properties: [String: BatchJSONValue],
-        payment: TokenPaymentInfo? = nil
+        payment: TokenPaymentInfo? = nil,
+        actionFeeAgreement: DocumentActionFeeAgreement? = nil
     )
     case documentDelete(
         contractId: Identifier,
         documentType: String,
         documentId: Identifier,
-        payment: TokenPaymentInfo? = nil
+        payment: TokenPaymentInfo? = nil,
+        actionFeeAgreement: DocumentActionFeeAgreement? = nil
     )
     case documentTransfer(
         contractId: Identifier,
         documentType: String,
         documentId: Identifier,
         recipientId: Identifier,
-        payment: TokenPaymentInfo? = nil
+        payment: TokenPaymentInfo? = nil,
+        actionFeeAgreement: DocumentActionFeeAgreement? = nil
     )
     /// Put the document `documentId` on sale for `price` credits.
     case documentUpdatePrice(
@@ -48,7 +56,8 @@ public enum BatchItem: Sendable, Equatable {
         documentType: String,
         documentId: Identifier,
         price: UInt64,
-        payment: TokenPaymentInfo? = nil
+        payment: TokenPaymentInfo? = nil,
+        actionFeeAgreement: DocumentActionFeeAgreement? = nil
     )
     /// Buy the document `documentId` for `price` credits.
     case documentPurchase(
@@ -56,7 +65,8 @@ public enum BatchItem: Sendable, Equatable {
         documentType: String,
         documentId: Identifier,
         price: UInt64,
-        payment: TokenPaymentInfo? = nil
+        payment: TokenPaymentInfo? = nil,
+        actionFeeAgreement: DocumentActionFeeAgreement? = nil
     )
     case tokenMint(
         contractId: Identifier,
@@ -198,6 +208,7 @@ extension BatchItem: Encodable {
         case entropy
         case payment
         case contestFund = "contest_fund"
+        case actionFeeAgreement = "action_fee_agreement"
         case recipientId = "recipient_id"
         case price
         case tokenPosition = "token_position"
@@ -237,24 +248,25 @@ extension BatchItem: Encodable {
         var c = encoder.container(keyedBy: Field.self)
         try c.encode(wireKind, forKey: .kind)
         switch self {
-        case let .documentCreate(contractId, documentType, properties, entropy, payment, contestFund):
+        case let .documentCreate(contractId, documentType, properties, entropy, payment, contestFund, actionFeeAgreement):
             try c.encode(contractId.toBase58(), forKey: .contractId)
             try c.encode(documentType, forKey: .documentType)
             try c.encode(properties, forKey: .properties)
             try c.encodeIfPresent(entropy?.toHexString(), forKey: .entropy)
             try c.encodeIfPresent(payment, forKey: .payment)
             try c.encodeIfPresent(contestFund, forKey: .contestFund)
-        case let .documentReplace(contractId, documentType, documentId, properties, payment):
-            try encodeDocument(&c, contractId, documentType, documentId, payment)
+            try c.encodeIfPresent(actionFeeAgreement, forKey: .actionFeeAgreement)
+        case let .documentReplace(contractId, documentType, documentId, properties, payment, actionFeeAgreement):
+            try encodeDocument(&c, contractId, documentType, documentId, payment, actionFeeAgreement)
             try c.encode(properties, forKey: .properties)
-        case let .documentDelete(contractId, documentType, documentId, payment):
-            try encodeDocument(&c, contractId, documentType, documentId, payment)
-        case let .documentTransfer(contractId, documentType, documentId, recipientId, payment):
-            try encodeDocument(&c, contractId, documentType, documentId, payment)
+        case let .documentDelete(contractId, documentType, documentId, payment, actionFeeAgreement):
+            try encodeDocument(&c, contractId, documentType, documentId, payment, actionFeeAgreement)
+        case let .documentTransfer(contractId, documentType, documentId, recipientId, payment, actionFeeAgreement):
+            try encodeDocument(&c, contractId, documentType, documentId, payment, actionFeeAgreement)
             try c.encode(recipientId.toBase58(), forKey: .recipientId)
-        case let .documentUpdatePrice(contractId, documentType, documentId, price, payment),
-             let .documentPurchase(contractId, documentType, documentId, price, payment):
-            try encodeDocument(&c, contractId, documentType, documentId, payment)
+        case let .documentUpdatePrice(contractId, documentType, documentId, price, payment, actionFeeAgreement),
+             let .documentPurchase(contractId, documentType, documentId, price, payment, actionFeeAgreement):
+            try encodeDocument(&c, contractId, documentType, documentId, payment, actionFeeAgreement)
             try c.encode(price, forKey: .price)
         case let .tokenMint(contractId, tokenPosition, amount, recipientId, publicNote, group):
             try encodeToken(&c, contractId, tokenPosition, publicNote, group)
@@ -293,12 +305,14 @@ extension BatchItem: Encodable {
         _ contractId: Identifier,
         _ documentType: String,
         _ documentId: Identifier,
-        _ payment: TokenPaymentInfo?
+        _ payment: TokenPaymentInfo?,
+        _ actionFeeAgreement: DocumentActionFeeAgreement?
     ) throws {
         try c.encode(contractId.toBase58(), forKey: .contractId)
         try c.encode(documentType, forKey: .documentType)
         try c.encode(documentId.toBase58(), forKey: .documentId)
         try c.encodeIfPresent(payment, forKey: .payment)
+        try c.encodeIfPresent(actionFeeAgreement, forKey: .actionFeeAgreement)
     }
 
     private func encodeToken(

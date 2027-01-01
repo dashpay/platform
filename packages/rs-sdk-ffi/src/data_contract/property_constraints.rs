@@ -28,14 +28,13 @@
 //! later version, so a contract only a later one reads is refused until the SDK
 //! has learned it.
 
-use std::ffi::{CStr, CString};
+use std::ffi::CStr;
 use std::os::raw::c_char;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use dash_sdk::dpp::consensus::basic::document::PropertyConstraintViolation;
 use dash_sdk::dpp::consensus::basic::BasicError;
 use dash_sdk::dpp::consensus::ConsensusError;
-use dash_sdk::dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dash_sdk::dpp::data_contract::document_type::accessors::{
     DocumentTypeV0Getters, DocumentTypeV2Getters,
 };
@@ -48,11 +47,11 @@ use dash_sdk::dpp::data_contract::document_type::property_constraints::{
 use dash_sdk::dpp::data_contract::document_type::DocumentTypeRef;
 use dash_sdk::dpp::document::{Document, DocumentV0Getters};
 use dash_sdk::dpp::platform_value::Value;
-use dash_sdk::dpp::prelude::{DataContract, Identifier};
-use dash_sdk::dpp::serialization::PlatformDeserializableWithPotentialValidationFromVersionedStructureUntrusted;
+use dash_sdk::dpp::prelude::Identifier;
 use dash_sdk::dpp::version::PlatformVersion;
 use serde_json::json;
 
+use crate::data_contract::{deserialize_contract, document_type_named, json_value_result};
 use crate::document::{build_document_from_properties, parse_document_properties_json};
 use crate::sdk::SDKWrapper;
 use crate::types::SDKHandle;
@@ -138,7 +137,7 @@ pub unsafe extern "C" fn dash_sdk_data_contract_get_property_constraints(
         let document_type = document_type_named(&contract, document_type_name)?;
         property_constraints_json(document_type)
     });
-    json_result(rules)
+    json_value_result(rules)
 }
 
 /// Check a document to create against its document type's `propertyConstraints`
@@ -254,49 +253,7 @@ pub unsafe extern "C" fn dash_sdk_data_contract_check_property_constraints(
         })?;
         property_constraint_violation_json(document_type, &document, platform_version)
     });
-    json_result(violation)
-}
-
-/// Read the contract a caller holds as its platform serialization, at
-/// `platform_version` (the SDK's) and without re-validating it: the way the
-/// token transitions read one.
-///
-/// # Safety
-/// - `serialized_contract` must be non-null and point to `serialized_contract_len` readable bytes.
-unsafe fn deserialize_contract(
-    serialized_contract: *const u8,
-    serialized_contract_len: usize,
-    platform_version: &PlatformVersion,
-) -> Result<DataContract, DashSDKError> {
-    if serialized_contract_len == 0 {
-        return Err(DashSDKError::new(
-            DashSDKErrorCode::InvalidParameter,
-            "Serialized contract is empty".to_string(),
-        ));
-    }
-    // SAFETY: the caller guarantees `serialized_contract_len` readable bytes
-    let bytes = std::slice::from_raw_parts(serialized_contract, serialized_contract_len);
-    DataContract::versioned_deserialize_untrusted(bytes, false, platform_version).map_err(|e| {
-        DashSDKError::new(
-            DashSDKErrorCode::SerializationError,
-            format!("Failed to deserialize contract: {}", e),
-        )
-    })
-}
-
-/// The document type `contract` declares under `name`.
-fn document_type_named<'a>(
-    contract: &'a DataContract,
-    name: &str,
-) -> Result<DocumentTypeRef<'a>, DashSDKError> {
-    contract
-        .document_type_optional_for_name(name)
-        .ok_or_else(|| {
-            DashSDKError::new(
-                DashSDKErrorCode::NotFound,
-                format!("Document type '{}' not found in the data contract", name),
-            )
-        })
+    json_value_result(violation)
 }
 
 /// Every rule of `document_type`'s `propertyConstraints`, in name order, as
@@ -484,31 +441,19 @@ fn violation_name(violation: PropertyConstraintViolation) -> &'static str {
     }
 }
 
-/// `value` as a C string result the caller frees with `dash_sdk_string_free`.
-fn json_result(value: Result<serde_json::Value, DashSDKError>) -> DashSDKResult {
-    let value = match value {
-        Ok(value) => value,
-        Err(error) => return DashSDKResult::error(error),
-    };
-    // JSON escapes every control character, so the text holds no NUL byte
-    match CString::new(value.to_string()) {
-        Ok(text) => DashSDKResult::success_string(text.into_raw()),
-        Err(e) => DashSDKResult::error(FFIError::from(e).into()),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dash_sdk_error_free;
-    use crate::test_utils::test_utils::destroy_mock_sdk_handle;
-    use crate::types::dash_sdk_string_free;
+    use crate::test_utils::test_utils::{
+        create_mock_sdk_handle_at as sdk_handle, destroy_mock_sdk_handle, take_json_result,
+    };
     use dash_sdk::dpp::data_contract::document_type::property_constraints::StoredVersion;
     use dash_sdk::dpp::data_contract::DataContractFactory;
     use dash_sdk::dpp::platform_value::platform_value;
     use dash_sdk::dpp::platform_value::string_encoding::Encoding;
+    use dash_sdk::dpp::prelude::DataContract;
     use dash_sdk::dpp::serialization::PlatformSerializableWithPlatformVersion;
-    use dash_sdk::SdkBuilder;
+    use std::ffi::CString;
 
     const OWNER: [u8; 32] = [1; 32];
     const OTHER: [u8; 32] = [2; 32];
@@ -625,43 +570,13 @@ mod tests {
             .expect("serialized contract")
     }
 
-    /// A mock SDK handle pinned to `platform_version`.
-    fn sdk_handle(platform_version: &'static PlatformVersion) -> *mut SDKHandle {
-        let mut wrapper = SDKWrapper::new_mock();
-        wrapper.sdk = SdkBuilder::new_mock()
-            .with_version(platform_version)
-            .build()
-            .expect("mock SDK");
-        Box::into_raw(Box::new(wrapper)) as *mut SDKHandle
-    }
-
-    /// The result's string, or its error code and message; frees both.
-    fn take(result: DashSDKResult) -> Result<serde_json::Value, (DashSDKErrorCode, String)> {
-        unsafe {
-            if !result.error.is_null() {
-                let error = &*result.error;
-                let outcome = (
-                    error.code,
-                    CStr::from_ptr(error.message).to_string_lossy().into_owned(),
-                );
-                dash_sdk_error_free(result.error);
-                return Err(outcome);
-            }
-            let text = result.data as *mut c_char;
-            let value =
-                serde_json::from_str(&CStr::from_ptr(text).to_string_lossy()).expect("JSON result");
-            dash_sdk_string_free(text);
-            Ok(value)
-        }
-    }
-
     fn rules_of(
         sdk: *mut SDKHandle,
         contract: &[u8],
         document_type: &str,
     ) -> Result<serde_json::Value, (DashSDKErrorCode, String)> {
         let document_type = CString::new(document_type).expect("no NUL in the type name");
-        take(unsafe {
+        take_json_result(unsafe {
             dash_sdk_data_contract_get_property_constraints(
                 sdk,
                 contract.as_ptr(),
@@ -690,7 +605,7 @@ mod tests {
     ) -> Result<serde_json::Value, (DashSDKErrorCode, String)> {
         let document_type = CString::new(document_type).expect("no NUL in the type name");
         let properties_json = CString::new(properties_json).expect("no NUL in the JSON");
-        take(unsafe {
+        take_json_result(unsafe {
             dash_sdk_data_contract_check_property_constraints(
                 sdk,
                 contract.as_ptr(),
@@ -1045,19 +960,19 @@ mod tests {
 
         let outcomes = unsafe {
             [
-                take(dash_sdk_data_contract_get_property_constraints(
+                take_json_result(dash_sdk_data_contract_get_property_constraints(
                     std::ptr::null(),
                     contract.as_ptr(),
                     contract.len(),
                     offer.as_ptr(),
                 )),
-                take(dash_sdk_data_contract_get_property_constraints(
+                take_json_result(dash_sdk_data_contract_get_property_constraints(
                     sdk,
                     contract.as_ptr(),
                     0,
                     offer.as_ptr(),
                 )),
-                take(dash_sdk_data_contract_check_property_constraints(
+                take_json_result(dash_sdk_data_contract_check_property_constraints(
                     sdk,
                     contract.as_ptr(),
                     contract.len(),
@@ -1065,7 +980,7 @@ mod tests {
                     properties.as_ptr(),
                     std::ptr::null(),
                 )),
-                take(dash_sdk_data_contract_check_property_constraints(
+                take_json_result(dash_sdk_data_contract_check_property_constraints(
                     sdk,
                     std::ptr::null(),
                     contract.len(),

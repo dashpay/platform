@@ -9,8 +9,14 @@ use crate::{error::SIGNER_KEY_UNAVAILABLE_PREFIX, test_support::prelude::*, Paym
 use async_trait::async_trait;
 use dash_sdk::query_types::IdentityContractNonceFetcher;
 use dpp::{
-    address_funds::AddressWitness, data_contract::factory::DataContractFactory,
-    document::DocumentV0, platform_value::platform_value, ProtocolError,
+    address_funds::AddressWitness,
+    data_contract::document_type::action_fees::agreement::{
+        v0::DocumentActionFeeAgreementV0, AgreedFeeMultiplier,
+    },
+    data_contract::factory::DataContractFactory,
+    document::DocumentV0,
+    platform_value::platform_value,
+    ProtocolError,
 };
 
 fn owner() -> Identifier {
@@ -365,6 +371,7 @@ async fn should_sign_a_purchase_with_the_buyers_key() {
             "note",
             &Identifier::from(NOTE_ID),
             1_000,
+            None,
             &signer,
         )
         .await
@@ -437,6 +444,7 @@ async fn should_send_each_document_write_once_signed_with_the_next_key() {
             "note",
             r#"{"message":"hi"}"#,
             None,
+            None,
             signer
         ));
     assert_next_key_signs!("replace", Some(own_note()), |wallet, signer| wallet
@@ -446,10 +454,18 @@ async fn should_send_each_document_write_once_signed_with_the_next_key() {
             "note",
             &note_id,
             r#"{"message":"hello"}"#,
+            None,
             signer
         ));
     assert_next_key_signs!("delete", None, |wallet, signer| wallet
-        .delete_document_with_signer(&owner(), &contract_id, "note", &note_id, signer));
+        .delete_document_with_signer(
+            &owner(),
+            &contract_id,
+            "note",
+            &note_id,
+            None,
+            signer
+        ));
     assert_next_key_signs!("transfer", Some(own_note()), |wallet, signer| wallet
         .transfer_document_with_signer(
             &owner(),
@@ -457,6 +473,7 @@ async fn should_send_each_document_write_once_signed_with_the_next_key() {
             "note",
             &note_id,
             &other,
+            None,
             signer
         ));
     assert_next_key_signs!("set price", Some(own_note()), |wallet, signer| wallet
@@ -466,6 +483,7 @@ async fn should_send_each_document_write_once_signed_with_the_next_key() {
             "note",
             &note_id,
             1_000,
+            None,
             signer
         ));
     assert_next_key_signs!("purchase", Some(listed_note()), |wallet, signer| wallet
@@ -475,6 +493,7 @@ async fn should_send_each_document_write_once_signed_with_the_next_key() {
             "note",
             &note_id,
             1_000,
+            None,
             signer
         ));
 }
@@ -499,11 +518,202 @@ async fn should_send_a_delete_by_values_once_signed_with_the_next_key() {
             "like",
             &Identifier::from(NOTE_ID),
             &format!(r#"{{"hashtag":"dash","postId":"{post}"}}"#),
+            None,
             &signer,
         )
         .await
         .unwrap_err();
     assert_sent_once_with_the_next_key(&signer, &[1], 2, &error);
+}
+
+/// Keeps the bytes it is asked to sign.
+#[derive(Debug, Default)]
+struct SignedBytes(std::sync::Mutex<Vec<Vec<u8>>>);
+
+#[async_trait]
+impl Signer<IdentityPublicKey> for SignedBytes {
+    async fn sign(&self, _: &IdentityPublicKey, data: &[u8]) -> Result<BinaryData, ProtocolError> {
+        self.0.lock().unwrap().push(data.to_vec());
+        Ok(BinaryData::new(vec![7; 65]))
+    }
+
+    async fn sign_create_witness(
+        &self,
+        _: &IdentityPublicKey,
+        _: &[u8],
+    ) -> Result<AddressWitness, ProtocolError> {
+        Err(ProtocolError::Generic(
+            "a document transition has no witness".to_string(),
+        ))
+    }
+
+    fn can_sign_with(&self, _: &IdentityPublicKey) -> bool {
+        true
+    }
+}
+
+/// What the host agreed to is in the bytes the key signs, for every write a document type may
+/// charge for, and nothing is agreed to for a host that said nothing.
+#[tokio::test]
+async fn should_sign_each_document_write_with_the_action_fee_agreement_it_is_given() {
+    let agreement: DocumentActionFeeAgreement = DocumentActionFeeAgreementV0 {
+        owner: 0x1122_3344_5566,
+        moderators: 0x2233_4455_6677,
+        fee_multiplier: Some(AgreedFeeMultiplier {
+            known_permille: 1_234,
+            increase_tolerance_percent: 20,
+        }),
+    }
+    .into();
+    let agreed = dpp::bincode::encode_to_vec(
+        agreement,
+        dpp::bincode::config::standard().with_big_endian(),
+    )
+    .unwrap();
+    let states = |signed: &[u8]| signed.windows(agreed.len()).any(|bytes| bytes == agreed);
+
+    let contract = contract_requiring(SecurityLevel::HIGH);
+    let likes = dpp::tests::json_document::json_document_to_contract(
+        "../rs-drive/tests/supporting_files/contract/yappr-likes/yappr-likes-contract.json",
+        true,
+        PlatformVersion::latest(),
+    )
+    .unwrap();
+    let note_id = Identifier::from(NOTE_ID);
+    let like = format!(
+        r#"{{"hashtag":"dash","postId":"{}"}}"#,
+        bs58::encode([0xe3; 32]).into_string()
+    );
+
+    macro_rules! assert_signs_the_agreement {
+        ($name:literal, $contract:expr, $type:literal, $stored:expr,
+         |$wallet:ident, $agreement:ident, $signer:ident| $operation:expr) => {{
+            for $agreement in [Some(agreement), None] {
+                let wallet = wallet_reading($contract, $type, $stored).await;
+                let $wallet = wallet.identity();
+                let signer = SignedBytes::default();
+                let $signer = &signer;
+                $operation
+                    .await
+                    .map(drop)
+                    .expect_err(concat!($name, ": the mock answers no broadcast"));
+                let signed = signer.0.lock().unwrap();
+                assert!(!signed.is_empty(), "{}: nothing was signed", $name);
+                assert_eq!(
+                    signed.iter().all(|bytes| states(bytes)),
+                    $agreement.is_some(),
+                    "{}: {:?}",
+                    $name,
+                    $agreement
+                );
+            }
+        }};
+    }
+
+    assert_signs_the_agreement!(
+        "create",
+        &contract,
+        "note",
+        None,
+        |wallet, agreement, signer| wallet.create_document_with_signer(
+            &owner(),
+            &contract.id(),
+            "note",
+            r#"{"message":"hi"}"#,
+            None,
+            agreement,
+            signer,
+        )
+    );
+    assert_signs_the_agreement!(
+        "replace",
+        &contract,
+        "note",
+        Some(own_note()),
+        |wallet, agreement, signer| wallet.replace_document_with_signer(
+            &owner(),
+            &contract.id(),
+            "note",
+            &note_id,
+            r#"{"message":"hello"}"#,
+            agreement,
+            signer,
+        )
+    );
+    assert_signs_the_agreement!(
+        "delete",
+        &contract,
+        "note",
+        None,
+        |wallet, agreement, signer| wallet.delete_document_with_signer(
+            &owner(),
+            &contract.id(),
+            "note",
+            &note_id,
+            agreement,
+            signer,
+        )
+    );
+    assert_signs_the_agreement!(
+        "delete by values",
+        &likes,
+        "like",
+        None,
+        |wallet, agreement, signer| wallet.delete_document_by_values_with_signer(
+            &owner(),
+            &likes.id(),
+            "like",
+            &note_id,
+            &like,
+            agreement,
+            signer,
+        )
+    );
+    assert_signs_the_agreement!(
+        "transfer",
+        &contract,
+        "note",
+        Some(own_note()),
+        |wallet, agreement, signer| wallet.transfer_document_with_signer(
+            &owner(),
+            &contract.id(),
+            "note",
+            &note_id,
+            &identifier(0x77),
+            agreement,
+            signer,
+        )
+    );
+    assert_signs_the_agreement!(
+        "set price",
+        &contract,
+        "note",
+        Some(own_note()),
+        |wallet, agreement, signer| wallet.set_document_price_with_signer(
+            &owner(),
+            &contract.id(),
+            "note",
+            &note_id,
+            1_000,
+            agreement,
+            signer,
+        )
+    );
+    assert_signs_the_agreement!(
+        "purchase",
+        &contract,
+        "note",
+        Some(listed_note()),
+        |wallet, agreement, signer| wallet.purchase_document_with_signer(
+            &owner(),
+            &contract.id(),
+            "note",
+            &note_id,
+            1_000,
+            agreement,
+            signer,
+        )
+    );
 }
 
 #[tokio::test]
@@ -540,6 +750,7 @@ async fn should_refuse_to_write_a_document_another_identity_owns_without_permiss
             "note",
             &note_id,
             r#"{"message":"hello"}"#,
+            None,
             signer
         ));
     assert_refused_unsigned!("transfer", |wallet, signer| wallet
@@ -549,6 +760,7 @@ async fn should_refuse_to_write_a_document_another_identity_owns_without_permiss
             "note",
             &note_id,
             &identifier(0x77),
+            None,
             signer
         ));
     assert_refused_unsigned!("set price", |wallet, signer| wallet
@@ -558,6 +770,7 @@ async fn should_refuse_to_write_a_document_another_identity_owns_without_permiss
             "note",
             &note_id,
             1_000,
+            None,
             signer
         ));
 }
@@ -639,6 +852,7 @@ async fn should_sign_a_write_of_another_identitys_document_where_permissions_dec
             "note",
             &note_id,
             r#"{"message":"hello"}"#,
+            None,
             signer
         ));
     assert_signed_as_the_wallet_identity!("transfer", |wallet, signer| wallet
@@ -648,10 +862,19 @@ async fn should_sign_a_write_of_another_identitys_document_where_permissions_dec
             "note",
             &note_id,
             &Identifier::from([0x77; 32]),
+            None,
             signer
         ));
     assert_signed_as_the_wallet_identity!("set price", |wallet, signer| wallet
-        .set_document_price_with_signer(&owner(), &contract.id(), "note", &note_id, 1_000, signer));
+        .set_document_price_with_signer(
+            &owner(),
+            &contract.id(),
+            "note",
+            &note_id,
+            1_000,
+            None,
+            signer
+        ));
 }
 
 /// No document write names a key: the wallet signs with the first
@@ -852,23 +1075,39 @@ async fn should_refuse_each_document_write_before_signing_as_not_sent() {
     let id = wallet.identity();
     refusals.push((
         "create",
-        id.create_document_with_signer(&owner(), &contract_id, "missing", "{}", None, &signer)
-            .await
-            .map(drop),
+        id.create_document_with_signer(
+            &owner(),
+            &contract_id,
+            "missing",
+            "{}",
+            None,
+            None,
+            &signer,
+        )
+        .await
+        .map(drop),
     ));
     let wallet = wallet_fetching_the_contract().await;
     let id = wallet.identity();
     refusals.push((
         "replace",
-        id.replace_document_with_signer(&owner(), &contract_id, "missing", &note_id, "{}", &signer)
-            .await
-            .map(drop),
+        id.replace_document_with_signer(
+            &owner(),
+            &contract_id,
+            "missing",
+            &note_id,
+            "{}",
+            None,
+            &signer,
+        )
+        .await
+        .map(drop),
     ));
     let wallet = wallet_fetching_the_contract().await;
     let id = wallet.identity();
     refusals.push((
         "delete",
-        id.delete_document_with_signer(&owner(), &contract_id, "missing", &note_id, &signer)
+        id.delete_document_with_signer(&owner(), &contract_id, "missing", &note_id, None, &signer)
             .await
             .map(drop),
     ));
@@ -882,6 +1121,7 @@ async fn should_refuse_each_document_write_before_signing_as_not_sent() {
             "note",
             &note_id,
             "not json",
+            None,
             &signer,
         )
         .await
@@ -897,6 +1137,7 @@ async fn should_refuse_each_document_write_before_signing_as_not_sent() {
             "missing",
             &note_id,
             &other,
+            None,
             &signer,
         )
         .await
@@ -906,17 +1147,33 @@ async fn should_refuse_each_document_write_before_signing_as_not_sent() {
     let id = wallet.identity();
     refusals.push((
         "set price",
-        id.set_document_price_with_signer(&owner(), &contract_id, "missing", &note_id, 10, &signer)
-            .await
-            .map(drop),
+        id.set_document_price_with_signer(
+            &owner(),
+            &contract_id,
+            "missing",
+            &note_id,
+            10,
+            None,
+            &signer,
+        )
+        .await
+        .map(drop),
     ));
     let wallet = wallet_fetching_the_contract().await;
     let id = wallet.identity();
     refusals.push((
         "purchase",
-        id.purchase_document_with_signer(&owner(), &contract_id, "missing", &note_id, 10, &signer)
-            .await
-            .map(drop),
+        id.purchase_document_with_signer(
+            &owner(),
+            &contract_id,
+            "missing",
+            &note_id,
+            10,
+            None,
+            &signer,
+        )
+        .await
+        .map(drop),
     ));
 
     for (what, refusal) in refusals {
