@@ -8,11 +8,16 @@
 //! nonce of the batch's first item; a success uses every nonce.
 
 use super::*;
+use crate::platform::transition::batch::bundle::operation;
 use dpp::identity::identity_nonce::{
     validate_identity_contract_nonce_against_stored, IDENTITY_NONCE_VALUE_FILTER,
     IDENTITY_NONCE_VALUE_FILTER_MAX_BYTES, MISSING_IDENTITY_REVISIONS_FILTER,
 };
+use dpp::platform_value::Value;
 use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
+use dpp::state_transition::batch_transition::batched_transition::document_transition::DocumentTransition;
+use dpp::state_transition::batch_transition::document_base_transition::v0::DocumentBaseTransitionV0;
+use dpp::state_transition::batch_transition::document_replace_transition::DocumentReplaceTransitionV0;
 
 struct NodeNonce {
     stored: Option<u64>,
@@ -501,4 +506,41 @@ async fn should_not_count_a_submit_cancelled_before_the_fallback_was_sent() {
         drop(intent);
         assert_eq!(reserve_singleton(&sdk).await, 2);
     }
+}
+
+/// Two replacements that store different bytes are not one batch, though their values compare
+/// as equal numbers.
+#[test]
+fn should_tell_apart_operations_platform_stores_differently() {
+    let replacing = |number: f64| BatchTransitionV1 {
+        owner_id: OWNER,
+        transitions: vec![BatchedTransition::Document(DocumentTransition::Replace(
+            DocumentReplaceTransitionV0 {
+                base: DocumentBaseTransitionV0 {
+                    id: Identifier::new([9; 32]),
+                    identity_contract_nonce: 2,
+                    document_type_name: "reading".into(),
+                    data_contract_id: CONTRACT,
+                }
+                .into(),
+                revision: 2,
+                data: [("number".to_string(), Value::Float(number))].into(),
+            }
+            .into(),
+        ))],
+        ..Default::default()
+    };
+    assert_eq!(replacing(0.0), replacing(-0.0), "equal as values");
+    assert_ne!(
+        operation(&replacing(0.0)).unwrap(),
+        operation(&replacing(-0.0)).unwrap()
+    );
+    let signed = BatchTransitionV1 {
+        signature: vec![1; 65].into(),
+        ..replacing(0.0)
+    };
+    assert_eq!(
+        operation(&signed).unwrap(),
+        operation(&replacing(0.0)).unwrap()
+    );
 }

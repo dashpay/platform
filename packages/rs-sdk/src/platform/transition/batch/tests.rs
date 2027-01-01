@@ -66,6 +66,7 @@ use dpp::state_transition::batch_transition::token_base_transition::v0::v0_metho
 use dpp::state_transition::batch_transition::token_base_transition::v0::TokenBaseTransitionV0;
 use dpp::state_transition::batch_transition::token_base_transition::TokenBaseTransition;
 use dpp::state_transition::batch_transition::token_mint_to_pool_transition::TokenMintToPoolTransitionV0;
+use dpp::state_transition::batch_transition::TokenMintToPoolTransition;
 use dpp::state_transition::batch_transition::token_mint_transition::TokenMintTransitionV0;
 use dpp::state_transition::batch_transition::token_unshield_transition::TokenUnshieldTransitionV0;
 use dpp::state_transition::batch_transition::BatchTransitionV1;
@@ -1290,6 +1291,14 @@ async fn should_fall_back_for_a_plain_group_confirmation() {
     assert_eq!(intent.resolution().unwrap().0, legacy.attempts()[0].id());
 }
 
+/// A fallback proves its bundle again: another proof of the same length.
+fn proof_byte(form: StateTransitionForm) -> u8 {
+    match form {
+        StateTransitionForm::Split => 5,
+        StateTransitionForm::Legacy => 7,
+    }
+}
+
 #[derive(Default)]
 struct Wallet(Mutex<Vec<bool>>);
 impl BatchBundleSigner for Wallet {
@@ -1297,9 +1306,9 @@ impl BatchBundleSigner for Wallet {
         &self,
         _: &BatchTransitionV1,
         _: usize,
-        _: StateTransitionForm,
+        form: StateTransitionForm,
     ) -> Result<Vec<u8>, Error> {
-        Ok(vec![7; 4992])
+        Ok(vec![proof_byte(form); 4992])
     }
     fn sign(
         &self,
@@ -1445,6 +1454,19 @@ async fn should_resign_the_shielded_bundle_on_fallback() {
 
     // Its proof, signatures and action id differ from the split form's, and it is the same
     // batch: an intent of the same items takes it over.
+    let proof = |attempt: &BatchAttempt| {
+        let StateTransition::Batch(BatchTransition::V1(batch)) = attempt.transition() else {
+            panic!()
+        };
+        let BatchedTransition::Token(TokenTransition::MintToPool(TokenMintToPoolTransition::V0(
+            mint,
+        ))) = &batch.transitions[0]
+        else {
+            panic!()
+        };
+        mint.proof.clone()
+    };
+    assert_ne!(proof(&intent.attempts()[0]), proof(&intent.attempts()[1]));
     let mut again = builder()
         .with_verified_max_witness_bytes(9999)
         .build_at(&later, &key, &signer, Some(&wallet), &version)

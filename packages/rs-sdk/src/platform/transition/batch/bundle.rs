@@ -1,6 +1,7 @@
 use super::BatchError;
 use crate::Error;
 use dpp::prelude::Identifier;
+use dpp::serialization::PlatformSerializable;
 use dpp::shielded::SerializedAction;
 use dpp::state_transition::batch_transition::batched_transition::{
     document_transition::DocumentTransitionV0Methods, token_transition::TokenTransitionV0Methods,
@@ -14,6 +15,7 @@ use dpp::state_transition::batch_transition::{
     TokenShieldedTransferTransition, TokenUnshieldTransition,
 };
 use dpp::state_transition::split_form::{split_bundle_sighashes, StateTransitionForm};
+use dpp::state_transition::StateTransition;
 use dpp::tokens::token_payment_info::TokenPaymentInfo;
 use dpp::version::PlatformVersion;
 use std::collections::BTreeMap;
@@ -107,8 +109,10 @@ pub(super) fn confirming(item: &BatchedTransition) -> bool {
 
 /// What `batch` does, without what each signing of it makes anew: the identity signature, the
 /// proof and signatures of a bundle, and the action id of a proposal, which the form decides
-/// ([`proposal`]). Equal for the attempts of one batch in either form, and for no others.
-pub(super) fn operation(batch: &BatchTransitionV1) -> Result<BatchTransitionV1, Error> {
+/// ([`proposal`]). As the bytes it is signed in, which tell apart every value Platform stores
+/// differently (`0.0` and `-0.0` are equal numbers). Equal for the attempts of one batch in
+/// either form, and for no others.
+pub(super) fn operation(batch: &BatchTransitionV1) -> Result<Vec<u8>, Error> {
     let mut batch = batch.clone();
     batch.signature = Default::default();
     for item in &mut batch.transitions {
@@ -131,7 +135,7 @@ pub(super) fn operation(batch: &BatchTransitionV1) -> Result<BatchTransitionV1, 
             }
         }
     }
-    Ok(batch)
+    Ok(StateTransition::from(BatchTransition::V1(batch)).serialize_to_bytes()?)
 }
 
 /// Recompute after assigning nonces and again after legacy spend signatures
