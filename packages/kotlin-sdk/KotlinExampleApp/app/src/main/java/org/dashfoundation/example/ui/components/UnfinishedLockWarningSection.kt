@@ -25,12 +25,36 @@ import kotlinx.coroutines.launch
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
 import org.dashfoundation.dashsdk.wallet.UnfinishedAssetLock
 import org.dashfoundation.dashsdk.wallet.acknowledgeUnfinishedAssetLock
+import org.dashfoundation.dashsdk.wallet.refreshUnfinishedAssetLocks
 import org.dashfoundation.dashsdk.wallet.unfinishedAssetLocks
 import org.dashfoundation.example.services.assetlock.UnfinishedLockRefusal
 import org.dashfoundation.example.services.assetlock.UnfinishedLockWarning
 
 /** What a read of Rust's list gave: [locks], or null with the [error]. */
 private class LockListRead(val locks: List<UnfinishedAssetLock>?, val error: String? = null)
+
+/** Rust's list as the wallet holds it now. */
+private suspend fun readLocks(wallet: ManagedPlatformWallet): LockListRead = try {
+    LockListRead(wallet.unfinishedAssetLocks())
+} catch (e: CancellationException) {
+    throw e
+} catch (e: Exception) {
+    LockListRead(null, e.message ?: "unknown error")
+}
+
+/**
+ * Asks Platform which of the locks were used since. Without an answer the
+ * wallet's own state stands, as it does when Rust refuses a payment.
+ */
+private suspend fun refreshLocks(wallet: ManagedPlatformWallet) {
+    try {
+        wallet.refreshUnfinishedAssetLocks()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        // No answer, or the wallet was closed: the read after this says so.
+    }
+}
 
 /**
  * The warning in place of a registration or top-up Rust refused beside
@@ -56,14 +80,16 @@ fun UnfinishedLockWarningSection(
     var isPaying by remember { mutableStateOf(false) }
     var payError by remember(refusal) { mutableStateOf<String?>(null) }
 
+    // What the wallet holds at once, then what Platform says: the warning can
+    // be opened long after the refusal.
     LaunchedEffect(refusal, wallet, reads) {
-        read = try {
-            wallet?.let { LockListRead(it.unfinishedAssetLocks()) } ?: LockListRead(null, "the wallet is not loaded")
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            LockListRead(null, e.message ?: "unknown error")
+        if (wallet == null) {
+            read = LockListRead(null, "the wallet is not loaded")
+            return@LaunchedEffect
         }
+        read = readLocks(wallet)
+        refreshLocks(wallet)
+        read = readLocks(wallet)
     }
 
     // Before the first read no lock has a row, which says nothing yet.
@@ -106,6 +132,9 @@ fun UnfinishedLockWarningSection(
                     payError = null
                     scope.launch {
                         try {
+                            // So that Rust stops at a lock used since the
+                            // warning was read.
+                            refreshLocks(agreeing)
                             UnfinishedLockRefusal.acknowledge(refusal.outPoints, shownAsFinished) {
                                 agreeing.acknowledgeUnfinishedAssetLock(it)
                             }

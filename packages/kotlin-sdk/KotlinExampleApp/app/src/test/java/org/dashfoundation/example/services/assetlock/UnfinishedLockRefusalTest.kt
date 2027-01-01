@@ -2,6 +2,8 @@ package org.dashfoundation.example.services.assetlock
 
 import kotlinx.coroutines.test.runTest
 import org.dashfoundation.dashsdk.errors.DashSdkError
+import org.dashfoundation.dashsdk.ffi.DashSDKException
+import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet.AssetLockBuiltOutPoint
 import org.dashfoundation.dashsdk.wallet.TrackedAssetLock
 import org.dashfoundation.dashsdk.wallet.UnfinishedAssetLock
 import org.dashfoundation.dashsdk.wallet.UnfinishedAssetLock.Action
@@ -68,6 +70,23 @@ class UnfinishedLockRefusalTest {
         val failure = IllegalStateException("closed")
         val stopped = runCatching { UnfinishedLockRefusal.acknowledge(refusal.outPoints, setOf(first)) { throw failure } }
         assertSame(failure, stopped.exceptionOrNull())
+    }
+
+    @Test
+    fun `should offer to pay anyway after a failed resume of a named lock but not over another hold`() {
+        fun failed(delivery: Int, held: AssetLockBuiltOutPoint? = null) = PaymentFailure.of(
+            DashSdkError.fromNative(
+                DashSDKException(
+                    DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 6, "boom", 0, 0, delivery, false,
+                    held?.let { it.txid + byteArrayOf(it.vout.toByte(), 0, 0, 0) },
+                ),
+            ),
+        )
+        assertTrue(refusal.permitsPayAnyway(null))
+        assertTrue("not sent", refusal.permitsPayAnyway(failed(delivery = 1)))
+        assertTrue("holds a named lock", refusal.permitsPayAnyway(failed(delivery = 3, held = second)))
+        assertFalse("holds another lock", refusal.permitsPayAnyway(failed(delivery = 3, held = outPoint(3))))
+        assertFalse("may have been sent", refusal.permitsPayAnyway(failed(delivery = 2)))
     }
 
     @Test

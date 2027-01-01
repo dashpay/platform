@@ -4,6 +4,7 @@ import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet.AssetLockBuiltOutPoint
 import org.dashfoundation.dashsdk.wallet.TrackedAssetLock
 import org.dashfoundation.dashsdk.wallet.UnfinishedAssetLock
+import org.dashfoundation.example.util.PaymentFailure
 import org.dashfoundation.example.util.formatDuffs
 import org.dashfoundation.example.util.toHex
 
@@ -43,6 +44,15 @@ data class UnfinishedLockRefusal(
             else -> " are unfinished"
         }
     }
+
+    /**
+     * Whether its warning may offer to pay beside the locks after [failure],
+     * the last one of the form: not while that holds a payment this refusal
+     * does not name. A held lock it does name (a resume that failed) is one the
+     * user agrees about.
+     */
+    fun permitsPayAnyway(failure: PaymentFailure?): Boolean =
+        PaymentFailure.permitsFreshPayment(failure) || outPoints.any { it == failure?.heldLock }
 
     companion object {
         /** The refusal [error] stands for, or null for any other failure. */

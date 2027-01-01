@@ -856,10 +856,13 @@ export function trackedAssetLocks(
  * used. A lock that a running registration or top-up is paying with is listed
  * too.
  *
- * While one is listed, a new registration or top-up for the same purpose is
- * refused (`UNFINISHED_ASSET_LOCKS_ERROR_CODE`), also after a restart. The user
- * resumes the lock, or agrees to pay beside it
- * ({@link acknowledgeUnfinishedAssetLock}).
+ * Such a lock can refuse a new registration or top-up for the same purpose
+ * (`UNFINISHED_ASSET_LOCKS_ERROR_CODE`), also after a restart. Go by that
+ * error, which names the locks that refused the payment, and never by this
+ * list: a listed lock the user agreed to pay beside refuses nothing, nor does a
+ * top-up (`fundingType` 1) recovered from the chain while the network does not
+ * serve its state (protocol version below 16). The user resumes a lock, or
+ * agrees to pay beside it ({@link acknowledgeUnfinishedAssetLock}).
  *
  * iOS: `ManagedPlatformWallet.unfinishedAssetLocks()`. Android:
  * `ManagedPlatformWallet.unfinishedAssetLocks()`.

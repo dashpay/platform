@@ -758,13 +758,14 @@ class ManagedPlatformWallet internal constructor(
      * `AssetLockBuiltOutPoint`.
      *
      * @property txid 32-byte txid in wire (little-endian) order — the order
-     *   [resumeFundFromAssetLockExternal] takes.
+     *   [resumeFundFromAssetLockExternal] takes. A copy each time, so changing
+     *   it never changes which lock this names.
      * @property vout output index of the credit output.
      * @property outPointHex `<display-order txid hex>:<vout>`, the key of the
      *   lock's persisted `AssetLockEntity` row.
      */
     class AssetLockBuiltOutPoint private constructor(private val raw: ByteArray) {
-        val txid: ByteArray = outpointTxid(raw)
+        val txid: ByteArray get() = outpointTxid(raw)
         val vout: Int = java.nio.ByteBuffer.wrap(raw, 32, 4).order(java.nio.ByteOrder.LITTLE_ENDIAN).int
         val outPointHex: String get() = encodeOutPointHex(raw)
 

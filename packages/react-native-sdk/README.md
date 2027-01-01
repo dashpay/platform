@@ -1649,7 +1649,11 @@ anything is built or sent, and a restart does not lift it.
 
 - **Recognise it** by `code`, not by `delivery`: that is `lockHeld` for a top-up
   whose earlier lock can be resumed, and `notSent` otherwise.
-  `unfinishedAssetLocks` of the error names every lock in the way.
+  `unfinishedAssetLocks` of the error names every lock in the way. Go by the
+  error and never by the list below: a listed lock the user agreed to pay beside
+  refuses nothing, nor does a top-up recovered from the chain (`fundingType` 1,
+  `status` 5) below protocol version 16, where the network cannot say whether it
+  was used.
 - **Read the locks** with `unfinishedAssetLocks(managerId, walletId)`: each with
   its amount, its status and `action`, which says what takes it further
   (`resumeIdentityWithAssetLock`, `resumeTopUpToRecordedRecipient`, or a step

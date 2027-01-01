@@ -36,6 +36,13 @@ class UnfinishedAssetLockDecodingTest {
     }
 
     @Test
+    fun `should name the same lock after a caller changed the txid it was given`() {
+        val outPoint = decodeUnfinishedAssetLocks(GOLDEN_HEX.hex())[0].outPoint
+        outPoint.txid.fill(0)
+        assertArrayEquals(ByteArray(32) { 0x71 }, outPoint.txid)
+    }
+
+    @Test
     fun `should decode a zero count as an empty list`() {
         assertEquals(emptyList<UnfinishedAssetLock>(), decodeUnfinishedAssetLocks("00000000".hex()))
     }
