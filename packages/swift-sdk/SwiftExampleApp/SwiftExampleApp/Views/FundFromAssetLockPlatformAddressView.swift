@@ -321,17 +321,11 @@ struct FundFromAssetLockPlatformAddressView: View {
                         .foregroundColor(.secondary)
                         .textSelection(.enabled)
                 }
-                if walletManager.addressFundFromAssetLockCoordinator.startsNewPayment(
-                    walletId: wallet.walletId, to: waiting.payment.recipient) {
-                    Button("Pay a second time", role: .destructive) {
-                        pay(waiting.payment, besideEarlier: waiting.locks)
-                    }
-                    .accessibilityIdentifier("fundExternalAddress.payAgain")
-                } else {
-                    Text("This app is still holding that payment. Finish or release it first, under Unfinished "
-                        + "Payments to Others on the wallet screen.")
-                        .font(.callout)
-                        .accessibilityIdentifier("fundExternalAddress.earlierHeld")
+                SecondPaymentRow(
+                    coordinator: walletManager.addressFundFromAssetLockCoordinator,
+                    walletId: wallet.walletId, recipient: waiting.payment.recipient
+                ) {
+                    pay(waiting.payment, besideEarlier: waiting.locks)
                 }
             } footer: {
                 Text("Nothing was sent now. The earlier payment pays this address, or its recipients cannot be read, "
@@ -1435,6 +1429,28 @@ struct FundFromAssetLockPlatformAddressView: View {
     private func hexShort(_ data: Data) -> String {
         let hex = data.map { String(format: "%02x", $0) }.joined()
         return hex.count > 12 ? "\(hex.prefix(6))…\(hex.suffix(6))" : hex
+    }
+}
+
+/// Offers a payment beside an unfinished one, or says that the app still holds
+/// that one. It observes the coordinator, as the earlier payment can end while the
+/// form is open, which the form itself does not see.
+private struct SecondPaymentRow: View {
+    @ObservedObject var coordinator: AddressFundFromAssetLockCoordinator
+    let walletId: Data
+    let recipient: Data
+    let onPay: () -> Void
+
+    var body: some View {
+        if coordinator.startsNewPayment(walletId: walletId, to: recipient) {
+            Button("Pay a second time", role: .destructive, action: onPay)
+                .accessibilityIdentifier("fundExternalAddress.payAgain")
+        } else {
+            Text("This app is still holding that payment. Finish or release it first, under Unfinished "
+                + "Payments to Others on the wallet screen.")
+                .font(.callout)
+                .accessibilityIdentifier("fundExternalAddress.earlierHeld")
+        }
     }
 }
 
