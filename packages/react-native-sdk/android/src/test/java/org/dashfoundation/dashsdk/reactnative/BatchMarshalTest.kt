@@ -288,6 +288,7 @@ class BatchMarshalTest {
         val included = BatchMarshal.intent(
             unresolved.copy(
                 state = BatchIntent.State.Included(actionHex, VerifiedTransactionReceipt(ULong.MAX_VALUE, 0u, -1)),
+                mayStillExecute = false,
             ),
         )
         assertEquals(false, included["mayStillExecute"])

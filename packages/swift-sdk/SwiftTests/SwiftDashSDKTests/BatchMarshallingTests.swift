@@ -62,7 +62,9 @@ final class BatchMarshallingTests: XCTestCase {
 
     private static let receiptJSON = #"{"block_height": 42, "code": 0, "gas_used": 123}"#
 
-    private static func intentJSON(state: String, wallet: Bool = false, attempts: Int = 2) -> String {
+    private static func intentJSON(
+        state: String, wallet: Bool = false, attempts: Int = 2, mayStillExecute: Bool = true, neverSent: Bool = false
+    ) -> String {
         let walletFields = wallet ? """
         , "identity_id": "\(owner)",
           "first_contract": "\(contract)",
@@ -75,7 +77,7 @@ final class BatchMarshallingTests: XCTestCase {
         return """
         {"intent_id": "\(hex(2))",
          "attempts": [\(signed.prefix(attempts).joined(separator: ", "))],
-         "state": \(state)\(walletFields)}
+         "state": \(state), "may_still_execute": \(mayStillExecute), "never_sent": \(neverSent)\(walletFields)}
         """
     }
 
@@ -222,7 +224,7 @@ final class BatchMarshallingTests: XCTestCase {
         """
         let wallet = try BatchResult.decode(walletJSON: """
         {"result": \(Self.outcomeJSON(receipt: Self.receiptJSON)),
-         "intent": \(Self.intentJSON(state: included, wallet: true))}
+         "intent": \(Self.intentJSON(state: included, wallet: true, mayStillExecute: false))}
         """)
         XCTAssertEqual(wallet.items, proved.items)
         XCTAssertEqual(wallet.receipt, proved.receipt)
@@ -459,7 +461,7 @@ final class BatchMarshallingTests: XCTestCase {
         {"type": "refused", "tag": 1, "consensus_code": 10431, "consensus_kind": "basic",
          "message": "the document type keeps no history", "item_index": 1,
          "receipt": {"block_height": 42, "code": 10431, "gas_used": 9}, "proved_included_paid": true}
-        """, intent: Self.intentJSON(state: included))
+        """, intent: Self.intentJSON(state: included, mayStillExecute: false))
         let error = BatchError(nativeMessage: "batch refused", envelopeJSON: json)
         guard case .refused(let refusal, let intent?) = error else { return XCTFail("expected a refusal, got \(error)") }
 
@@ -517,13 +519,65 @@ final class BatchMarshallingTests: XCTestCase {
         }
         XCTAssertEqual(kept, intent)
 
-        // A state this SDK does not know never invites signing again.
-        let other = Self.envelope(error: "null", intent: Self.intentJSON(state: #"{"type": "future_state", "tag": 7}"#))
-        XCTAssertTrue(BatchError(nativeMessage: "x", envelopeJSON: other).mayStillExecute)
-        let consumed = Self.envelope(error: "null", intent: Self.intentJSON(state: #"{"type": "first_nonce_consumed", "tag": 2}"#))
+        let consumed = Self.envelope(error: "null", intent: Self.intentJSON(
+            state: #"{"type": "first_nonce_consumed", "tag": 2}"#, mayStillExecute: false))
         let resolved = BatchError(nativeMessage: "x", envelopeJSON: consumed)
         XCTAssertEqual(resolved.intent?.state, .firstNonceConsumed)
         XCTAssertFalse(resolved.mayStillExecute)
+    }
+
+    /// Whether a batch may still execute is Rust's to say: the record's
+    /// answer is passed on beside every state and every class, also where
+    /// they seem to say otherwise, and a record without it is unreadable.
+    func testShouldPassOnRustsAnswerWhateverTheStateAndTheClass() {
+        let refused = """
+        {"type": "refused", "tag": 1, "consensus_code": 40100, "consensus_kind": "state",
+         "message": "hint", "item_index": null, "receipt": null, "proved_included_paid": false}
+        """
+        let states = [
+            Self.unresolved, Self.includedState, Self.firstNonceConsumedState, #"{"type": "future_state", "tag": 7}"#,
+        ]
+        let payments = [nil, PlatformPaymentClass(delivery: .maybeSent, isRetryable: false),
+                        PlatformPaymentClass(delivery: .notSent, isRetryable: true)]
+        for state in states {
+            for (error, payment) in ["null", refused].flatMap({ e in payments.map { (e, $0) } }) {
+                for answer in [true, false] {
+                    let intent = Self.intentJSON(state: state, mayStillExecute: answer)
+                    let failure = BatchError(
+                        nativeMessage: "x", envelopeJSON: Self.envelope(error: error, intent: intent), payment: payment)
+                    XCTAssertEqual(failure.intent?.mayStillExecute, answer, state)
+                    XCTAssertEqual(failure.mayStillExecute, answer, state)
+                }
+            }
+            for field in [#", "may_still_execute": true"#, #", "never_sent": false"#] {
+                let without = Self.intentJSON(state: state).replacingOccurrences(of: field, with: "")
+                let failure = BatchError(nativeMessage: "x", envelopeJSON: Self.envelope(error: "null", intent: without))
+                guard case .unreadableOutcome = failure else {
+                    XCTFail("expected an unreadable outcome without\(field), got \(failure)")
+                    continue
+                }
+                XCTAssertTrue(failure.mayStillExecute)
+            }
+        }
+    }
+
+    /// Rust could not hand an outcome back: it says so by its class alone,
+    /// so no envelope does not mean that nothing was sent.
+    func testShouldReadAnOutcomeThatWasNotHandedBackAsPossiblySent() {
+        let lost = PlatformPaymentClass(delivery: .maybeSent, isRetryable: false)
+        for envelope in [nil, Self.envelope(error: "null", intent: "null")] {
+            let error = BatchError(nativeMessage: "lost", envelopeJSON: envelope, payment: lost)
+            guard case .unreadableOutcome = error else {
+                XCTFail("expected an unreadable outcome, got \(error)")
+                continue
+            }
+            XCTAssertTrue(error.mayStillExecute)
+            XCTAssertEqual(
+                BatchError(
+                    nativeMessage: "offline", envelopeJSON: envelope,
+                    payment: PlatformPaymentClass(delivery: .notSent, isRetryable: false)),
+                .sdkError("offline"))
+        }
     }
 
     func testShouldReadABatchSignedButNeverSentAsUnableToExecute() throws {
@@ -533,20 +587,25 @@ final class BatchMarshallingTests: XCTestCase {
         ]
         // The wallet signed the batch but could not keep its record, so it
         // sent nothing: the envelope holds the record and no typed refusal,
-        // and Rust's class of the failure says whether anything left the
-        // wallet.
-        let signed = Self.envelope(error: "null", intent: Self.intentJSON(state: Self.unresolved, wallet: true, attempts: 1))
-        func failure(_ delivery: PlatformWalletFFIPaymentDelivery, retryable: Bool) throws -> BatchError {
+        // and the record says that nothing of it left the wallet.
+        func envelope(neverSent: Bool) -> String {
+            Self.envelope(error: "null", intent: Self.intentJSON(
+                state: Self.unresolved, wallet: true, attempts: 1, mayStillExecute: !neverSent, neverSent: neverSent))
+        }
+        func failure(
+            _ delivery: PlatformWalletFFIPaymentDelivery, retryable: Bool, neverSent: Bool
+        ) throws -> BatchError {
             var ffi = PlatformWalletFFIResult(code: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_WALLET_OPERATION, message: nil)
             ffi.payment_delivery = delivery
             ffi.retryable = retryable
-            let output = BatchNativeOutput(wallet: PlatformWalletResult(ffi), resultJSON: nil, errorJSON: signed)
+            let output = BatchNativeOutput(wallet: PlatformWalletResult(ffi), resultJSON: nil, errorJSON: envelope(neverSent: neverSent))
             var thrown: Error?
             XCTAssertThrowsError(try BatchExecution.run(items, shape: .walletEnvelope) { _ in output }) { thrown = $0 }
             return try XCTUnwrap(thrown as? BatchError)
         }
 
-        let notSent = try failure(PLATFORM_WALLET_FFI_PAYMENT_DELIVERY_NOT_SENT, retryable: true)
+        let notSent = try failure(
+            PLATFORM_WALLET_FFI_PAYMENT_DELIVERY_NOT_SENT, retryable: true, neverSent: true)
         guard case .signedNotSent(_, _, isRetryable: true) = notSent else {
             return XCTFail("expected a batch signed but never sent, got \(notSent)")
         }
@@ -559,11 +618,11 @@ final class BatchMarshallingTests: XCTestCase {
         XCTAssertFalse(intent.mayStillExecute, "the intent agrees with its error")
         XCTAssertFalse(notSent.localizedDescription.contains("do not sign its items again"))
 
-        // Possibly sent, or not classified at all: it may still execute.
+        // Possibly sent: it may still execute.
         let possiblySent = BatchIntent(
             intentId: intent.intentId, attempts: intent.attempts, state: intent.state, wallet: intent.wallet)
         for delivery in [PLATFORM_WALLET_FFI_PAYMENT_DELIVERY_MAYBE_SENT, PLATFORM_WALLET_FFI_PAYMENT_DELIVERY_UNKNOWN] {
-            let error = try failure(delivery, retryable: false)
+            let error = try failure(delivery, retryable: false, neverSent: false)
             guard case .unresolvedAfterSigning(_, let kept) = error else {
                 return XCTFail("expected an unresolved batch for \(delivery), got \(error)")
             }
@@ -572,7 +631,7 @@ final class BatchMarshallingTests: XCTestCase {
             XCTAssertTrue(kept.mayStillExecute, "the intent agrees with its error")
         }
         // The SDK's call gives no class, and is read the same way.
-        let unclassified = BatchError(nativeMessage: "x", envelopeJSON: signed)
+        let unclassified = BatchError(nativeMessage: "x", envelopeJSON: envelope(neverSent: false))
         XCTAssertTrue(unclassified.mayStillExecute)
         XCTAssertEqual(unclassified.intent?.mayStillExecute, true)
     }
@@ -783,22 +842,24 @@ final class BatchMarshallingTests: XCTestCase {
     }
 
     func testShouldReadEachResolutionOutcome() throws {
-        func resolve(_ state: String) throws -> BatchIntent {
+        func resolve(_ state: String, mayStillExecute: Bool) throws -> BatchIntent {
             try BatchIntent.resolved(
-                Self.success, recordJSON: Self.intentJSON(state: state, wallet: true), errorJSON: nil)
+                Self.success,
+                recordJSON: Self.intentJSON(state: state, wallet: true, mayStillExecute: mayStillExecute),
+                errorJSON: nil)
         }
 
-        let included = try resolve(Self.includedState)
+        let included = try resolve(Self.includedState, mayStillExecute: false)
         XCTAssertEqual(included.state, .included(
             attemptId: Self.id(2), receipt: VerifiedTransactionReceipt(blockHeight: 42, code: 0, gasUsed: 123)))
         XCTAssertFalse(included.mayStillExecute)
         XCTAssertEqual(included.wallet?.firstContract, Self.id(3))
 
-        let consumed = try resolve(Self.firstNonceConsumedState)
+        let consumed = try resolve(Self.firstNonceConsumedState, mayStillExecute: false)
         XCTAssertEqual(consumed.state, .firstNonceConsumed)
         XCTAssertFalse(consumed.mayStillExecute)
 
-        let unresolved = try resolve(Self.unresolved)
+        let unresolved = try resolve(Self.unresolved, mayStillExecute: true)
         XCTAssertEqual(unresolved.state, .unresolved)
         XCTAssertTrue(unresolved.mayStillExecute, "nothing proved yet: the nonces stay held")
 
@@ -840,11 +901,12 @@ final class BatchMarshallingTests: XCTestCase {
         XCTAssertTrue(error.mayStillExecute)
         XCTAssertTrue(error.localizedDescription.contains("do not sign its items again"))
 
-        // Rust's class decides over a record whose state looks settled.
+        // Rust's answer on the failure holds over a record whose state looks
+        // settled, in the record as in the error.
         let settled = try failure(Self.firstNonceConsumedState, PLATFORM_WALLET_FFI_PAYMENT_DELIVERY_MAYBE_SENT)
         XCTAssertEqual(settled.intent?.state, .firstNonceConsumed)
-        XCTAssertFalse(settled.intent?.mayStillExecute ?? true)
-        XCTAssertTrue(settled.mayStillExecute, "a failed resolution Rust classes as maybe sent may still execute")
+        XCTAssertEqual(settled.intent?.mayStillExecute, true)
+        XCTAssertTrue(settled.mayStillExecute, "a failed resolution settles nothing")
 
         // An unclassified failure is read as possibly sent too.
         XCTAssertTrue(try failure(Self.unresolved, PLATFORM_WALLET_FFI_PAYMENT_DELIVERY_UNKNOWN).mayStillExecute)

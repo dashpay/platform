@@ -25,18 +25,20 @@ data class BatchIntent(
     val notesSpentElsewhere: List<String>? = null,
     val firstContract: String? = null,
     /**
-     * Whether Rust classed the failure as [PaymentDelivery.NOT_SENT] beside this
-     * signed batch: no attempt ever left the wallet, so it cannot execute
-     * whatever [state] says. `false` whenever that is not established.
+     * Whether Rust established that no attempt ever left the wallet, so that the
+     * batch cannot execute whatever [state] says. `false` whenever that is not
+     * established.
      */
     val neverSent: Boolean = false,
-) {
     /**
-     * Whether an attempt may still be included. Unknown states are not proof of
-     * settlement. `false` does not say that nothing executed: read [state].
+     * Whether the batch may still execute, as Rust says: while `true`, never
+     * sign its items again. Beside a failure it is the answer on that failure,
+     * which can be `true` over a state that looks settled. It is never worked
+     * out here from [state]. `false` does not say that nothing executed: read
+     * [state].
      */
-    val mayStillExecute: Boolean get() = !neverSent && (state is State.Unresolved || state is State.Other)
-
+    val mayStillExecute: Boolean = true,
+) {
     @Serializable
     data class Attempt @JvmOverloads constructor(
         val id: String,
@@ -105,8 +107,8 @@ sealed class BatchError(open val intent: BatchIntent?) {
 
     /**
      * What the report alone says. Before signing again read
-     * [BatchException.mayStillExecute], which also knows Rust's class and
-     * which call failed.
+     * [BatchException.mayStillExecute], which also answers for a failure that
+     * brought no signed batch.
      */
     val mayStillExecute: Boolean get() = this is UnreadableOutcome || intent?.mayStillExecute == true
 
@@ -153,31 +155,25 @@ class BatchException internal constructor(
 ) : Exception(underlying.message, underlying) {
     /**
      * Whether the batch may still execute: while `true`, never sign its items
-     * again, together or one by one. Mirrors `BatchError.mayStillExecute` in
-     * SwiftDashSDK's `Batch/BatchError.swift`:
+     * again, together or one by one. Rust decides, and its answer comes with
+     * the signed batch ([BatchIntent.mayStillExecute]), as in SwiftDashSDK's
+     * `Batch/BatchError.swift`. What is left here is the careful reading of a
+     * failure that brought no signed batch:
      *
-     * - a report that could not be read: `true`;
-     * - a failed recovery: `true` unless Rust classed it
-     *   [PaymentDelivery.NOT_SENT], even beside a record that looks settled;
-     * - a failed submission with a signed batch: what its record says
-     *   ([BatchIntent.mayStillExecute]). A batch that reached a node is
-     *   [PaymentDelivery.MAYBE_SENT] for good, also after a block refused it,
-     *   so the class never overrules a proof;
-     * - a failed submission without one: `true` when Rust classed it
-     *   [PaymentDelivery.MAYBE_SENT], since the JNI bridge reports an outcome
-     *   it could not hand back that way.
+     * - a report that could not be read may hide one: `true`;
+     * - a failed recovery is about one: `true` unless Rust classed it
+     *   [PaymentDelivery.NOT_SENT];
+     * - a failed submission signed none, unless Rust or the JNI bridge classed
+     *   it [PaymentDelivery.MAYBE_SENT]: then the outcome could not be handed
+     *   back.
      *
      * `false` does not say that nothing executed: an included batch whose
      * receipt has code 0 did. Read [BatchIntent.state] of [BatchError.intent].
      */
     val mayStillExecute: Boolean
-        get() {
-            val intent = error.intent
-            return when {
-                error is BatchError.UnreadableOutcome -> true
-                isRecovery -> underlying.delivery != PaymentDelivery.NOT_SENT
-                intent != null -> intent.mayStillExecute
-                else -> underlying.delivery == PaymentDelivery.MAYBE_SENT
-            }
+        get() = error.intent?.mayStillExecute ?: when {
+            error is BatchError.UnreadableOutcome -> true
+            isRecovery -> underlying.delivery != PaymentDelivery.NOT_SENT
+            else -> underlying.delivery == PaymentDelivery.MAYBE_SENT
         }
 }

@@ -62,7 +62,7 @@ execution unproved. The refusal's index and explanation are unverified node hint
 
 **Do not re-sign the batch or any of its items while its outcome is unknown.**
 For a `BatchException`, `mayStillExecute` decides, also when the intent is null.
-Do not read `underlying.delivery` for it: a batch that reached a node stays
+Rust gives that answer; the SDK passes it on. Do not read `underlying.delivery` for it: a batch that reached a node stays
 `PaymentDelivery.MAYBE_SENT`, also after a block refused it and charged for it.
 `false` means that no attempt can be included any more, not that nothing
 executed: inspect `error.intent?.state`, since a `FailedAfterSigning` error can

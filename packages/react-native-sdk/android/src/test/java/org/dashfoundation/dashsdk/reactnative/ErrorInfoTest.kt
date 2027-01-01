@@ -453,7 +453,9 @@ class ErrorInfoTest {
             one to "01".repeat(32),
         )
         val receipt = VerifiedTransactionReceipt(42uL, 40156u, 1200)
-        val settled = unresolved.copy(state = BatchIntent.State.Included(intentId, receipt))
+        val settled = unresolved.copy(
+            state = BatchIntent.State.Included(intentId, receipt), mayStillExecute = false,
+        )
         val refusal = BatchRefusal(receipt, true, BatchRefusal.Hints(40156u, "state", "refused", 1u))
         fun errors(detail: String?): Pair<ErrorInfo, ErrorInfo> {
             val native = DashSDKException(1099, "refused", 40156, 4, NOT_SENT, false, null, false, detail)
@@ -491,7 +493,9 @@ class ErrorInfoTest {
     @Test
     fun shouldSayASettledRefusalCannotExecute() {
         val receipt = VerifiedTransactionReceipt(42uL, 40722u, 1200)
-        val settled = unresolved.copy(state = BatchIntent.State.Included(intentId, receipt))
+        val settled = unresolved.copy(
+            state = BatchIntent.State.Included(intentId, receipt), mayStillExecute = false,
+        )
         val refusal = BatchRefusal(receipt, true, BatchRefusal.Hints(40722u, "state", "refused", 1u))
         val underlying = DashSdkError.fromNative(
             DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 6, "refused", 40722, 4, MAYBE_SENT, false),
@@ -505,10 +509,13 @@ class ErrorInfoTest {
         assertEquals("the class stays: the batch was sent", "maybeSent", info.delivery)
 
         val resolution = ErrorInfo.of(
-            batchException(BatchError.FailedAfterSigning("refused", settled), underlying, isRecovery = true),
+            batchException(
+                BatchError.FailedAfterSigning("refused", settled.copy(mayStillExecute = true)), underlying,
+                isRecovery = true,
+            ),
         )
         assertEquals("a failed resolution settles nothing", true, resolution.batchMayStillExecute)
-        assertEquals(false, resolution.batchIntent?.get("mayStillExecute"))
+        assertEquals(true, resolution.batchIntent?.get("mayStillExecute"))
     }
 
     /** A batch Rust classed as never sent crosses as one that cannot execute, as on iOS. */
@@ -516,7 +523,7 @@ class ErrorInfoTest {
     fun shouldSayABatchSignedAndNeverSentCannotExecute() {
         val info = ErrorInfo.of(
             batchException(
-                BatchError.FailedAfterSigning("disk full", unresolved.copy(neverSent = true)),
+                BatchError.FailedAfterSigning("disk full", unresolved.copy(mayStillExecute = false, neverSent = true)),
                 wallet(6, "disk full", NOT_SENT, true),
             ),
         )

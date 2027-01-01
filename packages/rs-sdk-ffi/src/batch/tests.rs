@@ -1161,6 +1161,8 @@ fn should_write_one_envelope_for_every_failure_after_signing() {
             BatchIntentAttempt { raw: legacy },
         ],
         state: BatchIntentState::Unresolved,
+        may_still_execute: true,
+        never_sent: false,
     };
     let intent = signed_batch_to_json(&signed);
     assert_eq!(
@@ -1172,6 +1174,8 @@ fn should_write_one_envelope_for_every_failure_after_signing() {
                 {"id": hex::encode(legacy_id), "form": "legacy", "transaction": "0001", "witness": null},
             ],
             "state": {"type": "unresolved", "tag": 0},
+            "may_still_execute": true,
+            "never_sent": false,
         })
     );
     let outcome = result_json::signed_batch_result_to_json(&result(None), &signed).unwrap();
@@ -1195,8 +1199,10 @@ fn should_write_one_envelope_for_every_failure_after_signing() {
                 gas_used: 9,
             },
         },
+        may_still_execute: false,
         ..signed.clone()
     };
+    assert_eq!(signed_batch_to_json(&paid)["may_still_execute"], false);
     assert_eq!(
         signed_batch_to_json(&paid)["state"],
         json!({"type": "included", "tag": 1, "attempt_id": hex::encode(legacy_id),

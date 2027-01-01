@@ -3,7 +3,6 @@ package org.dashfoundation.dashsdk.batch
 import kotlinx.coroutines.CancellationException
 import org.dashfoundation.dashsdk.Sdk
 import org.dashfoundation.dashsdk.errors.DashSdkError
-import org.dashfoundation.dashsdk.errors.PaymentDelivery
 import org.dashfoundation.dashsdk.errors.mapNativeErrors
 import org.dashfoundation.dashsdk.errors.readingPaidOutput
 import org.dashfoundation.dashsdk.ffi.BatchNative
@@ -134,8 +133,8 @@ internal suspend fun TeardownGate?.submitBatch(
     call: (String, Array<String?>) -> String,
 ): BatchResult = batchCall(BatchJson::outcome, isRecovery = false) { error -> call(BatchJson.encode(items), error) }
 
-// [isRecovery]: the call settles or resends a stored batch, so only Rust's
-// class of its failure can say that the batch cannot execute.
+// [isRecovery]: the call settles or resends a stored batch, so its failure is
+// about a signed batch also when it brings none.
 internal suspend fun <T> TeardownGate?.batchCall(
     decode: (String) -> T,
     isRecovery: Boolean = true,
@@ -156,15 +155,7 @@ internal suspend fun <T> TeardownGate?.batchCall(
                 is DashSDKException -> DashSdkError.fromNative(e)
                 else -> DashSdkError.InternalError(e.message.orEmpty(), e)
             }
-            BatchException(
-                BatchJson.failure(
-                    envelope, e.message.orEmpty(),
-                    neverSent = !isRecovery && underlying.delivery == PaymentDelivery.NOT_SENT,
-                ),
-                underlying,
-                envelope,
-                isRecovery,
-            )
+            BatchException(BatchJson.failure(envelope, e.message.orEmpty()), underlying, envelope, isRecovery)
         }
         return@opReturningCompletedResult Result.failure<T>(failure)
     }
