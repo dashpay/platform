@@ -125,6 +125,26 @@ extension ManagedPlatformAddressWallet {
         try p2pqkhRecords { platform_address_wallet_p2pqkh_addresses(handle, $0, $1) }
     }
 
+    /// The addresses with these 32-byte hashes, in that order, written out by
+    /// Rust on the wallet's network: for the rows of
+    /// `PersistentPlatformP2pqkhAddress`, which hold the hash alone. They
+    /// include the addresses the wallet stores only to notice when they are
+    /// paid, which `p2pqkhAddresses()` leaves out until then. So use them to
+    /// watch for payments, and offer the address of
+    /// `p2pqkhReceiveAddress(accountIndex:keyType:)` to be paid at. Does not
+    /// say whether the wallet holds an address. No network call and no
+    /// mnemonic.
+    public func p2pqkhAddressForms(hashes: [Data]) throws -> [P2pqkhAddress] {
+        try hashes.map { hash in
+            // Rust reads 32 bytes whatever the length is.
+            guard hash.count == 32 else {
+                throw PlatformWalletError.invalidParameter(
+                    "A P2PQKH address hash is 32 bytes, got \(hash.count)")
+            }
+            return try p2pqkhAddress(hash: hash)
+        }
+    }
+
     /// The credits of the wallet's P2PQKH addresses as far as proofs have
     /// spoken for them. No network call and no mnemonic.
     public func p2pqkhBalance() throws -> P2pqkhBalance {
