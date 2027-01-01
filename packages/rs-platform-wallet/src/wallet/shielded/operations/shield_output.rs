@@ -189,3 +189,6 @@ pub(in crate::wallet) async fn settle_shield_row(
     let _saved = saved.downgrade();
     store_activity_row(Some(persister), id.wallet_id, id, next)
 }
+
+#[cfg(test)]
+mod tests;

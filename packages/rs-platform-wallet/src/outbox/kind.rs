@@ -53,6 +53,10 @@ pub enum OperationKind {
     /// shielded support does not know this one either.
     #[cfg(feature = "shielded")]
     ShieldFromAddresses(AddressShield),
+    /// A shield into the shielded pool paid by an asset lock. A build without shielded support
+    /// does not know this one either.
+    #[cfg(feature = "shielded")]
+    ShieldFromAssetLock(AssetLockShield),
     /// A scripted kind for the tests of the engine and of its stores.
     #[cfg(any(test, feature = "test-utils"))]
     Probe(Probe),
@@ -89,6 +93,7 @@ pub(super) const KIND_IDENTITY_CREDIT_TRANSFER_TO_ADDRESSES: u16 = 17;
 pub(super) const KIND_ADDRESS_FUNDS_TRANSFER: u16 = 19;
 pub(super) const KIND_ADDRESS_CREDIT_WITHDRAWAL: u16 = 20;
 pub(super) const KIND_SHIELD_FROM_ADDRESSES: u16 = 21;
+pub(super) const KIND_SHIELD_FROM_ASSET_LOCK: u16 = 22;
 pub(super) const KIND_SHIELD_FROM_IDENTITY: u16 = 23;
 
 /// What a top-up of an identity from Platform addresses was signed over:
@@ -485,6 +490,52 @@ impl IdentityShield {
     }
 }
 
+/// A shield into the shielded pool paid by an asset lock.
+///
+/// The lock's proof, the nullifiers of the bundles and the amounts are not kept here: they are read
+/// from the signed bytes the record stores. Who it pays is not kept either, as for
+/// [`IdentityShield`]; the lock's tracked row names it.
+#[cfg(feature = "shielded")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AssetLockShield {
+    /// The credit output of the asset lock that pays.
+    pub out_point: OutPoint,
+    /// The wallet's shielded account whose keys the bundles were made with: the activity rows of
+    /// the shield are that account's. `None` when no shielded account was bound then, so the
+    /// wallet has no row of it.
+    pub shielded_account: Option<u32>,
+}
+
+#[cfg(feature = "shielded")]
+impl AssetLockShield {
+    /// The stored payload: version 1, the outpoint as
+    /// [`Gate::AssetLockOutPoint`](super::record::Gate::AssetLockOutPoint)
+    /// stores it, then the shielded account, which is left out when there is none.
+    fn payload(&self) -> Vec<u8> {
+        let mut payload = vec![1];
+        payload.extend_from_slice(&<[u8; 36]>::from(self.out_point));
+        if let Some(shielded_account) = self.shielded_account {
+            payload.extend_from_slice(&shielded_account.to_le_bytes());
+        }
+        payload
+    }
+
+    fn decode(payload: &[u8]) -> Option<Self> {
+        let (&1, rest) = payload.split_first()? else {
+            return None;
+        };
+        let (out_point, rest) = rest.split_first_chunk::<36>()?;
+        Some(Self {
+            out_point: OutPoint::from(*out_point),
+            shielded_account: if rest.is_empty() {
+                None
+            } else {
+                Some(decode_shielded_account(rest)?)
+            },
+        })
+    }
+}
+
 /// What the engine found, which a kind is asked to read.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Evidence<'a> {
@@ -643,6 +694,8 @@ impl OperationKind {
             OperationKind::ShieldFromIdentity(_) => KIND_SHIELD_FROM_IDENTITY,
             #[cfg(feature = "shielded")]
             OperationKind::ShieldFromAddresses(_) => KIND_SHIELD_FROM_ADDRESSES,
+            #[cfg(feature = "shielded")]
+            OperationKind::ShieldFromAssetLock(_) => KIND_SHIELD_FROM_ASSET_LOCK,
             #[cfg(any(test, feature = "test-utils"))]
             OperationKind::Probe(_) => KIND_PROBE,
         }
@@ -664,6 +717,8 @@ impl OperationKind {
             OperationKind::ShieldFromIdentity(shield) => shield.payload(),
             #[cfg(feature = "shielded")]
             OperationKind::ShieldFromAddresses(shield) => shield.payload(),
+            #[cfg(feature = "shielded")]
+            OperationKind::ShieldFromAssetLock(shield) => shield.payload(),
             #[cfg(any(test, feature = "test-utils"))]
             OperationKind::Probe(probe) => {
                 let (attribution, height) = match probe.attribution {
@@ -721,6 +776,10 @@ impl OperationKind {
             KIND_SHIELD_FROM_ADDRESSES => {
                 AddressShield::decode(payload).map(OperationKind::ShieldFromAddresses)
             }
+            #[cfg(feature = "shielded")]
+            KIND_SHIELD_FROM_ASSET_LOCK => {
+                AssetLockShield::decode(payload).map(OperationKind::ShieldFromAssetLock)
+            }
             #[cfg(any(test, feature = "test-utils"))]
             KIND_PROBE => {
                 let &[1, attribution, flags, ref height @ ..] = payload else {
@@ -760,7 +819,9 @@ impl OperationKind {
             | OperationKind::AddressFundsTransfer(_)
             | OperationKind::AddressCreditWithdrawal(_) => None,
             #[cfg(feature = "shielded")]
-            OperationKind::ShieldFromIdentity(_) | OperationKind::ShieldFromAddresses(_) => None,
+            OperationKind::ShieldFromIdentity(_)
+            | OperationKind::ShieldFromAddresses(_)
+            | OperationKind::ShieldFromAssetLock(_) => None,
             #[cfg(any(test, feature = "test-utils"))]
             OperationKind::Probe(_) => None,
         }
@@ -769,8 +830,21 @@ impl OperationKind {
     /// The credit output of the asset lock that pays for the operation. A
     /// closed record is found by it: closing gives up the gates.
     pub(crate) fn asset_lock_out_point(&self) -> Option<OutPoint> {
-        self.asset_lock_identity_create()
-            .map(|create| create.out_point)
+        match self {
+            OperationKind::IdentityCreateFromAssetLock(create) => Some(create.out_point),
+            #[cfg(feature = "shielded")]
+            OperationKind::ShieldFromAssetLock(shield) => Some(shield.out_point),
+            OperationKind::IdentityTopUpFromAddresses(_)
+            | OperationKind::IdentityCreditWithdrawal(_)
+            | OperationKind::IdentityCreditTransfer(_)
+            | OperationKind::IdentityCreditTransferToAddresses(_)
+            | OperationKind::AddressFundsTransfer(_)
+            | OperationKind::AddressCreditWithdrawal(_) => None,
+            #[cfg(feature = "shielded")]
+            OperationKind::ShieldFromIdentity(_) | OperationKind::ShieldFromAddresses(_) => None,
+            #[cfg(any(test, feature = "test-utils"))]
+            OperationKind::Probe(_) => None,
+        }
     }
 
     /// Whether a dispatched operation may record mutually exclusive attempts.
@@ -790,6 +864,9 @@ impl OperationKind {
             // InstantSend proof of one can take the ChainLock proof of the
             // next.
             OperationKind::IdentityCreateFromAssetLock(_) => true,
+            // So do its own.
+            #[cfg(feature = "shielded")]
+            OperationKind::ShieldFromAssetLock(_) => true,
             OperationKind::IdentityCreditTransfer(_) => false,
             OperationKind::IdentityCreditTransferToAddresses(_) => false,
             OperationKind::AddressFundsTransfer(_) => false,
@@ -822,6 +899,9 @@ impl OperationKind {
             | OperationKind::ShieldFromAddresses(AddressShield {
                 shielded_account, ..
             }) => shielded_account.is_some(),
+            // Its activity row has no fee.
+            #[cfg(feature = "shielded")]
+            OperationKind::ShieldFromAssetLock(_) => false,
             #[cfg(any(test, feature = "test-utils"))]
             OperationKind::Probe(_) => false,
         }
@@ -873,6 +953,13 @@ impl OperationKind {
                 context
                     .wallet
                     .attribute_shield_from_addresses(record, evidence)
+                    .await
+            }
+            #[cfg(feature = "shielded")]
+            OperationKind::ShieldFromAssetLock(shield) => {
+                context
+                    .wallet
+                    .attribute_shield_from_asset_lock(shield, record, evidence)
                     .await
             }
             #[cfg(any(test, feature = "test-utils"))]
@@ -951,6 +1038,13 @@ impl OperationKind {
                     .apply_shield_from_addresses_outcome(shield, record, outcome, context.executed)
                     .await
             }
+            #[cfg(feature = "shielded")]
+            OperationKind::ShieldFromAssetLock(shield) => {
+                context
+                    .wallet
+                    .apply_shield_from_asset_lock_outcome(shield, record, outcome)
+                    .await
+            }
             #[cfg(any(test, feature = "test-utils"))]
             OperationKind::Probe(probe) => {
                 assert_eq!(
@@ -1001,6 +1095,13 @@ impl OperationKind {
                 context
                     .wallet
                     .retract_shield_from_addresses(shield, record)
+                    .await
+            }
+            #[cfg(feature = "shielded")]
+            OperationKind::ShieldFromAssetLock(shield) => {
+                context
+                    .wallet
+                    .retract_shield_from_asset_lock(shield, record)
                     .await
             }
             #[cfg(any(test, feature = "test-utils"))]

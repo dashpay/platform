@@ -743,7 +743,14 @@ impl PlatformWallet {
                 None => error.before_dispatch(),
             })?;
             match self
-                .send_further_and_wait(operation, &raw, settings, "registration", content.version)
+                .send_further_and_wait(
+                    operation,
+                    &raw,
+                    settings,
+                    "registration",
+                    || {},
+                    content.version,
+                )
                 .await
             {
                 Ok(answered) => {
