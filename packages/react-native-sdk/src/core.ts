@@ -667,8 +667,10 @@ export function shieldFromPlatformAddress(managerId: ManagerId, args: ShieldFrom
  * looks for its outcome by itself, also after a restart; read it in
  * {@link pendingOperations} (kind `shieldFromIdentity`, on Android `unknown`
  * with `tag` 23). Until it is known, a second shield from the identity rejects
- * with wallet code 101 and `notSent`; code 102, `notSent` too, says that the
- * earlier one executed. Code 55 (`shieldedIdentityDebitPending`) is about a
+ * with wallet code 101 and `notSent`. Code 102, `notSent` too, says that the
+ * earlier one executed, and a refusal with code 6, `notSent`, whose `message`
+ * names an earlier request, that it may have: a third call would shield again,
+ * so the user checks the balance first. Code 55 (`shieldedIdentityDebitPending`) is about a
  * shield an older version of the app sent: read
  * {@link shieldedIdentityDebitRecoveryRecords} for those.
  * iOS: `shieldedShieldFromIdentity(walletId:shieldedAccount:identityId:amount:identitySigner:)`.

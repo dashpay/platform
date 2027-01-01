@@ -30,13 +30,28 @@ import type { ScreenProps } from '../../navigation/types';
 import { useSession } from '../../session';
 import { Rows } from '../shielded/Rows';
 import { useManagerEvents } from '../sync/syncShared';
+import { managerScope } from '../sync/trackedMasternodeLogic';
 import { Line, rowsOf } from './parts';
 import { pendingOperationLabel } from './walletLogic';
 
 const ACKNOWLEDGEMENTS = ['true', 'false'] as const;
 type Acknowledgement = (typeof ACKNOWLEDGEMENTS)[number];
 
-export function PendingOperationsScreen({ params }: ScreenProps) {
+/**
+ * Starts over when the session names another manager: an operation read from one,
+ * and the acknowledgement given for it, are not the next one's.
+ */
+export function PendingOperationsScreen(props: ScreenProps) {
+  const { managerId, managerStoreNames } = useSession();
+  return (
+    <PendingOperationsForm
+      key={managerScope(managerId, managerStoreNames)}
+      {...props}
+    />
+  );
+}
+
+function PendingOperationsForm({ params }: ScreenProps) {
   const session = useSession();
   const { managerId } = session;
   const [walletId, setWalletId] = useState(params.walletId ?? session.walletId);

@@ -159,6 +159,32 @@ test('should drop what was read and chosen for another wallet, a late answer inc
   ]);
 });
 
+test('should start over for another manager, a late answer of the earlier one included', async () => {
+  let answer: (rows: PendingOperation[]) => void = () => undefined;
+  nativeModule.pendingOperations.mockResolvedValueOnce([shield]);
+  await open('walletPendingOperations');
+  await press('pendingOperations-button');
+  await press('pendingOperations-row-0-use-button');
+  await press('abandonPendingOperation-acknowledgePossibleExecution-true');
+  nativeModule.pendingOperations.mockImplementationOnce(
+    () =>
+      new Promise(done => {
+        answer = done;
+      }),
+  );
+  await press('pendingOperations-button');
+
+  await type('session-managerId-input', 'other');
+  await settle(() => answer([shield]));
+
+  expect(text('pendingOperations-count')).toBe('rows: 0');
+  expect(text('pendingOperations-output')).toBe('');
+  await press('abandonPendingOperation-button');
+  expect(nativeCalls().abandonPendingOperation).toStrictEqual([
+    ['other', WALLET, { operationId: '', acknowledgePossibleExecution: false }],
+  ]);
+});
+
 test('should keep the rows beside an operation this version has no words for', async () => {
   const newer = {
     ...shield,

@@ -1562,7 +1562,10 @@ bytes again for a while, and goes on after a restart once `openManager` and
 - **Read them** with `pendingOperations(managerId, walletId)`, oldest first: the
   open ones (`isOpen`), and the closed ones of about the last 30 days. Read it
   after a write rejected with `maybeSent`, after `loadWallets`, and on every
-  `pendingOperationResolved` event. That event is a signal and not a history:
+  `pendingOperationResolved` event. That event says that the wallet closed an
+  operation, not that its outcome is known: read `operation.status`, as after
+  `abandoned` and `unattributed` the payment may have executed. It is a signal
+  and not a history:
   an operation closed while no manager was open sends none, one the user gave up
   on may send none, and Android can skip one of two that close at once.
 - **What each says:** `kind` names the write and the identity it is about,
@@ -1575,8 +1578,13 @@ bytes again for a while, and goes on after a restart once `openManager` and
   and 102.
 - **While one is open** the same write, and any write that spends what it holds,
   rejects with wallet code 101 and `notSent`. Code 102, `notSent` too, says that
-  the earlier write turned out to have executed: the same call made again is a
-  new payment. Code 103 says that the store of these records failed; a new write
+  the earlier write turned out to have executed. A third refusal has the general
+  code 6, with `notSent` and `retryable` `false`: the earlier write **may** have
+  executed and the wallet cannot tell, as its `message` says; the earlier one is
+  then `unattributed`. In all three `notSent` is about the new write, not the
+  earlier one. Codes 102 and 6 are given once: the same call made again is a new
+  payment and goes ahead, so never repeat it without the user, who checks the
+  balance first. Code 103 says that the store of these records failed; a new write
   refused with it was not sent, and it says nothing of an earlier one.
 - **Where they are kept:** `pendingOperationStoreStatus(managerId)` is
   `database` on both platforms, so a restart finds them again.
@@ -1598,9 +1606,9 @@ bytes again for a while, and goes on after a restart once `openManager` and
   version of the app from before this list sent
   (`shieldedIdentityDebitRecoveryRecords`).
 
-**A `kind` can be `unknown`.** It is never left out of the list: it keeps its
-other fields, can be given up like any other, and `tag` holds the number the
-wallet keeps the kind under. Show such a row with plain words ("A payment whose
+**A `kind` can be `unknown`.** It is never left out of the list: where the wallet
+can read the record, it keeps its other fields, can be given up like any other,
+and `tag` holds the number the wallet keeps the kind under. Show such a row with plain words ("A payment whose
 outcome is not known"). The two SDKs differ here, and the package passes that on:
 
 | Operation | iOS `kind` | Android `kind` |
@@ -1614,12 +1622,19 @@ outcome is not known"). The two SDKs differ here, and the package passes that on
 | Shield from Platform addresses | `shieldFromAddresses` | `unknown`, `tag` 21 |
 | Shield from an identity | `shieldFromIdentity` | `unknown`, `tag` 23 |
 | Registration paid by an asset lock ([#7912](https://github.com/dashpay/platform/issues/7912)) | `unknown`, `tag` 3 | `unknown`, `tag` 3 |
-| Written by a newer wallet | `unknown`, its `tag` | `unknown`, its `tag` |
+| A record the wallet cannot read at all | `unknown`, `tag` 0 | `unknown`, `tag` 0 |
 
 The Kotlin SDK has a case for the first two only ([#8348](https://github.com/dashpay/platform/issues/8348)), so the
 identities of the other rows are not known on Android. A `status` the Kotlin SDK
 has no case for is `unknown` with its number `raw`; iOS has no such status, and
 both platforms report one the wallet itself cannot read as `unreadable`.
+
+**A record the wallet cannot read at all**, for example one a newer version of
+the app wrote, is listed as open with the status `unreadable`, `tag` 0,
+`createdAtUnixSeconds` `"0"`, `lastAttemptAtUnixSeconds` `null` and
+`rebroadcasts` 0. Those are placeholders: show no time for it, and do not read
+them as "never sent". The wallet does not look for its outcome. Given up, it is
+removed, so it does not stay in the list as `abandoned`.
 
 ## Errors
 

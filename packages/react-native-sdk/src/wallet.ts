@@ -773,7 +773,12 @@ export function requestTestnetFaucet(address: string): Promise<TestnetFaucetOutc
  * open, the same operation and
  * any spend from what it holds reject with wallet code 101 and `delivery`
  * `notSent`; code 102, `notSent` too, says that the earlier one turned out to
- * have executed.
+ * have executed. A third refusal, with the general code 6, `notSent` and not
+ * `retryable`, says in its `message` that the earlier one **may** have executed
+ * and the wallet cannot tell (its status is then `unattributed`). `notSent` is
+ * about the new request only. After the last two the wallet refuses no more:
+ * the same call made again is a new payment, so the user checks the balance
+ * first.
  *
  * So after such a write rejects with `delivery` `maybeSent`, read this instead
  * of sending it again, and read it again on a `pendingOperationResolved` event.

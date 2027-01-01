@@ -733,6 +733,9 @@ export interface PrivateContactSyncReport {
  * (`platformAddressTransfer`), 20 (`platformAddressWithdrawal`), 21
  * (`shieldFromAddresses`) or 23 (`shieldFromIdentity`), and without their
  * identities. Everything else in the row is the same.
+ *
+ * With `tag` 0 and the status `unreadable`, the wallet cannot read the record at
+ * all, on both platforms: see {@link PendingOperationStatus}.
  */
 export type PendingOperationKind =
   /** A top-up of `identityId` from Platform addresses. */
@@ -780,7 +783,14 @@ export type PendingOperationStatus =
   | { kind: 'unattributed'; height: UInt64String }
   /** The user gave up on it. It may have executed, or may still execute. */
   | { kind: 'abandoned' }
-  /** This version of the wallet cannot read where it stands. */
+  /**
+   * This version of the wallet cannot read the record, or where it stands. It
+   * does not look for the outcome. When the record cannot be read at all, its
+   * `kind` is `unknown` with `tag` 0, `createdAtUnixSeconds` is `"0"`,
+   * `lastAttemptAtUnixSeconds` is `null` and `rebroadcasts` is 0: these say
+   * nothing about when or whether it was sent. Given up, such a record is
+   * removed from the list.
+   */
   | { kind: 'unreadable' }
   | { kind: 'unknown'; raw: number };
 
@@ -841,8 +851,9 @@ export interface PendingOperation {
  *   {@link loadWallets} when it restores at least one stored wallet: before
  *   either, a {@link dashPaySyncNow} pass sends no event.
  * - `pendingOperationResolved`: the wallet closed a pending operation, in any
- *   wallet of the manager: its outcome is known and written to the wallet's
- *   state. A signal to read {@link pendingOperations} again, not a history: an
+ *   wallet of the manager. Read `operation.status` for what that means: after
+ *   `abandoned` and `unattributed` it is still not known whether the payment
+ *   executed. A signal to read {@link pendingOperations} again, not a history: an
  *   operation closed while no manager was open sends none, one the user gave up
  *   on may send none, and of two closed in quick succession Android can deliver
  *   the later one only.
