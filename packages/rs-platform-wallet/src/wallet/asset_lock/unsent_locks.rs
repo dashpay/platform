@@ -1,14 +1,20 @@
-//! Registration locks that were never sent and may be too small to send.
+//! Registration locks that may never be sent.
 //!
 //! An amount that was enough when a lock was built can be too small for the keys a new identity
 //! registers after a protocol upgrade, and an outpoint cannot be made larger once it exists. Only
 //! the network says which protocol version it runs, so a load cannot tell yet whether such a lock
 //! is sent. It does not apply the lock's spend, as it does for the others
 //! ([`unsettled_spends`](super::unsettled_spends)): change that may never exist would have to be
-//! taken back, from the store too. It only locks the lock's coins, in memory.
+//! taken back, from the store too. It only keeps the lock's coins out of coin selection, in memory,
+//! for as long as the lock is tracked ([`PlatformWalletInfo::untrack_lock`]).
 //!
-//! The catch-up then asks the network. It sends the lock, and the wallet sees its spend as that of
-//! any transaction it sends, or it gives the coins back, and this process sends the lock no more.
+//! The catch-up asks the network, and sends the lock or leaves it
+//! ([`BelowMinimum`](super::AssetLockStuckReason::BelowMinimum)). One it leaves is still the user's
+//! to resume, with keys it covers, or to give up for a new registration
+//! ([`acknowledge_unfinished_lock`]). The wallet never gives it up by itself: no record here
+//! proves that a transaction was not sent.
+//!
+//! [`acknowledge_unfinished_lock`]: crate::IdentityWallet::acknowledge_unfinished_lock
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -26,15 +32,14 @@ use crate::wallet::identity::network::new_identity_funding_minimum;
 use crate::wallet::platform_wallet::PlatformWalletInfo;
 use crate::WalletResult;
 
-/// What the wallet does with the coins of a lock that was never sent and may be too small.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum UnsentLock {
-    /// They are kept for the lock. Names the ones locked for it: none when the lock lost an input,
-    /// as it can no longer confirm then.
-    Held(Vec<OutPoint>),
-    /// They are the wallet's to spend, so the lock must not be sent any more.
-    GivenBack,
-}
+/// The coins kept for a lock, each with whether it is to stay locked without the lock too: the
+/// user locked it, or it is a masternode's collateral. None for a lock that lost an input, as it
+/// can no longer confirm.
+type KeptCoins = BTreeMap<OutPoint, bool>;
+
+/// The registration locks a load found that may never be sent, by their outpoints, with the coins
+/// kept for each.
+pub(crate) type UnsentLocks = BTreeMap<OutPoint, KeptCoins>;
 
 /// The duffs a lock must hold for the keys a new identity registers at protocol version
 /// `network_version`, rounded up. The least a registration of this wallet asks for: a host can add
@@ -47,8 +52,8 @@ pub(crate) fn new_identity_minimum_duffs(
     Ok(credits.div_ceil(CREDITS_PER_DUFF))
 }
 
-/// The registration locks among `locks` that were never sent, as far as the wallet knows, and hold
-/// less than the latest protocol version asks for. No version this build knows asks for more.
+/// The registration locks among `locks` that hold less than the latest protocol version asks for
+/// and do not show that they were sent. No version this build knows asks for more.
 pub(crate) fn small_unsent_locks(
     wallet_info: &ManagedWalletInfo,
     locks: &BTreeMap<OutPoint, TrackedAssetLock>,
@@ -74,16 +79,17 @@ pub(crate) fn small_unsent_locks(
     };
     built
         .filter(|lock| lock.amount < minimum_duffs)
-        .filter(|lock| !was_sent(wallet_info, locks, &lock.transaction.txid()))
+        .filter(|lock| !shows_it_was_sent(wallet_info, locks, &lock.transaction.txid()))
         .map(|lock| lock.out_point)
         .collect()
 }
 
-/// Whether the wallet has a trace of the lock transaction `txid` having been sent: a record of it,
-/// its change, or something that spends its change, which the wallet does only once the network has
-/// it. A send gives the wallet the transaction as soon as it is out, so only an app that ended
-/// between the two leaves no trace.
-pub(crate) fn was_sent(
+/// Whether the wallet shows that the lock transaction `txid` was sent: a record of it, final
+/// change, or something that spends its change, which the wallet does only once that is final.
+///
+/// Change that is not final shows nothing: an earlier version stored it for locks it had only
+/// built.
+pub(crate) fn shows_it_was_sent(
     wallet_info: &ManagedWalletInfo,
     locks: &BTreeMap<OutPoint, TrackedAssetLock>,
     txid: &Txid,
@@ -96,39 +102,71 @@ pub(crate) fn was_sent(
     let accounts = wallet_info.accounts.all_accounts();
     let funding = wallet_info.accounts.all_funding_accounts();
     accounts.iter().any(|account| account.has_transaction(txid))
-        || funding
-            .iter()
-            .any(|account| account.utxos.keys().any(|coin| coin.txid == *txid))
+        || funding.iter().any(|account| {
+            account.utxos.values().any(|coin| {
+                coin.outpoint.txid == *txid && (coin.is_confirmed || coin.is_instantlocked)
+            })
+        })
         || spenders.any(|transaction| inputs(transaction).any(|coin| coin.txid == *txid))
 }
 
 /// Keeps the coins of `locks`, the ones [`small_unsent_locks`] found, out of coin selection. Not
 /// stored: the next load decides anew. Runs once the other locks took their coins.
-pub(crate) fn hold_coins_of<'a>(
+pub(crate) fn keep_coins_of<'a>(
     wallet_info: &mut ManagedWalletInfo,
     locks: impl IntoIterator<Item = &'a TrackedAssetLock>,
-) -> BTreeMap<OutPoint, UnsentLock> {
-    let mut held = BTreeMap::new();
+) -> UnsentLocks {
+    let mut kept = UnsentLocks::new();
     for lock in locks {
         let has_all = held_inputs(wallet_info, &lock.transaction) == lock.transaction.input.len();
         let coins = inputs(&lock.transaction)
-            .filter(|coin| has_all && wallet_info.lock_outpoint(*coin))
+            .filter(|_| has_all)
+            .map(|coin| {
+                let kept_before = kept.values().find_map(|coins| coins.get(&coin).copied());
+                let was_locked = !wallet_info.lock_outpoint(coin);
+                (coin, kept_before.unwrap_or(was_locked))
+            })
             .collect();
-        held.insert(lock.out_point, UnsentLock::Held(coins));
+        kept.insert(lock.out_point, coins);
     }
-    held
+    kept
 }
 
-/// Makes the coins held for the lock at `out_point` spendable. From here on the lock must not be
-/// sent ([`UnsentLock::GivenBack`]).
-pub(crate) fn give_back_coins_of(info: &mut PlatformWalletInfo, out_point: &OutPoint) {
-    let Some(unsent) = info.unsent_locks.get_mut(out_point) else {
-        return;
-    };
-    if let UnsentLock::Held(coins) = std::mem::replace(unsent, UnsentLock::GivenBack) {
-        for coin in &coins {
-            info.core_wallet.unlock_outpoint(coin);
+impl PlatformWalletInfo {
+    /// Lock or unlock `coin` for a reason of its own, and return whether that changed anything. A
+    /// coin kept for an asset lock that may still be sent stays out of coin selection either way.
+    pub(crate) fn set_coin_lock(&mut self, coin: OutPoint, locked: bool) -> bool {
+        let mut before = None;
+        for coins in self.unsent_locks.values_mut() {
+            if let Some(stays_locked) = coins.get_mut(&coin) {
+                before = Some(std::mem::replace(stays_locked, locked));
+            }
         }
-        info.publish_core_balance();
+        match before {
+            Some(before) => before != locked,
+            None if locked => self.core_wallet.lock_outpoint(coin),
+            None => self.core_wallet.unlock_outpoint(&coin),
+        }
+    }
+
+    /// Whether `coin` is locked only because it is kept for an asset lock.
+    pub(crate) fn is_only_kept(&self, coin: &OutPoint) -> bool {
+        let mut kept = self.unsent_locks.values();
+        kept.any(|coins| coins.get(coin) == Some(&false))
+    }
+
+    /// Stop tracking the asset lock at `out_point`. The coins kept for it are spendable again.
+    pub(crate) fn untrack_lock(&mut self, out_point: &OutPoint) -> Option<TrackedAssetLock> {
+        let coins = self.unsent_locks.remove(out_point).unwrap_or_default();
+        for coin in coins.keys().filter(|coin| !coins[coin]) {
+            let mut others = self.unsent_locks.values();
+            if !others.any(|others| others.contains_key(coin)) {
+                self.core_wallet.unlock_outpoint(coin);
+            }
+        }
+        if !coins.is_empty() {
+            self.publish_core_balance();
+        }
+        self.tracked_asset_locks.remove(out_point)
     }
 }

@@ -32,7 +32,6 @@ use key_wallet_manager::{WalletId, WalletManager};
 use crate::broadcaster::BroadcastError;
 use crate::error::PlatformWalletError;
 use crate::events::PlatformEventManager;
-use crate::manager::txo_reconcile::{txo_reconcile_scan_gate, ScanProgress};
 use crate::masternode::list::{CurrentMasternodeList, MasternodeListQuery, MasternodeListSummary};
 use crate::spv::peers::{classify_peers, PeerTracker, SpvPeerInfo};
 use crate::spv::scan_check::{SavedScan, ScanCheckFile, ScanCheckRecord};
@@ -994,16 +993,6 @@ impl SpvRuntime {
         let client_guard = self.client.read().await;
         let client = client_guard.as_ref()?;
         Some(client.progress().await)
-    }
-
-    /// The height the filter scan reached, once it is finished. `None` while it runs, and while the
-    /// client does not.
-    pub(crate) async fn finished_scan_tip(&self) -> Option<u32> {
-        if !self.is_running() {
-            return None;
-        }
-        let progress = self.sync_progress().await?;
-        txo_reconcile_scan_gate(Some(ScanProgress::from_sync_progress(&progress)), false).ok()
     }
 
     /// Read the unix-seconds block time of the SPV header storage's

@@ -17,7 +17,7 @@ use crate::wallet::address_pool_restore::{
 use crate::wallet::asset_lock::catch_up::interrupted_locks;
 use crate::wallet::asset_lock::funding_account::funding_family;
 use crate::wallet::asset_lock::tracked::TrackedAssetLock;
-use crate::wallet::asset_lock::unsent_locks::{hold_coins_of, small_unsent_locks};
+use crate::wallet::asset_lock::unsent_locks::{keep_coins_of, small_unsent_locks, UnsentLocks};
 use crate::wallet::asset_lock::unsettled_spends::replay_unsettled_lock_spends;
 use crate::wallet::core::{send, WalletGeneration, WatchedSend};
 use crate::wallet::identity::network::{
@@ -199,7 +199,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             // After the sends, so a payment that took a lock's input first keeps it. The locks are
             // not added to `pending_resends`: the catch-up loop sends them.
             let mut replayed_lock_spends = BTreeMap::new();
-            let mut unsent_locks = BTreeMap::new();
+            let mut unsent_locks = UnsentLocks::new();
             if !tracked_asset_locks.is_empty() {
                 let small = small_unsent_locks(&wallet_info, &tracked_asset_locks);
                 let (may_stay_unsent, others): (Vec<_>, Vec<_>) = tracked_asset_locks
@@ -207,7 +207,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                     .partition(|lock| small.contains(&lock.out_point));
                 let replay =
                     replay_unsettled_lock_spends(&mut wallet, &mut wallet_info, others).await;
-                unsent_locks = hold_coins_of(&mut wallet_info, may_stay_unsent);
+                unsent_locks = keep_coins_of(&mut wallet_info, may_stay_unsent);
                 tracing::info!(
                     wallet_id = %hex::encode(expected_wallet_id),
                     replayed = replay.replayed.len(),

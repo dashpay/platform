@@ -134,7 +134,7 @@ final class UnfinishedAssetLocksTests: XCTestCase {
         XCTAssertEqual(Set(texts).count, AssetLockStuckReason.allCases.count)
         XCTAssertTrue(UnfinishedAssetLockRow.text(for: .notConnected).contains("connection"))
         XCTAssertTrue(UnfinishedAssetLockRow.text(for: .inputContested).contains("spent one of its coins"))
-        XCTAssertTrue(UnfinishedAssetLockRow.text(for: .belowMinimum).contains("spend its coins again"))
+        XCTAssertTrue(UnfinishedAssetLockRow.text(for: .belowMinimum).contains("use its coins again"))
     }
 
     func testShouldOfferTheStepRustNames() {

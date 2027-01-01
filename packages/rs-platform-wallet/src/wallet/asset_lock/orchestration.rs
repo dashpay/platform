@@ -21,7 +21,6 @@ use dpp::validation::SimpleConsensusValidationResult;
 use dpp::version::{PlatformVersion, PLATFORM_VERSIONS};
 use key_wallet::bip32::DerivationPath;
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
-use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 
 use dash_sdk::platform::transition::asset_lock_submission::chain_lock_proof_covers_archive_shortfall;
 pub(crate) use dash_sdk::platform::transition::asset_lock_submission::{
@@ -32,7 +31,6 @@ use dash_sdk::platform::types::identity_with_keys::fetch_large_identity;
 
 use crate::broadcaster::TransactionBroadcaster;
 use crate::error::{is_asset_lock_already_consumed, sdk_payment_delivery, PlatformWalletError};
-use crate::manager::txo_reconcile::txo_reconcile_wallet_gate;
 use crate::outbox::kind::IdentityCreateOrigin;
 use crate::wallet::asset_lock::lock_signatures::LockSignatures;
 use crate::wallet::asset_lock::manager::AssetLockManager;
@@ -41,7 +39,7 @@ use crate::wallet::asset_lock::sync::locate::Located;
 use crate::wallet::asset_lock::sync::tracking::TrackedResumeMetadata;
 use crate::wallet::asset_lock::tracked::AssetLockStatus;
 use crate::wallet::asset_lock::unfinished::{LockReconciliation, NewLockAdmission};
-use crate::wallet::asset_lock::unsent_locks::{new_identity_minimum_duffs, was_sent};
+use crate::wallet::asset_lock::unsent_locks::{new_identity_minimum_duffs, shows_it_was_sent};
 use crate::wallet::asset_lock::AssetLockOperationContext;
 use crate::wallet::platform_addresses::funds_address_type;
 use crate::PaymentDelivery;
@@ -321,10 +319,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
 
     /// [`Self::catch_up_send`] for the lock of a registration, read as `row`.
     ///
-    /// Only a lock the load found never sent and small ([`unsent_locks`]) is held back, when it is
-    /// too small at the version the network runs. That the wallet has no trace of a send does not
-    /// prove there was none, so the chain is asked too: the wallet has to have scanned it to the
-    /// tip, and the network must not know the transaction.
+    /// Only one that is too small at the version the network runs is left unsent, and only when
+    /// nothing shows that it was sent: the wallet does not ([`unsent_locks`]), and the network does
+    /// not know the transaction.
     ///
     /// [`unsent_locks`]: crate::wallet::asset_lock::unsent_locks
     async fn catch_up_registration_send(
@@ -356,15 +353,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         if row.amount_duffs >= minimum_duffs {
             return Ok(CatchUpSend::Allowed);
         }
-        let unknown = |why: &str| {
-            PlatformWalletError::TransactionBroadcastUnconfirmed(format!(
-                "asset lock {out_point} holds less than a new identity needs, and whether the \
-                 network has its transaction is not known: {why}"
-            ))
-        };
-        if !self.has_scanned_to_the_tip().await {
-            return Err(unknown("the wallet has not scanned the chain to its tip"));
-        }
         match self.mined_height_locator.locate(&out_point.txid).await {
             Located::NotFound => Ok(CatchUpSend::BelowMinimum(
                 PlatformWalletError::IdentityFundingBelowMinimum {
@@ -372,7 +360,12 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     minimum_duffs,
                 },
             )),
-            Located::Unavailable(reason) => Err(unknown(&reason)),
+            Located::Unavailable(reason) => Err(
+                PlatformWalletError::TransactionBroadcastUnconfirmed(format!(
+                    "asset lock {out_point} holds less than a new identity needs, and whether \
+                         the network has its transaction could not be learnt: {reason}"
+                )),
+            ),
             Located::Mined { .. }
             | Located::NotMined
             | Located::HeaderMissing { .. }
@@ -382,28 +375,14 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         }
     }
 
-    /// Whether the load found the lock at `out_point` never sent and small, and the wallet has not
-    /// seen its transaction since.
+    /// Whether the load found that the lock at `out_point` may never be sent, and nothing has shown
+    /// since that it was.
     async fn may_stay_unsent(&self, out_point: &OutPoint) -> bool {
         self.core.read_info().await.is_ok_and(|info| {
+            let (wallet, locks) = (&info.core_wallet, &info.tracked_asset_locks);
             info.unsent_locks.contains_key(out_point)
-                && !was_sent(
-                    &info.core_wallet,
-                    &info.tracked_asset_locks,
-                    &out_point.txid,
-                )
+                && !shows_it_was_sent(wallet, locks, &out_point.txid)
         })
-    }
-
-    /// Whether the wallet has scanned the chain to its tip: a transaction of it that was mined is
-    /// then in its records.
-    async fn has_scanned_to_the_tip(&self) -> bool {
-        let Some(tip) = self.mined_height_locator.finished_scan_tip().await else {
-            return false;
-        };
-        let synced = self.core.read_info().await.ok();
-        let synced = synced.map(|info| info.core_wallet.synced_height());
-        txo_reconcile_wallet_gate(synced, tip).is_ok()
     }
 }
 

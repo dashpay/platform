@@ -36,10 +36,11 @@ pub enum AssetLockStuckReasonFFI {
     NotCredited = 5,
     /// The attempt failed otherwise. The wallet keeps trying.
     Other = 6,
-    /// The lock holds less than a new identity needs now, so the wallet did
-    /// not send it, and the coins it was to spend are spendable again. A new
-    /// registration can use them. A resume is refused until the wallet is
-    /// loaded again.
+    /// The lock holds less than a new identity needs now, so the wallet does
+    /// not send it, and keeps its coins for it. The user can give it up for a
+    /// new registration, which can spend them then
+    /// (`platform_wallet_acknowledge_unfinished_asset_lock`). Only a resume the
+    /// user asks for, with keys the lock covers, sends it.
     BelowMinimum = 7,
 }
 

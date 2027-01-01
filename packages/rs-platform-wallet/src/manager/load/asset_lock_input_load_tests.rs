@@ -1553,6 +1553,28 @@ async fn should_apply_a_small_lock_that_left_a_trace_of_being_sent() {
     }
 }
 
+/// A prerelease of 5.2 stored the change of a lock it had only built, and its inputs as spent.
+#[tokio::test]
+async fn should_not_take_change_that_is_not_final_for_a_sign_that_a_small_lock_was_sent() {
+    let (mut host, coins) = Host::holding(1).await;
+    let lock = host.lock_spending(&coins, 2 * COIN, 0);
+    host.store_change(&lock);
+    let change = host.account().utxos.get_mut(&change_of(&lock)).unwrap();
+    change.is_instantlocked = false;
+    host.account().utxos.remove(&coins[0]);
+    let small = small_row(&lock, AssetLockStatus::Built);
+    host.locks = vec![small.clone()];
+
+    let loaded = host.load().await;
+
+    let wm = loaded.manager.wallet_manager.read().await;
+    let unsent = &wm.info(&loaded.wallet_id).unsent_locks;
+    assert!(
+        unsent.contains_key(&small.out_point),
+        "the catch-up decides"
+    );
+}
+
 #[tokio::test]
 async fn should_leave_the_coins_of_a_small_lock_that_lost_an_input_free() {
     let (mut host, coins) = Host::holding(2).await;

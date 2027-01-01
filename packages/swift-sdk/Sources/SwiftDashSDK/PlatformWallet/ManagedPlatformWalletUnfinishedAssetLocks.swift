@@ -82,10 +82,11 @@ public enum AssetLockStuckReason: Sendable, Equatable, CaseIterable {
     case notCredited
     /// The attempt failed otherwise.
     case other
-    /// The lock holds less than a new identity needs now, so Rust did not
-    /// send it, and the coins it was to spend are spendable again. A new
-    /// registration can use them. A resume is refused until the wallet is
-    /// loaded again.
+    /// The lock holds less than a new identity needs now, so Rust does not
+    /// send it, and keeps its coins for it. The user can give it up for a new
+    /// registration, which can spend them then
+    /// (`ManagedPlatformWallet.acknowledgeUnfinishedAssetLock`). Only a resume
+    /// the user asks for, with keys the lock covers, sends it.
     case belowMinimum
 }
 
@@ -271,6 +272,12 @@ extension ManagedPlatformWallet {
     /// warning that names it. The lock stays listed, with `acknowledged` set,
     /// and can still be resumed. It holds for this lock only, until the wallet
     /// is loaded again; nothing is stored or sent.
+    ///
+    /// A registration lock Rust does not send because it is too small
+    /// (`AssetLockStuckReason.belowMinimum`) is given up instead: it leaves the
+    /// list, which is stored before this returns, and the new registration can
+    /// spend its coins. When the store refuses that, this throws its error and
+    /// the lock stays as it was.
     ///
     /// Throws, with nothing recorded. The first two need opposite answers from
     /// the app:

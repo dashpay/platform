@@ -171,7 +171,7 @@ struct UnfinishedAssetLockRow: View {
             return "The last attempt to finish it failed. The app keeps trying."
         case .belowMinimum:
             return "It holds less than a new identity needs now, so the app does not send it. "
-                + "You can spend its coins again: register a new identity instead."
+                + "To use its coins again, register a new identity and choose Pay anyway."
         }
     }
 

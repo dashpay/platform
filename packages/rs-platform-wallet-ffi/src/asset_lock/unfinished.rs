@@ -252,6 +252,12 @@ pub unsafe extern "C" fn platform_wallet_refresh_unfinished_asset_locks(
 /// Holds for this lock only, until the wallet is loaded again; nothing is
 /// stored or sent.
 ///
+/// A registration lock the wallet does not send because it is too small
+/// (`AssetLockStuckReasonFFI::BelowMinimum`) is given up instead: it is not
+/// tracked any more, which is stored before this returns, and the new
+/// registration can spend its coins. When the store refuses that, its error is
+/// returned and the lock is tracked as before.
+///
 /// Errors, with nothing recorded. The first two need opposite answers from
 /// the host:
 /// - `ErrorAssetLockNotTracked` (23): pass over this lock and go on. The

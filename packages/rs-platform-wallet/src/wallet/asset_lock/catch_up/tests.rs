@@ -6,7 +6,7 @@ use crate::test_support::{cold_mock_sdk_on_network_at, RecordingPersister, Walle
 use crate::wallet::asset_lock::sync::locate::{HeaderLookup, Located, MinedHeightLocator};
 use crate::wallet::asset_lock::tracked::AssetLockStatus;
 use crate::wallet::asset_lock::unsent_locks::{
-    hold_coins_of, new_identity_minimum_duffs, small_unsent_locks,
+    keep_coins_of, new_identity_minimum_duffs, small_unsent_locks,
 };
 use async_trait::async_trait;
 use dashcore::{BlockHash, Transaction, Txid};
@@ -99,43 +99,17 @@ impl TransactionBroadcaster for CoreNetwork {
     }
 }
 
-/// What the chain says about any Core transaction, and how far the wallet's scan of it is.
-#[derive(Clone)]
-struct Chain {
-    located: Located,
-    finished_scan_tip: Option<u32>,
-}
-
-impl Chain {
-    /// Scanned, and the nodes answer `located`.
-    fn saying(located: Located) -> Self {
-        Self {
-            located,
-            finished_scan_tip: Some(0),
-        }
-    }
-
-    /// Without the transaction, as far as the nodes know, and scanned up to `finished_scan_tip`.
-    fn scanned_to(finished_scan_tip: Option<u32>) -> Self {
-        Self {
-            located: Located::NotFound,
-            finished_scan_tip,
-        }
-    }
-}
+/// The nodes of the network, which answer this about any Core transaction.
+struct Nodes(Located);
 
 #[async_trait]
-impl MinedHeightLocator for Chain {
+impl MinedHeightLocator for Nodes {
     async fn locate(&self, _txid: &Txid) -> Located {
-        self.located.clone()
+        self.0.clone()
     }
 
     async fn header_hash_at(&self, _height: u32) -> HeaderLookup {
         HeaderLookup::NoSource
-    }
-
-    async fn finished_scan_tip(&self) -> Option<u32> {
-        self.finished_scan_tip
     }
 }
 
@@ -190,10 +164,11 @@ impl Restarted {
         }
     }
 
-    /// On a network at protocol version `network`, with `chain`.
-    async fn wallet_on_network_at(network: u32, chain: Chain) -> Self {
+    /// On a network at protocol version `network` whose nodes answer `located`.
+    async fn wallet_on_network_at(network: u32, located: Located) -> Self {
         let mut wallet = Self::wallet_on(cold_mock_sdk_on_network_at(network)).await;
-        wallet.manager = wallet.manager.with_mined_height_locator(Arc::new(chain));
+        let nodes = Arc::new(Nodes(located));
+        wallet.manager = wallet.manager.with_mined_height_locator(nodes);
         wallet
     }
 
@@ -221,7 +196,7 @@ impl Restarted {
         info.tracked_asset_locks.insert(out_point, lock);
         let small = small_unsent_locks(&info.core_wallet, &info.tracked_asset_locks);
         let small = small.iter().map(|lock| &info.tracked_asset_locks[lock]);
-        info.unsent_locks = hold_coins_of(&mut info.core_wallet, small);
+        info.unsent_locks = keep_coins_of(&mut info.core_wallet, small);
         drop(wallets);
         self.manager.catch_up_on(BTreeSet::from([out_point]));
         out_point
@@ -634,7 +609,7 @@ async fn should_withhold_only_a_registration_lock_that_is_too_small_and_was_neve
         (16, too_small, Broadcast, Located::NotFound, false),
     ] {
         let case = format!("{amount} duffs at {status:?} on {network}, {located:?}");
-        let wallet = Restarted::wallet_on_network_at(network, Chain::saying(located)).await;
+        let wallet = Restarted::wallet_on_network_at(network, located).await;
         let out_point = wallet.interrupted_paying(amount, status).await;
 
         wallet.pass_at(START).await;
@@ -652,24 +627,15 @@ async fn should_withhold_only_a_registration_lock_that_is_too_small_and_was_neve
     }
 }
 
-/// Until it is known that the lock was never sent, its coins stay kept for it.
 #[tokio::test]
-async fn should_try_a_small_lock_again_until_it_is_known_that_it_was_never_sent() {
+async fn should_ask_again_about_a_small_lock_when_the_network_gives_no_answer() {
     use AssetLockStuckReason::{Other, SendUnconfirmed};
     let (offline, _port) = cold_sdk_refusing_connections();
-    let unanswered = Chain::saying(Located::Unavailable("no node answers".to_string()));
+    let unanswered = Located::Unavailable("no node answers".to_string());
     for (wallet, reason) in [
         (Restarted::wallet_on(offline).await, Other),
         (
             Restarted::wallet_on_network_at(16, unanswered).await,
-            SendUnconfirmed,
-        ),
-        (
-            Restarted::wallet_on_network_at(16, Chain::scanned_to(None)).await,
-            SendUnconfirmed,
-        ),
-        (
-            Restarted::wallet_on_network_at(16, Chain::scanned_to(Some(u32::MAX))).await,
             SendUnconfirmed,
         ),
     ] {
@@ -686,65 +652,71 @@ async fn should_try_a_small_lock_again_until_it_is_known_that_it_was_never_sent(
     }
 }
 
+/// A resume checks the amount against the keys it is given, which can need less.
 #[tokio::test(start_paused = true)]
-async fn should_give_back_the_coins_of_a_lock_it_withholds_and_send_it_no_more() {
-    let wallet = Restarted::wallet_on_network_at(16, Chain::saying(Located::NotFound)).await;
-    let coins = wallet.coins().await;
-    let total: u64 = coins.values().map(Utxo::value).sum();
+async fn should_keep_the_coins_of_a_lock_it_withholds_for_a_resume_of_the_user() {
+    let wallet = Restarted::wallet_on_network_at(16, Located::NotFound).await;
     let out_point = wallet.interrupted_paying(minimum_at(16) - 1, Built).await;
-    assert!(wallet.keeps_its_coins_back().await);
 
     wallet.pass_at(START).await;
 
-    assert_eq!(wallet.coins().await, coins);
-    assert_eq!(wallet.manager.core.balance().confirmed(), total);
+    assert!(wallet.network.sent().is_empty());
+    assert!(wallet.keeps_its_coins_back().await);
     let stored = wallet.persister.stored_changesets();
-    assert!(
-        stored.is_empty(),
-        "there is nothing to take back: {stored:?}"
+    assert!(stored.is_empty(), "nothing to take back: {stored:?}");
+    let another = wallet.manager.build_asset_lock_transaction(
+        minimum_at(16),
+        0,
+        IdentityRegistration,
+        1,
+        &wallet.signer,
     );
-    wallet
-        .manager
-        .build_asset_lock_transaction(minimum_at(16), 0, IdentityRegistration, 1, &wallet.signer)
-        .await
-        .expect("a new registration can spend them");
+    assert!(another.await.is_err(), "no other payment gets them");
 
-    // It would compete with the payment that has the coins now.
     let resumed = wallet
         .manager
-        .resume_asset_lock(&out_point, Some(Duration::ZERO))
-        .await;
-    let refusal = resumed.unwrap_err();
-    assert_matches!(
-        refusal.dispatched_source(),
-        PlatformWalletError::InvalidParameter(_)
-    );
-    assert!(wallet.network.sent().is_empty());
-    assert_eq!(wallet.status(out_point).await, Built);
+        .resume_asset_lock(&out_point, Some(Duration::ZERO));
+    assert!(resumed.await.is_err(), "no proof comes here");
+    assert_eq!(wallet.network.sent(), [out_point.txid]);
+    assert_eq!(wallet.status(out_point).await, Broadcast);
 }
 
+/// The user agreed to pay beside a lock that could still be sent, not to give it up.
 #[tokio::test(start_paused = true)]
-async fn should_keep_the_coins_of_a_small_lock_while_a_resume_may_send_it() {
-    let wallet = Restarted::wallet_on_network_at(16, Chain::saying(Located::NotFound)).await;
+async fn should_ask_the_user_again_about_a_lock_it_withholds() {
+    let wallet = Restarted::wallet_on_network_at(16, Located::NotFound).await;
     let out_point = wallet.interrupted_paying(minimum_at(16) - 1, Built).await;
-    let resume = wallet.manager.claim_resume_dispatch(out_point);
+    let acknowledged = &wallet.manager.operations.acknowledged_locks;
+    acknowledged.lock().unwrap().insert(out_point);
 
     wallet.pass_at(START).await;
+
+    assert!(acknowledged.lock().unwrap().is_empty());
+}
+
+/// The winner took one input of the lock: nothing keeps the others any more.
+#[tokio::test(start_paused = true)]
+async fn should_free_the_coins_of_a_small_lock_whose_transaction_was_superseded() {
+    let wallet = Restarted::wallet_on_network_at(15, Located::NotFound).await;
+    let out_point = wallet.interrupted_paying(minimum_at(16) - 1, Built).await;
+    wallet.network.answers(Answer::Silence);
     assert!(wallet.keeps_its_coins_back().await);
-    assert_eq!(wallet.reason(out_point).await, None, "nothing was decided");
-    assert_eq!(wallet.open(), [out_point], "it is asked about again");
 
-    drop(resume);
-    wallet.pass_at(START).await;
+    tokio::join!(wallet.pass_at(START), async {
+        seconds(20).await;
+        let sends = wallet.manager.core.generation().sends_in_flight();
+        sends.note_swept(&[out_point.txid], Txid::from_byte_array([0xee; 32]));
+    });
+
+    let row = wallet.manager.tracked_resume_metadata(&out_point).await;
+    assert!(row.is_none());
     assert!(!wallet.keeps_its_coins_back().await);
-    let reason = Some(AssetLockStuckReason::BelowMinimum);
-    assert_eq!(wallet.reason(out_point).await, reason);
 }
 
 /// The nodes need not know it yet.
 #[tokio::test(start_paused = true)]
 async fn should_send_a_small_lock_the_wallet_has_seen_on_the_network() {
-    let wallet = Restarted::wallet_on_network_at(16, Chain::saying(Located::NotFound)).await;
+    let wallet = Restarted::wallet_on_network_at(16, Located::NotFound).await;
     let out_point = wallet.interrupted_paying(minimum_at(16) - 1, Built).await;
     let transaction = {
         let wallets = wallet.wallets.read().await;
@@ -764,7 +736,7 @@ async fn should_send_a_small_lock_the_wallet_has_seen_on_the_network() {
 #[tokio::test]
 async fn should_not_send_an_unsent_registration_lock_to_a_network_newer_than_this_build() {
     let newer = PlatformVersion::latest().protocol_version + 1;
-    let wallet = Restarted::wallet_on_network_at(newer, Chain::saying(Located::NotFound)).await;
+    let wallet = Restarted::wallet_on_network_at(newer, Located::NotFound).await;
     let out_point = wallet.interrupted(Built, 1).await;
 
     wallet.pass_at(START).await;

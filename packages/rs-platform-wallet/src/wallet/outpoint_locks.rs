@@ -169,7 +169,7 @@ impl PlatformWalletInfo {
             .copied()
             .collect();
         for outpoint in arrived {
-            if self.core_wallet.lock_outpoint(outpoint) {
+            if self.set_coin_lock(outpoint, true) {
                 result.locked_outpoints.push(outpoint);
             }
         }
@@ -186,7 +186,7 @@ impl PlatformWalletInfo {
     fn lock_and_publish(&mut self, outpoints: impl IntoIterator<Item = OutPoint>) -> Vec<OutPoint> {
         let added: Vec<OutPoint> = outpoints
             .into_iter()
-            .filter(|outpoint| self.core_wallet.lock_outpoint(*outpoint))
+            .filter(|outpoint| self.set_coin_lock(*outpoint, true))
             .collect();
         if !added.is_empty() {
             self.publish_core_balance();
@@ -207,15 +207,15 @@ impl PlatformWalletInfo {
 
 impl PlatformWallet {
     /// The outpoints this wallet keeps out of coin selection, in outpoint order: the collateral of
-    /// the masternode registrations the wallet has processed (see the module docs for when), every
-    /// outpoint locked with [`Self::lock_outpoint`], and, until the network was asked about it, the
-    /// coins of a registration lock that may be too small to send.
+    /// the masternode registrations the wallet has processed (see the module docs for when), and
+    /// every outpoint locked with [`Self::lock_outpoint`].
     pub async fn locked_outpoints(&self) -> WalletResult<Vec<OutPoint>> {
         let info = self.ledger().read().await?;
         Ok(info
             .core_wallet
             .locked_outpoints()
             .iter()
+            .filter(|outpoint| !info.is_only_kept(outpoint))
             .copied()
             .collect())
     }
@@ -249,6 +249,10 @@ impl PlatformWallet {
     /// as Dash Core does at start, and so does processing the registration again (a rescan). Any
     /// other outpoint stays unlocked. Returns `true` when the outpoint was locked.
     ///
+    /// A coin the wallet keeps for a registration lock it has not sent yet stays out of coin
+    /// selection, whatever is locked or unlocked here, until that lock is sent or given up
+    /// ([`acknowledge_unfinished_lock`](crate::IdentityWallet::acknowledge_unfinished_lock)).
+    ///
     /// Persisted before this returns, like [`Self::lock_outpoint`].
     ///
     /// # Errors
@@ -261,11 +265,7 @@ impl PlatformWallet {
 
     async fn set_outpoint_lock(&self, outpoint: OutPoint, locked: bool) -> WalletResult<bool> {
         let mut info = self.ledger().write().await?;
-        let changed = if locked {
-            info.core_wallet.lock_outpoint(outpoint)
-        } else {
-            info.core_wallet.unlock_outpoint(&outpoint)
-        };
+        let changed = info.set_coin_lock(outpoint, locked);
         if changed {
             info.publish_core_balance();
         }

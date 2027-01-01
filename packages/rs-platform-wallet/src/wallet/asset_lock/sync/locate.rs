@@ -26,10 +26,6 @@ pub enum HeaderLookup {
 pub(crate) trait BlockHeaderSource: Send + Sync {
     /// What the store holds at `height`.
     async fn header_hash_at(&self, height: u32) -> HeaderLookup;
-
-    /// The height the scan of the chain for the wallets' transactions reached, once it is
-    /// finished. `None` while it runs.
-    async fn finished_scan_tip(&self) -> Option<u32>;
 }
 
 /// Where a lookup placed a transaction.
@@ -63,9 +59,6 @@ pub(crate) trait MinedHeightLocator: Send + Sync {
     /// What the SPV header store this locator verifies against holds at
     /// `height`.
     async fn header_hash_at(&self, height: u32) -> HeaderLookup;
-
-    /// See [`BlockHeaderSource::finished_scan_tip`].
-    async fn finished_scan_tip(&self) -> Option<u32>;
 }
 
 /// Locator for managers built without a DAPI + SPV pair. Answers
@@ -80,10 +73,6 @@ impl MinedHeightLocator for NoMinedHeightLocator {
 
     async fn header_hash_at(&self, _height: u32) -> HeaderLookup {
         HeaderLookup::NoSource
-    }
-
-    async fn finished_scan_tip(&self) -> Option<u32> {
-        None
     }
 }
 
@@ -231,10 +220,6 @@ impl MinedHeightLocator for DapiSpvLocator {
 
     async fn header_hash_at(&self, height: u32) -> HeaderLookup {
         self.headers.header_hash_at(height).await
-    }
-
-    async fn finished_scan_tip(&self) -> Option<u32> {
-        self.headers.finished_scan_tip().await
     }
 }
 

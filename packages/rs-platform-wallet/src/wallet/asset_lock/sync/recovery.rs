@@ -29,7 +29,6 @@ use super::super::input_cap_violation;
 use super::super::manager::AssetLockManager;
 use super::super::orchestration::{CatchUpSend, UNCONFIRMED_BROADCAST_PROOF_TIMEOUT};
 use super::super::tracked::{AssetLockStatus, TrackedAssetLock};
-use super::super::unsent_locks::{give_back_coins_of, was_sent, UnsentLock};
 use super::tracking::{ResumeAuthorization, ResumeDispatchClaim, TrackedResumeMetadata};
 
 enum ResumeStep<'a> {
@@ -43,8 +42,6 @@ struct PendingDispatch<'a> {
     claim: ResumeDispatchClaim<'a>,
     built: bool,
     conflict: bool,
-    /// The lock's coins are the wallet's to spend again.
-    given_back: bool,
     proof: Option<AssetLockProof>,
     shield_amount_and_minimum: Option<(u64, Option<u64>)>,
     /// From the read of the row on: a load or an earlier send already recorded the transaction.
@@ -680,8 +677,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// [`Self::resume_asset_lock`] does, except that
     ///
     /// - it does not send a lock whose payment Platform may refuse at the protocol version the
-    ///   network runs ([`Self::catch_up_send`]), and gives back the coins of one that is too small
-    ///   for its registration ([`Self::give_back_coins_of_unsent`]);
+    ///   network runs, or that is too small for its registration there ([`Self::catch_up_send`]);
     /// - without a connection to send over it sends nothing, and defers no retry of its own: the
     ///   loop that calls it comes back;
     /// - it does not send twice in one run of a transport that keeps announcing what it was given
@@ -726,15 +722,13 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     return CatchUpAttempt::NotCredited;
                 }
                 Ok(CatchUpSend::BelowMinimum(refusal)) => {
-                    if !self.give_back_coins_of_unsent(out_point).await {
-                        return CatchUpAttempt::InOtherHands;
-                    }
                     tracing::warn!(
                         %out_point,
                         %refusal,
-                        "catch-up: this asset lock is too small for its registration and was never \
-                         sent; its coins are spendable again"
+                        "catch-up: this asset lock is too small for its registration; leaving it \
+                         for the user to resume or to give up"
                     );
+                    self.ask_again_to_pay_beside(out_point);
                     return CatchUpAttempt::BelowMinimum;
                 }
                 Err(error) => return CatchUpAttempt::Failed(error),
@@ -768,30 +762,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         }
     }
 
-    /// Give back the coins held for the lock at `out_point`, which the catch-up does not send. Its
-    /// row stays, so that the user sees why. Returns whether the coins are spendable: not while a
-    /// resume of the user may send the lock, nor once the wallet has seen its transaction.
-    async fn give_back_coins_of_unsent(&self, out_point: &OutPoint) -> bool {
-        let Ok(mut info) = self.core.write_info().await else {
-            return false;
-        };
-        let unsent = info
-            .tracked_asset_locks
-            .get(out_point)
-            .is_some_and(|lock| lock.status == AssetLockStatus::Built)
-            && !was_sent(
-                &info.core_wallet,
-                &info.tracked_asset_locks,
-                &out_point.txid,
-            );
-        // A resume claims the lock under the same guard, so it sees what is decided here.
-        if !unsent || self.resume_cleanup_excluded(out_point) {
-            return false;
-        }
-        give_back_coins_of(&mut info, out_point);
-        true
-    }
-
     /// Whether the tracked lock at `out_point` still [needs a proof](needs_a_proof). `false` for
     /// one the wallet does not track.
     pub(in crate::wallet::asset_lock) async fn lock_needs_a_proof(
@@ -813,13 +783,12 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     async fn remove_superseded_locks(&self, txid: &Txid) {
         let mut removal = AssetLockChangeSet::default();
         if let Ok(mut info) = self.core.write_info().await {
-            info.tracked_asset_locks.retain(|out_point, lock| {
-                let lost = out_point.txid == *txid && needs_a_proof(lock);
-                if lost {
-                    removal.removed.insert(*out_point);
-                }
-                !lost
-            });
+            let locks = info.tracked_asset_locks.values();
+            let lost = locks.filter(|lock| lock.out_point.txid == *txid && needs_a_proof(lock));
+            removal.removed = lost.map(|lock| lock.out_point).collect();
+            for out_point in &removal.removed {
+                info.untrack_lock(out_point);
+            }
         }
         self.queue_asset_lock_changeset(removal);
     }
@@ -846,17 +815,10 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             mut claim,
             built,
             conflict,
-            given_back,
             shield_amount_and_minimum,
             watched,
             ..
         } = pending;
-        if given_back {
-            return Err(PlatformWalletError::InvalidParameter(format!(
-                "asset lock {out_point} holds less than a new identity needs and was not sent: its \
-                 coins are spendable again, so it is not sent now either; register with a new lock"
-            )));
-        }
         if let Some(error) = input_cap_violation(&transaction, self.core.sdk.version(), true) {
             return Err(error);
         }
@@ -1028,8 +990,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                         claim: self.claim_resume_dispatch(*out_point),
                         built: lock.status == AssetLockStatus::Built,
                         conflict: conflict.is_some(),
-                        given_back: info.unsent_locks.get(out_point)
-                            == Some(&UnsentLock::GivenBack),
                         proof: lock.proof.clone(),
                         watched: info.generation.sends_in_flight().watch(&lock.transaction),
                         shield_amount_and_minimum: (lock.funding_type

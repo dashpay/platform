@@ -320,7 +320,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                      committed to dispatch"
                 ),
                 Some(entry) if entry.status == AssetLockStatus::Built => {
-                    info.tracked_asset_locks.remove(out_point);
+                    info.untrack_lock(out_point);
                     cs.removed.insert(*out_point);
                 }
                 Some(entry) => tracing::warn!(

@@ -185,6 +185,10 @@ impl IdentityWallet {
     /// outpoint is another one. The lock stays in [`Self::unfinished_locks`] and can still be
     /// resumed.
     ///
+    /// A registration lock the wallet does not send because it is too small
+    /// ([`AssetLockStuckReason::BelowMinimum`]) is given up instead: it is not tracked any more,
+    /// which is stored before this returns, and the new registration can spend its coins.
+    ///
     /// # Errors
     ///
     /// Nothing is recorded, and there is nothing to agree to:
@@ -196,8 +200,9 @@ impl IdentityWallet {
     ///   payment it was built for may have gone through, so look before paying again.
     /// - [`PlatformWalletError::InvalidParameter`] for a lock that funds no registration or top-up
     ///   of an identity.
+    /// - The store's error when giving up a lock could not be stored. It is tracked as before.
     pub async fn acknowledge_unfinished_lock(&self, out_point: &OutPoint) -> WalletResult<()> {
-        let info = self.core.ledger().read().await?;
+        let mut info = self.core.ledger().write().await?;
         let lock = info
             .tracked_asset_locks
             .get(out_point)
@@ -221,6 +226,9 @@ impl IdentityWallet {
         })?;
         if !self.refused_beside().contains(out_point) {
             return Err(PlatformWalletError::UnfinishedAssetLockNotNamed(*out_point));
+        }
+        if self.asset_locks.is_left_unsent(&info, lock) {
+            return self.asset_locks.give_up_unsent_lock(&mut info, out_point);
         }
         acknowledged.insert(*out_point);
         Ok(())
