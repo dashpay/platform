@@ -831,9 +831,12 @@ pub unsafe extern "C" fn platform_wallet_manager_sync_fault_detected(
 /// that never comes would keep it waiting for good. Call this after the host stopped admitting
 /// calls and before it waits for the running ones. It cannot be undone for this manager.
 ///
-/// A call this ends fails with `ErrorWalletOperation` and names its asset lock as held. Nothing
-/// is written and the lock stays tracked, so it is resumed with the next manager. Waits that have
-/// a deadline run to it.
+/// A call this ends fails and names its asset lock as held: `payment_delivery` is `LockHeld`,
+/// `held_asset_lock` is the lock, and the call is not retryable. Read those, not the code: the
+/// funding exports fold the error into `ErrorWalletOperation`, and the exports that pass the
+/// wallet error's own code (the wallet drain) report `ErrorUnknown`, as both do for a finality
+/// timeout. Nothing is written and the lock stays tracked, so it is resumed with the next manager.
+/// Waits that have a deadline run to it.
 ///
 /// Takes the handle shared, as a read does, so it does not wait for running calls.
 #[no_mangle]
