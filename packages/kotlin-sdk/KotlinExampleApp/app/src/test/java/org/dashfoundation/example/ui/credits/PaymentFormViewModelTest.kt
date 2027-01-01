@@ -7,9 +7,13 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
+import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.errors.PaymentDelivery
+import org.dashfoundation.dashsdk.ffi.DashSDKException
+import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet.AssetLockBuiltOutPoint
 import org.dashfoundation.example.testing.broadcastUnconfirmed
 import org.dashfoundation.example.testing.nativeWalletError
+import org.dashfoundation.example.util.PaymentFailure
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -113,4 +117,41 @@ class PaymentFormViewModelTest {
         check.complete("the fee changed")
         assertTrue("the check refused: nothing was sent", PaymentFormViewModel(saved).permitsPayment)
     }
+
+    @Test
+    fun `should run only the resume of the lock a failed payment holds`() {
+        val held = lock(1)
+        form.submit { throw lockHeld(held) }
+        assertEquals(held, form.failure!!.heldLock)
+        form.submit { error("paid again") }
+        form.submit(resuming = lock(2)) { error("resumed another lock") }
+        assertEquals("nothing ran", held, form.failure!!.heldLock)
+        form.submit(resuming = held) { }
+        assertTrue(form.isDone)
+        assertNull(form.failure)
+    }
+
+    @Test
+    fun `should keep holding the lock after a resume that was not sent`() {
+        val held = lock(1)
+        form.submit { throw lockHeld(held) }
+        form.submit(resuming = held) { throw nativeWalletError(6, "refused", PaymentDelivery.NOT_SENT) }
+        assertEquals("the lock is still there", held, form.failure!!.heldLock)
+        assertFalse(form.permitsPayment)
+        form.submit(resuming = held) { error("the wallet does not list it") }
+        assertEquals(held, form.failure!!.heldLock)
+        assertFalse(PaymentFormViewModel(saved).permitsPayment)
+    }
+
+    private fun lock(fill: Int) = PaymentFailure.outPoint(ByteArray(32) { fill.toByte() }, 0)
+
+    private fun lockHeld(outPoint: AssetLockBuiltOutPoint): DashSdkError = DashSdkError.fromNative(
+        DashSDKException(
+            code = DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 6,
+            message = "the lock is held",
+            consensusError = null,
+            paymentDelivery = PaymentDelivery.LOCK_HELD,
+            heldAssetLock = outPoint,
+        ),
+    )
 }

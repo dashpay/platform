@@ -47,6 +47,7 @@ import org.dashfoundation.example.navigation.IdentityDetail
 import org.dashfoundation.example.navigation.LoadIdentity
 import org.dashfoundation.example.navigation.SearchWalletsForIdentities
 import org.dashfoundation.example.navigation.StateTransitions
+import org.dashfoundation.example.navigation.TopUpExternalIdentity
 import org.dashfoundation.example.navigation.TrackedMasternodes
 import org.dashfoundation.example.ui.components.BackArrowUnlessTab
 import org.dashfoundation.example.ui.components.EntityRow
@@ -160,6 +161,14 @@ fun IdentitiesHomeScreen(navController: NavHostController) {
                             onClick = {
                                 menuExpanded = false
                                 navController.navigate(SearchWalletsForIdentities)
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Top Up Another Identity") },
+                            modifier = Modifier.testTag("identities.topUpExternal"),
+                            onClick = {
+                                menuExpanded = false
+                                navController.navigate(TopUpExternalIdentity)
                             },
                         )
                         DropdownMenuItem(

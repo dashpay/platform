@@ -13,6 +13,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.dashfoundation.dashsdk.errors.DashSdkError
+import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet.AssetLockBuiltOutPoint
 import org.dashfoundation.example.ui.wallet.feeAboveLimitText
 import org.dashfoundation.example.util.PaymentFailure
 import org.dashfoundation.example.util.PaymentRecovery
@@ -59,9 +60,17 @@ class PaymentFormViewModel(private val saved: SavedStateHandle) : ViewModel() {
      * Run [pay] unless a payment runs, is held or went through. [check] comes
      * first and sends nothing: its text, when it gives one, is shown and
      * nothing is paid.
+     *
+     * [resuming] names the asset lock [pay] finishes: only that runs while a
+     * failed payment holds the lock, and a resume that was not sent leaves the
+     * hold as it was, since the lock is still there.
      */
-    fun submit(check: suspend () -> String? = { null }, pay: suspend () -> Unit) {
-        if (!permitsPayment) return
+    fun submit(
+        resuming: AssetLockBuiltOutPoint? = null,
+        check: suspend () -> String? = { null },
+        pay: suspend () -> Unit,
+    ) {
+        if (isSubmitting || isDone || failure?.permitsRestart(resuming) == false) return
         isSubmitting = true
         // Before the first suspension: Android may save the state while [check]
         // runs, and that snapshot must already know of a payment sent after it.
@@ -82,7 +91,8 @@ class PaymentFormViewModel(private val saved: SavedStateHandle) : ViewModel() {
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    failure = PaymentFailure.keptAfter(failure, e)
+                    val next = PaymentFailure.keptAfter(failure, e)
+                    if (resuming == null || next?.holdsSlot == true) failure = next
                     error = (e as? DashSdkError.PlatformWallet.AddressFeeAboveLimit)?.let(::feeAboveLimitText)
                         ?: PaymentFailure.ofPayment(e)?.message
                         ?: e.message
