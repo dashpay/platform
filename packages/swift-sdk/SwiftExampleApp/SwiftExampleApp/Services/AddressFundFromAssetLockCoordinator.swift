@@ -160,7 +160,7 @@ final class AddressFundFromAssetLockCoordinator: ObservableObject {
         let body: () async throws -> UInt64? = { [weak self] in
             let newBalance = try await body()
             if case .recordedPayees(let lock) = destination {
-                await self?.dropAttempt(thatBuilt: lock, walletId: walletId)
+                self?.dropAttempt(thatBuilt: lock, walletId: walletId)
             }
             return newBalance
         }
