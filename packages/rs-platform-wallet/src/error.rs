@@ -1184,7 +1184,8 @@ pub enum PlatformWalletError {
     /// deadline ([`PlatformWalletManager::end_asset_lock_waits_without_deadline`](crate::PlatformWalletManager::end_asset_lock_waits_without_deadline)).
     /// The wait wrote nothing and released nothing: the lock is as it was, and the payment goes on
     /// by resuming it with a manager built after this one. Not a
-    /// [`Self::FinalityTimeout`], so nothing that waits again after one does so here.
+    /// [`Self::FinalityTimeout`], so nothing that waits again after one does so here. A call that
+    /// had submitted to Platform before it waited wraps this as maybe sent, and names no lock.
     #[error(
         "The wait for asset lock {0}'s ChainLock ended because the wallet manager is closing; \
          the lock is unchanged: resume it after the next start"

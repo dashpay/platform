@@ -1161,23 +1161,26 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// never reported as failed. A lock whose ChainLock never comes would keep that call, and a
     /// host waiting for it, for good.
     ///
-    /// - The call ends with [`PlatformWalletError::FinalityWaitCancelled`]: at once when it is
-    ///   parked, and otherwise once the lookups it is in return, which are bounded (about half a
-    ///   minute at most). A wallet read that waits for a writer is not ended either, it takes as
-    ///   long as that writer. The error is classed as the timeout of that wait is: the lock is
-    ///   held, and the payment goes on by resuming it.
+    /// - The wait looks for the proof once more and then ends with
+    ///   [`PlatformWalletError::FinalityWaitCancelled`], whatever lock events arrive meanwhile.
+    ///   That last look is bounded (about half a minute at most, when its lookups stall). A
+    ///   wallet read that waits for a writer is not ended, it takes as long as that writer.
+    /// - A ChainLock that last look finds completes the call.
     /// - Ending the wait writes nothing, releases no reservation and removes no lock. A manager
     ///   built afterwards finishes the lock, by itself or when the host resumes it.
+    /// - How the call that was waiting reports it is the call's own: read its
+    ///   [`payment_delivery`](PlatformWalletError::payment_delivery). The error names the lock as
+    ///   held, as the timeout of that wait does. A call that had already submitted to Platform
+    ///   with an InstantSend proof before it waited reports `MaybeSent` and names no lock.
     /// - A wait that has a deadline is not ended: it runs to it, as before. That is the
     ///   InstantSend window of a funding call (300 s) and every wait of a resume (180 s unless
     ///   the caller chose another). Closing during one of those still takes up to that long.
-    /// - A lock event that arrives at the same moment wins: the call looks once more, and a
-    ///   ChainLock it then finds completes it.
     pub fn end_asset_lock_waits_without_deadline(&self) {
         self.closing.cancel();
     }
 
     /// Whether [`Self::end_asset_lock_waits_without_deadline`] has run for this manager.
+    #[cfg(any(test, feature = "test-utils"))]
     pub fn asset_lock_waits_without_deadline_ended(&self) -> bool {
         self.closing.is_cancelled()
     }

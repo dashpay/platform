@@ -1007,6 +1007,47 @@ async fn should_end_at_once_a_wait_without_a_deadline_that_starts_in_a_closing_m
     );
 }
 
+/// Lock events are for any transaction. Each pass here takes 5 s in a header read that does not
+/// answer, and an event arrives every second, so one is waiting whenever the pass ends.
+#[tokio::test(start_paused = true)]
+async fn should_end_a_wait_without_a_deadline_while_lock_events_keep_arriving() {
+    let locator = ScriptedLocator::new(vec![Located::NotMined]);
+    locator.stall_headers(true);
+    let ctx = ctx(
+        TransactionContext::InBlock(BlockInfo::new(100, hash(7), 0)),
+        Network::Testnet,
+        Some(Arc::clone(&locator) as Arc<dyn MinedHeightLocator>),
+    )
+    .await;
+    set_wallet_chain_lock(&ctx, 150).await;
+    let notify = Arc::clone(&ctx.notify);
+    let events = tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            notify.notify_waiters();
+        }
+    });
+    let manager = Arc::clone(&ctx.manager);
+    let out_point = ctx.out_point;
+    let wait =
+        tokio::spawn(async move { manager.upgrade_to_chain_lock_proof(&out_point, None).await });
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert!(!wait.is_finished());
+
+    ctx.manager.core.closing().cancel();
+
+    let error = tokio::time::timeout(Duration::from_secs(60), wait)
+        .await
+        .expect("lock events for other transactions must not keep a closing wait")
+        .unwrap()
+        .unwrap_err();
+    events.abort();
+    assert_matches!(
+        error,
+        PlatformWalletError::FinalityWaitCancelled(held) if held == ctx.out_point
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn should_keep_a_wait_with_a_deadline_to_its_deadline_when_the_manager_closes() {
     let ctx = ctx(instant_send_context(), Network::Testnet, None).await;

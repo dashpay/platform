@@ -831,14 +831,22 @@ pub unsafe extern "C" fn platform_wallet_manager_sync_fault_detected(
 /// that never comes would keep it waiting for good. Call this after the host stopped admitting
 /// calls and before it waits for the running ones. It cannot be undone for this manager.
 ///
-/// A call this ends fails and names its asset lock as held: `payment_delivery` is `LockHeld`,
-/// `held_asset_lock` is the lock, and the call is not retryable. Read those, not the code: the
-/// funding exports fold the error into `ErrorWalletOperation`, and the exports that pass the
-/// wallet error's own code (the wallet drain) report `ErrorUnknown`, as both do for a finality
-/// timeout. Nothing is written and the lock stays tracked, so it is resumed with the next manager.
+/// Ending a wait writes nothing and releases nothing: the lock stays tracked, and the next
+/// manager finishes it. How the call that was waiting fails is that call's own, so read its
+/// `payment_delivery`, not its code:
+///
+/// - `LockHeld` with the lock in `held_asset_lock`: resume that lock with the next manager.
+/// - `MaybeSent` with no lock named, when the call had already submitted to Platform with an
+///   InstantSend proof before it waited: find the lock in the tracked list before resuming.
+/// - The code is the one the same export gives for a finality timeout: `ErrorWalletOperation`
+///   from the funding exports, which fold their errors, and `ErrorUnknown` from those that pass
+///   the wallet error's own code (the wallet drain).
+///
 /// Waits that have a deadline run to it.
 ///
-/// Takes the handle shared, as a read does, so it does not wait for running calls.
+/// Takes the registry shared, as a read does, so it runs beside the manager's running calls. It
+/// can still wait behind a registry writer that is queued, such as a manager being created or
+/// destroyed.
 #[no_mangle]
 pub unsafe extern "C" fn platform_wallet_manager_end_asset_lock_waits_without_deadline(
     handle: Handle,

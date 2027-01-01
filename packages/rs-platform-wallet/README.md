@@ -248,9 +248,11 @@ The contracts are on the types they bind. These rules span more than one type:
   InstantSend window a funding call waits for the lock's ChainLock for as long
   as that takes. `shutdown` ends that wait first, and
   `end_asset_lock_waits_without_deadline` ends it alone for a host that waits
-  for its running calls before it shuts down. The call fails with
-  `FinalityWaitCancelled`, the lock stays tracked as it was, and a manager
-  built afterwards finishes it. Waits that have a deadline run to it.
+  for its running calls before it shuts down. The wait looks for the proof
+  once more and then fails with `FinalityWaitCancelled`. The lock stays tracked
+  as it was, and a manager built afterwards finishes it. Read the failed call's
+  payment delivery: it is `LockHeld`, or `MaybeSent` when the call had already
+  submitted to Platform. Waits that have a deadline run to it.
 
 Run the tests with `RUST_MIN_STACK=4194304`, as CI does; the default test
 thread stack overflows.
