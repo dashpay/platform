@@ -2065,7 +2065,17 @@ impl TransitionSubmission<'_> {
             }))
         };
 
-        let future = retry(sdk.address_list(), retry_settings, factory);
+        let factory = &factory;
+        // A result verified with a data contract the context provider does not hold is waited
+        // for again once the provider was given the contract.
+        let future = sdk.with_data_contracts_held(
+            settings.map(|settings| settings.request_settings),
+            || async move {
+                retry(sdk.address_list(), retry_settings, factory)
+                    .await
+                    .into_inner()
+            },
+        );
         // run the future with or without timeout, depending on the settings
         let wait_timeout = settings.and_then(|s| s.wait_timeout);
 
@@ -2088,7 +2098,7 @@ impl TransitionSubmission<'_> {
                     }
                 };
                 match timed {
-                    Ok(result) => result.into_inner(),
+                    Ok(result) => result,
                     Err(e) => {
                         warn!(?timeout, "wait: timeout reached");
                         Err(Error::TimeoutReached(
@@ -2104,7 +2114,7 @@ impl TransitionSubmission<'_> {
             }
             None => {
                 trace!("wait: waiting without timeout");
-                future.await.into_inner()
+                future.await
             }
         };
         let wait = match result? {

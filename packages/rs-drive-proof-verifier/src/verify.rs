@@ -9,7 +9,7 @@ use tenderdash_abci::{
     signatures::{Hashable, Signable},
 };
 
-use crate::ContextProvider;
+use crate::{ContextProvider, ContextProviderError};
 use dpp::version::PlatformVersion;
 use drive::config::DEFAULT_QUERY_LIMIT;
 use drive::error::proof::ProofError;
@@ -29,15 +29,20 @@ use drive::verify::grovedb_proof_envelope::require_supported_grovedb_proof_envel
 ///
 /// Either way the results are proved: a proof verifying as no limit proves the whole range, and
 /// one verifying as the default page proves its first page. When both fail, the error is the
-/// default page's, the reading of a node left at the default.
+/// default page's, the reading of a node left at the default, unless the proof verifies as no
+/// limit and only data contracts the client does not hold keep it from being read.
 pub(crate) fn verify_page_drive_proves<T>(
     limit: Option<u16>,
     verify: impl Fn(Option<u16>) -> Result<T, DriveError>,
 ) -> Result<T, DriveError> {
     match limit {
         Some(limit) => verify(Some(limit)),
-        None => verify(Some(DEFAULT_QUERY_LIMIT))
-            .or_else(|default_page_error| verify(None).map_err(|_| default_page_error)),
+        None => verify(Some(DEFAULT_QUERY_LIMIT)).or_else(|default_page_error| {
+            verify(None).map_err(|error| match error {
+                error @ DriveError::Proof(ProofError::DataContractsNotHeld { .. }) => error,
+                _ => default_page_error,
+            })
+        }),
     }
 }
 
@@ -142,7 +147,9 @@ impl<O> MapProvedSumError<O> for Result<O, DriveError> {
 /// * a response that exceeds the client's local decode budget
 ///   (`ProofError::DecodedValueBudgetExceeded`) becomes [`Error::UnusableVerifiedResult`];
 /// * a document with properties the client's contract does not know
-///   (`ProofError::DocumentHoldsUnknownProperties`) becomes [`Error::StaleDataContract`].
+///   (`ProofError::DocumentHoldsUnknownProperties`) becomes [`Error::StaleDataContract`];
+/// * proved state read with data contracts the client does not hold
+///   (`ProofError::DataContractsNotHeld`) becomes [`ContextProviderError::DataContractsNotHeld`].
 ///
 /// A root the signature does not authenticate stays the node's failure.
 pub(crate) trait MapClientRefusalError<O> {
@@ -178,6 +185,13 @@ impl<O> MapClientRefusalError<O> for Result<O, DriveError> {
             })) => {
                 verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
                 Err(Error::StaleDataContract { contract_id })
+            }
+            Err(DriveError::Proof(ProofError::DataContractsNotHeld {
+                root_hash,
+                contract_ids,
+            })) => {
+                verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
+                Err(ContextProviderError::DataContractsNotHeld { contract_ids }.into())
             }
             result => result.map_drive_error(proof, mtd),
         }
@@ -1074,6 +1088,38 @@ mod tests {
         assert!(matches!(
             refused(root).map_client_refusal_error(&proof, &metadata, &provider),
             Err(Error::StaleDataContract { contract_id }) if contract_id == contract
+        ));
+        let mut other_root = root;
+        other_root[0] ^= 1;
+        assert!(matches!(
+            refused(other_root).map_client_refusal_error(&proof, &metadata, &provider),
+            Err(Error::InvalidSignature { .. })
+        ));
+    }
+
+    /// Drive reports the contracts an answer names and the client does not hold with the root
+    /// its proof reconstructs. Under a signature that authenticates that root they are in
+    /// state, and the gap is the client's; under one that does not, the node may have made
+    /// them up, and stays at fault.
+    #[test]
+    fn should_authenticate_the_contracts_an_answer_names_before_blaming_the_client() {
+        let metadata = test_metadata();
+        let provider = ValidKeyContextProvider::new();
+        let (key, _) = test_keypair();
+        let root = [9; 32];
+        let contract = Identifier::new([5; 32]);
+        let proof = signed_proof(&key, &metadata, root);
+        let refused = |root_hash| -> Result<u64, DriveError> {
+            Err(DriveError::Proof(ProofError::DataContractsNotHeld {
+                root_hash,
+                contract_ids: vec![contract],
+            }))
+        };
+        assert!(matches!(
+            refused(root).map_client_refusal_error(&proof, &metadata, &provider),
+            Err(Error::ContextProviderError(
+                ContextProviderError::DataContractsNotHeld { contract_ids }
+            )) if contract_ids == [contract]
         ));
         let mut other_root = root;
         other_root[0] ^= 1;

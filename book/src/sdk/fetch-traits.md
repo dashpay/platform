@@ -146,6 +146,29 @@ The `type Request` associates each fetchable type with its gRPC request message.
 The default method implementations handle everything else -- sending the request,
 parsing the proof, verifying metadata. All you need to provide is the request type.
 
+### Answers Read with a Contract the Client Does Not Hold
+
+Some answers can be verified only with a data contract that the query does not carry: the
+contest reads (`ContestedResource`, `ContenderWithSerializedDocument`, `Voter`,
+`ResourceVoteWithCount`, `Vote`), a document's history, a page of a private document type, and
+the result of a state transition on a contract. The verifier takes it from the context provider.
+
+When the provider holds no such contract, no node is at fault and no other node can help. The
+verifier reports `ContextProviderError::DataContractsNotHeld`, which bans no node. The SDK then
+fetches the contract, gives it to the provider, and sends the request again, so the caller
+needs no preparing step. What the caller can still see:
+
+- `Error::MissingDependency("data contract", id)`: the network proves that it has no such
+  contract.
+- `Error::ContextProviderError(DataContractsNotHeld { contract_ids })`: the provider does not
+  keep the contracts it is given (`ContextProvider::register_data_contract` does nothing by
+  default).
+- the error of the contract's own fetch, when that failed.
+
+A verifier may report the gap only for a contract the request names, or, for one the answer
+names (the votes of an identity), after it verified the answer's signature. Otherwise a node
+could name a contract that does not exist and have a bad answer taken for the client's gap.
+
 ### Documents and an Out-of-Date Contract
 
 Documents depend on a data contract for deserialization, and the query carries the one the

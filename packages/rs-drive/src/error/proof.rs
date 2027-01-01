@@ -135,6 +135,22 @@ pub enum ProofError {
         /// The contract to refetch.
         contract_id: Identifier,
     },
+
+    /// A proof verified to a valid GroveDB root, and what it proves can be read only with data
+    /// contracts the client does not hold. The proof names them, not the request. `root_hash`
+    /// is the root the proof reconstructs: once the signature over the block authenticates it,
+    /// the state names these contracts and every honest node proves the same, so the gap is the
+    /// client's. Until then a node may have made the contracts up.
+    #[error(
+        "the proved state is read with data contracts the client does not hold: {}",
+        .contract_ids.iter().map(|id| format!("{id}")).collect::<Vec<_>>().join(", ")
+    )]
+    DataContractsNotHeld {
+        /// The root the proof reconstructs.
+        root_hash: [u8; 32],
+        /// The contracts to fetch, each once.
+        contract_ids: Vec<Identifier>,
+    },
 }
 #[allow(dead_code)]
 #[deprecated(note = "This function is marked as unused.")]
@@ -160,5 +176,6 @@ fn get_error_code(error: &ProofError) -> u32 {
         ProofError::SumPastResultWidth { .. } => 6016,
         ProofError::DecodedValueBudgetExceeded { .. } => 6017,
         ProofError::DocumentHoldsUnknownProperties { .. } => 6018,
+        ProofError::DataContractsNotHeld { .. } => 6019,
     }
 }

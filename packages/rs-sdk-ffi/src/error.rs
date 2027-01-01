@@ -350,13 +350,17 @@ fn consensus_code_of(error: &dash_sdk::Error) -> Option<u32> {
     }
 }
 
-/// Whether the SDK has no context provider, or one set up so that it cannot serve: the host
-/// has to configure the SDK differently, and no node or retry changes that, whatever words
-/// the message holds.
+/// Whether the SDK has no context provider, or one set up so that it cannot serve, or one that
+/// does not hold a data contract an answer is verified with, which the SDK reports once giving
+/// it the contract did not help: the host has to configure the SDK differently, and no node or
+/// retry changes that, whatever words the message holds.
 fn is_context_provider_misconfigured(error: &dash_sdk::Error) -> bool {
     matches!(
         error,
-        dash_sdk::Error::ContextProviderError(dash_sdk::error::ContextProviderError::Config(_))
+        dash_sdk::Error::ContextProviderError(
+            dash_sdk::error::ContextProviderError::Config(_)
+                | dash_sdk::error::ContextProviderError::DataContractsNotHeld { .. }
+        )
     )
 }
 
@@ -1089,6 +1093,22 @@ mod tests {
         };
         assert_eq!(classify(outdated()), DashSDKErrorCode::InvalidState);
         let error = DashSDKError::from(FFIError::sdk_call_failed("Failed to fetch", outdated()));
+        assert_eq!(error.code, DashSDKErrorCode::InvalidState);
+    }
+
+    /// A contract the SDK could not give its context provider is for the host to set right,
+    /// not a failure of the network, although the message may hold any word inside an id.
+    #[test]
+    fn should_map_a_contract_the_context_provider_does_not_hold_to_invalid_state() {
+        let not_held = || {
+            dash_sdk::Error::ContextProviderError(
+                dash_sdk::error::ContextProviderError::DataContractsNotHeld {
+                    contract_ids: vec![dash_sdk::platform::Identifier::new([5; 32])],
+                },
+            )
+        };
+        assert_eq!(classify(not_held()), DashSDKErrorCode::InvalidState);
+        let error = DashSDKError::from(FFIError::sdk_call_failed("Failed to fetch", not_held()));
         assert_eq!(error.code, DashSDKErrorCode::InvalidState);
     }
 

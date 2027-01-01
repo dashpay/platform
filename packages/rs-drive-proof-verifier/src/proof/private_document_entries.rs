@@ -1,5 +1,6 @@
 //! Proof verification of a page of the entries of a private document type's store.
 
+use super::requested_contract;
 use crate::error::MapGroveDbError;
 use crate::types::contract_moderation::identifier_from_request;
 use crate::types::private_document_entries::PrivateDocumentEntries;
@@ -85,13 +86,7 @@ impl FromProof<GetPrivateDocumentEntriesRequest> for PrivateDocumentEntries {
         // store's chunk power, which settles the page, from the store element the proof binds.
         // A contract the client's context does not hold with this private type is the
         // client's to refresh, not a fault of the node answering.
-        let data_contract = provider
-            .get_data_contract(&contract_id, platform_version)?
-            .ok_or_else(|| {
-                Error::ContextProviderError(ContextProviderError::DataContractFailure(format!(
-                    "the context holds no data contract {contract_id}"
-                )))
-            })?;
+        let data_contract = requested_contract(provider, &contract_id, platform_version)?;
         let document_type = data_contract
             .document_type_for_name(&document_type_name)
             .ok()

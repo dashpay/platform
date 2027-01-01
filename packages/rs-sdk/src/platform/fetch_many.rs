@@ -305,9 +305,14 @@ where
             .dapi_client_settings
             .override_by(request_settings.unwrap_or_default());
 
-        retry(sdk.address_list(), retry_settings, fut)
-            .await
-            .into_inner()
+        // An answer verified with a data contract the context provider does not hold is asked for
+        // again once the provider was given the contract.
+        sdk.with_data_contracts_held(request_settings, || async {
+            retry(sdk.address_list(), retry_settings, fut)
+                .await
+                .into_inner()
+        })
+        .await
     }
 
     /// Fetch multiple objects from Platform by their identifiers.

@@ -3,9 +3,11 @@
 
 use crate::platform::{DataContract, Fetch, Identifier};
 use crate::{Error, Sdk};
-use dash_context_provider::ContextProvider;
+use dash_context_provider::{ContextProvider, ContextProviderError};
 use dpp::version::ProtocolVersion;
 use rs_dapi_client::RequestSettings;
+use std::collections::BTreeSet;
+use std::future::Future;
 use std::sync::Arc;
 
 impl Sdk {
@@ -78,6 +80,66 @@ impl Sdk {
             }
         }
         Ok(contract)
+    }
+
+    /// Run `request`, a request whose answer is verified as a proof, and give the context
+    /// provider the data contracts the answer is verified with when it holds no copy of them.
+    ///
+    /// An answer that needs such a contract fails as
+    /// [`ContextProviderError::DataContractsNotHeld`], which bans no node and asks no other.
+    /// The contracts are then fetched and proved under `request_settings`, registered with the
+    /// provider ([`Sdk::held_or_fetched_data_contract`]), and `request` runs again. A contract
+    /// fetched already for this request is not fetched again: when the provider still does
+    /// not hold it, as one that keeps no contracts does not, the error is returned.
+    ///
+    /// `request` holds the request's own retries, so a failure to fetch a contract is not
+    /// counted against the node that answered the request. A contract the network proves
+    /// absent is [`Error::MissingDependency`].
+    pub(crate) async fn with_data_contracts_held<T, Fut>(
+        &self,
+        request_settings: Option<RequestSettings>,
+        request: impl Fn() -> Fut,
+    ) -> Result<T, Error>
+    where
+        Fut: Future<Output = Result<T, Error>>,
+    {
+        let mut fetched = BTreeSet::new();
+        loop {
+            // Boxed, as is the fetch below: a wait is awaited deep inside the wallet's
+            // operations, whose stack is small.
+            let error = match Box::pin(request()).await {
+                Err(error) => error,
+                answer => return answer,
+            };
+            let Error::ContextProviderError(ContextProviderError::DataContractsNotHeld {
+                contract_ids,
+            }) = &error
+            else {
+                return Err(error);
+            };
+            let missing: Vec<Identifier> = contract_ids
+                .iter()
+                .copied()
+                .filter(|contract_id| fetched.insert(*contract_id))
+                .collect();
+            if missing.is_empty() {
+                return Err(error);
+            }
+            for contract_id in missing {
+                tracing::debug!(
+                    %contract_id,
+                    "fetching a data contract the context provider does not hold, to verify an answer"
+                );
+                Box::pin(self.held_or_fetched_data_contract(contract_id, request_settings))
+                    .await?
+                    .ok_or_else(|| {
+                        Error::MissingDependency(
+                            "data contract".to_string(),
+                            format!("{contract_id}"),
+                        )
+                    })?;
+            }
+        }
     }
 }
 

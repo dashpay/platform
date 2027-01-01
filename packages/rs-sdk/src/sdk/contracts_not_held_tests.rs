@@ -1,0 +1,468 @@
+//! Reads whose answer is verified with a data contract the context provider does not hold,
+//! against the recorded, signed answers of the contest reads.
+
+use super::{Sdk, SdkBuilder, SdkInstance};
+use crate::platform::transition::broadcast::{default_wait_request, BroadcastStateTransition};
+use crate::platform::{ContextProvider, DataContract, FetchMany, Identifier};
+use crate::Error;
+use dapi_grpc::mock::Mockable;
+use dapi_grpc::platform::v0::get_contested_resource_identity_votes_response::{
+    get_contested_resource_identity_votes_response_v0::Result as IdentityVotesResult,
+    Version as IdentityVotesVersion,
+};
+use dapi_grpc::platform::v0::get_contested_resource_vote_state_response::{
+    get_contested_resource_vote_state_response_v0::Result as VoteStateResult,
+    Version as VoteStateVersion,
+};
+use dapi_grpc::platform::v0::{
+    BroadcastStateTransitionRequest, GetContestedResourceIdentityVotesRequest,
+    GetContestedResourceIdentityVotesResponse, GetContestedResourceVoteStateRequest,
+    GetContestedResourceVoteStateResponse, GetContestedResourceVotersForIdentityRequest,
+    GetContestedResourcesRequest, GetDataContractRequest, WaitForStateTransitionResultResponse,
+};
+use dapi_grpc::Message;
+use dash_context_provider::{ContextProviderError, MockContextProvider};
+use dpp::data_contract::accessors::v0::DataContractV0Getters;
+use dpp::data_contract::TokenConfiguration;
+use dpp::prelude::CoreBlockHeight;
+use dpp::serialization::{
+    PlatformDeserializableUntrusted,
+    PlatformDeserializableWithPotentialValidationFromVersionedStructureTrusted,
+};
+use dpp::state_transition::proof_result::StateTransitionProofGuarantee;
+use dpp::state_transition::StateTransition;
+use dpp::version::PlatformVersion;
+use dpp::voting::contender_structs::ContenderWithSerializedDocument;
+use drive_proof_verifier::types::{ContestedResource, ResourceVoteWithCount, Voter};
+use rs_dapi_client::transport::TransportRequest;
+use rs_dapi_client::{Address, DumpData, ExecutionResponse, RequestSettings};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+const VOTE_STATE: &str = "contested_resource_vote_states_ok";
+const IDENTITY_VOTES: &str = "contested_resource_identity_votes_ok";
+const VOTERS: &str = "contested_resource_voters_for_existing_contestant";
+const RESOURCES: &str = "test_contested_resources_ok";
+
+/// The DPNS contract, which every recorded contest is on.
+const CONTRACT: Identifier = dpp::system_data_contracts::dpns_contract::ID;
+
+fn vectors(namespace: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/vectors")
+        .join(namespace)
+}
+
+/// The recorded request of type `R` in `namespace` whose file name contains `key`, with its
+/// answer.
+fn recorded<R>(namespace: &str, key: &str) -> (R, R::Response)
+where
+    R: TransportRequest + Mockable,
+    R::Response: Mockable,
+{
+    let request_type = std::any::type_name::<R>().rsplit("::").next().unwrap();
+    let prefix = format!("msg_{request_type}_{key}");
+    let file = vectors(namespace)
+        .read_dir()
+        .expect("the vector directory")
+        .map(|entry| entry.expect("a directory entry").path())
+        .find(|path| {
+            path.file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with(&prefix))
+        })
+        .unwrap_or_else(|| panic!("no {prefix} in {namespace}"));
+    let (request, response) = DumpData::<R>::load(file).expect("load").deserialize();
+    (request, response.expect("a recorded answer").inner)
+}
+
+/// Serves the recorded quorum keys, and holds no data contract until it is given one. One that
+/// does not `keep` contracts ignores what it is given, as the trait's default does.
+#[derive(Clone)]
+struct StartsWithoutContracts {
+    keys: Arc<MockContextProvider>,
+    /// The key of every quorum, in place of the recorded ones.
+    only_key: Option<[u8; 48]>,
+    held: Arc<Mutex<Option<Arc<DataContract>>>>,
+    keep: bool,
+}
+
+impl StartsWithoutContracts {
+    fn new(namespace: &str, keep: bool) -> Self {
+        let mut keys = MockContextProvider::new();
+        keys.quorum_keys_dir(Some(vectors(namespace)));
+        Self {
+            keys: Arc::new(keys),
+            only_key: None,
+            held: Arc::default(),
+            keep,
+        }
+    }
+
+    fn holds_contract(&self) -> bool {
+        self.held.lock().unwrap().is_some()
+    }
+}
+
+impl ContextProvider for StartsWithoutContracts {
+    fn get_data_contract(
+        &self,
+        id: &Identifier,
+        _: &PlatformVersion,
+    ) -> Result<Option<Arc<DataContract>>, ContextProviderError> {
+        let held = self.held.lock().unwrap().clone();
+        Ok(held.filter(|contract| contract.id() == *id))
+    }
+
+    fn register_data_contract(&self, contract: Arc<DataContract>) {
+        if self.keep {
+            *self.held.lock().unwrap() = Some(contract);
+        }
+    }
+
+    fn get_token_configuration(
+        &self,
+        _: &Identifier,
+    ) -> Result<Option<TokenConfiguration>, ContextProviderError> {
+        Ok(None)
+    }
+
+    fn get_quorum_public_key(
+        &self,
+        quorum_type: u32,
+        quorum_hash: [u8; 32],
+        height: u32,
+    ) -> Result<[u8; 48], ContextProviderError> {
+        match self.only_key {
+            Some(key) => Ok(key),
+            None => self
+                .keys
+                .get_quorum_public_key(quorum_type, quorum_hash, height),
+        }
+    }
+
+    fn get_platform_activation_height(&self) -> Result<CoreBlockHeight, ContextProviderError> {
+        Ok(1)
+    }
+}
+
+/// The node at `index`. The mock DAPI client gives every answer as sent by the first.
+fn node(index: u16) -> Address {
+    format!("http://127.0.0.1:{}", 9000 + index)
+        .parse()
+        .expect("a node address")
+}
+
+/// An SDK of three nodes, the first of which sends the answers set up with [`answer`].
+fn sdk_with(provider: StartsWithoutContracts) -> Sdk {
+    with_three_nodes(SdkBuilder::new_mock(), provider)
+}
+
+fn with_three_nodes(builder: SdkBuilder, provider: StartsWithoutContracts) -> Sdk {
+    let mut sdk = builder.build().expect("a mock SDK");
+    sdk.set_context_provider(provider).expect("the provider");
+    let SdkInstance::Mock { address_list, .. } = &mut sdk.inner else {
+        panic!("mock SDK")
+    };
+    for index in 0..3 {
+        address_list.add(node(index));
+    }
+    sdk
+}
+
+async fn answer<R>(sdk: &Sdk, request: &R, response: R::Response)
+where
+    R: TransportRequest + Mockable,
+    R::Response: Mockable,
+{
+    sdk.mock_dapi()
+        .lock()
+        .await
+        .expect(
+            request,
+            &Ok(ExecutionResponse {
+                inner: response,
+                retries: 0,
+                address: node(0),
+            }),
+        )
+        .expect("set up the answer");
+}
+
+async fn times_sent<R: Mockable>(sdk: &Sdk, request: &R) -> usize {
+    sdk.mock_dapi().lock().await.request_count(request)
+}
+
+/// How many nodes are banned.
+fn banned_nodes(sdk: &Sdk) -> usize {
+    sdk.address_list()
+        .ban_info()
+        .iter()
+        .filter(|node| node.ban_count > 0)
+        .count()
+}
+
+fn two_retries() -> Option<RequestSettings> {
+    Some(RequestSettings {
+        retries: Some(2),
+        ban_failed_address: Some(true),
+        ..Default::default()
+    })
+}
+
+fn assert_not_held<T: std::fmt::Debug>(result: Result<T, Error>) {
+    assert!(
+        matches!(
+            &result,
+            Err(Error::ContextProviderError(
+                ContextProviderError::DataContractsNotHeld { contract_ids }
+            )) if *contract_ids == [CONTRACT]
+        ),
+        "{result:?}"
+    );
+}
+
+/// Each contest read works on a client that has not loaded the contract: the SDK fetches the
+/// contract once, asks again, and takes no node out of use. The next read has the contract.
+#[tokio::test]
+async fn should_fetch_the_contract_a_contest_read_needs_and_ban_no_node() {
+    macro_rules! check {
+        ($item:ty, $request:ty, $namespace:expr, $key:expr) => {{
+            let (request, response) = recorded::<$request>($namespace, $key);
+            let (contract_request, contract) = recorded::<GetDataContractRequest>($namespace, "");
+            let provider = StartsWithoutContracts::new($namespace, true);
+            let sdk = sdk_with(provider.clone());
+            answer(&sdk, &request, response).await;
+            answer(&sdk, &contract_request, contract).await;
+
+            <$item>::fetch_many(&sdk, request.clone())
+                .await
+                .unwrap_or_else(|error| panic!("{}: {error:?}", $namespace));
+            assert!(provider.holds_contract(), "{}", $namespace);
+            assert_eq!(times_sent(&sdk, &contract_request).await, 1);
+            assert_eq!(times_sent(&sdk, &request).await, 2, "{}", $namespace);
+
+            <$item>::fetch_many(&sdk, request.clone())
+                .await
+                .expect("the contract is held now");
+            assert_eq!(times_sent(&sdk, &contract_request).await, 1);
+            assert_eq!(times_sent(&sdk, &request).await, 3, "{}", $namespace);
+            assert_eq!(banned_nodes(&sdk), 0, "{}", $namespace);
+        }};
+    }
+    check!(
+        ContenderWithSerializedDocument,
+        GetContestedResourceVoteStateRequest,
+        VOTE_STATE,
+        ""
+    );
+    check!(
+        ContestedResource,
+        GetContestedResourcesRequest,
+        RESOURCES,
+        ""
+    );
+    check!(
+        Voter,
+        GetContestedResourceVotersForIdentityRequest,
+        VOTERS,
+        "1a81"
+    );
+    // The contracts of these votes are named by the answer, not by the request.
+    check!(
+        ResourceVoteWithCount,
+        GetContestedResourceIdentityVotesRequest,
+        IDENTITY_VOTES,
+        "a2b9"
+    );
+}
+
+/// A provider that keeps no contracts cannot be helped by another node: the read fails with
+/// the contract's id, after one fetch of it, and no node is taken out of use.
+#[tokio::test]
+async fn should_name_the_contract_and_ban_no_node_when_the_provider_keeps_none() {
+    let (contract_request, contract) = recorded::<GetDataContractRequest>(VOTE_STATE, "");
+    let sdk = sdk_with(StartsWithoutContracts::new(VOTE_STATE, false));
+    let (request, response) = recorded::<GetContestedResourceVoteStateRequest>(VOTE_STATE, "");
+    answer(&sdk, &request, response).await;
+    answer(&sdk, &contract_request, contract).await;
+
+    let result = ContenderWithSerializedDocument::fetch_many_with_metadata_and_proof(
+        &sdk,
+        request.clone(),
+        two_retries(),
+    )
+    .await;
+
+    assert_not_held(result);
+    assert_eq!(times_sent(&sdk, &contract_request).await, 1);
+    assert_eq!(
+        times_sent(&sdk, &request).await,
+        2,
+        "once before and once after the fetch, with no retry on another node"
+    );
+    assert_eq!(banned_nodes(&sdk), 0);
+}
+
+/// A contract that cannot be fetched fails the read with the reason of that fetch, and the
+/// node that answered the read stays in use. The fetch runs under the read's settings.
+#[tokio::test]
+async fn should_not_blame_the_node_of_the_read_for_a_contract_that_cannot_be_fetched() {
+    let (contract_request, _) = recorded::<GetDataContractRequest>(VOTE_STATE, "");
+    let sdk = sdk_with(StartsWithoutContracts::new(VOTE_STATE, true));
+    let (request, response) = recorded::<GetContestedResourceVoteStateRequest>(VOTE_STATE, "");
+    answer(&sdk, &request, response).await;
+
+    let error = ContenderWithSerializedDocument::fetch_many_with_metadata_and_proof(
+        &sdk,
+        request.clone(),
+        two_retries(),
+    )
+    .await
+    .expect_err("no answer is set up for the contract");
+
+    assert!(matches!(error, Error::DapiClientError(_)), "{error:?}");
+    assert_eq!(times_sent(&sdk, &request).await, 1);
+    assert_eq!(banned_nodes(&sdk), 0);
+    let settings = sdk
+        .mock_dapi()
+        .lock()
+        .await
+        .last_request_settings(&contract_request)
+        .expect("the contract was asked for");
+    assert_eq!(settings.retries, Some(2));
+}
+
+/// A contract the network proves absent is a missing dependency, and no node's fault.
+#[tokio::test]
+async fn should_report_a_contract_the_network_does_not_have_as_missing() {
+    let mut sdk = sdk_with(StartsWithoutContracts::new(VOTE_STATE, true));
+    sdk.mock()
+        .expect_fetch::<DataContract, _>(CONTRACT, None)
+        .await
+        .expect("the contract is absent");
+    let (request, response) = recorded::<GetContestedResourceVoteStateRequest>(VOTE_STATE, "");
+    answer(&sdk, &request, response).await;
+
+    let error = ContenderWithSerializedDocument::fetch_many(&sdk, request)
+        .await
+        .expect_err("the contract does not exist");
+
+    assert!(
+        matches!(&error, Error::MissingDependency(what, id)
+            if what == "data contract" && *id == format!("{CONTRACT}")),
+        "{error:?}"
+    );
+    assert_eq!(banned_nodes(&sdk), 0);
+}
+
+/// The result of a transition is read with its contract too. A wait for the result of a
+/// document create fetches the contract the client does not hold and returns the result, and
+/// the node that proved it stays in use.
+#[tokio::test]
+async fn should_fetch_the_contract_a_wait_needs_and_ban_no_node() {
+    let vector = |file: &str| {
+        let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../rs-drive-proof-verifier/tests/vectors/document-outcome");
+        std::fs::read(directory.join(file)).expect("read the recorded outcome")
+    };
+    let version = PlatformVersion::get(14).expect("protocol version 14");
+    let request = BroadcastStateTransitionRequest::decode(vector("pv14-request.bin").as_slice())
+        .expect("the request");
+    let response =
+        WaitForStateTransitionResultResponse::decode(vector("pv14-response.bin").as_slice())
+            .expect("the answer");
+    let transition = StateTransition::deserialize_from_bytes_untrusted(&request.state_transition)
+        .expect("the transition");
+    let contract =
+        DataContract::versioned_deserialize_trusted(&vector("pv14-contract.bin"), true, version)
+            .expect("the contract");
+
+    let mut provider = StartsWithoutContracts::new(VOTE_STATE, true);
+    provider.only_key = Some(vector("quorum-key.bin").try_into().expect("a quorum key"));
+    let mut sdk = with_three_nodes(
+        SdkBuilder::new_mock()
+            .with_version(version)
+            .with_time_tolerance(None),
+        provider.clone(),
+    );
+    sdk.mock()
+        .expect_fetch::<DataContract, _>(contract.id(), Some(contract))
+        .await
+        .expect("the network has the contract");
+    let wait = default_wait_request(transition.transaction_id().expect("its id"), version);
+    answer(&sdk, &wait, response).await;
+
+    let outcome = transition
+        .wait_for_outcome(&sdk, StateTransitionProofGuarantee::ExecutionProved, None)
+        .await
+        .expect("the result is read once the contract is held");
+
+    assert!(outcome.is_execution_proved());
+    assert!(provider.holds_contract());
+    assert_eq!(times_sent(&sdk, &wait).await, 2);
+    assert_eq!(banned_nodes(&sdk), 0);
+}
+
+fn with_bad_vote_state_signature(
+    mut response: GetContestedResourceVoteStateResponse,
+) -> GetContestedResourceVoteStateResponse {
+    let Some(VoteStateVersion::V0(v0)) = response.version.as_mut() else {
+        panic!("a version 0 answer")
+    };
+    let Some(VoteStateResult::Proof(proof)) = v0.result.as_mut() else {
+        panic!("a proved answer")
+    };
+    proof.block_id_hash[0] ^= 1;
+    response
+}
+
+fn with_bad_identity_votes_signature(
+    mut response: GetContestedResourceIdentityVotesResponse,
+) -> GetContestedResourceIdentityVotesResponse {
+    let Some(IdentityVotesVersion::V0(v0)) = response.version.as_mut() else {
+        panic!("a version 0 answer")
+    };
+    let Some(IdentityVotesResult::Proof(proof)) = v0.result.as_mut() else {
+        panic!("a proved answer")
+    };
+    proof.block_id_hash[0] ^= 1;
+    response
+}
+
+/// An answer whose signature is wrong still bans its node, also when the client did not hold
+/// the contract at first: the gap is closed, and the answer is then judged.
+#[tokio::test]
+async fn should_ban_the_node_of_a_wrong_answer_although_the_contract_was_not_held() {
+    let (contract_request, contract) = recorded::<GetDataContractRequest>(VOTE_STATE, "");
+    let sdk = sdk_with(StartsWithoutContracts::new(VOTE_STATE, true));
+    let (request, response) = recorded::<GetContestedResourceVoteStateRequest>(VOTE_STATE, "");
+    answer(&sdk, &request, with_bad_vote_state_signature(response)).await;
+    answer(&sdk, &contract_request, contract).await;
+
+    let error = ContenderWithSerializedDocument::fetch_many(&sdk, request)
+        .await
+        .expect_err("the signature is wrong");
+
+    assert!(matches!(error, Error::Proof(_)), "{error:?}");
+    assert_eq!(banned_nodes(&sdk), 1);
+}
+
+/// The answer to an identity's votes names their contracts itself. One whose signature is
+/// wrong proves no such contract: its node is banned, and no contract is fetched on its word.
+#[tokio::test]
+async fn should_ban_a_node_that_names_a_contract_in_an_answer_no_quorum_signed() {
+    let (contract_request, contract) = recorded::<GetDataContractRequest>(IDENTITY_VOTES, "");
+    let sdk = sdk_with(StartsWithoutContracts::new(IDENTITY_VOTES, true));
+    let (request, response) =
+        recorded::<GetContestedResourceIdentityVotesRequest>(IDENTITY_VOTES, "a2b9");
+    answer(&sdk, &request, with_bad_identity_votes_signature(response)).await;
+    answer(&sdk, &contract_request, contract).await;
+
+    let error = ResourceVoteWithCount::fetch_many(&sdk, request)
+        .await
+        .expect_err("the signature is wrong");
+
+    assert!(matches!(error, Error::Proof(_)), "{error:?}");
+    assert_eq!(banned_nodes(&sdk), 1);
+    assert_eq!(times_sent(&sdk, &contract_request).await, 0);
+}

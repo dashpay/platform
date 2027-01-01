@@ -312,9 +312,14 @@ pub(super) async fn fetch_proved<T: Fetch + Send, Q: Query<<T as Fetch>::Query>>
         .dapi_client_settings
         .override_by(request_settings.unwrap_or_default());
 
-    retry(sdk.address_list(), retry_settings, fut)
-        .await
-        .into_inner()
+    // An answer verified with a data contract the context provider does not hold is asked for
+    // again once the provider was given the contract.
+    sdk.with_data_contracts_held(request_settings, || async {
+        retry(sdk.address_list(), retry_settings, fut)
+            .await
+            .into_inner()
+    })
+    .await
 }
 
 /// Refuse, before anything is sent, a query that asks for no proof, which `O` is read from

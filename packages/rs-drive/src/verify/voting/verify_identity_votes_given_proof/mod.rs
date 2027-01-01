@@ -37,7 +37,11 @@ impl ContestedResourceVotesGivenByIdentityQuery {
     /// Returns an `Error` if:
     ///
     /// - The proof does not verify.
-    /// - A stored vote can not be decoded, or its data contract is not found.
+    /// - A stored vote can not be decoded.
+    /// - The lookup holds no data contract for some votes:
+    ///   [`ProofError::DataContractsNotHeld`](crate::error::proof::ProofError::DataContractsNotHeld)
+    ///   with the root of the proof and each of those contracts. The proof names the
+    ///   contracts, so the caller authenticates the root before it believes them.
     /// - The platform version is unknown.
     pub fn verify_identity_votes_given_proof<I>(
         &self,
