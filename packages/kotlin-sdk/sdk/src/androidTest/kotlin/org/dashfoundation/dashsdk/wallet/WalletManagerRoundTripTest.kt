@@ -180,8 +180,9 @@ class WalletManagerRoundTripTest {
      * each stored row's operation UUID and identity recipient to Rust through
      * the `onLoadAssetLock*` trampolines, so the tracked-lock list reports
      * the recorded recipient — and an unbound top-up recording none as
-     * unassigned. A malformed trampoline (wrong width, wrong descriptor, a
-     * missing row read as "none") fails the load or loses the recipient here.
+     * unassigned. The list of unfinished locks crosses the same way. A
+     * malformed trampoline (wrong width, wrong descriptor, a missing row read
+     * as "none") fails the load or loses the recipient here.
      */
     @Test
     fun assetLockSidecarsRoundTripThroughAReload() = runBlocking {
@@ -224,6 +225,24 @@ class WalletManagerRoundTripTest {
             assertEquals(false, locks[0].identityRecipientUnassigned)
             assertNull(locks[1].identityRecipient)
             assertTrue(locks[1].identityRecipientUnassigned)
+
+            // Both are unfinished, each with the step Rust names for it. No
+            // refusal has named them, so there is nothing to agree to yet.
+            val wallet = requireNotNull(reloaded.wallet(forWalletId = walletId))
+            val unfinished = wallet.unfinishedAssetLocks()
+            assertEquals(
+                listOf(
+                    UnfinishedAssetLock.Action.TopUpIdentity(recipient),
+                    UnfinishedAssetLock.Action.AssignRecipient,
+                ),
+                unfinished.map { it.action },
+            )
+            assertEquals(listOf(0, 1), unfinished.map { it.outPoint.vout })
+            assertTrue(unfinished.all { it.outPoint.txid.contentEquals(lockTxid) })
+            assertEquals(listOf(100_000L, 100_000L), unfinished.map { it.amountDuffs })
+            val refused = runCatching { wallet.acknowledgeUnfinishedAssetLock(unfinished[0].outPoint) }.exceptionOrNull()
+            assertTrue("$refused", refused is DashSdkError.PlatformWallet.AssetLockNotTracked)
+            assertTrue(wallet.unfinishedAssetLocks().none { it.acknowledged })
         }
     }
 

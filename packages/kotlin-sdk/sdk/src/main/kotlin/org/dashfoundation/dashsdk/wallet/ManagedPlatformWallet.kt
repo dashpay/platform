@@ -14,6 +14,7 @@ import org.dashfoundation.dashsdk.ffi.AssetLockBuiltBridge
 import org.dashfoundation.dashsdk.ffi.NativeCleaner
 import org.dashfoundation.dashsdk.ffi.TokensNative
 import org.dashfoundation.dashsdk.ffi.WalletManagerNative
+import org.dashfoundation.dashsdk.persistence.decodeOutPointHex
 import org.dashfoundation.dashsdk.persistence.encodeOutPointHex
 import org.dashfoundation.dashsdk.persistence.outpointTxid
 import org.dashfoundation.dashsdk.tokens.translateManagedIdentityNotFoundToZero
@@ -784,6 +785,14 @@ class ManagedPlatformWallet internal constructor(
                 require(raw.size == 36) { "outpoint must be 36 bytes, got ${raw.size}" }
                 return AssetLockBuiltOutPoint(raw.copyOf())
             }
+
+            /**
+             * Read `<display-order txid hex>:<vout>`, the form of [outPointHex]
+             * and of the outpoints an SDK error names; null for any other text.
+             * Port of Swift's `AssetLockBuiltOutPoint(outPointHex:)`.
+             */
+            internal fun fromOutPointHex(text: String): AssetLockBuiltOutPoint? =
+                decodeOutPointHex(text)?.let(::fromRawBytes)
         }
     }
 

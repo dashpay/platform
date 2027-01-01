@@ -1088,6 +1088,12 @@ class IdentityRegistration internal constructor(
      * not retryable as it is), which carries the minimum.
      * [newIdentityFundingMinimumCredits] gives the figure ahead of time.
      *
+     * Refused with
+     * [UnfinishedAssetLocks][DashSdkError.PlatformWallet.UnfinishedAssetLocks]
+     * while any registration lock of the wallet is unfinished, whatever its
+     * slot: nothing was sent and [identityIndex] is free again. That error says
+     * how the user goes on.
+     *
      * @return the 32-byte identity id.
      */
     suspend fun registerWithWalletFunding(

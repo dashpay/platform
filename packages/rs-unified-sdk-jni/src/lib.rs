@@ -94,6 +94,7 @@ mod tracked_masternodes;
 mod transactions;
 mod transition;
 mod tx_decode;
+mod unfinished_asset_locks;
 #[cfg(feature = "test-hooks")]
 mod verdict_round_test_hook;
 mod wait_result;

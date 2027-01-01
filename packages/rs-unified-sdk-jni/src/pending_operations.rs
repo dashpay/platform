@@ -136,7 +136,11 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_PendingOperationsNati
 }
 
 /// An id of exactly `N` bytes, or `None` after throwing code 1.
-fn read_id<const N: usize>(env: &mut JNIEnv, value: &JByteArray, name: &str) -> Option<[u8; N]> {
+pub(crate) fn read_id<const N: usize>(
+    env: &mut JNIEnv,
+    value: &JByteArray,
+    name: &str,
+) -> Option<[u8; N]> {
     if value.is_null() {
         throw_sdk_exception(env, 1, &format!("{name} must not be null"));
         return None;
