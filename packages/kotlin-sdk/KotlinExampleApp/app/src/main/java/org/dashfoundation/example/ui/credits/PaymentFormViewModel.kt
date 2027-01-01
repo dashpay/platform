@@ -32,6 +32,10 @@ class PaymentFormViewModel(private val saved: SavedStateHandle) : ViewModel() {
     var isDone by mutableStateOf(saved.get<String>(STATE) == DONE)
         private set
 
+    /** What the payment that went through came to, for a form that says more than that it did. */
+    var doneNote by mutableStateOf(saved.get<String>(DONE_NOTE))
+        private set
+
     /** The text to show in the form's alert. */
     var error by mutableStateOf<String?>(null)
         private set
@@ -63,11 +67,18 @@ class PaymentFormViewModel(private val saved: SavedStateHandle) : ViewModel() {
      *
      * [resuming] names the asset lock [pay] finishes: only that runs while a
      * failed payment holds the lock, and a resume that was not sent leaves the
-     * hold as it was, since the lock is still there.
+     * hold as it was, since the lock is still there. Once [stillListed] says
+     * that the wallet no longer lists that lock, there is nothing to resume:
+     * the hold is then one the user releases after checking.
+     *
+     * [failureOf] is the failure an error stands for, for a form that words
+     * one of them itself.
      */
     fun submit(
         resuming: AssetLockBuiltOutPoint? = null,
+        stillListed: suspend () -> Boolean = { true },
         check: suspend () -> String? = { null },
+        failureOf: (Throwable) -> PaymentFailure? = { PaymentFailure.ofPayment(it) },
         pay: suspend () -> Unit,
     ) {
         if (isSubmitting || isDone || failure?.permitsRestart(resuming) == false) return
@@ -91,10 +102,15 @@ class PaymentFormViewModel(private val saved: SavedStateHandle) : ViewModel() {
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    val next = PaymentFailure.keptAfter(failure, e)
-                    if (resuming == null || next?.holdsSlot == true) failure = next
+                    val next = failureOf(e)
+                    failure = when {
+                        resuming == null -> next ?: failure
+                        next?.holdsSlot == true -> next
+                        isStillListed(stillListed) -> failure
+                        else -> PaymentFailure(PaymentRecovery.Unconfirmed, next?.detail ?: e.message.orEmpty())
+                    }
                     error = (e as? DashSdkError.PlatformWallet.AddressFeeAboveLimit)?.let(::feeAboveLimitText)
-                        ?: PaymentFailure.ofPayment(e)?.message
+                        ?: next?.message
                         ?: e.message
                         ?: "The payment failed"
                     if (failure?.holdsSlot != true) saved.remove<String>(STATE)
@@ -104,6 +120,26 @@ class PaymentFormViewModel(private val saved: SavedStateHandle) : ViewModel() {
                 attempts++
             }
         }
+    }
+
+    /** [submit] of a payment that says what it came to ([doneNote]). */
+    fun submitWithNote(
+        check: suspend () -> String? = { null },
+        failureOf: (Throwable) -> PaymentFailure? = { PaymentFailure.ofPayment(it) },
+        pay: suspend () -> String,
+    ) = submit(check = check, failureOf = failureOf) {
+        val note = pay()
+        doneNote = note
+        saved[DONE_NOTE] = note
+    }
+
+    /** A wallet that cannot say counts as listing the lock: the hold stays. */
+    private suspend fun isStillListed(read: suspend () -> Boolean): Boolean = try {
+        read()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        true
     }
 
     fun dismissError() {
@@ -120,6 +156,7 @@ class PaymentFormViewModel(private val saved: SavedStateHandle) : ViewModel() {
         const val STATE = "paymentState"
         const val OUTSTANDING = "outstanding"
         const val DONE = "done"
+        const val DONE_NOTE = "paymentDoneNote"
     }
 }
 

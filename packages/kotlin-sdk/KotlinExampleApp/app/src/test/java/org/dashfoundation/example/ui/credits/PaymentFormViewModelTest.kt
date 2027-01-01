@@ -143,6 +143,49 @@ class PaymentFormViewModelTest {
         assertFalse(PaymentFormViewModel(saved).permitsPayment)
     }
 
+    @Test
+    fun `should stop offering a lock the wallet no longer lists`() {
+        val held = lock(1)
+        form.submit { throw lockHeld(held) }
+        form.submit(resuming = held, stillListed = { false }) {
+            throw nativeWalletError(6, "superseded", PaymentDelivery.NOT_SENT)
+        }
+        assertNull("there is nothing to resume", form.failure!!.heldLock)
+        assertFalse("nor is it known that nothing was paid", form.permitsPayment)
+        assertTrue(form.failure!!.releasableAfterReconciliation)
+        assertTrue(form.failure!!.message.contains("superseded"))
+        form.release()
+        assertTrue(form.permitsPayment)
+    }
+
+    @Test
+    fun `should keep the lock when the wallet cannot say whether it lists it`() {
+        val held = lock(1)
+        form.submit { throw lockHeld(held) }
+        form.submit(resuming = held, stillListed = { error("the wallet is closed") }) {
+            throw nativeWalletError(6, "refused", PaymentDelivery.NOT_SENT)
+        }
+        assertEquals(held, form.failure!!.heldLock)
+    }
+
+    @Test
+    fun `should say what the payment came to, also after the form was restored`() {
+        form.submitWithNote { "Unshield complete" }
+        assertEquals("Unshield complete", form.doneNote)
+        val restored = PaymentFormViewModel(saved)
+        assertTrue(restored.isDone)
+        assertEquals("Unshield complete", restored.doneNote)
+    }
+
+    @Test
+    fun `should keep the failure a form words itself`() {
+        form.submit(failureOf = { PaymentFailure.of(it).copy(detail = "its own words") }) {
+            throw broadcastUnconfirmed("no answer")
+        }
+        assertEquals("its own words", form.failure!!.detail)
+        assertTrue(form.error!!.contains("its own words"))
+    }
+
     private fun lock(fill: Int) = PaymentFailure.outPoint(ByteArray(32) { fill.toByte() }, 0)
 
     private fun lockHeld(outPoint: AssetLockBuiltOutPoint): DashSdkError = DashSdkError.fromNative(

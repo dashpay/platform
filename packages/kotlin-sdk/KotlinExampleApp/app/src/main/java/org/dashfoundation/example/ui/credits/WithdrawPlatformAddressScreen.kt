@@ -101,7 +101,10 @@ fun WithdrawPlatformAddressScreen(walletIdHex: String, navController: NavHostCon
     var amountText by rememberSaveable { mutableStateOf("") }
     val amountInput = WithdrawalAmountInput.of(amountText)
     // What Rust would do with the amount as it is now; null while it is asked.
-    var preflight by remember { mutableStateOf<PlannedWithdrawal?>(null) }
+    // Kept with what it was asked for, so an edit takes it away at once.
+    var planned by remember { mutableStateOf<Pair<WithdrawalQuestion, PlannedWithdrawal>?>(null) }
+    val question = WithdrawalQuestion(sourceAccountIndex, coreFeePerByte, amountInput)
+    val preflight = planned?.takeIf { it.first == question }?.second
     // The range Rust last reported for this account and fee rate.
     var range by remember(sourceAccountIndex, coreFeePerByte) { mutableStateOf<WithdrawalAmountPreflight?>(null) }
     var preflightError by remember { mutableStateOf<String?>(null) }
@@ -115,7 +118,7 @@ fun WithdrawPlatformAddressScreen(walletIdHex: String, navController: NavHostCon
         val w = wallet
         val mgr = manager
         val acct = sourceAccountIndex
-        preflight = null
+        planned = null
         preflightError = null
         if (w == null || mgr == null || acct == null || amountInput == WithdrawalAmountInput.Invalid) {
             return@LaunchedEffect
@@ -123,9 +126,9 @@ fun WithdrawPlatformAddressScreen(walletIdHex: String, navController: NavHostCon
         // Each preflight is a proof query: wait for the typing to settle.
         if (amountInput is WithdrawalAmountInput.Exact) delay(PREFLIGHT_AFTER_TYPING_MILLIS)
         try {
-            val planned = w.plannedWithdrawal(acct, amountInput, coreFeePerByte, mgr.signerHandle)
-            (planned as? PlannedWithdrawal.Amount)?.let { range = it.preflight }
-            preflight = planned
+            val answer = w.plannedWithdrawal(acct, amountInput, coreFeePerByte, mgr.signerHandle)
+            (answer as? PlannedWithdrawal.Amount)?.let { range = it.preflight }
+            planned = question to answer
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -400,17 +403,22 @@ internal sealed interface PlannedWithdrawal {
     }
 }
 
+/** What a preflight was asked for. */
+private data class WithdrawalQuestion(val accountIndex: Int?, val coreFeePerByte: Int, val input: WithdrawalAmountInput)
+
 private suspend fun ManagedPlatformWallet.plannedWithdrawal(
     accountIndex: Int,
     input: WithdrawalAmountInput,
     coreFeePerByte: Int,
     signerHandle: Long,
-): PlannedWithdrawal = if (input is WithdrawalAmountInput.Exact) {
-    PlannedWithdrawal.Amount(
+): PlannedWithdrawal = when (input) {
+    is WithdrawalAmountInput.Exact -> PlannedWithdrawal.Amount(
         preflightWithdrawalWithP2pqkh(accountIndex, input.credits, coreFeePerByte, signerHandle),
     )
-} else {
-    PlannedWithdrawal.Everything(preflightWithdrawalWithP2pqkh(accountIndex, coreFeePerByte, signerHandle))
+    WithdrawalAmountInput.Everything ->
+        PlannedWithdrawal.Everything(preflightWithdrawalWithP2pqkh(accountIndex, coreFeePerByte, signerHandle))
+    // Never read as the full balance.
+    WithdrawalAmountInput.Invalid -> throw IllegalArgumentException("Enter an amount in DASH.")
 }
 
 /** The amount, with the range Rust last reported (← Swift `amountSection`). */

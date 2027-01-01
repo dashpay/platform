@@ -25,6 +25,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -48,10 +49,13 @@ import org.dashfoundation.example.ui.components.PaymentHoldSection
 import org.dashfoundation.example.ui.components.SubmitButton
 import org.dashfoundation.example.ui.components.manualRecipient
 import org.dashfoundation.example.ui.wallet.formatCreditsExact
+import org.dashfoundation.example.util.Base58
 import org.dashfoundation.example.util.PaymentFailure
+import org.dashfoundation.example.util.formatDuffs
 import org.dashfoundation.example.util.hexToBytes
 import org.dashfoundation.example.util.parseDashToCredits
 import org.dashfoundation.example.util.parseDashToDuffs
+import org.dashfoundation.example.util.toHex
 
 /** Where a top-up of someone else's identity is paid from. */
 internal enum class ExternalTopUpSource(val label: String) {
@@ -103,6 +107,27 @@ internal fun externalTopUp(
     }
 }
 
+/** A top-up as the user confirms it, with the wallet that pays: neither changes after that. */
+internal data class ConfirmedTopUp(val walletIdHex: String, val topUp: ExternalTopUp)
+
+/** The whole payment in words: who gets it, how much and from where. */
+internal fun externalTopUpConfirmation(asked: ConfirmedTopUp): String {
+    val identity = Base58.encode(asked.topUp.identityIdHex.hexToBytes())
+    val wallet = asked.walletIdHex.take(12)
+    val payment = when (val topUp = asked.topUp) {
+        is ExternalTopUp.FromCore -> {
+            val limit = topUp.maxFeeDuffs?.let { ", with a Core fee of at most ${formatDuffs(it)}" }.orEmpty()
+            "Lock ${formatDuffs(topUp.duffs)} from the Core balance of wallet $wallet…$limit"
+        }
+        is ExternalTopUp.FromAddresses ->
+            "Pay ${formatCreditsExact(topUp.credits)} from Platform account ${topUp.accountIndex} of wallet $wallet…"
+    }
+    return "$payment, for the identity\n\n$identity\n\nA payment to a wrong identity cannot be taken back."
+}
+
+/** What the lock a failed top-up holds pays, as the wallet stored it. */
+private data class HeldTopUp(val identityIdBase58: String?, val amountDuffs: Long)
+
 /** The lock of [locks] at [outPoint], with the identity it records; null when it is not among them. */
 internal fun heldTopUpLock(locks: List<TrackedAssetLock>, outPoint: AssetLockBuiltOutPoint): TrackedAssetLock? =
     locks.firstOrNull { PaymentFailure.outPoint(it.outpointTxid, it.outpointVout) == outPoint }
@@ -136,19 +161,27 @@ fun TopUpExternalIdentityScreen(navController: NavHostController) {
     var maxFeeText by rememberSaveable { mutableStateOf("") }
     var pickedAccount by rememberSaveable { mutableStateOf<Int?>(null) }
     var newBalance by rememberSaveable { mutableStateOf<Long?>(null) }
-    var confirming by remember { mutableStateOf<ExternalTopUp?>(null) }
+    var confirming by remember { mutableStateOf<ConfirmedTopUp?>(null) }
 
     val walletIdHexes = wallets.keys.sorted()
     val walletIdHex = pickedWallet.takeIf { it in walletIdHexes } ?: walletIdHexes.firstOrNull()
     val accounts = rememberPlatformAccountFunds(remember(walletIdHex) { walletIdHex?.hexToBytes() })
     val account = accounts.firstOrNull { it.accountIndex == pickedAccount } ?: accounts.firstOrNull()
     val topUp = externalTopUp(identityText, amountText, source, account?.accountIndex, maxFeeText)
-    val idle = !payment.isSubmitting
+    // The fields describe a new payment: none is made while one is held.
+    val idle = !payment.isSubmitting && payment.failure?.holdsSlot != true
+    val heldOutPoint = payment.failure?.heldLock
+    val heldLock by produceState<HeldTopUp?>(null, heldOutPoint, walletIdHex) {
+        value = heldOutPoint?.let { outPoint ->
+            container.database.assetLockDao().getByOutPointHex(outPoint.outPointHex)
+                ?.takeIf { it.walletId.toHex() == walletIdHex }
+                ?.let { HeldTopUp(it.identityRecipientId?.let(Base58::encode), it.amountDuffs) }
+        }
+    }
 
-    fun pay(asked: ExternalTopUp) {
+    fun pay(asked: ConfirmedTopUp) {
         val current = manager ?: return
-        val payer = walletIdHex ?: return
-        payment.submit { newBalance = current.topUpExternal(payer, asked) }
+        payment.submit { newBalance = current.topUpExternal(asked.walletIdHex, asked.topUp) }
     }
 
     // Leaving would drop the outcome of a running payment.
@@ -159,7 +192,7 @@ fun TopUpExternalIdentityScreen(navController: NavHostController) {
             TopAppBar(
                 title = { Text("Top Up Another Identity") },
                 navigationIcon = {
-                    IconButton(onClick = { navController.popBackStack() }, enabled = idle) {
+                    IconButton(onClick = { navController.popBackStack() }, enabled = !payment.isSubmitting) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 },
@@ -203,7 +236,7 @@ fun TopUpExternalIdentityScreen(navController: NavHostController) {
                         optionLabel = { it.take(12) + "…" },
                         testTag = "topUpExternal.wallet",
                         // A held lock belongs to the wallet that built it.
-                        enabled = idle && payment.failure?.holdsSlot != true,
+                        enabled = idle,
                         onSelected = { pickedWallet = it },
                     )
                 }
@@ -282,6 +315,19 @@ fun TopUpExternalIdentityScreen(navController: NavHostController) {
                     onRelease = payment::release,
                 )
                 failure.heldLock?.let { outPoint ->
+                    FormSection(title = "Held Lock") {
+                        LabeledContent(
+                            "Pays",
+                            heldLock?.identityIdBase58 ?: "The identity the lock records",
+                            modifier = Modifier.testTag("topUpExternal.held.identityId"),
+                        )
+                        LabeledContent(
+                            "Locked",
+                            heldLock?.let { formatDuffs(it.amountDuffs) } ?: "Unknown",
+                            modifier = Modifier.testTag("topUpExternal.held.amount"),
+                        )
+                        Note("Resuming pays this lock, whatever the fields above say.")
+                    }
                     SubmitButton(
                         text = "Resume This Lock",
                         isLoading = payment.isSubmitting,
@@ -290,7 +336,10 @@ fun TopUpExternalIdentityScreen(navController: NavHostController) {
                     ) {
                         val current = manager ?: return@SubmitButton
                         val payer = walletIdHex ?: return@SubmitButton
-                        payment.submit(resuming = outPoint) { newBalance = current.resumeTopUp(payer, outPoint) }
+                        payment.submit(
+                            resuming = outPoint,
+                            stillListed = { current.heldTopUpLockOf(payer, outPoint) != null },
+                        ) { newBalance = current.resumeTopUp(payer, outPoint) }
                     }
                 }
             }
@@ -299,7 +348,7 @@ fun TopUpExternalIdentityScreen(navController: NavHostController) {
                 isLoading = payment.isSubmitting,
                 enabled = topUp != null && manager != null && walletIdHex != null && payment.permitsPayment,
                 modifier = Modifier.fillMaxWidth().testTag("topUpExternal.submit"),
-            ) { confirming = topUp }
+            ) { if (topUp != null && walletIdHex != null) confirming = ConfirmedTopUp(walletIdHex, topUp) }
         }
     }
 
@@ -307,7 +356,9 @@ fun TopUpExternalIdentityScreen(navController: NavHostController) {
         AlertDialog(
             onDismissRequest = { confirming = null },
             title = { Text("Top up this identity?") },
-            text = { Text("Check the id. A payment to a wrong identity cannot be taken back.") },
+            text = {
+                Text(externalTopUpConfirmation(asked), modifier = Modifier.testTag("topUpExternal.confirm.text"))
+            },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -352,10 +403,17 @@ private suspend fun PlatformWalletManager.topUpExternal(walletIdHex: String, ask
     }
 }
 
+/** The lock at [outPoint] while the wallet still lists it as one to resume. */
+private suspend fun PlatformWalletManager.heldTopUpLockOf(
+    walletIdHex: String,
+    outPoint: AssetLockBuiltOutPoint,
+): TrackedAssetLock? =
+    heldTopUpLock(trackedIdentityRecoveryAssetLocks(walletIdHex.hexToBytes()), outPoint)
+
 /** Finish the top-up of the lock at [outPoint], to the identity it records; that identity's new balance. */
 private suspend fun PlatformWalletManager.resumeTopUp(walletIdHex: String, outPoint: AssetLockBuiltOutPoint): Long {
     val wallet = checkNotNull(wallets.value[walletIdHex]) { "The wallet is not loaded." }
-    val lock = checkNotNull(heldTopUpLock(trackedIdentityRecoveryAssetLocks(wallet.walletId), outPoint)) {
+    val lock = checkNotNull(heldTopUpLockOf(walletIdHex, outPoint)) {
         "The wallet does not list this lock. Look for it under Top Up from Core, Resume existing asset lock."
     }
     return identityCredits.resumeTopUpToRecordedRecipient(wallet.handle, lock, mnemonicResolverHandle).newBalance

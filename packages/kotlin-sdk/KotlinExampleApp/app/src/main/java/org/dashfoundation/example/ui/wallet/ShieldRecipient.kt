@@ -10,7 +10,8 @@ internal enum class ShieldRecipient {
 
     /**
      * Any other address. One of this wallet's own further addresses is among
-     * them: Rust recognises and refuses it, with nothing sent.
+     * them: Rust recognises and refuses it, with nothing sent. The SDK does
+     * not bridge Rust's own answer yet, so the form says that this can happen.
      */
     SOMEONE_ELSE,
 
@@ -59,7 +60,9 @@ internal fun shieldRecipientRefusal(recipient: ShieldRecipient, shown: ShieldRec
 
 internal fun shieldToSomeoneElseNotice(fromIdentity: Boolean): String {
     val source = if (fromIdentity) "the identity's credits" else "this wallet's Platform addresses, except post-quantum ones"
-    return "Pays someone else's shielded address straight from $source. This wallet's own shielded balance does not change."
+    val fee = if (fromIdentity) "" else " The fee is at least the one shown, and has no limit."
+    return "Pays someone else's shielded address straight from $source. This wallet's own shielded balance does not " +
+        "change. If the address is another one of this wallet, the wallet refuses it and nothing is sent.$fee"
 }
 
 internal const val SHIELDED_TO_SOMEONE_ELSE =

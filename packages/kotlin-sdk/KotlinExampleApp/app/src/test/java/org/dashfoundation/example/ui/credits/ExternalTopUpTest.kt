@@ -7,6 +7,7 @@ import org.dashfoundation.example.util.toHex
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** What the form that tops up someone else's identity asks the wallet for. */
@@ -37,6 +38,17 @@ class ExternalTopUpTest {
         val limited = externalTopUp(id.toHex(), "0.5", ExternalTopUpSource.CORE, null, maxFeeText = "0.0001")
         assertEquals(10_000L, (limited as ExternalTopUp.FromCore).maxFeeDuffs)
         assertNull(externalTopUp(id.toHex(), "0.5", ExternalTopUpSource.CORE, null, maxFeeText = "x"))
+    }
+
+    @Test
+    fun `should name the whole payment before it is confirmed`() {
+        val wallet = "ab".repeat(32)
+        val core = externalTopUpConfirmation(ConfirmedTopUp(wallet, ExternalTopUp.FromCore(id.toHex(), 50_000_000L, 10_000L)))
+        assertTrue(core, core.contains(Base58.encode(id)) && core.contains("0.5 DASH") && core.contains("0.0001 DASH"))
+        assertTrue(core, core.contains("Core balance of wallet abababababab"))
+        val addresses =
+            externalTopUpConfirmation(ConfirmedTopUp(wallet, ExternalTopUp.FromAddresses(id.toHex(), 3, 50_000_000_000L)))
+        assertTrue(addresses, addresses.contains("0.5 DASH from Platform account 3"))
     }
 
     @Test

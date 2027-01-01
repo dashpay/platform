@@ -223,11 +223,9 @@ fun SendShieldedTipScreen(
     // The exact fee and notes of the reviewed tip, which is sent as that plan
     // only. An identity's account is not known before it was proved; such a
     // tip is sent without a plan, as the wallet proves the account then.
+    val tipPayer = reviewed?.let { ShieldedTipPayer.of(it.source, identityBalance) }
     val planRequest = reviewed?.takeIf { !sending }?.let { tip ->
-        val account = when (tip.source) {
-            ShieldedTipSourceChoice.MAIN_ACCOUNT -> SHIELDED_TIP_MAIN_ACCOUNT
-            ShieldedTipSourceChoice.IDENTITY -> (identityBalance as? ShieldedIdentityBalance.Available)?.account
-        }
+        val account = (tipPayer as? ShieldedTipPayer.Known)?.account
         walletIdHex?.let { id -> account?.let { ShieldedPlanRequest(id, ShieldedSpendKind.Transfer, tip.credits, it) } }
     }
     val tipPlan = rememberShieldedPlan(planRequest, manager, syncPasses, mainBalance, identityBalance)
@@ -277,7 +275,7 @@ fun SendShieldedTipScreen(
         val source = tip.source.source(idBytes)
         val memoText = memo.ifEmpty { null }
         val plan = tipPlan.planFor(planRequest)
-        if (planRequest != null && plan == null) return
+        if (plan == null && tipPayer != ShieldedTipPayer.NotProved) return
         // Whatever the outcome, the next tip is reviewed again.
         reviewed = null
         formError = null
@@ -469,7 +467,11 @@ fun SendShieldedTipScreen(
                         ShieldedPlanRows(tipPlan, planRequest)
                     } else {
                         Text(
-                            "The exact fee is known once this identity's shielded account is prepared.",
+                            if (tipPayer == ShieldedTipPayer.NotProved) {
+                                "The exact fee is known once this identity's shielded account is prepared."
+                            } else {
+                                "This identity's shielded account could not be read, so the tip cannot be sent yet."
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -510,7 +512,7 @@ fun SendShieldedTipScreen(
                     text = "Send tip",
                     isLoading = sending,
                     enabled = !busy && !tip.review.unresolved &&
-                        (planRequest == null || tipPlan.planFor(planRequest) != null),
+                        (tipPayer == ShieldedTipPayer.NotProved || tipPlan.planFor(planRequest) != null),
                     modifier = Modifier.fillMaxWidth().testTag("dashpay.tip.send"),
                     onClick = ::send,
                 )
