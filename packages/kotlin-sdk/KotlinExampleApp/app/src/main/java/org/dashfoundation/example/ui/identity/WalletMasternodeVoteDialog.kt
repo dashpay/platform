@@ -18,7 +18,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.dashfoundation.dashsdk.wallet.PlatformWalletManager
 import org.dashfoundation.dashsdk.wallet.masternodes
 import org.dashfoundation.example.ui.components.AccessiblePicker
@@ -26,6 +28,7 @@ import org.dashfoundation.example.ui.masternodes.ErrorText
 import org.dashfoundation.example.ui.masternodes.Note
 import org.dashfoundation.example.ui.masternodes.WalletMasternode
 import org.dashfoundation.example.ui.masternodes.describeError
+import org.dashfoundation.example.ui.masternodes.keptPick
 import org.dashfoundation.example.ui.masternodes.readWalletMasternodes
 import org.dashfoundation.example.ui.masternodes.votingMasternodeLabel
 import org.dashfoundation.example.ui.masternodes.votingMasternodes
@@ -56,13 +59,19 @@ internal fun WalletMasternodeVoteDialog(
     var error by remember(manager) { mutableStateOf<String?>(null) }
     var picked by remember(manager) { mutableStateOf<WalletMasternode?>(null) }
 
-    LaunchedEffect(manager) {
+    // Read again as wallets load: the manager is there before its wallets are.
+    val wallets by remember(manager) {
+        manager?.wallets ?: MutableStateFlow(emptyMap())
+    }.collectAsStateWithLifecycle()
+    val walletIdHexes = wallets.keys.sorted()
+
+    LaunchedEffect(manager, walletIdHexes) {
         try {
-            val read = manager?.let { current ->
-                readWalletMasternodes(current.wallets.value.keys.sorted()) { current.masternodes(it) }
-            }
-            masternodes = votingMasternodes(read.orEmpty())
-            picked = masternodes?.firstOrNull()
+            val read = manager?.let { current -> readWalletMasternodes(walletIdHexes) { current.masternodes(it) } }
+            val offered = votingMasternodes(read.orEmpty())
+            masternodes = offered
+            picked = keptPick(picked, offered)
+            error = null
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

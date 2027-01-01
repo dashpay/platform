@@ -80,7 +80,7 @@ fun WalletMasternodeDetailScreen(walletIdHex: String, proTxHashHex: String, navC
         val activeSdk = sdk
         model.bind(
             manager = manager,
-            calls = manager?.let(::ManagerWalletMasternodeCalls),
+            calls = manager?.let { ManagerWalletMasternodeCalls(it, container.database) },
             sdk = activeSdk,
             readBalance = activeSdk?.let { read -> { identityId -> read.identities.fetchBalance(identityId) } },
         )

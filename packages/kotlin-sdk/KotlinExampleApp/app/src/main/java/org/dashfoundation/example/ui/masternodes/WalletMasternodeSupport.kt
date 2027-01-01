@@ -1,5 +1,6 @@
 package org.dashfoundation.example.ui.masternodes
 
+import org.dashfoundation.dashsdk.persistence.DashDatabase
 import org.dashfoundation.dashsdk.wallet.IdentityWithdrawalAmounts
 import org.dashfoundation.dashsdk.wallet.MasternodeWithdrawalKeys
 import org.dashfoundation.dashsdk.wallet.MasternodeWithdrawalSigningKey
@@ -25,8 +26,19 @@ import org.dashfoundation.example.util.toHex
 internal interface WalletMasternodeCalls {
     suspend fun masternodes(walletId: ByteArray): List<PlatformMasternode>
 
-    /** Which of the masternode's withdrawal keys the wallet holds: local, no network. */
-    suspend fun withdrawalKeys(walletId: ByteArray, proTxHash: ByteArray): MasternodeWithdrawalKeys
+    /**
+     * Which of the masternode's withdrawal keys the wallet holds: local, no
+     * network. [ownerKeyIndexHint] is the stored index of its owner key, which
+     * Rust verifies; without it a restored wallet misses one past the scan.
+     */
+    suspend fun withdrawalKeys(
+        walletId: ByteArray,
+        proTxHash: ByteArray,
+        ownerKeyIndexHint: Long?,
+    ): MasternodeWithdrawalKeys
+
+    /** The index the wallet stored for [address], or null when it stored none. */
+    suspend fun storedAddressIndex(walletId: ByteArray, address: String): Long?
 
     /** The masternodes on the local list that vote with [votingKeyId], in wire order. */
     suspend fun proTxHashes(votingKeyId: ByteArray): List<ByteArray>
@@ -46,12 +58,21 @@ internal interface WalletMasternodeCalls {
     ): Long
 }
 
-/** [WalletMasternodeCalls] over a live [PlatformWalletManager]. */
-internal class ManagerWalletMasternodeCalls(private val manager: PlatformWalletManager) : WalletMasternodeCalls {
+/** [WalletMasternodeCalls] over a live [PlatformWalletManager] and the addresses it stored in [database]. */
+internal class ManagerWalletMasternodeCalls(
+    private val manager: PlatformWalletManager,
+    private val database: DashDatabase,
+) : WalletMasternodeCalls {
     override suspend fun masternodes(walletId: ByteArray): List<PlatformMasternode> = manager.masternodes(walletId)
 
-    override suspend fun withdrawalKeys(walletId: ByteArray, proTxHash: ByteArray): MasternodeWithdrawalKeys =
-        manager.masternodeWithdrawalKeys(walletId, proTxHash)
+    override suspend fun withdrawalKeys(
+        walletId: ByteArray,
+        proTxHash: ByteArray,
+        ownerKeyIndexHint: Long?,
+    ): MasternodeWithdrawalKeys = manager.masternodeWithdrawalKeys(walletId, proTxHash, ownerKeyIndexHint)
+
+    override suspend fun storedAddressIndex(walletId: ByteArray, address: String): Long? =
+        database.coreAddressDao().getByAddress(walletId, address)?.addressIndex?.toLong()
 
     override suspend fun proTxHashes(votingKeyId: ByteArray): List<ByteArray> =
         manager.masternodeProTxHashes(votingKeyId)
@@ -108,6 +129,12 @@ internal fun visibleMasternodes(rows: List<WalletMasternode>, showRetired: Boole
  */
 internal fun votingMasternodes(rows: List<WalletMasternode>): List<WalletMasternode> =
     rows.filter { it.masternode.votingKeyHash != null }
+
+/** The masternode picked before, while it is still [offered], else the first one. */
+internal fun keptPick(picked: WalletMasternode?, offered: List<WalletMasternode>): WalletMasternode? =
+    offered.firstOrNull {
+        it.walletIdHex == picked?.walletIdHex && it.masternode.proTxHash.contentEquals(picked.masternode.proTxHash)
+    } ?: offered.firstOrNull()
 
 /** [row] as the vote's picker names it, with its wallet when several wallets are offered. */
 internal fun votingMasternodeLabel(row: WalletMasternode, severalWallets: Boolean): String {

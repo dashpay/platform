@@ -151,7 +151,8 @@ internal class WalletMasternodeDetailViewModel(
 
     private suspend fun readKeys(calls: WalletMasternodeCalls, started: Int) {
         try {
-            val read = calls.withdrawalKeys(walletId, proTxHash)
+            val hint = record?.ownerAddress?.let { calls.storedAddressIndex(walletId, it) }
+            val read = calls.withdrawalKeys(walletId, proTxHash, hint)
             if (started == generation) keys = read
         } catch (e: CancellationException) {
             throw e

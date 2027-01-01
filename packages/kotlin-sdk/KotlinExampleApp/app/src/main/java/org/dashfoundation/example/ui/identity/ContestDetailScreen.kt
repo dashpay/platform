@@ -249,7 +249,8 @@ fun ContestDetailScreen(
                 SubmitButton(
                     text = "Cast Vote…",
                     isLoading = isCastingVote,
-                    enabled = sdk != null && !isCastingVote && !walletVote.isBusy,
+                    // Held too while a vote of the wallet's may have been recorded.
+                    enabled = sdk != null && !isCastingVote && walletVote.permitsVote,
                     modifier = Modifier.fillMaxWidth().testTag("contestDetail.castVote"),
                 ) {
                     voteResultMessage = null

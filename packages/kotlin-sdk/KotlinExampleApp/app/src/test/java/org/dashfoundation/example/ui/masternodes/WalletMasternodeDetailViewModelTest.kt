@@ -41,7 +41,17 @@ class WalletMasternodeDetailViewModelTest {
         var claim: suspend () -> Long = { 900_000_000L }
         val claims = mutableListOf<Claim>()
         override suspend fun masternodes(walletId: ByteArray) = rows
-        override suspend fun withdrawalKeys(walletId: ByteArray, proTxHash: ByteArray) = keys
+        val stored = mutableMapOf<String, Long>()
+        val hints = mutableListOf<Long?>()
+        override suspend fun withdrawalKeys(
+            walletId: ByteArray,
+            proTxHash: ByteArray,
+            ownerKeyIndexHint: Long?,
+        ): MasternodeWithdrawalKeys {
+            hints += ownerKeyIndexHint
+            return keys
+        }
+        override suspend fun storedAddressIndex(walletId: ByteArray, address: String) = stored[address]
         override suspend fun proTxHashes(votingKeyId: ByteArray) = lookup()
         override suspend fun withdrawalAmounts(balance: Long) =
             IdentityWithdrawalAmounts(minimum = 100_000_000L, maximum = balance - 400_000_000L, feeReserve = 400_000_000L)
@@ -77,7 +87,7 @@ class WalletMasternodeDetailViewModelTest {
         typeIndex = fill.toLong(), isEvonode = isEvonode, revoked = false, revocationReason = 0, status = status,
         txCount = 1, collateralTxid = ByteArray(32) { it.toByte() }, collateralVout = 3, ownerKeyHash = null,
         votingKeyHash = if (votes) ByteArray(20) { 5 } else null, serviceAddress = null, platformHttpPort = null,
-        ownerAddress = null, votingAddress = null, operatorPublicKey = null, platformNodeId = null,
+        ownerAddress = "yOwner$fill", votingAddress = null, operatorPublicKey = null, platformNodeId = null,
         payoutAddress = "yPayout", operatorPseudoAddress = null, platformNodeAddress = null,
         operatorInWallet = false, operatorAccountType = 0, operatorKeyIndex = 0, platformInWallet = false,
         platformAccountType = 0, platformKeyIndex = 0, platformOwnershipChecked = false,
@@ -128,6 +138,15 @@ class WalletMasternodeDetailViewModelTest {
         empty.bind(wallet, wallet, sdk) { null }
         assertFalse(empty.canClaim)
         assertTrue(empty.balanceError!!.contains("no Platform identity"))
+    }
+
+    @Test
+    fun `should give Rust the stored index of the owner key to verify`() {
+        wallet.stored["yOwner1"] = 42
+        open()
+        val other = WalletMasternodeDetailViewModel(walletId, hash(2))
+        other.bind(wallet, wallet, sdk) { balance }
+        assertEquals("none for an address the wallet did not store", listOf(42L, null), wallet.hints)
     }
 
     @Test
@@ -232,6 +251,15 @@ class WalletMasternodeDetailViewModelTest {
         assertEquals(listOf(rows[0]), offered)
         assertEquals("Evonode 1 (01010101…)", votingMasternodeLabel(offered[0], severalWallets = false))
         assertEquals("Evonode 1 (01010101…, wallet abababab)", votingMasternodeLabel(offered[0], severalWallets = true))
+    }
+
+    @Test
+    fun `should keep the picked masternode while it is offered`() {
+        val rows = listOf(owned(1), owned(2)).map { WalletMasternode("ab".repeat(32), it) }
+        assertEquals(rows[1], keptPick(rows[1], rows))
+        assertEquals("gone, so the first one", rows[0], keptPick(rows[1], rows.take(1)))
+        assertEquals("wallets that loaded late", rows[0], keptPick(null, rows))
+        assertNull(keptPick(rows[1], emptyList()))
     }
 
     @Test
