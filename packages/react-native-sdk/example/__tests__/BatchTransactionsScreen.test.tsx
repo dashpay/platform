@@ -458,7 +458,13 @@ test('should let other items be signed at once after a proved refusal, whatever 
       }),
       0,
     );
-  const proved = refusalOf(false, SETTLED_BATCH as BatchIntent);
+  const proved = refusalOf(false, {
+    ...SETTLED_BATCH,
+    state: {
+      ...SETTLED_BATCH.state,
+      receipt: { ...SETTLED_BATCH.state.receipt, code: 40105 },
+    },
+  } as BatchIntent);
   expect(proved).toMatchObject({ mayStillExecute: false, itemsSent: true });
   expect(holds(proved, [], 0)).toBe(false);
   // The refused items themselves are not offered again: a new batch is.
