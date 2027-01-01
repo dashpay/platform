@@ -491,16 +491,16 @@ Shielded notes/balance/activity have **no read-side FFI** by design — Rust pus
 
 ## 5. Summary matrix
 
-Recounted from the catalog: 316 rows. Counts are of rows reachable in the app (Status `✅`/`🧪`/`⚠️`); `🔌`/`🚫`/stub rows are excluded. `Tier=Manual` rows are reachable but **not automatable**: counted separately, excluded from by-layer automatable totals.
+Recounted from the catalog: 327 rows. Counts are of rows reachable in the app (Status `✅`/`🧪`/`⚠️`); `🔌`/`🚫`/stub rows are excluded. `Tier=Manual` rows are reachable but **not automatable**: counted separately, excluded from by-layer automatable totals.
 
 **By tier:**
 
 | Tier | Count | Automatable? |
 |---|---|---|
 | Essential | 23 | yes |
-| Common | 63 | yes |
-| Thorough | 87 | yes |
-| Uncommon | 110 | yes |
+| Common | 68 | yes |
+| Thorough | 88 | yes |
+| Uncommon | 115 | yes |
 | Manual | 3 (`CORE-08`, `ID-17`, `DP-10`) | no, physical device |
 
 **By layer (automatable only):**
@@ -508,9 +508,9 @@ Recounted from the catalog: 316 rows. Counts are of rows reachable in the app (S
 | Layer | Count |
 |---|---|
 | Core | 26 |
-| Platform | 185 |
+| Platform | 188 |
 | Cross | 28 |
-| Shielded | 43 |
+| Shielded | 51 |
 
 1 automatable row carries no layer and is in no layer count: `SYS-05`.
 
@@ -518,7 +518,7 @@ Recounted from the catalog: 316 rows. Counts are of rows reachable in the app (S
 
 | Status | Count |
 |---|---|
-| ✅ | 274 |
+| ✅ | 287 |
 | 🧪 | 7 |
 | ⚠️ | 3 |
 | 🔌 | 18 |
