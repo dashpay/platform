@@ -44,10 +44,16 @@ import org.dashfoundation.dashsdk.ffi.TransactionsNative
  * immediate caller
  * ([opReturningCompletedResult][org.dashfoundation.dashsdk.wallet.opReturningCompletedResult]);
  * the calling coroutine stays cancelled, so record the result before suspending again.
+ *
+ * Every write but the erase, which no document type charges for, takes an `actionFeeAgreement`:
+ * what the signer agrees to pay in action fees (protocol version 14), from
+ * [documentActionFeeQuote][org.dashfoundation.dashsdk.queries.Contracts.documentActionFeeQuote]
+ * over the contract the user was shown. `null` agrees to nothing, and Platform then refuses the
+ * write where the document type charges for it ([DocumentActionFeeAgreement]).
  */
 class DocumentTransactions internal constructor(
     private val gate: org.dashfoundation.dashsdk.wallet.TeardownGate? = null,
-    /** The JNI calls of the document writes with a twin; tests replace it. */
+    /** The JNI calls of the document writes; tests replace it. */
     private val native: DocumentWritesNative = DocumentWritesNative.Jni,
 ) {
 
@@ -74,8 +80,12 @@ class DocumentTransactions internal constructor(
         documentId: ByteArray,
         price: Long,
         signerHandle: Long,
+        actionFeeAgreement: DocumentActionFeeAgreement? = null,
     ): String = gate.opReturningCompletedResult {
-        sendPurchase(walletHandle, purchaserId, contractId, documentType, documentId, price, signerHandle, null)
+        sendPurchase(
+            walletHandle, purchaserId, contractId, documentType, documentId, price,
+            signerHandle, actionFeeAgreement, null,
+        )
     }
 
     /**
@@ -94,9 +104,13 @@ class DocumentTransactions internal constructor(
         documentId: ByteArray,
         price: Long,
         signerHandle: Long,
+        actionFeeAgreement: DocumentActionFeeAgreement? = null,
     ): WalletWriteResult<String> = gate.opReturningCompletedResult {
         val out = waitResultSlot()
-        val document = sendPurchase(walletHandle, purchaserId, contractId, documentType, documentId, price, signerHandle, out)
+        val document = sendPurchase(
+            walletHandle, purchaserId, contractId, documentType, documentId, price,
+            signerHandle, actionFeeAgreement, out,
+        )
         walletWriteResult(out) { document }
     }
 
@@ -108,6 +122,7 @@ class DocumentTransactions internal constructor(
         documentId: ByteArray,
         price: Long,
         signerHandle: Long,
+        actionFeeAgreement: DocumentActionFeeAgreement?,
         waitResultOut: Array<String?>?,
     ): String {
         require(purchaserId.size == 32) { "purchaserId must be 32 bytes" }
@@ -115,7 +130,10 @@ class DocumentTransactions internal constructor(
         require(documentId.size == 32) { "documentId must be 32 bytes" }
         require(price >= 0) { "price must be non-negative, got $price" }
         return mapNativeErrors {
-            native.price(true, walletHandle, purchaserId, contractId, documentType, documentId, price, signerHandle, waitResultOut)
+            native.price(
+                true, walletHandle, purchaserId, contractId, documentType, documentId, price,
+                actionFeeAgreement?.toJson(), signerHandle, waitResultOut,
+            )
         }
     }
 
@@ -137,8 +155,12 @@ class DocumentTransactions internal constructor(
         documentId: ByteArray,
         price: Long,
         signerHandle: Long,
+        actionFeeAgreement: DocumentActionFeeAgreement? = null,
     ): String = gate.opReturningCompletedResult {
-        sendSetPrice(walletHandle, ownerId, contractId, documentType, documentId, price, signerHandle, null)
+        sendSetPrice(
+            walletHandle, ownerId, contractId, documentType, documentId, price,
+            signerHandle, actionFeeAgreement, null,
+        )
     }
 
     /**
@@ -155,9 +177,13 @@ class DocumentTransactions internal constructor(
         documentId: ByteArray,
         price: Long,
         signerHandle: Long,
+        actionFeeAgreement: DocumentActionFeeAgreement? = null,
     ): WalletWriteResult<String> = gate.opReturningCompletedResult {
         val out = waitResultSlot()
-        val document = sendSetPrice(walletHandle, ownerId, contractId, documentType, documentId, price, signerHandle, out)
+        val document = sendSetPrice(
+            walletHandle, ownerId, contractId, documentType, documentId, price,
+            signerHandle, actionFeeAgreement, out,
+        )
         walletWriteResult(out) { document }
     }
 
@@ -169,6 +195,7 @@ class DocumentTransactions internal constructor(
         documentId: ByteArray,
         price: Long,
         signerHandle: Long,
+        actionFeeAgreement: DocumentActionFeeAgreement?,
         waitResultOut: Array<String?>?,
     ): String {
         require(ownerId.size == 32) { "ownerId must be 32 bytes" }
@@ -176,7 +203,10 @@ class DocumentTransactions internal constructor(
         require(documentId.size == 32) { "documentId must be 32 bytes" }
         require(price >= 0) { "price must be non-negative, got $price" }
         return mapNativeErrors {
-            native.price(false, walletHandle, ownerId, contractId, documentType, documentId, price, signerHandle, waitResultOut)
+            native.price(
+                false, walletHandle, ownerId, contractId, documentType, documentId, price,
+                actionFeeAgreement?.toJson(), signerHandle, waitResultOut,
+            )
         }
     }
 
@@ -207,8 +237,12 @@ class DocumentTransactions internal constructor(
         propertiesJson: String,
         signerHandle: Long,
         maxContestFund: Long? = null,
+        actionFeeAgreement: DocumentActionFeeAgreement? = null,
     ): String = gate.opReturningCompletedResult {
-        sendCreate(walletHandle, ownerId, contractId, documentType, propertiesJson, signerHandle, maxContestFund, null)
+        sendCreate(
+            walletHandle, ownerId, contractId, documentType, propertiesJson,
+            signerHandle, maxContestFund, actionFeeAgreement, null,
+        )
     }
 
     /**
@@ -223,9 +257,13 @@ class DocumentTransactions internal constructor(
         propertiesJson: String,
         signerHandle: Long,
         maxContestFund: Long? = null,
+        actionFeeAgreement: DocumentActionFeeAgreement? = null,
     ): WalletWriteResult<String> = gate.opReturningCompletedResult {
         val out = waitResultSlot()
-        val document = sendCreate(walletHandle, ownerId, contractId, documentType, propertiesJson, signerHandle, maxContestFund, out)
+        val document = sendCreate(
+            walletHandle, ownerId, contractId, documentType, propertiesJson,
+            signerHandle, maxContestFund, actionFeeAgreement, out,
+        )
         walletWriteResult(out) { document }
     }
 
@@ -237,6 +275,7 @@ class DocumentTransactions internal constructor(
         propertiesJson: String,
         signerHandle: Long,
         maxContestFund: Long?,
+        actionFeeAgreement: DocumentActionFeeAgreement?,
         waitResultOut: Array<String?>?,
     ): String {
         require(ownerId.size == 32) { "ownerId must be 32 bytes" }
@@ -246,7 +285,8 @@ class DocumentTransactions internal constructor(
         }
         return mapNativeErrors {
             native.create(
-                walletHandle, ownerId, contractId, documentType, propertiesJson, maxContestFund ?: 0L, signerHandle, waitResultOut,
+                walletHandle, ownerId, contractId, documentType, propertiesJson, maxContestFund ?: 0L,
+                actionFeeAgreement?.toJson(), signerHandle, waitResultOut,
             )
         }
     }
@@ -276,8 +316,12 @@ class DocumentTransactions internal constructor(
         documentId: ByteArray,
         propertiesJson: String,
         signerHandle: Long,
+        actionFeeAgreement: DocumentActionFeeAgreement? = null,
     ): String = gate.opReturningCompletedResult {
-        sendReplace(walletHandle, ownerId, contractId, documentType, documentId, propertiesJson, signerHandle, null)
+        sendReplace(
+            walletHandle, ownerId, contractId, documentType, documentId, propertiesJson,
+            signerHandle, actionFeeAgreement, null,
+        )
     }
 
     /**
@@ -294,9 +338,13 @@ class DocumentTransactions internal constructor(
         documentId: ByteArray,
         propertiesJson: String,
         signerHandle: Long,
+        actionFeeAgreement: DocumentActionFeeAgreement? = null,
     ): WalletWriteResult<String> = gate.opReturningCompletedResult {
         val out = waitResultSlot()
-        val document = sendReplace(walletHandle, ownerId, contractId, documentType, documentId, propertiesJson, signerHandle, out)
+        val document = sendReplace(
+            walletHandle, ownerId, contractId, documentType, documentId, propertiesJson,
+            signerHandle, actionFeeAgreement, out,
+        )
         walletWriteResult(out) { document }
     }
 
@@ -308,13 +356,17 @@ class DocumentTransactions internal constructor(
         documentId: ByteArray,
         propertiesJson: String,
         signerHandle: Long,
+        actionFeeAgreement: DocumentActionFeeAgreement?,
         waitResultOut: Array<String?>?,
     ): String {
         require(ownerId.size == 32) { "ownerId must be 32 bytes" }
         require(contractId.size == 32) { "contractId must be 32 bytes" }
         require(documentId.size == 32) { "documentId must be 32 bytes" }
         return mapNativeErrors {
-            native.replace(walletHandle, ownerId, contractId, documentType, documentId, propertiesJson, signerHandle, waitResultOut)
+            native.replace(
+                walletHandle, ownerId, contractId, documentType, documentId, propertiesJson,
+                actionFeeAgreement?.toJson(), signerHandle, waitResultOut,
+            )
         }
     }
 
@@ -337,8 +389,9 @@ class DocumentTransactions internal constructor(
         documentType: String,
         documentId: ByteArray,
         signerHandle: Long,
+        actionFeeAgreement: DocumentActionFeeAgreement? = null,
     ): ByteArray = gate.opReturningCompletedResult {
-        sendDelete(walletHandle, ownerId, contractId, documentType, documentId, signerHandle, null)
+        sendDelete(walletHandle, ownerId, contractId, documentType, documentId, signerHandle, actionFeeAgreement, null)
     }
 
     /**
@@ -355,9 +408,13 @@ class DocumentTransactions internal constructor(
         documentType: String,
         documentId: ByteArray,
         signerHandle: Long,
+        actionFeeAgreement: DocumentActionFeeAgreement? = null,
     ): WalletWriteResult<ByteArray> = gate.opReturningCompletedResult {
         val out = waitResultSlot()
-        val deleted = sendDelete(walletHandle, ownerId, contractId, documentType, documentId, signerHandle, out)
+        val deleted = sendDelete(
+            walletHandle, ownerId, contractId, documentType, documentId,
+            signerHandle, actionFeeAgreement, out,
+        )
         walletWriteResult(out) { deleted }
     }
 
@@ -368,13 +425,17 @@ class DocumentTransactions internal constructor(
         documentType: String,
         documentId: ByteArray,
         signerHandle: Long,
+        actionFeeAgreement: DocumentActionFeeAgreement?,
         waitResultOut: Array<String?>?,
     ): ByteArray {
         require(ownerId.size == 32) { "ownerId must be 32 bytes" }
         require(contractId.size == 32) { "contractId must be 32 bytes" }
         require(documentId.size == 32) { "documentId must be 32 bytes" }
         return mapNativeErrors {
-            native.delete(walletHandle, ownerId, contractId, documentType, documentId, signerHandle, waitResultOut)
+            native.delete(
+                walletHandle, ownerId, contractId, documentType, documentId,
+                actionFeeAgreement?.toJson(), signerHandle, waitResultOut,
+            )
         }
     }
 
@@ -421,18 +482,20 @@ class DocumentTransactions internal constructor(
         documentId: ByteArray,
         propertiesJson: String,
         signerHandle: Long,
+        actionFeeAgreement: DocumentActionFeeAgreement? = null,
     ): ByteArray = gate.opReturningCompletedResult {
         require(ownerId.size == 32) { "ownerId must be 32 bytes" }
         require(contractId.size == 32) { "contractId must be 32 bytes" }
         require(documentId.size == 32) { "documentId must be 32 bytes" }
         mapNativeErrors {
-            TransactionsNative.documentDeleteByValues(
+            native.deleteByValues(
                 walletHandle,
                 ownerId,
                 contractId,
                 documentType,
                 documentId,
                 propertiesJson,
+                actionFeeAgreement?.toJson(),
                 signerHandle,
             )
         }
@@ -467,7 +530,10 @@ class DocumentTransactions internal constructor(
         signerHandle: Long,
     ): WalletWriteResult<DocumentEraseOutcome> = gate.opReturningCompletedResult {
         val out = waitResultSlot()
-        val outcome = sendErase(walletHandle, submittingIdentityId, contractId, documentType, documentId, signerHandle, out)
+        val outcome = sendErase(
+            walletHandle, submittingIdentityId, contractId, documentType, documentId,
+            signerHandle, out,
+        )
         walletWriteResult(out) { outcome }
     }
 
@@ -522,8 +588,12 @@ class DocumentTransactions internal constructor(
         documentId: ByteArray,
         recipientId: ByteArray,
         signerHandle: Long,
+        actionFeeAgreement: DocumentActionFeeAgreement? = null,
     ): String = gate.opReturningCompletedResult {
-        sendTransfer(walletHandle, ownerId, contractId, documentType, documentId, recipientId, signerHandle, null)
+        sendTransfer(
+            walletHandle, ownerId, contractId, documentType, documentId, recipientId,
+            signerHandle, actionFeeAgreement, null,
+        )
     }
 
     /**
@@ -540,9 +610,13 @@ class DocumentTransactions internal constructor(
         documentId: ByteArray,
         recipientId: ByteArray,
         signerHandle: Long,
+        actionFeeAgreement: DocumentActionFeeAgreement? = null,
     ): WalletWriteResult<String> = gate.opReturningCompletedResult {
         val out = waitResultSlot()
-        val document = sendTransfer(walletHandle, ownerId, contractId, documentType, documentId, recipientId, signerHandle, out)
+        val document = sendTransfer(
+            walletHandle, ownerId, contractId, documentType, documentId, recipientId,
+            signerHandle, actionFeeAgreement, out,
+        )
         walletWriteResult(out) { document }
     }
 
@@ -554,6 +628,7 @@ class DocumentTransactions internal constructor(
         documentId: ByteArray,
         recipientId: ByteArray,
         signerHandle: Long,
+        actionFeeAgreement: DocumentActionFeeAgreement?,
         waitResultOut: Array<String?>?,
     ): String {
         require(ownerId.size == 32) { "ownerId must be 32 bytes" }
@@ -561,7 +636,10 @@ class DocumentTransactions internal constructor(
         require(documentId.size == 32) { "documentId must be 32 bytes" }
         require(recipientId.size == 32) { "recipientId must be 32 bytes" }
         return mapNativeErrors {
-            native.transfer(walletHandle, ownerId, contractId, documentType, documentId, recipientId, signerHandle, waitResultOut)
+            native.transfer(
+                walletHandle, ownerId, contractId, documentType, documentId, recipientId,
+                actionFeeAgreement?.toJson(), signerHandle, waitResultOut,
+            )
         }
     }
 }

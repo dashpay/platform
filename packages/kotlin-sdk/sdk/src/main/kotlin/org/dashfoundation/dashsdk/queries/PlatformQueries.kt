@@ -9,6 +9,10 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import org.dashfoundation.dashsdk.Sdk
+import org.dashfoundation.dashsdk.batch.BatchJson
+import org.dashfoundation.dashsdk.documents.AgreedFeeMultiplier
+import org.dashfoundation.dashsdk.documents.DocumentActionFeeQuote
+import org.dashfoundation.dashsdk.documents.DocumentFeeAction
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.errors.mapNativeErrors
 import org.dashfoundation.dashsdk.ffi.AddressPublicKeysNative
@@ -1082,6 +1086,40 @@ class Contracts internal constructor(private val sdk: Sdk) {
             )
         } ?: throw DashSdkError.InternalError("No propertyConstraints rules returned")
         DocumentPropertyConstraint.listFromJson(json)
+    }
+
+    /**
+     * What [documentType] charges for [action] in action fees (protocol version 14), to show
+     * before the user agrees to it, or `null` when it charges nothing. Port of Swift's
+     * `SDK.documentActionFeeQuote`.
+     *
+     * [serializedContract] is as for [propertyConstraints], and must be the contract the user
+     * was shown, never one fetched behind their back when they sign: a fee changed since is then
+     * refused instead of paid. For the same reason [feeMultiplier] names the multiplier the fee
+     * shown is priced with; a fixed fee ignores it. Rust reads the contract and prices the fee;
+     * no network call.
+     *
+     * @throws DashSdkError.NotFound for a document type the contract does not declare.
+     * @throws DashSdkError.SerializationError for bytes that are not a contract.
+     * @throws DashSdkError.InvalidParameter for empty contract bytes.
+     */
+    suspend fun documentActionFeeQuote(
+        serializedContract: ByteArray,
+        documentType: String,
+        action: DocumentFeeAction,
+        feeMultiplier: AgreedFeeMultiplier,
+    ): DocumentActionFeeQuote? = sdk.queryGate.op {
+        val json = mapNativeErrors {
+            QueriesNative.documentActionFeeQuote(
+                sdk.handle,
+                serializedContract,
+                documentType,
+                action.wireName,
+                feeMultiplier.knownPermille.toLong(),
+                feeMultiplier.increaseTolerancePercent.toInt(),
+            )
+        } ?: throw DashSdkError.InternalError("No action fee quote returned")
+        BatchJson.actionFeeQuote(json)
     }
 
     /**

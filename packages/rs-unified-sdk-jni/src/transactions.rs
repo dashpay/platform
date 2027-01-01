@@ -63,10 +63,39 @@ use platform_wallet_ffi::{
     DocumentEraseOutcomeKindFFI as Kind, DocumentLifecycleObservationFFI,
     DocumentLifecycleObservationTagFFI as State,
 };
-use rs_sdk_ffi::{MnemonicResolverHandle, SignerHandle};
+use rs_sdk_ffi::{
+    DashSDKDocumentActionFeeAgreement, DocumentActionFeeAgreementJson, MnemonicResolverHandle,
+    SignerHandle,
+};
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
 use std::ptr;
+
+/// The action fee agreement of a document write, as the C writes take it.
+struct ActionFeeAgreement(Option<DashSDKDocumentActionFeeAgreement>);
+
+impl ActionFeeAgreement {
+    /// Reads the JSON Kotlin writes, the one a batch item's agreement crosses in; null agrees to
+    /// nothing. Throws and returns `None` for text that is not one, so that a write never goes
+    /// out without what its signer agreed to.
+    fn read(env: &mut JNIEnv, json: &JString) -> Option<Self> {
+        let Some(json) = read_optional_cstring(env, json, "actionFeeAgreement")? else {
+            return Some(Self(None));
+        };
+        match serde_json::from_slice::<DocumentActionFeeAgreementJson>(json.to_bytes()) {
+            Ok(agreement) => Some(Self(Some(agreement.into()))),
+            Err(e) => {
+                throw_sdk_exception(env, 1, &format!("actionFeeAgreement: {e}"));
+                None
+            }
+        }
+    }
+
+    /// Null for a write that agrees to nothing. Valid while `self` is.
+    fn as_ptr(&self) -> *const DashSDKDocumentActionFeeAgreement {
+        self.0.as_ref().map_or(ptr::null(), ptr::from_ref)
+    }
+}
 
 /// Read a required 32-byte id from a Java `byte[]`; throws + returns None
 /// on the wrong length or a JNI error. Mirrors `identity::read_id32` — kept
@@ -426,7 +455,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_up
 /// in that JSON (`$id`) so Kotlin parses it from there rather than a second
 /// return. Null after throwing on error. Calls the `_with_wait_result` forms:
 /// `wait_result_out` is null, or a `String?[1]` that receives the write's
-/// evidence JSON on success.
+/// evidence JSON on success. `action_fee_agreement` is as
+/// [`ActionFeeAgreement::read`] takes it, here and in every document write
+/// below: what the signer agrees to pay in action fees.
 #[allow(clippy::too_many_arguments)]
 fn document_price_op<'l>(
     env: &mut JNIEnv<'l>,
@@ -437,6 +468,7 @@ fn document_price_op<'l>(
     document_type: JString,
     document_id: JByteArray,
     price: jlong,
+    action_fee_agreement: JString,
     signer_handle: jlong,
     wait_result_out: &JObjectArray,
 ) -> jstring {
@@ -460,6 +492,9 @@ fn document_price_op<'l>(
     let Some(doc_type) = read_cstring(env, &document_type, "documentType") else {
         return ptr::null_mut();
     };
+    let Some(agreement) = ActionFeeAgreement::read(env, &action_fee_agreement) else {
+        return ptr::null_mut();
+    };
     let Some(wanted) = wanted_into(env, wait_result_out) else {
         return ptr::null_mut();
     };
@@ -476,7 +511,7 @@ fn document_price_op<'l>(
                 doc_type.as_ptr(),
                 doc_id.as_ptr(),
                 price as u64,
-                ptr::null(), // action_fee_agreement
+                agreement.as_ptr(),
                 signer_handle as *mut SignerHandle,
                 out_id.as_mut_ptr(),
                 &mut out_json as *mut *mut c_char,
@@ -490,7 +525,7 @@ fn document_price_op<'l>(
                 doc_type.as_ptr(),
                 doc_id.as_ptr(),
                 price as u64,
-                ptr::null(), // action_fee_agreement
+                agreement.as_ptr(),
                 signer_handle as *mut SignerHandle,
                 out_id.as_mut_ptr(),
                 &mut out_json as *mut *mut c_char,
@@ -528,7 +563,7 @@ fn document_price_op<'l>(
 /// purchase flow). Returns the confirmed document's canonical JSON.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
-pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_documentPurchase(
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_documentPurchaseV2(
     mut env: JNIEnv,
     _class: JClass,
     wallet_handle: jlong,
@@ -537,6 +572,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
     document_type: JString,
     document_id: JByteArray,
     price: jlong,
+    action_fee_agreement: JString,
     signer_handle: jlong,
     wait_result_out: JObjectArray,
 ) -> jstring {
@@ -550,6 +586,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
             document_type,
             document_id,
             price,
+            action_fee_agreement,
             signer_handle,
             &wait_result_out,
         )
@@ -563,7 +600,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
 /// canonical JSON (now carrying `$price`).
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
-pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_documentSetPrice(
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_documentSetPriceV2(
     mut env: JNIEnv,
     _class: JClass,
     wallet_handle: jlong,
@@ -572,6 +609,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
     document_type: JString,
     document_id: JByteArray,
     price: jlong,
+    action_fee_agreement: JString,
     signer_handle: jlong,
     wait_result_out: JObjectArray,
 ) -> jstring {
@@ -585,6 +623,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
             document_type,
             document_id,
             price,
+            action_fee_agreement,
             signer_handle,
             &wait_result_out,
         )
@@ -614,7 +653,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
 /// second return. Null after throwing on error.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
-pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_documentCreate(
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_documentCreateV2(
     mut env: JNIEnv,
     _class: JClass,
     wallet_handle: jlong,
@@ -623,6 +662,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
     document_type: JString,
     properties_json: JString,
     max_contest_fund: jlong,
+    action_fee_agreement: JString,
     signer_handle: jlong,
     wait_result_out: JObjectArray,
 ) -> jstring {
@@ -644,6 +684,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
             return ptr::null_mut();
         };
 
+        let Some(agreement) = ActionFeeAgreement::read(env, &action_fee_agreement) else {
+            return ptr::null_mut();
+        };
         let mut out_id = [0u8; 32];
         let mut out_json: *mut c_char = ptr::null_mut();
         let Some(wanted) = wanted_into(env, &wait_result_out) else {
@@ -658,7 +701,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
                 doc_type.as_ptr(),
                 props.as_ptr(),
                 max_contest_fund as u64,
-                ptr::null(), // action_fee_agreement
+                agreement.as_ptr(),
                 signer_handle as *mut SignerHandle,
                 out_id.as_mut_ptr(),
                 &mut out_json as *mut *mut c_char,
@@ -706,7 +749,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
 /// error.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
-pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_documentReplace(
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_documentReplaceV2(
     mut env: JNIEnv,
     _class: JClass,
     wallet_handle: jlong,
@@ -715,6 +758,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
     document_type: JString,
     document_id: JByteArray,
     properties_json: JString,
+    action_fee_agreement: JString,
     signer_handle: jlong,
     wait_result_out: JObjectArray,
 ) -> jstring {
@@ -735,6 +779,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
             return ptr::null_mut();
         };
 
+        let Some(agreement) = ActionFeeAgreement::read(env, &action_fee_agreement) else {
+            return ptr::null_mut();
+        };
         let mut out_id = [0u8; 32];
         let mut out_json: *mut c_char = ptr::null_mut();
         let Some(wanted) = wanted_into(env, &wait_result_out) else {
@@ -749,7 +796,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
                 doc_type.as_ptr(),
                 doc_id.as_ptr(),
                 props.as_ptr(),
-                ptr::null(), // action_fee_agreement
+                agreement.as_ptr(),
                 signer_handle as *mut SignerHandle,
                 out_id.as_mut_ptr(),
                 &mut out_json as *mut *mut c_char,
@@ -791,7 +838,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
 /// confirmation. Null after throwing on error.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
-pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_documentDelete(
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_documentDeleteV2(
     mut env: JNIEnv,
     _class: JClass,
     wallet_handle: jlong,
@@ -799,6 +846,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
     contract_id: JByteArray,
     document_type: JString,
     document_id: JByteArray,
+    action_fee_agreement: JString,
     signer_handle: jlong,
     wait_result_out: JObjectArray,
 ) -> jni::sys::jbyteArray {
@@ -816,6 +864,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
             return ptr::null_mut();
         };
 
+        let Some(agreement) = ActionFeeAgreement::read(env, &action_fee_agreement) else {
+            return ptr::null_mut();
+        };
         let mut out_id = [0u8; 32];
         let Some(wanted) = wanted_into(env, &wait_result_out) else {
             return ptr::null_mut();
@@ -828,7 +879,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
                 contract.as_ptr(),
                 doc_type.as_ptr(),
                 doc_id.as_ptr(),
-                ptr::null(), // action_fee_agreement
+                agreement.as_ptr(),
                 signer_handle as *mut SignerHandle,
                 out_id.as_mut_ptr(),
                 evidence.slot(wanted),
@@ -862,7 +913,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
 /// had the entry never existed. Null after throwing on error.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
-pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_documentDeleteByValues(
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_documentDeleteByValuesV2(
     mut env: JNIEnv,
     _class: JClass,
     wallet_handle: jlong,
@@ -871,6 +922,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
     document_type: JString,
     document_id: JByteArray,
     properties_json: JString,
+    action_fee_agreement: JString,
     signer_handle: jlong,
 ) -> jni::sys::jbyteArray {
     guard(&mut env, ptr::null_mut(), |env| {
@@ -890,6 +942,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
             return ptr::null_mut();
         };
 
+        let Some(agreement) = ActionFeeAgreement::read(env, &action_fee_agreement) else {
+            return ptr::null_mut();
+        };
         let mut out_id = [0u8; 32];
         // SAFETY: every pointer is to a local that outlives the call; Kotlin
         // keeps the wallet and signer handles alive for its duration.
@@ -901,7 +956,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
                 doc_type.as_ptr(),
                 doc_id.as_ptr(),
                 properties.as_ptr(),
-                ptr::null(), // action_fee_agreement
+                agreement.as_ptr(),
                 signer_handle as *mut SignerHandle,
                 out_id.as_mut_ptr(),
             )
@@ -1054,7 +1109,7 @@ fn erase_outcome_to_json(
 /// field); null after throwing on error.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
-pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_documentTransfer(
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_documentTransferV2(
     mut env: JNIEnv,
     _class: JClass,
     wallet_handle: jlong,
@@ -1063,6 +1118,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
     document_type: JString,
     document_id: JByteArray,
     recipient_id: JByteArray,
+    action_fee_agreement: JString,
     signer_handle: jlong,
     wait_result_out: JObjectArray,
 ) -> jstring {
@@ -1083,6 +1139,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
             return ptr::null_mut();
         };
 
+        let Some(agreement) = ActionFeeAgreement::read(env, &action_fee_agreement) else {
+            return ptr::null_mut();
+        };
         let mut out_id = [0u8; 32];
         let mut out_json: *mut c_char = ptr::null_mut();
         let Some(wanted) = wanted_into(env, &wait_result_out) else {
@@ -1097,7 +1156,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
                 doc_type.as_ptr(),
                 doc_id.as_ptr(),
                 recipient.as_ptr(),
-                ptr::null(), // action_fee_agreement
+                agreement.as_ptr(),
                 signer_handle as *mut SignerHandle,
                 out_id.as_mut_ptr(),
                 &mut out_json as *mut *mut c_char,
@@ -1425,12 +1484,12 @@ mod signer_vote_signature_tests {
         );
     }
 
-    /// The delete by values takes seven arguments; a Kotlin declaration that drifted from
+    /// The delete by values takes eight arguments; a Kotlin declaration that drifted from
     /// them would pass the wrong JVM values only at run time.
     #[test]
     fn should_declare_the_delete_by_values_as_the_export_takes_it() {
         assert_eq!(
-            kotlin_signature_in(TRANSACTIONS_NATIVE_KT, "documentDeleteByValues"),
+            kotlin_signature_in(TRANSACTIONS_NATIVE_KT, "documentDeleteByValuesV2"),
             (
                 [
                     "Long",      // wallet_handle
@@ -1439,6 +1498,7 @@ mod signer_vote_signature_tests {
                     "String",    // document_type
                     "ByteArray", // document_id
                     "String",    // properties_json
+                    "String?",   // action_fee_agreement
                     "Long",      // signer_handle
                 ]
                 .map(String::from)

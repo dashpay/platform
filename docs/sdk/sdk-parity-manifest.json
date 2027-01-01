@@ -3411,10 +3411,11 @@
           "reason": "SDK.documentActionFeeQuote (and PersistentDocumentType.actionFeeQuote over the stored contract) returns what a type charges for an action and the DocumentActionFeeAgreement to accept it. The seven ManagedPlatformWallet document writes, the six SDK document writes and the six document items of a batch take that agreement and pass it on; without it Platform refuses a write the type charges for (40132). Swift tests cover the quote through the FFI, the C struct and the batch JSON, and Rust tests that each wallet export signs the agreement it is given. SwiftExampleApp neither shows an action fee nor agrees to one, so it cannot write a document its type charges for. No run against a network is recorded. Nothing is stored."
         },
         "kotlin": {
-          "sdk": "unsupported",
+          "sdk": "supported",
           "example_app": "unsupported",
           "restart": "not_applicable",
-          "reason": "rs-unified-sdk-jni passes no agreement to the seven wallet writes and does not bridge the quote, and the Kotlin BatchItem has no field for an agreement, so a write its document type charges for is refused (40132)."
+          "caller": "React Native SDK: the quote and the agreement of each document write and batch item on Android, in a follow-up change; nothing calls them yet.",
+          "reason": "Sdk.contracts.documentActionFeeQuote returns what Swift's quote does, and DocumentTransactions' writes (the erase, which no type charges for, excepted) and the six document items of BatchItem take its DocumentActionFeeAgreement, which crosses JNI as the JSON a batch item's agreement has. JVM tests cover the JSON and that each write passes it on, Rust tests the descriptors, and DocumentDeleteByValuesFfiTest and DocumentActionFeeQuoteFfiTest the exports on a device, not yet run. KotlinExampleApp neither shows an action fee nor agrees to one, so it cannot write a document its type charges for. No run against a network is recorded. Nothing is stored."
         }
       },
       "verification": [
@@ -3448,6 +3449,22 @@
           "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/BatchMarshallingTests.swift",
           "id": "testShouldWriteTheActionFeeAgreementOfEveryDocumentItem",
           "command": "swift test --package-path packages/swift-sdk --filter BatchMarshallingTests",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/documents/DocumentWritesWaitResultTest.kt",
+          "id": "should pass each write the action fee agreement it is given",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*DocumentWritesWaitResultTest'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/documents/DocumentActionFeesTest.kt",
+          "id": "should read a quote and hand its agreement back unchanged",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*DocumentActionFeesTest'",
           "covers_restart": false
         }
       ]

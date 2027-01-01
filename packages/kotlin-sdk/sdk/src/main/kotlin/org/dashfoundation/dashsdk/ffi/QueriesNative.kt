@@ -106,6 +106,26 @@ internal object QueriesNative {
     ): String?
 
     /**
+     * What [documentType] charges for [action] in action fees (protocol version 14), as
+     * `{"charged": {"owner", "moderators"}, "agreement": {"owner", "moderators", "fee_multiplier"}}`,
+     * or the JSON text `null` when it charges nothing. Bridges
+     * `dash_sdk_document_action_fee_quote`. [serializedContract] as for
+     * [dataContractGetPropertyConstraints]; [action] is `create`, `replace`, `delete`,
+     * `transfer`, `update_price` or `purchase`; [knownPermille] is the fee multiplier the fee
+     * shown is priced with, a `ULong` passed in its bits (`toLong()`), and
+     * [increaseTolerancePercent] how far above it the executing epoch's may be. No network call. Throws on error (as above, plus an unknown action or a
+     * number out of range).
+     */
+    external fun documentActionFeeQuote(
+        sdk: Long,
+        serializedContract: ByteArray,
+        documentType: String,
+        action: String,
+        knownPermille: Long,
+        increaseTolerancePercent: Int,
+    ): String?
+
+    /**
      * The first `propertyConstraints` rule a document to create would break,
      * as `{"rule", "violation", "message"}`, or the JSON text `null` when it
      * meets every rule. [propertiesJson] is what the create would send and
