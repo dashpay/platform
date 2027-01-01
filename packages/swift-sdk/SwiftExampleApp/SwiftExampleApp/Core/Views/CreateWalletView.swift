@@ -389,7 +389,9 @@ struct CreateWalletView: View {
                     // scoped `walletId` Rust returned, which is the
                     // Keychain key its mnemonic / metadata / `isImported`
                     // writes hang off of.
-                    var createdWallets: [(network: Network, walletId: Data, manager: PlatformWalletManager)] = []
+                    var createdWallets: [(
+                        network: Network, walletId: Data, manager: PlatformWalletManager, isNew: Bool
+                    )] = []
                     // Real (non-"already exists") failures, surfaced to
                     // the user so a partial create isn't reported as
                     // success.
@@ -416,6 +418,7 @@ struct CreateWalletView: View {
                     for net in selectedNetworks {
                         do {
                             let mgr = try await walletManagerStore.backgroundManager(for: net)
+                            let isNew = seed.isNewWallet(on: net, in: modelContext)
                             let managed = try await mgr.createWallet(
                                 mnemonic: seed.mnemonic,
                                 passphrase: seed.passphrase,
@@ -423,7 +426,7 @@ struct CreateWalletView: View {
                                 name: walletLabel,
                                 birthHeight: showImportOption ? importBirth : nil
                             )
-                            createdWallets.append((net, managed.walletId, mgr))
+                            createdWallets.append((net, managed.walletId, mgr, isNew))
                         } catch {
                             // A typed `walletAlreadyExists` throw means the
                             // wallet is already on this network — benign. We
@@ -483,15 +486,15 @@ struct CreateWalletView: View {
                     // `isImported` on its row, and mirror the wallet
                     // metadata under that id. Each scoped wallet is
                     // independently recoverable, so its metadata records
-                    // just THAT network. A wallet whose phrase cannot be
-                    // stored is removed again and reported; the other
+                    // just THAT network. A new wallet whose phrase cannot
+                    // be stored is removed again and reported; the other
                     // writes are best-effort: logged, not fatal.
                     let storage = WalletStorage()
                     for created in createdWallets {
                         let walletId = created.walletId
 
                         if let problem = await created.manager.storeSeedOrRemoveWallet(
-                            seed, walletId: walletId, storage: storage) {
+                            seed, walletId: walletId, isNew: created.isNew, storage: storage) {
                             failures.append((created.network, problem))
                             continue
                         }

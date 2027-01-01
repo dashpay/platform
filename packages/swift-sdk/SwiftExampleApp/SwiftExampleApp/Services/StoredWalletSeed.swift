@@ -1,4 +1,5 @@
 import Foundation
+import SwiftData
 import SwiftDashSDK
 
 /// What the Keychain holds to make a wallet again: its recovery phrase and,
@@ -31,6 +32,29 @@ struct StoredWalletSeed: Equatable {
         return StoredWalletSeed(mnemonic: mnemonic, passphrase: passphrase)
     }
 
+    /// Whether this device holds nothing of the wallet this seed makes on
+    /// `network`. Asked before it is created: a wallet can be on the device
+    /// and not in the manager, when its restore failed. `false` when that
+    /// cannot be told.
+    @MainActor
+    func isNewWallet(
+        on network: Network, in modelContext: ModelContext, storage: WalletStorage = WalletStorage()
+    ) -> Bool {
+        guard let walletId = try? Mnemonic.walletId(for: mnemonic, passphrase: passphrase, network: network),
+              let rows = try? modelContext.fetchCount(
+                FetchDescriptor<PersistentWallet>(predicate: PersistentWallet.predicate(walletId: walletId)))
+        else { return false }
+        guard rows == 0 else { return false }
+        do {
+            _ = try storage.retrieveMnemonic(for: walletId)
+            return false
+        } catch WalletStorageError.mnemonicNotFound {
+            return true
+        } catch {
+            return false
+        }
+    }
+
     func store(for walletId: Data, in storage: WalletStorage = WalletStorage()) throws {
         try storage.storeMnemonic(mnemonic, passphrase: passphrase ?? "", for: walletId)
     }
@@ -38,12 +62,15 @@ struct StoredWalletSeed: Equatable {
 
 extension PlatformWalletManager {
     /// Store the seed of a wallet this app just created. Without it the wallet
-    /// could not sign, nor be made again after a relaunch, so a wallet whose
-    /// seed cannot be stored is removed again.
+    /// could not sign, nor be made again after a relaunch, so a new wallet
+    /// whose seed cannot be stored is removed again.
     ///
+    /// - Parameter isNew: whether this device held nothing of the wallet
+    ///   before (`StoredWalletSeed.isNewWallet`). Removing one wipes all its
+    ///   stored data, so a wallet that was here before is kept.
     /// - Returns: `nil` once it is stored, else what to tell the person.
     func storeSeedOrRemoveWallet(
-        _ seed: StoredWalletSeed, walletId: Data, storage: WalletStorage = WalletStorage()
+        _ seed: StoredWalletSeed, walletId: Data, isNew: Bool, storage: WalletStorage = WalletStorage()
     ) async -> String? {
         let failure: Error
         do {
@@ -54,6 +81,10 @@ extension PlatformWalletManager {
         }
         SDKLogger.error("Failed to persist a wallet's seed to the keychain: \(failure.localizedDescription)")
         let reason = "Its recovery phrase could not be stored on this device (\(failure.localizedDescription))"
+        guard isNew else {
+            return "\(reason). The wallet was on this device before, so it and its data were kept, "
+                + "but it may not be able to sign."
+        }
         do {
             // The manager refuses a deletion while such a search runs.
             try await p2pqkhDiscoveryCoordinator.withSearchesPaused {

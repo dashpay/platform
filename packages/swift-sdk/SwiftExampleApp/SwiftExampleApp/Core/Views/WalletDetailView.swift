@@ -1103,6 +1103,7 @@ struct WalletInfoView: View {
             // Enabling an existing wallet on another network: the mnemonic is
             // pre-existing and may already have on-chain history there — scan
             // from genesis (birthHeight 0) so prior funds/payments are seen.
+            let isNew = seed.isNewWallet(on: network, in: modelContext)
             let created = try await mgr.createWallet(
                 mnemonic: seed.mnemonic,
                 passphrase: seed.passphrase,
@@ -1124,7 +1125,7 @@ struct WalletInfoView: View {
             // best-effort.
             let storage = WalletStorage()
             if let problem = await mgr.storeSeedOrRemoveWallet(
-                seed, walletId: created.walletId, storage: storage) {
+                seed, walletId: created.walletId, isNew: isNew, storage: storage) {
                 errorMessage = "Failed to add \(network.displayName): \(problem)"
                 showError = true
                 loadNetworkStates()
