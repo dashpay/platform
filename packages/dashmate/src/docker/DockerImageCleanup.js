@@ -71,7 +71,7 @@ function getImageService({ RepoTags, RepoDigests }, labels) {
  * @param {Set<string>} ids.configuredIds
  * @param {Set<string>} ids.usedIds - images containers use now
  * @param {Set<string>} ids.usedBeforeIds - images containers used before the update
- * @return {string[]} oldest first
+ * @return {{id: string, created: number}[]}
  */
 function findSupersededImages(images, { configuredIds, usedIds, usedBeforeIds }) {
   const sorted = [...images].sort((a, b) => a.created - b.created);
@@ -82,13 +82,12 @@ function findSupersededImages(images, { configuredIds, usedIds, usedBeforeIds })
   // the one a return would need.
   if (current.length === 0) {
     return sorted.slice(0, -1)
-      .filter(({ id }) => !usedBeforeIds.has(id))
-      .map(({ id }) => id);
+      .filter(({ id }) => !usedBeforeIds.has(id));
   }
 
   // What this update's restart replaced is known, and is kept below. For the
-  // rest it is the image before the running one: every update removes the
-  // images that were pulled and never started, so none of them is in between.
+  // rest it is the image before the running one: a completed cleanup removes
+  // the images that were pulled and never started, so none is in between.
   // One that is current itself is skipped: it stays anyway, and can belong to
   // another node or configuration.
   const isReplaced = sorted.some(({ id }) => usedBeforeIds.has(id) && !usedIds.has(id));
@@ -101,8 +100,7 @@ function findSupersededImages(images, { configuredIds, usedIds, usedBeforeIds })
   const newest = current.at(-1).created;
 
   return sorted
-    .filter(({ id, created }) => created < newest && !keptIds.has(id))
-    .map(({ id }) => id);
+    .filter(({ id, created }) => created < newest && !keptIds.has(id));
 }
 
 /**
@@ -230,36 +228,39 @@ export default class DockerImageCleanup {
       }
     }
 
+    // Newest first, whatever the service. A cleanup can be cut short, and an
+    // image that was pulled and never started must not outlive it: the next one
+    // would take it for the previous version.
+    const superseded = [...imagesByService]
+      .flatMap(([service, serviceImages]) => (
+        findSupersededImages(serviceImages, { configuredIds, usedIds, usedBeforeIds })
+          .map((image) => ({ ...image, service }))))
+      .sort((a, b) => b.created - a.created);
+
     const deleted = [];
     const skipped = [];
 
-    for (const [service, serviceImages] of imagesByService) {
-      const superseded = findSupersededImages(serviceImages, {
-        configuredIds, usedIds, usedBeforeIds,
-      });
+    for (const { id, service } of superseded) {
+      // Another Docker client can move a tag and another command can save a
+      // different image while this runs, so look again at the image and at
+      // what is configured just before removing it.
+      const image = await this.#inspect(id, signal);
+      if (!image || getImageService(image, image.Config?.Labels) !== service
+        || (await this.#getImageIds(this.getConfiguredDockerImages(), signal)).has(id)) {
+        continue;
+      }
 
-      for (const id of superseded) {
-        // Another Docker client can move a tag and another command can save a
-        // different image while this runs, so look again at the image and at
-        // what is configured just before removing it.
-        const image = await this.#inspect(id, signal);
-        if (!image || getImageService(image, image.Config?.Labels) !== service
-          || (await this.#getImageIds(this.getConfiguredDockerImages(), signal)).has(id)) {
-          continue;
-        }
-
-        try {
-          // Without force Docker refuses an image that a container uses, one
-          // created since the listing included.
-          await withAbort(signal, () => this.docker.getImage(id)
-            .remove({ force: false, noprune: true, abortSignal: signal }));
-          deleted.push(id);
-        } catch (e) {
-          if (e.statusCode === 409) {
-            skipped.push(id);
-          } else if (e.statusCode !== 404) {
-            throw e;
-          }
+      try {
+        // Without force Docker refuses an image that a container uses, one
+        // created since the listing included.
+        await withAbort(signal, () => this.docker.getImage(id)
+          .remove({ force: false, noprune: true, abortSignal: signal }));
+        deleted.push(id);
+      } catch (e) {
+        if (e.statusCode === 409) {
+          skipped.push(id);
+        } else if (e.statusCode !== 404) {
+          throw e;
         }
       }
     }

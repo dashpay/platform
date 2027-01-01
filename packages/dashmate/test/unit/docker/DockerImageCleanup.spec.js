@@ -67,8 +67,8 @@ describe('DockerImageCleanup', () => {
     addImage('previous', 30);
     addImage('current', 40);
 
-    expect(await run()).to.deep.equal({ deleted: ['oldest', 'old'], skipped: [] });
-    expect(removed).to.deep.equal(['oldest', 'old']);
+    expect(await run()).to.deep.equal({ deleted: ['old', 'oldest'], skipped: [] });
+    expect(removed).to.deep.equal(['old', 'oldest']);
   });
 
   it('should still keep the previous version when the same update runs again', async () => {
@@ -128,7 +128,7 @@ describe('DockerImageCleanup', () => {
     containers = [{ ImageID: 'running' }];
 
     const { deleted } = await run(() => { containers = [{ ImageID: 'current' }]; });
-    expect(deleted).to.deep.equal(['before-running', 'never-started']);
+    expect(deleted).to.deep.equal(['never-started', 'before-running']);
 
     expect((await run()).deleted).to.deep.equal([]);
     expect(images.map(({ Id }) => Id)).to.deep.equal(['running', 'current']);
@@ -218,7 +218,7 @@ describe('DockerImageCleanup', () => {
     addImage('previous', 30);
     addImage('current', 40);
 
-    expect((await run()).deleted).to.deep.equal(['tag', 'digest', 'hub', 'index', 'label']);
+    expect((await run()).deleted).to.deep.equal(['label', 'index', 'hub', 'digest', 'tag']);
   });
 
   it('should leave images that are not only dashmate\'s alone', async () => {
@@ -257,8 +257,8 @@ describe('DockerImageCleanup', () => {
   });
 
   it('should keep an image another command configures while the cleanup runs', async () => {
-    addImage('oldest', 10);
-    addImage('chosen', 20);
+    addImage('chosen', 10);
+    addImage('old', 20);
     addImage('previous', 30);
     addImage('current', 40);
     const { getImage } = docker;
@@ -270,7 +270,7 @@ describe('DockerImageCleanup', () => {
       },
     });
 
-    expect((await run()).deleted).to.deep.equal(['oldest']);
+    expect((await run()).deleted).to.deep.equal(['old']);
   });
 
   it('should report images Docker refuses to remove and go on', async () => {
@@ -321,6 +321,45 @@ describe('DockerImageCleanup', () => {
     await expect(cleanup.prepare()).to.be.rejectedWith('Cannot identify the Docker daemon');
 
     expect(removed).to.deep.equal([]);
+  });
+
+  it('should keep the version that ran when the cleanup before this one was cut short', async () => {
+    configured.add('dashpay/dashd:current');
+    addImage('core-old', 1, { tags: ['dashpay/dashd:21'] });
+    addImage('core-older', 2, { tags: ['dashpay/dashd:22'] });
+    addImage('core-previous', 3, { tags: ['dashpay/dashd:23'] });
+    addImage('core', 4, { tags: ['dashpay/dashd:current'] });
+    addImage('before-running', 10);
+    addImage('running', 20);
+    addImage('never-started', 30);
+    addImage('current', 40);
+    containers = [{ ImageID: 'running' }];
+
+    const snapshot = await cleanup.prepare();
+    containers = [{ ImageID: 'current' }];
+    const abort = new AbortController();
+    const { getImage } = docker;
+    docker.getImage = (reference) => ({
+      ...getImage(reference),
+      remove: async (options) => {
+        await getImage(reference).remove(options);
+        abort.abort(new Error('timed out'));
+      },
+    });
+    docker.modem = {
+      dial: ({ path }, callback) => {
+        getImage(decodeURIComponent(path.split('/')[2])).inspect()
+          .then((image) => callback(null, image), callback);
+      },
+    };
+    await expect(cleanup.cleanup(snapshot, { signal: abort.signal })).to.be.rejectedWith('timed out');
+    expect(removed).to.deep.equal(['never-started']);
+
+    docker.getImage = getImage;
+    await run();
+
+    expect(images.map(({ Id }) => Id))
+      .to.deep.equal(['core-previous', 'core', 'running', 'current']);
   });
 
   it('should stop when it is aborted', async () => {
