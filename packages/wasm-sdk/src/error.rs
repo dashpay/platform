@@ -29,6 +29,9 @@ pub enum WasmSdkErrorKind {
     CoreError,
     MerkleBlockError,
     CoreClientError,
+    /// Something the request needs is missing, such as a data contract the network proves it
+    /// does not have, or one its answer is verified with and the SDK does not hold. The message
+    /// names it by its id. No node is at fault.
     MissingDependency,
     TotalCreditsNotFound,
     EpochNotFound,
@@ -446,6 +449,15 @@ impl From<SdkError> for WasmSdkError {
                 retriable,
             ),
             Generic(msg) => Self::new(WasmSdkErrorKind::Generic, msg, None, retriable),
+            // The app gives the SDK the contracts the message names (`contracts.fetch`).
+            ContextProviderError(
+                e @ dash_sdk::error::ContextProviderError::DataContractsNotHeld { .. },
+            ) => Self::new(
+                WasmSdkErrorKind::MissingDependency,
+                e.to_string(),
+                None,
+                retriable,
+            ),
             ContextProviderError(e) => Self::new(
                 WasmSdkErrorKind::ContextProviderError,
                 e.to_string(),
@@ -1344,6 +1356,22 @@ mod tests {
             "{}",
             error.message()
         );
+    }
+
+    /// A contract the SDK does not hold is told from other failures of the context provider by
+    /// its kind, and named in the message.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    #[cfg_attr(not(target_arch = "wasm32"), test)]
+    fn should_report_a_contract_the_sdk_does_not_hold_as_a_missing_dependency() {
+        let contract_id = dash_sdk::platform::Identifier::new([5; 32]);
+        let error = WasmSdkError::from(SdkError::ContextProviderError(
+            dash_sdk::error::ContextProviderError::DataContractsNotHeld {
+                contract_ids: vec![contract_id],
+            },
+        ));
+        assert_eq!(error.kind(), WasmSdkErrorKind::MissingDependency);
+        assert!(error.message().contains(&format!("{contract_id}")));
+        assert!(!error.is_retriable());
     }
 
     /// A node behind a protocol upgrade the network has proven answered a query that needs

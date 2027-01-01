@@ -139,6 +139,7 @@ use std::array::TryFromSliceError;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::num::TryFromIntError;
+use std::sync::Arc;
 use crate::error::MapGroveDbError;
 
 /// Parse and verify the received proof and retrieve the requested object, if any.
@@ -547,55 +548,123 @@ fn strict_proof_query_platform_version(
     lookup_known_proof_query_platform_version(metadata.protocol_version)
 }
 
-/// A context provider's configuration error, kept aside while Drive, whose errors cannot
-/// carry it, verifies a proof with what the provider answers.
+/// The data contract `contract_id`, which the request names and its answer is verified with.
 ///
-/// The provider is set up so that it cannot serve what Drive asked for, whichever node's
-/// answer is verified with it, so the error replaces the verification failure it caused.
-#[derive(Default)]
-struct ProviderMisconfiguration(RefCell<Option<ContextProviderError>>);
-
-impl ProviderMisconfiguration {
-    /// The text Drive is given of the provider's `error`; a configuration error is kept.
-    fn describe(&self, error: ContextProviderError) -> String {
-        let reason = error.to_string();
-        if matches!(error, ContextProviderError::Config(_)) {
-            *self.0.borrow_mut() = Some(error);
-        }
-        reason
-    }
-
-    /// `result`, or the kept configuration error in place of the failure it caused.
-    fn in_place_of_failure<T>(self, result: Result<T, Error>) -> Result<T, Error> {
-        match (result, self.0.into_inner()) {
-            (Err(_), Some(error)) => Err(Error::ContextProviderError(error)),
-            (result, _) => result,
-        }
-    }
+/// The error is the client's own gap, whichever node's answer is verified: the provider holds
+/// no such contract
+/// ([`ContextProviderError::DataContractsNotHeld`]), or could not say
+/// ([`contract_lookup_failure`]).
+fn requested_contract(
+    provider: &dyn ContextProvider,
+    contract_id: &Identifier,
+    platform_version: &PlatformVersion,
+) -> Result<Arc<DataContract>, Error> {
+    provider
+        .get_data_contract(contract_id, platform_version)
+        .map_err(contract_lookup_failure)?
+        .ok_or_else(|| {
+            ContextProviderError::DataContractsNotHeld {
+                contract_ids: vec![*contract_id],
+            }
+            .into()
+        })
 }
 
-/// Runs `verify` with a lookup of the data contracts it needs in `provider`.
+/// A context provider's failure to look up a data contract: its configuration error as it is,
+/// and any other failure as a [`ContextProviderError::DataContractFailure`], so that it is not
+/// taken for a failed proof.
+fn contract_lookup_failure(error: ContextProviderError) -> Error {
+    Error::ContextProviderError(match error {
+        error
+        @ (ContextProviderError::Config(_) | ContextProviderError::DataContractFailure(_)) => error,
+        error => ContextProviderError::DataContractFailure(error.to_string()),
+    })
+}
+
+/// Whether `error` says that the provider holds no copy of a data contract.
+fn is_contracts_not_held(error: &Error) -> bool {
+    matches!(
+        error,
+        Error::ContextProviderError(ContextProviderError::DataContractsNotHeld { .. })
+    )
+}
+
+/// Runs `verify` with a lookup of the data contracts it needs in `provider`. The request names
+/// those contracts, not the answer.
 ///
-/// The lookup gives Drive a failed lookup as text, as
-/// [`crate::DataContractProvider::as_contract_lookup_fn`] does, and a configuration error
-/// is reported in place of the failure it caused ([`ProviderMisconfiguration`]).
+/// Drive's errors cannot carry why a contract was not given, so the reason is kept aside and
+/// reported in place of the failure it caused ([`requested_contract`]). A verification that
+/// succeeds without the contract keeps its result.
+///
+/// A contract the answer names is looked up with [`with_proved_contract_lookup`] instead.
 fn with_contract_lookup<T>(
     provider: &dyn ContextProvider,
     platform_version: &PlatformVersion,
     verify: impl FnOnce(&ContractLookupFn) -> Result<T, Error>,
 ) -> Result<T, Error> {
-    let misconfiguration = ProviderMisconfiguration::default();
-    let lookup = |id: &Identifier| {
-        provider
-            .get_data_contract(id, platform_version)
-            .map_err(|error| {
-                drive::error::Error::Proof(ProofError::ErrorRetrievingContract(
-                    misconfiguration.describe(error),
+    let gap = RefCell::new(None);
+    let lookup = |id: &Identifier| match requested_contract(provider, id, platform_version) {
+        Ok(contract) => Ok(Some(contract)),
+        Err(error) => {
+            let reason = error.to_string();
+            let not_held = is_contracts_not_held(&error);
+            gap.borrow_mut().get_or_insert(error);
+            if not_held {
+                Ok(None)
+            } else {
+                Err(drive::error::Error::Proof(
+                    ProofError::ErrorRetrievingContract(reason),
                 ))
-            })
+            }
+        }
     };
     let result = verify(&lookup);
-    misconfiguration.in_place_of_failure(result)
+    match (result, gap.into_inner()) {
+        (Err(_), Some(gap)) => Err(gap),
+        (result, _) => result,
+    }
+}
+
+/// Runs `verify` with the data contracts of `provider` that the answer names, not the request.
+///
+/// A node can name any contract there, so nothing is asked of the provider before the answer's
+/// signature verified. `verify` runs without any contract first: Drive then reports the
+/// contracts the proof names with the root it reconstructs, and `verify` authenticates that
+/// root ([`MapClientRefusalError`]) before it fails with
+/// [`ContextProviderError::DataContractsNotHeld`]. Any other failure of `verify` is the
+/// answer's, and an answer that names no contract is read by then. The contracts are looked up
+/// next, and `verify` runs again with them.
+fn with_proved_contract_lookup<T>(
+    provider: &dyn ContextProvider,
+    platform_version: &PlatformVersion,
+    verify: impl Fn(&ContractLookupFn) -> Result<T, Error>,
+) -> Result<T, Error> {
+    let named = match verify(&|_| Ok(None)) {
+        Err(Error::ContextProviderError(ContextProviderError::DataContractsNotHeld {
+            contract_ids,
+        })) => contract_ids,
+        result => return result,
+    };
+    let mut contracts = BTreeMap::new();
+    let mut not_held = Vec::new();
+    for contract_id in named {
+        match provider
+            .get_data_contract(&contract_id, platform_version)
+            .map_err(contract_lookup_failure)?
+        {
+            Some(contract) => {
+                contracts.insert(contract_id, contract);
+            }
+            None => not_held.push(contract_id),
+        }
+    }
+    if !not_held.is_empty() {
+        return Err(ContextProviderError::DataContractsNotHeld {
+            contract_ids: not_held,
+        }
+        .into());
+    }
+    verify(&|contract_id| Ok(contracts.get(contract_id).cloned()))
 }
 
 impl FromProof<platform::GetIdentityByNonUniquePublicKeyHashRequest> for Identity {
@@ -1799,9 +1868,7 @@ fn verify_document_history_response_v0(
         })?;
     let limit = u32_to_u16_opt(request.limit.unwrap_or_default())?;
     let offset = u32_to_u16_opt(request.offset.unwrap_or_default())?;
-    let contract = provider
-        .get_data_contract(&contract_id, platform_version)?
-        .ok_or(Error::NotFound)?;
+    let contract = requested_contract(provider, &contract_id, platform_version)?;
     let document_type = contract
         .document_type_for_name(&request.document_type_name)
         .map_err(|error| Error::ProtocolError {
@@ -1890,9 +1957,7 @@ fn verify_document_history_response_v1(
             })?,
         };
     query.validate()?;
-    let contract = provider
-        .get_data_contract(&contract_id, platform_version)?
-        .ok_or(Error::NotFound)?;
+    let contract = requested_contract(provider, &contract_id, platform_version)?;
     let document_type = contract
         .document_type_for_name(&query.document_type_name)
         .map_err(|error| Error::ProtocolError {
@@ -2904,7 +2969,7 @@ impl FromProof<platform::GetContestedResourceIdentityVotesRequest> for ResourceV
         let grovedb_proof = supported_grovedb_proof_bytes(proof)?;
 
         let (root_hash, voters) =
-            with_contract_lookup(provider, platform_version, |contract_provider_fn| {
+            with_proved_contract_lookup(provider, platform_version, |contract_provider_fn| {
                 verify_page_drive_proves(drive_query.limit, |limit| {
                     ContestedResourceVotesGivenByIdentityQuery {
                         limit,
@@ -2916,7 +2981,7 @@ impl FromProof<platform::GetContestedResourceIdentityVotesRequest> for ResourceV
                         platform_version,
                     )
                 })
-                .map_drive_error(proof, mtd)
+                .map_client_refusal_error(proof, mtd, provider)
             })?;
 
         verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
@@ -3115,23 +3180,30 @@ impl FromProof<platform::GetTotalCreditsInPlatformRequest> for TotalCreditsInPla
 
         let core_subsidy_halving_interval = network.core_subsidy_halving_interval();
 
-        // Drive asks for the activation height only when the unpaid epoch is the first one.
-        let misconfiguration = ProviderMisconfiguration::default();
+        // Drive asks for the activation height only when the unpaid epoch is the first one. Its
+        // errors cannot carry a provider's configuration error, which no node can change, so
+        // that one is kept aside and reported in place of the failure it caused.
+        let misconfiguration = RefCell::new(None);
         let verified = Drive::verify_total_credits_in_system(
             supported_grovedb_proof_bytes(proof)?,
             core_subsidy_halving_interval,
             || {
                 provider.get_platform_activation_height().map_err(|e| {
-                    drive::error::Error::Proof(ProofError::MissingContextRequirement(
-                        misconfiguration.describe(e),
-                    ))
+                    let reason = e.to_string();
+                    if matches!(e, ContextProviderError::Config(_)) {
+                        misconfiguration.replace(Some(e));
+                    }
+                    drive::error::Error::Proof(ProofError::MissingContextRequirement(reason))
                 })
             },
             mtd.core_chain_locked_height,
             platform_version,
         )
         .map_drive_error(proof, mtd);
-        let (root_hash, credits) = misconfiguration.in_place_of_failure(verified)?;
+        let (root_hash, credits) = match (verified, misconfiguration.into_inner()) {
+            (Err(_), Some(error)) => return Err(Error::ContextProviderError(error)),
+            (verified, _) => verified?,
+        };
 
         verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
 
@@ -4417,9 +4489,10 @@ mod tests {
 
     /// A verification that fails after the provider refused a lookup with a configuration
     /// error fails with that error, which the SDK attributes to its own setup. Any other
-    /// provider failure stays the Drive error it was.
+    /// provider failure is reported as a failure to give the contract. Neither is a failed
+    /// proof, which would be the answer's.
     #[test]
-    fn should_report_only_a_configuration_error_in_place_of_the_failure_it_caused() {
+    fn should_report_a_failed_contract_lookup_in_place_of_the_failure_it_caused() {
         let verify = |provider: &dyn ContextProvider| {
             with_contract_lookup(provider, PlatformVersion::latest(), |lookup| {
                 lookup(&Identifier::new([1; 32]))?;
@@ -4443,10 +4516,78 @@ mod tests {
         assert!(
             matches!(
                 &unavailable,
-                Err(Error::DriveError { error })
-                    if error.contains("could not be retrieved") && error.contains("timed out")
+                Err(Error::ContextProviderError(ContextProviderError::DataContractFailure(
+                    reason
+                ))) if reason.contains("timed out")
             ),
             "{unavailable:?}"
+        );
+    }
+
+    /// A contract the request names and the provider does not hold is the client's gap,
+    /// whatever the answer: the error says which contract, by type.
+    #[test]
+    fn should_name_a_requested_contract_the_provider_does_not_hold() {
+        let missing = Identifier::new([1; 32]);
+        let result = with_contract_lookup(
+            &NoDataContractProvider,
+            PlatformVersion::latest(),
+            |lookup| {
+                assert!(lookup(&missing)?.is_none());
+                Err::<(), _>(Error::DriveError {
+                    error: "unknown contract".to_string(),
+                })
+            },
+        );
+        assert!(
+            matches!(
+                &result,
+                Err(Error::ContextProviderError(
+                    ContextProviderError::DataContractsNotHeld { contract_ids }
+                )) if *contract_ids == [missing]
+            ),
+            "{result:?}"
+        );
+    }
+
+    /// A contract the answer names is no excuse for an answer that fails on its own: a node
+    /// that names a made-up contract stays at fault, and the provider is not asked about it.
+    /// Only for an answer whose signature verified is the provider asked, and a contract it
+    /// does not hold, or fails to look up, is then the client's gap.
+    #[test]
+    fn should_ask_the_provider_only_for_contracts_a_signed_answer_names() {
+        let named = Identifier::new([1; 32]);
+        let version = PlatformVersion::latest();
+        let forged = |_: &ContractLookupFn| {
+            Err::<(), _>(Error::InvalidSignature {
+                error: "not the quorum's".to_string(),
+            })
+        };
+        let result = with_proved_contract_lookup(&UnreachableContextProvider, version, forged);
+        assert!(
+            matches!(result, Err(Error::InvalidSignature { .. })),
+            "{result:?}"
+        );
+
+        let signed = |lookup: &ContractLookupFn| match lookup(&named)? {
+            Some(contract) => Ok(contract.id()),
+            None => Err(Error::from(ContextProviderError::DataContractsNotHeld {
+                contract_ids: vec![named],
+            })),
+        };
+        let gap = with_proved_contract_lookup(&NoDataContractProvider, version, signed);
+        assert!(
+            matches!(&gap, Err(error) if is_contracts_not_held(error)),
+            "{gap:?}"
+        );
+        let failing = FailingContractProvider(no_contract_source);
+        let failure = with_proved_contract_lookup(&failing, version, signed);
+        assert!(
+            matches!(
+                failure,
+                Err(Error::ContextProviderError(ContextProviderError::Config(_)))
+            ),
+            "{failure:?}"
         );
     }
 
@@ -6167,14 +6308,22 @@ mod tests {
     }
 
     #[test]
-    fn document_history_returns_not_found_when_contract_provider_misses() {
+    fn should_name_the_contract_of_a_document_history_the_provider_does_not_hold() {
         let request = document_history_request(vec![0u8; 32], "niceDocument", vec![1u8; 32], None);
         let response = document_history_response_with_proof_and_metadata();
         let provider = NoDataContractProvider;
 
         let err = document_history_error(request, response, &provider);
 
-        assert!(matches!(err, Error::NotFound), "got: {err:?}");
+        assert!(
+            matches!(
+                &err,
+                Error::ContextProviderError(ContextProviderError::DataContractsNotHeld {
+                    contract_ids
+                }) if *contract_ids == [Identifier::new([0; 32])]
+            ),
+            "got: {err:?}"
+        );
     }
 
     #[test]

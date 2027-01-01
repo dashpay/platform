@@ -1,4 +1,6 @@
-use crate::contested_resource::{parse_index_values_json, render_index_value, request_limit};
+use crate::contested_resource::{
+    parse_index_values_json, render_index_value, request_limit, ContestReadError,
+};
 use crate::types::SDKHandle;
 use crate::{DashSDKError, DashSDKErrorCode, DashSDKResult, DashSDKResultDataType};
 use dash_sdk::dpp::platform_value::Value;
@@ -100,14 +102,7 @@ pub unsafe extern "C" fn dash_sdk_contested_resource_get_resources(
             data: std::ptr::null_mut(),
             error: std::ptr::null_mut(),
         },
-        Err(e) => DashSDKResult {
-            data_type: DashSDKResultDataType::NoData,
-            data: std::ptr::null_mut(),
-            error: Box::into_raw(Box::new(DashSDKError::new(
-                DashSDKErrorCode::InternalError,
-                e,
-            ))),
-        },
+        Err(e) => DashSDKResult::error(e.into()),
     }
 }
 
@@ -121,21 +116,21 @@ fn get_contested_resources(
     end_index_values_json: *const c_char,
     limit: Option<u16>,
     order_ascending: bool,
-) -> Result<Option<String>, String> {
+) -> Result<Option<String>, ContestReadError> {
     if sdk_handle.is_null() {
-        return Err("SDK handle is null".to_string());
+        return Err("SDK handle is null".to_string().into());
     }
 
     if contract_id.is_null() {
-        return Err("Contract ID is null".to_string());
+        return Err("Contract ID is null".to_string().into());
     }
 
     if document_type_name.is_null() {
-        return Err("Document type name is null".to_string());
+        return Err("Document type name is null".to_string().into());
     }
 
     if index_name.is_null() {
-        return Err("Index name is null".to_string());
+        return Err("Index name is null".to_string().into());
     }
 
     let rt = crate::runtime::BigStackRuntime::new_isolated()
@@ -233,7 +228,7 @@ fn get_contested_resources(
 
                 Ok(Some(serde_json::Value::Array(resources_json).to_string()))
             }
-            Err(e) => Err(format!("Failed to fetch contested resources: {}", e)),
+            Err(e) => Err(e.into()),
         }
     })
 }

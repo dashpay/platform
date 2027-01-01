@@ -230,6 +230,7 @@ async fn should_not_learn_nonunique_version_from_stale_or_tampered_response() {
                     IdentityResponse::GetIdentityByNonUniquePublicKeyHash(response),
                     &Provider,
                     "get_identity_by_non_unique_public_key_hash",
+                    sdk.metadata_arrival(),
                 )
                 .await;
             if stale {
@@ -282,6 +283,7 @@ async fn should_keep_nonunique_protocol_learning_monotonic_and_network_local() {
             IdentityResponse::GetIdentityByNonUniquePublicKeyHash(response(version, lookup, 0)),
             &Provider,
             "get_identity_by_non_unique_public_key_hash",
+            mainnet.metadata_arrival(),
         )
     };
     // Newer first: a later, older answer must still verify but never lower either version.
@@ -306,6 +308,7 @@ async fn should_refuse_a_nonunique_answer_of_the_other_request_version() {
                 IdentityResponse::GetIdentityByNonUniquePublicKeyHash(response(14, answered, 0)),
                 &Provider,
                 "get_identity_by_non_unique_public_key_hash",
+                sdk.metadata_arrival(),
             )
             .await;
         assert!(
@@ -335,6 +338,7 @@ async fn should_read_nonunique_answers_signed_by_an_unknown_newer_version() {
                 ))),
                 &Provider,
                 "get_identity_by_non_unique_public_key_hash",
+                sdk.metadata_arrival(),
             )
             .await
             .unwrap();
