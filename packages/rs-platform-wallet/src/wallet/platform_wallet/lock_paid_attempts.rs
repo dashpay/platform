@@ -10,14 +10,17 @@ use dash_sdk::platform::transition::asset_lock_submission::{
     needs_chain_lock_proof,
 };
 use dashcore::OutPoint;
+use dpp::consensus::codes::ErrorWithCode;
 use dpp::identity::state_transition::OptionallyAssetLockProved;
 use dpp::prelude::AssetLockProof;
 
 use super::PlatformWallet;
+use crate::broadcast_outcome::carries_consensus_rejection;
 use crate::error::PlatformWalletError;
 use crate::outbox::policy::ResumePolicy;
 use crate::outbox::record::{
     Attempt, DispatchState, LandedBy, OperationId, OperationState, PendingOperation,
+    PAID_FAILURE_CODE_NOT_KNOWN,
 };
 use crate::outbox::resolve::{OutcomeSource, Resolution, WaitProof};
 use crate::outbox::store::OutboxStoreError;
@@ -338,5 +341,53 @@ pub(super) fn outcome_not_known(answer: SpendAnswer, noun: &str) -> PlatformWall
         SpendAnswer::RefusedOnArrival(refusal) => PlatformWalletError::Sdk(refusal),
         // A refusal the wait reported too: another node may hold the operation.
         SpendAnswer::Waited(Err(error)) => unconfirmed(error),
+    }
+}
+
+/// The error of an operation proved to have failed in the block at `height`, which its lock was
+/// charged for. The lock keeps the rest of its value and is named as held. `noun` is what the
+/// message calls the operation, and `undone` what it says did not happen.
+///
+/// A consensus refusal a node answered, on arrival or to the result wait, names the reason, and is
+/// kept, so that a host still gets its typed error. The SDK marks one the wait reported as
+/// unconfirmed, which the proof settles. `code` is [`PAID_FAILURE_CODE_NOT_KNOWN`] when the failure
+/// is proved by the lock alone, which does not say why. A refusal with another code than a known one
+/// is of another attempt than the one that failed.
+pub(super) fn paid_failure(
+    out_point: &OutPoint,
+    height: u64,
+    code: u32,
+    answered: Option<dash_sdk::Error>,
+    noun: &str,
+    undone: &str,
+) -> PlatformWalletError {
+    let answered = answered.map(|error| match error {
+        dash_sdk::Error::StateTransitionResultUnconfirmed(reported) => *reported,
+        error => error,
+    });
+    let is_of_the_failure = |refusal: &dash_sdk::Error| {
+        code == PAID_FAILURE_CODE_NOT_KNOWN
+            || refusal
+                .consensus_error()
+                .is_none_or(|refusal| refusal.code() == code)
+    };
+    let source = match answered {
+        Some(refusal) if carries_consensus_rejection(&refusal) && is_of_the_failure(&refusal) => {
+            refusal
+        }
+        Some(_) | None => {
+            let code = match code {
+                PAID_FAILURE_CODE_NOT_KNOWN => "an unknown error code".to_string(),
+                code => format!("error code {code}"),
+            };
+            dash_sdk::Error::Generic(format!(
+                "the {noun} was included in block {height} with {code}; its fee was taken from asset \
+                 lock {out_point} and {undone}"
+            ))
+        }
+    };
+    PlatformWalletError::PaymentAlreadyDispatched {
+        held_lock: Some(*out_point),
+        source: Box::new(PlatformWalletError::Sdk(source)),
     }
 }

@@ -10,7 +10,6 @@ use dash_sdk::platform::transition::put_identity::{
 use dash_sdk::Sdk;
 use dpp::asset_lock::reduced_asset_lock_value::AssetLockValueGettersV0;
 use dpp::asset_lock::StoredAssetLockInfo;
-use dpp::consensus::codes::ErrorWithCode;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::state_transition::asset_lock_proof::validate_asset_lock_transaction_inputs::validate_asset_lock_transaction_inputs;
 use dpp::identity::v0::IdentityV0;
@@ -35,17 +34,16 @@ use tokio::sync::OwnedMutexGuard;
 
 use super::identity_asset_lock::{holds_a_signed_key, signed_keys, signed_keys_unreadable};
 use super::lock_paid_attempts::{
-    in_progress, is_left_to_the_user, outcome_not_known, Judged, LockPaidOutcome,
+    in_progress, is_left_to_the_user, outcome_not_known, paid_failure, Judged, LockPaidOutcome,
     CORE_HEIGHT_CHECKS,
 };
 use super::*;
-use crate::broadcast_outcome::carries_consensus_rejection;
 use crate::outbox::admission::Admission;
 use crate::outbox::kind::{AssetLockIdentityCreate, OperationKind};
 use crate::outbox::policy::MAX_ATTEMPTS;
 use crate::outbox::record::{
     DispatchState, IntentKey, LandedBy, OperationId, OperationState, OperationSummary,
-    PendingOperation, PAID_FAILURE_CODE_NOT_KNOWN,
+    PendingOperation,
 };
 use crate::outbox::resolve::{OutcomeSource, WaitProof};
 use crate::outbox::store::OutboxStoreError;
@@ -820,7 +818,14 @@ impl PlatformWallet {
             }
             LockPaidOutcome::FailedPaid { height, code } => {
                 let answered = answer.and_then(SpendAnswer::into_error);
-                Err(paid_failure(&create.out_point, height, code, answered))
+                Err(paid_failure(
+                    &create.out_point,
+                    height,
+                    code,
+                    answered,
+                    "registration",
+                    "no identity was registered",
+                ))
             }
             LockPaidOutcome::LockUsed => Err(PlatformWalletError::AssetLockAlreadyConsumed(
                 create.out_point,
@@ -1202,51 +1207,6 @@ where
         transaction: request.state_transition,
         witness: (!request.witness.is_empty()).then_some(request.witness),
     })
-}
-
-/// The error of a registration proved to have failed in the block at `height`, which its lock was
-/// charged for. The lock keeps the rest of its value and is named as held, to be resumed.
-///
-/// A consensus refusal a node answered, on arrival or to the result wait, names the reason, and is
-/// kept, so that a host still gets its typed error. The SDK marks one the wait reported as
-/// unconfirmed, which the proof settles. `code` is [`PAID_FAILURE_CODE_NOT_KNOWN`] when the failure
-/// is proved by the lock alone, which does not say why. A refusal with another code than a known one
-/// is of another attempt than the one that failed.
-fn paid_failure(
-    out_point: &OutPoint,
-    height: u64,
-    code: u32,
-    answered: Option<dash_sdk::Error>,
-) -> PlatformWalletError {
-    let answered = answered.map(|error| match error {
-        dash_sdk::Error::StateTransitionResultUnconfirmed(reported) => *reported,
-        error => error,
-    });
-    let is_of_the_failure = |refusal: &dash_sdk::Error| {
-        code == PAID_FAILURE_CODE_NOT_KNOWN
-            || refusal
-                .consensus_error()
-                .is_none_or(|refusal| refusal.code() == code)
-    };
-    let source = match answered {
-        Some(refusal) if carries_consensus_rejection(&refusal) && is_of_the_failure(&refusal) => {
-            refusal
-        }
-        Some(_) | None => {
-            let code = match code {
-                PAID_FAILURE_CODE_NOT_KNOWN => "an unknown error code".to_string(),
-                code => format!("error code {code}"),
-            };
-            dash_sdk::Error::Generic(format!(
-                "the registration was included in block {height} with {code}; its fee was taken \
-                 from asset lock {out_point} and no identity was registered"
-            ))
-        }
-    };
-    PlatformWalletError::PaymentAlreadyDispatched {
-        held_lock: Some(*out_point),
-        source: Box::new(PlatformWalletError::Sdk(source)),
-    }
 }
 
 /// Every user fee increase was tried on the lock, so nothing new can be signed over it.
