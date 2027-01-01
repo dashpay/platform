@@ -16,6 +16,8 @@ struct SignedPaymentRequest: Equatable, Sendable {
 
 /// A payment that is signed and not sent, and the two things to do with it.
 struct SignedPayment {
+    /// What was signed, whatever the form holds by now.
+    let request: SignedPaymentRequest
     let txid: String
     let feeDuffs: UInt64
     let rawTransaction: Data
@@ -60,6 +62,15 @@ final class SignedPaymentModel: ObservableObject {
         let model = SignedPaymentModel()
         byWallet[walletId] = model
         return model
+    }
+
+    /// Forget the signed payment of a deleted wallet, and give its coins back:
+    /// the same wallet imported again has the same id. One that may have been
+    /// sent stays, since the imported wallet could pay a second time.
+    static func forget(_ walletId: Data) async {
+        guard let model = byWallet[walletId], model.failure == nil, model.work == nil else { return }
+        byWallet[walletId] = nil
+        await model.release()
     }
 
     /// A signed payment is broadcast or released before the next is built.
@@ -177,6 +188,7 @@ extension ManagedPlatformWallet {
             }
             let held = HeldPayment(wallet: self, transaction: signed)
             return SignedPayment(
+                request: request,
                 txid: signed.txidHex,
                 feeDuffs: signed.feeDuffs,
                 rawTransaction: signed.rawTxBytes,

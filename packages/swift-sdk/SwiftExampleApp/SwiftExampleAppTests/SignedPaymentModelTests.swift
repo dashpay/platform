@@ -8,7 +8,8 @@ final class SignedPaymentModelTests: XCTestCase {
         broadcast: @escaping @Sendable () async throws -> String = { "aa" },
         release: @escaping @Sendable () async throws -> Void = {}
     ) -> SignedPayment {
-        SignedPayment(txid: "aa", feeDuffs: 226, rawTransaction: Data([1]), broadcast: broadcast, release: release)
+        SignedPayment(
+            request: .init(address: "yTo", amountDuffs: 150_000_000, opReturnText: "memo"), txid: "aa", feeDuffs: 226, rawTransaction: Data([1]), broadcast: broadcast, release: release)
     }
 
     private nonisolated static let notSent = PlatformPaymentClass(delivery: .notSent, isRetryable: false)
@@ -93,6 +94,40 @@ final class SignedPaymentModelTests: XCTestCase {
         XCTAssertTrue(model.canBuild)
     }
 
+    func testShouldNameWhatIsSentFromTheSignedPayment() {
+        let lines = SignedPaymentText.lines(payment().request)
+        XCTAssertEqual(lines.count, 2)
+        XCTAssertTrue(lines[0].hasSuffix("DASH to yTo"))
+        XCTAssertEqual(lines[1], "OP_RETURN: memo")
+    }
+
+    func testShouldReleaseAndForgetTheSignedPaymentOfADeletedWallet() async {
+        let walletId = Data(repeating: 0xD1, count: 32)
+        let calls = Calls()
+        let model = SignedPaymentModel.of(walletId)
+        await model.build { self.payment(release: { _ = await calls.next() }) }
+
+        await SignedPaymentModel.forget(walletId)
+        let released = await calls.count
+        XCTAssertEqual(released, 1)
+        XCTAssertTrue(SignedPaymentModel.of(walletId).canBuild)
+    }
+
+    func testShouldKeepAnUnconfirmedBroadcastOfADeletedWallet() async {
+        let walletId = Data(repeating: 0xD2, count: 32)
+        let model = SignedPaymentModel.of(walletId)
+        await model.build {
+            self.payment(broadcast: {
+                throw PlatformWalletError.transactionBroadcastUnconfirmed("no answer", payment: .maybeSent)
+            })
+        }
+        await model.broadcast()
+
+        await SignedPaymentModel.forget(walletId)
+        XCTAssertTrue(SignedPaymentModel.of(walletId) === model)
+        XCTAssertFalse(model.canBuild)
+    }
+
     func testShouldUseTheBuilderOnlyForADepositOption() {
         XCTAssertTrue(SignedPaymentRequest(address: "y", amountDuffs: 1).isPlain)
         XCTAssertFalse(SignedPaymentRequest(address: "y", amountDuffs: 1, opReturnText: "x").isPlain)
@@ -102,7 +137,7 @@ final class SignedPaymentModelTests: XCTestCase {
 }
 
 private actor Calls {
-    private var count = 0
+    private(set) var count = 0
     func next() -> Int {
         count += 1
         return count

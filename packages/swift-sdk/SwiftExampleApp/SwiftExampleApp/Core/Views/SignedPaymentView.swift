@@ -104,7 +104,7 @@ private struct SignedPaymentForm: View {
         } header: {
             Text("Deposit Options")
         } footer: {
-            Text("A cross-chain deposit asks for all three. The OP_RETURN output follows the payment.")
+            Text("A cross-chain deposit asks for all three. The OP_RETURN output is sure to follow the payment only with the order kept; otherwise the wallet may sort the outputs.")
         }
     }
 
@@ -117,6 +117,8 @@ private struct SignedPaymentForm: View {
                 if model.work != nil { ProgressView() }
             }
             if let payment = model.payment {
+                ForEach(SignedPaymentText.lines(payment.request), id: \.self) { Text($0).font(.footnote) }
+                    .accessibilityIdentifier("signedPayment.request")
                 MasternodeCopyRow(label: "Transaction id", value: payment.txid)
                     .accessibilityIdentifier("signedPayment.txid")
                 LabeledContent("Fee", value: Self.dash(payment.feeDuffs))
@@ -144,7 +146,7 @@ private struct SignedPaymentForm: View {
         } header: {
             Text("Signed Payment")
         } footer: {
-            Text("A signed payment is kept until the app closes, which gives its coins back. One that was broadcast or released is used up: the wallet refuses to broadcast it again and sends nothing.")
+            Text("This is what is sent, whatever the form above holds now. A signed payment is kept until the app closes, which gives its coins back. One that was broadcast or released is used up: the wallet refuses to broadcast it again and sends nothing.")
         }
     }
 
@@ -160,4 +162,15 @@ private struct SignedPaymentForm: View {
     }
 
     private static func dash(_ duffs: UInt64) -> String { "\(formatTokenAmount(duffs, decimals: 8)) DASH" }
+}
+
+/// What a signed payment pays, for the section that broadcasts it.
+enum SignedPaymentText {
+    static func lines(_ request: SignedPaymentRequest) -> [String] {
+        var lines = ["Pays \(formatTokenAmount(request.amountDuffs, decimals: 8)) DASH to \(request.address)"]
+        if !request.opReturnText.isEmpty { lines.append("OP_RETURN: \(request.opReturnText)") }
+        if request.preservesOutputOrder { lines.append("Keeps the order of the outputs") }
+        if request.sendsChangeToFirstInput { lines.append("Change to the first input's address") }
+        return lines
+    }
 }
