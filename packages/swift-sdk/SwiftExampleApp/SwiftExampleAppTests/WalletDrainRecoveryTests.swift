@@ -265,7 +265,8 @@ final class WalletDrainRecoveryTests: XCTestCase {
         XCTAssertEqual(pending, .unfinished)
         XCTAssertEqual(
             pending.text,
-            "Unfinished: resume to finish it. A new Max cannot start until it does."
+            "Unfinished. If it was already sent, it finishes by itself. If it stays here, "
+                + "resume it. A new Max cannot start until it is finished."
         )
         for phase in idlePhases {
             XCTAssertEqual(

@@ -82,7 +82,9 @@ final class WalletDrainCoordinator: ObservableObject {
     enum RowStatus: Equatable {
         /// An attempt for this operation is running.
         case inProgress
-        /// Rust reported `pending` with the lock to resume.
+        /// Rust reported `pending` with the lock to resume. The report does
+        /// not say whether the shield from that lock was already sent, so the
+        /// text holds for both.
         case unfinished
         /// Rust reported `pending` without naming a lock.
         case unfinishedLockUnknown
@@ -106,7 +108,8 @@ final class WalletDrainCoordinator: ObservableObject {
             case .inProgress:
                 return "In progress."
             case .unfinished:
-                return "Unfinished: resume to finish it. A new Max cannot start until it does."
+                return "Unfinished. If it was already sent, it finishes by itself. If it stays "
+                    + "here, resume it. A new Max cannot start until it is finished."
             case .unfinishedLockUnknown:
                 return "Unfinished, but the status named no asset lock yet: check again."
             case .checking:

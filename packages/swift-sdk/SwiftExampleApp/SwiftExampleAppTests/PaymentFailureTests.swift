@@ -217,6 +217,9 @@ final class PaymentFailureTests: XCTestCase {
         XCTAssertTrue(open.message.contains(operationId.toHexString()), open.message)
         XCTAssertEqual(open.action, .resume(Self.held))
         XCTAssertTrue(open.holdsSlot)
+        XCTAssertEqual(
+            open.progressFooter(dismissText: "d"),
+            "The wallet finds the outcome of this payment by itself.")
 
         // With no lock behind it, and after any other error of the lock, the class's own text.
         let noLock = PaymentFailure(PlatformWalletError.pendingOperationInProgress(
@@ -227,6 +230,9 @@ final class PaymentFailureTests: XCTestCase {
         XCTAssertTrue(
             notRecorded.message.hasPrefix(PaymentFailure.Recovery.resume(Self.held).suggestion),
             notRecorded.message)
+        XCTAssertEqual(
+            notRecorded.progressFooter(dismissText: "d"),
+            "Resume the held asset lock to finish this payment.")
     }
 
     /// A failed invitation create holding its voucher lock tells the user to

@@ -297,9 +297,12 @@ struct PaymentFailure: Equatable {
     /// offered (a failure that releases its slot), else the action that is.
     func progressFooter(dismissText: String) -> String {
         guard holdsSlot else { return dismissText }
-        return heldLock != nil
-            ? "Resume the held asset lock to finish this payment."
-            : "Check the payment in the history before releasing this entry."
+        guard heldLock != nil else {
+            return "Check the payment in the history before releasing this entry."
+        }
+        return settlesByItself
+            ? "The wallet finds the outcome of this payment by itself."
+            : "Resume the held asset lock to finish this payment."
     }
 }
 
