@@ -17,6 +17,7 @@ export * from './types';
 export {
   DashSdkError, isDashSdkError, KEY_EXCHANGE_ERROR_CODES, NATIVE_ERROR_CODE,
   SHIELDED_BALANCE_HELD_ERROR_CODE, SHIELDED_TRANSFER_UNRESOLVED_ERROR_CODE,
+  UNFINISHED_ASSET_LOCKS_ERROR_CODE,
 } from './errors';
 export type { KeyExchangeErrorCode } from './errors';
 

@@ -10,6 +10,9 @@ import kotlinx.coroutines.withContext
 import org.dashfoundation.dashsdk.identity.AddedIdentityKeySet
 import org.dashfoundation.dashsdk.identity.identityWithdrawals
 import org.dashfoundation.dashsdk.wallet.TrackedAssetLock
+import org.dashfoundation.dashsdk.wallet.acknowledgeUnfinishedAssetLock
+import org.dashfoundation.dashsdk.wallet.refreshUnfinishedAssetLocks
+import org.dashfoundation.dashsdk.wallet.unfinishedAssetLocks
 
 /**
  * The identities area's module, `DashSdkIdentities`: the codegen spec of
@@ -300,6 +303,30 @@ class DashSdkIdentitiesModule(reactContext: ReactApplicationContext) : NativeDas
     override fun trackedAssetLocks(managerId: String?, walletId: String?, promise: Promise) = calls.run(promise) {
         val walletBytes = walletIdBytes(walletId)
         array(manager(managerId).trackedIdentityRecoveryAssetLocks(walletBytes).map(IdentitiesMarshal::trackedAssetLock))
+    }
+
+    /** `ManagedPlatformWallet.unfinishedAssetLocks()`. */
+    override fun unfinishedAssetLocks(managerId: String?, walletId: String?, promise: Promise) = calls.run(promise) {
+        array(wallet(managerId, walletId).unfinishedAssetLocks().map { map(IdentitiesMarshal.unfinishedAssetLock(it)) })
+    }
+
+    /** `ManagedPlatformWallet.refreshUnfinishedAssetLocks()`. */
+    override fun refreshUnfinishedAssetLocks(managerId: String?, walletId: String?, promise: Promise) =
+        calls.run(promise) {
+            val refresh = wallet(managerId, walletId).refreshUnfinishedAssetLocks()
+            map(mapOf("readFailed" to refresh.readFailed.toDouble(), "notServed" to refresh.notServed.toDouble()))
+        }
+
+    /** `ManagedPlatformWallet.acknowledgeUnfinishedAssetLock(outPoint)`. Which lock it takes is Rust's to say. */
+    override fun acknowledgeUnfinishedAssetLock(
+        managerId: String?,
+        walletId: String?,
+        outPoint: ReadableMap?,
+        promise: Promise,
+    ) = calls.run(promise) {
+        val lock = IdentitiesMarshal.builtOutPoint(Args.of(outPoint, "outPoint"))
+        wallet(managerId, walletId).acknowledgeUnfinishedAssetLock(lock)
+        null
     }
 
     /**

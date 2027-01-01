@@ -397,6 +397,58 @@ test('a resumable registration lock opens the create screen with its outpoint an
   expect(inputValue('resumeIdentityWithAssetLock-keySetIndex-input')).toBe('6');
 });
 
+test('an unfinished lock opens the screen its action asks for, and a lock nothing takes further can still be acknowledged', async () => {
+  const unfinished = (txidByte: string, action: object) => ({
+    outPointTxid: txidByte.repeat(32),
+    outPointVout: 1,
+    fundingType: 0,
+    status: 1,
+    amountDuffs: '50000000',
+    action: { identityIndex: null, identityId: null, ...action },
+    acknowledged: false,
+  });
+  nativeModule.unfinishedAssetLocks.mockResolvedValue([
+    unfinished('e1', { kind: 'registerIdentity', identityIndex: 6 }),
+    unfinished('e2', { kind: 'topUpIdentity', identityId: 'dd'.repeat(32) }),
+    unfinished('e3', { kind: 'assignRecipient' }),
+    unfinished('e4', { kind: 'registrationSlotTaken', identityIndex: 6 }),
+  ]);
+  nativeModule.acknowledgeUnfinishedAssetLock.mockResolvedValue(undefined);
+  await open('identity-unfinished-locks');
+  await press('unfinishedAssetLocks-button');
+
+  await press('unfinishedLocks-row-0');
+  await press('unfinishedLocks-next');
+  expect(shownTestIds().has('screen-identity-create')).toBe(true);
+  expect(inputValue('resumeIdentityWithAssetLock-outPointTxid-input')).toBe('e1'.repeat(32));
+  expect(inputValue('resumeIdentityWithAssetLock-keySetIndex-input')).toBe('6');
+  await press('back-button');
+
+  await press('unfinishedLocks-row-1');
+  await press('unfinishedLocks-next');
+  expect(inputValue('identity-top-up-identityId-input')).toBe('dd'.repeat(32));
+  expect(inputValue('identity-top-up-txid-input')).toBe('e2'.repeat(32));
+  await press('back-button');
+
+  // A lock that records no identity starts with none, not the session's.
+  await press('unfinishedLocks-row-2');
+  await press('unfinishedLocks-next');
+  expect(inputValue('identity-top-up-identityId-input')).toBe('');
+  await press('back-button');
+
+  await press('unfinishedLocks-row-3');
+  expect(shownTestIds().has('unfinishedLocks-next')).toBe(false);
+  await press('acknowledgeUnfinishedAssetLock-button');
+  expect(nativeCalls().acknowledgeUnfinishedAssetLock).toStrictEqual([
+    ['m', W, { txid: 'e4'.repeat(32), vout: 1 }],
+  ]);
+
+  // Another wallet: neither the list nor the chosen outpoint is kept.
+  await type('session-walletId-input', 'ff'.repeat(32));
+  expect(shownTestIds().has('unfinishedLocks-row-0')).toBe(false);
+  expect(inputValue('acknowledgeUnfinishedAssetLock-txid-input')).toBe('');
+});
+
 test('should open a top-up lock that records no recipient with an empty recipient, under the manager and wallet it was listed under', async () => {
   const recorded = 'dd'.repeat(32);
   const topUpLock = (txidByte: string, identityRecipient: string | null) => ({

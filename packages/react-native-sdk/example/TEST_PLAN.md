@@ -89,7 +89,7 @@ Most Platform actions have hard preconditions. Establish these fixtures before s
 | **Two wallets in one manager** | `multiwallet` rows | `createWallet` twice under one `managerId`. Switch by typing the other wallet's id and identity into the session bar. |
 | **A wallet that owns a masternode or evonode** | `RNCORE-08`, `RNID-04..06`, `RNVOTE-06` | A provider registration in the wallet's Core history, with SPV synced through the masternode list. |
 | **A masternode to track, and a tracked evonode with credits and one of its keys** | `CORE-42`, `CORE-47`, `RNCORE-14` | Any masternode on the network's list for `CORE-42`, with its voting key in WIF for the search by key. For `CORE-47` an evonode whose Platform identity holds credits, and its owner private key or the private key of its payout address; no wallet on the device has to own it. SPV synced through the masternode list. |
-| **A tracked asset lock whose use did not reach Platform** | `RNID-02`, `ID-16`, `ADDR-03`, `RNSH-02` | End the app after the Core broadcast of a registration, a top-up or a funding, then open it again. |
+| **A tracked asset lock whose use did not reach Platform** | `RNID-02`, `RNID-19`, `ID-16`, `ADDR-03`, `RNSH-02` | End the app after the Core broadcast of a registration, a top-up or a funding, then open it again. |
 | **Tokens for each rule under test** | `Domain=Token`, the shielded token rows | A token whose rules let the acting identity alone do the action; a group-governed token with two member identities on the device; a token with a shielded pool. |
 | **A way to cut the network and to kill and relaunch the app** | `restart` rows, the "may have been sent" rows | After a relaunch the app opens nothing by itself: `openManager` and `loadWallets` come first. |
 | **A manager opened with `storesPostQuantumAddresses`** | `RNADDR-04`, `ADDR-26` | Set when the manager is opened, before the wallet is created. |
@@ -228,6 +228,7 @@ Every row needs an open manager and a loaded wallet in the session bar; a row th
 | RNID-16 | **Withdraw credits and read the evidence of the wait** | Cross | Thorough | ✅ | ✅ | withdrawal | No native plan row. Withdraw credits (`identity-withdraw`), with the fields of `ID-10`: press `withdrawCreditsWithWaitResult` instead of `withdrawCredits`; each is a withdrawal of its own, and a second one is refused while the first is not settled (`ID-36`). Pass: the output's `value` is the evidence alone, with one step `identity_credit_withdrawal`, `waited` (as in `RNID-12`), or `absent` when its wait returned no verified result: `provedByLaterRead` (a proved block holds this call's withdrawal) or `effectProvedByLaterRead` (its nonce is used and Platform stores a withdrawal document with its amount and script, which does not show which transition wrote it); `identityWithdrawals` lists the withdrawal. |
 | RNID-17 | **Update an identity's keys or a key's limits and read the evidence of the wait** | Platform | Thorough | ✅ | ✅ |  | No native plan row. Add or disable keys (`identity-update`) with the fields of `ID-07`, and Key limits (`identity-key-limits`) with a preview as in `ID-21`: press `updateIdentityWithWaitResult` or `updateIdentityKeyLimitsAsReviewedWithWaitResult` instead of the plain call; each is an update of its own, and an identity update waits for another of the same identity as the plain one does. Pass: the output's `value` is the evidence alone (the plain calls return nothing): `kind` `available` with one step `identity_update` or `identity_key_limits_update`, whose `wait` is `waited`, with `guarantee` (`affectedState` or `executionProved`), `metadata` with the block's `height`, `receipt` with `code` 0 or `null` when the node sent none, and `stateBeforeBlock` (`notInResponse` before protocol version 16). The wallet gives these steps no `absent` reason today: an `absent` step is a fail. A `notWritten` or `unreadable` evidence still means the write succeeded: report it as a fail of the evidence, not of the write. |
 | RNID-18 | **Withdraw a masternode's credits and read the evidence of the wait** | Cross | Uncommon | ✅ | ✅ | masternode, withdrawal | No native plan row. Masternode (`masternodeDetail`) with the fields of `RNID-06`: press `masternodeWithdrawWithWaitResult` instead of `masternodeWithdraw`; and Tracked masternode calls (`trackedMasternodeCalls`) with the proTxHash, role and key of `RNCORE-14`: press `trackedMasternodeWithdrawWithWaitResult` instead of `trackedMasternodeWithdraw`, under the same hold (a held masternode refuses both buttons with no call, and the key is cleared after every press). Each is a withdrawal of its own and pays. Pass: the output's `value` is the remaining balance, as the plain call returns it, and `evidence` is `kind` `available` with one step `identity_credit_withdrawal`, whose `wait` is `waited`, with `guarantee` (`affectedState` or `executionProved`), `metadata` with the block's `height`, `receipt` with `code` 0 or `null` when the node sent none, and `stateBeforeBlock` (`notInResponse` before protocol version 16). A masternode withdrawal succeeds only with a result of its wait: without one it rejects with `delivery` `maybeSent` (wallet code 42) as the plain call does, and the tracked screen holds the masternode. The wallet gives these steps no `absent` reason today: an `absent` step is a fail. A `notWritten` or `unreadable` evidence still means the write succeeded: report it as a fail of the evidence, not of the write. |
+| RNID-19 | **A new registration or top-up is refused beside an unfinished asset lock, and can be paid anyway** | Cross | Thorough | ✅ | ✅ | restart | Swift plan `ID-50`, `ID-51`; Kotlin plan `ID-57`, `ID-58`. Identities > Identities > Unfinished asset locks (`identity-unfinished-locks`). Fixture: a registration (`ID-01`) or a top-up (`ID-05`) whose use of its lock did not reach Platform, the app ended after the lock was stored and opened again. Press `unfinishedAssetLocks`: the lock is listed (`unfinishedLocks-row-<n>`) with its amount, its status and what Rust says takes it further. Then make the same kind of payment again (`registerIdentityWithFunding` after a new `provisionNewIdentity`, or `topUpIdentityFromCore` for the same identity). Pass: it rejects with `wallet` code 132, `unfinishedAssetLocks` in the output names every such lock, no new lock is built and the Core balance does not change; the same after one more relaunch. **Resume:** tap the row, then `unfinishedLocks-next`: the screen of `RNID-02` or `ID-16` opens with the outpoint filled in, its resume succeeds, and the lock is gone from the list. **Pay anyway:** with another lock left unfinished and refused once more, tap its row and press `acknowledgeUnfinishedAssetLock`; the same payment (a registration after a new `provisionNewIdentity`) now goes through with a second lock, and the first one stays listed as agreed and can still be resumed. Before a refusal has named the lock, `acknowledgeUnfinishedAssetLock` rejects with code 23 and records nothing. After a relaunch the agreement is gone and the payment is refused again. `refreshUnfinishedAssetLocks` resolves with both counts 0 on a network at protocol version 16; below it `notServed` can be above 0. |
 | MNP2SH-11 | **Wallet owner-withdrawal destination guard (#7257/#7258): blocks PV15 loss, permits PV16 P2SH** | Cross | Essential | ✅ | ✅ | testnet, masternode, withdrawal, p2sh, regression | Masternode (`masternodeDetail`, `RNID-04`/`RNID-06` fixture with wallet holding owner key for a P2SH-payout masternode; run pre-activation on PV15 and post-activation on PV16). (1) On PV15 (guard `#7257` merged on `v5.2-dev`, where Drive still holds `ECDSA_HASH160` over the script hash): `masternodeWithdrawalKeys` shows P2SH payout, `preferredSigningKey=owner`; attempt `masternodeWithdraw` with `signingKey=owner`. Pass: **refused locally before broadcast** with destination-mismatch error; zero credits spent, no withdrawal queued. (2) On PV16 (once `mn-p2sh-payouts` stack `#7266` merges and activation backfill swaps key to `BIP13_SCRIPT_HASH`): repeat `masternodeWithdraw` with `signingKey=owner`. Pass: guard verifies proved Drive destination equals registered P2SH script, signs with `OWNER` key, broadcasts, and withdrawal settles to the P2SH address on Core. |
 | MNP2SH-14 | **Client mirror fail-closed behavior during PV15→PV16 epoch transition (spec §14)** | Platform | Thorough | ✅ | ✅ | testnet, masternode, withdrawal, upgrade, regression | Masternode (`masternodeDetail` / `masternodeWithdraw`) during PV15 lock-in epoch (`current=15, next=16`) or against a node with unknown version; test identity exercising §14.4 boundary vectors (V1–V9: >6-key window V2, 255→256 V3/V4, >256 cap V7). Pass: mirror proceeds when legacy and PV16 rules yield the identical script matching Core registration (V1/V5/V6/V8), and **fails closed locally** (zero broadcast, zero fee loss) whenever the two rules disagree or either refuses (V2/V3/V4/V7), advising retry after activation. |
 
@@ -606,13 +607,13 @@ Every row needs an open manager (`openManager`) whose id is in `session-managerI
 
 ## 5. Summary matrix
 
-The catalog has 389 rows. Counts below are of rows a platform can run (status `✅` or `⚠️` there); `🚫` rows are rejection checks and are counted apart. `Tier=Manual` rows are not automatable and are left out of the by-layer counts.
+The catalog has 390 rows. Counts below are of rows a platform can run (status `✅` or `⚠️` there); `🚫` rows are rejection checks and are counted apart. `Tier=Manual` rows are not automatable and are left out of the by-layer counts.
 
 **By platform:**
 
 | Status | iOS | Android |
 |---|---|---|
-| ✅ runs in full | 379 | 384 |
+| ✅ runs in full | 380 | 385 |
 | ⚠️ runs in part | 7 | 3 |
 | 🚫 rejection check only | 3 | 2 |
 
@@ -624,7 +625,7 @@ Rows whose status differs between the platforms (9): `ID-17`, `RNID-03`, `ADDR-0
 |---|---|---|---|
 | Essential | 27 | 27 | yes |
 | Common | 78 | 78 | yes |
-| Thorough | 137 | 136 | yes |
+| Thorough | 138 | 137 | yes |
 | Uncommon | 142 | 144 | yes |
 | Manual | 2 | 2 | no, physical device (`ID-17`, `DP-10`) |
 
@@ -634,7 +635,7 @@ Rows whose status differs between the platforms (9): `ID-17`, `RNID-03`, `ADDR-0
 |---|---|---|
 | Core | 34 | 34 |
 | Platform | 245 | 246 |
-| Cross | 42 | 42 |
+| Cross | 43 | 43 |
 | Shielded | 63 | 63 |
 
 ---
@@ -644,7 +645,7 @@ Rows whose status differs between the platforms (9): `ID-17`, `RNID-03`, `ADDR-0
 The rows of each category, by section.
 
 - **Core / Wallet**: `CORE-01..07`, `CORE-09..10`, `CORE-14..20`, `CORE-22..24`, `CORE-42`, `CORE-47`, `RNCORE-01..14`
-- **Identity**: `ID-01..12`, `ID-14`, `ID-16..21`, `ID-26`, `ID-28..29`, `ID-33`, `ID-36`, `ID-43`, `ID-48`, `RNID-01..18`, `MNP2SH-11`, `MNP2SH-14`
+- **Identity**: `ID-01..12`, `ID-14`, `ID-16..21`, `ID-26`, `ID-28..29`, `ID-33`, `ID-36`, `ID-43`, `ID-48`, `RNID-01..19`, `MNP2SH-11`, `MNP2SH-14`
 - **Address**: `ADDR-01..04`, `ADDR-06..12`, `ADDR-26`, `RNADDR-01..08`
 - **DPNS**: `DPNS-01..13`, `RNDPNS-01..10`
 - **Voting**: `VOTE-01..06`, `VOTE-08..20`, `VOTE-22..23`, `RNVOTE-01..11`
@@ -665,7 +666,7 @@ Tags are cross-cutting. A row may appear under several.
 - **proposal**: `VOTE-08..20`, `RNVOTE-08..10`
 - **contested**: `DPNS-05`, `DPNS-08`, `DPNS-11`, `RNDPNS-01`, `RNDPNS-03`, `VOTE-01..06`, `RNVOTE-01`, `RNVOTE-06..07`, `RNVOTE-11`
 - **negative**: `ID-36`, `ID-48`, `RNID-08`, `RNID-10..11`, `RNADDR-07`, `ACL-20`, `RNDOC-05..06`, `ACL-19`, `RNTOK-14`, `DP-41`, `DP-46`, `DP-65`
-- **restart**: `RNCORE-02`, `ID-05`, `ID-48`, `ADDR-26`, `RNTOK-13`, `RNSH-02`, `SH-05`, `SH-19..20`, `SH-23`, `SH-28`, `SH-42`, `DP-20`, `DP-31`, `DP-35`, `DP-40`, `DP-50`, `DP-64`
+- **restart**: `RNCORE-02`, `ID-05`, `ID-48`, `RNID-19`, `ADDR-26`, `RNTOK-13`, `RNSH-02`, `SH-05`, `SH-19..20`, `SH-23`, `SH-28`, `SH-42`, `DP-20`, `DP-31`, `DP-35`, `DP-40`, `DP-50`, `DP-64`
 - **withdrawal**: `CORE-47`, `ID-10`, `ID-19..20`, `ID-36`, `ID-48`, `RNID-06`, `RNID-16`, `RNID-18`, `MNP2SH-11`, `MNP2SH-14`, `ADDR-04`, `RNADDR-02`, `SH-08`, `SH-16`, `RNSH-12`
 - **regression**: `ID-18`, `MNP2SH-11`, `MNP2SH-14`, `RNADDR-03`, `ACL-26`, `TOK-17`, `SH-39`, `SH-42`, `DP-10`, `DP-50`, `RNSYS-16`
 - **testnet**: `MNP2SH-11`, `MNP2SH-14`, `ACL-18`, `ACL-20`, `ACL-26`, `ACL-19`

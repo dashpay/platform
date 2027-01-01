@@ -20,6 +20,7 @@ import { LoadIdentityScreen } from './LoadIdentityScreen';
 import { SearchIdentitiesScreen } from './SearchIdentitiesScreen';
 import { TopUpScreen } from './TopUpScreen';
 import { TransferScreen } from './TransferScreen';
+import { UnfinishedLocksScreen } from './UnfinishedLocksScreen';
 import { UpdateIdentityScreen } from './UpdateIdentityScreen';
 import { WithdrawScreen } from './WithdrawScreen';
 
@@ -51,6 +52,13 @@ export const screens: readonly ScreenEntry[] = [
     key: 'identity-search',
     title: 'Search wallets for identities',
     Component: SearchIdentitiesScreen,
+  },
+  {
+    tab: 'identities',
+    section: 'Identities',
+    key: 'identity-unfinished-locks',
+    title: 'Unfinished asset locks',
+    Component: UnfinishedLocksScreen,
   },
   { tab: 'identities', key: 'identity-detail', title: 'Identity', Component: IdentityDetailScreen },
   { tab: 'identities', key: 'identity-top-up', title: 'Top up identity', Component: TopUpScreen },

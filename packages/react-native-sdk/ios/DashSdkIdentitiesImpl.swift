@@ -330,6 +330,47 @@ public final class DashSdkIdentitiesImpl: NSObject, Sendable {
         }
     }
 
+    @objc(unfinishedAssetLocks:walletId:resolve:reject:)
+    public func unfinishedAssetLocks(
+        _ managerId: Any?, walletId: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let ids = DashSdkCalls.read(reject, { try DashSdkCalls.managerAndWallet(managerId, walletId) }) else {
+            return
+        }
+        DashSdkCalls.run(resolve, reject) {
+            try await Self.lookUp(ids).wallet.unfinishedAssetLocks().map(Marshal.unfinishedAssetLock)
+        }
+    }
+
+    @objc(refreshUnfinishedAssetLocks:walletId:resolve:reject:)
+    public func refreshUnfinishedAssetLocks(
+        _ managerId: Any?, walletId: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let ids = DashSdkCalls.read(reject, { try DashSdkCalls.managerAndWallet(managerId, walletId) }) else {
+            return
+        }
+        DashSdkCalls.run(resolve, reject) {
+            let refresh = try await Self.lookUp(ids).wallet.refreshUnfinishedAssetLocks()
+            return ["readFailed": refresh.readFailed, "notServed": refresh.notServed]
+        }
+    }
+
+    /// Which lock may be acknowledged is the wallet's to say.
+    @objc(acknowledgeUnfinishedAssetLock:walletId:outPoint:resolve:reject:)
+    public func acknowledgeUnfinishedAssetLock(
+        _ managerId: Any?, walletId: Any?, outPoint: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            (ids: try DashSdkCalls.managerAndWallet(managerId, walletId),
+             outPoint: try Arguments.builtOutPoint(outPoint, "outPoint"))
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            try await Self.lookUp(input.ids).wallet.acknowledgeUnfinishedAssetLock(outPoint: input.outPoint)
+            return nil
+        }
+    }
+
     /// The arguments of `resumeIdentityWithAssetLock` and its
     /// `...WithWaitResult` sibling. `keySet.identityIndex` is the call's one
     /// slot, passed as the Swift call's `identityIndex` with `keySet.keys`.

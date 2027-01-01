@@ -19,6 +19,8 @@ import type {
   NativeStoredIdentity,
   NativeStoredIdentityKey,
   NativeTrackedAssetLock,
+  NativeUnfinishedAssetLock,
+  NativeUnfinishedAssetLocksRefresh,
 } from '../src/NativeDashSdkIdentities';
 import type {
   ContractBounds,
@@ -36,6 +38,8 @@ import type {
   StoredIdentity,
   StoredIdentityKey,
   TrackedAssetLock,
+  UnfinishedAssetLock,
+  UnfinishedAssetLocksRefresh,
 } from '../src/identities';
 import { nativeModuleOf, resetNativeModule } from './react-native-mock';
 import { shape } from './helpers/shapes';
@@ -54,6 +58,8 @@ describe('native shapes of DashSdkIdentities', () => {
       shape<ProvisionedIdentity, NativeProvisionedIdentity>(true),
       shape<DerivedIdentityKey, NativeDerivedIdentityKey>(true),
       shape<TrackedAssetLock, NativeTrackedAssetLock>(true),
+      shape<UnfinishedAssetLock, NativeUnfinishedAssetLock>(true),
+      shape<UnfinishedAssetLocksRefresh, NativeUnfinishedAssetLocksRefresh>(true),
       shape<StoredIdentity, NativeStoredIdentity>(true),
       shape<StoredIdentityKey, NativeStoredIdentityKey>(true),
       shape<RegistrationKeyPreview, NativeRegistrationKeyPreview>(true),
