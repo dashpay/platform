@@ -140,17 +140,21 @@ class SendViewModel: ObservableObject {
         didSet { detectAddressType() }
     }
     @Published var amountString = "" {
-        // The Platform flows' fee belongs to one amount.
-        didSet { refreshEstimatedFee() }
+        didSet {
+            // Another amount than the one a plan of everything filled in.
+            if amountString != sweepAmountText { sweepAmountText = nil }
+            // The Platform flows' fee belongs to one amount.
+            refreshEstimatedFee()
+        }
     }
     /// Extra Core outputs beyond the primary recipient. Only populated
     /// (and only consulted) on the `coreToCore` flow — every other flow
     /// ignores it. Empty by default so the screen looks identical to the
     /// single-recipient form until the user taps "Add recipient".
     @Published var additionalCoreRecipients: [CoreRecipient] = []
-    /// Optional UTF-8 memo for a shielded → shielded transfer. Only
-    /// surfaced when the recipient is an Orchard address; Rust caps it
-    /// at 32 UTF-8 bytes and does the 36-byte encoding.
+    /// Optional UTF-8 memo for a shielded → shielded transfer and for a
+    /// shield to someone else (`carriesMemo`). Rust caps it at 32 UTF-8
+    /// bytes and does the 36-byte encoding.
     @Published var memoText = ""
     @Published var detectedAddressType: DashAddressType = .unknown
     /// The source the send is funded from. Changed only through
@@ -361,6 +365,138 @@ class SendViewModel: ObservableObject {
         applyPlatformShieldQuote(quote)
         return quote
     }
+
+    // MARK: - Shielded spend plan
+
+    /// The wallet's plan for the shielded spend, with the request it is for
+    /// (`activeShieldedSpendPlan`).
+    @Published private(set) var shieldedSpendQuote: ShieldedSpendPlanQuote?
+    /// A plan the wallet refused to make, with the request it was for.
+    @Published private var shieldedSpendPlanFailure: (request: ShieldedSpendRequest, message: String)?
+    /// The request being planned, nil while none is.
+    @Published private var planningRequest: ShieldedSpendRequest?
+    /// The amount text a plan of everything filled in: while it stands, the
+    /// form asks for everything and not for that amount.
+    private var sweepAmountText: String?
+
+    /// The kind of shielded spend the form describes, nil for a flow that
+    /// spends no notes.
+    private var shieldedSpend: ShieldedSpendRequest.Spend? {
+        switch detectedFlow {
+        case .shieldedToShielded?: return .transfer
+        case .shieldedToPlatform?: return .unshield
+        case .shieldedToCore?:
+            return .withdrawal(
+                toCoreAddress: recipientAddress.trimmingCharacters(in: .whitespacesAndNewlines))
+        default: return nil
+        }
+    }
+
+    /// The spend the form describes now, nil while it spends no notes or has
+    /// no amount.
+    var shieldedSpendRequest: ShieldedSpendRequest? {
+        guard let spend = shieldedSpend, let credits = amountCredits, credits > 0 else { return nil }
+        return ShieldedSpendRequest(
+            spend: spend, amount: sweepAmountText == nil ? .exact(credits) : .sweepAll)
+    }
+
+    /// The plan for the spend the form describes now. Nothing is sent without
+    /// one, and only against it.
+    var activeShieldedSpendPlan: ShieldedSpendPlan? {
+        guard let quote = shieldedSpendQuote, quote.request == shieldedSpendRequest else { return nil }
+        return quote.plan
+    }
+
+    /// Why the spend the form describes now has no plan.
+    var shieldedSpendPlanProblem: String? {
+        guard activeShieldedSpendPlan == nil, let failure = shieldedSpendPlanFailure,
+              failure.request.spend == shieldedSpend,
+              failure.request.amount == .sweepAll || failure.request == shieldedSpendRequest
+        else { return nil }
+        return failure.message
+    }
+
+    var isPlanningShieldedSpend: Bool { planningRequest != nil }
+
+    typealias ShieldedSpendPlanner = @MainActor (ShieldedSpendRequest) async throws -> ShieldedSpendPlan
+
+    /// Have the wallet plan the spend the form describes now.
+    func planShieldedSpend(_ planner: ShieldedSpendPlanner) async {
+        guard let request = shieldedSpendRequest else { return }
+        await plan(request, planner)
+    }
+
+    /// Have the wallet plan the most its notes can send, and fill that in as
+    /// the amount.
+    func planEverythingShielded(_ planner: ShieldedSpendPlanner) async {
+        guard let spend = shieldedSpend else { return }
+        await plan(ShieldedSpendRequest(spend: spend, amount: .sweepAll), planner)
+    }
+
+    /// An answer for a form that was edited since is dropped, and so is one
+    /// that arrives while a send runs on the plan the user confirmed.
+    private func plan(_ request: ShieldedSpendRequest, _ planner: ShieldedSpendPlanner) async {
+        let amountText = amountString
+        planningRequest = request
+        defer { if planningRequest == request { planningRequest = nil } }
+        let answer: Result<ShieldedSpendPlan, Error>
+        do {
+            answer = .success(try await planner(request))
+        } catch {
+            answer = .failure(error)
+        }
+        guard !Task.isCancelled, !isSending, shieldedSpend == request.spend, amountString == amountText
+        else { return }
+        switch answer {
+        case .success(let plan):
+            shieldedSpendPlanFailure = nil
+            shieldedSpendQuote = ShieldedSpendPlanQuote(request: request, plan: plan)
+            if request.amount == .sweepAll {
+                let text = formatTokenAmount(
+                    plan.amount, decimals: 11, locale: Locale(identifier: "en_US_POSIX"))
+                sweepAmountText = text
+                amountString = text
+            }
+        case .failure(let error):
+            shieldedSpendQuote = nil
+            shieldedSpendPlanFailure = (request: request, message: PlatformRefusalText.describe(error))
+        }
+    }
+
+    static let planChangedAfterTapMessage =
+        "The plan of this payment changed after Send was tapped. Check the fee and tap Send again."
+
+    /// The plan to spend against: the one shown when Send was tapped, and only
+    /// while it is still the one shown.
+    func planToSend(tappedPlan: ShieldedSpendPlan?) -> ShieldedSpendPlan? {
+        guard let tappedPlan, tappedPlan == activeShieldedSpendPlan else { return nil }
+        return tappedPlan
+    }
+
+    // MARK: - Recipient of a shield
+
+    /// Whether `raw43`, the shielded recipient, is this wallet's own, as Rust
+    /// says it (`isOwnShieldedAddress`), pushed in by the view.
+    @Published private var shieldRecipientOwnership: (raw43: Data, isOwn: Bool)?
+
+    func applyShieldRecipient(_ raw43: Data, isOwn: Bool?) {
+        shieldRecipientOwnership = isOwn.map { (raw43: raw43, isOwn: $0) }
+    }
+
+    /// Whether the form shields Platform or identity credits straight to
+    /// someone else's shielded address. False until the wallet said that the
+    /// address is not its own.
+    var shieldsToSomeoneElse: Bool {
+        guard detectedFlow == .platformToShielded || detectedFlow == .identityToShielded,
+              case .orchard(let raw43) = detectedAddressType,
+              let ownership = shieldRecipientOwnership, ownership.raw43 == raw43
+        else { return false }
+        return !ownership.isOwn
+    }
+
+    /// Whether the payment carries a memo: one to somebody, and not a shield
+    /// into this wallet, whose call takes none.
+    var carriesMemo: Bool { detectedFlow == .shieldedToShielded || shieldsToSomeoneElse }
 
     private let network: Network
     /// The wallet that pays, whose shielded transfer hold this form shows.
@@ -594,10 +730,9 @@ class SendViewModel: ObservableObject {
         guard offeredSources.contains(selectedSource) else { return false }
         // An over-limit memo would be rejected by Rust; block here so
         // the user sees the red counter rather than a backend error.
-        // Only the shielded → shielded path carries a memo, so a stale
-        // over-limit memo must not block the other flows (where the
-        // field is hidden and the text is ignored).
-        if flow == .shieldedToShielded && isMemoOverLimit { return false }
+        // A stale over-limit memo must not block a flow that carries none
+        // (where the field is hidden and the text is ignored).
+        if carriesMemo && isMemoOverLimit { return false }
         // Gate on the scaled integer for the *active* flow's unit, not
         // just non-nil. A sub-unit amount (e.g. "0.000000001" in DASH)
         // parses to 0 once scaled; sending that reaches the backend as a
@@ -638,7 +773,9 @@ class SendViewModel: ObservableObject {
             return (amountCredits ?? 0) > 0 && platformShieldQuote != nil
                 && platformShieldRefusal == nil
         case .shieldedToShielded, .shieldedToPlatform, .shieldedToCore:
-            return (amountCredits ?? 0) > 0
+            // No send until the wallet planned this exact spend: the fee shown
+            // is the fee paid.
+            return activeShieldedSpendPlan != nil
         case .identityToShielded:
             return identityShieldIsAffordable
         }
@@ -941,7 +1078,8 @@ class SendViewModel: ObservableObject {
         tappedFlow: SendFlow?,
         tappedRecipient: String,
         tappedIdentityId: Data?,
-        tappedAmountText: String
+        tappedAmountText: String,
+        tappedPlan: ShieldedSpendPlan?
     ) async {
         // A failure that may have left the wallet or holds a lock stays
         // stored: never pay again from this form.
@@ -1072,8 +1210,8 @@ class SendViewModel: ObservableObject {
                 // for the recipient. Amount is in **credits**
                 // (1 DASH = 1e11) — the entire shielded ledger
                 // works on the credits scale.
-                guard let amountCredits else {
-                    error = "Invalid amount"
+                guard let plan = planToSend(tappedPlan: tappedPlan) else {
+                    error = Self.planChangedAfterTapMessage
                     return
                 }
                 let trimmed = recipientAddress.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1082,7 +1220,6 @@ class SendViewModel: ObservableObject {
                     error = "Recipient is not a shielded address"
                     return
                 }
-                let trimmedMemo = memoText.trimmingCharacters(in: .whitespacesAndNewlines)
                 // The wallet refuses a transfer that an earlier one holds. Behind the file
                 // of an earlier version of the app stands no refusal of the wallet yet.
                 guard !shieldedTransferHold.isHeldByEarlierVersion else {
@@ -1098,8 +1235,9 @@ class SendViewModel: ObservableObject {
                         resolver: MnemonicResolver(),
                         account: 0,
                         recipientRaw43: recipientRaw,
-                        amount: amountCredits,
-                        memo: trimmedMemo.isEmpty ? nil : trimmedMemo
+                        amount: plan.amount,
+                        memo: memoToSend,
+                        plan: plan
                     )
                 } catch {
                     throw ShieldedTransferNotStarted(error) ?? error
@@ -1112,8 +1250,8 @@ class SendViewModel: ObservableObject {
                 // bech32m string is forwarded as-is — Rust parses
                 // it via `PlatformAddress::from_bech32m_string`
                 // and verifies the network.
-                guard let amountCredits else {
-                    error = "Invalid amount"
+                guard let plan = planToSend(tappedPlan: tappedPlan) else {
+                    error = Self.planChangedAfterTapMessage
                     return
                 }
                 let trimmed = recipientAddress.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1122,7 +1260,8 @@ class SendViewModel: ObservableObject {
                     resolver: MnemonicResolver(),
                     account: 0,
                     toPlatformAddress: trimmed,
-                    amount: amountCredits
+                    amount: plan.amount,
+                    plan: plan
                 )
                 successMessage = "Unshield complete"
 
@@ -1131,8 +1270,8 @@ class SendViewModel: ObservableObject {
                 // an L1 withdrawal. The shielded-side amount is in
                 // credits; the network converts to L1 duffs at the
                 // 1000:1 conversion rate.
-                guard let amountCredits else {
-                    error = "Invalid amount"
+                guard let plan = planToSend(tappedPlan: tappedPlan) else {
+                    error = Self.planChangedAfterTapMessage
                     return
                 }
                 let trimmed = recipientAddress.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1141,16 +1280,19 @@ class SendViewModel: ObservableObject {
                     resolver: MnemonicResolver(),
                     account: 0,
                     toCoreAddress: trimmed,
-                    amount: amountCredits
+                    amount: plan.amount,
+                    coreFeePerByte: plan.coreFeePerByte,
+                    plan: plan
                 )
                 successMessage = WithdrawalPayoutText.submitted(
-                    amount: amountCredits,
-                    payout: try? walletManager.withdrawalPayout(ofAmount: amountCredits))
+                    amount: plan.amount,
+                    payout: try? walletManager.withdrawalPayout(ofAmount: plan.amount))
 
             case .platformToShielded:
                 // Platform → Shielded (Type 15): spend credits from
                 // the wallet's first Platform Payment account, from its
-                // addresses of both types, into the bound shielded pool.
+                // addresses of both types, into this wallet's own shielded
+                // balance or straight to someone else's shielded address.
                 // Credits scale.
                 guard let amountCredits else {
                     error = "Invalid amount"
@@ -1158,11 +1300,9 @@ class SendViewModel: ObservableObject {
                 }
                 _ = platformState
                 _ = sdk
-                if let message = selfShieldRecipientError(
-                    walletManager: walletManager,
-                    walletId: wallet.walletId
-                ) {
-                    error = message
+                let recipient = shieldRecipient(walletManager: walletManager, walletId: wallet.walletId)
+                if let refusal = shieldRecipientRefusal(recipient) {
+                    error = refusal
                     return
                 }
                 // The fee the screen showed is the shield's limit: Rust
@@ -1187,15 +1327,29 @@ class SendViewModel: ObservableObject {
                     return
                 }
                 let signer = KeychainSigner(modelContainer: modelContext.container, network: network)
-                try await walletManager.shieldedShieldWithP2pqkh(
-                    walletId: wallet.walletId,
-                    shieldedAccount: 0,
-                    paymentAccount: quote.paymentAccount,
-                    amount: amountCredits,
-                    maxFeeCredits: shownFeeReserve ?? quote.feeReserveCredits,
-                    addressSigner: signer
-                )
-                successMessage = "Shielding complete"
+                if case .someoneElse(let recipientRaw) = recipient {
+                    try await walletManager.shieldedShieldToRecipientWithP2pqkh(
+                        walletId: wallet.walletId,
+                        shieldedAccount: 0,
+                        paymentAccount: quote.paymentAccount,
+                        recipientRaw43: recipientRaw,
+                        amount: amountCredits,
+                        memo: memoToSend,
+                        maxFeeCredits: shownFeeReserve ?? quote.feeReserveCredits,
+                        addressSigner: signer
+                    )
+                    successMessage = Self.shieldedToSomeoneElseMessage
+                } else {
+                    try await walletManager.shieldedShieldWithP2pqkh(
+                        walletId: wallet.walletId,
+                        shieldedAccount: 0,
+                        paymentAccount: quote.paymentAccount,
+                        amount: amountCredits,
+                        maxFeeCredits: shownFeeReserve ?? quote.feeReserveCredits,
+                        addressSigner: signer
+                    )
+                    successMessage = "Shielding complete"
+                }
 
             case .coreToShielded:
                 // Core L1 → Shielded recipient (Type 18
@@ -1269,15 +1423,26 @@ class SendViewModel: ObservableObject {
                         + "amount plus the estimated fee"
                     return
                 }
-                if let message = selfShieldRecipientError(
-                    walletManager: walletManager,
-                    walletId: wallet.walletId
-                ) {
-                    error = message
+                let recipient = shieldRecipient(walletManager: walletManager, walletId: wallet.walletId)
+                if let refusal = shieldRecipientRefusal(recipient) {
+                    error = refusal
                     return
                 }
                 // Signs with the identity's TRANSFER key.
                 let identitySigner = KeychainSigner(modelContainer: modelContext.container, network: network)
+                if case .someoneElse(let recipientRaw) = recipient {
+                    try await walletManager.shieldedShieldFromIdentityToRecipient(
+                        walletId: wallet.walletId,
+                        shieldedAccount: 0,
+                        identityId: identityId,
+                        recipientRaw43: recipientRaw,
+                        amount: amountCredits,
+                        memo: memoToSend,
+                        identitySigner: identitySigner
+                    )
+                    successMessage = Self.shieldedToSomeoneElseMessage
+                    break
+                }
                 try await walletManager.shieldedShieldFromIdentity(
                     walletId: wallet.walletId,
                     shieldedAccount: 0,
@@ -1291,6 +1456,11 @@ class SendViewModel: ObservableObject {
                     + "Shielded Activity row catch up on the next shielded sync."
             }
 
+        } catch where ShieldedPlanChange.isRefusal(error) {
+            // Nothing was reserved or sent. The view plans the spend again,
+            // and the user confirms the new fee.
+            shieldedSpendQuote = nil
+            self.error = ShieldedPlanChange.message
         } catch {
             applySendFailure(error, flow: flow)
         }
@@ -1378,46 +1548,68 @@ class SendViewModel: ObservableObject {
         }
     }
 
-    // MARK: - Self-shield recipient
+    // MARK: - Shield recipient
 
-    /// Error for a self-shield (`.platformToShielded`, `.identityToShielded`)
-    /// whose recipient is not this wallet's own default Orchard address, or
-    /// `nil` when it is. Neither wrapper takes a recipient: Rust always
-    /// shields into shielded account 0's default address, so another typed
-    /// address would report success while nothing reached it.
-    ///
-    /// The own address is resolved per wallet from the engine, not from the
-    /// single-mirror `shieldedService` (which tracks `firstWallet`). A blank
-    /// recipient never gets here (it clears `detectedFlow`), so the message
-    /// asks for the own address instead of suggesting leaving it blank.
-    private func selfShieldRecipientError(
-        walletManager: PlatformWalletManager,
-        walletId: Data
-    ) -> String? {
-        Self.selfShieldRecipientProblem(
-            entered: recipientAddress,
-            ownAddress: walletManager.shieldedDisplayAddress(
-                walletId: walletId,
-                network: network
-            )
-        )
+    /// Who a shield from Platform addresses or an identity pays.
+    enum ShieldRecipient: Equatable {
+        /// One of this wallet's own addresses, the default one or a fresh one.
+        /// The shield goes to the wallet's default address: its call takes no
+        /// recipient, and Rust refuses an own address as somebody else's.
+        case ownWallet
+        /// Somebody else's raw 43-byte address.
+        case someoneElse(Data)
+        /// The wallet could not say whose the address is.
+        case notKnown
+
+        init(raw43: Data, isOwn: Bool?) {
+            switch isOwn {
+            case true?: self = .ownWallet
+            case false?: self = .someoneElse(raw43)
+            case nil: self = .notKnown
+            }
+        }
     }
 
-    nonisolated static let selfShieldRecipientMessage =
-        "Shield always sends to your own shielded address; enter your own "
-        + "shielded address as the recipient"
-
-    /// Why `entered` is not this wallet's own shielded address, or `nil`.
-    /// Bech32m decodes case-insensitively, so case does not matter; an empty
-    /// recipient and an unknown own address are refused.
-    nonisolated static func selfShieldRecipientProblem(entered: String, ownAddress: String?) -> String? {
-        let enteredRecipient = entered.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !enteredRecipient.isEmpty,
-              let ownAddress,
-              enteredRecipient.lowercased() == ownAddress.lowercased()
-        else { return selfShieldRecipientMessage }
-        return nil
+    /// Asks the wallet whose the typed address is, again at the send: what the
+    /// form showed is not relied on.
+    private func shieldRecipient(walletManager: PlatformWalletManager, walletId: Data) -> ShieldRecipient {
+        guard case .orchard(let raw43) = detectedAddressType else { return .notKnown }
+        return ShieldRecipient(
+            raw43: raw43,
+            isOwn: (try? walletManager.isOwnShieldedAddress(walletId: walletId, raw43: raw43)) ?? nil)
     }
+
+    /// Why a shield to `recipient` is not sent: the wallet could not say whose
+    /// the address is, or it is somebody else's and the form had not said so
+    /// yet. It says so from then on.
+    func shieldRecipientRefusal(_ recipient: ShieldRecipient) -> String? {
+        switch recipient {
+        case .ownWallet: return nil
+        case .notKnown: return Self.shieldRecipientNotKnownMessage
+        case .someoneElse(let raw43):
+            guard !shieldsToSomeoneElse else { return nil }
+            applyShieldRecipient(raw43, isOwn: false)
+            return Self.shieldsToSomeoneElseMessage
+        }
+    }
+
+    nonisolated static let shieldsToSomeoneElseMessage =
+        "This shielded address is not this wallet's own, so the payment goes to somebody else. Nothing was "
+        + "sent. Review it and tap Send again."
+
+    /// The memo as sent: nil where the flow carries none or none was typed.
+    private var memoToSend: String? {
+        let memo = memoText.trimmingCharacters(in: .whitespacesAndNewlines)
+        return memo.isEmpty ? nil : memo
+    }
+
+    nonisolated static let shieldRecipientNotKnownMessage =
+        "This wallet's shielded account is not ready, so it is not known whether the recipient is this "
+        + "wallet. Nothing was sent. Try again after a shielded sync."
+
+    nonisolated static let shieldedToSomeoneElseMessage =
+        "Shielded to the recipient. They see it after their next shielded sync; this wallet's own shielded "
+        + "balance does not change."
 
     // MARK: - Identity shield messages
 

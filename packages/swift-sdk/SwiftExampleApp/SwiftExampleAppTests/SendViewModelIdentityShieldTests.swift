@@ -418,35 +418,6 @@ final class SendViewModelIdentityShieldTests: XCTestCase {
         )
     }
 
-    // MARK: - Self-shield recipient
-
-    private let ownAddress = "tdash1zownaddressexample"
-
-    func test_selfShieldRecipient_sameAddress_isAccepted() {
-        XCTAssertNil(SendViewModel.selfShieldRecipientProblem(entered: ownAddress, ownAddress: ownAddress))
-        XCTAssertNil(SendViewModel.selfShieldRecipientProblem(entered: "  \(ownAddress)\n", ownAddress: ownAddress))
-    }
-
-    func test_selfShieldRecipient_caseDiffers_isAccepted() {
-        XCTAssertNil(SendViewModel.selfShieldRecipientProblem(
-            entered: ownAddress.uppercased(), ownAddress: ownAddress))
-        XCTAssertNil(SendViewModel.selfShieldRecipientProblem(
-            entered: ownAddress, ownAddress: ownAddress.uppercased()))
-    }
-
-    func test_selfShieldRecipient_differentAddress_isRefused() {
-        XCTAssertEqual(
-            SendViewModel.selfShieldRecipientProblem(entered: "tdash1zsomeoneelse", ownAddress: ownAddress),
-            SendViewModel.selfShieldRecipientMessage
-        )
-    }
-
-    func test_selfShieldRecipient_emptyOrUnknownOwnAddress_isRefused() {
-        XCTAssertNotNil(SendViewModel.selfShieldRecipientProblem(entered: "", ownAddress: ownAddress))
-        XCTAssertNotNil(SendViewModel.selfShieldRecipientProblem(entered: "   ", ownAddress: ownAddress))
-        XCTAssertNotNil(SendViewModel.selfShieldRecipientProblem(entered: ownAddress, ownAddress: nil))
-    }
-
     // MARK: - Identity captured at the Send tap
 
     func test_unchangedIdentity_sendsFromTheTappedIdentity() {
